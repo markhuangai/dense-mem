@@ -14,8 +14,8 @@
       },
       "questions": {
         "path": "hotpotqa.json",
-        "sha256": "b39b26abbedabb24120057bd3380e54c2e9d402c43782eba99d7368f2d1ef0fa",
-        "rows": 2
+        "sha256": "4058b34424b99199efa80e234b79d0117b0371b2b50d5dcb29524a3bf82b51ea",
+        "rows": 7
       }
     }
   ]

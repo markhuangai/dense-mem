@@ -243,7 +243,7 @@ func TestCLIRecoversOnlyTheCurrentHostedDataset(t *testing.T) {
 	require.NoError(t, err)
 	var recovered evalharness.Report
 	require.NoError(t, json.Unmarshal(data, &recovered))
-	require.Equal(t, 4, recovered.ExpectedAnswers)
+	require.Equal(t, 2*len(questions), recovered.ExpectedAnswers)
 	require.Equal(t, 1, recovered.CompletedAnswers)
 	require.False(t, recovered.Complete)
 	require.False(t, recovered.CaptureComplete)

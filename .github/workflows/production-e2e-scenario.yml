@@ -159,7 +159,7 @@ jobs:
           printf 'playwright=%s\n' "${playwright}" >> "${GITHUB_OUTPUT}"
 
       - name: Start scenario stack
-        timeout-minutes: 7
+        timeout-minutes: ${{ inputs.scenario == 'identity_cleanup' && 10 || 7 }}
         id: stack
         shell: bash
         env:

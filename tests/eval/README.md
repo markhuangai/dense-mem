@@ -179,7 +179,7 @@ routes accept the dataset checkboxes, `seed_version`, and `answer_workers`.
 
 The `fixtures` mode prepares three synthetic documents through a deterministic
 provider, including a document that succeeds after two HTTP 524 responses.
-The fixture builds and boots one seed and scores four answers across two
+The fixture builds and boots one seed and scores 14 answers across seven
 questions and two policies. The provider is local to the GitHub-hosted job.
 
 ## Prove seed intake before a push
@@ -286,7 +286,8 @@ campaign with `full_public_campaign=true`. Preserve historical evidence.
 
 Use the [repository validation policy](../../AGENTS.md#release-and-evaluation-rules)
 for changes to scoring or retrieval. The hosted synthetic fixture verifies
-seed export and restore, both answer policies, cutoff, protected failure
-capture and owned cleanup. The registered PostgreSQL regressions cover seed
-identity, native state, migrations and sustained Remember intake. Record the
-tested source and image, seed pins and run receipts with any measured result.
+seed export and restore, both answer policies, answer worker saturation, phase
+timings across cutoff outcomes, protected failure capture and owned cleanup.
+The registered PostgreSQL regressions cover seed identity, native state,
+migrations and sustained Remember intake. Record the tested source and image,
+seed pins and run receipts with any measured result.

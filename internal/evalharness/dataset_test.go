@@ -67,7 +67,7 @@ func TestFixturePackValidatesWholeSourceAndRejectsTampering(t *testing.T) {
 	corpus, questions, err := LoadDataset(dataset, "../../tests/eval/fixtures")
 	require.NoError(t, err)
 	require.Len(t, corpus, 3)
-	require.Len(t, questions, 2)
+	require.Len(t, questions, 7)
 	require.Equal(t, "hotpotqa:row:0", corpus[0].SourceDocID)
 	require.Equal(t, "hotpotqa:0", corpus[1].SourceDocID)
 	require.Equal(t, "hotpotqa:row:2", corpus[2].SourceDocID)
