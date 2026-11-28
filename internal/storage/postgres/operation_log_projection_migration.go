@@ -141,7 +141,7 @@ func backfillOperationLogProjectionBatch(ctx context.Context, conn *sql.Conn) (c
 			if mismatch {
 				return errors.New("operation log filter projections differ from attrs after backfill")
 			}
-			_, err := tx.ExecContext(ctx, "UPDATE public.operation_log_projection_progress SET backfilled=true WHERE singleton")
+			_, err := tx.ExecContext(ctx, "UPDATE public.operation_log_projection_progress SET last_id=NULL, backfilled=true WHERE singleton")
 			complete = err == nil
 			return err
 		}

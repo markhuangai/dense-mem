@@ -85,8 +85,8 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 			for _, scale := range []int{100_000, retainedRows} {
 				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
-				require.NotContains(t, plan.indexConditions, operationLogInvocationColumnIndex, countQuery, planCacheMode, scale)
-				require.Greater(t, plan.rowsRemoved, float64(scale/2), countQuery, planCacheMode, scale)
+				require.NotContains(t, plan.indexConditions, operationLogInvocationColumnIndex, "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)
+				require.Greater(t, plan.rowsRemoved, float64(scale/2), "count=%t mode=%s scale=%d: %+v", countQuery, planCacheMode, scale, plan)
 			}
 		}
 	}
@@ -97,9 +97,9 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 			for _, scale := range []int{100_000, retainedRows} {
 				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
 				condition := plan.indexConditions[operationLogInvocationColumnIndex]
-				require.Contains(t, condition, "team_id =", countQuery, planCacheMode, scale)
-				require.Contains(t, condition, "invocation_id =", countQuery, planCacheMode, scale)
-				require.Less(t, plan.rowsRemoved, float64(10), countQuery, planCacheMode, scale)
+				require.Contains(t, condition, "team_id =", "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)
+				require.Contains(t, condition, "invocation_id =", "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)
+				require.Less(t, plan.rowsRemoved, float64(10), "count=%t mode=%s scale=%d: %+v", countQuery, planCacheMode, scale, plan)
 			}
 		}
 	}
@@ -173,7 +173,8 @@ func explainOperationLogFilter(t *testing.T, ctx context.Context, db *sql.DB, fi
 			result.indexConditions[name] = condition
 		}
 		if removed, ok := node["Rows Removed by Filter"].(float64); ok {
-			result.rowsRemoved += removed
+			loops, _ := node["Actual Loops"].(float64)
+			result.rowsRemoved += removed * loops
 		}
 		if plans, ok := node["Plans"].([]any); ok {
 			for _, child := range plans {
