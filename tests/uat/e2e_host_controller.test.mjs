@@ -1605,7 +1605,9 @@ function assertHostedScenarioWorkflows(production, reusable) {
   const scenario = workflowJob(reusable, "scenario");
   assert.equal(scenario["runs-on"], "ubuntu-latest");
   assert.equal(scenario["timeout-minutes"], "${{ inputs.timeout_minutes > 30 && 30 || inputs.timeout_minutes }}");
-  runStep(scenario, "scripts/e2e-host-controller.sh start");
+  const start = runStep(scenario, "scripts/e2e-host-controller.sh start");
+  assert.equal(start["timeout-minutes"], "${{ inputs.scenario == 'identity_cleanup' && 10 || 7 }}");
+  assert.match(runStep(scenario, "27 * 60").run, /SCENARIO_DEADLINE=/);
   runStep(scenario, "scripts/e2e-host-controller.sh run");
   assert.equal(runStep(scenario, "scripts/e2e-host-controller.sh stop").if, "always() && steps.stack.outputs.project != ''");
   assert.match(jobScripts(scenario), /stop-commands/);

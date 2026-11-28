@@ -183,6 +183,81 @@ test("Control palette opens an idle team and explains its empty telemetry window
   await expect(telemetry.getByRole("group", { name: "HTTP requests samples" })).toHaveCount(0);
 });
 
+test("Control reveals a clipped active team name at 320px", async ({ page, request }, testInfo) => {
+  const mobile = testInfo.project.name === "mobile";
+  const suffix = randomUUID().replaceAll("-", "");
+  const name = mobile
+    ? `${"ProductionNorthAmericaEastCustomerSupport".repeat(2).slice(0, 68)}${suffix}`
+    : `Production North America East Customer Support ${suffix}`;
+  const created = await request.post(`${controlURL}/control/api/teams`, {
+    headers: { Authorization: `Bearer ${controlToken}` }, data: { name },
+  });
+  expect(created.status()).toBe(201);
+  const { data: team } = await created.json() as { data: { id: string } };
+
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto(`${controlURL}/?section=teams&team_tab=overview&team_id=${team.id}`);
+  await page.getByLabel("Control token", { exact: true }).fill(controlToken);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+
+  const header = page.locator(".team-workspace-header");
+  const heading = header.getByRole("heading", { name, exact: true });
+  const badge = header.getByText("Active team", { exact: true });
+  const trigger = header.getByRole("button", { name: "Show full team name", exact: true });
+  const fullName = page.locator('[data-slot="tooltip-content"] > .team-workspace-full-name');
+  await expect(heading).toBeVisible();
+  await expect(badge).toBeVisible();
+  await expect(trigger).toBeVisible();
+  await expect(fullName).toBeHidden();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => innerWidth)).toBe(320);
+  expect(await heading.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  const workspace = await header.locator("..").boundingBox();
+  for (const item of [header, badge, trigger]) {
+    const bounds = await item.boundingBox();
+    expect(bounds!.x).toBeGreaterThanOrEqual(workspace!.x);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(workspace!.x + workspace!.width);
+  }
+
+  async function expectFullName() {
+    await expect(fullName).toHaveText(name);
+    await expect(fullName).toBeVisible();
+    await expect.poll(() => fullName.evaluate((element) => {
+      const tooltip = element.parentElement!.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const lines = [...text.getClientRects()];
+      return lines.length > 0 && lines.every((line) =>
+        line.left >= Math.max(0, tooltip.left) - 1 && line.right <= Math.min(innerWidth, tooltip.right) + 1 &&
+        line.top >= Math.max(0, tooltip.top) - 1 && line.bottom <= Math.min(innerHeight, tooltip.bottom) + 1);
+    })).toBe(true);
+  }
+
+  const heights = [await headerHeight(page)];
+  await trigger.focus();
+  await expect(trigger).toBeFocused();
+  await expectFullName();
+  await page.keyboard.press("Escape");
+  await expect(fullName).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  if (mobile) await trigger.tap();
+  else await trigger.hover();
+  await expectFullName();
+  expect(await headerHeight(page)).toBeCloseTo(heights[0]);
+  await page.keyboard.press("Escape");
+  await expect(fullName).toBeHidden();
+
+  for (const tab of ["Credentials", "Remember history", "Evidence conflicts", "Team settings"]) {
+    await navigate(page, tab);
+    await expect(page.locator(".mobile-navigation")).toBeHidden();
+    await expect(header.getByText(tab, { exact: true })).toBeVisible();
+    heights.push(await headerHeight(page));
+  }
+  expect(Math.max(...heights), "team header height").toBeLessThanOrEqual(125);
+  expect(Math.max(...heights) - Math.min(...heights), "team header height variation").toBeLessThanOrEqual(8);
+});
+
 async function pickTheme(page: Page, theme: "Light" | "Dark") {
   const trigger = page.getByRole("button", { name: "Choose theme", exact: true });
   await trigger.click();

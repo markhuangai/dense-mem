@@ -3,7 +3,7 @@ import { Activity, CheckCircle2, Moon, Network, Users } from "lucide-react";
 import { ControlApi, Credential, Team } from "../api";
 import type { TelemetrySnapshot, TelemetryWindowKey } from "../telemetry/types";
 import { useVisiblePolling } from "../telemetry/useVisiblePolling";
-import { SectionHeading, SummaryCard } from "../ui/components";
+import { InfoTooltip, SectionHeading, SummaryCard } from "../ui/components";
 import { TelemetryChart, useLaserIndicator } from "../ui/motion";
 import { credentialPermissionLabel, credentialRoleLabel, formatDate, shortId } from "./utils";
 
@@ -14,7 +14,14 @@ type TeamTelemetry = { teamID: string; window: TelemetryWindowKey; snapshot: Tel
 export function TeamWorkspaceShell({ team, activeTab, children }: { team: Team; activeTab: TeamWorkspaceTab; children: ReactNode }) {
   const labels: Record<TeamWorkspaceTab, string> = { overview: "Overview", credentials: "Credentials", "remember-attempts": "Remember history", "evidence-conflicts":"Evidence conflicts", settings: "Team settings" };
   return <section className="team-workspace">
-    <header className="team-workspace-header"><SectionHeading title={team.name} subtitle={labels[activeTab]} meta={<span className="status-pill neutral">Active team</span>} /></header>
+    <header className="team-workspace-header">
+      <SectionHeading title={team.name} subtitle={labels[activeTab]} meta={<>
+        <span className="status-pill neutral">Active team</span>
+        <InfoTooltip key={team.id} label="Show full team name">
+          <span className="team-workspace-full-name">{team.name}</span>
+        </InfoTooltip>
+      </>} />
+    </header>
     <div className="team-workspace-body">{children}</div>
   </section>;
 }
