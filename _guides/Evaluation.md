@@ -45,8 +45,10 @@ citations and canonical source mappings.
 
 Use `mode=fixtures` in **Run evaluation** on `main`, or `evaluation=fixtures`
 in **Production image E2E** on the validated own-PR branch. The hosted fixture
-builds one synthetic seed, boots it, and scores four answers. It exercises
-cutoff, protected log capture, and cleanup with a deterministic provider.
+builds and boots one synthetic seed and scores both answer policies with a
+deterministic provider. It exercises cutoff, protected log capture, and
+cleanup. See the [repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#delivery-and-acceptance)
+for the fixture size and covered regressions.
 
 ## Matched Campaign And Comparison
 
