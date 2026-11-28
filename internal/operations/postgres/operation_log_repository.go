@@ -187,8 +187,18 @@ func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
 		}
 	}
 	switch filter.Severity {
-	case "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL":
-		predicates = append(predicates, "severity = '"+filter.Severity+"'")
+	case "TRACE":
+		predicates = append(predicates, "severity = 'TRACE'")
+	case "DEBUG":
+		predicates = append(predicates, "severity = 'DEBUG'")
+	case "INFO":
+		predicates = append(predicates, "severity = 'INFO'")
+	case "WARN":
+		predicates = append(predicates, "severity = 'WARN'")
+	case "ERROR":
+		predicates = append(predicates, "severity = 'ERROR'")
+	case "FATAL":
+		predicates = append(predicates, "severity = 'FATAL'")
 	default:
 		equal("severity", filter.Severity)
 	}

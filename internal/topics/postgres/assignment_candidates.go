@@ -352,7 +352,9 @@ func (s *Store) hydrateAssignmentViews(tx *gorm.DB, fence scope, ids []string, v
 		return err
 	}
 	for _, view := range views {
-		viewsByID[view.ID] = view
+		if view.Current {
+			viewsByID[view.ID] = view
+		}
 	}
 	return nil
 }

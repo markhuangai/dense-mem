@@ -174,6 +174,11 @@ func TestOperationLogRepositoryUsesDirectTeamInvocationPredicates(t *testing.T) 
 }
 
 func TestOperationLogRepositoryBindsOnlySelectedFilters(t *testing.T) {
+	for _, severity := range []string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"} {
+		where, args := buildOperationLogWhere(domain.OperationLogFilter{Severity: severity})
+		require.Equal(t, " WHERE severity = '"+severity+"'", where)
+		require.Empty(t, args)
+	}
 	for _, test := range []struct {
 		name   string
 		filter domain.OperationLogFilter

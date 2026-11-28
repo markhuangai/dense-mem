@@ -79,11 +79,26 @@ func TestTopicEmbeddingBackfillRevisionAndScopeFences(t *testing.T) {
 func TestTopicHybridSearchSkipsStaleCandidates(t *testing.T) {
 	f := newOrganizationFixture(t)
 	current := seedStaleVocabulary(t, f, 20, 1)[0]
-	scope := assignment.Scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation, OperationID: uuid.NewString()}
-	result, err := f.store.ReadAssignmentCandidates(context.Background(), scope, assignment.Slice{Text: "PostgreSQL relational storage"})
+	inputScope := assignment.Scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation, OperationID: uuid.NewString()}
+	input := assignment.Slice{Text: "PostgreSQL relational storage"}
+	result, err := f.store.ReadAssignmentCandidates(t.Context(), inputScope, input)
 	require.NoError(t, err)
 	require.Len(t, result.Topics, 1)
 	require.Equal(t, current.ID, result.Topics[0].ID)
+	require.NoError(t, f.store.withScope(t.Context(), f.team, true, func(tx *gorm.DB, fence scope) error {
+		cache := make(map[string]topic.RecordView)
+		ids, _, err := f.store.assignmentLexicalCandidates(tx, fence, "", input.Text, cache)
+		require.NoError(t, err)
+		require.Equal(t, []string{current.ID}, ids)
+		require.Len(t, cache, 21)
+		require.True(t, cache[current.ID].Current)
+		for id, view := range cache {
+			if id != current.ID {
+				require.Equal(t, topic.RecordView{}, view)
+			}
+		}
+		return nil
+	}))
 
 	t.Run("vector shortlist refills after stale results", func(t *testing.T) {
 		f := newOrganizationFixture(t)
