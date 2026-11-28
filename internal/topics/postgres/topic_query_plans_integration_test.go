@@ -278,6 +278,10 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 					}}}
 					err := store.PublishAssignmentsTx(t.Context(), tx, topicAssignmentScope(f), items)
 					require.ErrorIs(t, err, assignment.ErrStale)
+					probeTopicUpdateLock(t, f, "topics", "topic_id", retired.ID, true)
+					probeTopicUpdateLock(t, f, "topics", "topic_id", selected.ID, len(proposals) > 0)
+					probeTopicUpdateLock(t, f, "topic_record_heads", "record_id", selected.ID, false)
+					probeTopicUpdateLock(t, other, "topics", "topic_id", foreign.ID, false)
 					statement := recorder.one(t, "FOR SHARE OF target")
 					plan := explainTopicStatement(t, tx, statement)
 					require.True(t, plan.any(func(node topicExplainNode) bool { return node.Type == "LockRows" }))
@@ -287,10 +291,6 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 						require.True(t, plan.usesIndex("topics_pkey"), "publication lock plan: %+v", plan)
 						require.NotContains(t, statement.query, "topic_record_heads")
 					}
-					probeTopicUpdateLock(t, f, "topics", "topic_id", retired.ID, true)
-					probeTopicUpdateLock(t, f, "topics", "topic_id", selected.ID, len(proposals) > 0)
-					probeTopicUpdateLock(t, f, "topic_record_heads", "record_id", selected.ID, false)
-					probeTopicUpdateLock(t, other, "topics", "topic_id", foreign.ID, false)
 					return nil
 				}))
 			}

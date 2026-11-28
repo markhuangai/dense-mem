@@ -140,8 +140,7 @@ func (s *Store) PublishAssignmentsTx(ctx context.Context, tx *gorm.DB, input ass
 			WHERE ` + targetScope + ` ORDER BY target.topic_id FOR SHARE OF target`
 			args = append(args, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(proposalNames), fence.TeamID, fence.SpaceID, fence.Generation)
 		}
-		var locked []string
-		if err := tx.Raw(query, args...).Scan(&locked).Error; err != nil {
+		if err := tx.Exec(query, args...).Error; err != nil {
 			return err
 		}
 	}
