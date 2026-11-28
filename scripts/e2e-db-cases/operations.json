@@ -45,6 +45,13 @@
       "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
     },
     {
+      "id": "repository/TestOperationLogRepositoryDynamicFiltersUseIndexes",
+      "package": "./internal/operations/postgres",
+      "run": "^TestOperationLogRepositoryDynamicFiltersUseIndexes$",
+      "phase": "precheck",
+      "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
+    },
+    {
       "id": "repository/TestUsageMetricsSnapshotLabelsSSOOwnershipAlias",
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsSnapshotLabelsSSOOwnershipAlias$",

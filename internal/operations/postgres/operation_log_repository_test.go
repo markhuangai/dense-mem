@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
@@ -112,8 +113,8 @@ func TestOperationLogRepositoryAppendsListsAndPrunes(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO operation_logs")).WithArgs(
 		sqlmock.AnyArg(), now, "WARN", 30, "warning", "test", teamID.String(), profileID.String(), "corr", "", "{}",
 	).WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*)")).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT\n\t\t\t\tid::text")).WillReturnRows(sqlmock.NewRows([]string{
+	mock.ExpectQuery(`^SELECT count\(\*\) FROM operation_logs$`).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+	mock.ExpectQuery(`^SELECT id::text,.*FROM operation_logs ORDER BY timestamp DESC, id DESC LIMIT \$1 OFFSET \$2$`).WithArgs(1, 0).WillReturnRows(sqlmock.NewRows([]string{
 		"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
 	}).AddRow(uuid.New().String(), now, "WARN", 30, "warning", "test", teamID.String(), profileID.String(), "corr", "", []byte(`{"reference_type":"test"}`)))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM operation_logs WHERE timestamp < $1")).WithArgs(now).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -141,10 +142,13 @@ func TestOperationLogRepositoryAppliesRememberIdentityFilters(t *testing.T) {
 		CorrelationID: "corr-1", InvocationID: "invocation-1", RequestHash: "hash-1", AttemptID: "attempt-1",
 		Classification: "replay", Retryable: &retryable, Limit: 7, Offset: 14,
 	}
-	args := []driver.Value{"", "", nil, "corr-1", "invocation-1", "hash-1", "attempt-1", "replay", "true", "", "", nil, nil}
-	filterPattern := `(?s)SELECT count\(\*\).*attrs ->> 'invocation_id'.*attrs ->> 'request_hash'.*attrs ->> 'submission_id'.*attrs ->> 'classification'.*attrs ->> 'retryable'`
+	args := []driver.Value{"corr-1", "invocation-1", "hash-1", "attempt-1", "replay", "true"}
+	where := " WHERE correlation_id = $1 AND attrs ->> 'invocation_id' = $2 AND attrs ->> 'request_hash' = $3" +
+		" AND (attrs ->> 'submission_id' = $4 OR attrs ->> 'attempt_id' = $4 OR attrs ->> 'canonical_attempt_id' = $4)" +
+		" AND attrs ->> 'classification' = $5 AND attrs ->> 'retryable' = $6"
+	filterPattern := "^" + regexp.QuoteMeta("SELECT count(*) FROM operation_logs"+where) + "$"
 	mock.ExpectQuery(filterPattern).WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	rowsPattern := `(?s)SELECT\s+id::text.*attrs ->> 'invocation_id'.*attrs ->> 'request_hash'.*attrs ->> 'submission_id'.*attrs ->> 'classification'.*attrs ->> 'retryable'`
+	rowsPattern := `^SELECT id::text,.*` + regexp.QuoteMeta("FROM operation_logs"+where+" ORDER BY timestamp DESC, id DESC LIMIT $7 OFFSET $8") + "$"
 	mock.ExpectQuery(rowsPattern).WithArgs(append(args, driver.Value(7), driver.Value(14))...).WillReturnRows(sqlmock.NewRows([]string{
 		"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
 	}))
@@ -164,11 +168,51 @@ func TestOperationLogRepositoryUsesDirectTeamInvocationPredicates(t *testing.T) 
 		Limit:        10,
 	})
 
-	where := operationLogWhereClause(filter)
-	require.Contains(t, where, "team_id = $3::uuid")
-	require.Contains(t, where, "attrs ->> 'invocation_id' = $5")
-	require.NotContains(t, where, "$3::uuid IS NULL OR team_id = $3::uuid")
-	require.NotContains(t, where, "$5 = '' OR attrs ->> 'invocation_id' = $5")
+	where, args := buildOperationLogWhere(filter)
+	require.Equal(t, " WHERE team_id = $1::uuid AND attrs ->> 'invocation_id' = $2", where)
+	require.Equal(t, []any{teamID.String(), filter.InvocationID}, args)
+}
+
+func TestOperationLogRepositoryBindsOnlySelectedFilters(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		filter domain.OperationLogFilter
+		where  string
+		args   []driver.Value
+	}{
+		{
+			name: "only severity", filter: domain.OperationLogFilter{Severity: " warn "},
+			where: " WHERE severity = $1", args: []driver.Value{"WARN"},
+		},
+		{
+			name: "only reference ID", filter: domain.OperationLogFilter{ReferenceID: "ref"},
+			where: " WHERE attrs ->> 'reference_id' = $1", args: []driver.Value{"ref"},
+		},
+		{
+			name: "both reference keys", filter: domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "fixture?'reference"},
+			where: " WHERE attrs ? 'reference_type' AND attrs ? 'reference_id' AND attrs ->> 'reference_type' = $1 AND attrs ->> 'reference_id' = $2",
+			args:  []driver.Value{"topic_run", "fixture?'reference"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sqlDB, mock, db := newOperationsMockDB(t)
+			defer sqlDB.Close()
+
+			mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT count(*) FROM operation_logs"+test.where) + "$").
+				WithArgs(test.args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(5)))
+			filterCount := len(test.args)
+			pageEnd := fmt.Sprintf(" ORDER BY timestamp DESC, id DESC LIMIT $%d OFFSET $%d", filterCount+1, filterCount+2)
+			mock.ExpectQuery(`^SELECT id::text,.*` + regexp.QuoteMeta("FROM operation_logs"+test.where+pageEnd) + "$").
+				WithArgs(append(test.args, 3, 1)...).WillReturnRows(sqlmock.NewRows([]string{
+				"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
+			}))
+			test.filter.Limit, test.filter.Offset = 3, 1
+			page, err := NewOperationLogRepository(db, passthroughRLS{}).List(t.Context(), test.filter)
+			require.NoError(t, err)
+			require.EqualValues(t, 5, page.Total)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestOperationLogRepositoryHelpersNormalizeFiltersAndValues(t *testing.T) {

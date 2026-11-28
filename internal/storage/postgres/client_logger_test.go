@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
@@ -116,6 +118,50 @@ func TestGORMLoggerRoutesStructuredQueriesThroughRoot(t *testing.T) {
 	}
 	if sink.records[0].Message != "slow postgres query" {
 		t.Fatalf("message = %q, want slow postgres query", sink.records[0].Message)
+	}
+}
+
+func TestGORMLoggerSinkSuppressionKeepsOnlyContextualConsoleWarningsAndErrors(t *testing.T) {
+	for _, contextual := range []bool{true, false} {
+		t.Run(fmt.Sprintf("contextual=%t", contextual), func(t *testing.T) {
+			var console bytes.Buffer
+			root := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &console)
+			sink := &recordingPostgresLogSink{}
+			require.NoError(t, root.AttachSink(sink))
+			var provider observability.LogProvider = root
+			if !contextual {
+				provider = struct{ observability.LogProvider }{root}
+			}
+			logger := newGORMLoggerWithRoot(provider, time.Minute)
+			ctx := observability.WithSinkSuppressed(t.Context())
+			const query = "SELECT count(*) FROM operation_logs WHERE team_id = $1"
+			statement := func() (string, int64) { return query, 1 }
+			logger.Trace(ctx, time.Now(), statement, nil)
+			logger.Trace(ctx, time.Now().Add(-2*time.Minute), statement, nil)
+			logger.Trace(ctx, time.Now(), statement, &pgconn.PgError{Code: "57014", Message: "private query detail"})
+
+			require.Empty(t, sink.records)
+			if !contextual {
+				require.Empty(t, console.String())
+				return
+			}
+			require.NotContains(t, console.String(), "private query detail")
+			lines := bytes.Split(bytes.TrimSpace(console.Bytes()), []byte{'\n'})
+			require.Len(t, lines, 2)
+			var warn, failure map[string]any
+			require.NoError(t, json.Unmarshal(lines[0], &warn))
+			require.NoError(t, json.Unmarshal(lines[1], &failure))
+			require.Equal(t, "WARN", warn["level"])
+			require.Equal(t, "slow postgres query", warn["msg"])
+			require.Equal(t, "ERROR", failure["level"])
+			require.Equal(t, "postgres query", failure["msg"])
+			require.Contains(t, failure["error"], "SQLSTATE 57014")
+			for _, fields := range []map[string]any{warn, failure} {
+				require.Equal(t, query, fields["sql"])
+				require.EqualValues(t, 1, fields["rows"])
+				require.GreaterOrEqual(t, fields["duration_ms"], float64(0))
+			}
+		})
 	}
 }
 

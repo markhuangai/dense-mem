@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
@@ -58,7 +59,8 @@ func (s *Store) assignmentCandidatesWithVector(tx *gorm.DB, fence scope, input a
 	stats.VectorUnavailable = vector == ""
 	_, words := topic.VocabularyQuery([]topic.SourceSnapshot{{State: map[string]string{"content": input.Text}}})
 	query := topic.LooseVocabularyQuery(words)
-	lexical, missing, err := s.assignmentLexicalCandidates(tx, fence, active.ID, query)
+	viewsByID := make(map[string]topic.RecordView)
+	lexical, missing, err := s.assignmentLexicalCandidates(tx, fence, active.ID, query, viewsByID)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -66,7 +68,7 @@ func (s *Store) assignmentCandidatesWithVector(tx *gorm.DB, fence scope, input a
 	stats.FullTextCount = len(lexical)
 	var semantic []string
 	if vector != "" {
-		semantic, err = s.assignmentVectorCandidates(tx, fence, active, vector)
+		semantic, err = s.assignmentVectorCandidatesWithViews(tx, fence, active, vector, viewsByID)
 		if err != nil {
 			return nil, stats, err
 		}
@@ -110,26 +112,15 @@ func (s *Store) assignmentCandidatesWithVector(tx *gorm.DB, fence scope, input a
 		}
 		return ordered[i].id < ordered[j].id
 	})
-	if len(ids) == 0 {
+	if len(ordered) == 0 {
 		return nil, stats, nil
 	}
-	heads, err := loadHeads(tx, fence, ids, nil)
-	if err != nil {
-		return nil, stats, err
-	}
-	records := make([]topic.Record, 0, len(ordered))
-	for _, candidate := range ordered {
-		if record, exists := heads[candidate.id]; exists && !record.Retired {
-			records = append(records, record)
-		}
-	}
-	views, err := s.organizationViews(tx, fence, records)
-	if err != nil {
+	if err := s.hydrateAssignmentViews(tx, fence, ids, viewsByID); err != nil {
 		return nil, stats, err
 	}
 	result := make([]topic.RecordView, 0, assignment.MaxTopics)
-	for _, view := range views {
-		if view.Current {
+	for _, candidate := range ordered {
+		if view := viewsByID[candidate.id]; view.Current {
 			result = append(result, view)
 			if len(result) == assignment.MaxTopics {
 				break
@@ -139,7 +130,10 @@ func (s *Store) assignmentCandidatesWithVector(tx *gorm.DB, fence scope, input a
 	return result, stats, nil
 }
 
-func (s *Store) assignmentLexicalCandidates(tx *gorm.DB, fence scope, contractID, query string) ([]string, int, error) {
+func (s *Store) assignmentLexicalCandidates(tx *gorm.DB, fence scope, contractID, query string, viewsByID map[string]topic.RecordView) ([]string, int, error) {
+	if query == "" {
+		return nil, 0, nil
+	}
 	type candidate struct {
 		id      string
 		missing bool
@@ -149,16 +143,22 @@ func (s *Store) assignmentLexicalCandidates(tx *gorm.DB, fence scope, contractID
 	// Check freshness before consuming shortlist slots so stale history cannot hide current Topics.
 	for offset := 0; len(result) < assignment.MaxTopics; {
 		limit := min(assignment.MaxTopics, topic.MaxDependencyRecords-offset+1)
-		rows, err := tx.Raw(`SELECT current.topic_id::text,NOT EXISTS (
+		rows, err := tx.Raw(`WITH q AS MATERIALIZED (SELECT websearch_to_tsquery('simple',?) AS term),
+			ranked AS MATERIALIZED (
+				SELECT current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version,
+					ts_rank_cd(current.search_tsv,q.term) AS rank
+				FROM topics AS current CROSS JOIN q
+				WHERE current.team_id=?::uuid AND current.shared_space_id=?::uuid AND current.space_generation=?
+				AND NOT current.retired AND current.search_tsv @@ q.term
+				ORDER BY rank DESC,current.topic_id LIMIT ? OFFSET ?
+			)
+			SELECT ranked.topic_id::text,NOT EXISTS (
 			SELECT 1 FROM topic_embeddings AS embedding WHERE
 			(embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id)=
-			(current.team_id,current.shared_space_id,current.space_generation,current.topic_id)
-			AND embedding.embedding_contract_id=NULLIF(?,'')::uuid AND embedding.topic_version=current.definition_version)
-			FROM topics AS current
-			WHERE current.team_id=?::uuid AND current.shared_space_id=?::uuid AND current.space_generation=?
-			AND NOT current.retired AND current.search_tsv @@ websearch_to_tsquery('simple',?)
-			ORDER BY ts_rank_cd(current.search_tsv,websearch_to_tsquery('simple',?)) DESC,current.topic_id LIMIT ? OFFSET ?`,
-			contractID, fence.TeamID, fence.SpaceID, fence.Generation, query, query, limit, offset).Rows()
+			(ranked.team_id,ranked.shared_space_id,ranked.space_generation,ranked.topic_id)
+			AND embedding.embedding_contract_id=NULLIF(?,'')::uuid AND embedding.topic_version=ranked.definition_version)
+			FROM ranked ORDER BY ranked.rank DESC,ranked.topic_id`,
+			query, fence.TeamID, fence.SpaceID, fence.Generation, limit, offset, contractID).Rows()
 		if err != nil {
 			return nil, 0, err
 		}
@@ -182,26 +182,11 @@ func (s *Store) assignmentLexicalCandidates(tx *gorm.DB, fence scope, contractID
 		if offset+len(page) > topic.MaxDependencyRecords {
 			return nil, 0, topic.ErrContextBound
 		}
-		heads, err := loadHeads(tx, fence, ids, nil)
-		if err != nil {
+		if err := s.hydrateAssignmentViews(tx, fence, ids, viewsByID); err != nil {
 			return nil, 0, err
 		}
-		records := make([]topic.Record, 0, len(page))
 		for _, item := range page {
-			if record, ok := heads[item.id]; ok && !record.Retired {
-				records = append(records, record)
-			}
-		}
-		views, err := s.organizationViews(tx, fence, records)
-		if err != nil {
-			return nil, 0, err
-		}
-		current := make(map[string]bool, len(views))
-		for _, view := range views {
-			current[view.ID] = view.Current
-		}
-		for _, item := range page {
-			if current[item.id] {
+			if viewsByID[item.id].Current {
 				result = append(result, item.id)
 				if item.missing {
 					unembedded++
@@ -259,6 +244,14 @@ func assignmentEvidenceVector(tx *gorm.DB, fence scope, input assignment.Slice, 
 }
 
 func (s *Store) assignmentVectorCandidates(tx *gorm.DB, fence scope, active assignmentSearchContract, vector string) ([]string, error) {
+	return s.assignmentVectorCandidatesWithViews(tx, fence, active, vector, make(map[string]topic.RecordView))
+}
+
+func (s *Store) assignmentVectorCandidatesWithViews(tx *gorm.DB, fence scope, active assignmentSearchContract, vector string, viewsByID map[string]topic.RecordView) ([]string, error) {
+	contractID, err := uuid.Parse(active.ID)
+	if err != nil {
+		return nil, fmt.Errorf("topic assignment embedding contract ID is invalid: %w", err)
+	}
 	if active.Dimensions < 1 || active.Dimensions > domain.MaxEmbeddingDimensions {
 		return nil, errors.New("topic assignment search dimensions are invalid")
 	}
@@ -277,7 +270,7 @@ func (s *Store) assignmentVectorCandidates(tx *gorm.DB, fence scope, active assi
 	case string(domain.VectorIndexBinaryHNSW):
 		distance = fmt.Sprintf("binary_quantize(e.embedding)::bit(%d) <~> binary_quantize(?::vector)::bit(%d)", active.Dimensions, active.Dimensions)
 	case string(domain.VectorIndexExact):
-		distance = "e.embedding <=> ?::vector"
+		distance = "e.embedding <=> ?::vector,e.topic_id"
 	default:
 		return nil, fmt.Errorf("unsupported topic vector strategy %q", active.Strategy)
 	}
@@ -290,15 +283,16 @@ func (s *Store) assignmentVectorCandidates(tx *gorm.DB, fence scope, active assi
 			return nil, err
 		}
 	}
-	query := `WITH nearest AS MATERIALIZED (
+	query := fmt.Sprintf(`WITH nearest AS MATERIALIZED (
 		SELECT e.topic_id,e.embedding FROM topic_embeddings AS e JOIN topics AS current
 		USING(team_id,shared_space_id,space_generation,topic_id)
 		WHERE e.team_id=?::uuid AND e.shared_space_id=?::uuid AND e.space_generation=?
-		AND e.embedding_contract_id=?::uuid AND e.embedding_dimensions=? AND e.embedding IS NOT NULL
+		AND e.embedding_contract_id=%s::uuid AND e.embedding_dimensions=%d AND e.embedding IS NOT NULL
 		AND e.topic_version=current.definition_version AND NOT current.retired
-		ORDER BY ` + distance + `,e.topic_id LIMIT ?
-	) SELECT topic_id::text FROM nearest ORDER BY embedding <=> ?::vector,topic_id LIMIT ?`
-	rows, err := tx.Raw(query, fence.TeamID, fence.SpaceID, fence.Generation, active.ID, active.Dimensions, vector, limit, vector, limit).Rows()
+		ORDER BY %s LIMIT %d
+	) SELECT topic_id::text FROM nearest ORDER BY embedding <=> ?::vector,topic_id LIMIT %d`,
+		pq.QuoteLiteral(contractID.String()), active.Dimensions, distance, limit, limit)
+	rows, err := tx.Raw(query, fence.TeamID, fence.SpaceID, fence.Generation, vector, vector).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -314,28 +308,51 @@ func (s *Store) assignmentVectorCandidates(tx *gorm.DB, fence scope, active assi
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	heads, err := loadHeads(tx, fence, ids, nil)
-	if err != nil {
-		return nil, err
-	}
-	records := make([]topic.Record, 0, len(ids))
-	for _, id := range ids {
-		if record, ok := heads[id]; ok && !record.Retired {
-			records = append(records, record)
-		}
-	}
-	views, err := s.organizationViews(tx, fence, records)
-	if err != nil {
-		return nil, err
-	}
 	result := make([]string, 0, assignment.MaxTopics)
-	for _, view := range views {
-		if view.Current {
-			result = append(result, view.ID)
-			if len(result) == assignment.MaxTopics {
-				break
+	for offset := 0; offset < len(ids); offset += assignment.MaxTopics {
+		page := ids[offset:min(offset+assignment.MaxTopics, len(ids))]
+		if err := s.hydrateAssignmentViews(tx, fence, page, viewsByID); err != nil {
+			return nil, err
+		}
+		for _, id := range page {
+			if viewsByID[id].Current {
+				result = append(result, id)
+				if len(result) == assignment.MaxTopics {
+					return result, nil
+				}
 			}
 		}
 	}
 	return result, nil
+}
+
+func (s *Store) hydrateAssignmentViews(tx *gorm.DB, fence scope, ids []string, viewsByID map[string]topic.RecordView) error {
+	var missing []string
+	for _, id := range ids {
+		if _, evaluated := viewsByID[id]; !evaluated {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	heads, err := loadHeads(tx, fence, missing, nil)
+	if err != nil {
+		return err
+	}
+	records := make([]topic.Record, 0, len(heads))
+	for _, id := range missing {
+		if record, exists := heads[id]; exists && !record.Retired {
+			records = append(records, record)
+		}
+		viewsByID[id] = topic.RecordView{}
+	}
+	views, err := s.organizationViewsWithHeads(tx, fence, records, heads)
+	if err != nil {
+		return err
+	}
+	for _, view := range views {
+		viewsByID[view.ID] = view
+	}
+	return nil
 }
