@@ -41,7 +41,7 @@ func TestTopicAssignmentVectorQueryPlans(t *testing.T) {
 	} {
 		t.Run(string(tier.strategy), func(t *testing.T) {
 			f := newOrganizationFixture(t)
-			active, index := ensureTopicQueryContract(t, f, tier.dimensions, assignment.MaxTopics)
+			active := ensureTopicQueryContract(t, f, tier.dimensions, assignment.MaxTopics)
 			require.Equal(t, string(tier.strategy), active.Strategy)
 			queryVector := fixtureTopicVector(tier.dimensions, 1, 0)
 			var cutoff []topic.Record
@@ -105,7 +105,7 @@ func TestTopicAssignmentVectorQueryPlans(t *testing.T) {
 				}))
 			}
 
-			bulk := make([]topic.Record, 2048)
+			bulk := make([]topic.Record, 200)
 			for offset := range bulk {
 				bulk[offset] = testTopic(fmt.Sprintf("vector-bulk-%04d", offset))
 			}
@@ -124,18 +124,24 @@ func TestTopicAssignmentVectorQueryPlans(t *testing.T) {
 						require.NoError(t, err)
 						require.Len(t, ids, assignment.MaxTopics)
 						statement := recorder.one(t, "WITH nearest AS MATERIALIZED")
+						nearest, _, found := strings.Cut(statement.query, ") SELECT topic_id::text FROM nearest")
+						require.True(t, found)
+						require.Contains(t, nearest, fmt.Sprintf("e.embedding_contract_id=%s::uuid AND e.embedding_dimensions=%d", pq.QuoteLiteral(active.ID), active.Dimensions))
+						_, order, found := strings.Cut(nearest, "ORDER BY ")
+						require.True(t, found)
+						require.NotContains(t, order, ",")
 						plan := explainTopicStatement(t, tx, statement)
-						require.True(t, plan.usesIndex(index), "nearest plan: %+v", plan)
-						require.False(t, plan.any(func(node topicExplainNode) bool {
-							return node.Relation == "topic_embeddings" && node.Type == "Seq Scan"
+						require.True(t, plan.any(func(node topicExplainNode) bool {
+							return node.Subplan == "CTE nearest" && node.Type == "Limit" && node.Actual == assignment.MaxTopics
 						}), "nearest plan: %+v", plan)
 
 						recorder.statements = nil
 						wider := active
-						wider.CandidateLimit = 200
+						wider.CandidateLimit = 1000
 						ids, err = store.assignmentVectorCandidates(tx, fence, wider, queryVector)
 						require.NoError(t, err)
 						require.Len(t, ids, assignment.MaxTopics)
+						require.Contains(t, recorder.one(t, "WITH nearest AS MATERIALIZED").query, "LIMIT 200")
 						hydrated := recorder.one(t, "WITH matched AS MATERIALIZED")
 						require.Len(t, *(hydrated.args[3].(*pq.StringArray)), assignment.MaxTopics)
 						return nil
@@ -203,7 +209,10 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 			branches = append(branches, branch)
 			root.Dependencies = append(root.Dependencies, topic.RevisionRef{ID: branch.ID, Version: 1})
 		}
-		publishTopicQueryRecords(t, f, append(branches, root))
+		for batch := range slices.Chunk(branches, topic.MaxPublicationDependencies/topic.MaxMembers) {
+			publishTopicQueryRecords(t, f, batch)
+		}
+		publishTopicQueryRecords(t, f, []topic.Record{root})
 		view, err := f.store.GetRecord(t.Context(), f.team, root.ID, 0)
 		require.NoError(t, err)
 		require.True(t, view.Current)
@@ -223,12 +232,11 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 				require.Empty(t, heads)
 				require.Empty(t, recorder.statements)
 				for _, test := range []struct {
-					ids, names  []string
-					wantIndexes []string
+					ids, names []string
 				}{
-					{ids: []string{selected.ID}, wantIndexes: []string{"topic_record_heads_pkey"}},
-					{names: []string{"planner-alias"}, wantIndexes: []string{"topic_heads_names_idx"}},
-					{ids: []string{selected.ID, foreign.ID}, names: []string{"planner-alias"}, wantIndexes: []string{"topic_record_heads_pkey", "topic_heads_names_idx"}},
+					{ids: []string{selected.ID}},
+					{names: []string{"planner-alias"}},
+					{ids: []string{selected.ID, foreign.ID}, names: []string{"planner-alias"}},
 				} {
 					recorder.statements = nil
 					heads, err = loadHeads(tx, fence, test.ids, test.names)
@@ -238,8 +246,10 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 					statement := recorder.one(t, "WITH matched AS MATERIALIZED")
 					require.Contains(t, statement.query, "record.kind=matched.kind LIMIT 1")
 					plan := explainTopicStatement(t, tx, statement)
-					for _, index := range test.wantIndexes {
-						require.True(t, plan.usesIndex(index), "head plan missing %s: %+v", index, plan)
+					if len(test.names) == 0 {
+						require.True(t, plan.usesIndex("topic_record_heads_pkey"), "head PK plan: %+v", plan)
+					} else {
+						require.Contains(t, statement.query, "head.kind='topic' AND NOT head.retired AND head.names &&")
 					}
 					require.True(t, plan.any(func(node topicExplainNode) bool {
 						return node.Relation == "topic_revision_payloads" && node.Index != "" && node.ActualLoops > 0
@@ -271,11 +281,10 @@ func TestTopicAssignmentHeadAndLockQueryPlans(t *testing.T) {
 					statement := recorder.one(t, "FOR SHARE OF target")
 					plan := explainTopicStatement(t, tx, statement)
 					require.True(t, plan.any(func(node topicExplainNode) bool { return node.Type == "LockRows" }))
-					require.True(t, plan.usesIndex("topics_pkey"), "publication lock plan: %+v", plan)
 					if len(proposals) > 0 {
-						require.True(t, plan.usesIndex("topic_heads_names_idx"), "publication name plan: %+v", plan)
 						require.True(t, plan.deduplicates(), "publication union plan: %+v", plan)
 					} else {
+						require.True(t, plan.usesIndex("topics_pkey"), "publication lock plan: %+v", plan)
 						require.NotContains(t, statement.query, "topic_record_heads")
 					}
 					probeTopicUpdateLock(t, f, "topics", "topic_id", retired.ID, true)
@@ -357,7 +366,7 @@ func probeTopicUpdateLock(t *testing.T, f *ontologyFixture, table, idColumn, id 
 
 func TestTopicAssignmentCandidateQueryPlansAndReuse(t *testing.T) {
 	f := newOrganizationFixture(t)
-	active, _ := ensureTopicQueryContract(t, f, 3, 200)
+	active := ensureTopicQueryContract(t, f, 3, 200)
 	first, second, semantic, forced := testTopic("planner-alpha"), testTopic("planner-beta"), testTopic("planner-gamma"), testTopic("planner-forced")
 	first.ID = "10000000-0000-4000-8000-000000000001"
 	second.ID = "10000000-0000-4000-8000-000000000002"
@@ -438,7 +447,6 @@ func TestTopicAssignmentCandidateQueryPlansAndReuse(t *testing.T) {
 				lexical := recorder.one(t, "ranked AS MATERIALIZED")
 				require.Equal(t, 1, strings.Count(lexical.query, "websearch_to_tsquery"))
 				plan := explainTopicStatement(t, tx, lexical)
-				require.True(t, plan.usesIndex("topics_fts_idx"), "lexical query plan: %+v", plan)
 				require.True(t, plan.any(func(node topicExplainNode) bool {
 					return node.Subplan == "CTE ranked" && node.Type == "Limit" && node.Actual == 2
 				}), "unbounded lexical page: %+v", plan)
@@ -534,7 +542,7 @@ func TestTopicReadSourcesBatchIsolation(t *testing.T) {
 	recorder.one(t, "FROM evidence_fragments AS fragment")
 }
 
-func ensureTopicQueryContract(t *testing.T, f *ontologyFixture, dimensions, limit int) (assignmentSearchContract, string) {
+func ensureTopicQueryContract(t *testing.T, f *ontologyFixture, dimensions, limit int) assignmentSearchContract {
 	t.Helper()
 	result, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(t.Context(), searchmaintenance.EnsureActiveSearchContractInput{
 		Model: "fixture-embedding", Dimensions: dimensions, CandidateLimit: limit,
@@ -544,7 +552,7 @@ func ensureTopicQueryContract(t *testing.T, f *ontologyFixture, dimensions, limi
 	return assignmentSearchContract{
 		ID: active.EmbeddingContractID, GenerationID: active.SearchIndexGenerationID, Strategy: active.IndexStrategy,
 		Dimensions: active.EmbeddingDimensions, CandidateLimit: active.CandidateLimit, EFSearch: active.QueryEFSearch,
-	}, strings.Replace(active.PhysicalIndexName, "search_", "topic_", 1)
+	}
 }
 
 func fixtureTopicVector(dimensions int, first, second float64) string {

@@ -114,7 +114,7 @@ func TestOperationLogRepositoryAppendsListsAndPrunes(t *testing.T) {
 		sqlmock.AnyArg(), now, "WARN", 30, "warning", "test", teamID.String(), profileID.String(), "corr", "", "{}",
 	).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(`^SELECT count\(\*\) FROM operation_logs$`).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
-	mock.ExpectQuery(`^SELECT id::text,.*FROM operation_logs ORDER BY timestamp DESC, id DESC LIMIT \$1 OFFSET \$2$`).WithArgs(1, 0).WillReturnRows(sqlmock.NewRows([]string{
+	mock.ExpectQuery(`^SELECT id::text,.*FROM operation_logs ORDER BY timestamp DESC, operation_logs\.id DESC LIMIT \$1 OFFSET \$2$`).WithArgs(1, 0).WillReturnRows(sqlmock.NewRows([]string{
 		"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
 	}).AddRow(uuid.New().String(), now, "WARN", 30, "warning", "test", teamID.String(), profileID.String(), "corr", "", []byte(`{"reference_type":"test"}`)))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM operation_logs WHERE timestamp < $1")).WithArgs(now).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -143,12 +143,12 @@ func TestOperationLogRepositoryAppliesRememberIdentityFilters(t *testing.T) {
 		Classification: "replay", Retryable: &retryable, Limit: 7, Offset: 14,
 	}
 	args := []driver.Value{"corr-1", "invocation-1", "hash-1", "attempt-1", "replay", "true"}
-	where := " WHERE correlation_id = $1 AND attrs ->> 'invocation_id' = $2 AND attrs ->> 'request_hash' = $3" +
+	where := " WHERE correlation_id = $1 AND invocation_id = $2 AND attrs ->> 'request_hash' = $3" +
 		" AND (attrs ->> 'submission_id' = $4 OR attrs ->> 'attempt_id' = $4 OR attrs ->> 'canonical_attempt_id' = $4)" +
 		" AND attrs ->> 'classification' = $5 AND attrs ->> 'retryable' = $6"
 	filterPattern := "^" + regexp.QuoteMeta("SELECT count(*) FROM operation_logs"+where) + "$"
 	mock.ExpectQuery(filterPattern).WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	rowsPattern := `^SELECT id::text,.*` + regexp.QuoteMeta("FROM operation_logs"+where+" ORDER BY timestamp DESC, id DESC LIMIT $7 OFFSET $8") + "$"
+	rowsPattern := `^SELECT id::text,.*` + regexp.QuoteMeta("FROM operation_logs"+where+" ORDER BY timestamp DESC, operation_logs.id DESC LIMIT $7 OFFSET $8") + "$"
 	mock.ExpectQuery(rowsPattern).WithArgs(append(args, driver.Value(7), driver.Value(14))...).WillReturnRows(sqlmock.NewRows([]string{
 		"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
 	}))
@@ -169,7 +169,7 @@ func TestOperationLogRepositoryUsesDirectTeamInvocationPredicates(t *testing.T) 
 	})
 
 	where, args := buildOperationLogWhere(filter)
-	require.Equal(t, " WHERE team_id = $1::uuid AND attrs ->> 'invocation_id' = $2", where)
+	require.Equal(t, " WHERE team_id = $1::uuid AND invocation_id = $2", where)
 	require.Equal(t, []any{teamID.String(), filter.InvocationID}, args)
 }
 
@@ -181,16 +181,24 @@ func TestOperationLogRepositoryBindsOnlySelectedFilters(t *testing.T) {
 		args   []driver.Value
 	}{
 		{
-			name: "only severity", filter: domain.OperationLogFilter{Severity: " warn "},
-			where: " WHERE severity = $1", args: []driver.Value{"WARN"},
+			name: "only severity", filter: domain.OperationLogFilter{Severity: " fatal "},
+			where: " WHERE severity = 'FATAL'",
+		},
+		{
+			name: "mixed severity and reference", filter: domain.OperationLogFilter{Severity: "error", ReferenceID: "ref"},
+			where: " WHERE severity = 'ERROR' AND reference_id = $1", args: []driver.Value{"ref"},
+		},
+		{
+			name: "bound fallback severity", filter: domain.OperationLogFilter{Severity: "ext'ended"},
+			where: " WHERE severity = $1", args: []driver.Value{"EXT'ENDED"},
 		},
 		{
 			name: "only reference ID", filter: domain.OperationLogFilter{ReferenceID: "ref"},
-			where: " WHERE attrs ->> 'reference_id' = $1", args: []driver.Value{"ref"},
+			where: " WHERE reference_id = $1", args: []driver.Value{"ref"},
 		},
 		{
 			name: "both reference keys", filter: domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "fixture?'reference"},
-			where: " WHERE attrs ? 'reference_type' AND attrs ? 'reference_id' AND attrs ->> 'reference_type' = $1 AND attrs ->> 'reference_id' = $2",
+			where: " WHERE reference_type = $1 AND reference_id = $2",
 			args:  []driver.Value{"topic_run", "fixture?'reference"},
 		},
 	} {
@@ -201,7 +209,7 @@ func TestOperationLogRepositoryBindsOnlySelectedFilters(t *testing.T) {
 			mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT count(*) FROM operation_logs"+test.where) + "$").
 				WithArgs(test.args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(5)))
 			filterCount := len(test.args)
-			pageEnd := fmt.Sprintf(" ORDER BY timestamp DESC, id DESC LIMIT $%d OFFSET $%d", filterCount+1, filterCount+2)
+			pageEnd := fmt.Sprintf(" ORDER BY timestamp DESC, operation_logs.id DESC LIMIT $%d OFFSET $%d", filterCount+1, filterCount+2)
 			mock.ExpectQuery(`^SELECT id::text,.*` + regexp.QuoteMeta("FROM operation_logs"+test.where+pageEnd) + "$").
 				WithArgs(append(test.args, 3, 1)...).WillReturnRows(sqlmock.NewRows([]string{
 				"id", "timestamp", "severity", "severity_rank", "message", "source", "team_id", "profile_id", "correlation_id", "error", "attrs",
@@ -242,13 +250,13 @@ func TestOperationLogRepositoryHelpersNormalizeFiltersAndValues(t *testing.T) {
 	require.Equal(t, "id", normalized.ReferenceID)
 	require.Equal(t, from.UTC(), *normalized.From)
 	require.Equal(t, to.UTC(), *normalized.To)
-	require.Equal(t, "ORDER BY severity_rank ASC, timestamp DESC, id DESC", operationLogOrderClause(normalized))
+	require.Equal(t, "ORDER BY severity_rank ASC, timestamp DESC, operation_logs.id DESC", operationLogOrderClause(normalized))
 
 	defaults := operationscontract.NormalizeOperationLogFilter(domain.OperationLogFilter{Limit: 0, Sort: "other", Direction: "other"})
 	require.Equal(t, 100, defaults.Limit)
 	require.Equal(t, "timestamp", defaults.Sort)
 	require.Equal(t, "desc", defaults.Direction)
-	require.Equal(t, "ORDER BY timestamp DESC, id DESC", operationLogOrderClause(defaults))
+	require.Equal(t, "ORDER BY timestamp DESC, operation_logs.id DESC", operationLogOrderClause(defaults))
 	require.Equal(t, "INFO", operationscontract.NormalizeOperationLogSeverity(" "))
 	require.Equal(t, "ERROR", operationscontract.NormalizeOperationLogSeverity(" error "))
 	require.Equal(t, map[string]any{}, nonNilMap(nil))

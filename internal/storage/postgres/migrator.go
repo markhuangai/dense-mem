@@ -257,6 +257,14 @@ func newMigrationProviderWithFilesystem(
 			&goose.GoFunc{RunDB: operationLogInvocationIndexMigrationDown, Mode: goose.TransactionDisabled},
 		))
 	}
+	if _, ok := filesystem[operationLogProjectionFile]; ok {
+		excludedNames = append(excludedNames, operationLogProjectionFile)
+		goMigrations = append(goMigrations, goose.NewGoMigration(
+			operationLogProjectionVersion,
+			&goose.GoFunc{RunDB: operationLogProjectionUp, Mode: goose.TransactionDisabled},
+			&goose.GoFunc{RunDB: operationLogProjectionDown, Mode: goose.TransactionDisabled},
+		))
+	}
 	if _, ok := filesystem[topicHybridBackfillFile]; ok {
 		excludedNames = append(excludedNames, topicHybridBackfillFile)
 		goMigrations = append(goMigrations, goose.NewGoMigration(

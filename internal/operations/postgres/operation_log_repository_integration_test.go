@@ -20,6 +20,8 @@ import (
 	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
 )
 
+const operationLogInvocationColumnIndex = "operation_logs_team_invocation_id_timestamp_idx"
+
 func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
@@ -74,12 +76,16 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 
 	adminSQL, err := adminDB.DB()
 	require.NoError(t, err)
+	appSQL, err := appDB.DB()
+	require.NoError(t, err)
+	_, err = adminSQL.ExecContext(ctx, `VACUUM ANALYZE operation_logs`)
+	require.NoError(t, err)
 	require.NoError(t, dropOperationLogInvocationIndex(ctx, adminSQL))
 	for _, countQuery := range []bool{false, true} {
 		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 			for _, scale := range []int{100_000, retainedRows} {
-				plan := explainOperationLogInvocationLookup(t, ctx, adminSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
-				require.NotContains(t, plan.indexNames, "operation_logs_team_invocation_timestamp_idx", countQuery, planCacheMode, scale)
+				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
+				require.NotContains(t, plan.indexConditions, operationLogInvocationColumnIndex, countQuery, planCacheMode, scale)
 				require.Greater(t, plan.rowsRemoved, float64(scale/2), countQuery, planCacheMode, scale)
 			}
 		}
@@ -89,8 +95,10 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 	for _, countQuery := range []bool{false, true} {
 		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 			for _, scale := range []int{100_000, retainedRows} {
-				plan := explainOperationLogInvocationLookup(t, ctx, adminSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
-				require.Contains(t, plan.indexNames, "operation_logs_team_invocation_timestamp_idx", countQuery, planCacheMode, scale)
+				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
+				condition := plan.indexConditions[operationLogInvocationColumnIndex]
+				require.Contains(t, condition, "team_id =", countQuery, planCacheMode, scale)
+				require.Contains(t, condition, "invocation_id =", countQuery, planCacheMode, scale)
 				require.Less(t, plan.rowsRemoved, float64(10), countQuery, planCacheMode, scale)
 			}
 		}
@@ -98,9 +106,9 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 }
 
 type operationLogExplainPlan struct {
-	indexNames  []string
-	indexOnly   bool
-	rowsRemoved float64
+	indexConditions map[string]string
+	indexOnly       bool
+	rowsRemoved     float64
 }
 
 func explainOperationLogInvocationLookup(t *testing.T, ctx context.Context, db *sql.DB, teamID uuid.UUID, invocationID string, from time.Time, planCacheMode string, countQuery bool) operationLogExplainPlan {
@@ -154,14 +162,15 @@ func explainOperationLogFilter(t *testing.T, ctx context.Context, db *sql.DB, fi
 	require.NoError(t, tx.QueryRowContext(ctx, explain).Scan(&raw))
 	var documents []map[string]any
 	require.NoError(t, json.Unmarshal(raw, &documents))
-	result := operationLogExplainPlan{}
+	result := operationLogExplainPlan{indexConditions: make(map[string]string)}
 	var visit func(map[string]any)
 	visit = func(node map[string]any) {
 		if node["Node Type"] == "Index Only Scan" {
 			result.indexOnly = true
 		}
 		if name, ok := node["Index Name"].(string); ok {
-			result.indexNames = append(result.indexNames, name)
+			condition, _ := node["Index Cond"].(string)
+			result.indexConditions[name] = condition
 		}
 		if removed, ok := node["Rows Removed by Filter"].(float64); ok {
 			result.rowsRemoved += removed
@@ -219,19 +228,20 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 		name, index string
 		filter      domain.OperationLogFilter
 		total       int64
+		selective   []string
 	}{
-		{"unfiltered", "idx_operation_logs_timestamp", domain.OperationLogFilter{}, retainedRows + 4},
-		{"team", "idx_operation_logs_team_timestamp", domain.OperationLogFilter{TeamID: &teamA}, 3},
-		{"invocation", "operation_logs_team_invocation_timestamp_idx", domain.OperationLogFilter{TeamID: &teamA, InvocationID: "selected-invocation", From: &now}, 2},
-		{"event", "operation_logs_event_timestamp_idx", domain.OperationLogFilter{Event: "selected event"}, 1},
-		{"reference", "operation_logs_reference_timestamp_idx", domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "selected-ref"}, 1},
-		{"severity", "idx_operation_logs_severity_value_timestamp", domain.OperationLogFilter{Severity: "ERROR"}, 1},
+		{"unfiltered", "idx_operation_logs_timestamp", domain.OperationLogFilter{Limit: 10}, retainedRows + 4, nil},
+		{"team", "idx_operation_logs_team_timestamp", domain.OperationLogFilter{TeamID: &teamA}, 3, []string{"team_id ="}},
+		{"invocation", operationLogInvocationColumnIndex, domain.OperationLogFilter{TeamID: &teamA, InvocationID: "selected-invocation", From: &now}, 2, []string{"team_id =", "invocation_id ="}},
+		{"event", "operation_logs_event_timestamp_idx", domain.OperationLogFilter{Event: "selected event"}, 1, []string{"message"}},
+		{"reference", "operation_logs_reference_columns_timestamp_idx", domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "selected-ref"}, 1, []string{"reference_type =", "reference_id ="}},
+		{"severity", "idx_operation_logs_severity_value_timestamp", domain.OperationLogFilter{Severity: "ERROR"}, 1, []string{"severity"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			page, err := repo.List(ctx, test.filter)
 			require.NoError(t, err)
 			require.Equal(t, test.total, page.Total)
-			require.Len(t, page.Items, int(min(test.total, 100)))
+			require.Len(t, page.Items, min(int(test.total), operationscontract.NormalizeOperationLogFilter(test.filter).Limit))
 			if test.filter.TeamID != nil {
 				for _, item := range page.Items {
 					require.Equal(t, test.filter.TeamID, item.TeamID)
@@ -244,11 +254,13 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 						if count {
 							require.True(t, plan.indexOnly, "%s: %+v", mode, plan)
 						} else {
-							require.Contains(t, plan.indexNames, test.index, mode)
+							require.Contains(t, plan.indexConditions, test.index, mode)
 						}
 						require.Zero(t, plan.rowsRemoved, mode)
 					} else {
-						require.Contains(t, plan.indexNames, test.index, "%s count=%t", mode, count)
+						for _, predicate := range test.selective {
+							require.Contains(t, plan.indexConditions[test.index], predicate, "%s count=%t: %+v", mode, count, plan)
+						}
 						require.Less(t, plan.rowsRemoved, float64(10), "%s count=%t", mode, count)
 					}
 				}
@@ -258,15 +270,15 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 }
 
 func dropOperationLogInvocationIndex(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS operation_logs_team_invocation_timestamp_idx`)
+	_, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+operationLogInvocationColumnIndex)
 	return err
 }
 
 func createOperationLogInvocationIndex(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, `
-		CREATE INDEX CONCURRENTLY operation_logs_team_invocation_timestamp_idx
-		    ON operation_logs(team_id, (attrs ->> 'invocation_id'), timestamp DESC, id DESC)
-		    WHERE (attrs ->> 'invocation_id') IS NOT NULL
+		CREATE INDEX CONCURRENTLY `+operationLogInvocationColumnIndex+`
+		    ON operation_logs(team_id, invocation_id, timestamp DESC, id DESC)
+		    WHERE invocation_id IS NOT NULL
 	`)
 	return err
 }

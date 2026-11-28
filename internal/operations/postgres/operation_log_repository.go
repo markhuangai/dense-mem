@@ -186,13 +186,18 @@ func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
 			predicates = append(predicates, column+" = "+bind(value))
 		}
 	}
-	equal("severity", filter.Severity)
+	switch filter.Severity {
+	case "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL":
+		predicates = append(predicates, "severity = '"+filter.Severity+"'")
+	default:
+		equal("severity", filter.Severity)
+	}
 	equal("message", filter.Event)
 	if teamID := uuidPtrValue(filter.TeamID); teamID != nil {
 		predicates = append(predicates, "team_id = "+bind(teamID)+"::uuid")
 	}
 	equal("correlation_id", filter.CorrelationID)
-	equal("attrs ->> 'invocation_id'", filter.InvocationID)
+	equal("invocation_id", filter.InvocationID)
 	equal("attrs ->> 'request_hash'", filter.RequestHash)
 	if filter.AttemptID != "" {
 		placeholder := bind(filter.AttemptID)
@@ -201,11 +206,8 @@ func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
 	}
 	equal("attrs ->> 'classification'", filter.Classification)
 	equal("attrs ->> 'retryable'", retryableFilterValue(filter.Retryable))
-	if filter.ReferenceType != "" && filter.ReferenceID != "" {
-		predicates = append(predicates, "attrs ? 'reference_type' AND attrs ? 'reference_id'")
-	}
-	equal("attrs ->> 'reference_type'", filter.ReferenceType)
-	equal("attrs ->> 'reference_id'", filter.ReferenceID)
+	equal("reference_type", filter.ReferenceType)
+	equal("reference_id", filter.ReferenceID)
 	if from := timePtrValue(filter.From); from != nil {
 		predicates = append(predicates, "timestamp >= "+bind(from)+"::timestamptz")
 	}
@@ -242,9 +244,9 @@ func operationLogOrderClause(filter domain.OperationLogFilter) string {
 		direction = "ASC"
 	}
 	if filter.Sort == "severity" {
-		return "ORDER BY severity_rank " + direction + ", timestamp DESC, id DESC"
+		return "ORDER BY severity_rank " + direction + ", timestamp DESC, operation_logs.id DESC"
 	}
-	return "ORDER BY timestamp " + direction + ", id " + direction
+	return "ORDER BY timestamp " + direction + ", operation_logs.id " + direction
 }
 
 func scanOperationLog(rows *sql.Rows) (domain.OperationLog, error) {
