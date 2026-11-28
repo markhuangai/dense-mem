@@ -34,5 +34,35 @@
         ]
       ]
     ]
+  },
+  {
+    "question": "Which database stores Atlas's durable memory?",
+    "answer": "PostgreSQL",
+    "supporting_facts": [["Atlas", 0]],
+    "context": [["Atlas", ["Atlas uses PostgreSQL for durable memory."]]]
+  },
+  {
+    "question": "What is Atlas's durable memory database?",
+    "answer": "PostgreSQL",
+    "supporting_facts": [["Atlas", 0]],
+    "context": [["Atlas", ["Atlas uses PostgreSQL for durable memory."]]]
+  },
+  {
+    "question": "Where does Atlas retain its durable memory?",
+    "answer": "PostgreSQL",
+    "supporting_facts": [["Atlas", 0]],
+    "context": [["Atlas", ["Atlas uses PostgreSQL for durable memory."]]]
+  },
+  {
+    "question": "What backs durable memory in Atlas?",
+    "answer": "PostgreSQL",
+    "supporting_facts": [["Atlas", 0]],
+    "context": [["Atlas", ["Atlas uses PostgreSQL for durable memory."]]]
+  },
+  {
+    "question": "Which database does Atlas use to keep memory durable?",
+    "answer": "PostgreSQL",
+    "supporting_facts": [["Atlas", 0]],
+    "context": [["Atlas", ["Atlas uses PostgreSQL for durable memory."]]]
   }
 ]

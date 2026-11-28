@@ -107,10 +107,12 @@ test("local seed cleanup preserves only its owned checkpoint until completion", 
 test("hosted cutoff stops the owned server before capture and preserves verified scores", { timeout: 900_000 }, async (t) => {
   requireRunner(process.env);
   const fixture = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "evaluation-deadline-"));
+  const answerWorkers = 6;
+  const questionCount = 7;
   const env = { ...process.env, EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
   const fixtureEnv = () => ({ ...env, GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}-fixture-${randomUUID()}` });
   const preparedEnv = fixtureEnv();
-  const runEnvs = [fixtureEnv(), fixtureEnv()];
+  const runEnvs = Array.from({ length: 2 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
   let seed;
   t.after(async () => {
     const failures = [];
@@ -157,20 +159,37 @@ trap 'printf "SIGTERM\\n" > "$EVAL_FIXTURE_SIGNAL_PROOF"; kill -TERM "$pid"; wai
 wait "$pid"
 `, { mode: 0o700 });
 
-  let unfinishedRequests = 0;
+  const saturated = Promise.withResolvers();
+  const firstWave = [];
+  let released = false;
+  let active = 0;
+  let peak = 0;
+  let interruptedRequestObserved = false;
   const heldAnswer = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     const messages = JSON.parse(body).messages;
     const question = JSON.parse(messages.findLast(({ role }) => role === "user").content).question;
-    if (question.includes("coordination")) {
-      unfinishedRequests++;
+    const coordination = question.includes("coordination");
+    const respond = () => {
+      const answer = { action: "answer", query: "", topic_id: "", evidence_id: "", answer: coordination ? "Redis" : "PostgreSQL", citations: [] };
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+    };
+    if (request.url.startsWith("/interrupted/")) {
+      if (coordination) interruptedRequestObserved = true;
+      else respond();
       return;
     }
-    const answer = { action: "answer", query: "", topic_id: "", evidence_id: "", answer: "PostgreSQL", citations: [] };
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+    active++;
+    peak = Math.max(peak, active);
+    const reply = () => { respond(); active--; };
+    if (released) reply();
+    else {
+      firstWave.push({ question, reply });
+      if (active === answerWorkers) saturated.resolve(true);
+    }
   });
   await new Promise((resolve) => heldAnswer.listen(0, "127.0.0.1", resolve));
   t.after(() => { heldAnswer.closeAllConnections(); heldAnswer.close(); });
@@ -193,12 +212,27 @@ wait "$pid"
       EVAL_FIXTURE_SIGNAL_PROOF: signalProof,
       EVAL_FIXTURE_PRESERVE_UNTIL: verified ? String(deadline) : "0",
     };
-    const runRuntime = verified ? runtime : {
+    const provider = `http://127.0.0.1:${heldAnswer.address().port}/${verified ? "saturated" : "interrupted"}/v1`;
+    const runRuntime = {
       ...runtime,
-      state: { ...runtime.state, environment: { ...runtime.state.environment, DENSE_MEM_EVAL_VERIFIER_URL: `http://127.0.0.1:${heldAnswer.address().port}/v1` } },
+      state: { ...runtime.state, environment: { ...runtime.state.environment, DENSE_MEM_EVAL_VERIFIER_URL: provider } },
     };
     if (verified) {
-      await runBinary("run", runRuntime, environment);
+      const run = runBinary("run", runRuntime, environment);
+      try {
+        const reached = await Promise.race([
+          saturated.promise, run.then(() => false), delay(20_000, false, { ref: false }),
+        ]);
+        assert.equal(reached, true, "six questions must reach the provider before any reply");
+        await delay(750);
+        assert.equal(firstWave.length, answerWorkers, "the seventh question must wait for a worker");
+        assert.equal(new Set(firstWave.map(({ question }) => question)).size, answerWorkers);
+      } finally {
+        released = true;
+        for (const { reply } of firstWave) reply();
+        await run;
+      }
+      assert.equal(peak, answerWorkers, "provider concurrency must reach and respect the configured worker count");
     } else {
       const module = new URL("./workflow.mjs", import.meta.url).href;
       const child = spawn(process.execPath, ["--input-type=module", "-e", `
@@ -214,9 +248,15 @@ wait "$pid"
       child.stderr.on("data", (data) => { messages += data; });
       child.stdout.on("data", (data) => { messages += data; });
       const run = once(child, "close");
+      const completedQuestions = () => {
+        if (!fs.existsSync(output)) return 0;
+        const observations = fs.readFileSync(output, "utf8").split("\n").slice(0, -1)
+          .filter((line) => line.includes('"kind":"observation"'));
+        return new Set(observations.map((line) => JSON.parse(line).sequence)).size;
+      };
       let outcome;
       try {
-        while (!(unfinishedRequests && fs.existsSync(output) && fs.readFileSync(output, "utf8").includes('"kind":"observation"'))) {
+        while (!(interruptedRequestObserved && completedQuestions() === questionCount - 1)) {
           assert.equal(await Promise.race([run, delay(100)]), undefined, "runner must enter the intended scoring state before cutoff");
         }
       } finally {
@@ -235,20 +275,28 @@ wait "$pid"
     assert.equal(console.includes(runtime.state.environment.EVAL_CONTROL_TOKEN), false, "terminal capture protects credentials");
     assert.equal(report.complete, verified);
     assert.equal(report.model_verified_before_cutoff, verified);
+    assert.equal(report.identity.answer_workers, answerWorkers);
+    assert.equal(report.expected_answers, questionCount * 2);
+    const reachedPhases = ["seed_verification", "ontology_off_scoring", "runtime_shutdown", "runtime_log_capture"];
+    if (verified) reachedPhases.push("final_verification");
+    else assert.equal(Object.hasOwn(report.timings_ms, "final_verification"), false);
+    for (const phase of reachedPhases) {
+      const duration = report.timings_ms[phase];
+      assert.ok(Number.isFinite(duration) && duration >= 0, `expected a finite, nonnegative ${phase} duration`);
+    }
     if (verified) {
       assert.equal(report.capture_complete, true);
-      assert.equal(report.completed_answers, 4);
+      assert.equal(report.completed_answers, questionCount * 2);
       assert.equal(report.identity.condition, "off");
       assert.ok(report.timings_ms.scoring_through_flush > 0);
       assert.ok(Date.now() > deadline * 1000, "completed model result finished capture in the preservation window");
     } else {
-      assert.ok(unfinishedRequests > 0);
       assert.equal(report.failure, "ontology off incomplete");
       assert.equal(report.capture_complete, true);
-      assert.equal(report.completed_answers, 2);
+      assert.equal(report.completed_answers, (questionCount - 1) * 2);
       const records = console.split("\n").filter((line) => line.startsWith("{")).map(JSON.parse);
       const final = records.find((record) => record.msg === "eval_dataset_outcome");
-      assert.equal(final?.completed_answers, 2);
+      assert.equal(final?.completed_answers, report.completed_answers);
       assert.equal(final?.capture_complete, true);
       assert.ok(Number.isFinite(final?.timings_ms?.runtime_log_capture));
       const terminal = records.find(({ kind, payload }) => kind === "answer_wire_unavailable" && payload?.state === "no_response");
