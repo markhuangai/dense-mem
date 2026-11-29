@@ -1,4 +1,4 @@
-import { readSharedRegressions, sharedRegressionsCommand } from "./workflow_helpers.mjs";
+import { readSharedRegressions, readWorkflow, sharedRegressionsCommand, workflowJob } from "./workflow_helpers.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -9,6 +9,37 @@ const digest = (character) => {
   const seed = character.charCodeAt(0).toString(16);
   return `sha256:${(seed + seed[seed.length - 1].repeat(64)).slice(0, 64)}`;
 };
+
+const repository = "markhuangai/dense-mem";
+const releasePath = ".github/workflows/release-rc.yml";
+const requestPath = ".github/workflows/pr-image-cleanup-request.yml";
+
+function releaseRun(mergeSha, fields = {}) {
+  const title = `Release prerelease: ${mergeSha}`;
+  const source = { id: 123, full_name: repository };
+  return {
+    id: 7,
+    name: title,
+    display_title: title,
+    path: releasePath,
+    repository: source,
+    head_repository: source,
+    head_branch: "main",
+    head_sha: "f".repeat(40),
+    event: "workflow_run",
+    run_attempt: 1,
+    status: "completed",
+    conclusion: "success",
+    ...fields,
+  };
+}
+
+function mergedPull(number, sha, mergedAt = "2026-11-28T03:08:07Z") {
+  return {
+    number, state: "closed", merged_at: mergedAt, merge_commit_sha: sha,
+    base: { ref: "main", repo: { full_name: repository } },
+  };
+}
 
 test("preview tags and ownership labels are strict", () => {
   assert.equal(policy.testPrFromTag("test-42"), 42);
@@ -48,12 +79,7 @@ test("closed unmerged PRs are eligible while merged PRs wait for an explicit rel
     merge_commit_sha: "a".repeat(40),
   };
   assert.match(policy.cleanupEligibility({ pull: merged, release: null }).reason, /waiting/);
-  const run = {
-    name: "Release prerelease",
-    head_sha: "f".repeat(40),
-    display_title: `Release prerelease: ${merged.merge_commit_sha}`,
-    conclusion: "success",
-  };
+  const run = releaseRun(merged.merge_commit_sha);
   const jobs = [
     { name: "Classify release changes", conclusion: "success" },
     { name: "Prepare prerelease", conclusion: "success" },
@@ -64,6 +90,12 @@ test("closed unmerged PRs are eligible while merged PRs wait for an explicit rel
     reason: "prerelease publication completed",
   });
   assert.equal(policy.releaseTargetSha(run), merged.merge_commit_sha);
+  for (const fields of [
+    { path: requestPath }, { head_branch: "another-branch" }, { event: "workflow_dispatch" },
+    { head_repository: { full_name: "fork/dense-mem" } }, { display_title: `${run.display_title} (rerun)` },
+  ]) {
+    assert.equal(policy.releaseTargetSha({ ...run, ...fields }, repository), null);
+  }
   assert.equal(policy.cleanupEligibility({ pull: merged, release: { run, jobs } }).eligible, true);
   assert.deepEqual(policy.cleanupEligibility({
     pull: merged,
@@ -92,11 +124,7 @@ test("released image metadata permits cleanup when the release receipt is not av
   assert.equal(policy.cleanupEligibility({
     pull,
     release: {
-      run: {
-        name: "Release prerelease",
-        display_title: `Release prerelease: ${pull.merge_commit_sha}`,
-        conclusion: "failure",
-      },
+      run: releaseRun(pull.merge_commit_sha, { conclusion: "failure" }),
       jobs: [],
     },
     allowLegacy: true,
@@ -127,30 +155,26 @@ test("cleanup target resolution is fenced to the intended trigger", async () => 
   assert.deepEqual(direct.map(({ number }) => number), [42]);
 
   const mergeSha = "c".repeat(40);
-  const releaseRun = {
-    id: 7,
-    name: "Release prerelease",
-    display_title: `Release prerelease: ${mergeSha}`,
-  };
+  const run = releaseRun(mergeSha);
+  const merged = mergedPull(42, mergeSha);
   const workflowApi = {
-    associatedPulls: async () => [{ number: 42, merged_at: "2026-09-20T10:00:00Z", merge_commit_sha: mergeSha }],
-    pull: async () => ({ ...pull, number: 42, merged_at: "2026-09-20T10:00:00Z", merge_commit_sha: mergeSha }),
+    repository,
+    associatedPulls: async () => [merged],
+    pull: async () => merged,
+    commit: async () => ({ sha: mergeSha, parents: [] }),
     jobs: async () => [],
   };
-  const workflow = await policy.resolveTargets(workflowApi, { workflow_run: releaseRun }, [], {
+  const workflow = await policy.resolveTargets(workflowApi, { workflow_run: run }, [], {
     GITHUB_EVENT_NAME: "workflow_run",
   });
   assert.deepEqual(workflow.map(({ number }) => number), [42]);
-  assert.equal(workflow[0].release.run, releaseRun);
+  assert.equal(workflow[0].release.run, run);
 
-  for (const associatedPulls of [[], [
-    { number: 42, merged_at: "2026-09-20T10:00:00Z", merge_commit_sha: mergeSha },
-    { number: 43, merged_at: "2026-09-20T10:00:00Z", merge_commit_sha: mergeSha },
-  ]]) {
+  for (const associatedPulls of [[], [merged, { ...merged, number: 43 }]]) {
     const ambiguous = await policy.resolveTargets({
       ...workflowApi,
       associatedPulls: async () => associatedPulls,
-    }, { workflow_run: releaseRun }, [], { GITHUB_EVENT_NAME: "workflow_run" });
+    }, { workflow_run: run }, [], { GITHUB_EVENT_NAME: "workflow_run" });
     assert.deepEqual(ambiguous, []);
   }
 
@@ -159,13 +183,9 @@ test("cleanup target resolution is fenced to the intended trigger", async () => 
     /CLEANUP_PR_NUMBER must be a positive integer/,
   );
 
-  const manualRelease = {
-    id: 8,
-    name: "Release prerelease",
-    display_title: `Release prerelease: ${mergeSha}`,
-  };
+  const manualRelease = releaseRun(mergeSha, { id: 8 });
   const manual = await policy.resolveTargets({
-    pull: workflowApi.pull,
+    ...workflowApi,
     releaseRuns: async () => [manualRelease],
     jobs: async () => [],
   }, {}, [], { CLEANUP_PR_NUMBER: "42" });
@@ -179,7 +199,7 @@ test("cleanup target resolution is fenced to the intended trigger", async () => 
     { tags: ["test-42"], previewPr: null },
     { tags: [], previewPr: 43 },
     { tags: ["test-44"], previewPr: null },
-  ], { CLEANUP_MANUAL_SWEEP: "true" });
+  ], { GITHUB_EVENT_NAME: "workflow_run", CLEANUP_MANUAL_SWEEP: "true" });
   assert.deepEqual(sweep.map(({ number, pull: resolved }) => [number, Boolean(resolved)]), [
     [42, true],
     [43, true],
@@ -201,7 +221,7 @@ test("cleanup revalidation rejects a reopened PR and an incomplete release", () 
     () => policy.validateCleanupState({
       pull,
       release: {
-        run: { name: "Release prerelease", head_sha: pull.merge_commit_sha, display_title: `Release prerelease: ${pull.merge_commit_sha}`, conclusion: "failure" },
+        run: releaseRun(pull.merge_commit_sha, { conclusion: "failure" }),
         jobs: [],
       },
     }),
@@ -214,11 +234,7 @@ test("cleanup revalidation rejects a reopened PR and an incomplete release", () 
       merge_commit_sha: "e".repeat(40),
     },
     release: {
-      run: {
-        name: "Release prerelease",
-        display_title: `Release prerelease: ${"e".repeat(40)}`,
-        conclusion: "success",
-      },
+      run: releaseRun("e".repeat(40)),
       jobs: [
         { name: "Classify release changes", conclusion: "success" },
         { name: "Promote preview image", conclusion: "success" },
@@ -230,8 +246,10 @@ test("cleanup revalidation rejects a reopened PR and an incomplete release", () 
 
 test("release failure and incomplete no-release decisions retain the preview", () => {
   const sha = "c".repeat(40);
-  const run = { name: "Release prerelease", head_sha: sha, display_title: `Release prerelease: ${sha}`, conclusion: "success" };
+  const run = releaseRun(sha);
   const classifier = { name: "Classify release changes", conclusion: "success" };
+  const noRelease = { name: "No prerelease required", conclusion: "success" };
+  const prepared = { name: "Prepare prerelease", conclusion: "success" };
   assert.equal(policy.releaseOutcome({
     run: { ...run, conclusion: "failure" },
     jobs: [classifier],
@@ -255,14 +273,21 @@ test("release failure and incomplete no-release decisions retain the preview", (
   });
   assert.equal(policy.releaseOutcome({
     run,
-    jobs: [classifier, { name: "No prerelease required", conclusion: "success" }],
+    jobs: [classifier, { ...prepared, conclusion: "skipped" }, noRelease],
     mergeCommitSha: sha,
   }).eligible, true);
   assert.equal(policy.releaseOutcome({
     run,
-    jobs: [classifier, { name: "Prepare prerelease", conclusion: "success" }],
+    jobs: [classifier, prepared, noRelease],
     mergeCommitSha: sha,
   }).eligible, false);
+  assert.equal(policy.releaseOutcome({
+    run,
+    jobs: [classifier, prepared, { ...noRelease, steps: [
+      { name: "Record confirmed no-release decision", conclusion: "success" },
+    ] }],
+    mergeCommitSha: sha,
+  }).eligible, true);
   assert.deepEqual(policy.releaseOutcome({
     run,
     jobs: [classifier, { name: "Promote preview image", conclusion: "success" }, { name: "No prerelease required", conclusion: "success" }],
@@ -461,26 +486,26 @@ test("release history pagination is shared across a cleanup invocation", async (
 
 test("release target resolution skips failed reruns in favor of a complete receipt", async () => {
   const mergeCommitSha = "d".repeat(40);
-  const failedRerun = {
+  const failedRerun = releaseRun(mergeCommitSha, {
     id: 12,
-    name: "Release prerelease",
-    display_title: `Release prerelease: ${mergeCommitSha}`,
     conclusion: "failure",
-  };
-  const successfulNoRelease = {
+  });
+  const successfulNoRelease = releaseRun(mergeCommitSha, {
     id: 11,
-    name: "Release prerelease",
-    display_title: `Release prerelease: ${mergeCommitSha}`,
-    conclusion: "success",
-  };
+    run_attempt: 2,
+  });
   const api = {
+    repository,
     releaseRuns: async () => [failedRerun, successfulNoRelease],
-    jobs: async (runId) => runId === failedRerun.id
-      ? [{ name: "Classify release changes", conclusion: "success" }]
-      : [
+    jobs: async (runId, attempt) => {
+      assert.equal(runId, successfulNoRelease.id);
+      assert.equal(attempt, 2);
+      return [
         { name: "Classify release changes", conclusion: "success" },
+        { name: "Prepare prerelease", conclusion: "skipped" },
         { name: "No prerelease required", conclusion: "success" },
-      ],
+      ];
+    },
   };
   const receipt = await policy.releaseForPull(api, {
     merged_at: "2026-09-20T10:00:00Z",
@@ -723,11 +748,12 @@ test("preview quiescence bounds 100 matching runs to 2,100 production API reques
     if (parsed.pathname.includes("/actions/workflows/pr-test-image.yml/runs")) {
       const status = parsed.searchParams.get("status");
       const offset = ["queued", "in_progress", "waiting", "requested", "pending"].indexOf(status) * 20;
-      return new Response(JSON.stringify(Array.from({ length: 20 }, (_, index) => ({
+      const workflow_runs = Array.from({ length: 20 }, (_, index) => ({
         id: 1_000 + offset + index,
         display_title: `PR test image: PR #${(offset + index) % 2 === 0 ? 42 : 43}`,
         status: "in_progress",
-      }))), { status: 200 });
+      }));
+      return Response.json({ total_count: workflow_runs.length, workflow_runs });
     }
     throw new Error(`unexpected request: ${url}`);
   };
@@ -754,7 +780,10 @@ test("preview run polling uses production pagination for each active status", as
     pages.push(parsed.searchParams.get("status") + ":" + parsed.searchParams.get("page"));
     const page = Number(parsed.searchParams.get("page"));
     const offset = ["queued", "in_progress", "waiting", "requested", "pending"].indexOf(parsed.searchParams.get("status")) * 100;
-    return new Response(JSON.stringify(page === 1 ? Array.from({ length: 100 }, (_, index) => ({ id: offset + index, status: parsed.searchParams.get("status") })) : []), { status: 200 });
+    const workflow_runs = page === 1
+      ? Array.from({ length: 100 }, (_, index) => ({ id: offset + index, status: parsed.searchParams.get("status") }))
+      : [];
+    return Response.json({ total_count: 100, workflow_runs });
   };
   try {
     const runs = await api.previewRuns();
@@ -800,6 +829,238 @@ test("batch limits fail closed", () => {
   });
 });
 
+function cleanupFixture({ pulls, history, versions, runs = [], jobs = [] }) {
+  const deleted = [];
+  let inventoryReads = 0;
+  const api = {
+    repository,
+    pull: async (number) => pulls.find((pull) => pull.number === number),
+    releaseRuns: async () => runs,
+    jobs: async () => jobs,
+    versions: async () => {
+      inventoryReads += 1;
+      return versions.filter(({ id }) => !deleted.includes(id));
+    },
+    commit: async (ref) => {
+      const index = ref === "main" ? 0 : history.indexOf(ref);
+      assert.ok(index >= 0, `unexpected history ref ${ref}`);
+      return { sha: history[index], parents: history[index + 1] ? [{ sha: history[index + 1] }] : [] };
+    },
+    associatedPulls: async (sha) => pulls.filter(({ merge_commit_sha }) => merge_commit_sha === sha),
+    compare: async (base, head) => {
+      const baseIndex = history.indexOf(base);
+      const headIndex = head === "main" ? 0 : history.indexOf(head);
+      return {
+        status: baseIndex < 0 || headIndex < 0 ? "diverged" : baseIndex === headIndex ? "identical" : baseIndex > headIndex ? "ahead" : "behind",
+        merge_base_commit: { sha: history[Math.max(baseIndex, headIndex)] },
+      };
+    },
+    previewRuns: async () => [],
+    activeReleaseRuns: async () => [],
+    deleteVersion: async (name, id) => {
+      assert.equal(name, "dense-mem");
+      assert.ok(versions.some((version) => version.id === id) && !deleted.includes(id));
+      deleted.push(id);
+    },
+  };
+  return {
+    api,
+    deleted,
+    inventoryReads: () => inventoryReads,
+    run: (eventName, event = {}, environment = {}) => policy.cleanupImages({
+      api, registry: { scanVersions() {} }, packageName: "dense-mem", event,
+      environment: { GITHUB_EVENT_NAME: eventName, ...environment },
+    }),
+  };
+}
+
+const rehearsalFailureMerge = "0fbc11327b82422de2c3c1b2470c44cee8ddff2f";
+const nextFailedMerge = "bf020f5540a45dd54ccd87e8240e95f438268f22";
+const interveningPush = "62bd9515f17935f64147dd75645e0f5027663d5d";
+const firstFailedPull = mergedPull(855, rehearsalFailureMerge);
+const nextFailedPull = mergedPull(857, nextFailedMerge, "2026-11-28T11:18:34Z");
+
+function rehearsalFailures(history, versions) {
+  return cleanupFixture({
+    history,
+    versions,
+    pulls: [firstFailedPull, nextFailedPull].filter(({ merge_commit_sha }) => history.includes(merge_commit_sha)),
+    runs: [
+      releaseRun(rehearsalFailureMerge, { id: 46102965063, conclusion: "failure" }),
+      releaseRun(nextFailedMerge, { id: 46141176833, conclusion: "failure" }),
+    ],
+  });
+}
+
+test("the next merged PR retires an older failed preview while keeping its own retry image", async () => {
+  const firstVersion = { id: 85, digest: digest("a"), tags: ["test-855"] };
+  const secondVersion = { id: 87, digest: digest("b"), tags: ["test-857"] };
+  const pending = rehearsalFailures([rehearsalFailureMerge], [firstVersion]);
+  const [waiting] = await pending.run("workflow_run", { workflow_run: await pending.api.releaseRuns().then(([run]) => run) });
+  assert.equal(waiting.status, "retained");
+  assert.deepEqual(pending.deleted, []);
+
+  const superseded = rehearsalFailures([nextFailedMerge, rehearsalFailureMerge], [firstVersion, secondVersion]);
+  const [oldResult, newResult] = await superseded.run("pull_request_target", { pull_request: { number: 857 } });
+  assert.equal(oldResult.status, "cleaned");
+  assert.equal(oldResult.mergeSha, rehearsalFailureMerge);
+  assert.deepEqual(oldResult.supersededBy, { pr: 857, mergeSha: nextFailedMerge });
+  assert.equal(oldResult.releaseRun.id, 46102965063);
+  assert.equal(newResult.status, "retained");
+  assert.deepEqual(superseded.deleted, [firstVersion.id]);
+});
+
+test("schedule walks past a direct push and requires a newer merged PR even for an old no-release receipt", async () => {
+  const versions = [{ id: 87, digest: digest("a"), tags: ["test-857"] }];
+  const laterSha = "d52267c82c199438068ee0df2dc976b4036e5834";
+  const laterPull = mergedPull(861, laterSha, "2026-11-28T20:00:48Z");
+  const history = [interveningPush, nextFailedMerge];
+  const pulls = [nextFailedPull];
+  const fixture = cleanupFixture({
+    pulls, history, versions,
+    runs: [releaseRun(nextFailedMerge)],
+    jobs: [
+      { name: "Classify release changes", conclusion: "success" },
+      { name: "Prepare prerelease", conclusion: "success" },
+      { name: "No prerelease required", conclusion: "success" },
+    ],
+  });
+  const [retained] = await fixture.run("schedule");
+  assert.equal(retained.status, "retained");
+  assert.match(retained.reason, /advance of main/);
+  assert.deepEqual(fixture.deleted, []);
+
+  pulls.push(laterPull);
+  history.unshift(laterSha);
+  const compare = fixture.api.compare;
+  fixture.api.compare = async (base, head) => base === nextFailedMerge
+    ? { status: "diverged", merge_base_commit: { sha: nextFailedMerge } } : compare(base, head);
+  const [diverged] = await fixture.run("schedule");
+  assert.equal(diverged.status, "retained");
+  assert.deepEqual(fixture.deleted, []);
+
+  fixture.api.compare = compare;
+  const [cleaned] = await fixture.run("schedule");
+  assert.equal(cleaned.status, "cleaned");
+  assert.deepEqual(cleaned.supersededBy, { pr: 861, mergeSha: laterSha });
+  assert.deepEqual(fixture.deleted, [87]);
+});
+
+test("fresh activity delays deletion even after an older PR qualifies", async () => {
+  for (const consumer of ["publisher", "release", "unknown"]) {
+    const fixture = rehearsalFailures([nextFailedMerge, rehearsalFailureMerge], [
+      { id: 85, digest: digest("a"), tags: ["test-855"] },
+    ]);
+    const activeAttempt = { id: 42, run_attempt: 2, status: "queued", conclusion: null };
+    if (consumer === "publisher") {
+      fixture.api.previewRuns = async () => {
+        assert.ok(fixture.inventoryReads() > 1);
+        return [{ ...activeAttempt, display_title: "PR test image: PR #855" }];
+      };
+    } else {
+      fixture.api.activeReleaseRuns = async () => {
+        assert.ok(fixture.inventoryReads() > 1);
+        if (consumer === "unknown") throw new Error("could not read active workflows");
+        return [releaseRun(rehearsalFailureMerge, activeAttempt)];
+      };
+    }
+    const [result] = await fixture.run("schedule");
+    assert.equal(result.status, "deferred");
+    if (consumer === "unknown") assert.match(result.reason, /could not verify workflow activity/);
+    else assert.deepEqual(result.activeRun, { id: 42, attempt: 2, status: "queued", conclusion: null });
+    assert.deepEqual(fixture.deleted, []);
+
+    fixture.api.previewRuns = async () => [];
+    fixture.api.activeReleaseRuns = async () => [];
+    const [resolved] = await fixture.run("schedule");
+    assert.equal(resolved.status, "cleaned");
+    assert.deepEqual(fixture.deleted, [85]);
+  }
+});
+
+test("automatic sweeps make progress within the cap while an oversized manual batch stays intact", async () => {
+  const versions = [];
+  for (const [number, count] of [[10, 199], [11, 2], [12, 1], [13, 201]]) {
+    for (let index = 0; index < count; index += 1) {
+      const id = versions.length + 1;
+      versions.push({
+        id, digest: `sha256:${id.toString(16).padStart(64, "0")}`, previewPr: number,
+        tags: index === 0 ? [`test-${number}`] : [],
+      });
+    }
+  }
+  const pulls = [10, 11, 12, 13, 14].map((number) => mergedPull(number, number.toString(16).repeat(40)));
+  const fixture = cleanupFixture({ pulls, history: pulls.map(({ merge_commit_sha }) => merge_commit_sha).reverse(), versions });
+  const manual = await fixture.run("workflow_run", {}, { CLEANUP_MANUAL_SWEEP: "true" });
+  assert.deepEqual(manual.map(({ status }) => status), ["blocked", "blocked", "blocked", "blocked"]);
+  assert.match(manual[0].reason, /manual batch contains 202 versions/);
+  assert.deepEqual(fixture.deleted, []);
+
+  const automatic = await fixture.run("schedule");
+  assert.deepEqual(automatic.map(({ status }) => status), ["cleaned", "deferred", "cleaned", "blocked"]);
+  assert.match(automatic[1].reason, /needs 2 versions; 1 remain/);
+  assert.match(automatic[3].reason, /contains 201 versions/);
+  assert.deepEqual(fixture.deleted, [...Array.from({ length: 199 }, (_, index) => index + 1), 202]);
+
+  const recovery = await fixture.run("schedule");
+  assert.deepEqual(recovery.map(({ status }) => status), ["cleaned", "blocked"]);
+  assert.deepEqual(fixture.deleted.slice(200), [200, 201]);
+});
+
+function evaluateCondition(value, context) {
+  const expression = value.replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replace(/needs\.([a-z-]+)(?=\.)/g, 'needs["$1"]');
+  return new Function(...Object.keys(context), `return (${expression});`)(...Object.values(context));
+}
+
+test("the workflow gate accepts trusted completions and authorizes artifacts only for main dispatches", async () => {
+  const workflow = await readWorkflow("pr-image-cleanup.yml");
+  assert.deepEqual(workflow.on.workflow_run.branches, ["main"]);
+  const cleanup = workflowJob(workflow, "cleanup");
+  const getStep = (name) => cleanup.steps.find((step) => step.name === name);
+  const run = releaseRun(rehearsalFailureMerge);
+  const request = { ...run, path: requestPath, event: "workflow_dispatch", name: "Request PR image cleanup" };
+  const context = { github: { event_name: "workflow_run", event: { repository: run.repository } } };
+  for (const [upstream, expected] of [
+    [run, true], [{ ...run, conclusion: "failure" }, true], [request, true],
+    [{ ...request, head_branch: "feature" }, false], [{ ...request, conclusion: "failure" }, false],
+    [{ ...request, event: "push" }, false], [{ ...run, path: ".github/workflows/another.yml" }, false],
+    [{ ...request, head_repository: { id: 456 } }, false], [{ ...run, repository: { id: 456 } }, false],
+  ]) {
+    context.github.event.workflow_run = upstream;
+    assert.equal(evaluateCondition(cleanup.if, context), expected);
+    const env = { MANUAL_REQUEST: String(evaluateCondition(cleanup.env.MANUAL_REQUEST, context)) };
+    const download = getStep("Download manual cleanup request");
+    const parse = getStep("Resolve manual cleanup request");
+    const admin = getStep("Require admin for destructive manual cleanup");
+    assert.equal(expected && evaluateCondition(download.if, { env }), upstream === request);
+    assert.equal(expected && evaluateCondition(parse.if, { env }), upstream === request);
+    for (const dry_run of ["true", "false"]) {
+      const steps = { request: { outputs: { dry_run } } };
+      assert.equal(expected && evaluateCondition(admin.if, { env, steps }), upstream === request && dry_run === "false");
+    }
+  }
+});
+
+test("the release workflow only confirms an intentional no-release result", async () => {
+  const release = await readWorkflow("release-rc.yml");
+  const noRelease = workflowJob(release, "no-release");
+  assert.equal(noRelease.steps[0].name, "Record confirmed no-release decision");
+  for (const [should_release, result, should_publish, tag, expected] of [
+    ["false", "skipped", "", "", true],
+    ["true", "success", "false", "v2.9.1", true],
+    ["true", "success", "false", "", false],
+    ["true", "failure", "false", "", false],
+    ["true", "success", "true", "v2.9.2-rc.1", false],
+  ]) {
+    const needs = {
+      "classify-release": { result: "success", outputs: { should_release } },
+      "prepare-prerelease": { result, outputs: { should_publish, tag } },
+    };
+    assert.equal(evaluateCondition(noRelease.if, { always: () => true, needs }), expected);
+  }
+});
+
 test("workflow is trusted, event-fenced, dry-run capable, and registered in CI", async () => {
   const [workflow, request, release, ci] = await Promise.all([
     readFile(new URL("../../.github/workflows/pr-image-cleanup.yml", import.meta.url), "utf8"),
@@ -814,7 +1075,7 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(workflow, /Request PR image cleanup/);
   assert.match(workflow, /group: pr-test-image-cleanup/);
   assert.match(workflow, /queue: max/);
-  assert.doesNotMatch(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /^\s+workflow_dispatch:/m);
   assert.match(request, /workflow_dispatch:/);
   assert.match(request, /default: true/);
   assert.match(request, /allow_legacy:/);

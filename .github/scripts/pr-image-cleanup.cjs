@@ -4,7 +4,9 @@ const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 const { setTimeout: delay } = require("node:timers/promises");
+const { compareContainsMain, selectMergedPull } = require("./image-release-policy.cjs");
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
 const TEST_TAG_PATTERN = /^test-([1-9][0-9]*)$/;
 const PRERELEASE_TAG_PATTERN = /^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$/;
 const PREVIEW_LABELS = Object.freeze([
@@ -14,13 +16,14 @@ const PREVIEW_LABELS = Object.freeze([
   "io.dense-mem.preview.run-id",
   "io.dense-mem.preview.run-attempt",
 ]);
-const RELEASE_WORKFLOW = "Release prerelease";
+const RELEASE_WORKFLOW = ".github/workflows/release-rc.yml";
+const CONFIRMED_NO_RELEASE_STEP = "Record confirmed no-release decision";
 const DEFAULT_BATCH_LIMIT = 200;
 const TARGET_CONCURRENCY = 8;
 const DEFAULT_PREVIEW_QUIESCE_POLL_MILLISECONDS = 60_000;
 const DEFAULT_PREVIEW_QUIESCE_MAX_POLL_MILLISECONDS = 300_000;
 const DEFAULT_PREVIEW_QUIESCE_MAX_WAIT_MILLISECONDS = 90 * 60 * 1_000;
-const PREVIEW_ACTIVE_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
+const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
 const PREVIEW_PUBLICATION_JOB_NAMES = Object.freeze(["Build untrusted preview", "Publish trusted preview"]);
 
 function testPrFromTag(tag) {
@@ -68,12 +71,12 @@ function normalizeVersion(version) {
   };
 }
 
-function releaseTargetSha(run) {
-  const title = run?.display_title || run?.displayTitle;
-  const prefix = `${RELEASE_WORKFLOW}: `;
-  if (run?.name !== RELEASE_WORKFLOW || typeof title !== "string" || !title.startsWith(prefix)) return null;
-  const sha = title.slice(prefix.length).trim();
-  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+function releaseTargetSha(run, repository = run?.repository?.full_name) {
+  if (!repository || run?.path !== RELEASE_WORKFLOW || run.event !== "workflow_run" ||
+      run.head_branch !== "main" || run.repository?.full_name !== repository ||
+      run.head_repository?.full_name !== repository) return null;
+  const match = /^Release prerelease: ([0-9a-f]{40})$/.exec(run.display_title || "");
+  return match && match[0] === run.display_title ? match[1] : null;
 }
 
 function previewRunForPull(run, pullNumber) {
@@ -82,7 +85,7 @@ function previewRunForPull(run, pullNumber) {
 }
 
 function isActivePreviewStatus(status) {
-  return PREVIEW_ACTIVE_STATUSES.includes(status);
+  return ACTIVE_RUN_STATUSES.includes(status);
 }
 
 async function previewPublicationIsActive(api, run) {
@@ -122,41 +125,43 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
     return { eligible: true, reason: "prerelease publication completed" };
   }
   if (noRelease?.conclusion === "success") {
-    return { eligible: true, reason: "the release classifier explicitly selected no release" };
+    const prepare = jobs.find((job) => job.name === "Prepare prerelease");
+    if (prepare?.conclusion === "skipped" || noRelease.steps?.some(
+      (step) => step.name === CONFIRMED_NO_RELEASE_STEP && step.conclusion === "success",
+    )) {
+      return { eligible: true, reason: "the workflow confirmed no prerelease was required" };
+    }
+    return { eligible: false, reason: "the historical no-release decision may reflect an advance of main" };
   }
   return { eligible: false, reason: "the release workflow has no complete publication decision" };
 }
 
-function cleanupEligibility({ pull, release, releasedImage = false, allowLegacy = false }) {
+function cleanupEligibility({ pull, release, releasedImage = false, supersedingPull = null, allowLegacy = false }) {
   if (!pull || String(pull.state).toLowerCase() !== "closed") {
     return { eligible: false, reason: "the pull request is not closed" };
   }
   if (!pull.merged_at) {
     return { eligible: true, reason: "closed without merge" };
   }
-  if (!/^[0-9a-f]{40}$/.test(pull.merge_commit_sha || "")) {
+  if (!COMMIT_SHA.test(pull.merge_commit_sha || "")) {
     return { eligible: false, reason: "the merged pull request has no valid merge commit" };
   }
-  if (!release) {
-    if (releasedImage) {
-      return { eligible: true, reason: "verified prerelease image metadata" };
-    }
-    if (allowLegacy) {
-      return { eligible: true, reason: "explicit legacy cleanup override" };
-    }
-    return { eligible: false, reason: "waiting for the prerelease workflow" };
-  }
-  const outcome = releaseOutcome({
+  const outcome = release ? releaseOutcome({
     run: release.run,
     jobs: release.jobs,
     mergeCommitSha: pull.merge_commit_sha,
-  });
-  if (!outcome.eligible && releasedImage) {
+  }) : { eligible: false, reason: "waiting for the prerelease workflow" };
+  if (outcome.eligible) return outcome;
+  if (releasedImage) {
     return { eligible: true, reason: "verified prerelease image metadata" };
   }
-  return outcome.eligible
-    ? { eligible: true, reason: outcome.reason }
-    : { eligible: false, reason: outcome.reason };
+  if (supersedingPull) {
+    return { eligible: true, reason: "superseded by a later pull request merged into main" };
+  }
+  if (!release && allowLegacy) {
+    return { eligible: true, reason: "explicit legacy cleanup override" };
+  }
+  return outcome;
 }
 
 function hasReleasedImage(versions, mergeCommitSha) {
@@ -254,11 +259,11 @@ function buildDetachedDeletionPlan({ versions, detachedDigest, selectedTags = []
   return { actions, blocked, protectedDigests: [...protectedDigests], cost: actions.length };
 }
 
-function validateCleanupState({ pull, release, releasedImage = false, allowLegacy = false }) {
-  if (!pull || String(pull.state).toLowerCase() !== "closed") {
+function validateCleanupState(target) {
+  if (String(target.pull?.state).toLowerCase() !== "closed") {
     throw new Error("pull request changed state before cleanup");
   }
-  const eligibility = cleanupEligibility({ pull, release, releasedImage, allowLegacy });
+  const eligibility = cleanupEligibility(target);
   if (!eligibility.eligible) {
     throw new Error(`cleanup eligibility changed before deletion: ${eligibility.reason}`);
   }
@@ -479,14 +484,23 @@ class GitHubApi {
     }
   }
 
-  async paged(path) {
+  async paged(path, { activeRuns = false } = {}) {
     const values = [];
     for (let page = 1; page <= 100; page += 1) {
       const separator = path.includes("?") ? "&" : "?";
       const response = await this.request(`${path}${separator}per_page=100&page=${page}`);
+      if (activeRuns && (!Array.isArray(response?.workflow_runs) ||
+          !Number.isSafeInteger(response.total_count) || response.total_count < 0 || response.total_count >= 1_000)) {
+        throw new Error(`GitHub API did not return a complete active workflow list for ${path}`);
+      }
       const pageValues = Array.isArray(response) ? response : response.workflow_runs || response.versions || response.jobs || response.items || [];
       values.push(...pageValues);
-      if (pageValues.length < 100) return values;
+      if (pageValues.length < 100) {
+        if (activeRuns && values.length < response.total_count) {
+          throw new Error(`GitHub API did not return a complete active workflow list for ${path}`);
+        }
+        return values;
+      }
     }
     throw new Error(`pagination exceeded the 100-page limit for ${path}`);
   }
@@ -495,20 +509,28 @@ class GitHubApi {
     return this.request(`/repos/${this.repository}/pulls/${number}`);
   }
 
+  commit(revision) {
+    return this.request(`/repos/${this.repository}/commits/${revision}`);
+  }
+
+  compare(base, head) {
+    return this.request(`/repos/${this.repository}/compare/${base}...${head}?per_page=1`);
+  }
+
   async versions(packageName) {
     return this.paged(`/orgs/${this.repository.split("/")[0]}/packages/container/${encodeURIComponent(packageName)}/versions`);
   }
 
   releaseRuns() {
     if (!this.releaseRunsPromise) {
-      this.releaseRunsPromise = this.paged(`/repos/${this.repository}/actions/workflows/release-rc.yml/runs?branch=main`);
+      this.releaseRunsPromise = this.paged(`/repos/${this.repository}/actions/workflows/release-rc.yml/runs?branch=main&event=workflow_run`);
     }
     return this.releaseRunsPromise;
   }
 
-  async previewRuns() {
-    const pages = await Promise.all(PREVIEW_ACTIVE_STATUSES.map((status) =>
-      this.paged(`/repos/${this.repository}/actions/workflows/pr-test-image.yml/runs?event=pull_request_target&status=${status}`),
+  async activeWorkflowRuns(path) {
+    const pages = await Promise.all(ACTIVE_RUN_STATUSES.map((status) =>
+      this.paged(`${path}&status=${status}`, { activeRuns: true }),
     ));
     const runs = new Map();
     for (const page of pages) {
@@ -517,8 +539,17 @@ class GitHubApi {
     return [...runs.values()];
   }
 
-  async jobs(runId) {
-    return this.paged(`/repos/${this.repository}/actions/runs/${runId}/jobs`);
+  previewRuns() {
+    return this.activeWorkflowRuns(`/repos/${this.repository}/actions/workflows/pr-test-image.yml/runs?event=pull_request_target`);
+  }
+
+  activeReleaseRuns() {
+    return this.activeWorkflowRuns(`/repos/${this.repository}/actions/workflows/release-rc.yml/runs?branch=main&event=workflow_run`);
+  }
+
+  async jobs(runId, attempt) {
+    const scope = attempt === undefined ? "" : `/attempts/${attempt}`;
+    return this.paged(`/repos/${this.repository}/actions/runs/${runId}${scope}/jobs`);
   }
 
   async deleteVersion(packageName, versionId) {
@@ -622,16 +653,22 @@ class RegistryClient {
 async function releaseForPull(api, pull) {
   if (!pull?.merged_at) return null;
   const runs = await api.releaseRuns();
-  const matching = runs.filter((candidate) => releaseTargetSha(candidate) === pull.merge_commit_sha);
-  if (matching.length === 0) return null;
+  const matching = runs.filter((candidate) => releaseTargetSha(candidate, api.repository) === pull.merge_commit_sha);
   let newestUnresolved = null;
   for (const run of matching) {
-    const jobs = await api.jobs(run.id);
-    const receipt = { run, jobs };
+    const receipt = await releaseReceipt(api, run);
     if (!newestUnresolved) newestUnresolved = receipt;
-    if (releaseOutcome({ run, jobs, mergeCommitSha: pull.merge_commit_sha }).eligible) return receipt;
+    if (releaseOutcome({ ...receipt, mergeCommitSha: pull.merge_commit_sha }).eligible) return receipt;
   }
   return newestUnresolved;
+}
+
+async function releaseReceipt(api, run) {
+  if (run.conclusion !== "success") return { run, jobs: [] };
+  if (!Number.isSafeInteger(run.id) || run.id < 1 || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
+    throw new Error("prerelease receipt is missing a valid run or attempt");
+  }
+  return { run, jobs: await api.jobs(run.id, run.run_attempt) };
 }
 
 async function pullForNumber(api, number) {
@@ -641,6 +678,46 @@ async function pullForNumber(api, number) {
     if (error.status === 404) return null;
     throw error;
   }
+}
+
+function isMainMerge(pull, repository) {
+  return pull?.state === "closed" && Number.isSafeInteger(pull.number) && pull.number > 0 &&
+    Number.isFinite(Date.parse(pull.merged_at)) && COMMIT_SHA.test(pull.merge_commit_sha || "") &&
+    pull.base?.ref === "main" && pull.base.repo?.full_name === repository;
+}
+
+async function mergedPullAt(api, sha) {
+  const pulls = await api.associatedPulls(sha);
+  return selectMergedPull(pulls.filter((pull) => isMainMerge(pull, api.repository)), sha).pull;
+}
+
+async function latestMergedPull(api) {
+  for (let ref = "main"; ref;) {
+    const commit = await api.commit(ref);
+    if (!COMMIT_SHA.test(commit?.sha || "") || (ref !== "main" && commit.sha !== ref) ||
+        !Array.isArray(commit.parents) || (commit.parents.length > 0 && !COMMIT_SHA.test(commit.parents[0]?.sha || ""))) {
+      throw new Error(`GitHub API did not return the first-parent history at ${ref}`);
+    }
+    const pull = await mergedPullAt(api, commit.sha);
+    if (pull) return pull;
+    ref = commit.parents[0]?.sha;
+  }
+  return null;
+}
+
+async function mainContainsMerge(api, pull) {
+  const sha = pull.merge_commit_sha;
+  const comparison = await api.compare(sha, "main");
+  return compareContainsMain(comparison.status) && comparison.merge_base_commit?.sha === sha;
+}
+
+async function supersedingPullFor(api, pull, later) {
+  if (!later || !isMainMerge(pull, api.repository) || pull.number === later.number ||
+      pull.merge_commit_sha === later.merge_commit_sha || Date.parse(pull.merged_at) > Date.parse(later.merged_at)) {
+    return null;
+  }
+  const comparison = await api.compare(pull.merge_commit_sha, later.merge_commit_sha);
+  return comparison.status === "ahead" && comparison.merge_base_commit?.sha === pull.merge_commit_sha ? later : null;
 }
 
 async function waitForPreviewQuiescence(api, pullNumbers, {
@@ -698,6 +775,35 @@ function eventPayload() {
   return JSON.parse(fs.readFileSync(eventPath, "utf8"));
 }
 
+function isManualRequest(environment) {
+  return environment.GITHUB_EVENT_NAME === "workflow_dispatch" ||
+    (environment.GITHUB_EVENT_NAME === "workflow_run" && environment.CLEANUP_MANUAL_SWEEP === "true");
+}
+
+async function inventoryTargets(api, versions, mergedClose = null) {
+  const numbers = new Set();
+  if (mergedClose) numbers.add(mergedClose.number);
+  for (const version of versions) {
+    for (const tag of version.tags || []) {
+      const number = testPrFromTag(tag);
+      if (number !== null) numbers.add(number);
+    }
+    if (version.previewPr != null) numbers.add(version.previewPr);
+  }
+  const ordered = [...numbers].sort((left, right) => left - right);
+  const pulls = await mapWithConcurrency(ordered, TARGET_CONCURRENCY, (number) =>
+    number === mergedClose?.number ? mergedClose : pullForNumber(api, number));
+  const later = mergedClose || (pulls.some((pull) => isMainMerge(pull, api.repository)) ? await latestMergedPull(api) : null);
+  return mapWithConcurrency(ordered, TARGET_CONCURRENCY, async (number, index) => {
+    const pull = pulls[index];
+    const [release, supersedingPull] = await Promise.all([
+      releaseForPull(api, pull),
+      supersedingPullFor(api, pull, later),
+    ]);
+    return { number, pull, release, supersedingPull };
+  });
+}
+
 async function resolveTargets(api, event, versions, environment = process.env) {
   const eventName = environment.GITHUB_EVENT_NAME;
   const requested = environment.CLEANUP_PR_NUMBER;
@@ -706,51 +812,224 @@ async function resolveTargets(api, event, versions, environment = process.env) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error("CLEANUP_PR_NUMBER must be a positive integer");
     const pull = await pullForNumber(api, number);
     const release = await releaseForPull(api, pull);
-    return [{ number, pull, release }];
+    const later = isMainMerge(pull, api.repository) ? await latestMergedPull(api) : null;
+    return [{ number, pull, release, supersedingPull: await supersedingPullFor(api, pull, later) }];
   }
   if (eventName === "pull_request_target") {
     const number = event.pull_request?.number;
     const pull = await pullForNumber(api, number);
+    if (isMainMerge(pull, api.repository) && await mainContainsMerge(api, pull)) {
+      return inventoryTargets(api, versions, pull);
+    }
     const release = await releaseForPull(api, pull);
     return [{ number, pull, release }];
   }
-  if (eventName === "workflow_run" && environment.CLEANUP_MANUAL_SWEEP !== "true") {
-    const targetSha = releaseTargetSha(event.workflow_run);
+  if (eventName === "workflow_run" && !isManualRequest(environment)) {
+    const targetSha = releaseTargetSha(event.workflow_run, api.repository);
     if (!targetSha) return [];
-    const pulls = await api.associatedPulls(targetSha);
-    const merged = pulls.filter((pull) => pull.merged_at && pull.merge_commit_sha === targetSha);
-    if (merged.length !== 1) return [];
-    const pull = await pullForNumber(api, merged[0].number);
-    return [{ number: merged[0].number, pull, release: { run: event.workflow_run, jobs: await api.jobs(event.workflow_run.id) } }];
+    const merged = await mergedPullAt(api, targetSha);
+    if (!merged) return [];
+    const pull = await pullForNumber(api, merged.number);
+    const release = await releaseReceipt(api, event.workflow_run);
+    const later = isMainMerge(pull, api.repository) ? await latestMergedPull(api) : null;
+    return [{ number: merged.number, pull, release, supersedingPull: await supersedingPullFor(api, pull, later) }];
   }
-  if (environment.CLEANUP_MANUAL_SWEEP === "true") {
-    const numbers = new Set();
-    for (const version of versions) {
-      for (const tag of version.tags || []) {
-        const number = testPrFromTag(tag);
-        if (number !== null) numbers.add(number);
+  return inventoryTargets(api, versions);
+}
+
+function runSummary(run) {
+  return { id: run.id, attempt: run.run_attempt, status: run.status, conclusion: run.conclusion };
+}
+
+async function blockingActivity(api, target) {
+  try {
+    const previewRuns = await api.previewRuns();
+    for (const run of previewRuns) {
+      if (previewRunForPull(run, target.number)) {
+        if (!isActivePreviewStatus(run.status) && run.status !== "completed") {
+          return { reason: "preview publisher has no verified workflow status", activeRun: runSummary(run) };
+        }
+        if (await previewPublicationIsActive(api, run)) {
+          return { reason: "preview publication is still active", activeRun: runSummary(run) };
+        }
       }
-      if (version.previewPr !== null && version.previewPr !== undefined) numbers.add(version.previewPr);
     }
-    return mapWithConcurrency([...numbers].sort((a, b) => a - b), TARGET_CONCURRENCY, async (number) => {
-      const pull = await pullForNumber(api, number);
-      const release = await releaseForPull(api, pull);
-      return { number, pull, release };
-    });
-  }
-  const numbers = new Set();
-  for (const version of versions) {
-    for (const tag of version.tags || []) {
-      const number = testPrFromTag(tag);
-      if (number !== null) numbers.add(number);
+    if (target.pull.merged_at) {
+      for (const run of await api.activeReleaseRuns()) {
+        const sha = releaseTargetSha(run, api.repository);
+        if (!sha || sha === target.pull.merge_commit_sha) {
+          return {
+            reason: sha ? "prerelease workflow is still active" : "active prerelease run has no verified merge SHA",
+            activeRun: runSummary(run),
+          };
+        }
+      }
     }
-    if (version.previewPr !== null && version.previewPr !== undefined) numbers.add(version.previewPr);
+    return null;
+  } catch (error) {
+    return { reason: `could not verify workflow activity: ${error.message}` };
   }
-  return mapWithConcurrency([...numbers].sort((a, b) => a - b), TARGET_CONCURRENCY, async (number) => {
-    const pull = await pullForNumber(api, number);
-    const release = await releaseForPull(api, pull);
-    return { number, pull, release };
+}
+
+async function readVersions(api, registry, packageName) {
+  const versions = (await api.versions(packageName)).map(normalizeVersion);
+  registry.scanVersions(versions);
+  return versions;
+}
+
+async function refreshTarget(api, target) {
+  const pull = await pullForNumber(api, target.number);
+  const release = await releaseForPull(api, pull) || target.release;
+  const later = target.supersedingPull;
+  const supersedingPull = later && await mainContainsMerge(api, later) ? await supersedingPullFor(api, pull, later) : null;
+  return { ...target, pull, release, supersedingPull };
+}
+
+function targetSummary(target) {
+  const release = target.release?.run;
+  const later = target.supersedingPull;
+  return {
+    pr: target.number,
+    mergeSha: target.pull?.merged_at ? target.pull.merge_commit_sha : undefined,
+    releaseRun: release ? runSummary(release) : undefined,
+    supersededBy: later ? { pr: later.number, mergeSha: later.merge_commit_sha } : undefined,
+  };
+}
+
+async function deleteVersion(api, packageName, action, completed) {
+  try {
+    await api.deleteVersion(packageName, action.versionId);
+    completed.push(action);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    completed.push({ ...action, alreadyDeleted: true });
+  }
+}
+
+async function executePlan({ api, registry, packageName, versions, result }) {
+  for (const action of result.actions.filter(({ type }) => type === "detach")) {
+    const version = versions.find(({ id }) => id === action.versionId);
+    const retainedTags = version.tags.filter((tag) => !action.tags.includes(tag));
+    const detachedLimit = reachableFrom(versions, [action.digest]).size;
+    for (const tag of action.tags) {
+      if (registry.head(`${registry.image}:${tag}`) !== action.digest) {
+        throw new Error(`cleanup tag ${tag} changed before detaching`);
+      }
+      const detachedDigest = registry.detachTag(action.digest, tag, `${result.pr}-${Date.now()}`);
+      const refreshed = await readVersions(api, registry, packageName);
+      const detachedPlan = buildDetachedDeletionPlan({ versions: refreshed, detachedDigest, selectedTags: [tag] });
+      if (detachedPlan.blocked.length > 0) {
+        throw new Error(`detached manifest graph is unsafe to delete: ${JSON.stringify(detachedPlan.blocked)}`);
+      }
+      if (detachedPlan.cost > detachedLimit) {
+        throw new Error(`detached manifest graph for ${tag} contains ${detachedPlan.cost} versions; reserved ${detachedLimit}`);
+      }
+      for (const generated of detachedPlan.actions) {
+        await deleteVersion(api, packageName, { ...generated, type: "detach", tag, generated: true }, result.completed);
+      }
+    }
+    for (const tag of retainedTags) {
+      if (registry.head(`${registry.image}:${tag}`) !== action.digest) {
+        throw new Error(`retained tag ${tag} no longer points to ${action.digest} after detaching`);
+      }
+    }
+  }
+  for (const action of result.actions.filter(({ type }) => type === "delete")) {
+    await deleteVersion(api, packageName, action, result.completed);
+  }
+}
+
+async function cleanupImages({ api, registry, packageName, event, environment = process.env, summaries = [] }) {
+  const dryRun = environment.CLEANUP_DRY_RUN === "true";
+  const manual = isManualRequest(environment);
+  const allowLegacy = manual && environment.CLEANUP_ALLOW_LEGACY === "true" && Boolean(environment.CLEANUP_PR_NUMBER);
+  const maxActions = Number(environment.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT);
+  if (!Number.isSafeInteger(maxActions) || maxActions < 1) throw new Error("CLEANUP_BATCH_LIMIT must be a positive integer");
+
+  let versions = await readVersions(api, registry, packageName);
+  const targets = await resolveTargets(api, event, versions, environment);
+  const scoped = targets.length === 1 && environment.GITHUB_EVENT_NAME !== "schedule" && !manual;
+  if (!dryRun && scoped && targets[0].pull?.state === "closed") {
+    await waitForPreviewQuiescence(api, [targets[0].number]);
+    versions = await readVersions(api, registry, packageName);
+  }
+
+  const eligibilityInput = (target, inventory) => ({
+    ...target,
+    allowLegacy,
+    releasedImage: Boolean(target.pull?.merged_at && hasReleasedImage(inventory, target.pull.merge_commit_sha)),
   });
+  const prepared = targets.map((target) => {
+    const eligibility = cleanupEligibility(eligibilityInput(target, versions));
+    const plan = eligibility.eligible ? buildDeletionPlan({ versions, targetPr: target.number, maxActions }) : null;
+    return { target, eligibility, plan };
+  });
+  const batch = manual ? aggregateBatch({ plans: prepared.map(({ plan }) => plan), maxActions }) : null;
+
+  let remaining = maxActions;
+  for (const { target, eligibility, plan } of prepared) {
+    const result = { ...targetSummary(target), status: "retained", reason: eligibility.reason };
+    summaries.push(result);
+    if (!target.pull) {
+      Object.assign(result, { status: "skipped", reason: "pull request not found" });
+    }
+    if (!plan) continue;
+    Object.assign(result, { actions: plan.actions, blocked: plan.blocked });
+    if (plan.blocked.length > 0) {
+      Object.assign(result, { status: "blocked", reason: plan.blocked[0].reason });
+      continue;
+    }
+    if (batch && !batch.allowed) {
+      Object.assign(result, { status: "blocked", reason: `manual batch contains ${batch.total} versions; batch limit is ${maxActions}` });
+      continue;
+    }
+    if (!plan.actions.length) {
+      Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+      continue;
+    }
+
+    try {
+      let currentTarget = target;
+      let currentVersions = versions;
+      let currentPlan = plan;
+      if (!dryRun && plan.cost <= remaining) {
+        currentVersions = await readVersions(api, registry, packageName);
+        currentTarget = await refreshTarget(api, target);
+        const currentEligibility = validateCleanupState(eligibilityInput(currentTarget, currentVersions));
+        currentPlan = buildDeletionPlan({ versions: currentVersions, targetPr: target.number, maxActions });
+        if (scoped) assertPlanUnchanged(plan, currentPlan);
+        Object.assign(result, targetSummary(currentTarget), {
+          reason: currentEligibility.reason, actions: currentPlan.actions, blocked: currentPlan.blocked,
+        });
+      }
+      if (currentPlan.blocked.length > 0) {
+        Object.assign(result, { status: "blocked", reason: currentPlan.blocked[0].reason });
+        continue;
+      }
+      if (currentPlan.cost > remaining) {
+        Object.assign(result, {
+          status: manual ? "blocked" : "deferred",
+          reason: `pull request needs ${currentPlan.cost} versions; ${remaining} remain in this batch`,
+        });
+        continue;
+      }
+      const activity = currentPlan.actions.length > 0 ? await blockingActivity(api, currentTarget) : null;
+      if (activity) {
+        Object.assign(result, { status: "deferred", ...activity });
+        continue;
+      }
+      if (!dryRun) {
+        result.completed = [];
+        await executePlan({ api, registry, packageName, versions: currentVersions, result });
+      }
+      remaining -= currentPlan.cost;
+      result.status = dryRun ? "dry_run" : "cleaned";
+    } catch (error) {
+      Object.assign(result, { status: "failed", error: error.message });
+      throw error;
+    }
+  }
+  return summaries;
 }
 
 function outputSummary(summary) {
@@ -767,158 +1046,20 @@ async function main() {
   const packageName = repository?.split("/")[1]?.toLowerCase();
   if (!repository || !token || !packageName) throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN, and a repository package are required");
   const api = new GitHubApi({ apiUrl: process.env.GITHUB_API_URL || "https://api.github.com", token, repository });
-  let versions = (await api.versions(packageName)).map(normalizeVersion);
-  const dryRun = process.env.CLEANUP_DRY_RUN === "true";
-  const allowLegacy = process.env.CLEANUP_ALLOW_LEGACY === "true" && Boolean(process.env.CLEANUP_PR_NUMBER);
-  const maxActions = Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT);
-  const image = `ghcr.io/${repository.toLowerCase()}`;
-  const registry = new RegistryClient({ image });
-  const event = eventPayload();
-  registry.scanVersions(versions);
-  const targets = await resolveTargets(api, event, versions);
-  await waitForPreviewQuiescence(api, targets
-    .filter(({ pull }) => String(pull?.state).toLowerCase() === "closed")
-    .map(({ number }) => number));
-  versions = (await api.versions(packageName)).map(normalizeVersion);
-  registry.scanVersions(versions);
-
-  const prepareTarget = (target) => {
-    if (!target.pull) return { target, eligibility: { eligible: false, reason: "pull request not found" }, plan: null };
-    const eligiblePrs = new Set([target.number]);
-    const releasedImage = Boolean(target.pull.merged_at && hasReleasedImage(versions, target.pull.merge_commit_sha));
-    const eligibility = cleanupEligibility({ ...target, releasedImage, allowLegacy });
-    if (!eligibility.eligible) return { target, eligibility, plan: null };
-    const plan = buildDeletionPlan({ versions, eligiblePrs, targetPr: target.number, maxActions });
-    return { target, eligibility, plan };
-  };
-  const preparedTargets = targets.map(prepareTarget);
-  const manualSweep = process.env.CLEANUP_MANUAL_SWEEP === "true" ||
-    (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && !process.env.CLEANUP_PR_NUMBER);
-  if (manualSweep) {
-    const batch = aggregateBatch({ plans: preparedTargets.map(({ plan }) => plan), maxActions });
-    if (!batch.allowed) {
-      outputSummary({
-        dryRun,
-        summaries: preparedTargets.map(({ target, eligibility, plan }) => ({
-          pr: target.number,
-          status: plan ? "blocked" : eligibility.eligible ? "blocked" : "retained",
-          reason: plan ? `manual batch contains ${batch.total} versions; batch limit is ${maxActions}` : eligibility.reason,
-          actions: plan?.actions || [],
-          blocked: plan?.blocked || [],
-        })),
-      });
-      return;
-    }
-  }
-
+  const registry = new RegistryClient({ image: `ghcr.io/${repository.toLowerCase()}` });
   const summaries = [];
-  let executedBatchCost = 0;
-  for (const prepared of preparedTargets) {
-    const { target, eligibility, plan } = prepared;
-    if (!target.pull) {
-      summaries.push({ pr: target.number, status: "skipped", reason: "pull request not found" });
-      continue;
-    }
-    if (!eligibility.eligible) {
-      summaries.push({ pr: target.number, status: "retained", reason: eligibility.reason });
-      continue;
-    }
-    const result = { pr: target.number, status: plan.blocked.length ? "blocked" : dryRun ? "dry_run" : "cleaned", reason: eligibility.reason, actions: plan.actions, blocked: plan.blocked };
-    if (!dryRun && plan.blocked.length === 0) {
-      const refreshedPull = await pullForNumber(api, target.number);
-      const refreshedRelease = await releaseForPull(api, refreshedPull);
-      if (!refreshedPull || String(refreshedPull.state).toLowerCase() !== "closed") {
-        throw new Error(`pull request #${target.number} changed state before cleanup`);
-      }
-      const refreshedVersions = (await api.versions(packageName)).map(normalizeVersion);
-      registry.scanVersions(refreshedVersions);
-      const refreshedEligiblePrs = new Set([target.number]);
-      const refreshedPlan = buildDeletionPlan({
-        versions: refreshedVersions,
-        eligiblePrs: refreshedEligiblePrs,
-        targetPr: target.number,
-        maxActions,
-      });
-      if (!manualSweep) assertPlanUnchanged(plan, refreshedPlan);
-      if (refreshedPlan.blocked.length > 0) {
-        result.status = "blocked";
-        result.reason = refreshedPlan.blocked[0].reason;
-        result.actions = [];
-        result.blocked = refreshedPlan.blocked;
-        summaries.push(result);
-        continue;
-      }
-      if (manualSweep && executedBatchCost + refreshedPlan.cost > maxActions) {
-        result.status = "blocked";
-        result.reason = `manual batch contains more than ${maxActions} versions after revalidation`;
-        result.actions = [];
-        result.blocked = [{ reason: result.reason }];
-        summaries.push(result);
-        continue;
-      }
-      result.actions = refreshedPlan.actions;
-      result.blocked = refreshedPlan.blocked;
-      for (const action of refreshedPlan.actions) {
-        const current = refreshedVersions.find((version) => version.id === action.versionId);
-        if (!current || current.digest !== action.digest) {
-          throw new Error(`cleanup target ${action.digest} changed before deletion`);
-        }
-        if (action.type === "delete" && action.tags.some((tag) => !current.tags.includes(tag))) {
-          throw new Error(`cleanup tag ${action.tags.join(", ")} changed before deletion`);
-        }
-      }
-      const refreshedReleasedImage = Boolean(refreshedPull.merged_at && hasReleasedImage(refreshedVersions, refreshedPull.merge_commit_sha));
-      validateCleanupState({
-        pull: refreshedPull,
-        release: refreshedRelease,
-        releasedImage: refreshedReleasedImage,
-        allowLegacy,
-      });
-      const completed = [];
-      for (const action of refreshedPlan.actions.filter(({ type }) => type === "detach")) {
-        for (const tag of action.tags) {
-          const detachedDigest = registry.detachTag(action.digest, tag, `${target.number}-${Date.now()}`);
-          const refreshed = (await api.versions(packageName)).map(normalizeVersion);
-          registry.scanVersions(refreshed);
-          const detached = refreshed.find((version) => version.digest === detachedDigest);
-          if (!detached) throw new Error(`detached version ${detachedDigest} was not visible in GitHub Packages`);
-          const detachedPlan = buildDetachedDeletionPlan({
-            versions: refreshed,
-            detachedDigest,
-            selectedTags: [tag],
-          });
-          if (detachedPlan.blocked.length > 0) {
-            throw new Error(`detached manifest graph is unsafe to delete: ${JSON.stringify(detachedPlan.blocked)}`);
-          }
-          if (detachedPlan.cost > maxActions) {
-            throw new Error(`detached manifest graph contains ${detachedPlan.cost} versions; batch limit is ${maxActions}`);
-          }
-          for (const generated of detachedPlan.actions) {
-            try {
-              await api.deleteVersion(packageName, generated.versionId);
-              completed.push({ ...generated, type: "detach", tag, generated: true });
-            } catch (error) {
-              if (error.status === 404) completed.push({ ...generated, type: "detach", tag, generated: true, alreadyDeleted: true });
-              else throw error;
-            }
-          }
-        }
-      }
-      for (const action of refreshedPlan.actions.filter(({ type }) => type === "delete")) {
-        try {
-          await api.deleteVersion(packageName, action.versionId);
-          completed.push(action);
-        } catch (error) {
-          if (error.status === 404) completed.push({ ...action, alreadyDeleted: true });
-          else throw error;
-        }
-      }
-      result.completed = completed;
-      if (manualSweep) executedBatchCost += refreshedPlan.cost;
-    }
-    summaries.push(result);
+  try {
+    await cleanupImages({ api, registry, packageName, event: eventPayload(), summaries });
+  } finally {
+    outputSummary({
+      event: process.env.GITHUB_EVENT_NAME,
+      runId: process.env.GITHUB_RUN_ID,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      dryRun: process.env.CLEANUP_DRY_RUN === "true",
+      batchLimit: Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT),
+      summaries,
+    });
   }
-  outputSummary({ dryRun, summaries });
 }
 
 if (require.main === module) {
@@ -937,6 +1078,7 @@ module.exports = {
   aggregateBatch,
   assertPlanUnchanged,
   cleanupEligibility,
+  cleanupImages,
   GitHubApi,
   hasReleasedImage,
   isTestTag,

@@ -12,6 +12,7 @@ on:
     workflows:
       - Release prerelease
       - Request PR image cleanup
+    branches: [main]
     types:
       - completed
 
@@ -33,15 +34,26 @@ jobs:
       ${{
         github.event_name != 'workflow_run' ||
         (
-          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.repository.id == github.event.repository.id &&
+          github.event.workflow_run.head_repository.id == github.event.repository.id &&
+          github.event.workflow_run.head_branch == 'main' &&
           (
-            github.event.workflow_run.name == 'Release prerelease' ||
-            (github.event.workflow_run.name == 'Request PR image cleanup' && github.event.workflow_run.event == 'workflow_dispatch')
+            (
+              github.event.workflow_run.path == '.github/workflows/release-rc.yml' &&
+              github.event.workflow_run.event == 'workflow_run'
+            ) ||
+            (
+              github.event.workflow_run.path == '.github/workflows/pr-image-cleanup-request.yml' &&
+              github.event.workflow_run.event == 'workflow_dispatch' &&
+              github.event.workflow_run.conclusion == 'success'
+            )
           )
         )
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
+    env:
+      MANUAL_REQUEST: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/pr-image-cleanup-request.yml' }}
 
     steps:
       - name: Checkout trusted cleanup helper
@@ -73,7 +85,7 @@ jobs:
         run: echo "${GITHUB_TOKEN}" | "${RUNNER_TEMP}/regctl" registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
 
       - name: Download manual cleanup request
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Request PR image cleanup' && github.event.workflow_run.event == 'workflow_dispatch'
+        if: env.MANUAL_REQUEST == 'true'
         uses: actions/download-artifact@v8
         with:
           name: pr-image-cleanup-request
@@ -83,7 +95,7 @@ jobs:
 
       - name: Resolve manual cleanup request
         id: request
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Request PR image cleanup' && github.event.workflow_run.event == 'workflow_dispatch'
+        if: env.MANUAL_REQUEST == 'true'
         shell: bash
         env:
           REQUEST_FILE: ${{ runner.temp }}/pr-image-cleanup-request/request.json
@@ -113,30 +125,8 @@ jobs:
           printf 'dry_run=%s\n' "${dry_run}" >> "${GITHUB_OUTPUT}"
           printf 'allow_legacy=%s\n' "${allow_legacy}" >> "${GITHUB_OUTPUT}"
 
-      - name: Resolve cleanup mode
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REQUEST_PR_NUMBER: ${{ steps.request.outputs.pr_number }}
-          REQUEST_DRY_RUN: ${{ steps.request.outputs.dry_run }}
-          REQUEST_ALLOW_LEGACY: ${{ steps.request.outputs.allow_legacy }}
-        run: |
-          set -euo pipefail
-          if [[ "${EVENT_NAME}" == "workflow_run" && -n "${REQUEST_DRY_RUN}" ]]; then
-            printf 'CLEANUP_PR_NUMBER=%s\n' "${REQUEST_PR_NUMBER}" >> "${GITHUB_ENV}"
-            printf 'CLEANUP_DRY_RUN=%s\n' "${REQUEST_DRY_RUN}" >> "${GITHUB_ENV}"
-            printf 'CLEANUP_ALLOW_LEGACY=%s\n' "${REQUEST_ALLOW_LEGACY}" >> "${GITHUB_ENV}"
-            echo 'CLEANUP_MANUAL_SWEEP=true' >> "${GITHUB_ENV}"
-          elif [[ "${EVENT_NAME}" == "schedule" ]]; then
-            echo 'CLEANUP_DRY_RUN=false' >> "${GITHUB_ENV}"
-            echo 'CLEANUP_MANUAL_SWEEP=true' >> "${GITHUB_ENV}"
-          else
-            echo 'CLEANUP_DRY_RUN=false' >> "${GITHUB_ENV}"
-            echo 'CLEANUP_MANUAL_SWEEP=false' >> "${GITHUB_ENV}"
-          fi
-
       - name: Require admin for destructive manual cleanup
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Request PR image cleanup' && github.event.workflow_run.event == 'workflow_dispatch' && steps.request.outputs.dry_run == 'false'
+        if: env.MANUAL_REQUEST == 'true' && steps.request.outputs.dry_run == 'false'
         uses: actions/github-script@v9
         env:
           DOWNSTREAM_ACTOR: ${{ github.triggering_actor }}
@@ -168,6 +158,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLEANUP_PR_NUMBER: ${{ steps.request.outputs.pr_number }}
+          CLEANUP_DRY_RUN: ${{ steps.request.outputs.dry_run }}
+          CLEANUP_ALLOW_LEGACY: ${{ steps.request.outputs.allow_legacy }}
+          CLEANUP_MANUAL_SWEEP: ${{ env.MANUAL_REQUEST }}
           CLEANUP_BATCH_LIMIT: "200"
           REGCTL_BIN: ${{ runner.temp }}/regctl
         run: node .github/scripts/pr-image-cleanup.cjs

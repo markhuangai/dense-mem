@@ -116,6 +116,35 @@ test("cleanup API paginates and retries only the same deleted version", async ()
   ]);
 });
 
+test("cleanup reads active release attempts separately from cached release history", async () => {
+  const statuses = [];
+  let historicalReads = 0;
+  await fixture((request, response) => {
+    const url = new URL(request.url, "http://fixture");
+    assert.equal(url.pathname, "/repos/fixture/repository/actions/workflows/release-rc.yml/runs");
+    assert.equal(url.searchParams.get("branch"), "main");
+    assert.equal(url.searchParams.get("event"), "workflow_run");
+    const status = url.searchParams.get("status");
+    if (status) statuses.push(status);
+    else historicalReads += 1;
+    const workflow_runs = status === "queued" ? [{ id: 42, run_attempt: 2, status }] : [];
+    json(response, 200, { total_count: workflow_runs.length, workflow_runs });
+  }, async (api) => {
+    assert.deepEqual(await api.releaseRuns(), []);
+    assert.deepEqual(await api.activeReleaseRuns(), [{ id: 42, run_attempt: 2, status: "queued" }]);
+    assert.deepEqual(await api.releaseRuns(), []);
+  });
+  assert.equal(historicalReads, 1);
+  assert.deepEqual(statuses.sort(), ["in_progress", "pending", "queued", "requested", "waiting"]);
+});
+
+test("cleanup cannot establish inactivity from an incomplete GitHub response", async () => {
+  for (const body of [{}, { total_count: 1, workflow_runs: [] }, { total_count: 1000, workflow_runs: [] }]) {
+    await fixture((_request, response) => json(response, 200, body), (api) =>
+      assert.rejects(api.activeReleaseRuns(), /did not return a complete active workflow list/));
+  }
+});
+
 test("cleanup API preserves diagnostics when cancelled during retry backoff", async () => {
   let requests = 0;
   const controller = new AbortController();
