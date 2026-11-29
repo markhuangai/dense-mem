@@ -296,6 +296,27 @@
       "run": "^TestDuplicateCheckSpaceFenceMatchesLegacy$",
       "phase": "precheck",
       "source": "internal/knowledge/postgres/space_generation_fence_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberCommitWritesSearchDocumentOnceAsCurrent",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberCommitWritesSearchDocumentOnceAsCurrent$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberCommitMissingEmbeddingRollsBackAtomically",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberCommitMissingEmbeddingRollsBackAtomically$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberExactAliasStaysNotRequired",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberExactAliasStaysNotRequired$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     }
   ]
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
@@ -297,7 +298,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 	if errors.Is(commitMetricErr, repository.ErrRememberReplay) {
 		commitMetricErr = nil
 	}
-	p.observeRememberPhase(ctx, input, ingestID, "commit", commitMetricErr, commitStarted, nil)
+	p.observeRememberPhase(ctx, input, ingestID, "commit", commitMetricErr, commitStarted, nil, rememberCommitDocumentAttrs(committed)...)
 	if errors.Is(err, repository.ErrRememberReplay) {
 		replay, replayErr := p.loadRememberReplay(ctx, input, ingestID)
 		canonicalAttemptID := ""
@@ -629,6 +630,10 @@ func (p *rememberSynchronousProcessor) logRememberFailure(
 		)
 		if stage := p.commitStage(failure); stage != "" {
 			attrs = append(attrs, observability.String("commit_stage", stage))
+		}
+		var postgresErr *pgconn.PgError
+		if errors.As(failure, &postgresErr) {
+			attrs = append(attrs, observability.String("db_sqlstate", postgresErr.Code))
 		}
 	}
 	if contextual, ok := p.logger.(observability.ContextLogProvider); ok {

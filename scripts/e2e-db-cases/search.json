@@ -92,6 +92,13 @@
       "run": "^TestSearchReconciliationConfiguredBatchUsesRealAdapterAndDurableCursor$",
       "phase": "precheck",
       "source": "internal/knowledge/postgres/search_reconciliation_batch_integration_test.go"
+    },
+    {
+      "id": "repository/TestUpsertWithoutInlineVectorPreservesConflictStates",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestUpsertWithoutInlineVectorPreservesConflictStates$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/search_reconciliation_integration_test.go"
     }
   ]
 }

@@ -833,6 +833,7 @@ type rememberProcessorLogCapture struct {
 	warnTexts  []string
 	errors     []string
 	errorTexts []string
+	errorAttrs []map[string]any
 }
 
 func (l *rememberProcessorLogCapture) Info(message string, attrs ...observability.LogAttr) {
@@ -844,8 +845,13 @@ func (l *rememberProcessorLogCapture) Info(message string, attrs ...observabilit
 	l.infoAttrs = append(l.infoAttrs, values)
 }
 
-func (l *rememberProcessorLogCapture) Error(message string, err error, _ ...observability.LogAttr) {
+func (l *rememberProcessorLogCapture) Error(message string, err error, attrs ...observability.LogAttr) {
 	l.errors = append(l.errors, message)
+	values := map[string]any{}
+	for _, attr := range attrs {
+		values[attr.Key] = attr.Value
+	}
+	l.errorAttrs = append(l.errorAttrs, values)
 	if err != nil {
 		l.errorTexts = append(l.errorTexts, err.Error())
 	}

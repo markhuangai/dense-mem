@@ -16,6 +16,9 @@ type SynchronousRememberCommitResult struct {
 	Outcome         string
 	Receipt         *RememberReceipt
 	SearchDocuments []SearchDocumentResult
+	// SearchDocumentsDuration is the time spent writing search documents
+	// inside the commit transaction, for commit-phase diagnostics.
+	SearchDocumentsDuration time.Duration
 }
 
 type RememberReceipt struct {

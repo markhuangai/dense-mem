@@ -239,6 +239,13 @@
       "run": "^TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage$",
       "phase": "precheck",
       "source": "internal/privacy/postgres/private_memory_semantic_lineage_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberCommitCredentialRevocationSerializes",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberCommitCredentialRevocationSerializes$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     }
   ]
 }

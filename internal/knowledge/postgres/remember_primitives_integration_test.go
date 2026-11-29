@@ -670,3 +670,145 @@ func rememberPrimitiveCounts(t *testing.T, ctx context.Context, db *gorm.DB, rls
 	}))
 	return counts
 }
+
+type rememberSearchWriteFixture struct {
+	adminDB, appDB *gorm.DB
+	rls            *storagepostgres.RLS
+	repo           *Store
+	teamID         string
+	ownerID        string
+	actorCtx       context.Context
+	space          string
+	generation     int64
+}
+
+func newRememberSearchWriteFixture(t *testing.T, label string) rememberSearchWriteFixture {
+	t.Helper()
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	t.Cleanup(cleanup)
+	insertSearchTestContract(t, adminDB, rls, label, 3, "exact", "")
+	teamID := createLedgerTeam(t, adminDB, rls, label)
+	ownerID := createLedgerProfile(t, adminDB, rls, teamID, label+"-owner")
+	credential, err := accesspostgres.NewCredentialRepository(appDB, rls, nil).GetByIDForTeam(context.Background(), uuid.MustParse(teamID), uuid.MustParse(ownerID))
+	require.NoError(t, err)
+	return rememberSearchWriteFixture{adminDB: adminDB, appDB: appDB, rls: rls, repo: NewStore(appDB, rls), teamID: teamID, ownerID: ownerID,
+		actorCtx: privateCredentialContext(credential), space: credential.TeamSharedSpaceID.String(), generation: credential.TeamSharedSpaceGeneration}
+}
+
+func (f rememberSearchWriteFixture) input(label string) SynchronousRememberCommitInput {
+	input := evidenceOnlyRememberInput(f.teamID, f.ownerID, label)
+	input.SpaceID, input.SpaceGeneration = f.space, f.generation
+	input.Metadata = map[string]any{"target_space": string(domain.MemorySpaceTeamShared)}
+	return input
+}
+
+// TestRememberCommitWritesSearchDocumentOnceAsCurrent verifies that a Remember
+// commit writes its search document once, already current with its vector,
+// instead of inserting it pending and updating it afterwards.
+func TestRememberCommitWritesSearchDocumentOnceAsCurrent(t *testing.T) {
+	f := newRememberSearchWriteFixture(t, "remember-search-write-once")
+	input := f.input("remember-search-write-once")
+	plan, err := f.repo.PlanRememberEmbeddings(f.actorCtx, input)
+	require.NoError(t, err)
+	require.NoError(t, f.rls.WithTeamProfileTx(f.actorCtx, f.appDB, f.teamID, f.ownerID, func(tx *gorm.DB) error {
+		result, err := f.repo.CommitEvidenceTx(f.actorCtx, tx, input, rememberTestEmbeddings(plan, false))
+		if err != nil {
+			return err
+		}
+		require.Len(t, result.SearchDocuments, 1)
+		require.Equal(t, string(domain.SearchProjectionCurrent), result.SearchDocuments[0].SearchState)
+		var inserted, updated int64
+		if err := tx.Raw(`SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables WHERE relname = 'search_documents'`).Row().Scan(&inserted, &updated); err != nil {
+			return err
+		}
+		require.EqualValues(t, 1, inserted)
+		require.Zero(t, updated, "the search document must not be rewritten after its insert")
+		var state string
+		var hasVector, hasTimestamp bool
+		var nearest string
+		if err := tx.Raw(`SELECT search_state, embedding IS NOT NULL, embedding_updated_at IS NOT NULL FROM search_documents
+			WHERE team_id = ?::uuid AND search_document_id = ?::uuid`, f.teamID, result.SearchDocuments[0].SearchDocumentID).
+			Row().Scan(&state, &hasVector, &hasTimestamp); err != nil {
+			return err
+		}
+		require.Equal(t, "current", state)
+		require.True(t, hasVector)
+		require.True(t, hasTimestamp)
+		if err := tx.Raw(`SELECT search_document_id::text FROM search_documents WHERE team_id = ?::uuid AND search_state = 'current'
+			ORDER BY embedding <=> '[1,0,0]'::vector LIMIT 1`, f.teamID).Row().Scan(&nearest); err != nil {
+			return err
+		}
+		require.Equal(t, result.SearchDocuments[0].SearchDocumentID, nearest)
+		return nil
+	}))
+}
+
+// TestRememberCommitMissingEmbeddingRollsBackAtomically verifies that a
+// rendered document without a matching provider vector fails the commit at the
+// embeddings stage and leaves no partial Remember state.
+func TestRememberCommitMissingEmbeddingRollsBackAtomically(t *testing.T) {
+	f := newRememberSearchWriteFixture(t, "remember-search-missing-vector")
+	input := f.input("remember-search-missing-vector")
+	plan, err := f.repo.PlanRememberEmbeddings(f.actorCtx, input)
+	require.NoError(t, err)
+	embeddings := rememberTestEmbeddings(plan, false)
+	require.NotEmpty(t, embeddings)
+	embeddings[0].DocumentHash = "sha256:not-the-rendered-document"
+	_, err = f.repo.CommitRememberWithEmbeddings(f.actorCtx, input, embeddings)
+	require.ErrorIs(t, err, ErrInlineEmbeddingPlanMismatch)
+	require.Equal(t, "embeddings", RememberCommitFailureStage(err))
+	for name, count := range rememberPrimitiveCounts(t, context.Background(), f.adminDB, f.rls, f.teamID, input.IngestID) {
+		require.Zero(t, count, name)
+	}
+
+	duplicate := rememberTestEmbeddings(plan, false)
+	duplicate = append(duplicate, duplicate[0])
+	_, err = f.repo.CommitRememberWithEmbeddings(f.actorCtx, f.input("remember-search-duplicate-vector"), duplicate)
+	require.ErrorIs(t, err, ErrInlineEmbeddingPlanMismatch)
+	require.Equal(t, "embeddings", RememberCommitFailureStage(err))
+}
+
+// TestRememberExactAliasStaysNotRequired verifies that a supplied vector never
+// makes an exact-alias Evidence document searchable.
+func TestRememberExactAliasStaysNotRequired(t *testing.T) {
+	f := newRememberSearchWriteFixture(t, "remember-search-exact-alias")
+	canonical, err := createTestIngest(f.actorCtx, f.repo, CreateIngestInput{
+		TeamID: f.teamID, OwnerProfileID: f.ownerID, IdempotencyKey: "alias-canonical", RequestHash: sha256Hex("alias-canonical"),
+		Evidence: []EvidenceInput{{Content: "Canonical exact alias evidence."}},
+	})
+	require.NoError(t, err)
+	alias, err := createTestIngest(f.actorCtx, f.repo, CreateIngestInput{
+		TeamID: f.teamID, OwnerProfileID: f.ownerID, IdempotencyKey: "alias-duplicate", RequestHash: sha256Hex("alias-duplicate"),
+		Evidence: []EvidenceInput{{Content: "Alias copy of the canonical evidence.", ForceInsert: true}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.rls.WithSystemTx(f.actorCtx, f.adminDB, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO evidence_exact_aliases (team_id, alias_fragment_id, alias_owner_profile_id, canonical_fragment_id, canonical_owner_profile_id)
+			VALUES (?::uuid, ?::uuid, ?::uuid, ?::uuid, ?::uuid)`, f.teamID, alias.Evidence[0].FragmentID, f.ownerID, canonical.Evidence[0].FragmentID, f.ownerID).Error
+	}))
+	document := normalizeUpsertSearchDocumentInput(UpsertSearchDocumentInput{
+		TeamID: f.teamID, OwnerProfileID: f.ownerID, SourceKind: "evidence", SourceID: alias.Evidence[0].FragmentID,
+		SourceVersion: 1, DocumentText: alias.Evidence[0].Content,
+	})
+	vector, err := vectorLiteral([]float32{1, 0, 0})
+	require.NoError(t, err)
+	ctx := withInlineEmbeddingVectors(WithInlineEmbeddingResults(f.actorCtx, []InlineEmbeddingResult{}), map[string]string{document.DocumentHash: vector})
+	require.NoError(t, f.rls.WithTeamProfileTx(ctx, f.appDB, f.teamID, f.ownerID, func(tx *gorm.DB) error {
+		contract, err := loadActiveSearchContractInTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		loaded, err := upsertSearchDocumentInTx(ctx, tx, document, contract)
+		if err != nil {
+			return err
+		}
+		require.Equal(t, string(domain.SearchProjectionNotRequired), loaded.SearchState)
+		var hasVector bool
+		if err := tx.Raw(`SELECT embedding IS NOT NULL FROM search_documents WHERE team_id = ?::uuid AND search_document_id = ?::uuid`,
+			f.teamID, loaded.SearchDocumentID).Row().Scan(&hasVector); err != nil {
+			return err
+		}
+		require.False(t, hasVector, "an exact alias must never store a vector")
+		return nil
+	}))
+}

@@ -110,7 +110,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
 	migrator := storagepostgres.NewMigratorWithDB(f.native.DB)
-	const validationVersion int64 = 20261129020001
+	const validationVersion int64 = 20261129020002
 	require.Equal(t, validationVersion, seed.SchemaVersion)
 	require.ErrorContains(t, migrator.RunDown(ctx), "operation log filter projection migration requires forward recovery")
 	var applied bool

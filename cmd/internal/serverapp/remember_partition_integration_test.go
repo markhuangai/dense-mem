@@ -325,3 +325,177 @@ func TestRememberPartitionPostgres(t *testing.T) {
 		}))
 	})
 }
+
+// TestRememberPartitionReconstructionValidatesOncePerItem verifies migration
+// 20261129020002: each submitted item is reconstructed once at commit, and
+// every adverse partition layout is still rejected.
+func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
+	t.Cleanup(cleanup)
+	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
+	service := remember.NewService(remember.Dependencies{Synchronous: remember.NewSynchronousProcessor(remember.ProcessorDependencies{
+		Ledger: knowledgepg.NewStore(app, rls), Assessor: &partitionPostgresAssessor{}, Limits: assessor.DefaultSemanticAssessmentLimits(),
+		CommitFailureStage: knowledgepg.RememberCommitFailureStage,
+		EmbeddingExecutor:  semanticwrite.NewProviderExecutor(rememberProcessorIntegrationSearchEmbedder{model: model, dimensions: dimensions}),
+	})})
+	team, credential := uuid.New(), uuid.New()
+	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "partition-once-" + team.String()}))
+	require.NoError(t, access.NewCredentialRepository(admin, rls, nil).CreateCredential(t.Context(), &domain.Credential{ID: credential, TeamID: team,
+		Name: "partition once " + credential.String(), Role: "member", KeyHash: credential.String(),
+		KeyPrefix: strings.ReplaceAll(credential.String(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}))
+	actorCtx := rememberProcessorActorContext(t, t.Context(), admin, rls, team, credential)
+	actor, _ := requestctx.ActorFromContext(actorCtx)
+	base, err := service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
+		Evidence: []remember.RememberEvidenceInput{{Content: "Partition base one.\nPartition base two.", SourceType: "manual", ForceInsert: true}}})
+	require.NoError(t, err)
+	baseOccurrence := base.Evidence[0].OccurrenceID
+	var privateSpace uuid.UUID
+	for _, allowed := range actor.AllowedSpaces {
+		if allowed.Kind == domain.MemorySpacePrivate {
+			privateSpace = allowed.ID
+		}
+	}
+	require.NotEqual(t, uuid.Nil, privateSpace)
+
+	serial, submitted := 10000, 0
+	next := func() int { serial++; return serial }
+	nextSubmitted := func() int { submitted++; return submitted }
+	type part struct {
+		index, start, end int
+		content           string
+	}
+	// insertItem copies the base item and occurrence rows so only the content,
+	// spans and spaces under test differ.
+	insertItem := func(tx *gorm.DB, content string, private bool, parts []part) (string, error) {
+		item := uuid.NewString()
+		space := "base"
+		if private {
+			space = privateSpace.String()
+		}
+		if err := tx.Exec(`INSERT INTO remember_submitted_items(team_id,source_item_id,ingest_id,owner_profile_id,space_id,space_generation,submitted_index,content,content_hash,policy_version)
+			SELECT item.team_id, ?::uuid, item.ingest_id, item.owner_profile_id,
+			       CASE WHEN ? = 'base' THEN item.space_id ELSE ?::uuid END,
+			       CASE WHEN ? = 'base' THEN item.space_generation ELSE (SELECT generation FROM memory_spaces WHERE id = ?::uuid) END,
+			       ?, ?, 'sha256:synthetic', item.policy_version
+			FROM remember_submitted_items AS item WHERE item.team_id = ?::uuid AND item.ingest_id = ?::uuid LIMIT 1`,
+			item, space, privateSpace, space, privateSpace, nextSubmitted(), content, team, base.SubmissionID).Error; err != nil {
+			return "", err
+		}
+		for _, partition := range parts {
+			occurrence := uuid.NewString()
+			if err := tx.Exec(`INSERT INTO evidence_occurrences (team_id, occurrence_id, canonical_fragment_id, canonical_owner_profile_id, ingest_id,
+				    owner_profile_id, space_id, space_generation, evidence_index, content, content_hash, source_type, authority, source_ref,
+				    source_id, source_revision_id, labels, metadata, force_insert)
+				SELECT team_id, ?::uuid, canonical_fragment_id, canonical_owner_profile_id, ingest_id, owner_profile_id, space_id, space_generation,
+				       ?, ?, 'sha256:synthetic', source_type, authority, source_ref, source_id, source_revision_id, labels, metadata, force_insert
+				FROM evidence_occurrences WHERE team_id = ?::uuid AND occurrence_id = ?::uuid`,
+				occurrence, next(), partition.content, team, baseOccurrence).Error; err != nil {
+				return "", err
+			}
+			if err := tx.Exec(`INSERT INTO remember_item_partitions(team_id,source_item_id,owner_profile_id,space_id,space_generation,partition_index,occurrence_id,span_start,span_end)
+				SELECT team_id, source_item_id, owner_profile_id, space_id, space_generation, ?, ?::uuid, ?, ?
+				FROM remember_submitted_items WHERE team_id = ?::uuid AND source_item_id = ?::uuid`,
+				partition.index, occurrence, partition.start, partition.end, team, item).Error; err != nil {
+				return "", err
+			}
+		}
+		return item, nil
+	}
+	contiguous := func(segments []string) (string, []part) {
+		content, parts := "", make([]part, len(segments))
+		for index, segment := range segments {
+			parts[index] = part{index: index, start: len([]rune(content)), end: len([]rune(content)) + len([]rune(segment)), content: segment}
+			content += segment
+		}
+		return content, parts
+	}
+	segments := make([]string, 100)
+	for index := range segments {
+		segments[index] = fmt.Sprintf("segment %03d. ", index)
+	}
+
+	t.Run("a valid 100-partition item is reconstructed once", func(t *testing.T) {
+		content, parts := contiguous(segments)
+		require.NoError(t, rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+			if _, err := insertItem(tx, content, false, parts); err != nil {
+				return err
+			}
+			// Fresh statistics keep each occurrence probe to its own row, so the
+			// count reflects how many reconstructions ran, not a poor plan.
+			if err := tx.Exec(`ANALYZE evidence_occurrences, remember_item_partitions, remember_submitted_items`).Error; err != nil {
+				return err
+			}
+			var before, after, occurrences int64
+			read := `SELECT COALESCE(idx_tup_fetch, 0) + COALESCE(seq_tup_read, 0) FROM pg_stat_xact_user_tables WHERE relname = 'evidence_occurrences'`
+			if err := tx.Raw(read).Row().Scan(&before); err != nil {
+				return err
+			}
+			if err := tx.Exec(`SET CONSTRAINTS ALL IMMEDIATE`).Error; err != nil {
+				return err
+			}
+			if err := tx.Raw(read).Row().Scan(&after); err != nil {
+				return err
+			}
+			if err := tx.Raw(`SELECT count(*) FROM evidence_occurrences WHERE team_id = ?::uuid`, team).Row().Scan(&occurrences); err != nil {
+				return err
+			}
+			// One reconstruction reads at most the occurrence table once per
+			// join, whatever the join type; the pre-migration trigger ran it
+			// for each of the 101 deferred events.
+			require.LessOrEqual(t, after-before, 3*occurrences, "occurrence tuples read during validation (table has %d rows)", occurrences)
+			require.Positive(t, after-before, "validation must read the partition occurrences")
+			return nil
+		}))
+	})
+
+	for _, adverse := range []struct {
+		name    string
+		content string
+		private bool
+		parts   []part
+		message string
+	}{
+		{"gap", "aaaabbbbcccc", false, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}, {3, 8, 12, "cccc"}}, "do not reconstruct"},
+		{"wrong slice", "aaaabbbb", false, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "xxxx"}}, "do not reconstruct"},
+		{"missing tail", "aaaabbbbcccc", false, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}}, "coverage is incomplete"},
+		{"zero partitions", "aaaa", false, nil, "coverage is incomplete"},
+		{"space mismatch", "aaaabbbb", true, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}}, "do not reconstruct"},
+	} {
+		t.Run(adverse.name, func(t *testing.T) {
+			err := rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+				_, err := insertItem(tx, adverse.content, adverse.private, adverse.parts)
+				return err
+			})
+			require.ErrorContains(t, err, adverse.message)
+		})
+	}
+
+	t.Run("a partition appended after immediate validation is validated again", func(t *testing.T) {
+		err := rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+			item, err := insertItem(tx, "aaaabbbb", false, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}})
+			if err != nil {
+				return err
+			}
+			if err := tx.Exec(`SET CONSTRAINTS ALL IMMEDIATE`).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`SET CONSTRAINTS ALL DEFERRED`).Error; err != nil {
+				return err
+			}
+			occurrence := uuid.NewString()
+			if err := tx.Exec(`INSERT INTO evidence_occurrences (team_id, occurrence_id, canonical_fragment_id, canonical_owner_profile_id, ingest_id,
+				    owner_profile_id, space_id, space_generation, evidence_index, content, content_hash, source_type, authority, source_ref,
+				    source_id, source_revision_id, labels, metadata, force_insert)
+				SELECT team_id, ?::uuid, canonical_fragment_id, canonical_owner_profile_id, ingest_id, owner_profile_id, space_id, space_generation,
+				       ?, 'cccc', 'sha256:synthetic', source_type, authority, source_ref, source_id, source_revision_id, labels, metadata, force_insert
+				FROM evidence_occurrences WHERE team_id = ?::uuid AND occurrence_id = ?::uuid`, occurrence, next(), team, baseOccurrence).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`INSERT INTO remember_item_partitions(team_id,source_item_id,owner_profile_id,space_id,space_generation,partition_index,occurrence_id,span_start,span_end)
+				SELECT team_id, source_item_id, owner_profile_id, space_id, space_generation, 2, ?::uuid, 8, 12
+				FROM remember_submitted_items WHERE team_id = ?::uuid AND source_item_id = ?::uuid`, occurrence, team, item).Error
+		})
+		require.Error(t, err)
+		require.True(t, strings.Contains(err.Error(), "do not reconstruct") || strings.Contains(err.Error(), "coverage is incomplete"), err.Error())
+	})
+}
