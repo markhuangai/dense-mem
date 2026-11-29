@@ -3,10 +3,11 @@
 -- Build and retire indexes concurrently. Allow disk and WAL for both index sets during build.
 -- RLS impact: keep operation_logs forced RLS and use its existing system policy for backfill.
 -- The durable cursor also has enabled and forced RLS and a system-only policy.
--- Recovery: quiesce application services and verify a backup per ADR 0021. Resume committed
--- batches and repair invalid builds. Switch readers once Goose records both valid replacements.
--- History and attrs remain intact. Restore the verified backup before reopening writes or
--- use forward recovery after writes reopen.
+-- Backward compatibility: attrs and history stay intact. Quiesce application services per
+-- ADR 0021 and switch readers once Goose records both valid replacements.
+-- Rollback: verify an offline backup before upgrading. Restore it before reopening writes
+-- or use forward recovery after writes reopen. Resume committed batches and repair invalid
+-- builds while services remain quiesced.
 
 -- +goose NO TRANSACTION
 -- +goose Up
