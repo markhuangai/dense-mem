@@ -35,7 +35,7 @@ A user credential does not grant control access. Keep the control listener priva
 1. Open `/ui` and sign in with an API key or an available SSO provider.
 2. Select an entitled team when using SSO.
 3. Open **Connect** and copy the full team UUID and MCP endpoint.
-4. Configure your MCP host with a bearer API key or supported OAuth token; a browser cookie is not an MCP credential.
+4. Configure your MCP host with a bearer API key or supported OAuth token, or use [browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}); a browser cookie is not an MCP credential.
 
 The API-key login can opt into **Keep me signed in for 7 days**. The portal exchanges the validated key for an opaque session. Logout clears that session. Cookie/CSRF behavior is defined in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#browser-session-and-csrf' | relative_url }}).
 
@@ -67,7 +67,7 @@ Credentials issued by one SSO user have independent private spaces. The issuing 
 4. Rotate the selected credential when needed, then replace its key in clients.
 5. Verify client access before revoking an unrelated credential.
 
-Rotation replaces key material in place, preserving identity and private-space ownership. The previous raw key becomes invalid. An existing API-key portal session follows the stable credential ID and survives rotation, subject to current authorization.
+Rotation replaces key material in place, preserving identity and private-space ownership. The previous raw key becomes invalid. An existing API-key portal session follows the stable credential ID and survives rotation, subject to current authorization. Built-in OAuth connections approved with the key do not survive: rotation, revocation, deletion, or expiry ends them, and their hosts must sign in again with a current key. See [Connected apps](#connected-apps).
 
 Team managers use `/ui/api/team/credentials` and its per-credential routes. A current API-key credential can rotate through `POST /ui/api/credential/rotate`. Control administration uses `/control/api/teams/{teamId}/credentials` and per-credential routes.
 
@@ -86,6 +86,24 @@ SSO members use **My credentials**; managers use **Team**. Operations address a 
 Creation and rotation cannot exceed current membership grants. Team-read-only members can create read-only credentials and write their own private memory; existing rotation/deletion routes retain their required write scopes. API-key portal sessions do not mint SSO-owned credentials.
 
 IdP configuration, claim/group mapping, directory provisioning, and entitled-team selection belong to [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}).
+
+## Connected Apps
+
+The pending application change introduces this tab; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). **Account → Connected apps** lists the MCP hosts you authorized through [browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}) for the selected team. Every role can use it, including read-only members and SSO managers.
+
+| Shown | Meaning |
+| --- | --- |
+| Client | Host name from its registration or client metadata document. |
+| Resource | Connection URL the grant is bound to, such as `/mcp/c/research`. |
+| Scopes and source | Granted scopes and whether a team API key or SSO approved it. |
+| Created, last used, expires | Grant timestamps; last use is written at most about once a minute. |
+
+The list contains only your grants: those approved with the API credential you signed in with, or with your SSO membership. A manager cannot see or revoke another member's grants here, and another user's grant ID returns `404`. **Revoke** asks for confirmation and immediately ends that grant's access and refresh tokens; the host must sign in again. Operator-wide review and revocation are in [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+
+| Route under `/ui/api/oauth` | Purpose |
+| --- | --- |
+| `GET /grants` | List your active grants in the selected team. |
+| `DELETE /grants/{grantId}` | Revoke one of your grants. |
 
 ## Private-Memory Erasure
 
@@ -118,6 +136,7 @@ Deleting a credential disables that credential and retires its own private space
 | Diagnose Remember or search convergence | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}) |
 | Inspect Evidence conflicts | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}) |
 | Review operation logs, protected captures, and metrics | [Telemetry]({{ '/Telemetry/' | relative_url }}) |
+| Review or revoke MCP OAuth connections | [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) |
 | Organize shared Evidence | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
 
 The control portal also manages teams, security settings/bans, retention, legal holds, and administrative audit access. It has no factual graph explorer, Dream workspace, or mutable RRF policy editor.

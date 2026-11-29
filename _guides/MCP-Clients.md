@@ -13,7 +13,7 @@ Connect an MCP Streamable HTTP host to the team-scoped URL copied from `/ui` →
 https://memory.example.com/teams/<team-id>/mcp
 ```
 
-For local use, the main listener is `http://127.0.0.1:8080`. `/mcp` also supports authenticated unscoped access where team resolution permits it. Exact identity, token, and cookie rules belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
+For local use, the main listener is `http://127.0.0.1:8080`. `/mcp` also supports authenticated unscoped access where team resolution permits it. Named `/mcp/c/<name>` URLs let one host keep a separate connection per team; see [Browser Sign-In](#browser-sign-in). Exact identity, token, and cookie rules belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
 
 ## Credentials And Discovery
 
@@ -30,9 +30,42 @@ sequenceDiagram
   Server-->>Host: Terminal result or actionable error
 ```
 
-Supply an API key or configured customer-IdP OAuth access token in the bearer header. Browser SSO/portal cookies do not authenticate MCP. Configure credentials privately and allow the server's bounded synchronous operation time.
+Supply an API key or configured customer-IdP OAuth access token in the bearer header, or let an OAuth-capable host [sign in through the browser](#browser-sign-in). Browser SSO/portal cookies do not authenticate MCP. Configure credentials privately and allow the server's bounded synchronous operation time.
 
 OAuth-aware hosts can use the RFC 9728 resource metadata and `401` challenge link. Those require configured `MCP_PUBLIC_BASE_URL`; the portal's explicitly labeled browser-origin fallback is only a manual connection aid. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
+
+## Browser Sign-In
+
+The pending application change introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
+
+Choose one URL per connection:
+
+| URL | Use |
+| --- | --- |
+| `<base>/mcp` | One connection. Sign-in selects the team: the key's team or the SSO team you pick. |
+| `<base>/teams/<team-id>/mcp` | Locked to one team. The consent page denies a key or SSO membership for another team. |
+| `<base>/mcp/c/<name>` | Named connection. The name only distinguishes connections; sign-in still selects the team. |
+
+A name has 1–64 letters, digits, `_`, or `-`, and starts with a letter or digit. Claude Desktop rejects a second connector with an identical URL (`A server with this URL already exists`), so use a different name for each team, such as `/mcp/c/research` and `/mcp/c/support`. Each URL receives its own grant. A token issued for one URL is rejected on every other URL. Signing in to one connection does not affect another connection or the portal's selected team.
+
+The consent page offers two sign-in methods:
+
+| | Team API key | SSO |
+| --- | --- | --- |
+| Sign-in | Paste a key. The page previews the team, role, scopes, and memory access before you approve. | Sign in with an enabled provider if needed, then pick one entitled team. |
+| Connection acts as | That credential, under its rate limit. | Your membership in the chosen team. |
+| Private memory | The credential's private space. | Your membership's private space. |
+| Ends when | The key is revoked, rotated, retired, or expires. | The identity, membership, entitlement, or provider is disabled. |
+
+Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-And-API-Keys/#connected-apps' | relative_url }}), when an operator revokes it, or after thirty days without a token refresh. An SSO connection can end sooner when the provider cannot renew group membership without a new login. Sign in again to reconnect. SSO consent also depends on the operator's [origin setup]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). Token and revocation rules are in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#built-in-authorization-server' | relative_url }}).
+
+| Host | Browser sign-in setup |
+| --- | --- |
+| Claude Desktop, Claude.ai | Add a custom connector with the URL, then complete the browser sign-in. Repeat with another `/mcp/c/<name>` URL for each additional team. |
+| Claude Code | `claude mcp add --transport http dense-mem-research "https://memory.example.com/mcp/c/research"`, then `claude mcp login dense-mem-research`. |
+| Codex | `codex mcp add dense-mem-research --url "https://memory.example.com/mcp/c/research"`, then `codex mcp login dense-mem-research`. Keep `tool_timeout_sec = 240` as in the [Codex](#codex) example. |
+
+The CLI commands were checked against the help output of Claude Code 2.1.331 and Codex 0.172.0; connector menus and OAuth handling are host behavior. A host configured with a static `Authorization` header keeps using that key and does not start browser sign-in. The examples below use the static-header form, which remains supported.
 
 ## Claude Code
 
@@ -130,5 +163,10 @@ Use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) fo
 | Invalid parameters | Refresh schemas; remove retired graph fields and old trace handles. |
 | Timeout or lost response | Preserve request/key and follow [unchanged-request recovery]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}). |
 | Browser works, MCP fails | Configure a bearer credential; browser cookies are deliberately separate. |
+| No browser sign-in; discovery returns `404` | Built-in mode is inactive: `MCP_PUBLIC_BASE_URL` is empty or a customer IdP owns MCP OAuth. See [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). |
+| Discovery returns `503` | An operator setting is invalid and discovery fails closed. Report it to the operator. |
+| `A server with this URL already exists` | Use a different `/mcp/c/<name>` URL for each connection. |
+| Consent denies the key or SSO team | The URL is locked to another team, or the key or membership lacks access to it. |
+| A signed-in connection starts returning `401` | The grant was revoked, its key rotated or revoked, or its refresh expired. Sign in again. |
 
 Host CLI/config syntax can change independently of Dense-Mem. Verify the installed host's help when automating configuration.

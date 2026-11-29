@@ -76,6 +76,34 @@ Remember progress uses the process logger and configured level policy. [MCP Clie
 
 Collect the complete server console operation window, including `remember_request_payload` and `ai_exchange_payload` at DEBUG. Reconstruct protected chunks by exchange/direction and verify counts/hashes. Required provider bodies are console-only and remain available with optional telemetry disabled; the control log summary alone cannot prove complete capture. Use existing phase, processing-failure and invocation events for cause, retry eligibility, canonical attempt, request hash and final outcome. Initial security rejection remains content-free.
 
+### MCP OAuth Diagnostics
+
+The pending application change introduces these records; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each built-in OAuth step logs `correlation_id`, `stage`, and `reason_code`, with `team_id`, `grant_id`, and `oauth_client_id` when known. INFO is enough to identify every failure; DEBUG and TRACE add timings and decision details. Logs never contain raw team keys, codes, verifiers, `dmoa_`/`dmor_` tokens, client secrets, or browser cookies.
+
+| `stage` | Level | Common `reason_code` values |
+| --- | --- | --- |
+| `oauth_discovery` | WARN | `external_provider_unavailable`, `public_base_url_invalid`, `provider_list_unavailable` |
+| `oauth_dcr` | INFO / WARN | `invalid_redirect_uri`, `invalid_client_metadata`, `body_too_large`, `client_limit_reached`, `rate_limited` |
+| `oauth_cimd` | INFO / WARN | `ssrf_blocked` (IP literal, `localhost`, or a non-global address at connect time), `redirect_blocked`, `invalid_client_id_url`, `fetch_failed`, `body_too_large`, `content_type_invalid`, `client_id_mismatch` |
+| `oauth_authorize_init` | DEBUG / WARN | `client_unverified`, `invalid_redirect_uri`, `pkce_required`, `pkce_plain_rejected`, `invalid_target`, `invalid_scope`, `duplicate_parameter`, `rate_limited` |
+| `oauth_consent_auth` | WARN | `key_invalid`, `key_revoked`, `key_expired`, `sso_key_entitlement_denied`, `team_mismatch`, `team_not_entitled`, `sso_session_invalid`, `sso_csrf_invalid`, `sso_identity_inactive`, `csrf_invalid`, `cross_site_blocked`, `request_unknown`, `request_expired`, `request_consumed`, `browser_mismatch`, `scope_unsatisfiable`, `rate_limited` |
+| `oauth_consent_approve`, `oauth_consent_deny` | INFO | None; records team, profile, method, scopes, and resource. |
+| `oauth_token_exchange`, `oauth_token_refresh` | INFO / WARN | `pkce_mismatch`, `pkce_verifier_invalid`, `code_invalid`, `code_expired`, `code_replayed`, `refresh_invalid`, `refresh_expired`, `refresh_replayed`, `client_mismatch`, `resource_mismatch`, `redirect_mismatch`, `invalid_scope`, `grant_revoked`, `key_rotated`, `underlying_auth_revoked`, `sso_entitlement_lost`, `sso_entitlement_stale`, `sso_entitlement_refresh_failed`; `revoked_family=true` marks a replay revocation. |
+| `oauth_protocol` | WARN / ERROR | `rate_limited` on `/oauth/token`, `internal_error` |
+| `oauth_revoke` | INFO | No `reason_code`; `revocation_reason` is `client_revocation`, `user_revocation`, `operator_revocation`, `key_rotated`, `key_revoked`, `key_retired`, `team_deleted`, or `sso_provider_disabled`. A rate-limited `/oauth/revoke` logs WARN `rate_limited`. |
+| `mcp_oauth_auth` | WARN | `token_expired`, `token_unknown`, `grant_revoked`, `resource_mismatch`, `team_path_mismatch`, `key_rotated`, `subject_mismatch`, `scope_lost`, `sso_entitlement_lost`, `refresh_token_as_bearer`, `surface_forbidden` |
+| `oauth_prune` | DEBUG / INFO / WARN | `store_unavailable` |
+
+Start from the failed request's `X-Correlation-ID` response header when the host exposes it. Otherwise, `/control/api/logs` filters by team, event, severity, and correlation. Filter `stage` and `reason_code` in the console JSON:
+
+~~~bash
+docker compose -f examples/docker-compose.base.yml logs --no-color --no-log-prefix server |
+  jq -Rc --arg id "$CORRELATION_ID" \
+    'fromjson? | select(.correlation_id == $id and ((.stage // "") | test("oauth")))'
+~~~
+
+Replay and operator revocations also write audit events. Interpretation and response steps are in [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+
 ## Migration Observations
 
 Capture startup migration events with the console logger at INFO or more verbose. Before the operation-log sink attaches, they are console-only. See [logging configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}) for `LOG_LEVEL` and [PostgreSQL settings]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}) for migration deadlines.

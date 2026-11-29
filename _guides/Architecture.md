@@ -77,6 +77,19 @@ Startup validates configuration, connects to a writable PostgreSQL primary, seri
 | How are identity and spaces enforced? | [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}) |
 | How do startup, backup, and recovery work? | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}) |
 
+## Built-In MCP OAuth
+
+[ADR 0024](https://github.com/markhuangai/dense-mem/blob/8109cc60aef4f593999d93d55028a4dace904541/adr/0024-builtin-mcp-oauth-authorization-server.md) adds an OAuth 2.1 authorization server to the Access capability. The pending application change introduces it; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+
+| Decision | Consequence |
+| --- | --- |
+| One authority resolver | A customer IdP with protected-resource validation takes precedence. Invalid configuration fails closed and never falls back to built-in mode. |
+| Opaque hashed tokens | Access and refresh tokens are random values. PostgreSQL stores only their SHA-256 hashes under system-only forced RLS. There are no signed JWTs or signing keys. |
+| Grant families | One grant represents one connection: one client, resource, team, and sign-in source. Its access and refresh tokens are revoked together, including on code or refresh replay. |
+| Live revalidation | Each MCP request and refresh rechecks the backing key or SSO membership, so lifecycle changes take effect without waiting for token expiry. |
+
+Policy details are in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#built-in-authorization-server' | relative_url }}), and the authority table is in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
+
 ## Code Ownership And Design Review
 
 Handlers validate request shape and translate results. Application services orchestrate use cases and domain policy through ports. Adapters implement those ports and own infrastructure details such as SQL and driver-error translation. Capabilities expose narrow public contracts, and composition wires private implementations.

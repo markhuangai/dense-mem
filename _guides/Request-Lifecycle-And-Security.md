@@ -57,6 +57,8 @@ The database retains a strong password hash and bounded display/lookup metadata.
 
 ## OAuth Bearer Authentication For MCP
 
+One OAuth authority serves MCP at a time: a customer IdP or the [built-in authorization server](#built-in-authorization-server). [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) owns the precedence. This diagram shows customer-IdP tokens.
+
 ```mermaid
 %%{init: {"sequence": {"rightAngles": true}}}%%
 sequenceDiagram
@@ -80,6 +82,47 @@ Tokens require an allowlisted asymmetric algorithm, matching public key, exact i
 Prefer `/teams/{team_id}/mcp`. A configured team claim and path must agree. Unscoped OAuth requires a unique active membership or the configured team claim. API-key teams must also match scoped paths.
 
 RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the configured `MCP_PUBLIC_BASE_URL`; request Host/forwarded headers cannot choose the advertised origin. Disabled providers are not advertised. Endpoint paths are in [Technical Reference]({{ '/Technical-Reference/#http-surface' | relative_url }}).
+
+### Built-In Authorization Server
+
+The pending application change introduces this mode; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Dense-Mem acts as the OAuth 2.1 authorization server for MCP clients. A browser sign-in replaces a static key in the client configuration. [Architecture]({{ '/Architecture/#built-in-mcp-oauth' | relative_url }}) links the governing decision.
+
+```mermaid
+%%{init: {"sequence": {"rightAngles": true}}}%%
+sequenceDiagram
+  participant C as MCP client
+  actor B as Browser
+  participant DM as Dense-Mem
+  participant PG as PostgreSQL
+  C->>DM: MCP request without a token
+  DM-->>C: 401 with resource_metadata link
+  C->>DM: Read resource and authorization-server metadata
+  C->>DM: Register or present client metadata document
+  C->>B: Open authorization request with PKCE S256 and resource
+  B->>DM: Consent with a team API key or SSO team choice
+  DM->>PG: Store single-use code bound to client, resource and team
+  DM-->>C: Redirect with code, state and issuer
+  C->>DM: Exchange code and verifier
+  DM->>PG: Create grant with hashed access and refresh tokens
+  C->>DM: MCP request with access token
+  DM->>PG: Check token resource, team and live credential or membership
+  DM-->>C: Result under immutable team context
+```
+
+| Rule | Behavior |
+| --- | --- |
+| Resource binding | Each grant has one canonical resource (`/mcp`, `/teams/{team_id}/mcp`, or `/mcp/c/{alias}`) and one team. The token resource must equal the request resource, and a team path must equal the grant team. |
+| Team API key consent | The browser submits the key for stateless verification; nothing is stored in the browser or client. The grant acts as that credential, with its team, role, scopes, rate limit, and private space. The grant records a fingerprint of the key hash. |
+| SSO consent | The signed-in identity picks one entitled team. The grant acts as that SSO membership and uses its private space. Consent does not change the portal's selected team. |
+| Locked team URL | `/teams/{team_id}/mcp` accepts only a key or SSO membership for that team. Before authentication, consent reveals neither the team's name nor whether it exists. |
+| Tokens | Opaque access tokens (`dmoa_`, one hour) and refresh tokens (`dmor_`, thirty days, rotated on each refresh). PostgreSQL stores only SHA-256 hashes under system-only forced RLS. When an SSO provider has no background group refresh, so only a new login can renew the user's entitlement, an SSO grant's tokens expire no later than that entitlement; refresh then fails with `invalid_grant` and the client signs in again. |
+| Browser binding | Each pending authorization sets its own HttpOnly `dense_mem_oauth_browser` cookie scoped to that request's consent path, so several connections can be authorized in one browser at the same time. Consent calls also require the per-request CSRF token. |
+| Live revalidation | Every MCP request and refresh rechecks the key's status, expiry, and fingerprint, or the SSO identity, membership, provider, and entitlement. Effective scopes are the intersection of grant scopes and current grants. |
+| Replay | Reusing an authorization code or a rotated refresh token revokes the whole grant with its tokens and records a security audit event. |
+| Lifecycle | Key revocation, rotation, retirement, or expiry, team deletion, and SSO provider disablement deny affected grants on the next call. Revocation by the user, operator, or client takes effect on the next request. |
+| Surface | Built-in tokens authenticate only MCP routes. `/ui/api/*` and control routes reject them, and a refresh token is never accepted as a bearer. An expired access token returns `401` without counting toward IP bans. |
+
+Dense-Mem does not issue signed JWTs and never stores customer-IdP refresh tokens. Client setup is in [MCP Clients]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
 
 ## Browser Session And CSRF
 
@@ -119,7 +162,7 @@ flowchart TB
 | Trace/export | Read authorization for every Evidence target and exposed provenance. |
 | Topic assignment | Eligible shared sources in the current space generation. |
 
-Every API credential has its own private space through its API-client membership. SSO/OAuth use the user's selected team membership private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
+Every API credential has its own private space through its API-client membership. SSO, customer-IdP OAuth, and built-in SSO grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
 
 Payloads cannot provide actual team/owner/space IDs as authorization. A denied shared write is never redirected. Destination participates in replay identity. Scopes and feature visibility are rechecked for both `tools/list` and `tools/call`.
 

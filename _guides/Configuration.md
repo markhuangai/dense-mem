@@ -190,7 +190,31 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 | `SSO_COOKIE_SECURE` | Derived from SSO public URL; set true for public HTTPS. |
 | `PRIVATE_MEMORY_RETENTION_DAYS` | `0` disables scheduled retention; allowed 0–36500. |
 
-Use canonical origins without credentials, queries, or fragments. The MCP base permits local HTTP for localhost/127.0.0.1. SCIM/control ingress uses HTTPS. Provider secrets are environment-backed references, not exposed runtime values. See [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}).
+Use canonical origins without credentials, queries, or fragments. The MCP base permits local HTTP for localhost/127.0.0.1. SCIM/control ingress uses HTTPS. Provider secrets are environment-backed references, not exposed runtime values. See [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}). A valid `MCP_PUBLIC_BASE_URL` can also activate built-in MCP sign-in; see [MCP OAuth authority](#mcp-oauth-authority).
+
+## MCP OAuth Authority
+
+The built-in MCP OAuth authorization server is introduced by the pending application change; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+
+`MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash.
+
+One resolver selects the OAuth authority for MCP discovery:
+
+| Condition, checked in order | Authority | RFC 9728 / RFC 8414 discovery and `/oauth/*` |
+| --- | --- | --- |
+| Provider list or configuration cannot be read | `unavailable` | `503` |
+| An enabled SSO provider enables **OAuth protected resource** | `external` | Customer IdP issuers; built-in endpoints `404` |
+| An enabled protected-resource provider is invalid, including a blank issuer | `unavailable` | `503` |
+| `MCP_PUBLIC_BASE_URL` is non-empty and invalid | `unavailable` | `503` |
+| `MCP_PUBLIC_BASE_URL` is empty | `dormant` | `404`; API keys still work |
+| `MCP_PUBLIC_BASE_URL` is valid and no external provider applies | `builtin` | Built-in authorization server is active |
+
+An `unavailable` authority never falls back to built-in mode. Repair the invalid provider or base URL, or disable **OAuth protected resource** on that provider when built-in mode is intended. External-provider settings are in [User Portal SSO]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}). The control portal reports the resolved mode; see [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+
+| Deployment detail | Requirement |
+| --- | --- |
+| SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Use the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. The control status reports whether the origins match. |
+| Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. The `/ui` bundle still loads its assets from `/ui/` at the origin root, so a proxy that publishes Dense-Mem under a path must also serve `/ui/` at the root or rewrite it. Subpath-mounted `/ui` assets are not supported. |
 
 ## Private Session Ingestion
 
