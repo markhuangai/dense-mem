@@ -142,6 +142,27 @@ func TestOAuthConsentRejectsForeignBrowserCrossSiteAndCSRF(t *testing.T) {
 	require.Contains(t, record.secrets, "binding-secret")
 }
 
+// encoding/json binds case-variant keys such as "TEAM_KEY" to the team_key
+// field, and the case-sensitive duplicate check accepts them as distinct.
+// Every bound value must be protected in the captured auth-failure body.
+func TestOAuthConsentKeyFailureProtectsCaseVariantKeys(t *testing.T) {
+	server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
+	server.service.consentErr = accessservice.ErrOAuthKeyInvalid
+	const firstKey, lastKey = "dm_casevariantfirstkeyvalue", "dm_casevariantlastkeyvalue"
+	body := `{"TEAM_KEY":"` + firstKey + `","Team_Key":"` + lastKey + `"}`
+	req := oauthConsentRequest(nethttp.MethodPost, "/oauth/requests/request-id/preview-key", body)
+	req.ContentLength = int64(len(body))
+	requireConsentErrorCode(t, server.serve(req), nethttp.StatusUnauthorized, "AUTH_INVALID")
+	require.Equal(t, lastKey, server.service.previewKey, "the decoder keeps the last case variant")
+	require.Equal(t, 1, server.security.calls)
+	encoded, err := json.Marshal(server.security.request)
+	require.NoError(t, err)
+	protected, state := observability.NewCredentialProtector().ProtectDiagnosticBytes(encoded, 1<<20, server.security.secrets...)
+	require.Equal(t, observability.CredentialProtectionAvailable, state)
+	require.NotContains(t, string(protected), firstKey)
+	require.NotContains(t, string(protected), lastKey)
+}
+
 func TestOAuthConsentPreviewKey(t *testing.T) {
 	server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
 	const teamKey = "dm_previewkeysecretvalue"

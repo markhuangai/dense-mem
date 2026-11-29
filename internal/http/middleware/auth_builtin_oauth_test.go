@@ -290,6 +290,7 @@ func TestOAuthSecretBodyValuesIgnoresNestedUserContent(t *testing.T) {
 	require.Empty(t, OAuthSecretBodyValues(`{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"code":"x = 1","token":"t"}}}`))
 	require.Empty(t, OAuthSecretBodyValues(`[{"code":"listed"}]`))
 	require.Equal(t, []string{"form-code"}, OAuthSecretBodyValues("code=form-code&state=s"))
+	require.ElementsMatch(t, []string{"upper", "mixed"}, OAuthSecretBodyValues(`{"TEAM_KEY":"upper","Team_Key":"mixed","state":"s"}`))
 	require.Empty(t, OAuthSecretBodyValues("   "))
 }
 

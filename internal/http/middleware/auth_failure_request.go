@@ -181,6 +181,8 @@ func OAuthSecretValues(values url.Values) []string {
 // form body or flat JSON object so the protected diagnostic never retains
 // them. Only top-level JSON fields are considered: OAuth and consent bodies
 // are flat, while nested MCP arguments such as "code" are user content.
+// JSON keys match case-insensitively because encoding/json binds case
+// variants such as "TEAM_KEY" to the same struct field.
 func OAuthSecretBodyValues(body string) []string {
 	if strings.TrimSpace(body) == "" {
 		return nil
@@ -190,7 +192,8 @@ func OAuthSecretBodyValues(body string) []string {
 		var secrets []string
 		for key, raw := range object {
 			var text string
-			if slices.Contains(oauthSecretFields, key) && json.Unmarshal(raw, &text) == nil && text != "" {
+			isSecret := slices.ContainsFunc(oauthSecretFields, func(field string) bool { return strings.EqualFold(field, key) })
+			if isSecret && json.Unmarshal(raw, &text) == nil && text != "" {
 				secrets = append(secrets, text)
 			}
 		}
