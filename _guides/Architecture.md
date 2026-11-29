@@ -79,7 +79,7 @@ Startup validates configuration, connects to a writable PostgreSQL primary, seri
 
 ## Built-In MCP OAuth
 
-[ADR 0024](https://github.com/markhuangai/dense-mem/blob/8109cc60aef4f593999d93d55028a4dace904541/adr/0024-builtin-mcp-oauth-authorization-server.md) adds an OAuth 2.1 authorization server to the Access capability. The pending application change introduces it; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+[ADR 0024](https://github.com/markhuangai/dense-mem/blob/f806f03a01c88b6445253cf9c41ed8445cb3e41b/adr/0024-builtin-mcp-oauth-authorization-server.md) adds an OAuth 2.1 authorization server to the Access capability. The pending application change introduces it; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 | Decision | Consequence |
 | --- | --- |
