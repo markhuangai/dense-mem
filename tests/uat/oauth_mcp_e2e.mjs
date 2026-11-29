@@ -265,6 +265,10 @@ await setMockState("generic", { jwks_outage: false });
 
 await assertCredentialEntitlementRefresh();
 
+// The activation below rewrites every provider's protected_resource_config, so
+// scan Phase 1 persistence first, as the external-IdP scenario always has.
+assertNoOAuthSecretsPersisted([...new Set([...issuedTokens, logSentinel])]);
+
 // Phase 1 -> Phase 2: providers stay enabled for browser SSO, but no provider
 // owns MCP protected-resource mode, so the built-in authorization server starts.
 await activateBuiltinAuthorizationServer();
