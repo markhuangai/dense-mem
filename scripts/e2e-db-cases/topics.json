@@ -24,6 +24,34 @@
       "source": "internal/topics/postgres/topic_embeddings_integration_test.go"
     },
     {
+      "id": "repository/TestTopicAssignmentVectorQueryPlans",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicAssignmentVectorQueryPlans$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicAssignmentHeadAndLockQueryPlans",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicAssignmentHeadAndLockQueryPlans$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicAssignmentCandidateQueryPlansAndReuse",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicAssignmentCandidateQueryPlansAndReuse$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicReadSourcesBatchIsolation",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicReadSourcesBatchIsolation$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
+    },
+    {
       "id": "repository/TestTopicMaintenancePartialAssignmentCommitAndRetry",
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenancePartialAssignmentCommitAndRetry$",

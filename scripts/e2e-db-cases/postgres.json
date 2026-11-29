@@ -45,6 +45,13 @@
       "source": "internal/storage/postgres/operation_log_invocation_index_migration_integration_test.go"
     },
     {
+      "id": "postgres/TestOperationLogProjectionMigrationResumesWithForcedRLS",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOperationLogProjectionMigrationResumesWithForcedRLS$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/operation_log_projection_migration_integration_test.go"
+    },
+    {
       "id": "postgres/TestCoreSchemaAuditLogTable",
       "package": "./internal/storage/postgres",
       "run": "^TestCoreSchemaAuditLogTable$",

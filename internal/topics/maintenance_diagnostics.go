@@ -10,6 +10,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
@@ -82,6 +83,9 @@ func maintenanceDiagnosticError(err error) string {
 	if errors.Is(err, assignment.ErrStale) || errors.Is(err, contract.ErrSourceStale) {
 		return "stale_input"
 	}
+	if code := embeddingFailureCode(err); code != "" {
+		return code
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "request_timeout"
 	}
@@ -102,6 +106,19 @@ func maintenanceDiagnosticError(err error) string {
 		return modelprovider.ProviderFailureDetails(err).Class
 	}
 	return "maintenance_failure"
+}
+
+func embeddingFailureCode(err error) string {
+	switch {
+	case errors.Is(err, semanticwrite.ErrProviderUnavailable):
+		return "provider_unavailable"
+	case errors.Is(err, semanticwrite.ErrProviderTimeout):
+		return modelprovider.ProviderFailureClassTimeout
+	case errors.Is(err, semanticwrite.ErrProviderResponseInvalid):
+		return "provider_response_invalid"
+	default:
+		return ""
+	}
 }
 
 func (service *MaintenanceService) protectedDiagnosticErrorText(ctx context.Context, err error) string {
@@ -144,6 +161,8 @@ func sqlStateOf(err error) string {
 
 func turnFailureClass(err error) string {
 	switch {
+	case embeddingFailureCode(err) != "":
+		return "provider"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
 	case errors.Is(err, context.Canceled):
