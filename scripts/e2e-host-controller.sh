@@ -524,11 +524,12 @@ const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
 // Ceilings from run 43576725917 include fresh fixtures; package costs include compilation and batch startup.
+// server is from run 46293647611: 15 cases took about 24s each beyond the serverapp package setup.
 const secondsPerCase = {
   access: 5, audit: 4, conflict: 7, dream: 5, http: 2, "index-retirement": 4,
   knowledge: 4, migration: 10, "migration-control-detachment": 4, operations: 6,
   postgres: 5, privacy: 5, recall: 7, remember: 6, repository: 5, search: 5,
-  server: 10, "session-ingest": 11, settings: 6, trace: 8,
+  server: 25, "session-ingest": 11, settings: 6, trace: 8,
 };
 const packageSetupSeconds = {
   "./internal/topics/postgres": 41, "./cmd/internal/serverapp": 75,

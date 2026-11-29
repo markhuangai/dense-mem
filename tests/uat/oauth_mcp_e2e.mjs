@@ -459,9 +459,21 @@ async function activateBuiltinAuthorizationServer() {
   assert(await ssoPortalTeam() === seedTeamID, "disabling protected-resource mode disturbed the seeded SSO session");
   await assertDormantAuthorizationServer();
   const status = (await controlJSON("/oauth/status")).data;
-  // The stack configures no SSO_PUBLIC_BASE_URL, so the origin check cannot match.
+  // The stack starts without SSO_PUBLIC_BASE_URL, so the origin check cannot match.
   assert(status?.authority_mode === "builtin" && status.reason_code === "" && status.mcp_public_base_url === mcpPublicBaseURL
     && status.sso_public_base_url === "" && status.origins_match === false, "control status did not report the built-in authorization server");
+  // SSO consent needs SSO sign-in on the MCP origin (plan section 4). The stack is
+  // plain HTTP behind that public origin, like a TLS-terminating proxy, so cookies
+  // stay non-Secure exactly as before.
+  const ssoOrigin = new URL(mcpPublicBaseURL).origin;
+  await controlJSON("/config/sso", { method: "PATCH", body: { items: [
+    { key: "SSO_PUBLIC_BASE_URL", value: ssoOrigin },
+    { key: "SSO_COOKIE_SECURE", value: "false" },
+  ] } });
+  const aligned = (await controlJSON("/oauth/status")).data;
+  assert(aligned?.authority_mode === "builtin" && aligned.sso_public_base_url === ssoOrigin && aligned.origins_match === true,
+    "control status did not report matching MCP and SSO origins");
+  assert(await ssoPortalTeam() === seedTeamID, "configuring SSO public login disturbed the seeded SSO session");
 }
 
 async function assertDormantAuthorizationServer() {
