@@ -124,6 +124,7 @@ async function beginAuthorization(page: Page, request: APIRequestContext, resour
     state,
     resource,
   });
+  const diagnostics = watchPage(page);
   const consentLoaded = page.waitForResponse((response) => response.request().method() === "GET"
     && /^\/oauth\/requests\/[A-Za-z0-9_-]+$/.test(new URL(response.url()).pathname));
   await page.goto(`${userURL}/oauth/authorize?${query}`);
@@ -131,12 +132,38 @@ async function beginAuthorization(page: Page, request: APIRequestContext, resour
   const consent = await consentLoaded;
   expect(consent.status()).toBe(200);
   const view = (await consent.json()).data;
+  // Every loaded consent state offers Deny; a render failure leaves the page blank.
+  try {
+    await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
+  } catch (error) {
+    const body = (await page.locator("body").innerText().catch(() => "")).slice(0, 2000);
+    throw new Error(`consent page did not render its loaded state\npage errors:\n${diagnostics.join("\n") || "(none)"}\nbody text:\n${body || "(empty)"}`, { cause: error });
+  }
   const requestID = new URL(page.url()).searchParams.get("request") ?? "";
   expect(requestID, "consent request ID").not.toBe("");
   const binding = (await page.context().cookies(`${userURL}/oauth/requests/${requestID}`)).find((cookie) => cookie.name === "dense_mem_oauth_browser")?.value ?? "";
   expect(binding, "browser binding cookie").not.toBe("");
   recordSecrets(verifier, requestID, String(view?.csrf_token ?? ""), binding);
   return { clientID, verifier, state, resource, requestID };
+}
+
+const pageDiagnostics = new WeakMap<Page, string[]>();
+
+// Records uncaught page errors and console errors so a failure explains
+// itself in the job log. Resource-load messages are skipped because their
+// URLs can carry request IDs.
+function watchPage(page: Page): string[] {
+  let events = pageDiagnostics.get(page);
+  if (!events) {
+    const recorded: string[] = [];
+    page.on("pageerror", (error) => recorded.push(`pageerror: ${error.stack ?? error.message}`));
+    page.on("console", (message) => {
+      if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) recorded.push(`console.error: ${message.text()}`);
+    });
+    pageDiagnostics.set(page, recorded);
+    events = recorded;
+  }
+  return events;
 }
 
 // Appends secrets for the post-Playwright log and persistence scan.
