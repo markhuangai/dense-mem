@@ -20,8 +20,8 @@ func managementService(f *ontologyFixture) *application.ManagementService {
 func managementInput(revision int64, edits ...topic.ManagementEdit) topic.SaveDraftInput {
 	return topic.SaveDraftInput{OperationKey: uuid.NewString(), ExpectedRevision: revision, Reason: "Correct shared ontology organization", Edits: edits}
 }
-func managementCommand(draft topic.ManagementDraft) topic.DraftCommand {
-	return topic.DraftCommand{OperationKey: uuid.NewString(), ExpectedVersion: draft.Version, ExpectedRevision: draft.BaseRevision, Reason: draft.Reason}
+func managementEdits(edits ...topic.ManagementEdit) topic.SaveEditsInput {
+	return topic.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Correct shared Topic organization", Edits: edits}
 }
 func managementOwnerC(t *testing.T, f *ontologyFixture) {
 	t.Helper()

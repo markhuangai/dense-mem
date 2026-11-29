@@ -8,15 +8,12 @@ import (
 	"gorm.io/gorm"
 )
 
-func managementEditContext(tx *gorm.DB, fence scope, draftID string, input topic.SaveDraftInput, checkCatalogVersion bool) (topic.ManagementContext, error) {
+func managementEditContext(tx *gorm.DB, fence scope, draftID string, input topic.SaveDraftInput) (topic.ManagementContext, error) {
 	current := topic.ManagementContext{DraftID: draftID, Sources: map[string]topic.SourceSnapshot{}}
 	var err error
 	current.Revision, err = catalogRevision(tx, fence)
 	if err != nil {
 		return current, err
-	}
-	if checkCatalogVersion && current.Revision != input.ExpectedRevision {
-		return current, topic.PublicationVersionRejection("catalog_revision", "", input.ExpectedRevision, current.Revision)
 	}
 	var records []topic.Record
 	var changedDefinitions []string
@@ -94,41 +91,4 @@ func managementEditContext(tx *gorm.DB, fence scope, draftID string, input topic
 		current.Sources[key] = source
 	}
 	return current, nil
-}
-
-func validateManagementPublication(tx *gorm.DB, fence scope, input topic.Publication) (map[string]topic.Record, map[string]topic.SourceSnapshot, error) {
-	revision, err := catalogRevision(tx, fence)
-	if err != nil {
-		return nil, nil, err
-	}
-	if revision != input.ExpectedRevision {
-		return nil, nil, topic.PublicationVersionRejection("catalog_revision", "", input.ExpectedRevision, revision)
-	}
-	var records []topic.Record
-	var definitions []string
-	for _, change := range input.Changes {
-		records = append(records, change.Record)
-		if change.Record.Definition != nil {
-			definitions = append(definitions, change.Record.ID)
-		}
-	}
-	catalog, err := validationCatalog(tx, fence, records, definitions)
-	if err != nil {
-		return nil, nil, err
-	}
-	combined := make(map[string]topic.Record, len(catalog)+len(records))
-	for id, record := range catalog {
-		combined[id] = record
-	}
-	for _, record := range records {
-		combined[record.ID] = record
-	}
-	sources, err := sourceSnapshots(tx, fence, records, combined)
-	if err != nil {
-		return nil, nil, err
-	}
-	if _, err = topic.PreparePublication(catalog, sources, input, false); err != nil {
-		return nil, nil, err
-	}
-	return catalog, sources, nil
 }

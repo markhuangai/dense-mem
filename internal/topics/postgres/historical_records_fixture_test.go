@@ -14,8 +14,20 @@ import (
 	"gorm.io/gorm"
 )
 
+type historicalPublicationFixture struct {
+	id, key, hash, origin, actor, reason, rollbackOf string
+	result                                           json.RawMessage
+}
+
 // Historical fixtures write the persisted representation of their release before running the actual upgrade.
 func seedHistoricalRecords(t *testing.T, f *ontologyFixture, key string, records ...topic.Record) map[string]topic.Record {
+	t.Helper()
+	return seedHistoricalPublication(t, f, historicalPublicationFixture{
+		id: uuid.NewString(), key: key, hash: testHash(key), origin: "automatic", reason: "Historical migration fixture", result: json.RawMessage(`{}`),
+	}, records...)
+}
+
+func seedHistoricalPublication(t *testing.T, f *ontologyFixture, publication historicalPublicationFixture, records ...topic.Record) map[string]topic.Record {
 	t.Helper()
 	catalog := map[string]topic.Record{}
 	require.NoError(t, f.rls.WithSystemTx(context.Background(), f.app, func(tx *gorm.DB) error {
@@ -48,9 +60,10 @@ func seedHistoricalRecords(t *testing.T, f *ontologyFixture, key string, records
 			ON CONFLICT(team_id,shared_space_id,space_generation) DO UPDATE SET revision=ontology_catalog_heads.revision+1 RETURNING revision`, f.team, f.space, f.generation).Row().Scan(&revision); err != nil {
 			return err
 		}
-		id := uuid.NewString()
-		if err := tx.Exec(`INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,reason,result)
-			VALUES(?,?,?,?,?,?,?,'automatic','Historical migration fixture','{}')`, f.team, f.space, f.generation, id, revision, key, testHash(key)).Error; err != nil {
+		if err := tx.Exec(`INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,actor_id,reason,rollback_of,result)
+			VALUES(?,?,?,?,?,?,?,?,NULLIF(?,'')::uuid,?,NULLIF(?,'')::uuid,?::jsonb)`,
+			f.team, f.space, f.generation, publication.id, revision, publication.key, publication.hash,
+			publication.origin, publication.actor, publication.reason, publication.rollbackOf, string(publication.result)).Error; err != nil {
 			return err
 		}
 		for _, record := range records {
@@ -66,7 +79,7 @@ func seedHistoricalRecords(t *testing.T, f *ontologyFixture, key string, records
 			if err != nil {
 				return err
 			}
-			if err := tx.Exec(`SELECT dense_mem_insert_ontology_revision(?,?,?,?,?::jsonb)`, f.team, f.space, f.generation, id, string(body)).Error; err != nil {
+			if err := tx.Exec(`SELECT dense_mem_insert_ontology_revision(?,?,?,?,?::jsonb)`, f.team, f.space, f.generation, publication.id, string(body)).Error; err != nil {
 				return err
 			}
 			names := topic.DefinitionNames(record)
@@ -95,4 +108,19 @@ func seedHistoricalRecords(t *testing.T, f *ontologyFixture, key string, records
 		return nil
 	}))
 	return catalog
+}
+
+func seedHistoricalDraftRevision(t *testing.T, f *ontologyFixture, owner, key, hash string, stored storedManagementDraft) {
+	t.Helper()
+	body, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, f.rls.WithTeamProfileTx(t.Context(), f.app, f.team, owner, func(tx *gorm.DB) error {
+		var written bool
+		err := tx.Raw(`SELECT dense_mem_persist_ontology_draft(?,?,?,?,?,?,?,?::jsonb)`,
+			f.team, f.space, f.generation, owner, key, hash, stored.Draft.Version-1, string(body)).Row().Scan(&written)
+		if err == nil {
+			require.True(t, written)
+		}
+		return err
+	}))
 }

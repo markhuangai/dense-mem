@@ -7,8 +7,6 @@ import (
 	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 )
 
-const MaxPreviewExamples = 10
-
 type ManagementEdit struct {
 	Action          string         `json:"action"`
 	RecordID        string         `json:"record_id,omitempty"`
@@ -83,19 +81,6 @@ type ManagementRecordPage struct {
 	Revision   int64        `json:"revision"`
 }
 
-type ImpactPreview struct {
-	DraftID              string             `json:"draft_id"`
-	DraftVersion         int64              `json:"draft_version"`
-	Revision             int64              `json:"revision"`
-	ChangedRecords       int                `json:"changed_records"`
-	AffectedRecords      int64              `json:"affected_records"`
-	AffectedSources      int64              `json:"affected_sources"`
-	RequiresReassessment bool               `json:"requires_reassessment"`
-	Examples             []ManagementSource `json:"examples"`
-	ExamplesTruncated    bool               `json:"examples_truncated"`
-	Complete             bool               `json:"complete"`
-}
-
 type TeamTopicStatus struct {
 	ObservedAt        time.Time                `json:"observed_at"`
 	Revision          int64                    `json:"revision"`
@@ -131,7 +116,6 @@ type ManagementAuditEvent struct {
 }
 
 type ManagementAudit func(ManagementAuditEvent) (audit.Entry, error)
-type ManagementPrepare func(ManagementContext) (Publication, error)
 
 type ManagementRepository interface {
 	SaveManagementEdits(context.Context, string, SaveEditsInput, ManagementAudit) (PublicationResult, error)
@@ -141,12 +125,8 @@ type ManagementRepository interface {
 	ListRecords(context.Context, string, Kind, string, int) (Page, error)
 	ListManagementSources(context.Context, string, SourceKind, string, string, int) (ManagementSourcePage, error)
 	TeamTopicStatus(context.Context, string) (TeamTopicStatus, error)
-	SaveManagementDraft(context.Context, string, string, SaveDraftInput, ManagementPrepare, ManagementAudit) (ManagementDraft, error)
 	GetManagementDraft(context.Context, string, string) (ManagementDraft, error)
 	ListManagementDrafts(context.Context, string, string, int) (DraftPage, error)
-	PreviewManagementDraft(context.Context, string, string, int64) (ImpactPreview, error)
-	CommandManagementDraft(context.Context, string, string, string, DraftCommand, ManagementAudit) (ManagementDraft, error)
 	ListManagementPublications(context.Context, string, int64, int) (ManagementPublicationPage, error)
 	GetManagementPublication(context.Context, string, string) (ManagementPublication, error)
-	RollbackManagementPublication(context.Context, string, string, DraftCommand, ManagementAudit) (PublicationResult, error)
 }

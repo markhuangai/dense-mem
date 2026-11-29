@@ -54,6 +54,16 @@ func revalidationQueue(t *testing.T, f *ontologyFixture, source topiccontract.So
 	return state
 }
 
+func assignmentInputHash(t *testing.T, f *ontologyFixture, source topiccontract.SourceHandle) string {
+	t.Helper()
+	var hash string
+	require.NoError(t, f.admin.Raw(`SELECT last_assignment_input_hash FROM topic_maintenance_sources
+	 WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=?`,
+		f.team, f.space, f.generation, source.Kind, source.ID).Row().Scan(&hash))
+	require.NotEmpty(t, hash)
+	return hash
+}
+
 func revalidationRefresh(t *testing.T, f *ontologyFixture, source topiccontract.SourceHandle) {
 	t.Helper()
 	require.NoError(t, f.store.withScope(context.Background(), f.team, false, func(tx *gorm.DB, fence scope) error {
@@ -99,11 +109,13 @@ func TestOntologyMaintenanceRevalidationMeasurement(t *testing.T) {
 			service, calls := maintenanceServiceFixture(t, f, maintenanceSettings(t, f), nil)
 			started := time.Now()
 			drainMaintenance(t, service)
+			originalCalls := calls()
+			require.Positive(t, originalCalls)
 			original := map[string]string{}
 			for _, source := range sources {
 				state := revalidationQueue(t, f, source)
 				require.Equal(t, "organized", state.Status)
-				original[source.ID] = state.AssessmentID
+				original[source.ID] = assignmentInputHash(t, f, source)
 			}
 			for round := range 4 {
 				if round > 0 {
@@ -116,14 +128,22 @@ func TestOntologyMaintenanceRevalidationMeasurement(t *testing.T) {
 				for _, source := range sources {
 					state := revalidationQueue(t, f, source)
 					require.Equal(t, "organized", state.Status)
-					if state.AssessmentID != original[source.ID] {
+					if assignmentInputHash(t, f, source) != original[source.ID] {
 						changed++
 					}
 				}
 				report := revalidationMeasurement(t, f, started)
-				report["fixture"] = "ontology-revalidation-v1"
+				require.Zero(t, changed)
+				require.Equal(t, originalCalls, calls())
+				status, err := service.Status(t.Context())
+				require.NoError(t, err)
+				report["fixture"] = "topic-assignment-revalidation-v1"
 				report["repetition"], report["vocabulary_round"] = repeat+1, round
 				report["provider_calls"], report["changed_fixed_assessments"] = calls(), changed
+				report["provider_attempts"] = status.Usage.Attempts
+				report["reported_input_tokens"] = status.Usage.ReportedInputTokens
+				report["reported_output_tokens"] = status.Usage.ReportedOutputTokens
+				report["attempts_without_reported_usage"] = status.Usage.UnavailableUsageAttempts
 				report["canonical_before"], report["canonical_after"] = canonical, schedulerCanonical(t, f)
 				require.Equal(t, report["canonical_before"], report["canonical_after"])
 				encoded, err := json.Marshal(report)

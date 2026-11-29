@@ -48,7 +48,10 @@ func TestComposeEvidenceOnlyAssessmentPreservesExactEvidence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, prepared.Assessment.ProviderTurns)
 	require.Len(t, prepared.Response.EvidenceSecurityResults, len(evidence))
-	require.Empty(t, prepared.Response.SecuritySignals)
+	for _, security := range prepared.Response.EvidenceSecurityResults {
+		require.Equal(t, "pass", security.Decision)
+		require.Empty(t, security.Signals)
+	}
 
 	commitEvidence := make([]knowledgecontract.EvidenceInput, 0, len(evidence))
 	for _, fragment := range evidence {

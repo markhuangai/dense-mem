@@ -29,45 +29,85 @@ import (
 	"github.com/markhuangai/dense-mem/internal/settings"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
+	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-func maintenanceServiceFixture(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, edit func(assessment.Request, *assessment.Response), audits ...organization.MaintenanceAuditPreparer) (*organization.MaintenanceService, func() int32) {
+type assignmentTestRequest struct {
+	RequestID string             `json:"request_id"`
+	Evidence  string             `json:"evidence"`
+	Topics    []assignment.Topic `json:"topics"`
+}
+
+type assignmentTestAnswer struct {
+	RequestID string              `json:"request_id"`
+	Status    string              `json:"status"`
+	Matches   []map[string]string `json:"matches"`
+	Proposals []map[string]string `json:"proposals"`
+}
+
+func assignedTestAnswer(request assignmentTestRequest) assignmentTestAnswer {
+	answer := assignmentTestAnswer{RequestID: request.RequestID, Status: "assigned", Matches: []map[string]string{}, Proposals: []map[string]string{}}
+	if len(request.Topics) > 0 {
+		answer.Matches = append(answer.Matches, map[string]string{"id": request.Topics[0].ID, "quote": request.Evidence})
+	} else {
+		answer.Proposals = append(answer.Proposals, map[string]string{"label": "Topic " + request.RequestID, "description": "Fixture Topic", "quote": request.Evidence})
+	}
+	return answer
+}
+
+func assignmentTestTransport(t *testing.T, edit func(assignmentTestRequest, *assignmentTestAnswer), usage map[string]int) (modelprovider.StructuredTransport, *atomic.Int32) {
+	t.Helper()
+	calls := &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var envelope struct {
+			Messages []modelprovider.Message `json:"messages"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&envelope))
+		require.GreaterOrEqual(t, len(envelope.Messages), 2)
+		var input assignmentTestRequest
+		require.NoError(t, json.Unmarshal([]byte(envelope.Messages[1].Content), &input))
+		require.NotEmpty(t, input.Evidence)
+		answer := assignedTestAnswer(input)
+		if edit != nil {
+			edit(input, &answer)
+		}
+		body, err := json.Marshal(answer)
+		require.NoError(t, err)
+		w.Header().Set("Content-Type", "application/json")
+		result := map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(body)}}}}
+		if usage != nil {
+			result["usage"] = usage
+		}
+		if err := json.NewEncoder(w).Encode(result); err != nil && r.Context().Err() == nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg := &config.Config{AIVerifierAPIURL: server.URL, AIVerifierAPIKey: "synthetic-provider-key", AIVerifierModel: "fixture-model", AIVerifierMaxConcurrency: 64}
+	return structured.NewOpenAI(cfg, server.Client()), calls
+}
+
+func maintenanceServiceFixture(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, edit func(assignmentTestRequest, *assignmentTestAnswer), audits ...organization.MaintenanceAuditPreparer) (*organization.MaintenanceService, func() int32) {
 	t.Helper()
 	var audit organization.MaintenanceAuditPreparer
 	if len(audits) > 0 {
 		audit = audits[0]
 	}
-	var counters []*atomic.Int32
-	var countersMu sync.Mutex
 	const fixtureModel = "fixture-model"
-	transport, _ := cohortTopicTransport(t, fixtureModel)
+	transport, calls := assignmentTestTransport(t, edit, nil)
+	limits := maintenanceFixtureLimits()
+	assigner := organization.NewAssignmentService(f.store, config, transport, nil, limits, fixtureModel, nil)
 	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
 		Repository: f.store, Config: config, Audit: audit, DefaultModel: fixtureModel, ProviderTimeout: time.Minute,
-		Communities: f.store,
-		Placement:   organization.CommunityAssessor{Transport: transport, Limits: maintenanceFixtureLimits()},
-		Organizer: func(model string, contextWindowTokens int64, accounting assessment.AttemptAccounting) *organization.Service {
-			if accounting == nil {
-				return organization.NewService(nil, assessment.NewProvider(nil, model, maintenanceFixtureLimits(), int(contextWindowTokens)))
-			}
-			organizer, calls := organizationFixtureServiceWithAccounting(t, f, nil, edit, model, maintenanceFixtureLimits(), accounting, int(contextWindowTokens))
-			countersMu.Lock()
-			counters = append(counters, calls)
-			countersMu.Unlock()
-			return organizer
+		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
+			return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 		},
-	})
-	return service, func() int32 {
-		countersMu.Lock()
-		defer countersMu.Unlock()
-		var count int32
-		for _, counter := range counters {
-			count += counter.Load()
-		}
-		return count
-	}
+	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, nil, organization.CommunityAssessor{}, nil)
+	return service, calls.Load
 }
 
 type cancelledClaimRepository struct {
@@ -200,7 +240,7 @@ func TestOntologyMaintenanceOperatorHTTPAndScheduler(t *testing.T) {
 	defer func() { cancel(); <-finished }()
 	require.Eventually(t, func() bool {
 		current, err := service.Status(context.Background())
-		return err == nil && current.CoverageComplete && current.Counts.Organized == 1
+		return err == nil && current.DiscoveryComplete && current.Counts.Organized == 1
 	}, 10*time.Second, 20*time.Millisecond)
 	cancel()
 	select {
@@ -351,9 +391,9 @@ func TestOntologyMaintenanceProviderFailureReleasesCapacity(t *testing.T) {
 					Messages []struct{ Role, Content string }
 				}
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&envelope))
-				var input assessment.Request
+				var input assignmentTestRequest
 				require.NoError(t, json.Unmarshal([]byte(envelope.Messages[1].Content), &input))
-				body, err := json.Marshal(organizationFixtureResponse(input, nil))
+				body, err := json.Marshal(assignedTestAnswer(input))
 				require.NoError(t, err)
 				w.Header().Set("Content-Type", "application/json")
 				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(body)}}}}))
@@ -362,13 +402,11 @@ func TestOntologyMaintenanceProviderFailureReleasesCapacity(t *testing.T) {
 			limits := maintenanceFixtureLimits()
 			cfg := &config.Config{AIVerifierAPIURL: server.URL, AIVerifierAPIKey: "synthetic-provider-key", AIVerifierModel: "fixture-model"}
 			transport := structured.NewOpenAI(cfg, server.Client())
-			communityTransport, _ := cohortTopicTransport(t, cfg.AIVerifierModel)
+			assigner := organization.NewAssignmentService(f.store, configured, transport, nil, limits, cfg.AIVerifierModel, nil)
 			service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: configured, ProviderTimeout: time.Minute,
-				Communities: f.store,
-				Placement:   organization.CommunityAssessor{Transport: communityTransport, Limits: limits},
 				Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
 					return organization.NewService(f.store, assessment.NewProviderWithAccounting(transport, model, limits, accounting, int(capacity)))
-				}})
+				}}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, nil, organization.CommunityAssessor{}, nil)
 			before := f.canonicalSnapshot(t)
 			var failure error
 			for range 10 {
@@ -418,6 +456,30 @@ func TestOntologyMaintenanceDirectOrganizationRejectsMissingContext(t *testing.T
 		require.Zero(t, receiptCount(t, f))
 		require.Equal(t, before, f.canonicalSnapshot(t))
 	}
+	t.Run("missing_assigner_finalizes_the_assignment", func(t *testing.T) {
+		settings := maintenanceSettings(t, f)
+		service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
+			Repository: f.store, Config: settings, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
+			Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *organization.Service {
+				return organization.NewService(f.store, assessment.NewProvider(nil, model, maintenanceFixtureLimits(), int(capacity)))
+			},
+		})
+		progress, err := service.RunTurn(t.Context())
+		require.True(t, progress)
+		require.ErrorIs(t, err, topic.ErrConfiguration)
+		runStatus, err := service.Status(t.Context())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, runStatus.Counts.Pending)
+		require.Zero(t, runStatus.Counts.Failed)
+		require.Zero(t, runStatus.ActiveWork)
+		require.Zero(t, runStatus.Usage.Attempts)
+		require.Zero(t, receiptCount(t, f))
+		var status, code string
+		require.NoError(t, f.admin.Raw(`SELECT status,failure_code FROM topic_maintenance_batches WHERE team_id=?::uuid`, f.team).Row().Scan(&status, &code))
+		require.Equal(t, "completed", status)
+		require.Equal(t, "configuration_invalid", code)
+		require.Equal(t, before, f.canonicalSnapshot(t))
+	})
 }
 
 func drainMaintenance(t *testing.T, service *organization.MaintenanceService) {
@@ -437,9 +499,9 @@ func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
 	f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 	config := maintenanceSettings(t, f)
 	broken := true
-	service, calls := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, response *assessment.Response) {
+	service, calls := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, response *assignmentTestAnswer) {
 		if broken {
-			response.Items = nil
+			response.Matches = nil
 		}
 	})
 	ctx := context.Background()
@@ -488,7 +550,7 @@ func TestOntologyMaintenanceProviderPauseDrain(t *testing.T) {
 	f := newOrganizationFixture(t)
 	f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 	config := maintenanceSettings(t, f)
-	service, calls := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, _ *assessment.Response) {
+	service, calls := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, _ *assignmentTestAnswer) {
 		_, err := f.store.MaintenanceCommand(context.Background(), domain.TopicMaintenanceCommand{Action: "pause", OperationKey: "pause-during-provider"}, time.Now().UTC(), nil)
 		require.NoError(t, err)
 	})
@@ -517,7 +579,7 @@ func TestOntologyMaintenanceProviderDisableDrain(t *testing.T) {
 	f := newOrganizationFixture(t)
 	f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 	config := maintenanceSettings(t, f)
-	service, calls := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, _ *assessment.Response) {
+	service, calls := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, _ *assignmentTestAnswer) {
 		_, err := config.UpdateTopicMaintenanceSettings(context.Background(), map[string]string{domain.AppConfigTopicMaintenanceEnabled: "false"}, "control", "", "")
 		require.NoError(t, err)
 	})

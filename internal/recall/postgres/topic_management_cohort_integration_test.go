@@ -61,10 +61,8 @@ func TestRecallOntologyManagementLockedCohort(t *testing.T) {
 			require.NoError(t, err)
 			manager := application.NewManagementService(f.topicStore, auditapp.New(auditpg.NewStore(f.app, f.rls)))
 			actor := f.actor(0, "manager")
-			page, err := manager.Records(actor, "", "", 1)
-			require.NoError(t, err)
 			priorCalls := calls.Load()
-			_, err = manager.SaveDraft(actor, "", topic.SaveDraftInput{OperationKey: uuid.NewString(), ExpectedRevision: page.Revision, Reason: "Locked manager correction", Edits: []topic.ManagementEdit{{Action: testCase.Action, Members: handles}}})
+			_, err = manager.SaveEdits(actor, topic.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Locked manager correction", Edits: []topic.ManagementEdit{{Action: testCase.Action, Members: handles}}})
 			check := func(expected int) {
 				result, err := f.search.RecallEvidence(f.actor(2, "member"), RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, Query: "Atlas PostgreSQL MongoDB", QueryEmbedding: []float32{1, 0, 0}, Limit: 10, OrganizationEnabled: true})
 				require.NoError(t, err)

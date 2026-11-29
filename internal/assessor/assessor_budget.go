@@ -62,13 +62,6 @@ func CountSemanticAssessmentRequestTokens(
 		return 0, 0, err
 	}
 	prompt, schema := SemanticAssessmentPromptForGeneration(req), SemanticAssessmentGenerationSchema(req, limits)
-	if limits.LegacyProviderFraming {
-		inputTokens, err = modelprovider.CountTokens(prompt+string(payload), limits.Tokenizer)
-		if err != nil {
-			return 0, 0, err
-		}
-		return inputTokens, candidateContextTokens, nil
-	}
 	inputTokens, err = modelprovider.CountStructuredRequestTokens(modelprovider.StructuredRequest{
 		Model: limits.ProviderModel, SchemaName: limits.ProviderSchemaName, Schema: schema,
 		Temperature: modelprovider.StructuredTemperature(limits.ProviderTemperatureDisabled),

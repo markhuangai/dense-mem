@@ -127,7 +127,8 @@ func TestOntologyMaintenanceInvalidationFamilies(t *testing.T) {
 			status, err := service.Status(ctx)
 			require.NoError(t, err)
 			require.True(t, status.DiscoveryComplete)
-			require.True(t, status.CoverageComplete)
+			require.Zero(t, status.Counts.Pending)
+			require.Zero(t, status.Counts.Failed)
 			var baselineSequence, revision int64
 			require.NoError(t, f.admin.Raw(`SELECT last_value FROM topic_maintenance_marker_seq`).Row().Scan(&baselineSequence))
 			require.NoError(t, f.admin.Raw(`SELECT revision FROM topic_maintenance_sources WHERE team_id=?::uuid AND source_kind=? AND source_id=?`, f.team, target.Kind, target.ID).Row().Scan(&revision))

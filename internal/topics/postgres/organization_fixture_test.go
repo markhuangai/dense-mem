@@ -14,6 +14,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/config"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -142,6 +143,13 @@ func organizationFixtureServiceWithIdentity(t *testing.T, f *ontologyFixture, eq
 
 func organizationFixtureServiceWithAccounting(t *testing.T, f *ontologyFixture, equivalent func(assessment.Item, assessment.Item) bool, edit func(assessment.Request, *assessment.Response), model string, limits assessor.SemanticAssessmentLimits, accounting assessment.AttemptAccounting, contextWindowTokens int, usage ...map[string]int) (*organization.Service, *atomic.Int32) {
 	t.Helper()
+	transport, calls := organizationFixtureTransport(t, equivalent, edit, model, usage...)
+	provider := assessment.NewProviderWithAccounting(transport, model, limits, accounting, contextWindowTokens)
+	return organization.NewService(f.store, provider), calls
+}
+
+func organizationFixtureTransport(t *testing.T, equivalent func(assessment.Item, assessment.Item) bool, edit func(assessment.Request, *assessment.Response), model string, usage ...map[string]int) (modelprovider.StructuredTransport, *atomic.Int32) {
+	t.Helper()
 	calls := &atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -198,8 +206,7 @@ func organizationFixtureServiceWithAccounting(t *testing.T, f *ontologyFixture, 
 	t.Cleanup(server.Close)
 	cfg := &config.Config{AIVerifierAPIURL: server.URL, AIVerifierAPIKey: "synthetic-provider-key", AIVerifierModel: model}
 	transport := structured.NewOpenAI(cfg, server.Client())
-	provider := assessment.NewProviderWithAccounting(transport, cfg.AIVerifierModel, limits, accounting, contextWindowTokens)
-	return organization.NewService(f.store, provider), calls
+	return transport, calls
 }
 
 func receiptCount(t *testing.T, f *ontologyFixture) int {

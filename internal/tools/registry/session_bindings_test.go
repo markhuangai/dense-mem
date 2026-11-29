@@ -43,3 +43,30 @@ func TestSessionDiscoveryAndInvocationUseSameUnavailablePredicate(t *testing.T) 
 	require.ErrorIs(t, err, ErrToolDisabled)
 	require.True(t, ContractToolRuntimeOptional(ToolIngestSession))
 }
+
+func TestSessionAdvertisesOrderedClosedErrorCodes(t *testing.T) {
+	schema := toolMap(t)[ToolIngestSession].OutputSchema
+	errorItem := schemaProperties(schema)["errors"]["items"].(map[string]any)
+	require.Equal(t, []string{
+		"submission_policy_rejected", "stale_input", "provider_unavailable", "provider_response_invalid",
+		"input_budget_exceeded", "configuration_invalid", "idempotency_conflict", "retired_contract",
+		"embedding_unavailable", "embedding_response_invalid", "commit_conflict", "database_failure",
+		"request_timeout", "request_cancelled", "internal_failure",
+	}, schemaProperties(errorItem)["code"]["enum"])
+	failure := map[string]any{
+		"code": "provider_response_invalid", "message": "Invalid provider response",
+		"retryable": false, "next_action": "contact_operator", "remediation": "Contact the operator.",
+	}
+	receipt := map[string]any{
+		"contract_version": domain.ContractVersion, "submission_id": "submission", "submission_kind": "session_ingest",
+		"correlation_id": "correlation", "accepted_event_count": 1, "duplicate_event_count": 0,
+		"processing_state": "failed", "search_state": "not_required", "memory_outcome": "failed",
+		"events": []any{map[string]any{
+			"event_id": "event", "disposition": "accepted", "processing_state": "failed", "evidence_ids": []string{},
+		}},
+		"errors": []any{failure},
+	}
+	require.NoError(t, ValidateInput(Tool{InputSchema: schema}, receipt))
+	failure["code"] = "unknown_code"
+	require.Error(t, ValidateInput(Tool{InputSchema: schema}, receipt))
+}

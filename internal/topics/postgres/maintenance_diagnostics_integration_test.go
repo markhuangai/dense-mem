@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
@@ -32,21 +34,24 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 			f.organizationEvidence(t, 0, "Atlas uses PostgreSQL. raw-source-canary", nil)
 			settings := maintenanceSettings(t, f)
 			var output bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: observability.LevelTrace}))
+			transport, _ := assignmentTestTransport(t, func(_ assignmentTestRequest, response *assignmentTestAnswer) {
+				if invalid {
+					response.Matches = []map[string]string{{"id": "synthetic-provider-key", "quote": "raw-source-canary"}}
+				}
+			}, nil)
+			limits := maintenanceFixtureLimits()
+			assigner := organization.NewAssignmentService(f.store, settings, transport, nil, limits, "fixture-model", logger)
 			service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: settings, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
-				Logger: slog.New(slog.NewJSONHandler(&output, nil)), Organizer: func(model string, contextWindowTokens int64, accounting assessment.AttemptAccounting) *organization.Service {
-					edit := func(_ assessment.Request, response *assessment.Response) {
-						if invalid {
-							response.Items[0].DefinitionRef = "synthetic-provider-key"
-						}
-					}
-					organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, edit, model, maintenanceFixtureLimits(), accounting, int(contextWindowTokens))
-					return organizer
-				}})
+				Logger: logger, Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
+					return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
+				}}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, nil, organization.CommunityAssessor{}, nil)
 			for range 8 {
 				_, err := service.RunTurn(context.Background())
-				if strings.Contains(output.String(), `"msg":"topic maintenance assessment attempt"`) {
+				if strings.Contains(output.String(), `"msg":"topic_maintenance.batch_finalized"`) {
 					if invalid {
-						require.ErrorContains(t, err, "provider_response_invalid")
+						var failure *modelprovider.MalformedResponseError
+						require.ErrorAs(t, err, &failure)
 					} else {
 						require.NoError(t, err)
 					}
@@ -57,34 +62,53 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 			require.NotEmpty(t, output.String())
 			require.NotContains(t, output.String(), "raw-source-canary")
 			require.NotContains(t, output.String(), "synthetic-provider-key")
-			var lines [][]byte
+			var attempts, validations []map[string]any
+			var finalized, diagnosis map[string]any
 			for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(line, &fields))
-				if fields["msg"] == "topic maintenance assessment attempt" {
-					lines = append(lines, line)
+				switch fields["msg"] {
+				case "structured_ai.attempt.completed":
+					attempts = append(attempts, fields)
+				case "structured_ai.repair.requested", "structured_ai.validation.exhausted":
+					validations = append(validations, fields)
+				case "topic_maintenance.batch_finalized":
+					finalized = fields
+				case "topic_assignment.generation_failed":
+					diagnosis = fields
 				}
 			}
 			attemptCount := 1
 			if invalid {
 				attemptCount = 3
 			}
-			require.Len(t, lines, attemptCount)
-			for _, line := range lines {
-				var fields map[string]any
-				require.NoError(t, json.Unmarshal(line, &fields))
-				require.Equal(t, "topic maintenance assessment attempt", fields["msg"])
-				require.Equal(t, false, fields["reported_usage_available"])
-				diagnostics, ok := fields["diagnostics"].(map[string]any)
+			require.NotEmpty(t, finalized)
+			require.Len(t, attempts, attemptCount)
+			for _, fields := range attempts {
+				require.Equal(t, false, fields["usage_available"])
+				require.Equal(t, finalized["run_id"], fields["run_id"])
+				require.Equal(t, finalized["batch_id"], fields["batch_id"])
+				diagnostics, ok := fields["transport"].(map[string]any)
 				require.True(t, ok)
 				for _, field := range []string{"queue_ms", "admission_ms", "http_ms", "reconciliation_ms"} {
 					require.Contains(t, diagnostics, field)
 				}
-				if invalid {
-					require.Equal(t, map[string]any{"stage": "validate", "code": "item_definition_ref", "field_family": "items"}, fields["validation"])
-				} else {
-					require.NotContains(t, fields, "validation")
+			}
+			if invalid {
+				require.Len(t, validations, 3)
+				for _, fields := range validations {
+					require.Equal(t, "topic_assignment", fields["validation_stage"])
+					require.Equal(t, attempts[0]["assessment_id"], fields["assessment_id"])
 				}
+				require.Equal(t, "provider_response_invalid", diagnosis["reason_code"])
+				require.NotEmpty(t, diagnosis["evidence_id"])
+				require.Equal(t, finalized["batch_id"], diagnosis["operation_id"])
+				require.EqualValues(t, 1, finalized["failed_count"])
+				require.Equal(t, true, finalized["run_retryable"])
+			} else {
+				require.Empty(t, validations)
+				require.Empty(t, diagnosis)
+				require.EqualValues(t, 1, finalized["committed_count"])
 			}
 		})
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
@@ -150,12 +151,17 @@ func TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots(t *testing.T) {
 			firstProvider := schedulerProvider(m, f, entered, firstGate)
 			otherProvider := schedulerProvider(m, f, entered, gate)
 			var dispatched atomic.Int32
-			service, _ := schedulerFixtureService(t, f, config, func(request assessment.Request, response *assessment.Response) {
-				if dispatched.Add(1) == 1 {
-					firstProvider(request, response)
-				} else {
-					otherProvider(request, response)
-				}
+			var batchProviders sync.Map
+			service, _ := schedulerFixtureService(t, f, config, func(ctx context.Context) {
+				batchID := observability.ExchangeScopeFromContext(ctx).BatchID
+				batch, _ := batchProviders.LoadOrStore(batchID, &sync.Once{})
+				batch.(*sync.Once).Do(func() {
+					if dispatched.Add(1) == 1 {
+						firstProvider()
+					} else {
+						otherProvider()
+					}
+				})
 			})
 			canonical := schedulerCanonical(t, f)
 			_, stop := startScheduler(t, service, release, 1)
@@ -210,7 +216,7 @@ func TestOntologyMaintenanceParallelSchedulerDrainControls(t *testing.T) {
 			gate, entered := make(chan struct{}), make(chan struct{})
 			var releaseOnce, entryOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(gate) }) }
-			service, _ := schedulerFixtureService(t, f, config, func(_ assessment.Request, _ *assessment.Response) { entryOnce.Do(func() { close(entered) }); <-gate })
+			service, _ := schedulerFixtureService(t, f, config, func(context.Context) { entryOnce.Do(func() { close(entered) }); <-gate })
 			canonical := schedulerCanonical(t, f)
 			ctx, stop := startScheduler(t, service, release, 1)
 			defer stop()

@@ -4,7 +4,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"sort"
 	"testing"
 	"time"
@@ -51,17 +50,8 @@ func TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation(t *testin
 	draftTopic := testTopic("draft-feature")
 	draftTopic.Definition = input.Edits[0].Definition
 	draftGroup := topiccontract.Record{ID: uuid.NewString(), Kind: topiccontract.OverrideKind, Override: &topiccontract.Override{Action: topiccontract.GroupTogether, Members: []topiccontract.SourceHandle{a, b}}}
-	body, err := json.Marshal(storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, input.ExpectedRevision, topiccontract.Change{Record: draftTopic}, topiccontract.Change{Record: draftGroup})})
-	require.NoError(t, err)
-	require.NoError(t, f.rls.WithTeamProfileTx(f.actor(0, "manager"), f.app, f.team, f.owners[0], func(tx *gorm.DB) error {
-		var stored bool
-		err := tx.Raw(`SELECT dense_mem_persist_ontology_draft(?,?,?,?,?,?,0,?::jsonb)`, f.team, f.space, f.generation, f.owners[0], input.OperationKey, hash, string(body)).Row().Scan(&stored)
-		if err != nil {
-			return err
-		}
-		require.True(t, stored)
-		return nil
-	}))
+	seedHistoricalDraftRevision(t, f, f.owners[0], input.OperationKey, hash,
+		storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, input.ExpectedRevision, topiccontract.Change{Record: draftTopic}, topiccontract.Change{Record: draftGroup})})
 	before := f.canonicalSnapshot(t)
 	var holds string
 	require.NoError(t, f.rls.WithSystemTx(context.Background(), f.admin, func(tx *gorm.DB) error {

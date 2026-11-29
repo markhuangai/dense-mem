@@ -44,39 +44,6 @@ type OrganizationError struct {
 func (e *OrganizationError) Error() string { return "topic organization failed: " + e.Code }
 func (e *OrganizationError) Unwrap() error { return e.Cause }
 
-func (s *Service) AssessMaintenanceEquivalence(ctx context.Context, claim contract.MaintenanceClaim) (contract.OrganizationResult, error) {
-	if s == nil || s.repository == nil || s.provider == nil {
-		return contract.OrganizationResult{}, &OrganizationError{Code: "configuration_invalid"}
-	}
-	if _, ok := requestctx.ActorFromContext(ctx); ok {
-		return contract.OrganizationResult{}, contract.ErrUnauthorized
-	}
-	ctx = contract.WithMaintenanceClaim(ctx, claim)
-	neighborhoods, err := s.repository.ReadEquivalenceNeighborhoods(ctx, claim)
-	if err != nil {
-		return contract.OrganizationResult{}, err
-	}
-	assessor := *s
-	assessor.provider = s.provider.ForEquivalence()
-	for _, neighborhood := range neighborhoods {
-		if neighborhood.Failure != nil {
-			return contract.OrganizationResult{}, neighborhood.Failure
-		}
-		input := contract.OrganizationInput{
-			OperationKey: "equivalence:" + claim.ID + ":" + neighborhood.Seed.ID,
-			Sources:      neighborhood.Sources, EquivalenceOnly: true,
-		}
-		result, err := assessor.Organize(ctx, claim.TeamID, input)
-		if err != nil {
-			return result, err
-		}
-		if !result.Current {
-			return result, contract.ErrSourceStale
-		}
-	}
-	return contract.OrganizationResult{Current: true}, nil
-}
-
 func (s *Service) Organize(ctx context.Context, teamID string, input contract.OrganizationInput) (result contract.OrganizationResult, returnedErr error) {
 	if _, ok := requestctx.ActorFromContext(ctx); ok {
 		return contract.OrganizationResult{}, contract.ErrUnauthorized

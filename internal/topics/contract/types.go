@@ -166,6 +166,5 @@ type Repository interface {
 	GetRecord(context.Context, string, string, int64) (RecordView, error)
 	ListRecords(context.Context, string, Kind, string, int) (Page, error)
 	ReadSources(context.Context, string, []SourceHandle) ([]SourceSnapshot, error)
-	Rollback(context.Context, string, string, string, int64, string) (PublicationResult, error)
 	History(context.Context, string, int64, int) ([]PublicationHistory, error)
 }

@@ -43,7 +43,7 @@ func TestSemanticAssessmentWireRejectsObsoleteAssessorFields(t *testing.T) {
 	base, err := json.Marshal(semanticAssessmentTestResponse())
 	require.NoError(t, err)
 
-	for _, field := range []string{"confidence", "rationale", "modality", "scope_status", "scope_key", "evidence_verdict", "temporal_verdict"} {
+	for _, field := range []string{"confidence", "rationale", "modality", "scope_status", "scope_key", "evidence_verdict", "temporal_verdict", "security_signals", "security_results"} {
 		t.Run(field, func(t *testing.T) {
 			var payload map[string]any
 			require.NoError(t, json.Unmarshal(base, &payload))

@@ -10,11 +10,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
@@ -283,21 +285,45 @@ func testIncrementalEquivalence(t *testing.T) {
 	const extra = "Atlas stores PostgreSQL data and encrypts backups."
 	a := f.organizationEvidence(t, 0, original, nil)
 	b := f.organizationEvidence(t, 1, paraphrase, nil)
-	_ = f.organizationEvidence(t, 0, extra, nil)
+	c := f.organizationEvidence(t, 0, extra, nil)
+	seedOrganizationVectors(t, f, []topic.SourceHandle{a, b, c})
 	before := f.canonicalSnapshot(t)
-	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
-	_, claim := maintenanceClaim(t, f, window)
+	settings := maintenanceSettings(t, f)
+	window := maintenanceWindow(t, f, settings)
+	turn, assignmentClaim := maintenanceClaim(t, f, window)
 	ctx := context.Background()
+	assigned := topic.OrganizationResult{Current: true}
+	for _, source := range assignmentClaim.Sources {
+		assigned.Outcomes = append(assigned.Outcomes, topic.OrganizationOutcome{Source: source, Status: "uncategorized"})
+	}
+	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *assignmentClaim, assigned, "", time.Now()))
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	turn, err := f.store.ClaimMaintenanceTurn(topic.WithEquivalenceStage(ctx), window.ID, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	claim, err := f.store.ClaimMaintenanceEquivalence(ctx, *turn, window.ID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	neighborhoods, err := f.store.ReadEquivalenceNeighborhoods(ctx, *claim)
+	require.NoError(t, err)
+	require.NotEmpty(t, neighborhoods)
+	neighborhood := neighborhoods[0]
+	require.NoError(t, neighborhood.Failure)
+	require.ElementsMatch(t, []topic.SourceHandle{a, b, c}, neighborhood.Sources)
+	input := topic.OrganizationInput{OperationKey: "equivalence:" + claim.ID + ":" + neighborhood.Seed.ID, Sources: neighborhood.Sources, EquivalenceOnly: true}
+	claimCtx := topic.WithMaintenanceClaim(ctx, *claim)
 	counter := &organizationReadCounter{Interface: f.app.Logger}
 	f.store = NewStore(f.app.Session(&gorm.Session{Logger: counter}), f.rls)
-	service, calls := organizationFixtureService(t, f, func(a, b assessment.Item) bool {
+	transport, calls := organizationFixtureTransport(t, func(a, b assessment.Item) bool {
 		return a.Text == original && b.Text == paraphrase || a.Text == paraphrase && b.Text == original
 	}, func(request assessment.Request, response *assessment.Response) {
 		require.True(t, request.EquivalenceOnly)
 		require.Empty(t, request.Definitions)
 		require.Empty(t, response.Items)
-	})
-	result, err := service.AssessMaintenanceEquivalence(ctx, *claim)
+	}, "fixture-model")
+	limits := maintenanceFixtureLimits()
+	service := organization.NewService(f.store, assessment.NewProvider(transport, "fixture-model", limits, int(window.Policy.ContextWindowTokens)).ForEquivalence())
+	result, err := service.Organize(claimCtx, f.team, input)
 	require.NoError(t, err)
 	require.True(t, result.Current)
 	require.EqualValues(t, 1, calls.Load())
@@ -328,8 +354,10 @@ func testIncrementalEquivalence(t *testing.T) {
 			}
 		}, func(ctx context.Context) bool { return protectionRoot.Enabled(ctx, slog.LevelDebug) })
 		counter.queries.Store(0)
-		_, err = service.AssessMaintenanceEquivalence(ctx, *claim)
+		replayed, err := service.Organize(claimCtx, f.team, input)
 		require.NoError(t, err)
+		require.True(t, replayed.Existing)
+		require.Equal(t, result.AssessmentID, replayed.AssessmentID)
 		require.EqualValues(t, 1, calls.Load(), "a replay cannot call the provider")
 		if level == slog.LevelInfo {
 			quietReads = counter.queries.Load()
@@ -342,8 +370,31 @@ func testIncrementalEquivalence(t *testing.T) {
 	require.Equal(t, before, f.canonicalSnapshot(t))
 	badLease := *claim
 	badLease.LeaseToken = uuid.NewString()
-	_, err = service.AssessMaintenanceEquivalence(ctx, badLease)
+	_, err = service.Organize(topic.WithMaintenanceClaim(ctx, badLease), f.team, input)
 	require.ErrorIs(t, err, topic.ErrLeaseLost)
-	_, err = service.AssessMaintenanceEquivalence(f.actor(0, "member"), *claim)
+	_, err = service.Organize(topic.WithMaintenanceClaim(f.actor(0, "member"), *claim), f.team, input)
 	require.ErrorIs(t, err, topic.ErrUnauthorized)
+	completion := topic.OrganizationResult{Current: true, IsolatedOutcomes: true}
+	for _, source := range claim.Sources {
+		status := "pending"
+		if source == neighborhood.Seed {
+			status = "completed"
+		}
+		completion.Outcomes = append(completion.Outcomes, topic.OrganizationOutcome{Source: source, Status: status})
+	}
+	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, completion, "", time.Now()))
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	assigner := organization.NewAssignmentService(f.store, settings, nil, nil, limits, "fixture-model", nil)
+	worker := organization.NewMaintenanceService(organization.MaintenanceDependencies{
+		Repository: f.store, Config: settings, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
+		Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+			return organization.NewService(f.store, assessment.NewProviderWithAccounting(transport, model, limits, accounting, int(capacity)))
+		},
+	}).WithTopicProcessing(assigner, f.store, nil, organization.CommunityAssessor{}, nil)
+	drainMaintenance(t, worker)
+	status, err := worker.Status(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, status.Equivalence.Completed)
+	require.True(t, status.CoverageComplete)
+	require.Equal(t, before, f.canonicalSnapshot(t))
 }

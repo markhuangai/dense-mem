@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
-	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -51,14 +50,21 @@ func TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes(t *testing.T)
 			window := maintenanceWindow(t, f, settings)
 			run, err := f.store.MaintenanceCommand(context.Background(), domain.TopicMaintenanceCommand{Action: "run", OperationKey: uuid.NewString(), MaxBatches: 1}, time.Now().UTC(), nil)
 			require.NoError(t, err)
-			service, calls := maintenanceServiceFixture(t, f, settings, func(_ assessment.Request, response *assessment.Response) {
-				if outcome == "ambiguous comparison" {
-					require.NotEmpty(t, response.Equivalence)
-					for i := range response.Equivalence {
-						response.Equivalence[i].Relation = "ambiguous"
-					}
+			service, calls := maintenanceServiceFixture(t, f, settings, nil)
+			if outcome != "organized" {
+				turn, claim := maintenanceClaim(t, f, window)
+				require.Equal(t, run.ID, claim.RunID)
+				result := topic.OrganizationResult{Current: true}
+				for _, source := range claim.Sources {
+					result.Outcomes = append(result.Outcomes, topic.OrganizationOutcome{Source: source, Status: "oversized"})
 				}
-			})
+				if outcome == "ambiguous comparison" {
+					require.Len(t, claim.Sources, 2)
+					result.AmbiguousComparisons = []topic.AmbiguousComparison{{Left: claim.Sources[0], Right: claim.Sources[1]}}
+				}
+				require.NoError(t, f.store.CompleteMaintenanceBatch(t.Context(), *claim, result, "", time.Now()))
+				require.NoError(t, f.store.ReleaseMaintenanceTurn(t.Context(), *turn))
+			}
 			drainMaintenance(t, service)
 			completed := maintenanceRunByID(t, f, run.ID)
 			require.Equal(t, 1, completed.CompletedBatches)
@@ -77,10 +83,10 @@ func TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes(t *testing.T)
 				require.Positive(t, status.Counts.Ambiguous)
 				require.False(t, status.CoverageComplete)
 			}
-			if outcome == "oversized" {
-				require.Zero(t, calls())
-			} else {
+			if outcome == "organized" {
 				require.Positive(t, calls())
+			} else {
+				require.Zero(t, calls())
 			}
 			var reason string
 			require.NoError(t, f.admin.Raw(`SELECT failure_code FROM topic_maintenance_batches WHERE run_id=?::uuid`, run.ID).Row().Scan(&reason))
@@ -94,19 +100,18 @@ func TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete(t *testing
 	f := newOrganizationFixture(t)
 	f.organizationEvidence(t, 0, "Alpha.", nil)
 	settings := maintenanceSettings(t, f)
-	maintenanceWindow(t, f, settings)
+	window := maintenanceWindow(t, f, settings)
 	run, err := f.store.MaintenanceCommand(context.Background(), domain.TopicMaintenanceCommand{Action: "run", OperationKey: "two-batches", MaxBatches: 2}, time.Now().UTC(), nil)
 	require.NoError(t, err)
-	service, _ := maintenanceServiceFixture(t, f, settings, func(request assessment.Request, response *assessment.Response) {
-		if len(request.Items) == 1 && request.Items[0].Text == "Alpha." {
-			ambiguousClassification(request, response)
-		}
-	})
-	progress, err := service.RunTurn(context.Background())
-	require.NoError(t, err)
-	require.True(t, progress)
+	turn, claim := maintenanceClaim(t, f, window)
+	require.Equal(t, run.ID, claim.RunID)
+	require.Len(t, claim.Sources, 1)
+	result := topic.OrganizationResult{Current: true, Outcomes: []topic.OrganizationOutcome{{Source: claim.Sources[0], Status: "ambiguous"}}}
+	require.NoError(t, f.store.CompleteMaintenanceBatch(t.Context(), *claim, result, "", time.Now()))
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(t.Context(), *turn))
 	require.Equal(t, 1, maintenanceRunByID(t, f, run.ID).CompletedBatches)
 	f.organizationEvidence(t, 1, "Zebra.", nil)
+	service, _ := maintenanceServiceFixture(t, f, settings, nil)
 	drainMaintenance(t, service)
 	completed := maintenanceRunByID(t, f, run.ID)
 	require.Equal(t, 2, completed.CompletedBatches)
@@ -206,7 +211,9 @@ func TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason(t *testing.T) {
 	require.EqualValues(t, 1, calls())
 	status, err := service.Status(context.Background())
 	require.NoError(t, err)
-	require.True(t, status.CoverageComplete)
+	require.True(t, status.DiscoveryComplete)
+	require.EqualValues(t, 1, status.Counts.Organized)
+	require.Zero(t, status.Counts.Pending)
 	require.Zero(t, status.Counts.Failed)
 	var historicalReason string
 	require.NoError(t, f.admin.Raw(`SELECT failure_code FROM topic_maintenance_batches WHERE batch_id=?::uuid`, claim.ID).Row().Scan(&historicalReason))
@@ -220,9 +227,9 @@ func TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures(t *testing.
 	settings := maintenanceSettings(t, f)
 	window := maintenanceWindow(t, f, settings)
 	broken := true
-	service, _ := maintenanceServiceFixture(t, f, settings, func(_ assessment.Request, response *assessment.Response) {
+	service, _ := maintenanceServiceFixture(t, f, settings, func(_ assignmentTestRequest, response *assignmentTestAnswer) {
 		if broken {
-			response.Items = nil
+			response.Matches = nil
 		}
 	})
 	for range 30 {

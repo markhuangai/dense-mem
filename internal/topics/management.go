@@ -88,11 +88,7 @@ func (s *ManagementService) prepareAudit(ctx context.Context, actor requestctx.A
 		team := actor.TeamID.String()
 		metadata, _ := ctx.Value(managementAuditContextKey{}).(managementAuditContext)
 		ownerID := actor.OwnerID.String()
-		entity := "topic_draft"
-		if event.Operation == "TOPIC_PUBLISH" || event.Operation == "TOPIC_ROLLBACK" {
-			entity = "topic_publication"
-		}
-		return s.audit.Prepare(ctx, access.AuditLogEntry{ProfileID: &team, Operation: event.Operation, EntityType: entity, EntityID: event.EntityID,
+		return s.audit.Prepare(ctx, access.AuditLogEntry{ProfileID: &team, Operation: event.Operation, EntityType: "topic_publication", EntityID: event.EntityID,
 			ActorKeyID: &ownerID, ActorRole: actor.Role, ClientIP: metadata.clientIP, CorrelationID: metadata.correlationID,
 			Metadata: map[string]any{"reason": event.Reason, "version": event.Version, "revision": event.Revision}})
 	}
@@ -134,26 +130,6 @@ func (s *ManagementService) Status(ctx context.Context) (contract.TeamTopicStatu
 	return s.repository.TeamTopicStatus(ctx, actor.TeamID.String())
 }
 
-func (s *ManagementService) SaveDraft(ctx context.Context, id string, input contract.SaveDraftInput) (result contract.ManagementDraft, err error) {
-	actor, err := s.actor(ctx, true)
-	if err != nil {
-		return contract.ManagementDraft{}, err
-	}
-	ctx, diagnostic, finish := contract.ObservePublication(ctx, s.publicationObserver, actor.TeamID.String(), "save_draft", input)
-	if diagnostic != nil {
-		diagnostic.Management, diagnostic.DraftID = true, id
-	}
-	defer func() {
-		if diagnostic != nil && err == nil {
-			diagnostic.DraftID, diagnostic.Draft = result.ID, &result
-		}
-		finish(err)
-	}()
-	return s.repository.SaveManagementDraft(ctx, actor.TeamID.String(), id, input, func(current contract.ManagementContext) (contract.Publication, error) {
-		return contract.CompileManagementEdits(input, current)
-	}, s.prepareAudit(ctx, actor))
-}
-
 func (s *ManagementService) Draft(ctx context.Context, id string) (contract.ManagementDraft, error) {
 	actor, err := s.actor(ctx, false)
 	if err != nil {
@@ -170,60 +146,6 @@ func (s *ManagementService) Drafts(ctx context.Context, cursor string, limit int
 	return s.repository.ListManagementDrafts(ctx, actor.TeamID.String(), cursor, limit)
 }
 
-func (s *ManagementService) Preview(ctx context.Context, id string, version int64) (result contract.ImpactPreview, err error) {
-	actor, err := s.actor(ctx, false)
-	if err != nil {
-		return contract.ImpactPreview{}, err
-	}
-	ctx, diagnostic, finish := contract.ObservePublication(ctx, s.publicationObserver, actor.TeamID.String(), "preview_draft", struct {
-		ExpectedVersion int64 `json:"expected_version"`
-	}{version})
-	if diagnostic != nil {
-		diagnostic.Management, diagnostic.DraftID = true, id
-	}
-	defer func() {
-		if diagnostic != nil && err == nil {
-			diagnostic.Preview = &result
-		}
-		finish(err)
-	}()
-	if version < 1 {
-		return contract.ImpactPreview{}, contract.ErrInvalid
-	}
-	return s.repository.PreviewManagementDraft(ctx, actor.TeamID.String(), id, version)
-}
-
-func (s *ManagementService) CommandDraft(ctx context.Context, id, action string, input contract.DraftCommand) (result contract.ManagementDraft, err error) {
-	actor, err := s.actor(ctx, true)
-	if err != nil {
-		return contract.ManagementDraft{}, err
-	}
-	ctx, diagnostic, finish := contract.ObservePublication(ctx, s.publicationObserver, actor.TeamID.String(), "draft_command", input)
-	if diagnostic != nil {
-		diagnostic.Management, diagnostic.DraftID = true, id
-		if action == "publish" || action == "discard" {
-			diagnostic.Action = action
-		}
-	}
-	defer func() {
-		if diagnostic != nil && err == nil {
-			diagnostic.Result = result.Publication
-			diagnostic.Draft = &result
-		}
-		finish(err)
-	}()
-	if action != "publish" && action != "discard" {
-		return contract.ManagementDraft{}, contract.ErrInvalid
-	}
-	if err := contract.ValidateOperation(input.OperationKey, input.ExpectedRevision, input.Reason); err != nil {
-		return contract.ManagementDraft{}, err
-	}
-	if input.ExpectedVersion < 1 {
-		return contract.ManagementDraft{}, contract.ErrInvalid
-	}
-	return s.repository.CommandManagementDraft(ctx, actor.TeamID.String(), id, action, input, s.prepareAudit(ctx, actor))
-}
-
 func (s *ManagementService) Publications(ctx context.Context, after int64, limit int) (contract.ManagementPublicationPage, error) {
 	actor, err := s.actor(ctx, false)
 	if err != nil {
@@ -238,27 +160,6 @@ func (s *ManagementService) Publication(ctx context.Context, id string) (contrac
 		return contract.ManagementPublication{}, err
 	}
 	return s.repository.GetManagementPublication(ctx, actor.TeamID.String(), id)
-}
-
-func (s *ManagementService) Rollback(ctx context.Context, id string, input contract.DraftCommand) (result contract.PublicationResult, err error) {
-	actor, err := s.actor(ctx, true)
-	if err != nil {
-		return contract.PublicationResult{}, err
-	}
-	ctx, diagnostic, finish := contract.ObservePublication(ctx, s.publicationObserver, actor.TeamID.String(), "rollback", input)
-	if diagnostic != nil {
-		diagnostic.Management = true
-	}
-	defer func() {
-		if diagnostic != nil && result.ID != "" {
-			diagnostic.Result = &result
-		}
-		finish(err)
-	}()
-	if err := contract.ValidateOperation(input.OperationKey, input.ExpectedRevision, input.Reason); err != nil {
-		return contract.PublicationResult{}, err
-	}
-	return s.repository.RollbackManagementPublication(ctx, actor.TeamID.String(), id, input, s.prepareAudit(ctx, actor))
 }
 
 func (s *ManagementService) SaveEdits(ctx context.Context, input contract.SaveEditsInput) (result contract.PublicationResult, err error) {

@@ -1,6 +1,9 @@
 package registry
 
-import "github.com/markhuangai/dense-mem/internal/domain"
+import (
+	"github.com/markhuangai/dense-mem/internal/domain"
+	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
+)
 
 func sessionInputSchema() map[string]any {
 	event := closedObject([]string{"event_id", "text"}, map[string]any{
@@ -46,6 +49,23 @@ func sessionOutputSchema() map[string]any {
 		}), 0, 20),
 		"warnings": stringArraySchema("Optional bounded context omissions.", 20, 512),
 	})
+}
+
+func contractErrorCodes() []string {
+	seen := map[string]struct{}{}
+	result := make([]string, 0)
+	add := func(values []string) {
+		for _, value := range values {
+			if _, ok := seen[value]; ok {
+				continue
+			}
+			seen[value] = struct{}{}
+			result = append(result, value)
+		}
+	}
+	add(rememberapp.TerminalErrorCodes())
+	add(rememberapp.SubmissionErrorCodes())
+	return result
 }
 
 func sessionProvenanceSchema() map[string]any {
