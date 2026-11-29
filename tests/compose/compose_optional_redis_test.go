@@ -84,13 +84,13 @@ func removedGraphEnvKey() string {
 
 func assertSessionModelOverrideEnvironment(t *testing.T, environment map[string]string) {
 	t.Helper()
+	assert.Equal(t, "${AI_REMEMBER_MODEL:-}", environment["AI_REMEMBER_MODEL"])
 	for _, key := range []string{
-		"AI_REMEMBER_MODEL",
 		"AI_CONFLICT_REVIEW_MODEL",
 		"AI_DREAM_GRAPH_MODEL",
 		"AI_COMMUNITY_SUMMARY_MODEL",
 	} {
-		assert.Equal(t, "${"+key+":-}", environment[key], "%s must be optional", key)
+		assert.NotContains(t, environment, key)
 	}
 }
 
