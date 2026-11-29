@@ -64,24 +64,44 @@ func catalogRevision(tx *gorm.DB, fence scope) (int64, error) {
 }
 
 func loadHeads(tx *gorm.DB, fence scope, ids, names []string) (map[string]topic.Record, error) {
-	rows, err := tx.Raw(`SELECT revision.body
-		FROM topic_record_heads AS head JOIN topic_revision_records AS revision
-		  USING (team_id,shared_space_id,space_generation,record_id,version)
-		WHERE head.team_id=?::uuid AND head.shared_space_id=?::uuid AND head.space_generation=?
-		  AND (head.record_id=ANY(?::uuid[])
-		    OR (NOT head.retired AND head.names && ?::text[]))
-		ORDER BY head.record_id LIMIT ?`, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids), pq.Array(names), maxValidationRecords+1).Rows()
+	const scopedHeads = `SELECT head.team_id,head.shared_space_id,head.space_generation,head.record_id,head.version,head.kind
+		FROM topic_record_heads AS head
+		WHERE head.team_id=?::uuid AND head.shared_space_id=?::uuid AND head.space_generation=? AND `
+	var matched string
+	var args []any
+	if len(ids) > 0 {
+		matched = scopedHeads + `head.record_id=ANY(?::uuid[])`
+		args = append(args, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids))
+	}
+	if len(names) > 0 {
+		if matched != "" {
+			matched += ` UNION `
+		}
+		matched += scopedHeads + `head.kind='topic' AND NOT head.retired AND head.names && ?::text[]`
+		args = append(args, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(names))
+	}
+	result := map[string]topic.Record{}
+	if matched == "" {
+		return result, nil
+	}
+	rows, err := tx.Raw(`WITH matched AS MATERIALIZED (`+matched+` ORDER BY record_id LIMIT ?)
+		SELECT revision.body FROM matched JOIN LATERAL (
+			SELECT record.body FROM topic_revision_records AS record
+			WHERE (record.team_id,record.shared_space_id,record.space_generation,record.record_id,record.version)=
+				(matched.team_id,matched.shared_space_id,matched.space_generation,matched.record_id,matched.version)
+			AND record.kind=matched.kind LIMIT 1
+		) AS revision ON true ORDER BY matched.record_id`, append(args, maxValidationRecords+1)...).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := map[string]topic.Record{}
+	decoder := newStoredRecordDecoder()
 	for rows.Next() {
 		var body []byte
 		if err := rows.Scan(&body); err != nil {
 			return nil, err
 		}
-		record, err := decodeRecord(body)
+		record, err := decoder.decode(body)
 		if err != nil {
 			return nil, err
 		}
@@ -218,11 +238,15 @@ func (s *Store) currentView(tx *gorm.DB, fence scope, record topic.Record) (topi
 }
 
 func (s *Store) organizationViews(tx *gorm.DB, fence scope, records []topic.Record) ([]topic.RecordView, error) {
+	return s.organizationViewsWithHeads(tx, fence, records, nil)
+}
+
+func (s *Store) organizationViewsWithHeads(tx *gorm.DB, fence scope, records []topic.Record, knownHeads map[string]topic.Record) ([]topic.RecordView, error) {
 	result := make([]topic.RecordView, 0, len(records))
 	for len(records) > 0 {
 		count := min(topic.MaxOrganizationSources, len(records))
 		for {
-			views, err := s.currentViews(tx, fence, records[:count])
+			views, err := s.currentViewsWithHeads(tx, fence, records[:count], knownHeads)
 			// Combined closures can exceed the bound while each record remains valid.
 			if errors.Is(err, topic.ErrContextBound) && count > 1 {
 				count /= 2
@@ -240,11 +264,37 @@ func (s *Store) organizationViews(tx *gorm.DB, fence scope, records []topic.Reco
 }
 
 func (s *Store) currentViews(tx *gorm.DB, fence scope, records []topic.Record) ([]topic.RecordView, error) {
+	return s.currentViewsWithHeads(tx, fence, records, nil)
+}
+
+func (s *Store) currentViewsWithHeads(tx *gorm.DB, fence scope, records []topic.Record, knownHeads map[string]topic.Record) ([]topic.RecordView, error) {
 	if len(records) == 0 {
 		return []topic.RecordView{}, nil
 	}
-	load := func(ids, names []string) (map[string]topic.Record, error) {
-		return loadHeads(tx, fence, ids, names)
+	load := func(ids, _ []string) (map[string]topic.Record, error) {
+		if len(knownHeads) == 0 {
+			return loadHeads(tx, fence, ids, nil)
+		}
+		var missing []string
+		catalog := make(map[string]topic.Record, len(ids))
+		for _, id := range ids {
+			if record, ok := knownHeads[id]; ok {
+				catalog[id] = record
+			} else {
+				missing = append(missing, id)
+			}
+		}
+		loaded, err := loadHeads(tx, fence, missing, nil)
+		if err != nil {
+			return nil, err
+		}
+		for id, record := range loaded {
+			catalog[id] = record
+		}
+		if len(catalog) > maxValidationRecords {
+			return nil, fmt.Errorf("%w: affected validation context exceeds its bound", topic.ErrContextBound)
+		}
+		return catalog, nil
 	}
 	if s.recallCache != nil {
 		for _, record := range records {
