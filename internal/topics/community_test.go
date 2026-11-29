@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/assessor"
@@ -177,4 +178,132 @@ func TestCommunityPlacementDecisionUsesAuthoritativeThreshold(t *testing.T) {
 			require.Contains(t, logs.String(), `"generation_triggered":false`)
 		})
 	}
+}
+
+type communityItemCall struct {
+	TopicID, ParentID, Status, Failure string
+}
+
+// scriptedCommunityBatchRepo implements the batch interface, so stage 3 uses placeCommunityBatch.
+type scriptedCommunityBatchRepo struct {
+	contract.CommunityRepository
+	respond func(communityItemCall) error
+	calls   []communityItemCall
+}
+
+func (r *scriptedCommunityBatchRepo) ClaimCommunities(context.Context, contract.MaintenanceTurn, string, time.Time) ([]contract.CommunityInput, *contract.MaintenanceClaim, error) {
+	return nil, nil, nil
+}
+
+func (r *scriptedCommunityBatchRepo) CompleteCommunityItem(_ context.Context, _ contract.MaintenanceClaim, input contract.CommunityInput, outcome contract.CommunityOutcome, failure string, _ time.Time) error {
+	call := communityItemCall{TopicID: input.Topic.ID, ParentID: outcome.ParentID, Status: outcome.Status, Failure: failure}
+	r.calls = append(r.calls, call)
+	return r.respond(call)
+}
+
+func TestCommunityBatchHierarchyConflictIsItemOutcome(t *testing.T) {
+	conflicted, sibling := uuid.NewString(), uuid.NewString()
+	conflictedParent, siblingParent := uuid.NewString(), uuid.NewString()
+	inputs := []contract.CommunityInput{
+		{Topic: contract.CommunityCandidate{ID: conflicted, Version: 2, Name: "Database backup"}, Candidates: []contract.CommunityCandidate{{ID: conflictedParent, Version: 3, Name: "Database"}}},
+		{Topic: contract.CommunityCandidate{ID: sibling, Version: 1, Name: "Log retention"}, Candidates: []contract.CommunityCandidate{{ID: siblingParent, Version: 1, Name: "Archiving"}}},
+	}
+	parents := []string{conflictedParent, siblingParent}
+	placement := CommunityAssessor{Settings: communityDecisionFixture{}, Decisions: testDecisions(func(_ context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+		confidence := .9
+		answers := make(map[string]modelprovider.DecisionAnswer, len(parents))
+		for i, parent := range parents {
+			answers[fmt.Sprintf("parent_%d", i)] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionChoice, Choice: parent, Confidence: &confidence,
+				Probabilities: map[string]float64{"standalone": .1, parent: .9}}
+		}
+		return modelprovider.DecisionResult{Answers: answers}, nil
+	})}
+	run := func(t *testing.T, repersistErr, siblingErr error) (*maintenanceLogHarness, *scriptedCommunityBatchRepo) {
+		t.Helper()
+		repository := &scriptedCommunityBatchRepo{respond: func(call communityItemCall) error {
+			switch {
+			case call.TopicID == conflicted && call.ParentID != "":
+				return contract.ErrConflict
+			case call.TopicID == conflicted:
+				return repersistErr
+			default:
+				return siblingErr
+			}
+		}}
+		h := runMaintenanceBatch(t, slog.LevelInfo, "", MaintenanceDependencies{Communities: repository, Placement: placement},
+			maintenanceWork{claim: contract.MaintenanceClaim{Kind: "community"}, communities: inputs})
+		require.Equal(t, []communityItemCall{
+			{TopicID: conflicted, ParentID: conflictedParent, Status: "placed"},
+			{TopicID: conflicted, Status: "failed", Failure: "community_hierarchy_conflict"},
+			{TopicID: sibling, ParentID: siblingParent, Status: "placed"},
+		}, repository.calls)
+		return h, repository
+	}
+	requireRejectedConflict := func(t *testing.T, events []map[string]any) {
+		t.Helper()
+		var rejected map[string]any
+		for _, event := range eventsNamed(events, "community_placement.item_rejected") {
+			if event["topic_id"] == conflicted {
+				rejected = event
+			}
+		}
+		require.NotNil(t, rejected)
+		require.Equal(t, "WARN", rejected["level"])
+		require.Equal(t, conflictedParent, rejected["proposed_parent_topic_id"])
+		require.EqualValues(t, 3, rejected["proposed_parent_topic_version"])
+		require.Empty(t, rejected["parent_topic_id"])
+		require.Equal(t, "decision", rejected["method"])
+		require.NotEmpty(t, rejected["error"])
+	}
+	requireBatch := func(t *testing.T, events []map[string]any, level, failure string, committed, rejected int) {
+		t.Helper()
+		batches := eventsNamed(events, "community_placement.batch_completed")
+		require.Len(t, batches, 1)
+		require.Equal(t, level, batches[0]["level"])
+		require.Equal(t, failure, batches[0]["failure_code"])
+		require.EqualValues(t, committed, batches[0]["committed_count"])
+		require.EqualValues(t, rejected, batches[0]["rejected_count"])
+	}
+
+	h, _ := run(t, nil, nil)
+	require.NoError(t, h.err)
+	h.requireNoFailureSignals(t)
+	events := h.events(t)
+	requireRejectedConflict(t, events)
+	require.Equal(t, "community_hierarchy_conflict", eventsNamed(events, "community_placement.item_rejected")[0]["reason"])
+	var outcome map[string]any
+	for _, event := range eventsNamed(events, "community_placement.outcome") {
+		if event["topic_id"] == conflicted {
+			outcome = event
+		}
+	}
+	require.NotNil(t, outcome)
+	require.Equal(t, "WARN", outcome["level"])
+	require.Equal(t, "failed", outcome["status"])
+	require.Equal(t, conflictedParent, outcome["proposed_parent_topic_id"])
+	requireBatch(t, events, "INFO", "", 1, 1)
+
+	t.Run("failed re-persist remains a batch failure", func(t *testing.T) {
+		h, _ := run(t, contract.ErrSourceStale, nil)
+		require.ErrorIs(t, h.err, contract.ErrConflict)
+		require.Equal(t, "conflict", h.maint.completedCode)
+		require.Equal(t, "conflict", h.maint.recordedCode)
+		events := h.events(t)
+		requireRejectedConflict(t, events)
+		requireBatch(t, events, "WARN", "conflict", 1, 0)
+		h.requireSchedulerFailure(t, "conflict", "community_placement")
+	})
+
+	t.Run("persisted conflict with a stale sibling records stale input", func(t *testing.T) {
+		stale := errors.Join(contract.ErrSourceStale, contract.PublicationVersionRejection("community_endpoint_version", sibling, 1, 2))
+		h, _ := run(t, nil, stale)
+		require.ErrorIs(t, h.err, contract.ErrSourceStale)
+		require.Equal(t, "stale_input", h.maint.completedCode)
+		require.Equal(t, "stale_input", h.maint.recordedCode)
+		events := h.events(t)
+		requireRejectedConflict(t, events)
+		requireBatch(t, events, "WARN", "stale_input", 0, 1)
+		// The endpoint-version rejection wraps ErrConflict, which the scheduler code checks first.
+		h.requireSchedulerFailure(t, "conflict", "community_placement")
+	})
 }

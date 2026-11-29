@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
+	"github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
@@ -258,6 +262,20 @@ func consolidationFixtureClaim(t *testing.T, f *ontologyFixture) ([]topic.TopicC
 	t.Helper()
 	ctx := context.Background()
 	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+	embedFixtureTopics(t, f, window)
+	turn, err := f.store.ClaimMaintenanceTurn(topic.WithConsolidationStage(ctx), window.ID, time.Now(), 3*time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	pairs, claim, err := f.store.ClaimTopicConsolidation(ctx, *turn, window.ID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	return pairs, claim
+}
+
+// embedFixtureTopics stores an identical vector for every current Topic revision without one.
+func embedFixtureTopics(t *testing.T, f *ontologyFixture, window *topic.MaintenanceWindow) {
+	t.Helper()
+	ctx := context.Background()
 	turn, err := f.store.ClaimMaintenanceTurn(topic.WithTopicEmbeddingStage(ctx), window.ID, time.Now(), 3*time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, turn)
@@ -271,13 +289,169 @@ func consolidationFixtureClaim(t *testing.T, f *ontologyFixture) ([]topic.TopicC
 	_, err = f.store.CompleteTopicEmbeddingBatch(ctx, *turn, *batch, vectors)
 	require.NoError(t, err)
 	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
-	turn, err = f.store.ClaimMaintenanceTurn(topic.WithConsolidationStage(ctx), window.ID, time.Now(), 3*time.Minute)
+}
+
+// consolidationDecisionStub answers pair equivalence by pair reference and can act while deciding.
+type consolidationDecisionStub struct {
+	equivalent map[string]bool
+	during     func() error
+}
+
+func (s *consolidationDecisionStub) DecisionRuntimeConfig(context.Context) (domain.DecisionRuntimeConfig, error) {
+	return domain.DecisionRuntimeConfig{Revision: "consolidation-deferral", Effective: domain.DecisionTasks{TopicAssignment: true}}, nil
+}
+
+func (s *consolidationDecisionStub) Decide(_ context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+	if s.during != nil {
+		if err := s.during(); err != nil {
+			return modelprovider.DecisionResult{}, err
+		}
+	}
+	answers := make(map[string]modelprovider.DecisionAnswer, len(request.Groups))
+	for _, group := range request.Groups {
+		probability := 0.01
+		if s.equivalent[group.Reference] {
+			probability = 0.99
+		}
+		answers[group.Questions[0].Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &probability}
+	}
+	return modelprovider.DecisionResult{Answers: answers}, nil
+}
+
+type consolidationDeferral struct {
+	f         *ontologyFixture
+	ids       []string
+	window    *topic.MaintenanceWindow
+	decisions *consolidationDecisionStub
+	service   *topics.MaintenanceService
+}
+
+// newConsolidationDeferral publishes Topics with ascending IDs and identical vectors, so pair order
+// follows the IDs and the two lowest IDs are the seeds. The first Topic is manager-authored, so the
+// survivor policy keeps it. The service runs only the consolidation stage against the real store.
+func newConsolidationDeferral(t *testing.T, count int, equivalent ...[2]int) *consolidationDeferral {
+	t.Helper()
+	f := newOrganizationFixture(t)
+	ctx := context.Background()
+	_, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(ctx, searchmaintenance.EnsureActiveSearchContractInput{Model: "fixture-embedding", Dimensions: 3})
 	require.NoError(t, err)
-	require.NotNil(t, turn)
-	pairs, claim, err := f.store.ClaimTopicConsolidation(ctx, *turn, window.ID, time.Now())
+	records := make([]topic.Record, count)
+	ids := make([]string, count)
+	for i := range records {
+		records[i] = testTopic(fmt.Sprintf("deferral-%d", i))
+		records[i].ID = fmt.Sprintf("10000000-0000-4000-8000-%012d", i+1)
+		ids[i] = records[i].ID
+	}
+	initial, err := f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("deferral-survivor", 0, topic.Change{Record: records[0]}))
 	require.NoError(t, err)
-	require.NotNil(t, claim)
-	return pairs, claim
+	changes := make([]topic.Change, 0, count-1)
+	for _, record := range records[1:] {
+		changes = append(changes, topic.Change{Record: record})
+	}
+	_, err = f.store.PublishAutomatic(ctx, f.team, testPublication("deferral-candidates", initial.Revision, changes...))
+	require.NoError(t, err)
+	config := maintenanceSettings(t, f)
+	window := maintenanceWindow(t, f, config)
+	embedFixtureTopics(t, f, window)
+	decisions := &consolidationDecisionStub{equivalent: map[string]bool{}}
+	for _, pair := range equivalent {
+		decisions.equivalent[ids[pair[0]]+":"+ids[pair[1]]] = true
+	}
+	limits := maintenanceFixtureLimits()
+	service := topics.NewMaintenanceService(topics.MaintenanceDependencies{
+		Repository: f.store, Config: config, Consolidation: f.store, Decisions: decisions, DecisionSettings: decisions,
+		Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *topics.Service {
+			return topics.NewService(nil, assessment.NewProvider(nil, model, limits, int(capacity)))
+		},
+	})
+	return &consolidationDeferral{f: f, ids: ids, window: window, decisions: decisions, service: service}
+}
+
+func (d *consolidationDeferral) batchOutcome(t *testing.T) (failure, runStatus, runFailure string) {
+	t.Helper()
+	require.NoError(t, d.f.admin.Raw(`SELECT COALESCE(batch.failure_code,''),run.status,COALESCE(run.failure_code,'')
+		FROM topic_maintenance_batches AS batch JOIN topic_maintenance_runs AS run ON run.run_id=batch.run_id
+		WHERE batch.team_id=?::uuid AND batch.batch_kind='consolidation'`, d.f.team).Row().Scan(&failure, &runStatus, &runFailure))
+	return failure, runStatus, runFailure
+}
+
+func (d *consolidationDeferral) assessments(t *testing.T) []string {
+	t.Helper()
+	var assessed []string
+	require.NoError(t, d.f.admin.Raw(`SELECT left_topic_id::text||'@'||left_version||':'||right_topic_id::text||'@'||right_version
+		FROM topic_consolidation_assessments WHERE team_id=?::uuid ORDER BY 1`, d.f.team).Scan(&assessed).Error)
+	return assessed
+}
+
+func TestTopicConsolidationDefersPairsTouchingMergedTopics(t *testing.T) {
+	t.Run("sibling pairs after a merge are deferred", func(t *testing.T) {
+		ctx := context.Background()
+		d := newConsolidationDeferral(t, 3, [2]int{0, 1})
+		f, a, b, c := d.f, d.ids[0], d.ids[1], d.ids[2]
+		// Pairs (A,B) merge, (A,C) and (B,C) touch the merged Topics.
+		progress, err := d.service.RunTurn(ctx)
+		require.True(t, progress)
+		require.NoError(t, err)
+		failure, runStatus, runFailure := d.batchOutcome(t)
+		require.Empty(t, failure)
+		require.NotEqual(t, "incomplete", runStatus)
+		require.Empty(t, runFailure)
+		var retired bool
+		require.NoError(t, f.admin.Raw(`SELECT retired FROM topics WHERE team_id=?::uuid AND topic_id=?::uuid`, f.team, b).Row().Scan(&retired))
+		require.True(t, retired)
+		var retiredEmbeddings int
+		require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_embeddings WHERE team_id=?::uuid AND topic_id=?::uuid`, f.team, b).Row().Scan(&retiredEmbeddings))
+		require.Zero(t, retiredEmbeddings)
+		require.Equal(t, []string{a + "@1:" + b + "@1"}, d.assessments(t), "deferred pairs record no assessment")
+		var pending, leased bool
+		require.NoError(t, f.admin.Raw(`SELECT consolidation_pending,consolidation_batch_id IS NOT NULL FROM topic_embeddings
+			WHERE team_id=?::uuid AND topic_id=?::uuid`, f.team, a).Row().Scan(&pending, &leased))
+		require.True(t, pending, "a batch with deferred pairs leaves its seeds pending")
+		require.False(t, leased)
+
+		embedFixtureTopics(t, f, d.window)
+		turn, err := f.store.ClaimMaintenanceTurn(topic.WithConsolidationStage(ctx), d.window.ID, time.Now(), 3*time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		pairs, claim, err := f.store.ClaimTopicConsolidation(ctx, *turn, d.window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.Len(t, pairs, 1, "the re-embedded survivor is paired again")
+		require.Equal(t, a, pairs[0].Left.ID)
+		require.EqualValues(t, 2, pairs[0].Left.Version)
+		require.Equal(t, c, pairs[0].Right.ID)
+		require.EqualValues(t, 1, pairs[0].Right.Version)
+		require.NoError(t, f.store.FinishTopicConsolidation(ctx, *claim, false))
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topic.OrganizationResult{}, "", time.Now()))
+	})
+
+	t.Run("external revision still fails the batch", func(t *testing.T) {
+		ctx := context.Background()
+		d := newConsolidationDeferral(t, 4, [2]int{0, 2})
+		f, a, b, c, revised := d.f, d.ids[0], d.ids[1], d.ids[2], d.ids[3]
+		// Pairs: (A,B) recorded, (A,C) merged, (A,D) and (B,C) deferred, (B,D) stale from another writer.
+		d.decisions.during = func() error {
+			view, err := f.store.GetRecord(f.actor(0, "manager"), f.team, revised, 0)
+			if err != nil {
+				return err
+			}
+			definition := *view.Definition
+			definition.Description = "Revised by a manager while the batch was assessed."
+			_, err = managementService(f).SaveEdits(f.actor(0, "manager"), topic.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Revise a consolidation candidate",
+				Edits: []topic.ManagementEdit{{Action: "define", RecordID: revised, ExpectedVersion: view.EditVersion, Kind: topic.Topic, Definition: &definition}}})
+			return err
+		}
+		progress, err := d.service.RunTurn(ctx)
+		require.True(t, progress)
+		require.ErrorIs(t, err, topic.ErrSourceStale)
+		failure, runStatus, _ := d.batchOutcome(t)
+		require.Equal(t, "stale_input", failure)
+		require.Equal(t, "incomplete", runStatus)
+		require.Equal(t, []string{a + "@1:" + b + "@1", a + "@1:" + c + "@1"}, d.assessments(t))
+		var version int64
+		require.NoError(t, f.admin.Raw(`SELECT definition_version FROM topics WHERE team_id=?::uuid AND topic_id=?::uuid`, f.team, revised).Row().Scan(&version))
+		require.EqualValues(t, 2, version, "the external writer revised the stale pair's Topic")
+	})
 }
 
 func TestTopicConsolidationOverBoundRollsBack(t *testing.T) {
