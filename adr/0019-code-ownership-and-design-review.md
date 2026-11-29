@@ -41,7 +41,8 @@ inventory and its custom discovery tools added work to each structural change.
   when that remedy requires changing an accepted contract.
 - Retire the capability ownership inventory, its worker registrations, and
   the custom dependency and discovery checker. Review ownership, dependency
-  direction, and reuse in the existing correctness-and-design AI PR review.
+  direction, and reuse during pull request review under the
+  [code review rules](../AGENTS.md#code-review-rules).
   Assess changed code through real callers, decisions, and consumers. A
   design finding identifies the changed code, a reachable path, a concrete
   cost or failure, and a simpler compatible option. Keep existing review

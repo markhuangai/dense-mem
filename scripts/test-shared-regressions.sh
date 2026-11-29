@@ -3,7 +3,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 node --test \
-  tests/uat/ai_pr_review_policy.test.mjs \
   tests/uat/coverage_policy.test.mjs \
   tests/uat/decision_providers/deployment.test.mjs \
   tests/uat/development_e2e.test.mjs \

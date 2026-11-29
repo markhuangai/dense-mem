@@ -50,8 +50,6 @@ updates:
     patterns:
       - "*"
     multi-ecosystem-group: "all-dependencies"
-    ignore:
-      - dependency-name: "markhuangai/ai-pr-reviewer"
     groups:
       actions-security:
         applies-to: "security-updates"
