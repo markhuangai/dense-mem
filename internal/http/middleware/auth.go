@@ -33,6 +33,9 @@ type Principal struct {
 	SSOProviderID *uuid.UUID
 	SSOSubject    string
 	AllowedSpaces []domain.MemorySpaceAccess
+	// OAuthGrantID identifies the built-in OAuth grant that admitted a dmoa_
+	// bearer. It is nil for every other authentication method.
+	OAuthGrantID *uuid.UUID
 }
 
 // PrincipalInterface is the companion interface for Principal.
@@ -85,6 +88,12 @@ type OAuthBearerAuthenticator interface {
 	AuthenticateOAuthBearer(ctx context.Context, rawToken string, pathTeamID *uuid.UUID) (*domain.AuthenticatedActor, error)
 }
 
+// BuiltinOAuthAuthenticator validates opaque dmoa_ access tokens issued by the
+// built-in authorization server for exactly one MCP resource target.
+type BuiltinOAuthAuthenticator interface {
+	AuthenticateBuiltinOAuthBearer(ctx context.Context, raw string, target domain.OAuthResourceTarget) (*domain.AuthenticatedActor, uuid.UUID, error)
+}
+
 type AuthOptions struct {
 	CredentialVerifier             httpcontract.CredentialVerifier
 	CredentialLookupPrefixes       httpcontract.CredentialLookupPrefixes
@@ -92,7 +101,10 @@ type AuthOptions struct {
 	SSOSessionAuthenticator        SSOSessionAuthenticator
 	UserPortalSessionAuthenticator UserPortalSessionAuthenticator
 	OAuthBearerAuthenticator       OAuthBearerAuthenticator
-	AllowMissingCredentials        bool
+	// BuiltinOAuthAuthenticator is set only for MCP routes. A nil value rejects
+	// dmoa_ bearers, which keeps them out of /ui/api and other surfaces.
+	BuiltinOAuthAuthenticator BuiltinOAuthAuthenticator
+	AllowMissingCredentials   bool
 }
 
 func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc accessservice.AuditService, securitySvc SecurityBanService, opts AuthOptions) echo.MiddlewareFunc {
@@ -153,13 +165,19 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 			ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), rawKey)
 			c.SetRequest(c.Request().WithContext(ctx))
 
-			pathTeamID, err := authenticatedPathTeamID(c)
+			target, err := authenticatedMCPTarget(c)
 			if err != nil {
+				if errors.Is(err, errInvalidMCPAlias) {
+					logAuthFailure(c, auditSvc, securitySvc, nil, "MCP_ALIAS_INVALID", "malformed mcp connection alias")
+					return httperr.New(httperr.NOT_FOUND, "mcp connection not found")
+				}
 				logAuthFailure(c, auditSvc, securitySvc, nil, "TEAM_PATH_INVALID", "malformed scoped mcp team ID")
 				return err
 			}
+			pathTeamID := target.TeamID
 			if accessservice.IsJWTBearer(rawKey) {
 				if opts.OAuthBearerAuthenticator == nil {
+					logMCPOAuthFailure(c, "external_oauth_idp", target, "surface_forbidden")
 					logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "OAUTH_INVALID", "oauth bearer authentication is unavailable")
 					return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
 				}
@@ -171,6 +189,7 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 						errors.Is(err, accessservice.ErrOAuthAccessDenied) {
 						failureSecurity = securitySvc
 					}
+					logMCPOAuthFailure(c, "external_oauth_idp", target, mcpOAuthFailureReason(err))
 					logOAuthAuthFailure(c, auditSvc, failureSecurity, nil, "OAUTH_DENIED", "oauth bearer authentication failed")
 					return oauthAuthError(err)
 				}
@@ -186,6 +205,16 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 				req.Header.Del("Authorization")
 				c.SetRequest(req)
 				return next(c)
+			}
+			if accessservice.IsBuiltinOAuthRefreshToken(rawKey) {
+				// A refresh token is never a resource credential; reject it before
+				// any API-key lookup or Argon2id verification.
+				logMCPOAuthFailure(c, "builtin_oauth_as", target, "refresh_token_as_bearer")
+				logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "OAUTH_REFRESH_AS_BEARER", "refresh token rejected as bearer")
+				return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
+			}
+			if accessservice.IsBuiltinOAuthAccessToken(rawKey) {
+				return authenticateBuiltinOAuthBearer(c, next, opts.BuiltinOAuthAuthenticator, auditSvc, securitySvc, rawKey, target)
 			}
 
 			if verifier == nil || opts.CredentialLookupPrefixes == nil {
@@ -312,6 +341,122 @@ func authenticatedPathTeamID(c *echo.Context) (*uuid.UUID, error) {
 		return nil, httperr.New(httperr.INVALID_UUID, "invalid team ID format")
 	}
 	return &teamID, nil
+}
+
+// MCPAliasRoute is the opaque per-connection MCP route.
+const MCPAliasRoute = "/mcp/c/:alias"
+
+var errInvalidMCPAlias = errors.New("invalid mcp connection alias")
+
+// MCPAliasMiddleware rejects a malformed connection alias before the OAuth
+// challenge and authentication run, so an invalid alias never receives a
+// WWW-Authenticate challenge, whether or not credentials were presented.
+func MCPAliasMiddleware() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if !accessservice.ValidOAuthConnectionAlias(c.Param("alias")) {
+				return httperr.New(httperr.NOT_FOUND, "mcp connection not found")
+			}
+			return next(c)
+		}
+	}
+}
+
+// authenticatedMCPTarget validates the addressed MCP resource before any
+// credential is evaluated. Non-MCP routes resolve to the default target.
+func authenticatedMCPTarget(c *echo.Context) (domain.OAuthResourceTarget, error) {
+	if c.Path() == MCPAliasRoute {
+		alias := c.Param("alias")
+		if !accessservice.ValidOAuthConnectionAlias(alias) {
+			return domain.OAuthResourceTarget{}, errInvalidMCPAlias
+		}
+		return domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias}, nil
+	}
+	teamID, err := authenticatedPathTeamID(c)
+	if err != nil {
+		return domain.OAuthResourceTarget{}, err
+	}
+	if teamID != nil {
+		return domain.OAuthResourceTarget{Kind: domain.OAuthResourceTeam, TeamID: teamID}, nil
+	}
+	return domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}, nil
+}
+
+func authenticateBuiltinOAuthBearer(c *echo.Context, next echo.HandlerFunc, authenticator BuiltinOAuthAuthenticator, auditSvc accessservice.AuditService, securitySvc SecurityBanService, rawKey string, target domain.OAuthResourceTarget) error {
+	if authenticator == nil {
+		logMCPOAuthFailure(c, "builtin_oauth_as", target, "surface_forbidden")
+		logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "OAUTH_INVALID", "oauth bearer authentication is unavailable")
+		return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
+	}
+	actor, grantID, err := authenticator.AuthenticateBuiltinOAuthBearer(c.Request().Context(), rawKey, target)
+	if err != nil {
+		// Expired tokens arrive in legitimate bursts at the 1h boundary and
+		// provider or storage failures are not caller misconduct, so only
+		// invalid or denied bearers count toward automatic IP bans.
+		var failureSecurity SecurityBanService
+		if errors.Is(err, accessservice.ErrOAuthTokenInvalid) || errors.Is(err, accessservice.ErrOAuthAccessDenied) {
+			failureSecurity = securitySvc
+		}
+		logMCPOAuthFailure(c, "builtin_oauth_as", target, mcpOAuthFailureReason(err))
+		logOAuthAuthFailure(c, auditSvc, failureSecurity, nil, "OAUTH_DENIED", "oauth bearer authentication failed")
+		return oauthAuthError(err)
+	}
+	principal, actorContext, err := principalAndActorContext(actor, "oauth", "")
+	if err != nil {
+		return err
+	}
+	if target.TeamID != nil && principal.TeamID != *target.TeamID {
+		logMCPOAuthFailure(c, "builtin_oauth_as", target, "team_path_mismatch")
+		teamID := principal.TeamID.String()
+		logOAuthAuthFailure(c, auditSvc, securitySvc, &teamID, "TEAM_PATH_MISMATCH", "scoped mcp team does not match oauth grant")
+		return httperr.New(httperr.FORBIDDEN, "access denied to this team")
+	}
+	if grantID != uuid.Nil {
+		id := grantID
+		principal.OAuthGrantID = &id
+	}
+	ctx := c.Request().Context()
+	ctx = context.WithValue(ctx, principalContextKey{}, principal)
+	ctx = requestctx.WithActor(ctx, actorContext)
+	ctx = requestctx.WithAuthenticationVerified(ctx)
+	req := c.Request().Clone(ctx)
+	req.Header.Del("Authorization")
+	c.SetRequest(req)
+	return next(c)
+}
+
+func mcpOAuthFailureReason(err error) string {
+	if reason := accessservice.OAuthErrorReasonCode(err); reason != "" {
+		return reason
+	}
+	switch {
+	case errors.Is(err, accessservice.ErrOAuthTokenExpired):
+		return "token_expired"
+	case errors.Is(err, accessservice.ErrOAuthTokenInvalid):
+		return "token_invalid"
+	case errors.Is(err, accessservice.ErrOAuthTeamRequired):
+		return "team_required"
+	case errors.Is(err, accessservice.ErrOAuthAccessDenied):
+		return "access_denied"
+	case errors.Is(err, accessservice.ErrOAuthProviderUnavailable):
+		return "provider_unavailable"
+	default:
+		return "authentication_error"
+	}
+}
+
+// logMCPOAuthFailure emits the content-free stage=mcp_oauth_auth diagnostic.
+// The correlation ID is attached by the context-aware log handler.
+func logMCPOAuthFailure(c *echo.Context, authSource string, target domain.OAuthResourceTarget, reasonCode string) {
+	logger := c.Logger()
+	if logger == nil {
+		return
+	}
+	attrs := []any{"stage", "mcp_oauth_auth", "auth_source", authSource, "reason_code", reasonCode, "route", c.Path(), "resource_kind", string(target.Kind)}
+	if target.TeamID != nil {
+		attrs = append(attrs, "path_team_id", target.TeamID.String())
+	}
+	logger.WarnContext(c.Request().Context(), "mcp oauth bearer rejected", attrs...)
 }
 
 func oauthAuthError(err error) error {
@@ -529,16 +674,33 @@ type LastUsedRecorder interface {
 	RecordLastUsed(id uuid.UUID, at time.Time)
 }
 
+// OAuthGrantActivityRecorder receives an admitted built-in OAuth grant use.
+// Implementations own coalescing and persistence.
+type OAuthGrantActivityRecorder interface {
+	RecordGrantUsed(grantID uuid.UUID, at time.Time)
+}
+
 // LastUsedMiddleware updates credential last_used_at after earlier middleware has
 // admitted the request. Place it after rate limiting to avoid activity writes
 // for over-quota valid keys.
 func LastUsedMiddleware(recorder LastUsedRecorder) echo.MiddlewareFunc {
+	return LastUsedMiddlewareWithGrantActivity(recorder, nil)
+}
+
+// LastUsedMiddlewareWithGrantActivity also records the built-in OAuth grant
+// that admitted the request. A team_key OAuth grant updates its backing
+// credential exactly like a direct API-key request.
+func LastUsedMiddlewareWithGrantActivity(recorder LastUsedRecorder, grants OAuthGrantActivityRecorder) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			principal := GetPrincipal(c.Request().Context())
-			if principal != nil && principal.AuthMethod == "api_key" && principal.CredentialID != nil {
-				if recorder != nil {
-					recorder.RecordLastUsed(*principal.CredentialID, time.Now().UTC())
+			if principal != nil {
+				now := time.Now().UTC()
+				if (principal.AuthMethod == "api_key" || principal.AuthMethod == "oauth") && principal.CredentialID != nil && recorder != nil {
+					recorder.RecordLastUsed(*principal.CredentialID, now)
+				}
+				if principal.OAuthGrantID != nil && grants != nil {
+					grants.RecordGrantUsed(*principal.OAuthGrantID, now)
 				}
 			}
 			return next(c)

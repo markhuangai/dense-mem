@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
-import { createHash, randomUUID } from "node:crypto";
+import { deepStrictEqual } from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const scenario = requiredEnv("DENSE_MEM_E2E_SCENARIO");
@@ -11,6 +12,7 @@ const mcpPublicBaseURL = requiredEnv("DENSE_MEM_E2E_MCP_PUBLIC_BASE_URL").replac
 const controlURL = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");
 const controlToken = requiredEnv("DENSE_MEM_CONTROL_TOKEN");
 const seedTeamID = requiredEnv("DENSE_MEM_E2E_TEAM_ID");
+const seedTeamName = requiredEnv("DENSE_MEM_E2E_TEAM_NAME");
 const apiKey = requiredEnv("DENSE_MEM_E2E_API_KEY");
 const oauthInternalURL = requiredEnv("DENSE_MEM_E2E_OAUTH_INTERNAL_URL").replace(/\/$/, "");
 const oauthMockURL = requiredEnv("DENSE_MEM_E2E_OAUTH_MOCK_URL").replace(/\/$/, "");
@@ -20,16 +22,32 @@ const ssoCSRFToken = requiredEnv("DENSE_MEM_E2E_SSO_CSRF_TOKEN");
 const resultFile = requiredEnv("DENSE_MEM_E2E_RESULT_FILE");
 const composeProject = requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT");
 const composeFile = requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE");
+// Private mktemp file (not the result file) that carries raw secrets to the
+// post-Playwright scan. scripts/e2e-scenario.sh creates and removes it.
+const secretHandoffFile = requiredEnv("DENSE_MEM_E2E_OAUTH_SECRET_FILE");
 const runID = `oauth-mcp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const logSentinel = `oauth-private-token-sentinel-${randomUUID()}`;
 const issuedTokens = [oauthFixtureToken];
 const credentialLogExpectations = [];
+// Phase 2 adverse paths must be diagnosable from correlated stage/reason_code logs.
+const oauthLogExpectations = [];
 let rpcID = 0;
 
 if (scenario !== "mcp_oauth") {
   throw new Error(`unsupported OAuth E2E scenario ${scenario}`);
 }
 
+if (process.env.DENSE_MEM_E2E_OAUTH_FINAL_SECRET_SCAN === "1") {
+  // Runs after both Playwright specs: rescan Phase 2 secrets and every secret
+  // the browser specs produced across logs and persistence.
+  const secrets = readSecretHandoff();
+  assertNoOAuthSecretsPersisted(secrets);
+  assertNoSecretsInServerLogs(serverLogs(), secrets);
+  console.log(JSON.stringify({ status: "ok", scenario, final_secret_scan: true, scanned_secrets: secrets.length }));
+  process.exit(0);
+}
+
+// Phase 1: external IdP protected-resource mode. These checks are unchanged.
 const secondTeam = await createTeam(`${runID} Team B`);
 const thirdTeam = await createTeam(`${runID} Team C`);
 await controlJSON("/config/sso", {
@@ -247,14 +265,27 @@ await setMockState("generic", { jwks_outage: false });
 
 await assertCredentialEntitlementRefresh();
 
-assertNoOAuthSecretsPersisted();
-assertNoOAuthSecretsInLogs();
+// Phase 1 -> Phase 2: providers stay enabled for browser SSO, but no provider
+// owns MCP protected-resource mode, so the built-in authorization server starts.
+await activateBuiltinAuthorizationServer();
 
+// Phase 2: built-in OAuth 2.1 authorization server through real HTTP.
+await assertBuiltinAuthorizationServer();
+
+const phaseSecrets = [...new Set([...issuedTokens, logSentinel])];
+assertNoOAuthSecretsPersisted(phaseSecrets);
+assertNoOAuthSecretsInLogs(phaseSecrets);
+appendSecretHandoff("phase2", phaseSecrets);
+
+// Phase 3 (Playwright compose specs) runs from scripts/e2e-scenario.sh with this handoff.
+assert(typeof secondTeam.name === "string" && secondTeam.name.length > 0, "second team name missing for the Playwright handoff");
 writeFileSync(resultFile, JSON.stringify({
   status: "ok",
   scenario,
   tested_commit: requiredEnv("DENSE_MEM_E2E_COMMIT_SHA"),
   second_team_id: secondTeam.id,
+  second_team_name: secondTeam.name,
+  third_team_id: thirdTeam.id,
   provider_profiles: ["entra-rs256-discovery", "pingone-ps256-static", "generic-es256-discovery-trailing-slash"],
   metadata_and_challenges: true,
   team_selection_and_scope_intersection: true,
@@ -269,6 +300,14 @@ writeFileSync(resultFile, JSON.stringify({
   credential_actor_correlated_logs: true,
   browser_cookie_rejected: true,
   token_persistence_and_log_scan: true,
+  builtin_external_precedence_and_fail_closed: true,
+  builtin_dormant_without_public_base_url: true,
+  builtin_discovery_dcr_and_cimd_rejections: true,
+  builtin_alias_connections_without_cookie_clobbering: true,
+  builtin_resource_replay_and_private_spaces: true,
+  builtin_code_refresh_replay_family_revocation: true,
+  builtin_key_rotation_and_entitlement_revocation: true,
+  builtin_grant_portals_and_correlated_logs: true,
 }, null, 2));
 
 console.log(JSON.stringify({
@@ -406,6 +445,781 @@ async function assertCredentialSessionLifecycle(key, credentialID, cookie) {
   assert(revoked.status === 0, "could not revoke the credential fixture");
   observe(await publicJSON("/ui/api/session", { headers: headers[0] }), 401, "invalid api key");
   observe(await publicJSON("/ui/api/session", { headers: freshSession }), 401, "invalid user portal session");
+}
+
+async function activateBuiltinAuthorizationServer() {
+  const external = (await controlJSON("/oauth/status")).data;
+  assert(external?.authority_mode === "external" && external.reason_code === "", "external protected-resource providers did not own MCP OAuth");
+  assertNotFound(await httpRaw("/.well-known/oauth-authorization-server"), "RFC 8414 metadata while an external IdP owns MCP OAuth");
+  assertNotFound(await httpRaw("/oauth/register", { method: "POST", json: dcrInput() }), "/oauth/register while an external IdP owns MCP OAuth");
+  for (const name of ["entra", "pingone", "generic"]) {
+    const updated = await controlJSON(`/sso/providers/${providers[name].id}`, { method: "PATCH", body: browserOnlyProvider(name) });
+    assert(updated.data?.enabled === true && updated.data.protected_resource?.enabled === false, `${name} provider did not keep browser SSO without protected-resource mode`);
+  }
+  assert(await ssoPortalTeam() === seedTeamID, "disabling protected-resource mode disturbed the seeded SSO session");
+  await assertDormantAuthorizationServer();
+  const status = (await controlJSON("/oauth/status")).data;
+  // The stack configures no SSO_PUBLIC_BASE_URL, so the origin check cannot match.
+  assert(status?.authority_mode === "builtin" && status.reason_code === "" && status.mcp_public_base_url === mcpPublicBaseURL
+    && status.sso_public_base_url === "" && status.origins_match === false, "control status did not report the built-in authorization server");
+}
+
+async function assertDormantAuthorizationServer() {
+  // AC1: without MCP_PUBLIC_BASE_URL or a protected-resource provider, every OAuth surface is dormant.
+  await setMCPPublicBaseURL("");
+  try {
+    const status = (await controlJSON("/oauth/status")).data;
+    assert(status?.authority_mode === "dormant" && status.reason_code === "public_base_url_missing" && status.mcp_public_base_url === "", "control status did not report the dormant authorization server");
+    for (const [path, options] of [
+      ["/.well-known/oauth-authorization-server", {}],
+      ["/.well-known/oauth-protected-resource/mcp", {}],
+      ["/.well-known/oauth-protected-resource/mcp/c/team-a", {}],
+      ["/oauth/register", { method: "POST", json: dcrInput() }],
+      ["/oauth/authorize?response_type=code", {}],
+      ["/oauth/token", { method: "POST", form: { grant_type: "refresh_token" } }],
+      ["/oauth/revoke", { method: "POST", form: { token: "dormant-check" } }],
+      [`/oauth/requests/${randomSecret()}`, {}],
+    ]) assertNotFound(await httpRaw(path, options), `dormant ${path.split("?")[0]}`);
+    const missingAuth = await mcpRequest(undefined, "/mcp");
+    assert(missingAuth.status === 401 && missingAuth.headers.get("www-authenticate") === null, "dormant MCP advertised an OAuth challenge");
+    assertMCPTools(await mcpTools(apiKey, "/mcp"), { present: ["recall_memory", "remember"] });
+  } finally {
+    await setMCPPublicBaseURL(mcpPublicBaseURL);
+  }
+}
+
+async function assertBuiltinAuthorizationServer() {
+  issuedTokens.push(ssoSessionToken, ssoCSRFToken);
+  await assertBuiltinDiscovery();
+  await assertCorruptExternalProviderFailsClosed();
+  const client = await assertDynamicClientRegistration();
+  await assertClientMetadataDocumentRejections();
+  await assertAuthorizeRejections(client);
+
+  const keys = {
+    a: await createOAuthKey(seedTeamID, "OAuth A", ["read", "write"]),
+    aRead: await createOAuthKey(seedTeamID, "OAuth A read-only", ["read"]),
+    c: await createOAuthKey(thirdTeam.id, "OAuth C", ["read", "write"]),
+  };
+  const portalTeam = await ssoPortalTeam();
+  const connections = {
+    a: await connectOAuth(client, aliasResource("team-a"), teamKeyApproval(keys.a, seedTeamID)),
+    // RFC 8252 section 7.3: the loopback port may differ from the registered one.
+    b: await connectOAuth(client, aliasResource("team-b"), { method: "sso", teamID: secondTeam.id }, loopbackRedirect(50999)),
+    c: await connectOAuth(client, aliasResource("team-c"), teamKeyApproval(keys.c, thirdTeam.id)),
+    ssoA: await connectOAuth(client, teamResource(seedTeamID), { method: "sso", teamID: seedTeamID }),
+    aRead: await connectOAuth(client, aliasResource("team-a-read"), teamKeyApproval(keys.aRead, seedTeamID)),
+  };
+  const tokens = Object.values(connections).flatMap(({ access, refresh }) => [access, refresh]);
+  assert(new Set(tokens).size === tokens.length, "independent MCP connections shared OAuth tokens");
+  assert(await ssoPortalTeam() === portalTeam, "OAuth consent changed the active /ui portal team");
+  for (const connection of Object.values(connections)) await assertOAuthMCP(connection);
+
+  await assertConsentRejections(client, keys.a);
+  await assertResourceReplayDenied(connections);
+  await assertOAuthPrivateMemory(connections, keys);
+  await assertBearerSurfaces(connections.a);
+  await assertCodeReplay(client, keys.a);
+  await assertRefreshRotationReplay(client, keys.a);
+  await assertExpiryAndClientRevocation(client, keys.a);
+  await assertKeyRotation(client, connections, keys.c);
+  const grants = await assertConnectedApps(connections, keys);
+  await assertSSOEntitlementRevocation(client, connections);
+  await assertOperatorControls(connections.a, grants.a, keys.a);
+  assert(await ssoPortalTeam() === portalTeam, "built-in OAuth activity changed the active /ui portal team");
+}
+
+async function assertBuiltinDiscovery() {
+  const metadata = await httpRaw("/.well-known/oauth-authorization-server");
+  assert(metadata.status === 200 && metadata.headers.get("cache-control") === "no-store", `RFC 8414 metadata returned HTTP ${metadata.status}`);
+  assert(metadata.headers.get("access-control-allow-origin") === "*", "RFC 8414 metadata lost public CORS");
+  // Exact raw document: no {data} envelope and no empty jwks_uri for opaque tokens.
+  deepStrictEqual(metadata.payload, {
+    issuer: mcpPublicBaseURL,
+    authorization_endpoint: `${mcpPublicBaseURL}/oauth/authorize`,
+    token_endpoint: `${mcpPublicBaseURL}/oauth/token`,
+    registration_endpoint: `${mcpPublicBaseURL}/oauth/register`,
+    revocation_endpoint: `${mcpPublicBaseURL}/oauth/revoke`,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+    revocation_endpoint_auth_methods_supported: ["none"],
+    scopes_supported: ["feedback:read", "read", "write"],
+    client_id_metadata_document_supported: true,
+    authorization_response_iss_parameter_supported: true,
+  });
+  // The configured base URL has no path, so the path-inserted form accepts no suffix.
+  assertNotFound(await httpRaw("/.well-known/oauth-authorization-server/mcp"), "RFC 8414 metadata with a non-base-path suffix");
+  for (const path of ["/mcp", `/teams/${secondTeam.id}/mcp`, "/mcp/c/team-a"]) {
+    const document = await httpRaw(`/.well-known/oauth-protected-resource${path}`);
+    assert(document.status === 200 && document.headers.get("cache-control") === "no-store" && document.headers.get("access-control-allow-origin") === "*", `${path} RFC 9728 metadata returned HTTP ${document.status}`);
+    deepStrictEqual(document.payload, {
+      resource: `${mcpPublicBaseURL}${path}`,
+      resource_name: "Dense-Mem MCP",
+      authorization_servers: [mcpPublicBaseURL],
+      scopes_supported: ["feedback:read", "read", "write"],
+      bearer_methods_supported: ["header"],
+    });
+    await assertChallenge(path, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}`);
+  }
+  assertNotFound(await httpRaw("/.well-known/oauth-protected-resource/mcp/c/-invalid"), "RFC 9728 metadata for an invalid connection alias");
+  // The alias is validated before the challenge and before credentials are evaluated.
+  for (const headers of [{}, { Authorization: `Bearer ${apiKey}` }]) {
+    const invalidAlias = await httpRaw("/mcp/c/-invalid", { method: "POST", headers, json: { jsonrpc: "2.0", id: ++rpcID, method: "tools/list", params: {} } });
+    assertNotFound(invalidAlias, "invalid connection alias");
+    assert(invalidAlias.headers.get("www-authenticate") === null, "invalid connection alias received an OAuth challenge");
+  }
+}
+
+async function assertCorruptExternalProviderFailsClosed() {
+  const corrupted = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+    UPDATE sso_providers SET protected_resource_config=protected_resource_config || '{"enabled":true,"jwks_source":"corrupted"}'::jsonb
+    WHERE id=${sqlLiteral(providers.pingone.id)}::uuid; COMMIT;`);
+  assert(corrupted.status === 0, "could not corrupt the external provider fixture");
+  try {
+    for (const path of ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"]) {
+      const unavailable = await httpRaw(path);
+      assert(unavailable.status === 503 && apiError(unavailable).code === "SERVICE_UNAVAILABLE", `${path} returned HTTP ${unavailable.status} with a corrupted external provider`);
+      expectOAuthLog(unavailable, "oauth_discovery", "external_provider_unavailable", `${path} with a corrupted external provider`);
+    }
+    const status = (await controlJSON("/oauth/status")).data;
+    assert(status?.authority_mode === "unavailable" && status.reason_code === "external_provider_unavailable", "control status hid the unavailable external provider");
+  } finally {
+    await controlJSON(`/sso/providers/${providers.pingone.id}`, { method: "PATCH", body: browserOnlyProvider("pingone") });
+  }
+  assert((await httpRaw("/.well-known/oauth-authorization-server")).status === 200, "built-in metadata did not recover after the provider repair");
+}
+
+async function assertDynamicClientRegistration() {
+  // RFC 7591 section 3.2.1: a requested client_secret_post is overridden to a public client.
+  const registered = await httpRaw("/oauth/register", { method: "POST", json: { ...dcrInput(), dense_mem_e2e_extension: "ignored" } });
+  assert(registered.status === 201, `DCR returned HTTP ${registered.status}`);
+  assertRawOAuthJSON(registered, "DCR");
+  const client = registered.payload;
+  assert(/^dmc_[A-Za-z0-9_-]{22}$/.test(client.client_id) && client.token_endpoint_auth_method === "none" && !("client_secret" in client), "DCR did not register a public PKCE client");
+  assert(JSON.stringify(client.redirect_uris) === JSON.stringify([loopbackRedirect(47613)]), "DCR changed the registered redirect URIs");
+  assert(JSON.stringify(client.grant_types) === JSON.stringify(["authorization_code", "refresh_token"]) && JSON.stringify(client.response_types) === JSON.stringify(["code"]), "DCR changed the registered grant or response types");
+  expectOAuthLog(registered, "oauth_dcr", null, "DCR registration", "INFO", { oauth_client_id: client.client_id });
+  for (const [label, body, code] of [
+    ["javascript redirect", dcrInput({ redirect_uris: ["javascript:alert(1)"] }), "invalid_redirect_uri"],
+    ["nine redirects", dcrInput({ redirect_uris: Array.from({ length: 9 }, (_, index) => loopbackRedirect(47613, `/callback-${index}`)) }), "invalid_redirect_uri"],
+    ["private_key_jwt", dcrInput({ token_endpoint_auth_method: "private_key_jwt" }), "invalid_client_metadata"],
+  ]) {
+    const rejected = await httpRaw("/oauth/register", { method: "POST", json: body });
+    assertOAuthError(rejected, 400, code, `DCR ${label}`);
+    expectOAuthLog(rejected, "oauth_dcr", code, `DCR ${label}`);
+  }
+  return client;
+}
+
+async function assertClientMetadataDocumentRejections() {
+  // Positive CIMD interop and dial-time ssrf_blocked run in Go with an injected
+  // transport: the compose network has no dotted host name that resolves to a
+  // private address, so every case here stops at the client_id URL grammar.
+  const host = new URL(oauthInternalURL).hostname;
+  for (const [label, clientID, reason] of [
+    ["metadata IP literal", "https://169.254.169.254/dense-mem/client.json", "ssrf_blocked"],
+    ["loopback IP literal", "https://127.0.0.1/dense-mem/client.json", "ssrf_blocked"],
+    ["single-label internal host", `https://${host}/dense-mem/client.json`, "invalid_client_id_url"],
+    ["non-443 port", "https://client.example.test:8443/dense-mem/client.json", "invalid_client_id_url"],
+  ]) {
+    const rejected = await authorizeCIMD(clientID);
+    assertUnverifiedAuthorize(rejected, `CIMD ${label}`);
+    expectOAuthLog(rejected, "oauth_cimd", reason, `CIMD ${label}`);
+    expectOAuthLog(rejected, "oauth_authorize_init", "client_unverified", `CIMD ${label} authorize`);
+  }
+  // Control: the same host on 443 passes the grammar and fails only at fetch, so
+  // the port is what rejected the case above.
+  const unreachable = await authorizeCIMD("https://client.example.test/dense-mem/client.json");
+  assertUnverifiedAuthorize(unreachable, "CIMD well-formed unreachable URL");
+  expectOAuthLog(unreachable, "oauth_cimd", "fetch_failed", "CIMD well-formed unreachable URL");
+  // A non-https client_id is never fetched; it is simply an unverified client.
+  const plainHTTP = await authorizeCIMD(`http://${host}/dense-mem/client.json`);
+  assertUnverifiedAuthorize(plainHTTP, "CIMD http scheme");
+  expectOAuthLog(plainHTTP, "oauth_authorize_init", "client_unverified", "CIMD http scheme");
+}
+
+async function assertAuthorizeRejections(client) {
+  const challenge = pkceChallenge(randomSecret());
+  const unknownClient = await authorize({ client_id: `dmc_${randomSecret(16)}`, redirect_uri: loopbackRedirect(47613), code_challenge: challenge, state: randomSecret(16) });
+  assertUnverifiedAuthorize(unknownClient, "unknown client_id");
+  expectOAuthLog(unknownClient, "oauth_authorize_init", "client_unverified", "unknown client_id");
+  const unregistered = await authorize({ client_id: client.client_id, redirect_uri: "https://attacker.example.test/callback", code_challenge: challenge, state: randomSecret(16) });
+  assertUnverifiedAuthorize(unregistered, "unregistered redirect_uri");
+  expectOAuthLog(unregistered, "oauth_authorize_init", "invalid_redirect_uri", "unregistered redirect_uri");
+  const state = randomSecret(16);
+  const plain = await authorize({ client_id: client.client_id, redirect_uri: loopbackRedirect(47613), code_challenge: randomSecret(), code_challenge_method: "plain", state });
+  assert(plain.status === 302, `PKCE plain returned HTTP ${plain.status}`);
+  const location = new URL(plain.headers.get("location") ?? "about:blank");
+  assert(`${location.origin}${location.pathname}` === loopbackRedirect(47613) && location.searchParams.get("error") === "invalid_request", "PKCE plain did not redirect an RFC 6749 error to the verified client");
+  assert(location.searchParams.get("state") === state && location.searchParams.get("iss") === mcpPublicBaseURL && !location.searchParams.has("code"), "PKCE plain error redirect lost state or RFC 9207 iss");
+  assert(plain.headers.getSetCookie().length === 0, "PKCE plain bound a browser before rejecting the request");
+  expectOAuthLog(plain, "oauth_authorize_init", "pkce_plain_rejected", "PKCE plain");
+}
+
+async function assertConsentRejections(client, keyA) {
+  const mismatch = await startConsent(client, teamResource(secondTeam.id));
+  const mismatchPreview = await consentRequest("POST", mismatch, "/preview-key", { team_key: keyA.apiKey });
+  assertUniformDenial(mismatchPreview, "team key on another locked team");
+  expectOAuthLog(mismatchPreview, "oauth_consent_auth", "team_mismatch", "team key on another locked team");
+  const mismatchApprove = await consentRequest("POST", mismatch, "/approve", { method: "team_key", team_key: keyA.apiKey });
+  assertUniformDenial(mismatchApprove, "approval for another locked team");
+  expectOAuthLog(mismatchApprove, "oauth_consent_auth", "team_mismatch", "approval for another locked team");
+
+  // An unknown locked team is indistinguishable from a team the key cannot use.
+  const unknown = await startConsent(client, teamResource(randomUUID()));
+  const unknownPreview = await consentRequest("POST", unknown, "/preview-key", { team_key: keyA.apiKey });
+  assertUniformDenial(unknownPreview, "team key on an unknown locked team");
+  expectOAuthLog(unknownPreview, "oauth_consent_auth", "team_mismatch", "team key on an unknown locked team");
+  const denied = await consentRequest("POST", unknown, "/deny");
+  assert(denied.status === 200, `consent deny returned HTTP ${denied.status}`);
+  const deniedURL = new URL(denied.payload.data?.redirect_url ?? "about:blank");
+  assert(`${deniedURL.origin}${deniedURL.pathname}` === unknown.redirectURI && deniedURL.searchParams.get("error") === "access_denied"
+    && deniedURL.searchParams.get("state") === unknown.state && deniedURL.searchParams.get("iss") === mcpPublicBaseURL && !deniedURL.searchParams.has("code"), "consent deny did not return access_denied to the client");
+  expectOAuthLog(denied, "oauth_consent_deny", null, "consent deny", "INFO");
+  const consumed = await consentRequest("GET", unknown, "");
+  assert(consumed.status === 400 && apiError(consumed).code === "VALIDATION_ERROR", "denied authorization request remained usable");
+  expectOAuthLog(consumed, "oauth_consent_auth", "request_expired", "denied authorization request reuse");
+
+  const notEntitled = await startConsent(client, teamResource(thirdTeam.id));
+  const anonymous = await consentRequest("GET", notEntitled, "/sso", undefined, { Cookie: `dense_mem_oauth_browser=${notEntitled.browser}` });
+  assert(anonymous.status === 401 && apiError(anonymous).code === "AUTH_MISSING", "SSO consent options did not require an SSO session");
+  expectOAuthLog(anonymous, "oauth_consent_auth", "sso_session_invalid", "SSO consent options without an SSO session");
+  // A locked team the SSO identity cannot use receives the uniform denial, not a team list.
+  const options = await consentRequest("GET", notEntitled, "/sso");
+  assertUniformDenial(options, "SSO consent options for a non-entitled locked team");
+  expectOAuthLog(options, "oauth_consent_auth", "team_not_entitled", "SSO consent options for a non-entitled locked team");
+  const invalidKey = `dm_${randomSecret()}`;
+  issuedTokens.push(invalidKey);
+  const invalid = await consentRequest("POST", notEntitled, "/preview-key", { team_key: invalidKey });
+  assert(invalid.status === 401 && apiError(invalid).code === "AUTH_INVALID" && !invalid.text.includes(invalidKey), "invalid team key preview was not rejected");
+  expectOAuthLog(invalid, "oauth_consent_auth", "key_invalid", "invalid team key preview");
+  const forgedCSRF = randomSecret();
+  issuedTokens.push(forgedCSRF);
+  const forged = await consentRequest("POST", notEntitled, "/preview-key", { team_key: keyA.apiKey }, { "X-Dense-Mem-OAuth-CSRF": forgedCSRF });
+  assert(forged.status === 403 && apiError(forged).code === "FORBIDDEN", "consent accepted a forged CSRF token");
+  expectOAuthLog(forged, "oauth_consent_auth", "csrf_invalid", "forged consent CSRF");
+  const crossSite = await consentRequest("GET", notEntitled, "", undefined, { "Sec-Fetch-Site": "cross-site" });
+  assert(crossSite.status === 403 && apiError(crossSite).code === "FORBIDDEN", "consent accepted a cross-site request");
+  expectOAuthLog(crossSite, "oauth_consent_auth", "cross_site_blocked", "cross-site consent request");
+  const foreignBrowser = await consentRequest("GET", notEntitled, "", undefined, { Cookie: ssoCookies() });
+  assert(foreignBrowser.status === 400 && apiError(foreignBrowser).code === "VALIDATION_ERROR", "consent request was usable without its browser binding");
+  expectOAuthLog(foreignBrowser, "oauth_consent_auth", "request_expired", "consent request without its browser binding");
+  const ssoDenied = await consentRequest("POST", notEntitled, "/approve", { method: "sso", team_id: thirdTeam.id }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
+  assertUniformDenial(ssoDenied, "SSO approval for a non-entitled locked team");
+  expectOAuthLog(ssoDenied, "oauth_consent_auth", "team_not_entitled", "SSO approval for a non-entitled locked team");
+}
+
+async function assertResourceReplayDenied({ a, b, ssoA }) {
+  for (const [token, path, label] of [
+    [a.access, "/mcp/c/other", "alias token on another alias"],
+    [a.access, "/mcp", "alias token on the default resource"],
+    [b.access, "/mcp/c/team-a", "SSO alias token on another connection"],
+    [ssoA.access, "/mcp", "team token on the default resource"],
+  ]) await expectOAuthDenied(token, path, 401, "AUTH_INVALID", label, "resource_mismatch");
+  for (const [token, label] of [[a.access, "alias token"], [ssoA.access, "team token"]]) {
+    await expectOAuthDenied(token, `/teams/${secondTeam.id}/mcp`, 403, "FORBIDDEN", `${label} on another team`, "team_path_mismatch");
+  }
+}
+
+async function assertOAuthPrivateMemory({ a, b, aRead, ssoA }, keys) {
+  const entraMembership = (teamID) => memberships.find((item) => item.identity === identities.entra && item.teamID === teamID).id;
+  for (const [connection, ownerMembershipID, label] of [
+    [a, credentialMembership(keys.a.id), "team key"],
+    [b, entraMembership(secondTeam.id), "sso"],
+    [aRead, credentialMembership(keys.aRead.id), "team key read only"],
+    [ssoA, entraMembership(seedTeamID), "sso read only"],
+  ]) {
+    const remembered = await mcpRPC(connection.access, connection.path, "tools/call", { name: "remember", arguments: oauthRememberInput(label, "private") });
+    const result = remembered.payload.result?.structuredContent;
+    assert(remembered.payload.result?.isError !== true && result?.processing_state === "completed" && result.space_kind === "private", `${label} OAuth private Remember failed`);
+    assertPrivateSpaceOwner(result.evidence, ownerMembershipID, label);
+  }
+  for (const [connection, label] of [[aRead, "team key read only"], [ssoA, "sso read only"]]) {
+    const denied = await mcpRPC(connection.access, connection.path, "tools/call", { name: "remember", arguments: oauthRememberInput(label, "team_shared") });
+    assert(denied.payload.result?.isError === true && denied.payload.result?.structuredContent?.reason_code === "memory_write_denied", `${label} OAuth grant wrote team-shared memory`);
+  }
+}
+
+async function assertBearerSurfaces(a) {
+  await expectOAuthDenied(a.refresh, a.path, 401, "AUTH_INVALID", "refresh token as MCP bearer", "refresh_token_as_bearer");
+  const portal = await httpRaw("/ui/api/session", { headers: { Authorization: `Bearer ${a.access}` } });
+  assert(portal.status === 401 && apiError(portal).code === "AUTH_INVALID" && !portal.text.includes(a.access), "built-in OAuth access token authenticated a /ui API");
+  expectOAuthLog(portal, "mcp_oauth_auth", "surface_forbidden", "OAuth access token on /ui");
+  await assertOAuthMCP(a, "team-a after rejected bearer surfaces");
+}
+
+async function assertCodeReplay(client, keyA) {
+  const started = await startConsent(client, aliasResource("code-replay"));
+  const code = authorizationCode(started, await approveWithTeamKey(started, teamKeyApproval(keyA, seedTeamID)));
+  const wrongVerifier = randomSecret();
+  issuedTokens.push(wrongVerifier);
+  const mismatch = await exchangeCode(client, started, code, { code_verifier: wrongVerifier });
+  assertOAuthError(mismatch, 400, "invalid_grant", "PKCE verifier mismatch");
+  expectOAuthLog(mismatch, "oauth_token_exchange", "pkce_mismatch", "PKCE verifier mismatch");
+  const issued = { ...issuedTokenPair(await exchangeCode(client, started, code), "code exchange after PKCE mismatch"), path: "/mcp/c/code-replay" };
+  await assertOAuthMCP(issued);
+  const replay = await exchangeCode(client, started, code);
+  assertOAuthError(replay, 400, "invalid_grant", "authorization code replay");
+  expectOAuthLog(replay, "oauth_token_exchange", "code_replayed", "authorization code replay", "WARN", { revoked_family: true });
+  assertReplayAudited(replay, "code_replayed");
+  await expectOAuthDenied(issued.access, issued.path, 401, "AUTH_INVALID", "access token after code replay", "grant_revoked");
+  const refresh = await refreshRequest(client, issued.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "refresh after code replay");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "refresh after code replay");
+  assertGrantFamilyRevoked(issued.access, "code_replayed");
+}
+
+async function assertRefreshRotationReplay(client, keyA) {
+  const first = await connectOAuth(client, aliasResource("refresh-replay"), teamKeyApproval(keyA, seedTeamID));
+  const wrongResource = await refreshRequest(client, first.refresh, { resource: `${mcpPublicBaseURL}/mcp` });
+  assertOAuthError(wrongResource, 400, "invalid_target", "refresh for another resource");
+  expectOAuthLog(wrongResource, "oauth_token_refresh", "resource_mismatch", "refresh for another resource");
+  const rotated = { ...issuedTokenPair(await refreshRequest(client, first.refresh), "refresh rotation"), path: first.path };
+  assert(rotated.access !== first.access && rotated.refresh !== first.refresh, "refresh did not rotate both tokens");
+  await assertOAuthMCP(rotated, "rotated refresh connection");
+  const replay = await refreshRequest(client, first.refresh);
+  assertOAuthError(replay, 400, "invalid_grant", "rotated refresh token replay");
+  expectOAuthLog(replay, "oauth_token_refresh", "refresh_replayed", "rotated refresh token replay", "WARN", { revoked_family: true });
+  assertReplayAudited(replay, "refresh_replayed");
+  await expectOAuthDenied(rotated.access, first.path, 401, "AUTH_INVALID", "successor access after refresh replay", "grant_revoked");
+  const successor = await refreshRequest(client, rotated.refresh);
+  assertOAuthError(successor, 400, "invalid_grant", "successor refresh after refresh replay");
+  expectOAuthLog(successor, "oauth_token_refresh", "grant_revoked", "successor refresh after refresh replay");
+  assertGrantFamilyRevoked(rotated.access, "refresh_replayed");
+}
+
+async function assertExpiryAndClientRevocation(client, keyA) {
+  const connection = await connectOAuth(client, aliasResource("client-revoke"), teamKeyApproval(keyA, seedTeamID));
+  const expired = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+    UPDATE oauth_access_tokens SET expires_at=now()-interval '1 second' WHERE token_hash=${sqlLiteral(sha256(connection.access))}; COMMIT;`);
+  assert(expired.status === 0, "could not expire the OAuth access token fixture");
+  await expectOAuthDenied(connection.access, connection.path, 401, "AUTH_EXPIRED", "expired OAuth access token", "token_expired");
+  const renewed = { ...issuedTokenPair(await refreshRequest(client, connection.refresh), "refresh after access expiry"), path: connection.path };
+  await assertOAuthMCP(renewed, "renewed connection");
+  const revoked = await httpRaw("/oauth/revoke", { method: "POST", form: { token: renewed.refresh, token_type_hint: "refresh_token", client_id: client.client_id } });
+  assert(revoked.status === 200 && revoked.text === "" && revoked.headers.get("cache-control") === "no-store", `RFC 7009 revocation returned HTTP ${revoked.status}`);
+  expectOAuthLog(revoked, "oauth_revoke", null, "RFC 7009 refresh revocation", "INFO", { revocation_reason: "client_revocation", revoked_family: true });
+  await expectOAuthDenied(renewed.access, connection.path, 401, "AUTH_INVALID", "access after RFC 7009 revocation", "grant_revoked");
+  const refresh = await refreshRequest(client, renewed.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "refresh after RFC 7009 revocation");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "refresh after RFC 7009 revocation");
+  const unknownToken = `dmor_${randomSecret()}`;
+  issuedTokens.push(unknownToken);
+  const unknown = await httpRaw("/oauth/revoke", { method: "POST", form: { token: unknownToken, client_id: client.client_id } });
+  assert(unknown.status === 200 && unknown.text === "", "RFC 7009 revocation exposed token existence");
+}
+
+async function assertKeyRotation(client, { a, b, c }, keyC) {
+  const rotation = await controlRaw(`/teams/${thirdTeam.id}/credentials/${keyC.id}/rotate`, { method: "POST", body: {} });
+  const rotated = rotation.payload.data;
+  assert(rotation.status === 200 && typeof rotated?.api_key === "string" && rotated.api_key !== keyC.apiKey && rotated.credential?.id === keyC.id, "control rotation did not replace the key in place");
+  issuedTokens.push(rotated.api_key);
+  // Plan section 5: RotateForTeam revocation is diagnosable from an oauth_revoke INFO record.
+  expectOAuthLog(rotation, "oauth_revoke", null, "key rotation grant revocation", "INFO", { revocation_reason: "key_rotated" });
+  // RotateForTeam revokes the grant family atomically, so the bearer sees a revoked grant.
+  await expectOAuthDenied(c.access, c.path, 401, "AUTH_INVALID", "OAuth access after key rotation", "grant_revoked");
+  const refresh = await refreshRequest(client, c.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "OAuth refresh after key rotation");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "OAuth refresh after key rotation");
+  assertGrantFamilyRevoked(c.access, "key_rotated");
+  await assertOAuthMCP(a, "team-a after another key rotated");
+  await assertOAuthMCP(b, "team-b after another key rotated");
+}
+
+async function assertConnectedApps(connections, keys) {
+  const listA = await portalGrants({ Authorization: `Bearer ${keys.a.apiKey}` }, "team key");
+  const grantA = ownedGrant(listA, connections.a.resource, "team_key");
+  assert(listA.length === 1, "team key portal listed revoked or foreign OAuth grants");
+  const listRead = await portalGrants({ Authorization: `Bearer ${keys.aRead.apiKey}` }, "read-only key");
+  const grantRead = ownedGrant(listRead, connections.aRead.resource, "team_key");
+  assert(listRead.length === 1, "read-only key portal listed OAuth grants it does not own");
+  const listSSO = await portalGrants({ Cookie: ssoCookies() }, "SSO session");
+  const grantSSO = ownedGrant(listSSO, connections.ssoA.resource, "sso");
+  assert(listSSO.length === 1, "SSO portal listed grants outside its active team or subject");
+
+  const foreign = await httpRaw(`/ui/api/oauth/grants/${grantA.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${keys.aRead.apiKey}` } });
+  assert(foreign.status === 404 && apiError(foreign).code === "NOT_FOUND", "read-only user revoked another user's OAuth grant");
+  await assertOAuthMCP(connections.a, "team-a after a foreign revocation attempt");
+  const own = await httpRaw(`/ui/api/oauth/grants/${grantRead.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${keys.aRead.apiKey}` } });
+  assert(own.status === 200 && own.payload.data?.id === grantRead.id && own.payload.data.revoked === true, `own grant revocation returned HTTP ${own.status}`);
+  expectOAuthLog(own, "oauth_revoke", null, "user portal grant revocation", "INFO", { revocation_reason: "user_revocation", revoked_family: true });
+  await expectOAuthDenied(connections.aRead.access, connections.aRead.path, 401, "AUTH_INVALID", "access after user portal revocation", "grant_revoked");
+  return { a: grantA, ssoA: grantSSO };
+}
+
+async function assertSSOEntitlementRevocation(client, { b, ssoA }) {
+  // Deleting the mapping retires it; the membership stays listed but its entitlement no longer validates.
+  await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, { method: "DELETE" });
+  try {
+    await expectOAuthDenied(ssoA.access, ssoA.path, 403, "FORBIDDEN", "SSO grant after entitlement loss", "sso_entitlement_lost");
+    const refresh = await refreshRequest(client, ssoA.refresh);
+    assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh after entitlement loss");
+    expectOAuthLog(refresh, "oauth_token_refresh", "sso_entitlement_lost", "SSO refresh after entitlement loss");
+    await assertOAuthMCP(b, "team-b after Team A entitlement loss");
+  } finally {
+    await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, {
+      method: "PATCH",
+      body: { team_id: seedTeamID, group_id: "oauth-team-a", group_name: "oauth-team-a", scopes: ["read", "write"], role: "member", enabled: true },
+    });
+  }
+}
+
+async function assertOperatorControls(a, grantA, keyA) {
+  // Active grants at this point: team-a and SSO team-a (Team A) plus SSO team-b.
+  const status = (await controlJSON("/oauth/status")).data;
+  assert(status?.authority_mode === "builtin" && status.active_grant_count === 3, "control status miscounted active built-in grants");
+  const listed = (await controlJSON(`/oauth/grants?team_id=${seedTeamID}&limit=100&offset=0`)).data;
+  const operatorView = listed?.grants?.find((grant) => grant.id === grantA.id);
+  assert(listed?.total === 2 && listed.grants.length === 2 && operatorView?.team_id === seedTeamID && operatorView.team_name === seedTeamName, "control grant list lost team context or listed inactive grants");
+  assert(operatorView.auth_source === "team_key" && operatorView.subject_display_name === keyA.name && operatorView.resource === a.resource, "control grant list lost subject or resource context");
+  assert((await controlRaw(`/oauth/grants/${randomUUID()}`, { method: "DELETE" })).status === 404, "operator revoked an unknown grant");
+  const revoked = await controlRaw(`/oauth/grants/${grantA.id}`, { method: "DELETE" });
+  assert(revoked.status === 200 && revoked.payload.data?.id === grantA.id && revoked.payload.data.revoked === true, `operator revocation returned HTTP ${revoked.status}`);
+  expectOAuthLog(revoked, "oauth_revoke", null, "operator grant revocation", "INFO", { revocation_reason: "operator_revocation", revoked_family: true });
+  await expectOAuthDenied(a.access, a.path, 401, "AUTH_INVALID", "access after operator revocation", "grant_revoked");
+  assert((await controlRaw(`/oauth/grants/${grantA.id}`, { method: "DELETE" })).status === 404, "operator revoked an inactive grant twice");
+}
+
+async function connectOAuth(client, resource, approval, redirectURI = loopbackRedirect(47613)) {
+  const started = await startConsent(client, resource, redirectURI);
+  const redirectURL = approval.method === "team_key" ? await approveWithTeamKey(started, approval) : await approveWithSSO(started, approval);
+  const tokens = issuedTokenPair(await exchangeCode(client, started, authorizationCode(started, redirectURL)), `${resource} code exchange`);
+  return { ...tokens, resource, path: new URL(resource).pathname };
+}
+
+async function startConsent(client, resource, redirectURI = loopbackRedirect(47613)) {
+  const verifier = randomSecret();
+  const state = randomSecret(16);
+  issuedTokens.push(verifier);
+  const started = await authorize({ client_id: client.client_id, redirect_uri: redirectURI, code_challenge: pkceChallenge(verifier), state, resource });
+  assert(started.status === 302, `authorize returned HTTP ${started.status}`);
+  const handoff = new URL(started.headers.get("location") ?? "about:blank", userURL);
+  const requestID = handoff.searchParams.get("request");
+  assert(handoff.pathname === "/ui/oauth/authorize" && requestID, "authorize did not hand off to the consent page");
+  const cookies = started.headers.getSetCookie();
+  assertOnlyBrowserBindingCookies(cookies, "authorize");
+  const binding = cookies.find((item) => item.startsWith("dense_mem_oauth_browser="));
+  // The binding is scoped to this request's consent endpoints so concurrent authorizations never clobber each other.
+  const cookiePath = binding?.split(";").map((part) => part.trim()).find((part) => /^path=/i.test(part))?.slice("path=".length);
+  assert(binding && cookiePath === `/oauth/requests/${requestID}` && /;\s*HttpOnly/i.test(binding) && /;\s*SameSite=Lax/i.test(binding) && /;\s*Max-Age=[1-9]/i.test(binding), "browser binding cookie lost its path, HttpOnly, SameSite, or TTL");
+  const browser = binding.split(";")[0].slice("dense_mem_oauth_browser=".length);
+  // The service logs only hashes of request IDs, so raw IDs must not reach logs either.
+  issuedTokens.push(browser, requestID);
+  // The simulated browser also carries /ui SSO cookies; consent must never replace them.
+  const flow = { requestID, browser, cookie: `dense_mem_oauth_browser=${browser}; ${ssoCookies()}`, verifier, state, redirectURI, resource };
+  const view = await consentRequest("GET", flow, "");
+  assert(view.status === 200, `consent view returned HTTP ${view.status}`);
+  const data = view.payload.data;
+  const shape = resourceShape(resource);
+  assert(data?.request_id === requestID && data.resource === resource && data.resource_kind === shape.kind, "consent view did not describe the requested resource");
+  assert((data.connection_alias ?? null) === shape.alias && (data.locked_team_id ?? null) === shape.team, "consent view lost its alias or locked team");
+  assert(data.client?.client_id === client.client_id && data.client.registration_kind === "dcr" && data.client.redirect_uri === redirectURI, "consent view did not bind the verified client and runtime redirect_uri");
+  assert(data.sso_providers?.some((provider) => provider.id === providers.entra.id), "consent view omitted the enabled SSO provider");
+  assert(typeof data.csrf_token === "string" && data.csrf_token.length >= 32, "consent view omitted its CSRF token");
+  issuedTokens.push(data.csrf_token);
+  for (const name of [seedTeamName, secondTeam.name, thirdTeam.name]) assert(!view.text.includes(name), "pre-authentication consent revealed a team name");
+  for (const [header, value] of [["x-frame-options", "DENY"], ["x-content-type-options", "nosniff"], ["referrer-policy", "no-referrer"]]) {
+    assert(view.headers.get(header)?.toLowerCase() === value.toLowerCase(), `consent view lost ${header}`);
+  }
+  assert(view.headers.get("cache-control")?.includes("no-store") && view.headers.get("access-control-allow-origin") !== "*", "consent view was cacheable or wildcard-CORS");
+  return { ...flow, csrf: data.csrf_token };
+}
+
+async function approveWithTeamKey(flow, { key, teamID }) {
+  const preview = await consentRequest("POST", flow, "/preview-key", { team_key: key.apiKey });
+  const data = preview.payload.data;
+  assert(preview.status === 200 && data?.team_id === teamID && data.credential_name === key.name && data.private_memory === true, `team key preview returned HTTP ${preview.status}`);
+  assert(data.team_shared_access === key.sharedAccess && data.scopes?.includes("read") && !preview.text.includes(key.apiKey), "team key preview misdescribed access or reflected the key");
+  const approved = await consentRequest("POST", flow, "/approve", { method: "team_key", team_key: key.apiKey });
+  assert(approved.status === 200 && typeof approved.payload.data?.redirect_url === "string", `team key approval returned HTTP ${approved.status}`);
+  expectOAuthLog(approved, "oauth_consent_approve", null, "team key approval", "INFO", { team_id: teamID });
+  return approved.payload.data.redirect_url;
+}
+
+async function approveWithSSO(flow, { teamID }) {
+  const options = await consentRequest("GET", flow, "/sso");
+  assert(options.status === 200 && options.payload.data?.provider_id === providers.entra.id, `SSO consent options returned HTTP ${options.status}`);
+  const teams = options.payload.data.teams ?? [];
+  const expected = resourceShape(flow.resource).team ? [teamID] : [seedTeamID, secondTeam.id];
+  assert(JSON.stringify(teams.map((team) => team.team_id).sort()) === JSON.stringify(expected.sort()), "SSO consent did not list exactly the entitled teams");
+  for (const team of teams) {
+    assert(team.team_shared_access === (team.team_id === seedTeamID ? "read" : "write"), "SSO consent misdescribed team-shared access");
+  }
+  const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
+  assert(approved.status === 200 && typeof approved.payload.data?.redirect_url === "string", `SSO approval returned HTTP ${approved.status}`);
+  expectOAuthLog(approved, "oauth_consent_approve", null, "SSO approval", "INFO", { team_id: teamID });
+  return approved.payload.data.redirect_url;
+}
+
+function authorizationCode(flow, redirectURL) {
+  const response = new URL(redirectURL);
+  assert(`${response.origin}${response.pathname}` === flow.redirectURI, "approval redirected somewhere other than the runtime redirect_uri");
+  assert(response.searchParams.get("state") === flow.state && response.searchParams.get("iss") === mcpPublicBaseURL && !response.searchParams.has("error"), "authorization response lost state or RFC 9207 iss");
+  const code = response.searchParams.get("code");
+  assert(typeof code === "string" && code.length >= 32, "authorization response omitted its code");
+  issuedTokens.push(code);
+  return code;
+}
+
+function exchangeCode(client, flow, code, overrides = {}) {
+  return httpRaw("/oauth/token", { method: "POST", form: {
+    grant_type: "authorization_code", code, code_verifier: flow.verifier, client_id: client.client_id,
+    redirect_uri: flow.redirectURI, resource: flow.resource, ...overrides,
+  } });
+}
+
+function refreshRequest(client, refreshToken, overrides = {}) {
+  return httpRaw("/oauth/token", { method: "POST", form: { grant_type: "refresh_token", refresh_token: refreshToken, client_id: client.client_id, ...overrides } });
+}
+
+function issuedTokenPair(response, label) {
+  assert(response.status === 200, `${label} returned HTTP ${response.status}`);
+  assertRawOAuthJSON(response, label);
+  const { access_token: access, refresh_token: refresh, token_type: type, expires_in: expiresIn, scope } = response.payload;
+  assert(/^dmoa_[A-Za-z0-9_-]{43}$/.test(access) && /^dmor_[A-Za-z0-9_-]{43}$/.test(refresh), `${label} did not issue opaque Dense-Mem tokens`);
+  issuedTokens.push(access, refresh);
+  assert(type === "Bearer" && expiresIn === 3600, `${label} token type or lifetime changed`);
+  assert(typeof scope === "string" && scope.split(" ").includes("read"), `${label} token scope omitted read`);
+  return { access, refresh };
+}
+
+async function assertOAuthMCP({ access, path }, label = path) {
+  const initialized = await mcpRPC(access, path, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "dense-mem-oauth-e2e", version: "1.0.0" } });
+  assert(initialized.status === 200 && initialized.payload.result?.protocolVersion === "2025-11-25", `${label} OAuth initialize returned HTTP ${initialized.status}`);
+  assertMCPTools(await mcpTools(access, path), { present: ["recall_memory", "remember"] });
+}
+
+async function expectOAuthDenied(token, path, status, code, label, reason) {
+  const response = await mcpRequest(token, path);
+  assert(response.status === status && response.payload.code === code, `${label} returned HTTP ${response.status} ${String(response.payload.code)}; expected ${status} ${code}`);
+  assert(!JSON.stringify(response.payload).includes(token), `${label} reflected bearer material`);
+  expectOAuthLog(response, "mcp_oauth_auth", reason, label);
+}
+
+// reason null accepts any reason_code; success records carry none.
+function expectOAuthLog(response, stage, reason, label, level = "WARN", fields = {}) {
+  const correlationID = response.headers.get("X-Correlation-ID");
+  assertUUID(correlationID, `${label} correlation`);
+  oauthLogExpectations.push({ correlationID, stage, reason, label, level, fields });
+}
+
+function assertNotFound(response, label) {
+  assert(response.status === 404 && apiError(response).code === "NOT_FOUND", `${label} returned HTTP ${response.status} instead of 404 NOT_FOUND`);
+}
+
+function authorizeCIMD(clientID) {
+  return authorize({ client_id: clientID, redirect_uri: loopbackRedirect(47613), code_challenge: pkceChallenge(randomSecret()), state: randomSecret(16) });
+}
+
+// A replayed code or refresh token is a security event with its own audit row.
+function assertReplayAudited(response, reason) {
+  const correlationID = response.headers.get("X-Correlation-ID");
+  assertUUID(correlationID, `${reason} correlation`);
+  const result = postgresCommand(`
+    SELECT count(*) FROM audit_log
+    WHERE operation='REVOKE' AND entity_type='oauth_grant' AND correlation_id=${sqlLiteral(correlationID)}
+      AND metadata->>'revocation_reason'=${sqlLiteral(reason)} AND metadata->>'security_event'='oauth_token_replay'
+      AND metadata->>'revoked_family'='true';
+  `);
+  assert(result.status === 0 && result.stdout.trim() === "1", `${reason} did not write exactly one correlated security audit row`);
+}
+
+async function setMCPPublicBaseURL(value) {
+  await controlJSON("/config/sso", { method: "PATCH", body: { items: [{ key: "MCP_PUBLIC_BASE_URL", value }] } });
+}
+
+async function consentRequest(method, flow, suffix, body, headers = {}) {
+  const csrf = flow.csrf === undefined ? {} : { "X-Dense-Mem-OAuth-CSRF": flow.csrf };
+  const response = await httpRaw(`/oauth/requests/${encodeURIComponent(flow.requestID)}${suffix}`, {
+    method,
+    json: body,
+    headers: { Cookie: flow.cookie, "Sec-Fetch-Site": "same-origin", ...csrf, ...headers },
+  });
+  assertOnlyBrowserBindingCookies(response.headers.getSetCookie(), `consent ${suffix || "view"}`);
+  return response;
+}
+
+function authorize(params) {
+  const query = new URLSearchParams(Object.entries({ response_type: "code", code_challenge_method: "S256", ...params }).filter(([, value]) => value !== undefined));
+  return httpRaw(`/oauth/authorize?${query}`, { headers: { Accept: "text/html" } });
+}
+
+function assertUnverifiedAuthorize(response, label) {
+  assert(response.status === 400 && (response.headers.get("content-type") ?? "").startsWith("text/html"), `${label} returned HTTP ${response.status} instead of an HTML 400`);
+  assert(!response.headers.get("location") && response.headers.getSetCookie().length === 0, `${label} redirected or bound a browser before client verification`);
+}
+
+function assertOnlyBrowserBindingCookies(cookies, label) {
+  for (const cookie of cookies) {
+    assert(cookie.startsWith("dense_mem_oauth_browser="), `${label} replaced a cookie outside the OAuth browser binding`);
+  }
+}
+
+function assertRawOAuthJSON(response, label) {
+  assert((response.headers.get("content-type") ?? "").includes("application/json") && !("data" in response.payload), `${label} was not a raw RFC JSON response`);
+  assert(response.headers.get("cache-control")?.includes("no-store") && response.headers.get("pragma") === "no-cache", `${label} lost no-store caching headers`);
+}
+
+function assertOAuthError(response, status, code, label) {
+  assert(response.status === status, `${label} returned HTTP ${response.status}; expected ${status}`);
+  assertRawOAuthJSON(response, label);
+  assert(response.payload.error === code && typeof response.payload.error_description === "string", `${label} returned OAuth error ${String(response.payload.error)}; expected ${code}`);
+}
+
+function assertUniformDenial(response, label) {
+  const error = apiError(response);
+  assert(response.status === 403 && error.code === "FORBIDDEN" && error.message === "This sign-in cannot authorize the requested connection.", `${label} did not return the uniform consent denial`);
+  for (const name of [seedTeamName, secondTeam.name, thirdTeam.name]) assert(!response.text.includes(name), `${label} revealed a team name`);
+}
+
+function assertGrantFamilyRevoked(accessToken, reason) {
+  const result = postgresCommand(`
+    SELECT grant_row.revoked_reason || ':' || (grant_row.revoked_at IS NOT NULL)::text
+      || ':' || (SELECT count(*) FROM oauth_access_tokens item WHERE item.grant_id=grant_row.id AND item.revoked_at IS NULL)
+      || ':' || (SELECT count(*) FROM oauth_refresh_tokens item WHERE item.grant_id=grant_row.id AND item.revoked_at IS NULL)
+    FROM oauth_access_tokens token JOIN oauth_grants grant_row ON grant_row.id=token.grant_id
+    WHERE token.token_hash=${sqlLiteral(sha256(accessToken))};
+  `);
+  assert(result.status === 0 && result.stdout.trim() === `${reason}:true:0:0`, `${reason} did not atomically revoke the whole grant family`);
+}
+
+function assertPrivateSpaceOwner(evidence, ownerMembershipID, label) {
+  const ids = (evidence ?? []).map((item) => item.evidence_id).filter(Boolean);
+  assert(ids.length > 0, `${label} private Remember returned no Evidence IDs`);
+  const result = postgresCommand(`
+    SELECT DISTINCT space.kind || ':' || COALESCE(space.owner_membership_id::text, '')
+    FROM evidence_fragments fragment JOIN memory_spaces space ON space.team_id=fragment.team_id AND space.id=fragment.space_id
+    WHERE fragment.fragment_id::text IN (${ids.map(sqlLiteral).join(",")});
+  `);
+  assert(result.status === 0 && result.stdout.trim() === `private:${ownerMembershipID}`, `${label} OAuth memory landed outside its ADR 0011 private space`);
+}
+
+function credentialMembership(credentialID) {
+  const result = postgresCommand(`SELECT member.id::text FROM team_memberships member JOIN credentials credential
+    ON credential.actor_identity_id=member.actor_identity_id AND credential.team_id=member.team_id WHERE credential.id=${sqlLiteral(credentialID)}::uuid`);
+  assert(result.status === 0, "could not resolve the credential membership");
+  const membershipID = result.stdout.trim();
+  assertUUID(membershipID, "credential membership");
+  return membershipID;
+}
+
+async function createOAuthKey(teamID, label, scopes) {
+  const name = `${runID} ${label}`;
+  const created = (await controlJSON(`/teams/${teamID}/credentials`, { method: "POST", body: { name, role: "member", scopes, rate_limit: 600 } })).data;
+  assert(typeof created?.api_key === "string" && created.api_key.startsWith("dm_"), `${label} credential creation omitted its key`);
+  issuedTokens.push(created.api_key);
+  assertUUID(created.credential?.id, `${label} credential`);
+  const shared = created.credential.memory_access?.team_shared;
+  return { apiKey: created.api_key, id: created.credential.id, name, sharedAccess: shared?.write ? "write" : shared?.read ? "read" : "none" };
+}
+
+async function portalGrants(headers, label) {
+  const response = await httpRaw("/ui/api/oauth/grants", { headers });
+  assert(response.status === 200 && Array.isArray(response.payload.data?.grants), `${label} connected apps returned HTTP ${response.status}`);
+  return response.payload.data.grants;
+}
+
+function ownedGrant(grants, resource, authSource) {
+  const grant = grants.find((item) => item.resource === resource);
+  assert(grant && grant.auth_source === authSource && Array.isArray(grant.scopes) && typeof grant.client_name === "string", `connected apps omitted the ${authSource} grant for ${resource}`);
+  assertUUID(grant.id, "connected app grant");
+  return grant;
+}
+
+async function ssoPortalTeam() {
+  const session = await httpRaw("/ui/api/session", { headers: { Cookie: ssoCookies() } });
+  assert(session.status === 200, `seeded SSO portal session returned HTTP ${session.status}`);
+  return session.payload.data?.team?.id;
+}
+
+function browserOnlyProvider(name) {
+  const input = providerInputs[name];
+  return { ...input, protected_resource: { ...input.protected_resource, enabled: false }, enabled: true };
+}
+
+function dcrInput(overrides = {}) {
+  return {
+    client_name: `${runID} MCP client`,
+    redirect_uris: [loopbackRedirect(47613)],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "client_secret_post",
+    ...overrides,
+  };
+}
+
+function oauthRememberInput(label, targetSpace) {
+  const slug = label.replaceAll(" ", "-");
+  return {
+    target_space: targetSpace,
+    idempotency_key: `${runID}:oauth-${slug}-${targetSpace}`,
+    evidence: [{ content: `The ${label} OAuth connection keeps ${targetSpace} notes for ${runID}.`, source_type: "manual" }],
+  };
+}
+
+function resourceShape(resource) {
+  const path = new URL(resource).pathname;
+  const alias = path.match(/^\/mcp\/c\/([^/]+)$/)?.[1] ?? null;
+  const team = path.match(/^\/teams\/([^/]+)\/mcp$/)?.[1] ?? null;
+  return { kind: alias ? "alias" : team ? "team" : "default", alias, team };
+}
+
+function teamKeyApproval(key, teamID) {
+  return { method: "team_key", key, teamID };
+}
+
+function aliasResource(alias) {
+  return `${mcpPublicBaseURL}/mcp/c/${alias}`;
+}
+
+function teamResource(teamID) {
+  return `${mcpPublicBaseURL}/teams/${teamID}/mcp`;
+}
+
+function loopbackRedirect(port, path = "/callback") {
+  return `http://127.0.0.1:${port}${path}`;
+}
+
+function ssoCookies() {
+  return `dense_mem_sso_session=${ssoSessionToken}; dense_mem_sso_csrf=${ssoCSRFToken}`;
+}
+
+function randomSecret(bytes = 32) {
+  return randomBytes(bytes).toString("base64url");
+}
+
+function pkceChallenge(verifier) {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
+
+function apiError(response) {
+  const body = response.payload?.error && typeof response.payload.error === "object" ? response.payload.error : response.payload;
+  return { code: body?.code, message: body?.message };
+}
+
+async function httpRaw(path, { method = "GET", headers = {}, json, form } = {}) {
+  const init = { method, redirect: "manual", headers: { Accept: "application/json", ...headers } };
+  if (json !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(json);
+  }
+  if (form !== undefined) {
+    init.headers["Content-Type"] = "application/x-www-form-urlencoded";
+    init.body = new URLSearchParams(Object.entries(form).filter(([, value]) => value !== undefined)).toString();
+  }
+  const response = await fetch(`${userURL}${path}`, init);
+  const text = await response.text();
+  let payload = {};
+  if (text && (response.headers.get("content-type") ?? "").includes("application/json")) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error(`${path.split("?")[0]} returned malformed JSON HTTP ${response.status}`);
+    }
+  }
+  return { status: response.status, headers: response.headers, text, payload };
 }
 
 function providerInput({ name, kind, tenantID = "", identityClaim, audience, algorithm, scopeClaim, teamClaim = "", jwksSource = "discovery", mappings }) {
@@ -676,42 +1490,71 @@ async function controlRaw(path, options = {}) {
   } catch {
     throw new Error(`control ${path} returned non-JSON HTTP ${response.status}`);
   }
-  return { status: response.status, payload };
+  return { status: response.status, headers: response.headers, payload };
 }
 
-function assertNoOAuthSecretsPersisted() {
-  for (const token of issuedTokens) {
-    const result = postgresCommand(`
-      SELECT count(*)
-      FROM (
-        SELECT protected_resource_config::text AS value FROM sso_providers
-        UNION ALL SELECT metadata::text FROM audit_log
-        UNION ALL SELECT COALESCE(before_payload::text, '') FROM audit_log
-        UNION ALL SELECT COALESCE(after_payload::text, '') FROM audit_log
-      ) persisted
-      WHERE strpos(value, ${sqlLiteral(token)}) > 0;
-    `);
-    if (result.status !== 0 || Number(result.stdout.trim()) !== 0) throw new Error("OAuth bearer material crossed a persistence boundary");
-  }
-  const sentinel = postgresCommand(`
-    SELECT count(*)
-    FROM audit_log
-    WHERE strpos(metadata::text, ${sqlLiteral(logSentinel)}) > 0
-       OR strpos(COALESCE(before_payload::text, ''), ${sqlLiteral(logSentinel)}) > 0
-       OR strpos(COALESCE(after_payload::text, ''), ${sqlLiteral(logSentinel)}) > 0;
+// Secrets include the claim sentinel, so the whole-row scan also covers the
+// audit metadata and payload columns the sentinel check used to read.
+function assertNoOAuthSecretsPersisted(secrets) {
+  assertScannableSecrets(secrets);
+  const tables = [
+    "sso_providers", "audit_log", "operation_logs", "security_ip_bans",
+    "oauth_clients", "oauth_auth_requests", "oauth_grants", "oauth_authorization_codes", "oauth_access_tokens", "oauth_refresh_tokens",
+  ];
+  // LATERAL serializes each row once and tests every secret against it.
+  const result = postgresCommand(`
+    SELECT DISTINCT persisted.source || '#' || hit.secret_index::text
+    FROM (
+      ${tables.map((table) => `SELECT ${sqlLiteral(table)} AS source, to_jsonb(persisted_row)::text AS row_text FROM ${table} persisted_row`).join("\n      UNION ALL ")}
+    ) persisted
+    CROSS JOIN LATERAL (
+      SELECT item.secret_index FROM unnest(ARRAY[${secrets.map(sqlLiteral).join(",")}]::text[]) WITH ORDINALITY AS item(secret_text, secret_index)
+      WHERE strpos(persisted.row_text, item.secret_text) > 0
+    ) hit;
   `);
-  if (sentinel.status !== 0 || Number(sentinel.stdout.trim()) !== 0) throw new Error("OAuth claim content crossed an audit persistence boundary");
+  if (result.status !== 0) throw new Error("could not scan persistence boundaries for OAuth secret material");
+  // Report only table and secret index, never the secret itself.
+  if (result.stdout.trim()) throw new Error(`OAuth secret material crossed a persistence boundary: ${result.stdout.trim().split("\n").join(", ")}`);
 }
 
-function assertNoOAuthSecretsInLogs() {
+function assertScannableSecrets(secrets) {
+  // An empty string would match every row and log line.
+  assert(secrets.length > 0 && secrets.every((secret) => typeof secret === "string" && secret.length >= 8), "secret scan received an empty or malformed secret");
+}
+
+function serverLogs() {
+  // Phase 2 roughly doubles TRACE output; keep headroom so a full buffer is not misread as a failure.
   const result = spawnSync("docker", ["compose", "-p", composeProject, "-f", composeFile, "logs", "--no-color", "server"], {
-    cwd: repositoryRoot(), encoding: "utf8", maxBuffer: 20 * 1024 * 1024,
+    cwd: repositoryRoot(), encoding: "utf8", maxBuffer: 128 * 1024 * 1024,
   });
   if (result.status !== 0) throw new Error("could not inspect server logs for OAuth bearer leakage");
-  const logs = `${result.stdout}\n${result.stderr}`;
-  if (logs.includes(logSentinel) || issuedTokens.some((token) => logs.includes(token))) {
-    throw new Error("OAuth bearer or claim material crossed the server log boundary");
-  }
+  return `${result.stdout}\n${result.stderr}`;
+}
+
+function assertNoSecretsInServerLogs(logs, secrets) {
+  assertScannableSecrets(secrets);
+  const leaked = secrets.flatMap((secret, index) => (logs.includes(secret) ? [index + 1] : []));
+  if (leaked.length > 0) throw new Error(`OAuth bearer or claim material crossed the server log boundary: secret #${leaked.join(", #")}`);
+}
+
+// Raw secrets travel to the post-Playwright scan through a private mktemp file,
+// never through the result file.
+function appendSecretHandoff(source, secrets) {
+  assert(secrets.every((secret) => !/[\t\r\n]/.test(secret)), "secret handoff value contains a separator");
+  appendFileSync(secretHandoffFile, secrets.map((secret) => `${source}\t${secret}\n`).join(""), { mode: 0o600 });
+}
+
+function readSecretHandoff() {
+  const entries = readFileSync(secretHandoffFile, "utf8").split("\n").filter(Boolean).map((line) => line.split("\t"));
+  const sources = new Set(entries.map(([source]) => source));
+  assert(entries.every((entry) => entry.length === 2 && entry[1]), "OAuth secret handoff is malformed");
+  assert(sources.has("phase2") && sources.has("playwright"), "OAuth secret handoff lacks Phase 2 or Playwright secrets");
+  return [...new Set(entries.map(([, secret]) => secret))];
+}
+
+function assertNoOAuthSecretsInLogs(secrets) {
+  const logs = serverLogs();
+  assertNoSecretsInServerLogs(logs, secrets);
   const records = logs.split("\n").filter((line) => line.includes('{"time":'))
     .map((line) => JSON.parse(line.slice(line.indexOf('{"time":'))));
   let profileID;
@@ -730,6 +1573,15 @@ function assertNoOAuthSecretsInLogs() {
       profileID ??= record.profile_id;
       assert(record.profile_id === profileID, "bearer and portal authentication logs disagree on the owner");
     }
+  }
+  assert(oauthLogExpectations.length > 0, "built-in OAuth log cases were not exercised");
+  for (const expected of oauthLogExpectations) {
+    const matching = records.filter((record) => record.correlation_id === expected.correlationID
+      && record.stage === expected.stage
+      && (expected.reason === null || record.reason_code === expected.reason)
+      && record.level === expected.level
+      && Object.entries(expected.fields).every(([key, value]) => record[key] === value));
+    assert(matching.length > 0, `${expected.label} lacked a correlated ${expected.level} ${expected.stage} log with reason_code ${expected.reason ?? "(any)"}`);
   }
 }
 

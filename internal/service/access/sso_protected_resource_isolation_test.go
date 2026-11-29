@@ -18,10 +18,9 @@ func TestOAuthProtectedResourceIsolatesInvalidProviderByIssuer(t *testing.T) {
 	fixture.repo.providerList = []*domain.SSOProvider{&invalid, fixture.provider}
 
 	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
-	require.NoError(t, err)
-	metadata, err := fixture.service.OAuthProtectedResourceMetadata(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, []string{fixture.provider.IssuerURL}, metadata.AuthorizationServers)
+	require.NoError(t, err, "bearer validation stays isolated by issuer")
+	_, err = fixture.service.OAuthProtectedResourceMetadata(t.Context())
+	require.ErrorIs(t, err, ErrOAuthProviderUnavailable, "discovery fails closed while any protected-resource provider is invalid")
 
 	invalid.IssuerURL = fixture.provider.IssuerURL
 	fixture.repo.providerList = []*domain.SSOProvider{&invalid}
@@ -52,9 +51,8 @@ func TestOAuthProtectedResourceIsolatesDuplicateIssuerConfiguration(t *testing.T
 	}
 	fixture.repo.providerList = []*domain.SSOProvider{fixture.provider, &duplicate, generic}
 
-	metadata, err := fixture.service.OAuthProtectedResourceMetadata(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, []string{generic.IssuerURL}, metadata.AuthorizationServers)
+	_, err := fixture.service.OAuthProtectedResourceMetadata(t.Context())
+	require.ErrorIs(t, err, ErrOAuthProviderUnavailable, "an ambiguous issuer makes the advertised issuer set untrustworthy")
 
 	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
 	require.ErrorIs(t, err, ErrOAuthProviderUnavailable)

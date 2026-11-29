@@ -114,7 +114,9 @@ before changing an existing database.
    the MCP connection details. The local MCP endpoint is `http://127.0.0.1:8080/mcp`.
 3. Configure your host using the
    [MCP client guide](https://markhuangai.github.io/dense-mem/MCP-Clients/),
-   then try a Remember, Recall, and Trace workflow.
+   then try a Remember, Recall, and Trace workflow. When `MCP_PUBLIC_BASE_URL`
+   is set, OAuth-capable hosts such as Claude Desktop can sign in through the
+   browser instead of storing a key; use `/mcp/c/<name>` for one connection per team.
 
 The control listener stays private. Configured hosted model providers can
 receive Evidence and queries; use self-hosted providers when that traffic must

@@ -10,6 +10,13 @@
       "source": "internal/http/sso_oidc_integration_test.go"
     },
     {
+      "id": "http/TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration",
+      "package": "./internal/http",
+      "run": "^TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration$",
+      "phase": "precheck",
+      "source": "internal/http/oauth_as_integration_test.go"
+    },
+    {
       "id": "http/TestConcurrencyLimiter_Contract_Redis",
       "package": "./internal/sse",
       "run": "^TestConcurrencyLimiter_Contract_Redis$",

@@ -42,6 +42,8 @@ type ControlPortalServices struct {
 	RememberInvocations rememberapp.RememberInvocationDiagnosticsReader
 	PrivateMemory       PrivateMemoryServiceInterface
 	PostgresPool        func() PostgresPoolMetrics
+	// OAuth serves built-in OAuth status and operator grant revocation.
+	OAuth ControlPortalOAuthService
 }
 
 type controlIdentityHandler struct {

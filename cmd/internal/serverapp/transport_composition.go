@@ -56,6 +56,8 @@ type transportCompositionInputs struct {
 	teamService        accessservice.TeamService
 	credentialService  accessservice.CredentialService
 	ssoService         *accessservice.SSOService
+	oauthAS            *accessservice.OAuthASService
+	oauthGrantActivity *accessservice.OAuthGrantActivityWriter
 	portalSession      accessservice.UserPortalSessionManager
 	directoryIdentity  *accessservice.DirectoryIdentityService
 	controlIdentity    *accessservice.ControlIdentityService
@@ -135,7 +137,17 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	e := densehttp.NewServer(deps.cfg, deps.logger, healthConfig)
 	e.Use(middleware.CorrelationIDMiddleware(), middleware.ClientIPMiddleware())
 	e.Use(middleware.SecurityBanMiddleware(deps.securityService))
-	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService)
+	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
+	if deps.oauthAS != nil {
+		densehttp.RegisterOAuthAuthorizationServerRoutes(e, densehttp.OAuthASRouteDeps{
+			Service:      deps.oauthAS,
+			Browser:      deps.ssoService,
+			Security:     deps.securityService,
+			RateLimitSvc: deps.backend.rateLimitService,
+			Config:       &deps.cfg,
+			Logger:       deps.logger,
+		})
+	}
 	if err := densehttp.RegisterDirectorySCIM(e, deps.directoryIdentity, densehttp.DirectorySCIMConfig{
 		RuntimeConfig: deps.appConfig,
 		Security:      deps.securityService,
@@ -177,6 +189,12 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		CredentialLookupPrefixes: deps.credentialLookupPrefixes,
 		LastUsedRecorder:         deps.activityWriter,
 	}
+	if deps.oauthAS != nil {
+		protectedDeps.BuiltinOAuthAuthenticator = deps.oauthAS
+	}
+	if deps.oauthGrantActivity != nil {
+		protectedDeps.OAuthGrantActivity = deps.oauthGrantActivity
+	}
 	protectedDeps.PostAuthMiddleware = append(protectedDeps.PostAuthMiddleware, deps.options.PostAuthMiddleware...)
 	if deps.telemetry.HTTPMetrics != nil {
 		protectedDeps.PostAuthMiddleware = append(protectedDeps.PostAuthMiddleware, middleware.TelemetryHTTPMiddleware(deps.telemetry.HTTPMetrics))
@@ -204,6 +222,9 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		CredentialVerifier:       deps.credentialVerifier,
 		CredentialLookupPrefixes: deps.credentialLookupPrefixes,
 		LastUsedRecorder:         deps.activityWriter,
+	}
+	if deps.oauthAS != nil {
+		userPortalDeps.OAuthGrants = deps.oauthAS
 	}
 	userPortalDeps.ExtraMiddleware = append(userPortalDeps.ExtraMiddleware, deps.options.UserPortalMiddleware...)
 	if deps.telemetry.HTTPMetrics != nil {
@@ -239,12 +260,17 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 			return nil, fmt.Errorf("read PostgreSQL pool for control metrics: %w", err)
 		}
 		poolObservedSince := time.Now().UTC()
+		var controlOAuth densehttp.ControlPortalOAuthService
+		if deps.oauthAS != nil {
+			controlOAuth = deps.oauthAS
+		}
 		controlServer, err := densehttp.NewControlPortalServerWithServices(
 			&deps.cfg,
 			deps.teamService,
 			deps.credentialService,
 			deps.usageMetrics,
 			densehttp.ControlPortalServices{
+				OAuth:               controlOAuth,
 				AuditExport:         auditExport,
 				Diagnostics:         diagnostics,
 				Reader:              deps.telemetry.Reader,

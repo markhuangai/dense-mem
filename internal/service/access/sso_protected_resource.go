@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -46,7 +48,88 @@ type oauthProviderSnapshot struct {
 	profiles           []domain.OAuthProtectedResourceProfile
 	providers          map[string]*domain.SSOProvider
 	unavailableIssuers map[string]struct{}
-	fingerprint        [sha256.Size]byte
+	// invalidExternalCount counts enabled protected-resource providers whose
+	// configuration fails validation, including providers with a blank issuer
+	// that cannot appear in unavailableIssuers.
+	invalidExternalCount int
+	fingerprint          [sha256.Size]byte
+}
+
+// Authority reason codes reported by ResolveOAuthAuthority.
+const (
+	OAuthAuthorityReasonProviderListUnavailable = "provider_list_unavailable"
+	OAuthAuthorityReasonExternalUnavailable     = "external_provider_unavailable"
+	OAuthAuthorityReasonPublicBaseURLInvalid    = "public_base_url_invalid"
+	OAuthAuthorityReasonPublicBaseURLMissing    = "public_base_url_missing"
+	OAuthAuthorityReasonResolverUnavailable     = "authority_unavailable"
+)
+
+// ResolveOAuthAuthority is the single owner of MCP OAuth discovery authority
+// (ADR 0024). Any configuration that cannot be resolved safely fails closed as
+// unavailable; it never falls back to the built-in authorization server.
+func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuthority {
+	if s == nil {
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonResolverUnavailable}
+	}
+	if s.repo != nil {
+		snapshot, err := s.oauthProviderSnapshot(ctx)
+		if err != nil {
+			s.debugSSOFailure("oauth authority provider snapshot failed", err)
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonProviderListUnavailable}
+		}
+		if len(snapshot.profiles) > 0 {
+			authority := domain.OAuthAuthority{Mode: domain.OAuthAuthorityExternal}
+			if cfg, err := s.runtimeConfig(ctx); err == nil {
+				authority.BaseURL, _ = canonicalOAuthPublicBaseURL(cfg.MCPPublicBaseURL)
+			}
+			return authority
+		}
+		if len(snapshot.unavailableIssuers) > 0 || snapshot.invalidExternalCount > 0 {
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonExternalUnavailable}
+		}
+	}
+	cfg, err := s.runtimeConfig(ctx)
+	if err != nil {
+		s.debugSSOFailure("oauth authority runtime config failed", err)
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
+	}
+	if cfg.MCPPublicBaseURL == "" {
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityDormant, ReasonCode: OAuthAuthorityReasonPublicBaseURLMissing}
+	}
+	base, ok := canonicalOAuthPublicBaseURL(cfg.MCPPublicBaseURL)
+	if !ok {
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
+	}
+	return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}
+}
+
+// canonicalOAuthPublicBaseURL applies the MCP_PUBLIC_BASE_URL rules used by
+// RFC 9728 metadata: https, or http only for a loopback host; a host and no
+// userinfo, query, fragment, opaque part, or escaped path. The result has no
+// trailing slash.
+func canonicalOAuthPublicBaseURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" || parsed.RawPath != "" {
+		return "", false
+	}
+	switch parsed.Scheme {
+	case "https":
+	case "http":
+		host := parsed.Hostname()
+		ip := net.ParseIP(host)
+		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+	return parsed.String(), true
 }
 
 func IsJWTBearer(raw string) bool {
@@ -151,7 +234,9 @@ func (s *SSOService) OAuthProtectedResourceMetadata(ctx context.Context) (OAuthP
 	if err != nil {
 		return OAuthProtectedResourceMetadata{}, err
 	}
-	if len(snapshot.profiles) == 0 && len(snapshot.unavailableIssuers) > 0 {
+	// An invalid or ambiguous external provider makes the advertised issuer set
+	// untrustworthy, so discovery fails closed even when other profiles are valid.
+	if len(snapshot.unavailableIssuers) > 0 || snapshot.invalidExternalCount > 0 {
 		return OAuthProtectedResourceMetadata{}, ErrOAuthProviderUnavailable
 	}
 	issuers := make(map[string]struct{}, len(snapshot.profiles))
@@ -188,12 +273,14 @@ func validatedOAuthProviders(providers []*domain.SSOProvider) (oauthProviderSnap
 	profilesByIssuer := make(map[string]domain.OAuthProtectedResourceProfile, len(providers))
 	byName := make(map[string]*domain.SSOProvider, len(providers))
 	unavailableIssuers := make(map[string]struct{})
+	invalidExternalCount := 0
 	for _, provider := range providers {
 		if provider == nil || provider.RetiredAt != nil || !provider.ProtectedResource.Enabled {
 			continue
 		}
 		copyProvider := *provider
 		if err := normalizeSSOProviderForWrite(&copyProvider); err != nil {
+			invalidExternalCount++
 			if issuer := strings.TrimSpace(provider.IssuerURL); issuer != "" {
 				unavailableIssuers[issuer] = struct{}{}
 				if existing, ok := profilesByIssuer[issuer]; ok {
@@ -221,7 +308,7 @@ func validatedOAuthProviders(providers []*domain.SSOProvider) (oauthProviderSnap
 		profiles = append(profiles, profile)
 	}
 	if len(profiles) == 0 {
-		return oauthProviderSnapshot{providers: byName, unavailableIssuers: unavailableIssuers}, nil
+		return oauthProviderSnapshot{providers: byName, unavailableIssuers: unavailableIssuers, invalidExternalCount: invalidExternalCount}, nil
 	}
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Name < profiles[j].Name })
 	if _, err := validateOAuthProfiles(profiles); err != nil {
@@ -232,10 +319,11 @@ func validatedOAuthProviders(providers []*domain.SSOProvider) (oauthProviderSnap
 		return oauthProviderSnapshot{}, ErrOAuthProviderUnavailable
 	}
 	return oauthProviderSnapshot{
-		profiles:           profiles,
-		providers:          byName,
-		unavailableIssuers: unavailableIssuers,
-		fingerprint:        sha256.Sum256(encoded),
+		profiles:             profiles,
+		providers:            byName,
+		unavailableIssuers:   unavailableIssuers,
+		invalidExternalCount: invalidExternalCount,
+		fingerprint:          sha256.Sum256(encoded),
 	}, nil
 }
 

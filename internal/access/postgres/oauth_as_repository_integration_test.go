@@ -1,0 +1,794 @@
+//go:build integration
+
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/markhuangai/dense-mem/internal/domain"
+	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+)
+
+const (
+	oauthASTestRedirectURI = "http://127.0.0.1:43123/callback"
+	oauthASTestResource    = "https://memory.example.test/mcp/c/team-a"
+	oauthASTestMaxClients  = 1 << 30
+)
+
+func acceptOAuthASCode(domain.OAuthAuthorizationCode) error { return nil }
+
+func acceptOAuthASRefresh(domain.OAuthGrant, domain.OAuthRefreshToken) error { return nil }
+
+func oauthASTestHash() string {
+	sum := sha256.Sum256([]byte(uuid.NewString()))
+	return hex.EncodeToString(sum[:])
+}
+
+func oauthASTestClient(name string) *domain.OAuthClient {
+	return &domain.OAuthClient{
+		ClientID:                "dmc_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
+		ClientName:              name,
+		RedirectURIs:            []string{oauthASTestRedirectURI},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: domain.OAuthTokenEndpointAuthNone,
+	}
+}
+
+func createOAuthASTestClient(t *testing.T, ctx context.Context, repo *oauthASRepository) string {
+	t.Helper()
+	client := oauthASTestClient("OAuth test client")
+	require.NoError(t, repo.CreateDCRClient(ctx, client, oauthASTestMaxClients))
+	return client.ClientID
+}
+
+func oauthASTeamKeySubject(t *testing.T, ctx context.Context, adminDB *gorm.DB, rls *storagepostgres.RLS, teamID, credentialID string) domain.OAuthGrantSubject {
+	t.Helper()
+	team := uuid.MustParse(teamID)
+	credential := uuid.MustParse(credentialID)
+	var membershipID uuid.UUID
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Raw(`
+			SELECT id FROM team_memberships WHERE team_id = $1 AND actor_identity_id = $2
+		`, team, credential).Row().Scan(&membershipID)
+	}))
+	return domain.OAuthGrantSubject{
+		AuthSource: domain.OAuthAuthSourceTeamKey, TeamID: team, IdentityID: credential,
+		MembershipID: membershipID, OwnerID: credential, CredentialID: &credential,
+		CredentialKeyFingerprint: oauthASTestHash(),
+	}
+}
+
+func oauthASSSOSubject(t *testing.T, ctx context.Context, ssoRepo *sSORepository, teamID, label string) (domain.OAuthGrantSubject, *domain.SSOProvider) {
+	t.Helper()
+	suffix := label + "-" + uuid.NewString()[:8]
+	provider := &domain.SSOProvider{
+		Name: "oauth as " + suffix, Kind: domain.SSOProviderKindGenericOIDC,
+		IssuerURL: "https://" + suffix + ".idp.example.test", ClientID: "client",
+		Scopes: []string{"openid"}, GroupClaims: []string{"groups"}, GroupsScopes: []string{}, Enabled: true,
+	}
+	require.NoError(t, ssoRepo.CreateProvider(ctx, provider))
+	mapping := domain.SSOGroupMapping{
+		ID: uuid.New(), ProviderID: provider.ID, TeamID: uuid.MustParse(teamID), GroupID: "group-" + suffix,
+		GroupName: "Group " + suffix, Scopes: []string{"read", "write"}, Role: "member", Enabled: true,
+	}
+	require.NoError(t, ssoRepo.CreateMapping(ctx, &mapping))
+	identity := domain.SSOIdentity{
+		ProviderID: provider.ID, Subject: "subject-" + suffix, Email: suffix + "@example.test", DisplayName: "SSO " + label,
+	}
+	require.NoError(t, ssoRepo.UpsertIdentity(ctx, &identity))
+	membership, err := ssoRepo.UpsertTeamMembershipForMapping(ctx, identity, mapping, "sso-"+suffix)
+	require.NoError(t, err)
+	providerID := provider.ID
+	return domain.OAuthGrantSubject{
+		AuthSource: domain.OAuthAuthSourceSSO, TeamID: mapping.TeamID, IdentityID: identity.ID,
+		MembershipID: membership.ID, OwnerID: membership.OwnerID, SSOProviderID: &providerID,
+	}, provider
+}
+
+func newOAuthASTestIssue(grantID uuid.UUID, now time.Time) accessservice.OAuthTokenIssue {
+	return accessservice.OAuthTokenIssue{
+		GrantID:        grantID,
+		AccessToken:    domain.OAuthAccessToken{TokenHash: oauthASTestHash(), ExpiresAt: now.Add(domain.OAuthAccessTokenTTL)},
+		RefreshToken:   domain.OAuthRefreshToken{ID: uuid.New(), TokenHash: oauthASTestHash(), ExpiresAt: now.Add(domain.OAuthRefreshTokenTTL)},
+		GrantExpiresAt: now.Add(domain.OAuthRefreshTokenTTL),
+	}
+}
+
+func newOAuthASTestRequest(clientID, resource string, now time.Time) *domain.OAuthAuthRequest {
+	return &domain.OAuthAuthRequest{
+		RequestHash: oauthASTestHash(), BrowserBindingHash: oauthASTestHash(), ClientID: clientID,
+		RedirectURI: oauthASTestRedirectURI, State: "opaque-state", CodeChallenge: oauthASTestHash(),
+		CodeChallengeMethod: domain.OAuthCodeChallengeS256, Resource: resource,
+		RequestedScopes: []string{"read", "write"}, ExpiresAt: now.Add(domain.OAuthAuthRequestTTL),
+	}
+}
+
+func newOAuthASTestCode(request *domain.OAuthAuthRequest, subject domain.OAuthGrantSubject, now time.Time) *domain.OAuthAuthorizationCode {
+	return &domain.OAuthAuthorizationCode{
+		CodeHash: oauthASTestHash(), ClientID: request.ClientID, RedirectURI: request.RedirectURI,
+		CodeChallenge: request.CodeChallenge, CodeChallengeMethod: domain.OAuthCodeChallengeS256,
+		Subject: subject, Resource: request.Resource, Scopes: []string{"read", "write"},
+		ExpiresAt: now.Add(domain.OAuthAuthorizationCodeTTL),
+	}
+}
+
+// createOAuthASTestCode runs the browser path: pending request, CSRF mint,
+// and atomic consumption into a single-use authorization code.
+func createOAuthASTestCode(t *testing.T, ctx context.Context, repo *oauthASRepository, clientID string, subject domain.OAuthGrantSubject, now time.Time) *domain.OAuthAuthorizationCode {
+	t.Helper()
+	request := newOAuthASTestRequest(clientID, oauthASTestResource, now)
+	require.NoError(t, repo.CreateAuthRequest(ctx, request))
+	csrf := oauthASTestHash()
+	require.NoError(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, now))
+	code := newOAuthASTestCode(request, subject, now)
+	require.NoError(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now))
+	return code
+}
+
+func issueOAuthASTestGrant(t *testing.T, ctx context.Context, repo *oauthASRepository, clientID string, subject domain.OAuthGrantSubject) (*domain.OAuthGrant, accessservice.OAuthTokenIssue) {
+	t.Helper()
+	now := time.Now().UTC()
+	code := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
+	issue := newOAuthASTestIssue(uuid.New(), now)
+	grant, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, acceptOAuthASCode, issue)
+	require.NoError(t, err)
+	return grant, issue
+}
+
+type oauthASFamilyState struct {
+	Revoked       bool
+	Reason        string
+	ActiveAccess  int64
+	ActiveRefresh int64
+	Access        int64
+	Refresh       int64
+}
+
+func readOAuthASFamily(t *testing.T, ctx context.Context, adminDB *gorm.DB, rls *storagepostgres.RLS, grantID uuid.UUID) oauthASFamilyState {
+	t.Helper()
+	var state oauthASFamilyState
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Raw(`
+			SELECT g.revoked_at IS NOT NULL, g.revoked_reason,
+			       (SELECT count(*) FROM oauth_access_tokens a WHERE a.grant_id = g.id AND a.revoked_at IS NULL),
+			       (SELECT count(*) FROM oauth_refresh_tokens r WHERE r.grant_id = g.id AND r.revoked_at IS NULL),
+			       (SELECT count(*) FROM oauth_access_tokens a WHERE a.grant_id = g.id),
+			       (SELECT count(*) FROM oauth_refresh_tokens r WHERE r.grant_id = g.id)
+			FROM oauth_grants g
+			WHERE g.id = $1
+		`, grantID).Row().Scan(&state.Revoked, &state.Reason, &state.ActiveAccess, &state.ActiveRefresh, &state.Access, &state.Refresh)
+	}))
+	return state
+}
+
+func requireOAuthASFamilyRevoked(t *testing.T, ctx context.Context, adminDB *gorm.DB, rls *storagepostgres.RLS, grantID uuid.UUID, reason string) {
+	t.Helper()
+	state := readOAuthASFamily(t, ctx, adminDB, rls, grantID)
+	require.True(t, state.Revoked)
+	require.Equal(t, reason, state.Reason)
+	require.Zero(t, state.ActiveAccess)
+	require.Zero(t, state.ActiveRefresh)
+	require.Positive(t, state.Access)
+	require.Positive(t, state.Refresh)
+}
+
+func requireOAuthASFamilyActive(t *testing.T, ctx context.Context, adminDB *gorm.DB, rls *storagepostgres.RLS, grantID uuid.UUID) {
+	t.Helper()
+	state := readOAuthASFamily(t, ctx, adminDB, rls, grantID)
+	require.False(t, state.Revoked)
+	require.Empty(t, state.Reason)
+	require.Equal(t, state.Access, state.ActiveAccess)
+	require.Equal(t, state.Refresh, state.ActiveRefresh)
+	require.Positive(t, state.ActiveAccess)
+}
+
+func countOAuthASRows(t *testing.T, ctx context.Context, adminDB *gorm.DB, rls *storagepostgres.RLS, query string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Raw(query, args...).Row().Scan(&count)
+	}))
+	return count
+}
+
+func TestOAuthASAuthRequestBindingWithoutTeamForeignKey(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-request-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-request-key"))
+	now := time.Now().UTC()
+
+	// A pre-scoped request may name any UUID; no foreign key reveals team existence.
+	unknownTeam := uuid.New()
+	request := newOAuthASTestRequest(clientID, "https://memory.example.test/teams/"+unknownTeam.String()+"/mcp", now)
+	request.RequestedTeamID = &unknownTeam
+	require.NoError(t, repo.CreateAuthRequest(ctx, request))
+
+	missing, err := repo.GetAuthRequest(ctx, oauthASTestHash(), request.BrowserBindingHash, now)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+	_, err = repo.GetAuthRequest(ctx, request.RequestHash, oauthASTestHash(), now)
+	require.ErrorIs(t, err, domain.ErrOAuthBrowserMismatch)
+	_, err = repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, request.ExpiresAt)
+	require.ErrorIs(t, err, domain.ErrOAuthRecordExpired)
+	found, err := repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, now)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.Equal(t, unknownTeam, *found.RequestedTeamID)
+	require.Equal(t, request.RequestedScopes, found.RequestedScopes)
+	require.Empty(t, found.CSRFHash)
+
+	csrf := oauthASTestHash()
+	require.ErrorIs(t, repo.SetAuthRequestCSRF(ctx, oauthASTestHash(), request.BrowserBindingHash, csrf, now), domain.ErrOAuthRecordNotFound)
+	require.ErrorIs(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, oauthASTestHash(), csrf, now), domain.ErrOAuthBrowserMismatch)
+	require.ErrorIs(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, request.ExpiresAt), domain.ErrOAuthRecordExpired)
+	require.NoError(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, now))
+	_, err = repo.DeleteAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, oauthASTestHash(), now)
+	require.ErrorIs(t, err, domain.ErrOAuthRecordNotFound)
+
+	// A code that differs from the approved request rolls back and keeps the request.
+	code := newOAuthASTestCode(request, subject, now)
+	code.RedirectURI = "http://127.0.0.1:43124/other"
+	require.ErrorIs(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now), domain.ErrOAuthRecordNotFound)
+	stillPending, err := repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, now)
+	require.NoError(t, err)
+	require.NotNil(t, stillPending)
+
+	code.RedirectURI = request.RedirectURI
+	require.NoError(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now))
+	consumed, err := repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, now)
+	require.NoError(t, err)
+	require.Nil(t, consumed)
+	require.ErrorIs(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, newOAuthASTestCode(request, subject, now), now), domain.ErrOAuthRecordNotFound)
+
+	denied := newOAuthASTestRequest(clientID, oauthASTestResource, now)
+	require.NoError(t, repo.CreateAuthRequest(ctx, denied))
+	deniedCSRF := oauthASTestHash()
+	require.NoError(t, repo.SetAuthRequestCSRF(ctx, denied.RequestHash, denied.BrowserBindingHash, deniedCSRF, now))
+	deleted, err := repo.DeleteAuthRequest(ctx, denied.RequestHash, denied.BrowserBindingHash, deniedCSRF, now)
+	require.NoError(t, err)
+	require.Equal(t, denied.State, deleted.State)
+	require.Equal(t, denied.RedirectURI, deleted.RedirectURI)
+
+	// Forced system-only RLS hides every oauth row from a team transaction.
+	var visible int64
+	require.NoError(t, rls.WithTeamTx(ctx, appDB, teamID, func(tx *gorm.DB) error {
+		return tx.Raw(`
+			SELECT (SELECT count(*) FROM oauth_clients) + (SELECT count(*) FROM oauth_auth_requests)
+			     + (SELECT count(*) FROM oauth_authorization_codes)
+		`).Row().Scan(&visible)
+	}))
+	require.Zero(t, visible)
+	require.Equal(t, int64(1), countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_authorization_codes WHERE code_hash = $1`, code.CodeHash))
+}
+
+func TestOAuthASCodeRedemptionReplayRevokesFamily(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-code-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-code-key"))
+	now := time.Now().UTC()
+	code := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
+
+	_, err := repo.RedeemAuthorizationCode(ctx, oauthASTestHash(), now, acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+	require.ErrorIs(t, err, domain.ErrOAuthRecordNotFound)
+	_, err = repo.RedeemAuthorizationCode(ctx, code.CodeHash, code.ExpiresAt, acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+	require.ErrorIs(t, err, domain.ErrOAuthRecordExpired)
+	rejected := errors.New("pkce verifier mismatch")
+	_, err = repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, func(domain.OAuthAuthorizationCode) error { return rejected }, newOAuthASTestIssue(uuid.New(), now))
+	require.Equal(t, rejected, err, "validation errors pass through unchanged")
+
+	issue := newOAuthASTestIssue(uuid.New(), now)
+	var validated domain.OAuthAuthorizationCode
+	grant, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, func(value domain.OAuthAuthorizationCode) error {
+		validated = value
+		return nil
+	}, issue)
+	require.NoError(t, err)
+	require.Nil(t, validated.UsedAt, "rejected validation must not consume the code")
+	require.Equal(t, subject, validated.Subject)
+	require.Equal(t, issue.GrantID, grant.ID)
+	require.Equal(t, clientID, grant.ClientID)
+	require.Equal(t, "OAuth test client", grant.ClientName)
+	require.Equal(t, subject, grant.Subject)
+	require.Equal(t, oauthASTestResource, grant.Resource)
+	require.Equal(t, []string{"read", "write"}, grant.Scopes)
+	require.Nil(t, grant.RevokedAt)
+	require.WithinDuration(t, issue.GrantExpiresAt, grant.ExpiresAt, time.Millisecond)
+
+	token, tokenGrant, err := repo.GetAccessTokenGrant(ctx, issue.AccessToken.TokenHash)
+	require.NoError(t, err)
+	require.Equal(t, grant.ID, token.GrantID)
+	require.Nil(t, token.RevokedAt)
+	require.Equal(t, grant.ID, tokenGrant.ID)
+	require.Equal(t, "OAuth test client", tokenGrant.ClientName)
+	missingToken, missingGrant, err := repo.GetAccessTokenGrant(ctx, oauthASTestHash())
+	require.NoError(t, err)
+	require.Nil(t, missingToken)
+	require.Nil(t, missingGrant)
+
+	replayed, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now.Add(time.Second), acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+	require.ErrorIs(t, err, domain.ErrOAuthCodeReplayed)
+	require.Equal(t, grant.ID, replayed.ID)
+	require.NotNil(t, replayed.RevokedAt)
+	require.Equal(t, domain.OAuthRevokedCodeReplay, replayed.RevokedReason)
+	// The replay revocation committed even though the call reported an error.
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, grant.ID, domain.OAuthRevokedCodeReplay)
+}
+
+func TestOAuthASConcurrentCodeRedemptionSucceedsOnce(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-concurrent-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-concurrent-key"))
+	now := time.Now().UTC()
+	code := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
+
+	const attempts = 8
+	start := make(chan struct{})
+	results := make([]error, attempts)
+	grantIDs := make([]uuid.UUID, attempts)
+	var wg sync.WaitGroup
+	for i := range attempts {
+		issue := newOAuthASTestIssue(uuid.New(), now)
+		grantIDs[i] = issue.GrantID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, results[i] = repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, acceptOAuthASCode, issue)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var winner uuid.UUID
+	for i, err := range results {
+		if err == nil {
+			require.Equal(t, uuid.Nil, winner, "only one concurrent redemption may succeed")
+			winner = grantIDs[i]
+			continue
+		}
+		require.ErrorIs(t, err, domain.ErrOAuthCodeReplayed)
+	}
+	require.NotEqual(t, uuid.Nil, winner)
+	require.Equal(t, int64(1), countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE client_id = $1`, clientID))
+	// Every losing attempt is a replay of a consumed code, so the family is revoked.
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, winner, domain.OAuthRevokedCodeReplay)
+}
+
+func TestOAuthASRefreshRotationReplayRevokesFamily(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-refresh-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-refresh-key"))
+	grant, issued := issueOAuthASTestGrant(t, ctx, repo, clientID, subject)
+	now := time.Now().UTC().Add(time.Minute)
+
+	_, err := repo.RotateRefreshToken(ctx, oauthASTestHash(), now, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+	require.ErrorIs(t, err, domain.ErrOAuthRecordNotFound)
+	rejected := errors.New("backing key fingerprint changed")
+	_, err = repo.RotateRefreshToken(ctx, issued.RefreshToken.TokenHash, now, func(domain.OAuthGrant, domain.OAuthRefreshToken) error { return rejected }, newOAuthASTestIssue(uuid.Nil, now))
+	require.Equal(t, rejected, err, "validation errors pass through unchanged")
+
+	first := newOAuthASTestIssue(uuid.Nil, now)
+	first.Scopes = []string{"read"}
+	var seen domain.OAuthRefreshToken
+	rotated, err := repo.RotateRefreshToken(ctx, issued.RefreshToken.TokenHash, now, func(_ domain.OAuthGrant, refresh domain.OAuthRefreshToken) error {
+		seen = refresh
+		return nil
+	}, first)
+	require.NoError(t, err)
+	require.Equal(t, issued.RefreshToken.ID, seen.ID)
+	require.Nil(t, seen.UsedAt, "rejected validation must not consume the refresh token")
+	require.Equal(t, grant.ID, rotated.ID)
+	require.Equal(t, []string{"read"}, rotated.Scopes)
+	require.WithinDuration(t, first.GrantExpiresAt, rotated.ExpiresAt, time.Millisecond)
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		var used bool
+		var replacedBy, parent uuid.UUID
+		if err := tx.Raw(`SELECT used_at IS NOT NULL, replaced_by_token_id FROM oauth_refresh_tokens WHERE id = $1`, issued.RefreshToken.ID).Row().Scan(&used, &replacedBy); err != nil {
+			return err
+		}
+		if err := tx.Raw(`SELECT parent_token_id FROM oauth_refresh_tokens WHERE id = $1`, first.RefreshToken.ID).Row().Scan(&parent); err != nil {
+			return err
+		}
+		require.True(t, used)
+		require.Equal(t, first.RefreshToken.ID, replacedBy)
+		require.Equal(t, issued.RefreshToken.ID, parent)
+		return nil
+	}))
+
+	second := newOAuthASTestIssue(uuid.Nil, now)
+	rotatedAgain, err := repo.RotateRefreshToken(ctx, first.RefreshToken.TokenHash, now.Add(time.Second), acceptOAuthASRefresh, second)
+	require.NoError(t, err)
+	require.Equal(t, []string{"read"}, rotatedAgain.Scopes, "omitted scopes keep the narrowed grant")
+	_, err = repo.RotateRefreshToken(ctx, second.RefreshToken.TokenHash, second.RefreshToken.ExpiresAt, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+	require.ErrorIs(t, err, domain.ErrOAuthRecordExpired)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, grant.ID)
+
+	replayed, err := repo.RotateRefreshToken(ctx, issued.RefreshToken.TokenHash, now.Add(2*time.Second), acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+	require.ErrorIs(t, err, domain.ErrOAuthRefreshReplayed)
+	require.Equal(t, grant.ID, replayed.ID)
+	require.Equal(t, domain.OAuthRevokedRefreshReplay, replayed.RevokedReason)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, grant.ID, domain.OAuthRevokedRefreshReplay)
+	state := readOAuthASFamily(t, ctx, adminDB, rls, grant.ID)
+	require.Equal(t, int64(3), state.Access)
+	require.Equal(t, int64(3), state.Refresh)
+
+	revoked, err := repo.RotateRefreshToken(ctx, second.RefreshToken.TokenHash, now.Add(3*time.Second), acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+	require.ErrorIs(t, err, domain.ErrOAuthGrantRevoked)
+	require.Equal(t, grant.ID, revoked.ID)
+}
+
+func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-lifecycle-team")
+	otherTeamID := createLedgerTeam(t, adminDB, rls, "oauth-lifecycle-other-team")
+	rotateKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-rotate-key")
+	revokeKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-revoke-key")
+	retireKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-retire-key")
+	controlKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-control-key")
+	otherKey := createLedgerProfile(t, adminDB, rls, otherTeamID, "oauth-other-team-key")
+	rotateGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, rotateKey))
+	revokeGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, revokeKey))
+	retireGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, retireKey))
+	controlGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, controlKey))
+	otherGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, otherTeamID, otherKey))
+	team := uuid.MustParse(teamID)
+	other := uuid.MustParse(otherTeamID)
+	reported := &oauthASRevocationRecorder{}
+	credentials := NewCredentialRepository(appDB, rls, privacypostgres.NewCredentialDeletionRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported)).
+		WithOAuthGrantRevocationObserver(reported)
+	teams := NewTeamRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported)
+
+	prefix := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
+	rotated, err := credentials.RotateForTeam(ctx, team, uuid.MustParse(rotateKey), "rotated-hash-"+prefix, prefix, prefix[:6], nil)
+	require.NoError(t, err)
+	require.NotNil(t, rotated)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, rotateGrant.ID, domain.OAuthRevokedKeyRotated)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: rotateGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedKeyRotated})
+
+	rows, err := credentials.RevokeForTeam(ctx, team, uuid.MustParse(revokeKey))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rows)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, revokeGrant.ID, domain.OAuthRevokedKeyRevoked)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: revokeGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedKeyRevoked})
+
+	rows, err = credentials.DeleteForTeam(ctx, team, uuid.MustParse(retireKey))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rows)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, retireGrant.ID, domain.OAuthRevokedKeyRetired)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: retireGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedKeyRetired})
+
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, controlGrant.ID)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, otherGrant.ID)
+
+	require.NoError(t, teams.SoftDelete(ctx, other))
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, otherGrant.ID, domain.OAuthRevokedTeamDeleted)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, controlGrant.ID)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: otherGrant.ID, ClientID: clientID, TeamID: other, Reason: domain.OAuthRevokedTeamDeleted})
+
+	require.NoError(t, teams.SoftDelete(ctx, team))
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, controlGrant.ID, domain.OAuthRevokedTeamDeleted)
+	// Only the still-active grant is reported; already-revoked families are not repeated.
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: controlGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedTeamDeleted})
+	// Earlier lifecycle reasons are retained; revocation never rewrites history.
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, rotateGrant.ID, domain.OAuthRevokedKeyRotated)
+}
+
+func TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-hard-delete-team")
+	otherTeamID := createLedgerTeam(t, adminDB, rls, "oauth-hard-delete-other-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-hard-delete-key"))
+	otherSubject := oauthASTeamKeySubject(t, ctx, adminDB, rls, otherTeamID, createLedgerProfile(t, adminDB, rls, otherTeamID, "oauth-hard-delete-other-key"))
+	grant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, subject)
+	otherGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, otherSubject)
+	now := time.Now().UTC()
+	pendingCode := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
+	team := uuid.MustParse(teamID)
+	lockedRequest := newOAuthASTestRequest(clientID, "https://memory.example.test/teams/"+teamID+"/mcp", now)
+	lockedRequest.RequestedTeamID = &team
+	require.NoError(t, repo.CreateAuthRequest(ctx, lockedRequest))
+
+	reported := &oauthASRevocationRecorder{}
+	require.NoError(t, NewTeamRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported).HardDelete(ctx, team))
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: grant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedTeamDeleted})
+
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE team_id = $1`, team))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_authorization_codes WHERE team_id = $1 OR code_hash = $2`, team, pendingCode.CodeHash))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_auth_requests WHERE requested_team_id = $1`, team))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `
+		SELECT (SELECT count(*) FROM oauth_access_tokens WHERE grant_id = $1) + (SELECT count(*) FROM oauth_refresh_tokens WHERE grant_id = $1)
+	`, grant.ID))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM teams WHERE id = $1`, team))
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, otherGrant.ID)
+}
+
+func TestOAuthASSSOProviderDisableRevokesSSOGrants(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	reported := &oauthASRevocationRecorder{}
+	ssoRepo := NewSSORepository(appDB, rls).WithOAuthGrantRevocationObserver(reported)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-sso-team")
+	disabledSubject, disabledProvider := oauthASSSOSubject(t, ctx, ssoRepo, teamID, "disable")
+	retiredSubject, retiredProvider := oauthASSSOSubject(t, ctx, ssoRepo, teamID, "retire")
+	disabledGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, disabledSubject)
+	retiredGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, retiredSubject)
+	keyGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-sso-control-key")))
+
+	disabledProvider.Enabled = false
+	require.NoError(t, ssoRepo.UpdateProviderPreservingProtectedResource(ctx, disabledProvider))
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, disabledGrant.ID, domain.OAuthRevokedSSOProvider)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, retiredGrant.ID)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, keyGrant.ID)
+	team := uuid.MustParse(teamID)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: disabledGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedSSOProvider})
+
+	require.NoError(t, ssoRepo.DeleteProvider(ctx, retiredProvider.ID))
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, retiredGrant.ID, domain.OAuthRevokedSSOProvider)
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, keyGrant.ID)
+	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: retiredGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedSSOProvider})
+}
+
+// oauthASRevocationRecorder captures what lifecycle adapters report after commit.
+type oauthASRevocationRecorder struct {
+	reported []domain.OAuthGrantRevocation
+}
+
+func (r *oauthASRevocationRecorder) ObserveOAuthGrantsRevoked(_ context.Context, revoked []domain.OAuthGrantRevocation) {
+	r.reported = append(r.reported, revoked...)
+}
+
+// requireOnly asserts the reports since the last check, then clears them.
+func (r *oauthASRevocationRecorder) requireOnly(t *testing.T, want ...domain.OAuthGrantRevocation) {
+	t.Helper()
+	require.ElementsMatch(t, want, r.reported)
+	r.reported = nil
+}
+
+func TestOAuthASOwnerFilteredGrantsIsolateOwners(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, repo)
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-owner-team")
+	team := uuid.MustParse(teamID)
+	keyA := createLedgerProfile(t, adminDB, rls, teamID, "oauth-owner-a")
+	keyB := createLedgerProfile(t, adminDB, rls, teamID, "oauth-owner-b")
+	subjectA := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, keyA)
+	subjectS, _ := oauthASSSOSubject(t, ctx, NewSSORepository(appDB, rls), teamID, "owner")
+	grantA, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, subjectA)
+	grantA2, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, subjectA)
+	grantB, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, keyB))
+	grantS, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, subjectS)
+	now := time.Now().UTC()
+	credentialA, credentialB := uuid.MustParse(keyA), uuid.MustParse(keyB)
+	ownerA := domain.OAuthGrantOwnerFilter{TeamID: team, AuthSource: domain.OAuthAuthSourceTeamKey, CredentialID: &credentialA}
+	ownerB := domain.OAuthGrantOwnerFilter{TeamID: team, AuthSource: domain.OAuthAuthSourceTeamKey, CredentialID: &credentialB}
+	ownerS := domain.OAuthGrantOwnerFilter{TeamID: team, AuthSource: domain.OAuthAuthSourceSSO, IdentityID: &subjectS.IdentityID}
+
+	listed, err := repo.ListOwnedGrants(ctx, ownerA, now)
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+	require.ElementsMatch(t, []uuid.UUID{grantA.ID, grantA2.ID}, []uuid.UUID{listed[0].ID, listed[1].ID})
+	require.Equal(t, "OAuth test client", listed[0].ClientName)
+	listed, err = repo.ListOwnedGrants(ctx, ownerS, now)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, grantS.ID, listed[0].ID)
+
+	// Another owner's grant, another auth source, or another team is a uniform miss.
+	for _, filter := range []domain.OAuthGrantOwnerFilter{
+		ownerA,
+		{TeamID: team, AuthSource: domain.OAuthAuthSourceSSO, IdentityID: &credentialB},
+		{TeamID: uuid.New(), AuthSource: domain.OAuthAuthSourceTeamKey, CredentialID: &credentialB},
+	} {
+		revoked, err := repo.RevokeOwnedGrant(ctx, filter, grantB.ID, domain.OAuthRevokedByUser, now)
+		require.NoError(t, err)
+		require.Nil(t, revoked)
+	}
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, grantB.ID)
+	revoked, err := repo.RevokeOwnedGrant(ctx, ownerS, grantA.ID, domain.OAuthRevokedByUser, now)
+	require.NoError(t, err)
+	require.Nil(t, revoked)
+
+	revoked, err = repo.RevokeOwnedGrant(ctx, ownerA, grantA.ID, domain.OAuthRevokedByUser, now)
+	require.NoError(t, err)
+	require.Equal(t, grantA.ID, revoked.ID)
+	require.Equal(t, domain.OAuthRevokedByUser, revoked.RevokedReason)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, grantA.ID, domain.OAuthRevokedByUser)
+	revoked, err = repo.RevokeOwnedGrant(ctx, ownerA, grantA.ID, domain.OAuthRevokedByUser, now)
+	require.NoError(t, err)
+	require.Nil(t, revoked, "an inactive grant is not revocable again")
+	listed, err = repo.ListOwnedGrants(ctx, ownerA, now)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, grantA2.ID, listed[0].ID)
+	listed, err = repo.ListOwnedGrants(ctx, ownerB, now)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	_, err = repo.ListOwnedGrants(ctx, domain.OAuthGrantOwnerFilter{TeamID: team, AuthSource: domain.OAuthAuthSourceTeamKey}, now)
+	require.Error(t, err, "an owner filter without an owner fails visibly")
+
+	// Operator read model projects team and subject names for active grants only.
+	active, total, err := repo.ListActiveGrants(ctx, &team, 10, 0, now)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, active, 3)
+	names := map[uuid.UUID]string{}
+	for _, grant := range active {
+		require.Equal(t, "oauth-owner-team", grant.TeamName)
+		names[grant.ID] = grant.SubjectDisplayName
+	}
+	require.Equal(t, map[uuid.UUID]string{grantA2.ID: "oauth-owner-a", grantB.ID: "oauth-owner-b", grantS.ID: "SSO owner"}, names)
+	page, total, err := repo.ListActiveGrants(ctx, nil, 1, 1, now)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, page, 1)
+	count, err := repo.CountActiveGrants(ctx, now)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), count)
+
+	later := now.Add(time.Hour).Truncate(time.Microsecond)
+	require.NoError(t, repo.TouchGrantsLastUsed(ctx, []domain.OAuthGrantActivity{
+		{GrantID: grantB.ID, At: later},
+		{GrantID: grantB.ID, At: now},
+	}))
+	require.NoError(t, repo.TouchGrantsLastUsed(ctx, []domain.OAuthGrantActivity{{GrantID: grantB.ID, At: now}}))
+	listed, err = repo.ListOwnedGrants(ctx, ownerB, now)
+	require.NoError(t, err)
+	require.NotNil(t, listed[0].LastUsedAt)
+	require.True(t, later.Equal(*listed[0].LastUsedAt), "older activity must not move last_used_at backwards")
+}
+
+func TestOAuthASClientRegistrationRevocationAndPrune(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOAuthASRepository(appDB, rls)
+
+	existing := countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_clients WHERE registration_kind = 'dcr'`)
+	dcr := oauthASTestClient("Dynamic client")
+	require.NoError(t, repo.CreateDCRClient(ctx, dcr, int(existing)+1))
+	require.ErrorIs(t, repo.CreateDCRClient(ctx, oauthASTestClient("Over limit"), int(existing)+1), domain.ErrOAuthClientLimitReach)
+	stored, err := repo.GetClient(ctx, dcr.ClientID)
+	require.NoError(t, err)
+	require.Equal(t, domain.OAuthRegistrationDCR, stored.RegistrationKind)
+	require.Equal(t, domain.OAuthTokenEndpointAuthNone, stored.TokenEndpointAuthMethod)
+	require.Equal(t, []string{oauthASTestRedirectURI}, stored.RedirectURIs)
+	require.Empty(t, stored.Metadata)
+	missing, err := repo.GetClient(ctx, "dmc_missing_"+uuid.NewString())
+	require.NoError(t, err)
+	require.Nil(t, missing)
+
+	now := time.Now().UTC()
+	metadataExpiry := now.Add(time.Hour)
+	cimd := &domain.OAuthClient{
+		ClientID: "https://client.example.test/" + uuid.NewString() + "/metadata.json", ClientName: "CIMD v1",
+		RedirectURIs: []string{oauthASTestRedirectURI}, GrantTypes: []string{"authorization_code", "refresh_token"},
+		ResponseTypes: []string{"code"}, Metadata: map[string]any{"client_name": "CIMD v1"}, MetadataExpiresAt: &metadataExpiry,
+	}
+	require.NoError(t, repo.UpsertCIMDClient(ctx, cimd))
+	cimd.ClientName = "CIMD v2"
+	cimd.Metadata = map[string]any{"client_name": "CIMD v2"}
+	require.NoError(t, repo.UpsertCIMDClient(ctx, cimd))
+	refreshed, err := repo.GetClient(ctx, cimd.ClientID)
+	require.NoError(t, err)
+	require.Equal(t, domain.OAuthRegistrationCIMD, refreshed.RegistrationKind)
+	require.Equal(t, "CIMD v2", refreshed.ClientName)
+	require.Equal(t, map[string]any{"client_name": "CIMD v2"}, refreshed.Metadata)
+	require.Error(t, repo.UpsertCIMDClient(ctx, &domain.OAuthClient{ClientID: dcr.ClientID, ClientName: "takeover", RedirectURIs: []string{oauthASTestRedirectURI}}))
+	unchanged, err := repo.GetClient(ctx, dcr.ClientID)
+	require.NoError(t, err)
+	require.Equal(t, domain.OAuthRegistrationDCR, unchanged.RegistrationKind)
+	require.Equal(t, "Dynamic client", unchanged.ClientName)
+
+	// RFC 7009 revocation acts only for the issuing client.
+	teamID := createLedgerTeam(t, adminDB, rls, "oauth-revocation-team")
+	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-revocation-key"))
+	grant, issue := issueOAuthASTestGrant(t, ctx, repo, dcr.ClientID, subject)
+	for _, clientID := range []string{"", cimd.ClientID} {
+		revoked, err := repo.RevokeAccessToken(ctx, issue.AccessToken.TokenHash, clientID, now)
+		require.NoError(t, err)
+		require.Nil(t, revoked)
+		revoked, err = repo.RevokeGrantByRefreshToken(ctx, issue.RefreshToken.TokenHash, clientID, domain.OAuthRevokedByClient, now)
+		require.NoError(t, err)
+		require.Nil(t, revoked)
+	}
+	requireOAuthASFamilyActive(t, ctx, adminDB, rls, grant.ID)
+	accessGrant, err := repo.RevokeAccessToken(ctx, issue.AccessToken.TokenHash, dcr.ClientID, now)
+	require.NoError(t, err)
+	require.Equal(t, grant.ID, accessGrant.ID)
+	require.Nil(t, accessGrant.RevokedAt, "access-token revocation leaves the grant active")
+	token, _, err := repo.GetAccessTokenGrant(ctx, issue.AccessToken.TokenHash)
+	require.NoError(t, err)
+	require.NotNil(t, token.RevokedAt)
+	familyGrant, err := repo.RevokeGrantByRefreshToken(ctx, issue.RefreshToken.TokenHash, dcr.ClientID, domain.OAuthRevokedByClient, now)
+	require.NoError(t, err)
+	require.Equal(t, domain.OAuthRevokedByClient, familyGrant.RevokedReason)
+	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, grant.ID, domain.OAuthRevokedByClient)
+
+	operatorGrant, _ := issueOAuthASTestGrant(t, ctx, repo, dcr.ClientID, subject)
+	revoked, err := repo.RevokeGrant(ctx, operatorGrant.ID, domain.OAuthRevokedByOperator, now)
+	require.NoError(t, err)
+	require.Equal(t, domain.OAuthRevokedByOperator, revoked.RevokedReason)
+	revoked, err = repo.RevokeGrant(ctx, operatorGrant.ID, domain.OAuthRevokedByOperator, now)
+	require.NoError(t, err)
+	require.Nil(t, revoked)
+
+	// A CIMD client with expired metadata survives only while an active grant uses it.
+	keptExpiry := now.Add(-time.Minute)
+	kept := &domain.OAuthClient{
+		ClientID: "https://client.example.test/" + uuid.NewString() + "/kept.json", ClientName: "Kept CIMD",
+		RedirectURIs: []string{oauthASTestRedirectURI}, MetadataExpiresAt: &keptExpiry,
+	}
+	require.NoError(t, repo.UpsertCIMDClient(ctx, kept))
+	longCode := createOAuthASTestCode(t, ctx, repo, kept.ClientID, subject, now)
+	longIssue := newOAuthASTestIssue(uuid.New(), now)
+	longIssue.RefreshToken.ExpiresAt = now.Add(120 * 24 * time.Hour)
+	longIssue.GrantExpiresAt = longIssue.RefreshToken.ExpiresAt
+	longGrant, err := repo.RedeemAuthorizationCode(ctx, longCode.CodeHash, now, acceptOAuthASCode, longIssue)
+	require.NoError(t, err)
+	unused := oauthASTestClient("Unused dynamic client")
+	require.NoError(t, repo.CreateDCRClient(ctx, unused, oauthASTestMaxClients))
+	pending := newOAuthASTestRequest(dcr.ClientID, oauthASTestResource, now)
+	require.NoError(t, repo.CreateAuthRequest(ctx, pending))
+
+	future := now.Add(62 * 24 * time.Hour)
+	result, err := repo.Prune(ctx, future)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, result.AuthRequests, int64(1))
+	require.GreaterOrEqual(t, result.Codes, int64(3))
+	require.GreaterOrEqual(t, result.AccessTokens, int64(1))
+	require.GreaterOrEqual(t, result.Grants, int64(2))
+	require.GreaterOrEqual(t, result.Clients, int64(2))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_auth_requests WHERE request_hash = $1`, pending.RequestHash))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE id = ANY($1::uuid[])`, "{"+grant.ID.String()+","+operatorGrant.ID.String()+"}"))
+	for clientID, want := range map[string]int64{dcr.ClientID: 1, unused.ClientID: 0, cimd.ClientID: 0, kept.ClientID: 1} {
+		require.Equal(t, want, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_clients WHERE client_id = $1`, clientID), clientID)
+	}
+	state := readOAuthASFamily(t, ctx, adminDB, rls, longGrant.ID)
+	require.False(t, state.Revoked)
+	require.Zero(t, state.Access, "expired access tokens are pruned")
+	require.Equal(t, int64(1), state.ActiveRefresh)
+}

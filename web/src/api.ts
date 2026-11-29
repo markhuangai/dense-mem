@@ -1,7 +1,7 @@
-import type { DecisionConfig, GeneralConfig, GeneralConfigInput, GeneralConfigItem, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
-export type { DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, SSOConfigInput } from "./configuration-api-types";
+export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 import type { ControlTelemetryQuery, TelemetrySnapshot } from "./telemetry/types";
@@ -738,6 +738,29 @@ export class ControlApi {
 
   updateSSOConfig(input: SSOConfigInput): Promise<SSOConfig> {
     return this.requestEnvelope<SSOConfig>("/config/sso", { method: "PATCH", body: input });
+  }
+
+  oauthStatus(): Promise<OAuthStatus> {
+    return this.requestEnvelope<OAuthStatus>("/oauth/status");
+  }
+
+  listOAuthGrants(query: ControlOAuthGrantQuery = {}): Promise<ControlOAuthGrantPage> {
+    const params = new URLSearchParams();
+    if (query.team_id) {
+      params.set("team_id", query.team_id);
+    }
+    if (query.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    if (query.offset !== undefined) {
+      params.set("offset", String(query.offset));
+    }
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.requestEnvelope<ControlOAuthGrantPage>(`/oauth/grants${suffix}`);
+  }
+
+  revokeOAuthGrant(grantId: string): Promise<OAuthGrantRevocation> {
+    return this.requestEnvelope<OAuthGrantRevocation>(`/oauth/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
   }
 
   getOperationLogConfig(): Promise<OperationLogConfig> {

@@ -535,6 +535,67 @@ describe("UserPortalApp", () => {
     expect(screen.getByRole("button", { name: /regenerate key/i })).toBeDisabled();
   });
 });
+
+describe("UserPortalApp OAuth", () => {
+  const grant = {
+    id: "aaaaaaaa-0000-4000-8000-000000000001",
+    client_id: "dmc_desktop",
+    client_name: "Claude Desktop",
+    resource: "https://memory.example.test/mcp/c/team-a",
+    scopes: ["read"],
+    auth_source: "sso",
+    created_at: "2026-11-01T10:00:00Z",
+    last_used_at: null,
+    expires_at: "2026-12-01T10:00:00Z",
+  };
+
+  it("renders the consent page under the base path instead of portal sign-in", async () => {
+    window.history.replaceState(null, "", "/base/ui/oauth/authorize?request=req-9");
+    try {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/base/oauth/requests/req-9"
+        ? jsonResponse({ data: { request_id: "req-9", client: { client_id: "dmc_x", client_name: "Claude Desktop", registration_kind: "dcr", redirect_uri: "http://127.0.0.1:1/cb" }, resource: "https://memory.example.test/base/mcp", resource_kind: "default", connection_alias: null, locked_team_id: null, requested_scopes: [], expires_at: "2026-11-29T16:00:00Z", csrf_token: "csrf", sso_providers: [] } })
+        : jsonResponse({ message: "not found" }, 404));
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(<UserPortalApp />);
+
+      expect(await screen.findByRole("heading", { name: "Connect Claude Desktop" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+      expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(["/base/oauth/requests/req-9"]);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows Connected apps to SSO managers and lists their grants", async () => {
+    const { switched } = ssoSessions(baseSession);
+    const fetchMock = mockSSOUserFetch(switched, switched);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => String(input) === "/ui/api/oauth/grants"
+      ? Promise.resolve(jsonResponse({ data: { grants: [grant] } }))
+      : original(input, init));
+
+    render(<UserPortalApp />);
+
+    await expectCurrentWorkspace("Analytics Team");
+    expect(screen.getByRole("link", { name: "Team" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/ui/api/oauth/grants")).toBe(false);
+    await userEvent.click(screen.getByRole("link", { name: "Connected apps" }));
+
+    expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+    expect(window.location.search).toContain("section=connected-apps");
+  });
+
+  it("shows Connected apps to read-only API key members", async () => {
+    mockUserFetch(baseSession);
+    sessionStorage.setItem("denseMem.userApiKey", "dm_read");
+
+    render(<UserPortalApp />);
+
+    await expectCurrentWorkspace("Research Team");
+    expect(screen.getByRole("link", { name: "Connected apps" })).toBeInTheDocument();
+  });
+});
 function mockUserFetch(session: UserSession, credentials: UserCredential[] = [], options: { recallHits?: RecallEvidenceContext[] | RecallEvidenceContext[][] } = {}) {
   let currentTeam = session.team;
   let currentCredentials = credentials;

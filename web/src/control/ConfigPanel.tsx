@@ -4,11 +4,11 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { Switch } from "../ui/primitives/switch";
 import { Textarea } from "../ui/primitives/textarea";
 import { Input } from "../ui/primitives/input";
-import { FormEvent, Fragment, ReactNode, useCallback, useEffect, useState } from "react";
+import { FormEvent, Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Check, Clock, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
-import { ControlApi, DecisionConfig, GeneralConfig, GeneralConfigItem, OperationLogConfig, OperationLogConfigItem, RecallFeedbackConfig, RecallFeedbackConfigItem, SSOConfig, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
+import { ControlApi, DecisionConfig, GeneralConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfig, OperationLogConfigItem, RecallFeedbackConfig, RecallFeedbackConfigItem, SSOConfig, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
-import { formatDate, readError } from "./utils";
+import { formatCount, formatDate, readError } from "./utils";
 import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
 import { TopicTeamConcurrencyField } from "./TopicTeamConcurrencyField";
 import type { TopicMaintenanceStatus } from "../api";
@@ -170,14 +170,71 @@ function GeneralConfigPanel({ api }: { api: ControlApi }) {
 }
 
 function SSOConfigPanel({ api }: { api: ControlApi }) {
-  const load = useCallback(() => api.getSSOConfig(), [api]);
+  const [oauthStatus, setOAuthStatus] = useState<OAuthStatus | null>(null);
+  const [oauthStatusError, setOAuthStatusError] = useState("");
+  const oauthStatusRequest = useRef(0);
+  const loadOAuthStatus = useCallback(async () => {
+    const request = ++oauthStatusRequest.current;
+    setOAuthStatusError("");
+    try {
+      const next = await api.oauthStatus();
+      if (request === oauthStatusRequest.current) setOAuthStatus(next);
+    } catch (err) {
+      if (request === oauthStatusRequest.current) {
+        setOAuthStatus(null);
+        setOAuthStatusError(readError(err));
+      }
+    }
+  }, [api]);
+  const load = useCallback(() => {
+    void loadOAuthStatus();
+    return api.getSSOConfig();
+  }, [api, loadOAuthStatus]);
   return (
     <RuntimeConfigPanel
       title="SSO"
       refreshLabel="Refresh SSO config"
       load={load}
-      save={(input) => api.updateSSOConfig(input)}
+      save={async (input) => {
+        const saved = await api.updateSSOConfig(input);
+        void loadOAuthStatus();
+        return saved;
+      }}
+      detail={() => <OAuthStatusSummary status={oauthStatus} error={oauthStatusError} />}
     />
+  );
+}
+
+const OAUTH_AUTHORITY_MODES: Record<OAuthAuthorityMode, { label: string; tone: string; detail: string }> = {
+  builtin: { label: "Active", tone: "success", detail: "The built-in authorization server lets MCP clients sign in through the browser." },
+  dormant: { label: "Dormant", tone: "neutral", detail: "Set the MCP public base URL to let MCP clients sign in through the browser." },
+  external: { label: "Deferred to external IdP", tone: "neutral", detail: "An SSO provider accepts OAuth JWTs on MCP, so that provider issues MCP access tokens." },
+  unavailable: { label: "Unavailable", tone: "danger", detail: "OAuth discovery fails closed until the configuration problem is fixed." },
+};
+
+function OAuthStatusSummary({ status, error }: { status: OAuthStatus | null; error: string }) {
+  if (error) {
+    return <div className="banner error" role="alert">MCP OAuth status unavailable: {error}</div>;
+  }
+  if (!status) {
+    return <p className="form-meta">Loading MCP OAuth status</p>;
+  }
+  const mode = OAUTH_AUTHORITY_MODES[status.authority_mode] ?? { label: String(status.authority_mode), tone: "warning", detail: "" };
+  return (
+    <div aria-label="MCP OAuth status" role="group">
+      <dl className="key-detail-grid">
+        <div><dt>MCP OAuth</dt><dd><span className={`status-pill ${mode.tone}`}>{mode.label}</span>{status.reason_code && <> <code>{status.reason_code}</code></>}</dd></div>
+        <div><dt>Active grants</dt><dd>{formatCount(status.active_grant_count)}</dd></div>
+        <div><dt>MCP public base URL</dt><dd>{status.mcp_public_base_url ? <code>{status.mcp_public_base_url}</code> : "Not configured"}</dd></div>
+        <div><dt>SSO public base URL</dt><dd>{status.sso_public_base_url ? <code>{status.sso_public_base_url}</code> : "Not configured"}</dd></div>
+      </dl>
+      {mode.detail && <p className="form-meta">{mode.detail}</p>}
+      {!status.origins_match && (
+        <div className="banner warning">
+          The MCP and SSO public base URLs use different origins. The MCP authorization page cannot use the SSO session, so SSO users cannot approve MCP connections there. Team keys still work.
+        </div>
+      )}
+    </div>
   );
 }
 

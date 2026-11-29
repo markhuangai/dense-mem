@@ -1,6 +1,8 @@
 package serverapp
 
 import (
+	"time"
+
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
@@ -24,6 +26,8 @@ type accessApplicationDependencies struct {
 	Logger                observability.LogProvider
 	StatePurger           accessservice.TeamStatePurger
 	SessionInvalidator    accessservice.CredentialSessionInvalidator
+	OAuthASRepo           accessservice.OAuthASStore
+	OAuthCredentials      accessservice.OAuthASCredentialAuthority
 }
 
 type accessAuthenticationApplication struct {
@@ -56,6 +60,8 @@ type accessApplication struct {
 	PortalSessionService *accessservice.UserPortalSessionService
 	DirectoryIdentity    *accessservice.DirectoryIdentityService
 	ControlIdentity      *accessservice.ControlIdentityService
+	OAuthAS              *accessservice.OAuthASService
+	OAuthGrantActivity   *accessservice.OAuthGrantActivityWriter
 }
 
 func buildAccessApplication(deps accessApplicationDependencies) accessApplication {
@@ -78,6 +84,22 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 		RuntimeConfig: deps.RuntimeConfig,
 		Logger:        deps.Logger,
 	})
+	var oauthAS *accessservice.OAuthASService
+	var oauthGrantActivity *accessservice.OAuthGrantActivityWriter
+	if deps.OAuthASRepo != nil {
+		oauthAS = accessservice.NewOAuthASService(accessservice.OAuthASDeps{
+			Store:                    deps.OAuthASRepo,
+			Authority:                ssoService,
+			SSO:                      ssoService,
+			SSOStore:                 deps.SSORepo,
+			Credentials:              deps.OAuthCredentials,
+			CredentialVerifier:       credentialVerifier,
+			CredentialLookupPrefixes: crypto.GetLookupPrefixes,
+			Audit:                    deps.Audit,
+			Logger:                   deps.Logger,
+		})
+		oauthGrantActivity = accessservice.NewOAuthGrantActivityWriter(deps.OAuthASRepo, deps.Logger, time.Minute)
+	}
 	return accessApplication{
 		CredentialVerifier:   credentialVerifier,
 		ActivityWriter:       activityWriter,
@@ -91,5 +113,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 		ControlIdentity: accessservice.NewControlIdentityService(deps.ControlIdentityRepo, deps.SSORepo, accessservice.ControlIdentityConfig{
 			RuntimeConfig: deps.RuntimeConfig,
 		}),
+		OAuthAS:            oauthAS,
+		OAuthGrantActivity: oauthGrantActivity,
 	}
 }
