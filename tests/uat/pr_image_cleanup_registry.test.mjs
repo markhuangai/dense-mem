@@ -72,6 +72,8 @@ test("real OCI registry keeps a prerelease tag when its shared test alias is rep
   runDocker(["info"]);
   const port = await freePort();
   const container = runDocker(["run", "--rm", "-d", "-p", `127.0.0.1:${port}:5000`, "registry:2"]);
+  const temporary = await mkdtemp(join(tmpdir(), "dense-mem-pr-cleanup-"));
+  const previousConfig = process.env.REGCTL_CONFIG;
   try {
     const base = `http://127.0.0.1:${port}`;
     let ready = false;
@@ -108,18 +110,34 @@ test("real OCI registry keeps a prerelease tag when its shared test alias is rep
     await pushManifest(base, repository, "v2.6.4-rc.9", original);
     const retainedBefore = await readManifest(base, repository, "v2.6.4-rc.9");
 
-    const detachedLabels = { "org.opencontainers.image.version": "cleanup-42" };
-    const detachedConfig = await pushBlob(base, repository, Buffer.from(JSON.stringify({ architecture: "amd64", os: "linux", config: { Labels: detachedLabels }, rootfs: { type: "layers", diff_ids: [] } })));
-    const detached = { ...original, config: { ...original.config, digest: detachedConfig.digest, size: detachedConfig.size } };
-    await pushManifest(base, repository, "test-42", detached);
+    const binary = join(temporary, "regctl");
+    const configPath = join(temporary, "regctl.json");
+    const installer = fileURLToPath(new URL("../../.github/scripts/install-regctl.sh", import.meta.url));
+    execFileSync("bash", [installer, binary, configPath], { env: { ...process.env, GITHUB_ENV: "" }, timeout: 30000, stdio: "pipe" });
+    process.env.REGCTL_CONFIG = configPath;
+    const host = `127.0.0.1:${port}`;
+    execFileSync(binary, ["registry", "set", host, "--tls", "disabled"], { stdio: "pipe" });
+    const image = `${host}/${repository}`;
+    const registry = new RegistryClient({ image, binary });
+    const originalDigest = registry.head(`${image}:test-42`);
+    const detachedDigest = registry.detachTag(originalDigest, "test-42", "42-fixture");
 
     const retainedAfter = await readManifest(base, repository, "v2.6.4-rc.9");
     const testAfter = await readManifest(base, repository, "test-42");
+    assert.equal(registry.head(`${image}:v2.6.4-rc.9`), originalDigest);
+    assert.equal(registry.head(`${image}:test-42`), detachedDigest);
+    assert.notEqual(detachedDigest, originalDigest);
     assert.deepEqual(retainedAfter, retainedBefore);
     assert.notDeepEqual(testAfter.config.digest, original.config.digest);
     assert.equal(testAfter.layers[0].digest, original.layers[0].digest);
   } finally {
-    runDocker(["rm", "-f", container]);
+    if (previousConfig === undefined) delete process.env.REGCTL_CONFIG;
+    else process.env.REGCTL_CONFIG = previousConfig;
+    try {
+      runDocker(["rm", "-f", container]);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
   }
 });
 

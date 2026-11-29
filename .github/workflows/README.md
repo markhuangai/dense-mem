@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
-| Clean temporary images | `pr-image-cleanup-request.yml` records a manual request. `pr-image-cleanup.yml` consumes it and handles scheduled and PR-close cleanup. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages and verify run or PR ownership before deletion. |
+| Clean temporary images | `pr-image-cleanup-request.yml` records a manual request. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages and verify run or PR ownership before deletion. |
 | Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. |
 | Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. |
 | Publish documentation | Merge a checked documentation PR to `gh-pages`. | GitHub Pages builds and publishes the branch root. |
@@ -59,3 +59,19 @@ Production publishes the version tag. Demo publishes the same version with a
 `demo-` prefix. The second command replaces the former demo image workflow.
 
 For validation and staging procedures, see [Development And Testing](https://markhuangai.github.io/dense-mem/Development-And-Testing/) and the [Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/).
+
+## Clean PR preview images
+
+The latest merged PR keeps its `test-<PR>` image for retry until its production
+prerelease publishes, the workflow confirms no prerelease is needed, or a
+later PR merge into `main` contains its merge commit. A later PR can retire
+the older preview even if the newer rehearsal fails. A direct push leaves
+the older PR's retry window open. Cleanup defers a target while its preview
+publisher or prerelease workflow is active or its activity is unverified.
+
+Automatic runs process whole PRs within the 200-version budget. Subsequent
+scheduled runs reconsider deferred PRs. The Actions summary records the merge
+SHAs, release attempts, and actions behind each decision. For a read-only
+report, dispatch **Request PR image cleanup** from `main` with `dry_run=true`.
+A destructive manual request requires repository-admin permission and a batch
+within the same budget.

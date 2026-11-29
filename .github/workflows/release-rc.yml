@@ -191,15 +191,16 @@ jobs:
           needs.classify-release.outputs.should_release == 'false' ||
           (
             needs.prepare-prerelease.result == 'success' &&
-            needs.prepare-prerelease.outputs.should_publish == 'false'
+            needs.prepare-prerelease.outputs.should_publish == 'false' &&
+            needs.prepare-prerelease.outputs.tag != ''
           )
         )
       }}
     permissions: {}
     runs-on: ubuntu-latest
     steps:
-      - name: Record explicit no-release decision
-        run: echo "The release classifier selected no prerelease publication for this revision."
+      - name: Record confirmed no-release decision
+        run: echo "The release classifier or an existing stable tag establishes that no prerelease is needed."
 
   resolve-production-source:
     name: Resolve production image source
