@@ -121,7 +121,7 @@ func loadSubmissionKnownEvidenceFenceRow(
 		  AND ingest.status = 'completed'
 		  AND space.lifecycle_state = 'active'
 		  AND (space.kind = 'team_shared' OR dense_mem_space_allowed(space.id))
-		  AND fragment.space_generation = dense_mem_active_space_generation(fragment.team_id, fragment.space_id)
+		  AND fragment.space_generation = space.generation
 		  AND NOT EXISTS (
 		      SELECT 1
 		      FROM evidence_quarantines AS quarantine

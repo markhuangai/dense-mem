@@ -512,9 +512,11 @@ func recallSpacePredicate(column, teamID, spaceID, spaceKind string) string {
 		parsed, err := uuid.Parse(strings.TrimSpace(spaceID))
 		if err == nil {
 			literal := pq.QuoteLiteral(parsed.String())
+			// The space is already fixed to the literal, so the generation
+			// lookup is uncorrelated and runs once per statement.
 			return fmt.Sprintf(
-				" AND %s = %s::uuid AND %s = (SELECT generation FROM memory_spaces WHERE id = %s AND lifecycle_state = 'active')",
-				column, literal, generationColumn, column,
+				" AND %s = %s::uuid AND %s = (SELECT generation FROM memory_spaces WHERE id = %s::uuid AND lifecycle_state = 'active')",
+				column, literal, generationColumn, literal,
 			)
 		}
 		return " AND FALSE"
@@ -523,8 +525,9 @@ func recallSpacePredicate(column, teamID, spaceID, spaceKind string) string {
 		parsed, err := uuid.Parse(strings.TrimSpace(teamID))
 		if err == nil {
 			literal := pq.QuoteLiteral(parsed.String())
+			// Scalar subqueries over constant arguments run once per statement.
 			return fmt.Sprintf(
-				" AND %s = dense_mem_team_shared_space(%s::uuid) AND %s = dense_mem_team_shared_generation(%s::uuid)",
+				" AND %s = (SELECT dense_mem_team_shared_space(%s::uuid)) AND %s = (SELECT dense_mem_team_shared_generation(%s::uuid))",
 				column, literal, generationColumn, literal,
 			)
 		}

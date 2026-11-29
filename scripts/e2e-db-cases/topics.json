@@ -1212,6 +1212,13 @@
       "run": "^TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation$",
       "phase": "precheck",
       "source": "internal/topics/postgres/feature_storage_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicPolicyScopeEvaluatesOncePerStatement",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicPolicyScopeEvaluatesOncePerStatement$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     }
   ]
 }

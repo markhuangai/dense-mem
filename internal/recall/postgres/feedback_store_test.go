@@ -195,7 +195,7 @@ func TestFeedbackStoreGetAndPrune(t *testing.T) {
 		if found {
 			rows.AddRow(feedbackQueryRow()...)
 		}
-		mock.ExpectQuery(`(?s)FROM recall_feedback_events .*WHERE recall_id = \$1.*recall_feedback_events.space_generation = dense_mem_active_space_generation.*LIMIT 1`).WithArgs("rec_test").WillReturnRows(rows).RowsWillBeClosed()
+		mock.ExpectQuery(`(?s)FROM recall_feedback_events .*WHERE recall_id = \$1.*\(recall_feedback_events.team_id, recall_feedback_events.space_id, recall_feedback_events.space_generation\) IN \(.*FROM memory_spaces AS generation_scope WHERE generation_scope.lifecycle_state = 'active'\).*LIMIT 1`).WithArgs("rec_test").WillReturnRows(rows).RowsWillBeClosed()
 		mock.ExpectCommit()
 		got, err := store.Get(t.Context(), " rec_test ")
 		require.NoError(t, err)

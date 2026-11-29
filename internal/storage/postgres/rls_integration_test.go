@@ -556,3 +556,67 @@ func createTestCredential(t *testing.T, db *gorm.DB, teamID uuid.UUID, name stri
 	}
 	return id
 }
+
+// TestRLSContextSingleStatement verifies that every RLS helper installs its
+// whole transaction-local context in one statement, with unchanged values.
+func TestRLSContextSingleStatement(t *testing.T) {
+	db, cleanup := setupRLSTestDB(t)
+	defer cleanup()
+	statements := 0
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:count_rls_statements", func(*gorm.DB) { statements++ }))
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_rls_queries", func(*gorm.DB) { statements++ }))
+
+	teamID, profileID, spaceID := uuid.NewString(), uuid.NewString(), uuid.New()
+	ctx := requestctx.WithAllowedSpaces(context.Background(), []domain.MemorySpaceAccess{{ID: spaceID}})
+	type settings struct{ Team, Profile, Spaces, Owner, Mode, Role string }
+	read := func(tx *gorm.DB) settings {
+		t.Helper()
+		var current settings
+		require.NoError(t, tx.Raw(`SELECT current_setting('app.current_team_id', true), current_setting('app.current_profile_id', true),
+			current_setting('app.allowed_space_ids', true), COALESCE(current_setting('app.memory_owner_id', true), ''),
+			current_setting('app.tx_mode', true), COALESCE(current_setting('app.role', true), '')`).Row().
+			Scan(&current.Team, &current.Profile, &current.Spaces, &current.Owner, &current.Mode, &current.Role))
+		return current
+	}
+	rls := NewRLS()
+	cases := []struct {
+		name string
+		run  func(fn func(tx *gorm.DB) error) error
+		want settings
+	}{
+		{"team", func(fn func(*gorm.DB) error) error { return rls.WithTeamTx(ctx, db, teamID, fn) },
+			settings{teamID, teamID, spaceID.String(), "", "team", ""}},
+		{"profile", func(fn func(*gorm.DB) error) error { return rls.WithTeamProfileTx(ctx, db, teamID, profileID, fn) },
+			settings{teamID, profileID, spaceID.String(), "", "profile", ""}},
+		{"system", func(fn func(*gorm.DB) error) error { return rls.WithSystemTx(ctx, db, fn) },
+			settings{"", "", "", "", "system", "admin"}},
+		{"team read-only", func(fn func(*gorm.DB) error) error { return rls.WithTeamReadOnlyRepeatableTx(ctx, db, teamID, fn) },
+			settings{teamID, teamID, spaceID.String(), "", "team", ""}},
+		{"profile read-only", func(fn func(*gorm.DB) error) error {
+			return rls.WithTeamProfileReadOnlyRepeatableTx(ctx, db, teamID, profileID, fn)
+		}, settings{teamID, profileID, spaceID.String(), "", "profile", ""}},
+		{"system read-only", func(fn func(*gorm.DB) error) error { return rls.WithSystemReadOnlyRepeatableTx(ctx, db, fn) },
+			settings{"", "", "", "", "system", "admin"}},
+	}
+	for _, tc := range cases {
+		statements = 0
+		require.NoError(t, tc.run(func(tx *gorm.DB) error {
+			require.Equal(t, 1, statements, "%s: context setup must be one statement", tc.name)
+			require.Equal(t, tc.want, read(tx), tc.name)
+			return nil
+		}), tc.name)
+	}
+
+	require.NoError(t, rls.WithTeamProfileTx(ctx, db, teamID, profileID, func(tx *gorm.DB) error {
+		statements = 0
+		require.NoError(t, WithSystemModeInTx(ctx, tx, teamID, profileID, func(system *gorm.DB) error {
+			require.Equal(t, 1, statements, "system mode switch must be one statement")
+			require.Equal(t, settings{"", "", spaceID.String(), "", "system", ""}, read(system))
+			statements = 0
+			return nil
+		}))
+		require.Equal(t, 1, statements, "profile mode reset must be one statement")
+		require.Equal(t, settings{teamID, profileID, spaceID.String(), "", "profile", ""}, read(tx))
+		return nil
+	}))
+}

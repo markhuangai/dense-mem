@@ -682,6 +682,7 @@ type topicExplainNode struct {
 	Index       string             `json:"Index Name"`
 	Subplan     string             `json:"Subplan Name"`
 	Strategy    string             `json:"Strategy"`
+	Filter      string             `json:"Filter"`
 	Actual      float64            `json:"Actual Rows"`
 	ActualLoops float64            `json:"Actual Loops"`
 	Plans       []topicExplainNode `json:"Plans"`
@@ -748,4 +749,49 @@ func explainTopicStatement(t *testing.T, tx *gorm.DB, statement topicSQLStatemen
 	require.NoError(t, json.Unmarshal(raw, &plans))
 	require.Len(t, plans, 1)
 	return plans[0].Plan
+}
+
+// TestTopicPolicyScopeEvaluatesOncePerStatement verifies, as the NOBYPASSRLS
+// fixture role, that the rewritten Topic RLS policies resolve the caller's
+// team-shared space once per statement instead of calling the plpgsql space
+// helpers for every scanned row.
+func TestTopicPolicyScopeEvaluatesOncePerStatement(t *testing.T) {
+	f := newOrganizationFixture(t)
+	records := make([]topic.Record, 520)
+	for offset := range records {
+		records[offset] = testTopic(fmt.Sprintf("policyscope%04d", offset))
+	}
+	publishTopicQueryRecords(t, f, records)
+	require.NoError(t, f.admin.Exec(`VACUUM ANALYZE topic_record_heads,topics,memory_spaces`).Error)
+	helpers := []string{"dense_mem_team_shared_space", "dense_mem_active_space_generation", "dense_mem_team_shared_generation"}
+	for _, mode := range topicPlanCacheModes {
+		t.Run(mode, func(t *testing.T) {
+			require.NoError(t, f.store.withScope(t.Context(), f.team, true, func(tx *gorm.DB, _ scope) error {
+				setTopicPlanCacheMode(t, tx, mode)
+				for _, query := range []string{
+					`SELECT head.record_id FROM topic_record_heads AS head WHERE head.kind = 'topic'`,
+					`SELECT current.topic_id FROM topics AS current`,
+				} {
+					plan := explainTopicStatement(t, tx, topicSQLStatement{query: query})
+					require.True(t, plan.any(func(node topicExplainNode) bool {
+						return (node.Relation == "topic_record_heads" || node.Relation == "topics") && node.Actual >= float64(len(records))
+					}), "%s must scan every Topic row: %+v", query, plan)
+					require.True(t, plan.any(func(node topicExplainNode) bool { return node.Relation == "memory_spaces" }),
+						"%s must resolve the space through memory_spaces: %+v", query, plan)
+					require.False(t, plan.any(func(node topicExplainNode) bool {
+						return node.Relation == "memory_spaces" && node.ActualLoops > 1
+					}), "%s must read memory_spaces once per statement: %+v", query, plan)
+					require.False(t, plan.any(func(node topicExplainNode) bool {
+						for _, helper := range helpers {
+							if strings.Contains(node.Filter, helper) {
+								return true
+							}
+						}
+						return false
+					}), "%s must not call space helpers per row: %+v", query, plan)
+				}
+				return nil
+			}))
+		})
+	}
 }

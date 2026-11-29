@@ -282,6 +282,20 @@
       "run": "^TestEvidenceOnlyPostgresRepeatedCanonicalKeepsExactOccurrences$",
       "phase": "precheck",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
+    },
+    {
+      "id": "repository/TestKnownEvidenceFenceRejectsStaleAndRetiredGeneration",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestKnownEvidenceFenceRejectsStaleAndRetiredGeneration$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/space_generation_fence_integration_test.go"
+    },
+    {
+      "id": "repository/TestDuplicateCheckSpaceFenceMatchesLegacy",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestDuplicateCheckSpaceFenceMatchesLegacy$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/space_generation_fence_integration_test.go"
     }
   ]
 }
