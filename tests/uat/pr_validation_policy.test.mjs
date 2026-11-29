@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,9 @@ import policy from "../../.github/scripts/image-release-policy.cjs";
 import { actionStep, parseWorkflow } from "./workflow_helpers.mjs";
 
 const repository = "markhuangai/dense-mem";
+const agentsURL = new URL("../../AGENTS.md", import.meta.url);
+const designADRPath = "adr/0019-code-ownership-and-design-review.md";
+const designADRURL = new URL(`../../${designADRPath}`, import.meta.url);
 const head = "a".repeat(40);
 const pull = {
   number: 42,
@@ -18,8 +21,56 @@ const pull = {
   labels: [],
 };
 
+async function assertAcceptedDesignDecision(path) {
+  const adr = await readFile(path, "utf8");
+  assert.match(adr, /^- Status: Accepted$/m);
+  const decision = adr.split(/^## Decision[ \t]*\r?$/m)[1]?.split(/^#{1,2}[ \t]/m)[0];
+  const parts = decision?.match(/<!--[\s\S]*?(?:-->|$)|[^<]+|</g) ?? [];
+  assert.ok(parts.some((part) => !part.startsWith("<!--") && /[\p{L}\p{N}]/u.test(part)), "accepted ADR must contain a Decision");
+}
+
+test("repository guidance requires material, scoped, simple review findings", async (t) => {
+  const [agents, designADR] = await Promise.all([
+    readFile(agentsURL, "utf8"),
+    readFile(designADRURL, "utf8"),
+  ]);
+  const normalizedAgents = agents.replace(/\s+/g, " ");
+
+  assert.match(agents, /## Code Review Rules/);
+  assert.match(agents, /### Material supported defects and scope/);
+  assert.match(normalizedAgents, /concrete supported, reachable path/);
+  assert.match(normalizedAgents, /Do not report speculative hardening/);
+  assert.match(agents, /### Root cause and remedy/);
+  assert.match(normalizedAgents, /evidence of a symptom, not the presumed edit location/);
+  assert.match(normalizedAgents, /narrowest existing owner/);
+  assert.match(normalizedAgents, /Combine variants that share one root cause/);
+  assert.match(normalizedAgents, /simplest sufficient verified fix/);
+  assert.match(normalizedAgents, /request replanning/);
+  assert.match(normalizedAgents, /maintainer-approved waiver/);
+  assert.match(agents, /### Falsification/);
+  assert.match(normalizedAgents, /construct a concrete supported counterexample/);
+  assert.match(normalizedAgents, /reject hypothetical, pre-existing, unreachable, contradicted/);
+  assert.match(normalizedAgents, /semantic verifier\/reviewer behavior/);
+  await assertAcceptedDesignDecision(designADRURL);
+  assert.ok(agents.includes("](" + designADRPath + ")"));
+  const fixtureDir = await mkdtemp(join(tmpdir(), "dense-mem-review-adr-"));
+  t.after(() => rm(fixtureDir, { recursive: true }));
+  const fixture = join(fixtureDir, "design.md");
+  const section = /^## Decision[ \t]*\r?\n[\s\S]*?(?=^##[ \t])/m;
+  await writeFile(fixture, designADR.replace(section, "## Decision\n\nOwn each policy in one place.\n\n"));
+  await assertAcceptedDesignDecision(fixture);
+  for (const content of ["", "## Decision\n\n", "## Decision\n\n<!-- Pending decision -->\n\n"]) {
+    await writeFile(fixture, designADR.replace(section, content));
+    await assert.rejects(assertAcceptedDesignDecision(fixture), /must contain a Decision/);
+  }
+});
+
 test("CI workflow activates exactly one routing path without changing bootstrap behavior", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/ci-pr.yml", import.meta.url), "utf8");
+  assert.deepEqual(parseWorkflow(workflow).on.pull_request, {
+    branches: ["main"],
+    types: ["opened", "synchronize", "reopened", "ready_for_review"],
+  });
   const condition = workflow.split("  ci:\n")[1]?.split("    if: >-\n")[1]
     ?.split("    uses:")[0]?.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   assert.ok(condition);
