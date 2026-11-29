@@ -10,8 +10,10 @@ over-bound publication rolls back. Alias-only survivor revisions retain the
 accepted Assignment fingerprint and effective placement.
 
 The registered PostgreSQL cases include vector revision and scope fences,
-Community batch eligibility and stale-item isolation, and consolidation
-membership, hierarchy, and publication-bound regressions. They run through
+Community batch eligibility and stale-item isolation, consolidation
+membership, hierarchy, and publication-bound regressions, in-batch merge
+deferral, and Community hierarchy-conflict item outcomes, including the
+failed-persistence case. They run through
 the exact-source Development E2E PostgreSQL shards, not a local database
 fallback. Migrations use the offline backup and quiescence procedure in
 ADR 0021; interrupted backfills and concurrent index builds are resumable.

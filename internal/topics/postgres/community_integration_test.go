@@ -333,7 +333,18 @@ func (transport communityPlacementTransport) Complete(ctx context.Context, reque
 	return transport(ctx, request)
 }
 
-func testCommunityHierarchyRejectionDeferred(t *testing.T) {
+type communityHierarchyRejection struct {
+	f                 *ontologyFixture
+	parentID, childID string
+	calls             int32
+	progress          bool
+	err               error
+}
+
+// runCommunityHierarchyRejection proposes the declared parent under its own child in one
+// production batch, so that placement closes a cycle and is rejected by the hierarchy check.
+func runCommunityHierarchyRejection(t *testing.T, wrap func(*ontologyFixture) contract.CommunityRepository) communityHierarchyRejection {
+	t.Helper()
 	ctx := t.Context()
 	f := newOntologyFixture(t)
 	manager := f.actor(0, "manager")
@@ -365,38 +376,53 @@ func testCommunityHierarchyRejectionDeferred(t *testing.T) {
 		return modelprovider.StructuredResult{Content: `{"parent_id":"` + selected + `"}`}, nil
 	})
 	limits := maintenanceFixtureLimits()
+	var communities contract.CommunityRepository = f.store
+	if wrap != nil {
+		communities = wrap(f)
+	}
 	service := topics.NewMaintenanceService(topics.MaintenanceDependencies{
-		Repository: f.store, Config: maintenanceSettings(t, f), Communities: f.store,
+		Repository: f.store, Config: maintenanceSettings(t, f), Communities: communities,
 		Placement: topics.CommunityAssessor{Transport: transport, Limits: limits},
 		Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *topics.Service {
 			return topics.NewService(nil, assessment.NewProvider(nil, model, limits, int(capacity)))
 		},
 	})
 	progress, err := service.RunTurn(ctx)
-	require.True(t, progress)
-	require.ErrorIs(t, err, contract.ErrConflict)
-	require.EqualValues(t, 2, calls.Load())
-	var disposition, failure string
+	return communityHierarchyRejection{f: f, parentID: parent.ID, childID: child.ID, calls: calls.Load(), progress: progress, err: err}
+}
+
+func testCommunityHierarchyRejectionDeferred(t *testing.T) {
+	ctx := t.Context()
+	rejection := runCommunityHierarchyRejection(t, nil)
+	f, manager := rejection.f, rejection.f.actor(0, "manager")
+	require.True(t, rejection.progress)
+	require.NoError(t, rejection.err, "a durably recorded hierarchy conflict is an item outcome")
+	require.EqualValues(t, 2, rejection.calls)
+	var disposition, failure, runStatus, runFailure string
 	var deferred bool
-	require.NoError(t, f.admin.Raw(`SELECT outcome.status,batch.failure_code,work.ready_at>statement_timestamp()
+	require.NoError(t, f.admin.Raw(`SELECT outcome.status,COALESCE(batch.failure_code,''),run.status,COALESCE(run.failure_code,''),
+		work.ready_at>statement_timestamp()
 		FROM community_placement_outcomes AS outcome
 		JOIN topic_maintenance_batches AS batch ON batch.batch_id=outcome.operation_id
+		JOIN topic_maintenance_runs AS run ON run.run_id=batch.run_id
 		JOIN topic_maintenance_community_work AS work
 		  ON (work.team_id,work.shared_space_id,work.space_generation,work.topic_id)=(outcome.team_id,outcome.shared_space_id,outcome.space_generation,outcome.topic_id)
-		WHERE work.team_id=?::uuid AND work.topic_id=?::uuid`, f.team, parent.ID).
-		Row().Scan(&disposition, &failure, &deferred))
+		WHERE work.team_id=?::uuid AND work.topic_id=?::uuid`, f.team, rejection.parentID).
+		Row().Scan(&disposition, &failure, &runStatus, &runFailure, &deferred))
 	require.Equal(t, "failed", disposition)
-	require.Equal(t, "conflict", failure)
+	require.Empty(t, failure)
+	require.NotEqual(t, "incomplete", runStatus)
+	require.Empty(t, runFailure)
 	require.True(t, deferred)
-	failed, err := f.store.GetRecord(f.actor(1, "member"), f.team, parent.ID, 0)
+	failed, err := f.store.GetRecord(f.actor(1, "member"), f.team, rejection.parentID, 0)
 	require.NoError(t, err)
 	require.Equal(t, "failed", failed.CommunityPlacement)
 	require.Empty(t, failed.Definition.ParentID)
 
-	view, err := f.store.GetRecord(manager, f.team, child.ID, 0)
+	view, err := f.store.GetRecord(manager, f.team, rejection.childID, 0)
 	require.NoError(t, err)
-	require.Equal(t, parent.ID, view.CommunityParentID)
-	require.Equal(t, parent.ID, view.Definition.ParentID)
+	require.Equal(t, rejection.parentID, view.CommunityParentID)
+	require.Equal(t, rejection.parentID, view.Definition.ParentID)
 	status, err := f.store.MaintenanceStatus(ctx, time.Now())
 	require.NoError(t, err)
 	require.EqualValues(t, 1, status.Communities.Failed)
@@ -407,12 +433,57 @@ func testCommunityHierarchyRejectionDeferred(t *testing.T) {
 	failed.Definition.Description = "Updated database vocabulary"
 	_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{
 		OperationKey: "revise-after-placement-failure", Reason: "Update database vocabulary",
-		Edits: []contract.ManagementEdit{{Action: "define", RecordID: parent.ID, Kind: contract.Topic, ExpectedVersion: failed.EditVersion, Definition: failed.Definition}},
+		Edits: []contract.ManagementEdit{{Action: "define", RecordID: rejection.parentID, Kind: contract.Topic, ExpectedVersion: failed.EditVersion, Definition: failed.Definition}},
 	})
 	require.NoError(t, err)
-	current, err := f.store.GetRecord(manager, f.team, parent.ID, 0)
+	current, err := f.store.GetRecord(manager, f.team, rejection.parentID, 0)
 	require.NoError(t, err)
 	require.Empty(t, current.CommunityPlacement, "the failure belongs to the previous Topic revision")
+}
+
+// expiringCommunityLeaseStore expires an item's work-row lease just before its failed-outcome
+// re-persist. The publication fence checks only the batch-row lease, so that write fails with a
+// real ErrSourceStale before the outcome insert while the rest of the batch stays valid.
+type expiringCommunityLeaseStore struct {
+	*Store
+	admin   *gorm.DB
+	batchID string
+}
+
+func (s *expiringCommunityLeaseStore) CompleteCommunityItem(ctx context.Context, claim contract.MaintenanceClaim, input contract.CommunityInput, outcome contract.CommunityOutcome, failure string, now time.Time) error {
+	if failure == "community_hierarchy_conflict" {
+		s.batchID = claim.ID
+		if err := s.admin.Exec(`UPDATE topic_maintenance_community_work SET lease_until=clock_timestamp()-interval '1 second'
+			WHERE team_id=?::uuid AND topic_id=?::uuid AND work_id=?::uuid AND lease_batch_id=?::uuid`,
+			claim.TeamID, input.Topic.ID, input.WorkID, claim.ID).Error; err != nil {
+			return err
+		}
+	}
+	return s.Store.CompleteCommunityItem(ctx, claim, input, outcome, failure, now)
+}
+
+func TestCommunityHierarchyRejectionPersistenceFailureFailsBatch(t *testing.T) {
+	var wrapper *expiringCommunityLeaseStore
+	rejection := runCommunityHierarchyRejection(t, func(f *ontologyFixture) contract.CommunityRepository {
+		wrapper = &expiringCommunityLeaseStore{Store: f.store, admin: f.admin}
+		return wrapper
+	})
+	f := rejection.f
+	require.True(t, rejection.progress)
+	require.ErrorIs(t, rejection.err, contract.ErrConflict)
+	require.ErrorIs(t, rejection.err, contract.ErrSourceStale)
+	require.EqualValues(t, 2, rejection.calls)
+	require.NotEmpty(t, wrapper.batchID, "the hierarchy conflict must reach its failed-outcome re-persist")
+	var failure, runStatus string
+	require.NoError(t, f.admin.Raw(`SELECT batch.failure_code,run.status FROM topic_maintenance_batches AS batch
+		JOIN topic_maintenance_runs AS run ON run.run_id=batch.run_id WHERE batch.batch_id=?::uuid`, wrapper.batchID).
+		Row().Scan(&failure, &runStatus))
+	require.Equal(t, "conflict", failure, "an unrecorded conflict still fails the batch")
+	require.Equal(t, "incomplete", runStatus)
+	var failed int
+	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM community_placement_outcomes
+		WHERE team_id=?::uuid AND topic_id=?::uuid AND status='failed'`, f.team, rejection.parentID).Row().Scan(&failed))
+	require.Zero(t, failed)
 }
 
 func testCommunityStaleBatchPlacementRetried(t *testing.T) {
