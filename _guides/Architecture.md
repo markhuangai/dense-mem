@@ -81,4 +81,4 @@ Startup validates configuration, connects to a writable PostgreSQL primary, seri
 
 Handlers validate request shape and translate results. Application services orchestrate use cases and domain policy through ports. Adapters implement those ports and own infrastructure details such as SQL and driver-error translation. Capabilities expose narrow public contracts, and composition wires private implementations.
 
-The AI reviewer follows changed code from its callers to the decision owner and its adapters. It evaluates whether existing code or a maintained dependency can meet the requirement more simply. Build and behavioral checks still exercise the production boundaries. [Development And Testing]({{ '/Development-And-Testing/' | relative_url }})
+During pull request review, trace changed code through its callers, decision owner, and adapters. Check whether existing code or a maintained dependency can meet the requirement more simply. Build and behavioral checks exercise the production boundaries. [Development And Testing]({{ '/Development-And-Testing/' | relative_url }})
