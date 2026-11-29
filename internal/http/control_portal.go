@@ -233,6 +233,12 @@ func NewControlPortalServerWithServices(
 		api.POST("/sso/directory/connectors/:connectorId/status", identity.setDirectoryConnectorStatus)
 		api.POST("/sso/directory/connectors/:connectorId/groups/:groupId/adopt", identity.adoptDirectoryGroupTeam)
 	}
+	if telemetry.OAuth != nil {
+		oauth := &controlOAuthHandler{oauth: telemetry.OAuth}
+		api.GET("/oauth/status", oauth.status)
+		api.GET("/oauth/grants", oauth.listGrants)
+		api.DELETE("/oauth/grants/:grantId", oauth.revokeGrant)
+	}
 	if telemetry.ControlIdentity != nil {
 		api.GET("/sso/providers/:providerId/control-admin-groups", identity.listControlAdminGroups)
 		api.POST("/sso/providers/:providerId/control-admin-groups", identity.createControlAdminGroup)

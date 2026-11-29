@@ -105,7 +105,9 @@ curl -fsS http://127.0.0.1:8080/ready
 2. 打开用户门户 `http://127.0.0.1:8080/ui`。**Connect** 页面提供 MCP 连接信息；
    本地 MCP endpoint 是 `http://127.0.0.1:8080/mcp`。
 3. 按照 [MCP Clients](https://markhuangai.github.io/dense-mem/MCP-Clients/)
-   配置宿主客户端，再尝试 Remember、Recall 和 Trace 流程。
+   配置宿主客户端，再尝试 Remember、Recall 和 Trace 流程。设置
+   `MCP_PUBLIC_BASE_URL` 后，Claude Desktop 等支持 OAuth 的宿主可通过浏览器登录，
+   无需保存密钥；每个团队可使用一个 `/mcp/c/<name>` 连接。
 
 控制监听端口应保持私有。配置的托管模型 provider 可能接收 Evidence 和查询；
 如需让这些流量留在自己的基础设施内，请使用自行托管的 provider。外部记忆自动化

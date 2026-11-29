@@ -31,9 +31,17 @@ type CredentialLastUsedBatchRepository interface {
 // policies (app.current_profile_id / app.tx_mode) enforce tenant isolation
 // even if a caller ever reaches the repository without the service layer.
 type credentialRepository struct {
-	db       *gorm.DB
-	rls      storagepostgres.RLSHelper
-	deletion accesscontract.CredentialDeletionStore
+	db               *gorm.DB
+	rls              storagepostgres.RLSHelper
+	deletion         accesscontract.CredentialDeletionStore
+	oauthRevocations storagepostgres.OAuthGrantRevocationObserver
+}
+
+// WithOAuthGrantRevocationObserver reports built-in OAuth grants revoked by
+// key revocation or rotation after the lifecycle transaction commits.
+func (r *credentialRepository) WithOAuthGrantRevocationObserver(observer storagepostgres.OAuthGrantRevocationObserver) *credentialRepository {
+	r.oauthRevocations = observer
+	return r
 }
 
 // NewCredentialRepository creates a new API credential repository instance.
@@ -266,6 +274,7 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 	now := time.Now().UTC()
 	// Team-scoped revoke; UPDATE must satisfy api_keys_self_access.
 	var rowsAffected int64
+	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
 		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
@@ -291,12 +300,15 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 		`, now, teamID, id).Error; err != nil {
 			return err
 		}
-		return nil
+		var err error
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRevoked, now)
+		return err
 	})
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to revoke api credential for team: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	if rowsAffected > 0 {
 		if err := r.deactivateActorIfUnused(ctx, now, id); err != nil {
 			return 0, fmt.Errorf("failed to reconcile revoked api credential actor: %w", err)
@@ -436,6 +448,7 @@ func (r *credentialRepository) UpdateScopesForTeam(ctx context.Context, teamID, 
 func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time) (*domain.Credential, error) {
 	now := time.Now().UTC()
 	var credential *domain.Credential
+	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
 		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
@@ -458,6 +471,10 @@ func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uui
 			return nil
 		}
 		var err error
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRotated, now)
+		if err != nil {
+			return err
+		}
 		credential, err = queryHydratedCredential(tx, credentialByIDForTeamQuery, id, teamID)
 		if err != nil {
 			return err
@@ -470,6 +487,7 @@ func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uui
 	if err != nil {
 		return nil, fmt.Errorf("failed to rotate credential for credential: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	return credential, nil
 }
 

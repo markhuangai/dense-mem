@@ -23,6 +23,7 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 		portal:        deps.PortalSession,
 		appConfig:     deps.AppConfig,
 		privateMemory: deps.PrivateMemory,
+		oauthGrants:   deps.OAuthGrants,
 	}
 
 	if deps.SSOService != nil {
@@ -79,6 +80,11 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	api.POST("/team/credentials/:credentialId/rotate", credentialHandler.Rotate, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidate[dto.CreateCredentialRequest](httpmw.CreateCredentialBodyKey))
 	api.DELETE("/team/credentials/:credentialId", credentialHandler.Delete, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW)
 	api.GET("/recall", portal.recall.Handle, teamSvcMW, teamResolutionMW, httpmw.RequireScopes("read"))
+	if deps.OAuthGrants != nil {
+		// Read-only members may inspect and revoke their own grants.
+		api.GET("/oauth/grants", portal.listOAuthGrants, httpmw.RequireScopes("read"))
+		api.DELETE("/oauth/grants/:grantId", portal.revokeOAuthGrant, httpmw.RequireScopes("read"))
+	}
 	if deps.SSOService != nil {
 		api.POST("/sso/team", portal.switchSSOTeam, httpmw.RequireScopes("read"))
 		api.GET("/sso/credentials", portal.listSSOCredentials, httpmw.RequireScopes("read"))

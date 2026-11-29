@@ -1,6 +1,8 @@
 package http
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -8,8 +10,10 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
 const maximumControlSSOProviderRequestBytes = 128 * 1024
@@ -325,6 +329,120 @@ func toControlSSOGroupMapping(mapping *domain.SSOGroupMapping) controlSSOGroupMa
 		CreatedAt:  mapping.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:  mapping.UpdatedAt.Format(time.RFC3339),
 	}
+}
+
+// ControlPortalOAuthService is the operator subset of
+// accessservice.OAuthAuthorizationServer.
+type ControlPortalOAuthService interface {
+	Status(ctx context.Context) (accessservice.OAuthASStatus, error)
+	ListGrants(ctx context.Context, teamID *uuid.UUID, limit, offset int) ([]*domain.OAuthGrant, int64, error)
+	RevokeGrantAsOperator(ctx context.Context, grantID uuid.UUID, actor accessservice.OAuthAuditActor) error
+}
+
+type controlOAuthHandler struct {
+	oauth ControlPortalOAuthService
+}
+
+type controlOAuthStatusResponse struct {
+	AuthorityMode    string `json:"authority_mode"`
+	ReasonCode       string `json:"reason_code"`
+	MCPPublicBaseURL string `json:"mcp_public_base_url"`
+	SSOPublicBaseURL string `json:"sso_public_base_url"`
+	OriginsMatch     bool   `json:"origins_match"`
+	ActiveGrantCount int64  `json:"active_grant_count"`
+}
+
+type controlOAuthGrantResponse struct {
+	ID                 string   `json:"id"`
+	TeamID             string   `json:"team_id"`
+	TeamName           string   `json:"team_name"`
+	ClientID           string   `json:"client_id"`
+	ClientName         string   `json:"client_name"`
+	AuthSource         string   `json:"auth_source"`
+	SubjectDisplayName string   `json:"subject_display_name"`
+	Resource           string   `json:"resource"`
+	Scopes             []string `json:"scopes"`
+	CreatedAt          string   `json:"created_at"`
+	LastUsedAt         *string  `json:"last_used_at"`
+	ExpiresAt          string   `json:"expires_at"`
+}
+
+type controlOAuthGrantsResponse struct {
+	Grants []controlOAuthGrantResponse `json:"grants"`
+	Total  int64                       `json:"total"`
+}
+
+func (h *controlOAuthHandler) status(c *echo.Context) error {
+	status, err := h.oauth.Status(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	return c.JSON(200, map[string]any{"data": controlOAuthStatusResponse{
+		AuthorityMode:    status.AuthorityMode,
+		ReasonCode:       status.ReasonCode,
+		MCPPublicBaseURL: status.MCPPublicBaseURL,
+		SSOPublicBaseURL: status.SSOPublicBaseURL,
+		OriginsMatch:     status.OriginsMatch,
+		ActiveGrantCount: status.ActiveGrantCount,
+	}})
+}
+
+func (h *controlOAuthHandler) listGrants(c *echo.Context) error {
+	var teamID *uuid.UUID
+	if raw := strings.TrimSpace(c.QueryParam("team_id")); raw != "" {
+		parsed, err := parseControlUUID(raw, "team ID")
+		if err != nil {
+			return err
+		}
+		teamID = &parsed
+	}
+	limit, offset := controlPagination(c)
+	grants, total, err := h.oauth.ListGrants(c.Request().Context(), teamID, limit, offset)
+	if err != nil {
+		return err
+	}
+	items := make([]controlOAuthGrantResponse, 0, len(grants))
+	for _, grant := range grants {
+		if grant == nil {
+			continue
+		}
+		items = append(items, controlOAuthGrantResponse{
+			ID:                 grant.ID.String(),
+			TeamID:             grant.Subject.TeamID.String(),
+			TeamName:           grant.TeamName,
+			ClientID:           grant.ClientID,
+			ClientName:         grant.ClientName,
+			AuthSource:         grant.Subject.AuthSource,
+			SubjectDisplayName: grant.SubjectDisplayName,
+			Resource:           grant.Resource,
+			Scopes:             nonNilStrings(grant.Scopes),
+			CreatedAt:          grant.CreatedAt.UTC().Format(time.RFC3339),
+			LastUsedAt:         controlTimePtr(grant.LastUsedAt),
+			ExpiresAt:          grant.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return c.JSON(200, map[string]any{"data": controlOAuthGrantsResponse{Grants: items, Total: total}})
+}
+
+func (h *controlOAuthHandler) revokeGrant(c *echo.Context) error {
+	notFound := httperr.New(httperr.NOT_FOUND, "oauth grant not found")
+	grantID, err := uuid.Parse(strings.TrimSpace(c.Param("grantId")))
+	if err != nil || grantID == uuid.Nil {
+		return notFound
+	}
+	ctx := c.Request().Context()
+	err = h.oauth.RevokeGrantAsOperator(ctx, grantID, accessservice.OAuthAuditActor{
+		Role:          "control",
+		ClientIP:      c.RealIP(),
+		CorrelationID: httpmw.GetCorrelationID(ctx),
+	})
+	if errors.Is(err, accessservice.ErrOAuthGrantNotFound) {
+		return notFound
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(200, map[string]any{"data": map[string]any{"id": grantID.String(), "revoked": true}})
 }
 
 func controlSSOServiceError(err error) error {

@@ -99,6 +99,13 @@
       "run": "^TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity$",
       "phase": "precheck",
       "source": "cmd/internal/serverapp/runner_seed_integration_test.go"
+    },
+    {
+      "id": "server/TestOAuthASServerCompositionIntegration",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestOAuthASServerCompositionIntegration$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/oauth_as_integration_test.go"
     }
   ]
 }

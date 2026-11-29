@@ -35,7 +35,7 @@ const (
 	topicUpgradeV290           int64 = 20261124010004
 	topicUpgradeV291RC2        int64 = 20261126010001
 	topicUpgradeCleanupVersion int64 = 20261127010000
-	topicUpgradeTargetVersion  int64 = 20261128010001
+	topicUpgradeTargetVersion  int64 = 20261129010000
 )
 
 func TestRunUpAutomaticallyRecoversStoppedOntology(t *testing.T) {

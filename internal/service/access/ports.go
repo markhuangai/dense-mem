@@ -133,6 +133,48 @@ type SSOStore interface {
 	DeleteExpiredSessions(context.Context, time.Time) error
 }
 
+// OAuthASStore persists the built-in MCP OAuth authorization server (ADR 0024).
+// oauth_* tables use system-only forced RLS; every method runs inside one
+// system-mode transaction. Lookups return (nil, nil) when the row is absent.
+type OAuthASStore interface {
+	CreateDCRClient(context.Context, *domain.OAuthClient, int) error
+	UpsertCIMDClient(context.Context, *domain.OAuthClient) error
+	GetClient(context.Context, string) (*domain.OAuthClient, error)
+
+	CreateAuthRequest(context.Context, *domain.OAuthAuthRequest) error
+	GetAuthRequest(context.Context, string, string, time.Time) (*domain.OAuthAuthRequest, error)
+	SetAuthRequestCSRF(context.Context, string, string, string, time.Time) error
+	DeleteAuthRequest(context.Context, string, string, string, time.Time) (*domain.OAuthAuthRequest, error)
+	ConsumeAuthRequestForCode(context.Context, string, string, string, *domain.OAuthAuthorizationCode, time.Time) error
+
+	RedeemAuthorizationCode(context.Context, string, time.Time, func(domain.OAuthAuthorizationCode) error, OAuthTokenIssue) (*domain.OAuthGrant, error)
+	RotateRefreshToken(context.Context, string, time.Time, func(domain.OAuthGrant, domain.OAuthRefreshToken) error, OAuthTokenIssue) (*domain.OAuthGrant, error)
+	GetAccessTokenGrant(context.Context, string) (*domain.OAuthAccessToken, *domain.OAuthGrant, error)
+
+	RevokeAccessToken(context.Context, string, string, time.Time) (*domain.OAuthGrant, error)
+	RevokeGrantByRefreshToken(context.Context, string, string, string, time.Time) (*domain.OAuthGrant, error)
+	RevokeGrant(context.Context, uuid.UUID, string, time.Time) (*domain.OAuthGrant, error)
+	RevokeOwnedGrant(context.Context, domain.OAuthGrantOwnerFilter, uuid.UUID, string, time.Time) (*domain.OAuthGrant, error)
+
+	ListOwnedGrants(context.Context, domain.OAuthGrantOwnerFilter, time.Time) ([]*domain.OAuthGrant, error)
+	ListActiveGrants(context.Context, *uuid.UUID, int, int, time.Time) ([]*domain.OAuthGrant, int64, error)
+	CountActiveGrants(context.Context, time.Time) (int64, error)
+
+	TouchGrantsLastUsed(context.Context, []domain.OAuthGrantActivity) error
+	Prune(context.Context, time.Time) (domain.OAuthPruneResult, error)
+}
+
+// OAuthTokenIssue carries freshly minted token rows for an atomic code
+// redemption or refresh rotation. GrantID is used only for code redemption.
+// Scopes, when non-empty on refresh, durably narrow the grant's scopes.
+type OAuthTokenIssue struct {
+	GrantID        uuid.UUID
+	AccessToken    domain.OAuthAccessToken
+	RefreshToken   domain.OAuthRefreshToken
+	GrantExpiresAt time.Time
+	Scopes         []string
+}
+
 type ControlIdentityStore interface {
 	ListControlAdminGroups(context.Context, uuid.UUID) ([]*domain.ControlAdminGroup, error)
 	CreateControlAdminGroup(context.Context, *domain.ControlAdminGroup) error

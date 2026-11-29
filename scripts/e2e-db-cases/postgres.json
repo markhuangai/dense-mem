@@ -338,6 +338,20 @@
       "source": "internal/storage/postgres/client_integration_test.go"
     },
     {
+      "id": "postgres/TestOAuthAuthorizationServerMigrationCreatesSystemOnlyTables",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOAuthAuthorizationServerMigrationCreatesSystemOnlyTables$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/oauth_as_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestOAuthAuthorizationServerMigrationDownRefusesWhileClientsExist",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOAuthAuthorizationServerMigrationDownRefusesWhileClientsExist$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/oauth_as_migration_integration_test.go"
+    },
+    {
       "id": "postgres/TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS",
       "package": "./internal/storage/postgres",
       "run": "^TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS$",

@@ -115,7 +115,10 @@ run_playwright() {
   [[ -f "${ROOT_DIR}/web/package.json" ]] || fail "missing web package for Playwright"
   local diagnostics_attempt_id=""
   case "$SCENARIO" in
-    mcp_oauth) [[ -n "${DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID:-}" ]] || fail "OAuth Playwright handoff is missing" ;;
+    mcp_oauth)
+      [[ -n "${DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID:-}" && -n "${DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME:-}" && -n "${DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID:-}" ]] ||
+        fail "OAuth Playwright handoff is missing"
+      ;;
     synchronous_write)
       local fixture_file="${DENSE_MEM_E2E_DIAGNOSTICS_FIXTURE_FILE:-}"
       [[ -n "$fixture_file" && -f "$fixture_file" ]] || fail "diagnostics Playwright handoff is missing"
@@ -138,7 +141,7 @@ run_playwright() {
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
-    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts") ;;
+    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -179,7 +182,14 @@ case "$SCENARIO" in
       run_node_case tests/uat/entra_scim_e2e.mjs
     fi
     ;;
-  mcp_oauth) run_node_case tests/uat/oauth_mcp_e2e.mjs ;;
+  mcp_oauth)
+    # Raw OAuth secrets for the post-Playwright scan stay in a private file,
+    # never in the result handoff.
+    DENSE_MEM_E2E_OAUTH_SECRET_FILE="$(mktemp "${TMPDIR:-/tmp}/dense-mem-oauth-secrets.XXXXXX")"
+    export DENSE_MEM_E2E_OAUTH_SECRET_FILE
+    trap 'rm -f -- "$DENSE_MEM_E2E_OAUTH_SECRET_FILE"' EXIT
+    run_node_case tests/uat/oauth_mcp_e2e.mjs
+    ;;
   private_memory_erasure) run_node_case tests/uat/private_memory_erasure_e2e.mjs ;;
   synchronous_write)
     run_node_case tests/uat/synchronous_write/runner.mjs || fail "synchronous-write scenario failed"
@@ -212,12 +222,19 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
   result_file="${DENSE_MEM_E2E_RESULT_FILE:-/results/${SCENARIO}-result.json}"
   [[ -f "$result_file" ]] || fail "OAuth scenario result handoff is missing"
   DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID="$(parse_json_root_field second_team_id < "$result_file")" || fail "OAuth scenario did not produce the Playwright team handoff"
-  export DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID
+  DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME="$(parse_json_root_field second_team_name < "$result_file")" || fail "OAuth scenario did not produce the Playwright team name handoff"
+  DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID="$(parse_json_root_field third_team_id < "$result_file")" || fail "OAuth scenario did not produce the Playwright locked-team handoff"
+  export DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID
 fi
 
 case "$SCENARIO" in
   mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|full) run_playwright ;;
 esac
+
+if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then
+  # Rescan logs and persistence for Phase 2 and browser-produced secrets.
+  DENSE_MEM_E2E_OAUTH_FINAL_SECRET_SCAN=1 run_node_case tests/uat/oauth_mcp_e2e.mjs
+fi
 
 log "completed"
 printf '%s\n' "${SCENARIO} passed"

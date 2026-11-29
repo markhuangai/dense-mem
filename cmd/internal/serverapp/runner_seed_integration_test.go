@@ -110,12 +110,18 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
 	migrator := storagepostgres.NewMigratorWithDB(f.native.DB)
-	const validationVersion int64 = 20261128010001
+	const validationVersion int64 = 20261129010000
+	const forwardRecoveryVersion int64 = 20261128010001
 	require.Equal(t, validationVersion, seed.SchemaVersion)
+	// A seed has no built-in OAuth clients or grants, so that migration rolls
+	// back; the earlier projection migration still requires forward recovery.
+	require.NoError(t, migrator.RunDown(ctx))
 	require.ErrorContains(t, migrator.RunDown(ctx), "operation log filter projection migration requires forward recovery")
 	var applied bool
 	require.NoError(t, f.native.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
-	require.True(t, applied)
+	require.False(t, applied)
+	require.NoError(t, f.native.DB.QueryRowContext(ctx, "SELECT COALESCE(max(version_id),0) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied").Scan(&seed.SchemaVersion))
+	require.Equal(t, forwardRecoveryVersion, seed.SchemaVersion)
 	_, err = f.native.DB.ExecContext(ctx, "INSERT INTO operation_logs(severity,severity_rank,message) VALUES ('DEBUG',10,$1)", "seed-provider-credential-canary-782")
 	require.NoError(t, err)
 	config, err := pgx.ParseConfig(f.admin.Dialector.(*gormpostgres.Dialector).Config.DSN)
@@ -199,7 +205,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT current_database()").Scan(&restoredDatabase))
 	require.Equal(t, target, restoredDatabase)
 	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
-	require.True(t, applied, "the restored seed must retain the latest migration receipt")
+	require.False(t, applied, "the restored seed must require the supported startup migration")
 	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", storagepostgres.RelationalTopicCutoverVersion).Scan(&applied))
 	require.True(t, applied, "the restored seed must retain the cutover receipt")
 	require.NoError(t, storagepostgres.NewMigratorWithDB(restoredDB).RunUp(ctx))

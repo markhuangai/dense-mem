@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -18,8 +19,9 @@ import (
 // revocation, credential-linked audit, and private-memory retirement queueing.
 // The caller remains responsible for any post-commit actor reconciliation.
 type CredentialDeletionRepository struct {
-	db  *gorm.DB
-	rls storagepostgres.RLSHelper
+	db               *gorm.DB
+	rls              storagepostgres.RLSHelper
+	oauthRevocations storagepostgres.OAuthGrantRevocationObserver
 }
 
 var _ privacycontract.CredentialDeletionStore = (*CredentialDeletionRepository)(nil)
@@ -28,12 +30,20 @@ func NewCredentialDeletionRepository(db *gorm.DB, rls storagepostgres.RLSHelper)
 	return &CredentialDeletionRepository{db: db, rls: rls}
 }
 
+// WithOAuthGrantRevocationObserver reports built-in OAuth grants revoked by
+// credential retirement after the retirement transaction commits.
+func (r *CredentialDeletionRepository) WithOAuthGrantRevocationObserver(observer storagepostgres.OAuthGrantRevocationObserver) *CredentialDeletionRepository {
+	r.oauthRevocations = observer
+	return r
+}
+
 func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, teamID, id uuid.UUID, operationAt time.Time, auditInput *privacycontract.CredentialDeletionAuditInput) (int64, error) {
 	if r == nil || r.db == nil || r.rls == nil {
 		return 0, errors.New("credential deletion repository is unavailable")
 	}
 	now := operationAt
 	var rowsAffected int64
+	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
 		if err := storagepostgres.EnsureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
@@ -82,6 +92,11 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 		`, now, teamID, actorIdentityID).Error; err != nil {
 			return err
 		}
+		var err error
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx.WithContext(ctx), storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRetired, now)
+		if err != nil {
+			return err
+		}
 		if auditInput != nil {
 			if err := AppendCredentialDeletionAuditTx(ctx, tx, teamID, id, memorySpaceID, now, rateLimit, lastUsedAt, expiresAt, createdAt, revokedAt, *auditInput); err != nil {
 				return err
@@ -92,5 +107,6 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 	if err != nil {
 		return 0, fmt.Errorf("failed to delete api credential for team: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	return rowsAffected, nil
 }

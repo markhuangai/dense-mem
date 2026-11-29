@@ -115,6 +115,69 @@
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
+      "id": "repository/TestOAuthASAuthRequestBindingWithoutTeamForeignKey",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASAuthRequestBindingWithoutTeamForeignKey$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASClientRegistrationRevocationAndPrune",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASClientRegistrationRevocationAndPrune$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASCodeRedemptionReplayRevokesFamily",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASCodeRedemptionReplayRevokesFamily$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASConcurrentCodeRedemptionSucceedsOnce",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASConcurrentCodeRedemptionSucceedsOnce$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASLifecycleRevocationUnderForcedRLS",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASLifecycleRevocationUnderForcedRLS$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASOwnerFilteredGrantsIsolateOwners",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASOwnerFilteredGrantsIsolateOwners$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASRefreshRotationReplayRevokesFamily",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASRefreshRotationReplayRevokesFamily$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASSSOProviderDisableRevokesSSOGrants",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASSSOProviderDisableRevokesSSOGrants$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
+      "id": "repository/TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+    },
+    {
       "id": "repository/TestSSOListMappingsExcludesRetiredMappings",
       "package": "./internal/access/postgres",
       "run": "^TestSSOListMappingsExcludesRetiredMappings$",

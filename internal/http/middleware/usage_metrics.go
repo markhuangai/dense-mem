@@ -108,7 +108,7 @@ func recordTelemetryHTTPMetric(c *echo.Context, recorder httpcontract.HTTPMetric
 }
 
 func isMCPRoute(route string) bool {
-	return route == "/mcp" || strings.HasSuffix(strings.TrimSuffix(route, "/"), "/mcp")
+	return route == "/mcp" || strings.HasPrefix(route, "/mcp/") || strings.HasSuffix(strings.TrimSuffix(route, "/"), "/mcp")
 }
 
 func usageStatus(c *echo.Context, err error) int {

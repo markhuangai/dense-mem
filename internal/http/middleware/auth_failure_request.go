@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -98,6 +101,11 @@ func CaptureAuthFailureRequest(c *echo.Context, message string) *domain.Security
 		result.AuthScheme, credential = "client_secret", req.Form.Get("client_secret")
 		secrets = append(secrets, credential)
 	}
+	secrets = append(secrets, OAuthSecretValues(req.Form)...)
+	secrets = append(secrets, OAuthSecretValues(req.PostForm)...)
+	if req.URL != nil {
+		secrets = append(secrets, OAuthSecretValues(req.URL.Query())...)
+	}
 	for _, cookie := range req.Cookies() {
 		secrets = append(secrets, cookie.Value)
 		if result.AuthScheme == "missing" && (cookie.Name == accessservice.ControlSessionCookieName || cookie.Name == accessservice.SSOSessionCookieName || cookie.Name == accessservice.UserPortalSessionCookieName) {
@@ -145,6 +153,69 @@ func CaptureAuthFailureRequest(c *echo.Context, message string) *domain.Security
 	if result.HeaderCapture.Bytes > int64(domain.SecurityRequestHeaderLimit) {
 		result.Headers, result.HeaderCapture.State, result.HeaderCapture.Reason = nil, "unavailable", "size_limit"
 	}
+	result.Body, result.BodyCapture = captureAuthFailureBody(c)
+	secrets = append(secrets, OAuthSecretBodyValues(result.Body)...)
+	c.SetRequest(c.Request().WithContext(requestctx.WithAuthenticationSecrets(c.Request().Context(), uniqueSecrets(secrets)...)))
+	return result
+}
+
+// oauthSecretFields carry bearer material in OAuth protocol, consent, and
+// key-entry requests. Every value of every occurrence is protected.
+var oauthSecretFields = []string{"code", "code_verifier", "client_secret", "refresh_token", "token", "access_token", "team_key", "api_key", "csrf_token"}
+
+// OAuthSecretValues returns every non-empty value of the secret-bearing OAuth
+// fields in a form or query.
+func OAuthSecretValues(values url.Values) []string {
+	var secrets []string
+	for _, name := range oauthSecretFields {
+		for _, value := range values[name] {
+			if value != "" {
+				secrets = append(secrets, value)
+			}
+		}
+	}
+	return secrets
+}
+
+// OAuthSecretBodyValues extracts secret-bearing field values from a captured
+// form body or flat JSON object so the protected diagnostic never retains
+// them. Only top-level JSON fields are considered: OAuth and consent bodies
+// are flat, while nested MCP arguments such as "code" are user content.
+// JSON keys match case-insensitively because encoding/json binds case
+// variants such as "TEAM_KEY" to the same struct field.
+func OAuthSecretBodyValues(body string) []string {
+	if strings.TrimSpace(body) == "" {
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &object); err == nil {
+		var secrets []string
+		for key, raw := range object {
+			var text string
+			isSecret := slices.ContainsFunc(oauthSecretFields, func(field string) bool { return strings.EqualFold(field, key) })
+			if isSecret && json.Unmarshal(raw, &text) == nil && text != "" {
+				secrets = append(secrets, text)
+			}
+		}
+		return secrets
+	}
+	if json.Valid([]byte(body)) {
+		return nil
+	}
+	values, _ := url.ParseQuery(body)
+	return OAuthSecretValues(values)
+}
+
+// AddAuthenticationSecrets merges presented or minted secrets into the request
+// redaction set. requestctx.WithAuthenticationSecrets replaces the set, so
+// every transport registration must merge.
+func AddAuthenticationSecrets(c *echo.Context, secrets ...string) {
+	req := c.Request()
+	merged := append(requestctx.AuthenticationSecretsFromContext(req.Context()), secrets...)
+	c.SetRequest(req.WithContext(requestctx.WithAuthenticationSecrets(req.Context(), uniqueSecrets(merged)...)))
+}
+
+func uniqueSecrets(secrets []string) []string {
 	unique := make([]string, 0, len(secrets))
 	seen := make(map[string]bool, len(secrets))
 	for _, secret := range secrets {
@@ -153,9 +224,7 @@ func CaptureAuthFailureRequest(c *echo.Context, message string) *domain.Security
 			seen[secret] = true
 		}
 	}
-	c.SetRequest(req.WithContext(requestctx.WithAuthenticationSecrets(req.Context(), unique...)))
-	result.Body, result.BodyCapture = captureAuthFailureBody(c)
-	return result
+	return unique
 }
 
 func captureAuthFailureBody(c *echo.Context) (string, domain.SecurityRequestCapture) {

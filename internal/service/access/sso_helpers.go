@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
@@ -251,12 +252,34 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 	return groups, nil
 }
 
-func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provider domain.SSOProvider) (string, error) {
+// ssoClientCredentialsSecret returns the client secret used to refresh groups
+// without a user access token, or false when the provider is not configured
+// for it (no secret env, no groups scopes, or an empty secret value).
+func ssoClientCredentialsSecret(provider domain.SSOProvider) (string, bool) {
 	if provider.ClientSecretEnv == "" || len(provider.GroupsScopes) == 0 {
-		return "", ErrSSOGroupRefreshUnavailable
+		return "", false
 	}
 	secret := os.Getenv(provider.ClientSecretEnv)
 	if strings.TrimSpace(secret) == "" {
+		return "", false
+	}
+	return secret, true
+}
+
+// ssoBackgroundGroupRefreshConfigured reports whether HTTPSSOGroupResolver can
+// refresh a subject's groups without that user's access token. Otherwise an
+// expired claims-sourced entitlement can be renewed only by interactive login.
+func ssoBackgroundGroupRefreshConfigured(provider domain.SSOProvider) bool {
+	if strings.TrimSpace(provider.GroupsEndpoint) == "" {
+		return false
+	}
+	_, ok := ssoClientCredentialsSecret(provider)
+	return ok
+}
+
+func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provider domain.SSOProvider) (string, error) {
+	secret, ok := ssoClientCredentialsSecret(provider)
+	if !ok {
 		return "", ErrSSOGroupRefreshUnavailable
 	}
 	oidcProvider, err := oidc.NewProvider(ctx, provider.IssuerURL)
@@ -310,12 +333,21 @@ func hashMatches(raw, expectedHash string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expectedHash)) == 1
 }
 
+// maxSafeRedirectPathLength bounds post-login redirect paths, which include
+// OAuth consent returns such as /ui/oauth/authorize?request=<id>.
+const maxSafeRedirectPathLength = 2048
+
+// safeRedirectPath keeps post-login redirects same-origin. Browsers normalize
+// backslashes and strip control characters, so either can turn a relative path
+// into a scheme-relative redirect; both are rejected anywhere in the value.
 func safeRedirectPath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" ||
+		len(trimmed) > maxSafeRedirectPathLength ||
 		!strings.HasPrefix(trimmed, "/") ||
 		strings.HasPrefix(trimmed, "//") ||
-		strings.HasPrefix(trimmed, "/\\") {
+		strings.ContainsRune(trimmed, '\\') ||
+		strings.ContainsFunc(trimmed, unicode.IsControl) {
 		return "/ui"
 	}
 	return trimmed
