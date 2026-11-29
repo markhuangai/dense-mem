@@ -27,23 +27,60 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 	opCtx = contract.WithMaintenanceClaim(opCtx, claim)
 	opCtx = observability.WithExchangeScope(opCtx, observability.ExchangeScope{TeamID: claim.TeamID, RunID: claim.RunID, BatchID: claim.ID, OperationID: claim.ID})
 	opCtx, recorder := s.attachDiagnosticRecorder(opCtx)
+	// Per-pair events must survive cancellation so the Logs panel keeps the pair that was in flight.
+	logCtx := context.WithoutCancel(opCtx)
 	started := time.Now()
 	decisions, probabilities, itemErrors, err := s.assessTopicPairs(opCtx, claim, work.pairs, work.policy, accounting)
 	var failures []error
 	deferred := false
+	var mergedCount, recordedCount, deferredCount, reassessmentPendingCount, failedCount int
 	if err != nil {
 		failures = append(failures, err)
 	} else {
+		// A committed merge revises its survivor and retires its loser, so a later pair in this
+		// batch that touches either Topic is stale by construction. Such pairs are deferred and
+		// re-paired after the survivor is re-embedded; every other staleness still fails the batch.
+		mergedBy := map[string]contract.TopicConsolidationResult{}
 		for i, pair := range work.pairs {
 			if itemErrors[i] != nil {
 				failures = append(failures, itemErrors[i])
+				failedCount++
+				if s.deps.Logger != nil {
+					s.deps.Logger.Log(logCtx, slog.LevelWarn, "topic_dedup.merge_rejected", "team_id", claim.TeamID, "space_id", claim.SpaceID,
+						"space_generation", claim.Generation, "run_id", claim.RunID, "batch_id", claim.ID,
+						"stage", "topic_dedup_merge", "left_topic_id", pair.Left.ID, "left_topic_version", pair.Left.Version,
+						"right_topic_id", pair.Right.ID, "right_topic_version", pair.Right.Version, "similarity_score", pair.Similarity,
+						"reason", maintenanceDiagnosticError(itemErrors[i]), "error", itemErrors[i])
+				}
 				continue
 			}
 			if err := opCtx.Err(); err != nil {
 				failures = append(failures, errors.Join(err, context.Cause(opCtx)))
 				break
 			}
+			superseding, touched := mergedBy[pair.Left.ID]
+			if !touched {
+				superseding, touched = mergedBy[pair.Right.ID]
+			}
+			if touched {
+				deferred = true
+				deferredCount++
+				if s.deps.Logger != nil {
+					s.deps.Logger.Log(logCtx, slog.LevelInfo, "topic_dedup.merge_deferred", "team_id", claim.TeamID, "space_id", claim.SpaceID,
+						"space_generation", claim.Generation, "run_id", claim.RunID, "batch_id", claim.ID,
+						"stage", "topic_dedup_merge", "left_topic_id", pair.Left.ID, "left_topic_version", pair.Left.Version,
+						"right_topic_id", pair.Right.ID, "right_topic_version", pair.Right.Version, "similarity_score", pair.Similarity,
+						"equivalent", decisions[i], "decision_probability", probabilities[i], "reason", "merged_in_batch",
+						"superseding_survivor_topic_id", superseding.SurvivorID, "superseding_retired_topic_id", superseding.RetiredID)
+				}
+				continue
+			}
 			result, pairErr := s.deps.Consolidation.CompleteTopicConsolidationPair(opCtx, claim, pair, decisions[i])
+			// Read the merge signal before the fallback below: a refused merge still reports its pair IDs.
+			committed := pairErr == nil && result.RetiredID != ""
+			if committed {
+				mergedBy[result.SurvivorID], mergedBy[result.RetiredID] = result, result
+			}
 			reason := ""
 			if pairErr == nil && result.ReassessmentRequired {
 				deferred = true
@@ -57,14 +94,25 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 				failures = append(failures, pairErr)
 				reason = maintenanceDiagnosticError(pairErr)
 			}
+			switch {
+			case pairErr != nil:
+				failedCount++
+			case committed:
+				mergedCount++
+			case reason == "membership_reassessment_pending":
+				reassessmentPendingCount++
+			default:
+				recordedCount++
+			}
 			if s.deps.Logger != nil {
 				level, event := slog.LevelInfo, "topic_dedup.merge_committed"
 				if !decisions[i] || reason != "" {
 					level, event = slog.LevelWarn, "topic_dedup.merge_rejected"
 				}
-				s.deps.Logger.Log(opCtx, level, event, "team_id", claim.TeamID, "space_id", claim.SpaceID,
+				s.deps.Logger.Log(logCtx, level, event, "team_id", claim.TeamID, "space_id", claim.SpaceID,
 					"space_generation", claim.Generation, "run_id", claim.RunID, "batch_id", claim.ID,
-					"stage", "topic_dedup_merge", "left_topic_id", pair.Left.ID, "right_topic_id", pair.Right.ID,
+					"stage", "topic_dedup_merge", "left_topic_id", pair.Left.ID, "left_topic_version", pair.Left.Version,
+					"right_topic_id", pair.Right.ID, "right_topic_version", pair.Right.Version,
 					"survivor_topic_id", result.SurvivorID, "retired_topic_id", result.RetiredID,
 					"similarity_score", pair.Similarity, "decision_probability", probabilities[i],
 					"reassigned_memberships", result.MovedMemberships, "retired_memberships", result.RetiredMemberships,
@@ -75,7 +123,8 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer finishCancel()
 	combined := errors.Join(failures...)
-	combined = errors.Join(combined, s.deps.Consolidation.FinishTopicConsolidation(finishCtx, claim, combined == nil && !deferred))
+	completed := combined == nil && !deferred
+	combined = errors.Join(combined, s.deps.Consolidation.FinishTopicConsolidation(finishCtx, claim, completed))
 	failure := ""
 	if combined != nil {
 		failure = maintenanceDiagnosticError(combined)
@@ -92,8 +141,11 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 		if combined != nil {
 			level = slog.LevelError
 		}
+		unprocessedCount := len(work.pairs) - mergedCount - recordedCount - deferredCount - reassessmentPendingCount - failedCount
 		s.deps.Logger.Log(finishCtx, level, "topic_dedup.batch_completed", "team_id", claim.TeamID, "run_id", claim.RunID,
-			"batch_id", claim.ID, "stage", "topic_consolidation", "pair_count", len(work.pairs), "failure_code", failure,
+			"batch_id", claim.ID, "stage", "topic_consolidation", "pair_count", len(work.pairs), "merged_count", mergedCount,
+			"recorded_count", recordedCount, "deferred_count", deferredCount, "reassessment_pending_count", reassessmentPendingCount,
+			"failed_count", failedCount, "unprocessed_count", unprocessedCount, "seeds_pending", !completed, "failure_code", failure,
 			"duration_ms", time.Since(started).Milliseconds(), "error", s.protectedDiagnosticErrorText(finishCtx, combined))
 	}
 	if combined != nil {

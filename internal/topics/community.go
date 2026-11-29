@@ -381,7 +381,7 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 	defer finishCancel()
 	var failures []error
 	hasOtherFailure := false
-	committed := 0
+	committed, rejectedCount := 0, 0
 	if batchErr != nil {
 		failures = append(failures, batchErr)
 		hasOtherFailure = true
@@ -398,12 +398,19 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 				failure = maintenanceDiagnosticError(itemErr)
 				outcome.Status, outcome.ParentID = "failed", ""
 			}
+			rejected := false
+			var proposedParent []any
 			persistErr := repository.CompleteCommunityItem(finishCtx, claim, input, outcome, failure, s.deps.Now())
 			if errors.Is(persistErr, contract.ErrConflict) && !errors.Is(persistErr, contract.ErrSourceStale) {
+				// Only a proposed parent reaches the hierarchy check, so capture it before it is cleared.
+				providerOK := itemErr == nil
+				proposedParent = []any{"proposed_parent_topic_id", outcome.ParentID, "proposed_parent_topic_version", communityCandidateVersion(input, outcome.ParentID)}
 				itemErr = errors.Join(itemErr, persistErr)
 				failure = "community_hierarchy_conflict"
 				outcome.Status, outcome.ParentID = "failed", ""
 				persistErr = repository.CompleteCommunityItem(finishCtx, claim, input, outcome, failure, s.deps.Now())
+				// A durably recorded failed outcome is an item result, not a batch failure.
+				rejected = providerOK && persistErr == nil
 			}
 			if errors.Is(persistErr, contract.ErrSourceStale) {
 				failure = "stale_input"
@@ -411,13 +418,18 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 			if itemErr == nil && persistErr == nil {
 				committed++
 			} else {
-				failures = append(failures, errors.Join(itemErr, persistErr))
-				hasOtherFailure = hasOtherFailure || itemErr != nil || !errors.Is(persistErr, contract.ErrSourceStale)
+				if rejected {
+					rejectedCount++
+				} else {
+					failures = append(failures, errors.Join(itemErr, persistErr))
+					hasOtherFailure = hasOtherFailure || itemErr != nil || !errors.Is(persistErr, contract.ErrSourceStale)
+				}
 				if s.deps.Logger != nil {
-					s.deps.Logger.WarnContext(finishCtx, "community_placement.item_rejected", "team_id", claim.TeamID,
+					s.deps.Logger.WarnContext(finishCtx, "community_placement.item_rejected", append([]any{"team_id", claim.TeamID,
 						"space_id", claim.SpaceID, "space_generation", claim.Generation, "run_id", claim.RunID,
 						"batch_id", claim.ID, "topic_id", input.Topic.ID, "parent_topic_id", outcome.ParentID,
-						"reason", failure, "error", errors.Join(itemErr, persistErr))
+						"method", outcome.Method, "assessment_id", outcome.AssessmentID,
+						"reason", failure, "error", errors.Join(itemErr, persistErr)}, proposedParent...)...)
 				}
 			}
 			if s.deps.Logger != nil {
@@ -429,11 +441,12 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 				if itemErr != nil || persistErr != nil {
 					level = slog.LevelWarn
 				}
-				s.deps.Logger.Log(finishCtx, level, "community_placement.outcome", "team_id", claim.TeamID,
+				s.deps.Logger.Log(finishCtx, level, "community_placement.outcome", append([]any{"team_id", claim.TeamID,
 					"space_id", claim.SpaceID, "space_generation", claim.Generation, "run_id", claim.RunID,
 					"job_id", claim.ID, "batch_id", claim.ID, "stage", "community_placement", "topic_id", input.Topic.ID,
 					"topic_version", input.Topic.Version, "parent_topic_id", outcome.ParentID, "method", outcome.Method,
-					"assessment_id", outcome.AssessmentID, "status", status, "failure_code", failure, "error", errors.Join(itemErr, persistErr))
+					"assessment_id", outcome.AssessmentID, "status", status, "failure_code", failure, "error", errors.Join(itemErr, persistErr)},
+					proposedParent...)...)
 			}
 		}
 	}
@@ -460,11 +473,20 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 		s.deps.Logger.Log(finishCtx, level, "community_placement.batch_completed", "team_id", claim.TeamID,
 			"space_id", claim.SpaceID, "space_generation", claim.Generation, "run_id", claim.RunID, "batch_id", claim.ID,
 			"stage", "community_placement", "claimed_count", len(work.communities), "committed_count", committed,
-			"failure_code", failure, "duration_ms", time.Since(started).Milliseconds(), "error", combined)
+			"rejected_count", rejectedCount, "failure_code", failure, "duration_ms", time.Since(started).Milliseconds(), "error", combined)
 	}
 	if combined != nil {
 		s.recordFailureDiagnostics(ctx, claim, "community_placement", contract.OrganizationResult{FailureCode: failure}, failure, combined, recorder)
 		return wrapMaintenanceTurnError(claim.RunID, claim.ID, claim.TeamID, "community_placement", combined)
 	}
 	return nil
+}
+
+func communityCandidateVersion(input contract.CommunityInput, id string) int64 {
+	for _, candidate := range input.Candidates {
+		if candidate.ID == id {
+			return candidate.Version
+		}
+	}
+	return 0
 }
