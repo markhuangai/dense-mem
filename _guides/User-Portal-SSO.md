@@ -90,6 +90,13 @@ Dense-Mem matches the token subject through the provider's configured identity
 claim and requires an existing active SSO identity and team membership. It does
 not auto-provision from an MCP token and never stores the token.
 
+Enabling **OAuth protected resource** on any enabled provider makes that
+customer IdP the MCP OAuth authority and turns off built-in MCP sign-in. An
+invalid protected-resource provider makes discovery fail closed. See
+[MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
+In built-in mode, the consent page offers the enabled login providers for
+[SSO sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
+
 Group mappings connect provider group values to Dense-Mem teams:
 
 | Mapping field | Meaning |

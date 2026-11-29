@@ -411,7 +411,11 @@ MCP execution failures carry `isError: true` and bounded structured data/text. J
 | `/mcp`, `/teams/{team_id}/mcp` | Streamable HTTP MCP, with API-key or configured OAuth bearer authentication. |
 | `/.well-known/oauth-protected-resource/mcp` | Configured unscoped protected-resource discovery. |
 | `/.well-known/oauth-protected-resource/teams/{team_id}/mcp` | Configured team resource discovery. |
+| `/mcp/c/{alias}`, `/.well-known/oauth-protected-resource/mcp/c/{alias}` | Named MCP connection and its resource discovery. `alias` matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. |
+| `/.well-known/oauth-authorization-server` | Built-in RFC 8414 authorization-server metadata. |
+| `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | Built-in dynamic registration, authorization, token, and revocation endpoints. They return raw RFC JSON, not the `{"data": ...}` envelope. |
+| `/oauth/requests/{request_id}` and its sub-routes | First-party browser consent for a pending authorization. |
 | `/ui/api/*` | First-party browser interfaces. |
 | `/control/api/*` | Separate private administration interfaces. |
 
-There is no generic public REST memory API. Portal route details belong to their feature pages; authentication, OAuth challenges, and CSRF belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
+There is no generic public REST memory API. Portal route details belong to their feature pages; authentication, OAuth challenges, and CSRF belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}). The pending application change introduces the named-connection and built-in authorization-server routes. Authorization-server routes respond only in built-in mode; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}) and [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).

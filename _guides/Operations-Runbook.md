@@ -206,6 +206,33 @@ Inspect the exact private target, operation state, active generation, and applic
 
 Erasure includes raw intake, extraction checkpoints, retained memory, dependent projections, and applicable migration copies. Unaffected spaces remain separate. Owner-facing requests and polling are in [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
+## MCP OAuth Connections
+
+The pending application change introduces these controls; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+
+| Control portal location | Purpose |
+| --- | --- |
+| **Settings → SSO runtime** | OAuth status: authority mode and reason, MCP and SSO public base URLs, whether their origins match, and the active grant count. |
+| **Identity & access → OAuth connections** | Active grants by team, client, sign-in source, subject, resource, scopes, and timestamps. **Revoke** asks for confirmation and is audited. |
+
+| Private control route | Purpose |
+| --- | --- |
+| `GET /control/api/oauth/status` | Resolved authority and origin check. |
+| `GET /control/api/oauth/grants` | Active grants; optional `team_id`, `limit`, and `offset`. |
+| `DELETE /control/api/oauth/grants/{grantId}` | Revoke a grant and its tokens. |
+
+Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. `origins_match=false` blocks SSO consent; team-API-key consent still works.
+
+### Leaked OAuth Token Or Key
+
+1. Record the UTC window, correlation IDs, and suspected team, client, and grant. Find the grant in **OAuth connections**.
+2. For a leaked `dmoa_` or `dmor_` token, revoke its grant. This ends the access and refresh tokens together: the next MCP call returns `401`, and a refresh attempt fails with `invalid_grant`. If a rotated refresh token was replayed, Dense-Mem has already revoked the family; confirm `reason_code=refresh_replayed`.
+3. For a leaked team API key, rotate or revoke the credential as described in [Portals And API Keys]({{ '/Portals-And-API-Keys/#create-and-rotate' | relative_url }}). The same transaction revokes every grant approved with that key. Reconnect legitimate hosts with the new key.
+4. For a compromised SSO account, disable the identity, mapping, entitlement, or provider. Affected grants fail on the next call or refresh. Disabling the provider revokes its grants. Revoke any remaining grants for that subject explicitly.
+5. Verify: the old token returns `401`, `stage=oauth_revoke` records the `revocation_reason`, and the audit log contains the revocation or key change. Connections that use another grant and an unaffected key or membership continue to work.
+
+Diagnostic fields and reason codes are in [Telemetry]({{ '/Telemetry/#mcp-oauth-diagnostics' | relative_url }}).
+
 ## Backup
 
 Use a PostgreSQL backup/PITR policy matching durability requirements. For a logical backup of the bundled stack:
