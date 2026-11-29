@@ -33,7 +33,8 @@ Compose forwards a selected set of environment variables. Use a deployment overr
 | `AI_VERIFIER_MODEL` | Explicit assessment model. |
 | `CONTROL_PORTAL_TOKEN` | Control access in the bundled setup. |
 
-Review the matching [environment example](https://github.com/markhuangai/dense-mem/blob/152448a4c4c4192a7492ad3ae2ca311fcb82851a/examples/.env.example). Keep credentials private.
+Use the environment example from the same release as your image. The
+[application source example at revision `6d433352`](https://github.com/markhuangai/dense-mem/blob/6d4333523b2f650e9b900e350ea4e37e3c27ac75/examples/.env.example) shows the updated settings. Keep credentials private.
 
 ## Listeners
 
@@ -51,14 +52,15 @@ Review the matching [environment example](https://github.com/markhuangai/dense-m
 | --- | --- | --- |
 | `POSTGRES_DSN` | Empty | Full DSN; otherwise construct from components. |
 | `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Required for component configuration | Connection components. |
-| `POSTGRES_PORT` | `5432` | Database port. |
+| `POSTGRES_PORT` | `5432` | Database connection port. Expert Compose uses it as the PostgreSQL host port on loopback. |
 | `POSTGRES_SSLMODE` | `disable` | Driver TLS mode; configure for deployment. |
 | `POSTGRES_MAX_OPEN_CONNS` | `25` | Per-process pool bound. |
 | `POSTGRES_MAX_IDLE_CONNS` | `10` | Idle pool target. |
 | `POSTGRES_CONN_MAX_LIFETIME_SECONDS` | `1800` | Connection lifetime. |
 | `POSTGRES_MIGRATION_TIMEOUT_SECONDS` | `0` | No overall migration deadline; positive values are limited to 86400 seconds. Shutdown still cancels. |
 | `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `200` | Positive slow-query threshold. |
-| `POSTGRES_HOST_PORT` | `15432` in evaluation Compose | Evaluation-only published port. |
+
+Base Compose keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
 
 Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
 
