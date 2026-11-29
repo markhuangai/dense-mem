@@ -24,7 +24,8 @@ settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY`, and
 
 The base example supplies OpenAI embedding defaults. Change the embedding
 endpoint, model, and dimensions together when selecting another provider.
-Chat models use `AI_VERIFIER_MODEL`, with optional Remember/conflict overrides.
+Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
+ingestion.
 The [Configuration](https://markhuangai.github.io/dense-mem/Configuration/)
 page owns setting meanings and bounds, including optional typed decisions.
 
