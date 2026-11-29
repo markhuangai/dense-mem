@@ -29,7 +29,6 @@ const oauthTestIssuer = "https://memory.example.test/base"
 
 // fakeOAuthAS records transport inputs and returns canned service results.
 type fakeOAuthAS struct {
-	mu        sync.Mutex
 	authority domain.OAuthAuthority
 
 	registerBody []byte
