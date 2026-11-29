@@ -692,7 +692,8 @@ async function assertConsentRejections(client, keyA) {
   expectOAuthLog(denied, "oauth_consent_deny", null, "consent deny", "INFO");
   const consumed = await consentRequest("GET", unknown, "");
   assert(consumed.status === 400 && apiError(consumed).code === "VALIDATION_ERROR", "denied authorization request remained usable");
-  expectOAuthLog(consumed, "oauth_consent_auth", "request_expired", "denied authorization request reuse");
+  // Deny deletes the pending request, so its hash no longer resolves.
+  expectOAuthLog(consumed, "oauth_consent_auth", "request_unknown", "denied authorization request reuse");
 
   const notEntitled = await startConsent(client, teamResource(thirdTeam.id));
   const anonymous = await consentRequest("GET", notEntitled, "/sso", undefined, { Cookie: `dense_mem_oauth_browser=${notEntitled.browser}` });
