@@ -7,14 +7,34 @@ import (
 
 	"github.com/google/uuid"
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
+	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
 
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
+	organization "github.com/markhuangai/dense-mem/internal/topics"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func maintenanceFixtureLimits() assessor.SemanticAssessmentLimits {
+	limits := assessor.DefaultSemanticAssessmentLimits()
+	limits.MaxOutputTokens = 4096
+	return limits
+}
+
+func drainMaintenance(t *testing.T, service *organization.MaintenanceService) {
+	t.Helper()
+	for range 30 {
+		progress, err := service.RunTurn(context.Background())
+		require.NoError(t, err)
+		if !progress {
+			return
+		}
+	}
+	t.Fatal("maintenance failed to quiesce within bounded turns")
+}
 
 func maintenanceOtherTeam(t *testing.T, parent *ontologyFixture) *ontologyFixture {
 	t.Helper()

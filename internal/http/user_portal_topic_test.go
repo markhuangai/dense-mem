@@ -60,7 +60,8 @@ func TestOntologyManagementHTTPClosedInputsAndPermissions(t *testing.T) {
 				require.True(t, diagnostics[0].Management)
 				require.ErrorIs(t, diagnostics[0].Failure, contract.ErrUnauthorized)
 				require.Equal(t, "null", string(diagnostics[0].Input))
-				require.Empty(t, diagnostics[0].DraftID)
+				require.Nil(t, diagnostics[0].Publication)
+				require.Nil(t, diagnostics[0].Result)
 			}
 		})
 	}

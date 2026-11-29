@@ -356,12 +356,6 @@ func TestOntologyMaintenanceCommandAuditIsAtomic(t *testing.T) {
 	require.Equal(t, 2, audits, "both accepted requests retain their audit entry and one idempotent command result")
 }
 
-func maintenanceFixtureLimits() assessor.SemanticAssessmentLimits {
-	limits := assessor.DefaultSemanticAssessmentLimits()
-	limits.MaxOutputTokens = 4096
-	return limits
-}
-
 func TestOntologyMaintenanceProviderFailureReleasesCapacity(t *testing.T) {
 	for _, mode := range []string{"throttled", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
@@ -481,18 +475,6 @@ func TestOntologyMaintenanceDirectOrganizationRejectsMissingContext(t *testing.T
 		require.Equal(t, "configuration_invalid", code)
 		require.Equal(t, before, f.canonicalSnapshot(t))
 	})
-}
-
-func drainMaintenance(t *testing.T, service *organization.MaintenanceService) {
-	t.Helper()
-	for range 30 {
-		progress, err := service.RunTurn(context.Background())
-		require.NoError(t, err)
-		if !progress {
-			return
-		}
-	}
-	t.Fatal("maintenance failed to quiesce within bounded turns")
 }
 
 func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
