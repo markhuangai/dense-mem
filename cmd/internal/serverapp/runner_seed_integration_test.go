@@ -110,9 +110,18 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
 	migrator := storagepostgres.NewMigratorWithDB(f.native.DB)
-	const validationVersion int64 = 20261129020002
+	const validationVersion int64 = 20261129020003
 	require.Equal(t, validationVersion, seed.SchemaVersion)
-	require.ErrorContains(t, migrator.RunDown(ctx), "operation log filter projection migration requires forward recovery")
+	// Reversible migrations above the operation-log filter projections roll
+	// back one per call; rollback of a seed stops at that irreversible one.
+	var downErr error
+	for range 20 {
+		if downErr = migrator.RunDown(ctx); downErr != nil {
+			break
+		}
+	}
+	require.ErrorContains(t, downErr, "operation log filter projection migration requires forward recovery")
+	require.NoError(t, migrator.RunUp(ctx))
 	var applied bool
 	require.NoError(t, f.native.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
 	require.True(t, applied)
