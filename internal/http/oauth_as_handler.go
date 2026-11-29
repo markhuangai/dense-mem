@@ -645,9 +645,8 @@ func (h *oauthASHandler) logInternalError(c *echo.Context, stage string, err err
 		httpcontract.String("reason_code", "internal_error"))
 }
 
+// nonNilStrings copies values for a JSON response, always as an array: an
+// empty input, nil or not, encodes as [] rather than null.
 func nonNilStrings(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return append([]string(nil), values...)
+	return append([]string{}, values...)
 }

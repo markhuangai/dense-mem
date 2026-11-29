@@ -103,6 +103,12 @@ func TestOAuthConsentLoadReturnsContractEnvelope(t *testing.T) {
 	data := decodeConsentData(t, server.serve(oauthConsentRequest(nethttp.MethodGet, "/oauth/requests/request-id", "")))
 	require.Nil(t, data["connection_alias"])
 	require.Equal(t, locked.String(), data["locked_team_id"])
+
+	// The service returns an empty, non-nil slice when no scope was requested.
+	// It must still encode as an array: null crashed the consent page.
+	server.service.consentView.RequestedScopes = []string{}
+	data = decodeConsentData(t, server.serve(oauthConsentRequest(nethttp.MethodGet, "/oauth/requests/request-id", "")))
+	require.Equal(t, []any{}, data["requested_scopes"])
 }
 
 func TestOAuthConsentRejectsForeignBrowserCrossSiteAndCSRF(t *testing.T) {
