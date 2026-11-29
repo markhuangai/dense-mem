@@ -381,7 +381,7 @@ func TestRememberPolicyDiagnosticLegalHoldReleaseAndErasure(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, operation.ID, claim.ID)
-	_, err = privateRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	_, err = privateRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	_, err = repo.GetRememberAttemptDiagnostic(ctx, teamID, currentAttemptID)
 	require.ErrorIs(t, err, ErrRememberAttemptDiagnosticNotFound)

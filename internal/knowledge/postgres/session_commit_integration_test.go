@@ -168,7 +168,7 @@ func TestSessionPreparedCommitCannotReviveChangedOrErasedPrivateGeneration(t *te
 					require.NoError(t, err)
 					require.NotNil(t, claim)
 					require.Equal(t, operation.ID, claim.ID)
-					completed, err := eraser.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+					completed, err := eraser.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 					require.NoError(t, err)
 					require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 				} else {

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,14 +30,20 @@ var (
 	ErrPrivateMemoryOperationConflict        = privacycontract.ErrPrivateMemoryOperationConflict
 	ErrPrivateMemoryManifest                 = privacycontract.ErrPrivateMemoryManifest
 	ErrPrivateMemoryClaimLost                = privacycontract.ErrPrivateMemoryClaimLost
+	ErrPrivateMemoryLockTimeout              = privacycontract.ErrPrivateMemoryLockTimeout
 	ErrPrivateMemoryRetentionDisabled        = privacycontract.ErrPrivateMemoryRetentionDisabled
 	ErrPrivateMemoryHoldConflict             = privacycontract.ErrPrivateMemoryHoldConflict
 	ErrPrivateMemoryInternal                 = privacycontract.ErrPrivateMemoryInternal
 )
 
 const (
-	defaultPrivateMemoryWorkerPoll       = time.Second
-	defaultPrivateMemoryWorkerLease      = 5 * time.Minute
+	defaultPrivateMemoryWorkerPoll  = time.Second
+	defaultPrivateMemoryWorkerLease = 5 * time.Minute
+	// An idle erasure worker doubles its poll interval up to this multiple of
+	// the configured poll, so another instance's enqueue is claimed within it.
+	privateMemoryWorkerPollCapFactor = 10
+	// A purged table is logged when it removed rows or took at least this long.
+	privateMemoryTableLogThreshold       = time.Second
 	defaultPrivateMemoryRetentionPoll    = time.Hour
 	maximumPrivateMemoryIdempotencyRunes = 200
 )
@@ -92,6 +99,8 @@ type PrivateMemoryService struct {
 	workerLease        time.Duration
 	retentionPoll      time.Duration
 	now                func() time.Time
+	// wake ends the erasure worker's idle wait after an in-process enqueue.
+	wake chan struct{}
 
 	lifecycleMu sync.Mutex
 	cancel      context.CancelFunc
@@ -121,6 +130,16 @@ func NewPrivateMemoryService(config PrivateMemoryServiceConfig) *PrivateMemorySe
 		sessionInvalidator: config.SessionInvalidator, auditService: config.AuditService, logger: config.Logger,
 		workerID: workerID, workerPoll: workerPoll, workerLease: workerLease,
 		retentionPoll: retentionPoll, now: func() time.Time { return time.Now().UTC() },
+		wake: make(chan struct{}, 1),
+	}
+}
+
+// wakeWorker ends the erasure worker's idle wait without blocking. A wake
+// that arrives while the worker is busy is kept for its next wait.
+func (s *PrivateMemoryService) wakeWorker() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -143,6 +162,9 @@ func (s *PrivateMemoryService) RequestSSOProfileErasure(ctx context.Context, tea
 		RequestHash: privacycontract.Hash("erase_profile_private", teamID.String(), identityID.String(), "acknowledged"),
 		ReasonCode:  reason,
 	})
+	if err == nil {
+		s.wakeWorker()
+	}
 	return operation, err
 }
 
@@ -157,6 +179,9 @@ func (s *PrivateMemoryService) RequestCredentialErasure(ctx context.Context, tea
 		RequestHash:          privacycontract.Hash("erase_credential_private", teamID.String(), credentialID.String(), "acknowledged"),
 		ReasonCode:           reason,
 	})
+	if err == nil {
+		s.wakeWorker()
+	}
 	return operation, err
 }
 
@@ -184,6 +209,7 @@ func (s *PrivateMemoryService) DeleteSSOCredential(ctx context.Context, teamID, 
 	if err != nil {
 		return nil, err
 	}
+	s.wakeWorker()
 	if s.sessionInvalidator != nil {
 		if err := s.sessionInvalidator.InvalidateCredentialSessions(ctx, teamID.String(), credentialID.String()); err != nil && s.logger != nil {
 			s.logger.Warn("private memory credential session invalidation failed",
@@ -208,6 +234,9 @@ func (s *PrivateMemoryService) RequestControlErasure(ctx context.Context, spaceI
 		privacycontract.Hash("control_erasure", spaceID.String(), reason, "acknowledged"),
 		reason,
 	)
+	if err == nil {
+		s.wakeWorker()
+	}
 	return operation, err
 }
 
@@ -257,6 +286,9 @@ func (s *PrivateMemoryService) RunRetention(ctx context.Context, command Private
 		RequestHash:          privacycontract.Hash("retention", fmt.Sprint(runtime.RetentionDays), "acknowledged"),
 		Now:                  s.now().UTC(),
 	})
+	if err == nil {
+		s.wakeWorker()
+	}
 	return run, err
 }
 
@@ -341,42 +373,80 @@ func (s *PrivateMemoryService) Shutdown(ctx context.Context) error {
 	}
 }
 
+// runWorker claims erasures until ctx ends. An idle worker doubles its wait
+// from workerPoll up to privateMemoryWorkerPollCapFactor times workerPoll; a
+// claim or an in-process enqueue resets it.
 func (s *PrivateMemoryService) runWorker(ctx context.Context) {
-	ticker := time.NewTicker(s.workerPoll)
-	defer ticker.Stop()
+	wait := s.workerPoll
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
-		worked := s.processOne(ctx)
-		if worked {
+		claimed, completed := s.processOne(ctx)
+		if completed {
+			wait = s.workerPoll
 			continue
 		}
+		if claimed {
+			wait = s.workerPoll
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-s.wake:
+			wait = s.workerPoll
+		case <-timer.C:
+			wait = nextPrivateMemoryWorkerPoll(wait, s.workerPoll)
 		}
 	}
 }
 
-func (s *PrivateMemoryService) processOne(ctx context.Context) bool {
+func nextPrivateMemoryWorkerPoll(current, base time.Duration) time.Duration {
+	limit := base * privateMemoryWorkerPollCapFactor
+	if current >= limit/2 {
+		return limit
+	}
+	return current * 2
+}
+
+// processOne claims and executes at most one erasure. It reports whether an
+// operation was claimed and whether its erasure completed.
+func (s *PrivateMemoryService) processOne(ctx context.Context) (claimed, completed bool) {
 	operation, err := s.repository.ClaimNext(ctx, s.workerID, s.workerLease)
 	if err != nil {
 		if ctx.Err() == nil && s.logger != nil {
 			s.logger.Warn("private memory erasure claim failed", observability.String("error_code", privateMemoryServiceErrorCode(err)))
 		}
-		return false
+		return false, false
 	}
 	if operation == nil {
-		return false
+		return false, false
 	}
-	completed, err := s.repository.ExecuteClaim(ctx, operation.ID, operation.WorkerID, operation.Fence)
+	run := &privateMemoryErasureRun{service: s, operation: operation}
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	run.cancel = cancelRun
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		run.renewUntilStopped(runCtx, stopHeartbeat)
+	}()
+	result, err := s.repository.ExecuteClaim(runCtx, operation.ID, operation.WorkerID, operation.Fence, run.observe)
+	close(stopHeartbeat)
+	<-heartbeatDone
 	if err == nil {
 		if s.logger != nil {
 			s.logger.Info("private memory erasure completed",
-				observability.String("operation_id", completed.ID.String()),
-				observability.String("space_kind", stringValue(completed.SpaceKind)),
+				observability.String("operation_id", result.ID.String()),
+				observability.String("space_kind", stringValue(result.SpaceKind)),
 			)
 		}
-		return true
+		return true, true
+	}
+	if run.lost.Load() {
+		// The heartbeat already reported claim_lost; the claim is no longer ours to release.
+		return true, false
 	}
 	code := privateMemoryServiceErrorCode(err)
 	if !errors.Is(err, privacycontract.ErrPrivateMemoryClaimLost) && ctx.Err() == nil {
@@ -385,12 +455,112 @@ func (s *PrivateMemoryService) processOne(ctx context.Context) bool {
 		}
 	}
 	if ctx.Err() == nil && s.logger != nil {
-		s.logger.Warn("private memory erasure failed",
-			observability.String("operation_id", operation.ID.String()),
-			observability.String("error_code", code),
-		)
+		message := "private memory erasure failed"
+		if errors.Is(err, privacycontract.ErrPrivateMemoryLockTimeout) {
+			message = "private_memory_erasure_lock_timeout"
+		}
+		s.logger.Warn(message, append(run.attrs(), observability.String("error_code", code))...)
 	}
-	return false
+	return true, false
+}
+
+// privateMemoryErasureRun tracks one executing claim for its lease heartbeat
+// and progress observer. Its log events carry operation identity, attempt and
+// fence only: no space, team, owner or content.
+type privateMemoryErasureRun struct {
+	service   *PrivateMemoryService
+	operation *domain.PrivateMemoryErasureOperation
+	cancel    context.CancelFunc
+	// finalizing is set when the erasure starts its completion update. A
+	// renewal that waited behind that update reports ClaimLost or a lock
+	// timeout, which is not a failure of the run.
+	finalizing atomic.Bool
+	lost       atomic.Bool
+}
+
+func (r *privateMemoryErasureRun) attrs() []observability.LogAttr {
+	return []observability.LogAttr{
+		observability.String("operation_id", r.operation.ID.String()),
+		observability.Int("attempt", r.operation.AttemptCount),
+		observability.Int("fence", int(r.operation.Fence)),
+	}
+}
+
+// renewUntilStopped extends the claim's lease every lease/3 until stop closes
+// or the run finalizes. Each renewal is bounded by lease/3, including its wait
+// for a pooled connection. ClaimLost cancels the run.
+func (r *privateMemoryErasureRun) renewUntilStopped(ctx context.Context, stop <-chan struct{}) {
+	s := r.service
+	interval := s.workerLease / 3
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if r.finalizing.Load() {
+			return
+		}
+		renewCtx, cancel := context.WithTimeout(ctx, interval)
+		err := s.repository.RenewClaim(renewCtx, r.operation.ID, r.operation.WorkerID, r.operation.Fence, s.workerLease)
+		cancel()
+		if r.finalizing.Load() || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		switch {
+		case err == nil:
+			if s.logger != nil {
+				s.logger.Info("private_memory_erasure_lease_renewed", r.attrs()...)
+			}
+		case errors.Is(err, privacycontract.ErrPrivateMemoryClaimLost):
+			r.lost.Store(true)
+			if s.logger != nil {
+				s.logger.Warn("private_memory_erasure_claim_lost", append(r.attrs(), observability.String("error_code", "claim_lost"))...)
+			}
+			r.cancel()
+			return
+		default:
+			// The run keeps its row lock, so another worker cannot take over
+			// before the next renewal.
+			if s.logger != nil {
+				s.logger.Warn("private_memory_erasure_renewal_failed", append(r.attrs(), observability.String("error_code", privateMemoryServiceErrorCode(err)))...)
+			}
+		}
+	}
+}
+
+// observe receives progress synchronously from the executing transaction.
+func (r *privateMemoryErasureRun) observe(progress privacycontract.ErasureProgress) {
+	logger := r.service.logger
+	switch progress.Step {
+	case privacycontract.ErasureStepFinalizing:
+		r.finalizing.Store(true)
+	case privacycontract.ErasureStepHoldCheck:
+		if logger != nil {
+			logger.Info("private_memory_erasure_hold_check", append(r.attrs(),
+				observability.Int("destination_count", progress.DestinationCount),
+				observability.Int("elapsed_ms", int(progress.Elapsed.Milliseconds())),
+			)...)
+		}
+	case privacycontract.ErasureStepTablePurged:
+		if logger != nil && (progress.Rows > 0 || progress.Elapsed >= privateMemoryTableLogThreshold) {
+			logger.Info("private_memory_erasure_table_purged", append(r.attrs(),
+				observability.String("phase", progress.Phase),
+				observability.String("table", progress.Table),
+				observability.Int("rows", int(progress.Rows)),
+				observability.Int("elapsed_ms", int(progress.Elapsed.Milliseconds())),
+			)...)
+		}
+	}
 }
 
 func (s *PrivateMemoryService) runRetentionScheduler(ctx context.Context) {
@@ -424,9 +594,13 @@ func (s *PrivateMemoryService) runAutomaticRetention(ctx context.Context, now ti
 		IdempotencyScopeHash: privacycontract.Hash("automatic_retention", window),
 		RequestHash:          privacycontract.Hash("automatic_retention", window, fmt.Sprint(runtime.RetentionDays)),
 	})
-	if err != nil && ctx.Err() == nil && s.logger != nil {
-		s.logger.Warn("private memory retention failed", observability.String("error_code", privateMemoryServiceErrorCode(err)))
+	if err != nil {
+		if ctx.Err() == nil && s.logger != nil {
+			s.logger.Warn("private memory retention failed", observability.String("error_code", privateMemoryServiceErrorCode(err)))
+		}
+		return
 	}
+	s.wakeWorker()
 }
 
 func validatePrivateMemoryCommand(command PrivateMemoryCommand, defaultReason string) (string, string, error) {
@@ -455,6 +629,8 @@ func privateMemoryServiceErrorCode(err error) string {
 		return "manifest_mismatch"
 	case errors.Is(err, privacycontract.ErrPrivateMemoryClaimLost):
 		return "claim_lost"
+	case errors.Is(err, privacycontract.ErrPrivateMemoryLockTimeout):
+		return "lock_timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded):

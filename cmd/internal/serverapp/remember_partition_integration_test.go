@@ -296,7 +296,7 @@ func TestRememberPartitionPostgres(t *testing.T) {
 		claim, err := repo.ClaimNext(t.Context(), "partition-worker", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
-		erased, err := repo.ExecuteClaim(t.Context(), claim.ID, "partition-worker", claim.Fence)
+		erased, err := repo.ExecuteClaim(t.Context(), claim.ID, "partition-worker", claim.Fence, nil)
 		require.NoError(t, err)
 		require.Equal(t, domain.PrivateMemoryErasureCompleted, erased.Status)
 		for _, table := range []string{"remember_submitted_items", "remember_item_partitions"} {

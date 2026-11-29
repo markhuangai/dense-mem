@@ -30,10 +30,17 @@ var (
 	ErrPrivateMemoryRetentionDisabled = privacycontract.ErrPrivateMemoryRetentionDisabled
 	ErrPrivateMemoryHoldConflict      = privacycontract.ErrPrivateMemoryHoldConflict
 	ErrPrivateMemoryInternal          = privacycontract.ErrPrivateMemoryInternal
+	ErrPrivateMemoryLockTimeout       = privacycontract.ErrPrivateMemoryLockTimeout
 )
 
 const (
-	defaultPrivateMemoryLease      = 5 * time.Minute
+	defaultPrivateMemoryLease = 5 * time.Minute
+	// defaultErasureLockTimeout bounds every lock wait an erasure takes after
+	// its team advisory lock, so a stuck lock costs one retry attempt instead
+	// of an unbounded transaction.
+	defaultErasureLockTimeout = 60 * time.Second
+	// claimRenewalLockTimeout bounds a lease renewal's wait for the claim row.
+	claimRenewalLockTimeout        = 5 * time.Second
 	defaultPrivateMemoryListLimit  = 100
 	maximumPrivateMemoryListLimit  = 500
 	defaultPrivateRetentionBatch   = 100
@@ -91,6 +98,8 @@ type PrivateMemoryRepositoryImpl struct {
 	db  *gorm.DB
 	rls storagepostgres.RLSHelper
 	now func() time.Time
+	// erasureLockTimeout is unexported so package tests can shorten it.
+	erasureLockTimeout time.Duration
 
 	clockMu    sync.RWMutex
 	manifestMu sync.RWMutex
@@ -102,9 +111,10 @@ var _ PrivateMemoryRepository = (*PrivateMemoryRepositoryImpl)(nil)
 
 func NewPrivateMemoryRepository(db *gorm.DB, rls storagepostgres.RLSHelper) *PrivateMemoryRepositoryImpl {
 	return &PrivateMemoryRepositoryImpl{
-		db:  db,
-		rls: rls,
-		now: func() time.Time { return time.Now().UTC() },
+		db:                 db,
+		rls:                rls,
+		now:                func() time.Time { return time.Now().UTC() },
+		erasureLockTimeout: defaultErasureLockTimeout,
 	}
 }
 

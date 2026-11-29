@@ -52,6 +52,8 @@ func TestPrivateMemoryStaleReleaseCannotRequeueReclaimedLease(t *testing.T) {
 
 	err = repo.ReleaseClaim(ctx, first.ID, first.WorkerID, first.Fence, "stale_error")
 	require.ErrorIs(t, err, ErrPrivateMemoryClaimLost)
+	require.ErrorIs(t, repo.RenewClaim(ctx, first.ID, first.WorkerID, first.Fence, time.Hour), ErrPrivateMemoryClaimLost,
+		"a stale worker cannot extend the reclaimed lease")
 	stored, err := repo.GetOperation(ctx, operation.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureProcessing, stored.Status)
@@ -59,6 +61,8 @@ func TestPrivateMemoryStaleReleaseCannotRequeueReclaimedLease(t *testing.T) {
 	require.Equal(t, second.Fence, stored.Fence)
 	require.Equal(t, 2, stored.AttemptCount)
 	require.Empty(t, stored.LastErrorCode)
+	require.NotNil(t, stored.LeaseUntil)
+	require.Equal(t, reclaimedAt.Add(time.Minute), *stored.LeaseUntil)
 
 	require.NoError(t, repo.ReleaseClaim(ctx, second.ID, second.WorkerID, second.Fence, "manifest_mismatch"))
 	stored, err = repo.GetOperation(ctx, operation.ID)

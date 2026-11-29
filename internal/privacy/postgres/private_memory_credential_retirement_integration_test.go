@@ -78,7 +78,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, queuedClaim)
 	require.Equal(t, queuedRetirement.ID, queuedClaim.ID)
-	queuedCompleted, err := repo.ExecuteClaim(ctx, queuedClaim.ID, queuedClaim.WorkerID, queuedClaim.Fence)
+	queuedCompleted, err := repo.ExecuteClaim(ctx, queuedClaim.ID, queuedClaim.WorkerID, queuedClaim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryRetireCredential, queuedCompleted.Action)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, queuedCompleted.Status)
@@ -129,7 +129,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.False(t, replayCreated)
 	require.Equal(t, processingRetirement.ID, processingRetirementReplay.ID)
 
-	processingCompleted, err := repo.ExecuteClaim(ctx, processingClaim.ID, processingClaim.WorkerID, processingClaim.Fence)
+	processingCompleted, err := repo.ExecuteClaim(ctx, processingClaim.ID, processingClaim.WorkerID, processingClaim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryRetireCredential, processingCompleted.Action)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, processingCompleted.Status)
@@ -228,7 +228,7 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 	require.NoError(t, <-lockDone)
 	claim, err := repo.ClaimNext(ctx, "sso-delete-worker", time.Minute)
 	require.NoError(t, err)
-	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	var membershipStatus string
@@ -299,7 +299,7 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 		require.NoError(t, err)
 		require.NotNil(t, claim)
 		require.Equal(t, deletedOperation.ID, claim.ID)
-		completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+		completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 		require.NoError(t, err)
 		require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	}

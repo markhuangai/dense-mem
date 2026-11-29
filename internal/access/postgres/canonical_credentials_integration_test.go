@@ -130,7 +130,7 @@ func TestDeleteForTeamRetiresPromotedSSOCredentialPrivateSpace(t *testing.T) {
 	claim, err := privateMemoryRepo.ClaimNext(ctx, "promoted-sso-delete-worker", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	completed, err := privateMemoryRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := privateMemoryRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 
@@ -197,7 +197,7 @@ func TestDeleteForTeamWithAuditCommitsBeforePrivateErasureQueue(t *testing.T) {
 	claim, err := privateMemoryRepo.ClaimNext(ctx, "delete-audit-order-worker", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	_, err = privateMemoryRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	_, err = privateMemoryRepo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 
 	var beforePayload, afterPayload, metadata []byte
