@@ -41,14 +41,17 @@ func TestOntologyMaintenanceDiscoveryCommittedDiagnostics(t *testing.T) {
 			canonical, history, queue, markers := schedulerCanonical(t, x.f), revalidationReceiptHistory(t, x.f), x.queue(t), coalescingMarkerCursors(t, x)
 			require.NoError(t, x.f.store.ReleaseMaintenanceTurn(context.Background(), x.turn))
 			var output bytes.Buffer
+			settings := maintenanceSettings(t, x.f)
+			limits := maintenanceFixtureLimits()
+			transport, _ := assignmentTestTransport(t, nil, nil)
+			assigner := organization.NewAssignmentService(x.f.store, settings, transport, nil, limits, "fixture-model", nil)
 			service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
-				Repository: x.f.store, Config: maintenanceSettings(t, x.f), DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
+				Repository: x.f.store, Config: settings, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
 				Logger: slog.New(slog.NewJSONHandler(&output, nil)),
-				Organizer: func(model string, contextWindowTokens int64, accounting assessment.AttemptAccounting) *organization.Service {
-					organizer, _ := organizationFixtureServiceWithAccounting(t, x.f, nil, nil, model, maintenanceFixtureLimits(), accounting, int(contextWindowTokens))
-					return organizer
+				Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
+					return organization.NewService(x.f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 				},
-			})
+			}).WithTopicProcessing(assigner, assignmentOnlyStore{x.f.store}, nil, organization.CommunityAssessor{}, nil)
 			_, err := service.RunTurn(context.Background())
 			if rollback {
 				require.ErrorContains(t, err, "synthetic-discovery-secret")
@@ -90,12 +93,9 @@ func TestOntologyMaintenanceDiscoveryCommittedDiagnostics(t *testing.T) {
 				require.EqualValues(t, 2, counts["refreshed_sources"])
 				require.EqualValues(t, 2, counts["completed_markers"])
 				require.Empty(t, discovery["error_code"])
-				completed := x.queue(t)
 				for i := range queue {
 					require.Equal(t, "pending", queue[i].Status)
-					require.NotEqual(t, queue[i].AssessmentID, completed[i].AssessmentID, "changed membership context needs a fresh assessment")
 					queue[i].Status = "organized"
-					queue[i].AssessmentID = completed[i].AssessmentID
 				}
 			}
 			require.Equal(t, queue, x.queue(t))
@@ -104,21 +104,16 @@ func TestOntologyMaintenanceDiscoveryCommittedDiagnostics(t *testing.T) {
 			if rollback {
 				require.Equal(t, history, afterHistory)
 			} else {
-				var original, retained []json.RawMessage
-				require.NoError(t, json.Unmarshal([]byte(history), &original))
-				require.NoError(t, json.Unmarshal([]byte(afterHistory), &retained))
-				require.Len(t, retained, len(original)+1)
-				require.Subset(t, retained, original, "completed work must preserve prior receipts exactly")
+				require.Equal(t, history, afterHistory)
 				batchID, ok := preparation["batch_id"].(string)
 				require.True(t, ok)
 				require.NotEmpty(t, batchID)
-				var assessmentID string
-				require.NoError(t, x.f.admin.Raw(`SELECT assessment_id::text FROM historical_organization_assessments
-					WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND operation_key=?`,
-					x.f.team, x.f.space, x.f.generation, "maintenance:"+batchID).Row().Scan(&assessmentID))
-				for _, source := range queue {
-					require.Equal(t, assessmentID, source.AssessmentID, "each completed source must reference the new assessment")
-				}
+				var completed int
+				require.NoError(t, x.f.admin.Raw(`SELECT count(*) FROM topic_maintenance_sources AS source
+					JOIN topic_maintenance_batches AS batch ON batch.run_id=source.last_run_id AND batch.team_id=source.team_id
+					WHERE batch.batch_id=?::uuid AND source.status='organized' AND source.last_assignment_input_hash<>''`,
+					batchID).Row().Scan(&completed))
+				require.Equal(t, len(queue), completed)
 			}
 		})
 	}

@@ -435,15 +435,11 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 			runErr = wrapMaintenanceTurnError(claim.RunID, claim.ID, claim.TeamID, "assignment", runErr)
 		}
 	}()
-	organizer := s.deps.Organizer(work.policy.Model, work.policy.ContextWindowTokens, accounting)
-	organizer.policy = &work.policy
-	assessmentCtx := observability.WithAIOperation(claimCtx, observability.AIOperationLegacyOrganization, len(claim.Sources))
-	if s.deps.Assign != nil {
-		assessmentCtx = observability.WithAIOperation(claimCtx, observability.AIOperationTopicAssignment, len(claim.Sources))
-		result, runErr = s.deps.Assign(assessmentCtx, claim, work.policy, accounting)
-	} else {
-		result, runErr = organizer.Organize(assessmentCtx, claim.TeamID, contract.OrganizationInput{OperationKey: "maintenance:" + claim.ID, Sources: claim.Sources})
+	if s.deps.Assign == nil {
+		return contract.ErrConfiguration
 	}
+	assessmentCtx := observability.WithAIOperation(claimCtx, observability.AIOperationTopicAssignment, len(claim.Sources))
+	result, runErr = s.deps.Assign(assessmentCtx, claim, work.policy, accounting)
 	s.logFreshnessRejection(ctx, claim, result)
 	if s.deps.Logger != nil {
 		for _, attempt := range result.Attempts {

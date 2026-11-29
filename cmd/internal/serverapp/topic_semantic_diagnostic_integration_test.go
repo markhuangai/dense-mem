@@ -123,8 +123,7 @@ func TestOntologySemanticPublicationLogOnlyDiagnostics(t *testing.T) {
 				})
 			}
 			service := application.NewManagementService(store, auditapp.New(auditpg.NewStore(app, rls)))
-			draft, err := service.SaveDraft(ctx, "", contract.SaveDraftInput{OperationKey: uuid.NewString(), ExpectedRevision: catalogRevision, Reason: "Audit failure acceptance", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, Definition: record("audit-child", parent.ID).Definition}}})
-			require.NoError(t, err)
+			auditInput := contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Audit failure acceptance", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, Definition: record("audit-child", parent.ID).Definition}}}
 			require.NoError(t, admin.Exec(`CREATE FUNCTION reject_semantic_publication_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.operation='TOPIC_PUBLISH' THEN RAISE EXCEPTION 'fixture semantic audit rejection'; END IF; RETURN NEW; END $$;
 				CREATE TRIGGER reject_semantic_publication_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_semantic_publication_audit()`).Error)
 			t.Cleanup(func() {
@@ -132,7 +131,7 @@ func TestOntologySemanticPublicationLogOnlyDiagnostics(t *testing.T) {
 			})
 			console, _ = capture(func() {
 				service.WithPublicationDiagnostics(application.PublicationDiagnostics(root.ContextSlog(), protector))
-				_, err := service.CommandDraft(ctx, draft.ID, "publish", contract.DraftCommand{OperationKey: uuid.NewString(), ExpectedVersion: draft.Version, ExpectedRevision: catalogRevision, Reason: draft.Reason})
+				_, err := service.SaveEdits(ctx, auditInput)
 				require.ErrorIs(t, err, contract.ErrAuditUnavailable)
 			})
 			require.NoError(t, admin.Exec(`DROP TRIGGER reject_semantic_publication_audit ON audit_log; DROP FUNCTION reject_semantic_publication_audit()`).Error)
@@ -140,16 +139,15 @@ func TestOntologySemanticPublicationLogOnlyDiagnostics(t *testing.T) {
 			require.Contains(t, console, "fixture semantic audit rejection")
 			require.NotContains(t, console, "topic_semantic_publication_committed")
 			require.NotContains(t, console, "topic_semantic_manager_command")
-			unchanged, err := service.Draft(ctx, draft.ID)
-			require.NoError(t, err)
-			require.Equal(t, draft, unchanged)
 			require.NoError(t, admin.Exec(`CREATE FUNCTION reject_semantic_publication_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture semantic commit rejection'; END $$;
 				CREATE CONSTRAINT TRIGGER reject_semantic_publication_commit AFTER INSERT ON topic_publications DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_semantic_publication_commit()`).Error)
 			t.Cleanup(func() {
 				require.NoError(t, admin.Exec(`DROP TRIGGER IF EXISTS reject_semantic_publication_commit ON topic_publications; DROP FUNCTION IF EXISTS reject_semantic_publication_commit()`).Error)
 			})
+			commitInput := contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Deferred commit failure acceptance", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, Definition: record("commit-child", parent.ID).Definition}}}
 			console, _ = capture(func() {
-				_, err := publish(catalogRevision, contract.Change{Record: record("commit-child", parent.ID)})
+				service.WithPublicationDiagnostics(application.PublicationDiagnostics(root.ContextSlog(), protector))
+				_, err := service.SaveEdits(ctx, commitInput)
 				require.ErrorContains(t, err, "fixture semantic commit rejection")
 			})
 			require.NoError(t, admin.Exec(`DROP TRIGGER reject_semantic_publication_commit ON topic_publications; DROP FUNCTION reject_semantic_publication_commit()`).Error)
@@ -210,104 +208,72 @@ func TestOntologySemanticPublicationLogOnlyDiagnostics(t *testing.T) {
 						run()
 					})
 				}
-				input := contract.SaveDraftInput{OperationKey: uuid.NewString(), ExpectedRevision: depthRevision, Reason: "Exact admitted manager reason " + secret,
+				input := contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Exact admitted manager reason " + secret,
 					Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, Definition: record("manager-child", parent.ID).Definition}}}
-				var saved contract.ManagementDraft
+				var saved contract.PublicationResult
 				console, records := observe(func() {
 					var err error
-					saved, err = service.SaveDraft(ctx, "", input)
+					saved, err = service.SaveEdits(ctx, input)
 					require.NoError(t, err)
 				})
 				require.Contains(t, console, "topic_semantic_manager_command")
+				require.Contains(t, console, `"transaction_outcome":"committed"`)
 				require.Contains(t, console, saved.ID)
 				require.NotContains(t, console, secret)
 				require.NotContains(t, console, auth)
 				if level <= slog.LevelDebug {
 					payloads := ontologyPublicationPayloads(t, records)
-					require.Contains(t, payloads, "draft:")
 					require.Contains(t, payloads, "publication:")
 					require.Contains(t, payloads, "definition:"+parent.ID)
 				}
-				input.ExpectedVersion, input.OperationKey = saved.Version, uuid.NewString()
+				changed, err := service.Record(ctx, saved.Records[0].ID, 0)
+				require.NoError(t, err)
+				changed.Definition.Description = "Intervening manager edit"
+				update := contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Advance the version",
+					Edits: []contract.ManagementEdit{{Action: "define", Kind: changed.Kind, RecordID: changed.ID, ExpectedVersion: changed.EditVersion, Definition: changed.Definition}}}
 				observe(func() {
-					var err error
-					saved, err = service.SaveDraft(ctx, saved.ID, input)
+					_, err := service.SaveEdits(ctx, update)
 					require.NoError(t, err)
 				})
+				update.OperationKey = uuid.NewString()
 				console, records = observe(func() {
-					preview, err := service.Preview(ctx, saved.ID, saved.Version)
-					require.NoError(t, err)
-					require.True(t, preview.Complete)
-				})
-				if level <= slog.LevelDebug {
-					require.Contains(t, console, "topic_semantic_draft_preview")
-					payloads := ontologyPublicationPayloads(t, records)
-					require.Contains(t, payloads, "preview:")
-					require.Contains(t, payloads, "draft:")
-					require.Contains(t, payloads, "definition:"+parent.ID)
-				} else {
-					require.Empty(t, console)
-				}
-				console, records = observe(func() {
-					_, err := service.Preview(ctx, saved.ID, saved.Version-1)
+					_, err := service.SaveEdits(ctx, update)
 					require.ErrorIs(t, err, contract.ErrConflict)
 				})
 				require.Contains(t, console, "topic_semantic_manager_rejected")
-				require.Contains(t, console, "draft_version")
+				require.Contains(t, console, "record_version")
+				require.Contains(t, console, `"transaction_outcome":"not_committed"`)
+				require.Contains(t, console, update.OperationKey)
+				require.NotContains(t, console, "topic_semantic_manager_command")
 				if level <= slog.LevelDebug {
 					payloads := ontologyPublicationPayloads(t, records)
 					var rejected contract.PublicationRejection
 					require.NoError(t, json.Unmarshal(payloads["rejection:"], &rejected))
-					require.Equal(t, "1", rejected.Expected)
-					require.Equal(t, "2", rejected.Observed)
+					require.Equal(t, changed.ID, rejected.RecordID)
+					require.Equal(t, fmt.Sprint(changed.EditVersion), rejected.Expected)
+					require.Equal(t, fmt.Sprint(changed.EditVersion+1), rejected.Observed)
+				} else {
+					require.NotContains(t, console, "payload_chunk")
 				}
-				var published contract.ManagementDraft
-				console, _ = observe(func() {
-					var err error
-					published, err = service.CommandDraft(ctx, saved.ID, "publish", contract.DraftCommand{OperationKey: uuid.NewString(), ExpectedVersion: saved.Version, ExpectedRevision: saved.BaseRevision, Reason: saved.Reason})
-					require.NoError(t, err)
-					require.NotNil(t, published.Publication)
-				})
-				require.Contains(t, console, "topic_semantic_manager_command")
-				require.Contains(t, console, "\"transaction_outcome\":\"committed\"")
 				stored, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic_semantic_manager_command", TeamID: &team})
 				require.NoError(t, err)
-				require.EqualValues(t, 3, stored.Total)
-				history, err := service.Publication(ctx, published.Publication.ID)
+				require.EqualValues(t, 2, stored.Total)
+				result, err := service.SaveEdits(ctx, commitInput)
 				require.NoError(t, err)
-				var changed contract.Record
-				for _, view := range history.RecordsView {
-					if view.Definition != nil {
-						changed = view.Record
-					}
-				}
-				require.NotNil(t, changed.Definition)
-				changed.Definition.Description = "Intervening manager edit"
-				var advanced contract.ManagementDraft
-				observe(func() {
-					draft, err := service.SaveDraft(ctx, "", contract.SaveDraftInput{OperationKey: uuid.NewString(), ExpectedRevision: published.Publication.Revision, Reason: "Advance the rollback target", Edits: []contract.ManagementEdit{{Action: "define", Kind: changed.Kind, RecordID: changed.ID, ExpectedVersion: changed.Version, Definition: changed.Definition}}})
-					require.NoError(t, err)
-					advanced, err = service.CommandDraft(ctx, draft.ID, "publish", contract.DraftCommand{OperationKey: uuid.NewString(), ExpectedVersion: draft.Version, ExpectedRevision: draft.BaseRevision, Reason: draft.Reason})
-					require.NoError(t, err)
-				})
-				console, records = observe(func() {
-					_, err := service.Rollback(ctx, published.Publication.ID, contract.DraftCommand{OperationKey: uuid.NewString(), ExpectedRevision: advanced.Publication.Revision, Reason: "Reject the stale rollback"})
-					require.ErrorIs(t, err, contract.ErrConflict)
-				})
-				require.Contains(t, console, "topic_semantic_manager_rejected")
-				require.Contains(t, console, "rollback_revision")
-				require.NotContains(t, console, "topic_semantic_manager_command")
-				for _, entry := range records {
-					require.Equal(t, published.Publication.ID, entry["target_publication_id"])
-				}
+				replayed, err := service.SaveEdits(ctx, commitInput)
+				require.NoError(t, err)
+				require.True(t, replayed.Existing)
+				require.Equal(t, result.ID, replayed.ID)
 				unknown := uuid.NewString()
+				update.OperationKey, update.Reason = uuid.NewString(), "Unavailable record canary"
+				update.Edits[0].RecordID = unknown
 				console, records = observe(func() {
-					_, err := service.Rollback(ctx, unknown, contract.DraftCommand{OperationKey: uuid.NewString(), ExpectedRevision: advanced.Publication.Revision, Reason: "Unavailable rollback canary"})
+					_, err := service.SaveEdits(ctx, update)
 					require.ErrorIs(t, err, contract.ErrNotFound)
 				})
 				require.Len(t, records, 1)
 				require.NotContains(t, console, unknown)
-				require.NotContains(t, console, "Unavailable rollback canary")
+				require.NotContains(t, console, "Unavailable record canary")
 			})
 		})
 	}

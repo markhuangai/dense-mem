@@ -23,6 +23,11 @@ type outboundFixture struct {
 	requests []modelprovider.StructuredRequest
 }
 
+func TestSessionProviderIdentityPreservesBaseFraming(t *testing.T) {
+	provider := NewProvider(nil, "fixture-model", assessor.DefaultSemanticAssessmentLimits())
+	require.Equal(t, "sha256:33035aef0a0d29234141a521ae0ec8eafaa5deebca9f934d6b8fce3d1b69f628", provider.Identity())
+}
+
 func (f *outboundFixture) Complete(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
 	f.requests = append(f.requests, request)
 	index := min(len(f.requests)-1, len(f.bodies)-1)

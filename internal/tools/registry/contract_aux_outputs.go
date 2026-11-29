@@ -1,9 +1,5 @@
 package registry
 
-import (
-	"github.com/markhuangai/dense-mem/internal/domain"
-)
-
 func recallFeedbackOutputSchema() map[string]any {
 	return closedObject(
 		[]string{"recorded", "recorded_count"},
@@ -19,12 +15,6 @@ func recallFeedbackOutputSchema() map[string]any {
 			"remediation":     schemaString("Bounded action for the remaining feedback items.", 512),
 		},
 	)
-}
-
-// TerminalRememberOutputSchema exposes the generic terminal Remember schema
-// for test-only registry composition without widening the active catalog.
-func TerminalRememberOutputSchema() map[string]any {
-	return terminalRememberOutputSchema(domain.ContractVersion)
 }
 
 func exportMemoryPackOutputSchema() map[string]any {

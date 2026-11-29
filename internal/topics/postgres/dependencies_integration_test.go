@@ -109,8 +109,6 @@ func TestOntologyDefinitionChangesValidateActiveChildren(t *testing.T) {
 	retired.Retired = true
 	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("retire-parent", 2, topiccontract.Change{ExpectedVersion: 1, Record: retired}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
-	_, err = f.store.Rollback(f.actor(0, "manager"), f.team, initial.ID, "rollback-parent", 2, "undo parent creation")
-	require.ErrorIs(t, err, topiccontract.ErrInvalid)
 	history, err := f.store.History(context.Background(), f.team, 0, 20)
 	require.NoError(t, err)
 	require.Len(t, history, 2)
@@ -143,7 +141,10 @@ func TestOntologyRollbackRefreshesDependencyVersions(t *testing.T) {
 	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("revise-dependencies", changed.Revision,
 		topiccontract.Change{ExpectedVersion: 1, Record: first}, topiccontract.Change{ExpectedVersion: 1, Record: contextTopic}))
 	require.NoError(t, err)
-	rollback, err := f.store.Rollback(f.actor(0, "manager"), f.team, changed.ID, "restore-classification", 3, "restore original classification")
+	assignment.Assignment.DefinitionID = first.ID
+	assignment.Dependencies = []topiccontract.RevisionRef{{ID: contextTopic.ID, Version: 2}}
+	restore := testPublication("restore-classification", 3, topiccontract.Change{ExpectedVersion: 2, Record: assignment})
+	rollback, err := f.store.PublishManager(f.actor(0, "manager"), f.team, restore)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), rollback.Revision)
 	view, err := f.store.GetRecord(context.Background(), f.team, assignment.ID, 0)
@@ -155,7 +156,7 @@ func TestOntologyRollbackRefreshesDependencyVersions(t *testing.T) {
 	original, err := f.store.GetRecord(context.Background(), f.team, assignment.ID, 1)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []topiccontract.RevisionRef{{ID: first.ID, Version: 1}, {ID: contextTopic.ID, Version: 1}}, original.Dependencies)
-	replayed, err := f.store.Rollback(f.actor(0, "manager"), f.team, changed.ID, "restore-classification", 3, "restore original classification")
+	replayed, err := f.store.PublishManager(f.actor(0, "manager"), f.team, restore)
 	require.NoError(t, err)
 	require.True(t, replayed.Existing)
 	require.Equal(t, rollback.ID, replayed.ID)

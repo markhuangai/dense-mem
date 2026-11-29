@@ -119,10 +119,14 @@ func TestOntologyAtomicPublicationReplayAndRaces(t *testing.T) {
 	view.Definition.Label = "Engineering work"
 	updated, err := f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("edit", 2, topic.Change{ExpectedVersion: 1, Record: view.Record}))
 	require.NoError(t, err)
-	rollback, err := f.store.Rollback(f.actor(0, "manager"), f.team, updated.ID, "rollback", 3, "restore previous label")
+	definition := *view.Definition
+	definition.Label = "engineering"
+	input := managementEdits(topic.ManagementEdit{Action: "define", Kind: topic.Topic, RecordID: first.ID, ExpectedVersion: updated.Records[0].Version, Definition: &definition})
+	manager := managementService(f)
+	rollback, err := manager.SaveEdits(f.actor(0, "manager"), input)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), rollback.Revision)
-	replayedRollback, err := f.store.Rollback(f.actor(0, "manager"), f.team, updated.ID, "rollback", 3, "restore previous label")
+	replayedRollback, err := manager.SaveEdits(f.actor(0, "manager"), input)
 	require.NoError(t, err)
 	require.True(t, replayedRollback.Existing)
 	require.Equal(t, rollback.ID, replayedRollback.ID)

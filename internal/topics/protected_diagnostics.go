@@ -53,15 +53,6 @@ func PublicationDiagnostics(logger *slog.Logger, protector observability.Diagnos
 				base = append(base, slog.Int64("expected_version", *input.ExpectedVersion))
 			}
 		}
-		if diagnostic.DraftID != "" {
-			base = append(base, slog.String("draft_id", diagnostic.DraftID))
-		}
-		if diagnostic.RollbackOf != "" {
-			base = append(base, slog.String("target_publication_id", diagnostic.RollbackOf))
-		}
-		if diagnostic.Draft != nil {
-			base = append(base, slog.Int64("draft_version", diagnostic.Draft.Version), slog.Int64("draft_revision", diagnostic.Draft.BaseRevision), slog.String("draft_state", diagnostic.Draft.State))
-		}
 		if diagnostic.ObservedRevision != nil {
 			base = append(base, slog.Int64("observed_revision", *diagnostic.ObservedRevision))
 		}
@@ -85,9 +76,6 @@ func PublicationDiagnostics(logger *slog.Logger, protector observability.Diagnos
 		if diagnostic.Management {
 			if diagnostic.Failure == nil {
 				event = "topic_semantic_manager_command"
-				if diagnostic.Preview != nil {
-					level, event = slog.LevelDebug, "topic_semantic_draft_preview"
-				}
 			} else if level == slog.LevelWarn {
 				event = "topic_semantic_manager_rejected"
 			}
@@ -128,12 +116,6 @@ func PublicationDiagnostics(logger *slog.Logger, protector observability.Diagnos
 			if diagnostic.Publication != nil {
 				marshal("publication", "", diagnostic.Publication)
 			}
-			if diagnostic.Draft != nil {
-				marshal("draft", "", diagnostic.Draft)
-			}
-			if diagnostic.Preview != nil {
-				marshal("preview", "", diagnostic.Preview)
-			}
 			ids := make([]string, 0, len(diagnostic.Definitions))
 			for id := range diagnostic.Definitions {
 				ids = append(ids, id)
@@ -160,15 +142,10 @@ func PublicationDiagnostics(logger *slog.Logger, protector observability.Diagnos
 		} else {
 			if diagnostic.Result != nil && diagnostic.Result.ID != "" {
 				base = append(base, slog.String("publication_id", diagnostic.Result.ID), slog.Int64("revision", diagnostic.Result.Revision), slog.Bool("existing", diagnostic.Result.Existing), slog.Any("revisions", revisionRefsLogValue(diagnostic.Result.Records)))
-			} else if diagnostic.Draft == nil && diagnostic.Preview == nil {
+			} else {
 				return
 			}
-			outcome := "committed"
-			if preview := diagnostic.Preview; preview != nil {
-				outcome = "read_only"
-				base = append(base, slog.Int("changed_records", preview.ChangedRecords), slog.Int64("affected_records", preview.AffectedRecords), slog.Int64("affected_sources", preview.AffectedSources), slog.Bool("complete", preview.Complete))
-			}
-			logger.LogAttrs(ctx, level, event, append(base, slog.String("transaction_outcome", outcome))...)
+			logger.LogAttrs(ctx, level, event, append(base, slog.String("transaction_outcome", "committed"))...)
 		}
 	}
 }

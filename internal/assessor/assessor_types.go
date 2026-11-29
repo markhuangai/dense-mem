@@ -25,13 +25,9 @@ type SemanticAssessmentResponse struct {
 	EvidenceSecurityResults    []SemanticAssessmentEvidenceSecurityResult    `json:"evidence_security_results"`
 	EvidenceEquivalenceResults []SemanticAssessmentEvidenceEquivalenceResult `json:"evidence_equivalence_results"`
 	EvidenceConflictResults    []SemanticAssessmentEvidenceConflictResult    `json:"evidence_conflict_results"`
-	// SecuritySignals and SecurityResults are in-process compatibility aliases
-	// for callers that construct responses directly. They are never serialized.
-	SecuritySignals []SemanticAssessmentSecuritySignal `json:"-"`
-	SecurityResults []SemanticAssessmentSecurityResult `json:"-"`
-	OutputTokens    int                                `json:"-"`
-	InputTokens     int                                `json:"-"`
-	ProviderTurns   int                                `json:"-"`
+	OutputTokens               int                                           `json:"-"`
+	InputTokens                int                                           `json:"-"`
+	ProviderTurns              int                                           `json:"-"`
 }
 
 type SemanticAssessmentEvidenceEquivalenceCandidateGroup struct {
@@ -87,8 +83,6 @@ type SemanticAssessmentSecuritySignal struct {
 	Start      int    `json:"-"`
 	End        int    `json:"-"`
 }
-
-type SemanticAssessmentSecurityResult = SemanticAssessmentEvidenceSecurityResult
 
 type semanticAssessmentCandidateContext struct {
 	EvidenceEquivalenceCandidates []SemanticAssessmentEvidenceEquivalenceCandidateGroup `json:"evidence_equivalence_candidates,omitempty"`

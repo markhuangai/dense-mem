@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -33,7 +32,9 @@ func TestOntologyMaintenanceParallelSchedulerMeasurement(t *testing.T) {
 		}
 		initial, err := f.store.MaintenanceStatus(context.Background(), time.Now())
 		require.NoError(t, err)
-		require.True(t, initial.CoverageComplete, "measurement setup must converge: %+v", initial)
+		require.True(t, initial.DiscoveryComplete)
+		require.Zero(t, initial.Counts.Pending)
+		require.Zero(t, initial.Counts.Failed)
 		for i := range 25 {
 			f.organizationEvidence(t, i%len(f.owners), fmt.Sprintf("Scheduler project uses PostgreSQL for workload %d.", i), nil)
 		}
@@ -42,9 +43,7 @@ func TestOntologyMaintenanceParallelSchedulerMeasurement(t *testing.T) {
 				"workload_sources": 25, "provider_delay_ms": 200}}
 		provider := schedulerProvider(m, f, make(chan struct{}, 100), nil)
 		observer := &schedulerPreparationObserver{MaintenanceRepository: f.store, started: map[string]time.Time{}}
-		service, _ := schedulerFixtureService(t, f, config, func(request assessment.Request, response *assessment.Response) {
-			provider(request, response)
-		}, observer)
+		service, _ := schedulerFixtureService(t, f, config, func(context.Context) { provider() }, observer)
 		m.CanonicalBefore = schedulerCanonical(t, f)
 		counter := &organizationReadCounter{Interface: f.store.db.Logger}
 		f.store.db = f.store.db.Session(&gorm.Session{Logger: counter})
@@ -55,8 +54,10 @@ func TestOntologyMaintenanceParallelSchedulerMeasurement(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			status, err := f.store.MaintenanceStatus(context.Background(), time.Now())
 			require.NoError(c, err)
-			require.True(c, status.CoverageComplete, "maintenance status: %+v", status)
-			require.Positive(c, status.Counts.Organized)
+			require.True(c, status.DiscoveryComplete)
+			require.Zero(c, status.Counts.Pending)
+			require.Zero(c, status.Counts.Failed)
+			require.EqualValues(c, 26, status.Counts.Organized)
 		}, 2*time.Minute, 20*time.Millisecond)
 		stop()
 		m.CompletionMS = float64(time.Since(m.started).Microseconds()) / 1000

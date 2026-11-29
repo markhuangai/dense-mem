@@ -15,8 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
-	organization "github.com/markhuangai/dense-mem/internal/topics"
-	"github.com/markhuangai/dense-mem/internal/topics/assessment"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -180,7 +179,7 @@ func TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary(t *test
 	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("marker-child", 1, topiccontract.Change{Record: child}))
 	require.NoError(t, err)
 	config := maintenanceSettings(t, f)
-	service, _ := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, response *assessment.Response) { response.Items = nil })
+	service, _ := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, response *assignmentTestAnswer) { response.Matches = nil })
 	for range 30 {
 		progress, _ := service.RunTurn(ctx)
 		if !progress {
@@ -315,17 +314,17 @@ func TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures(t *testing.T) 
 	var originalRun string
 	require.NoError(t, f.admin.Raw(`SELECT run_id::text FROM topic_maintenance_runs WHERE window_id=?::uuid AND kind='scheduled'`, window.ID).Row().Scan(&originalRun))
 	broken := true
-	service, calls := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, response *assessment.Response) {
+	service, calls := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, response *assignmentTestAnswer) {
 		if broken {
-			response.Items = nil
+			response.Matches = nil
 		}
 	})
 	for range 30 {
 		progress, runErr := service.RunTurn(context.Background())
 		if runErr != nil {
-			var failure *organization.OrganizationError
+			var failure *modelprovider.MalformedResponseError
 			require.ErrorAs(t, runErr, &failure)
-			require.NotEmpty(t, failure.Code)
+			require.NotEmpty(t, failure.FailureClass)
 		}
 		if !progress {
 			break
@@ -348,7 +347,7 @@ func TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures(t *testing.T) 
 	unrelated, err := f.store.MaintenanceCommand(context.Background(), domain.TopicMaintenanceCommand{Action: "retry", OperationKey: "unrelated-failed-retry", RetryRunID: originalRun, MaxBatches: 1}, time.Now().UTC(), nil)
 	require.NoError(t, err)
 	_, err = service.RunTurn(context.Background())
-	var failure *organization.OrganizationError
+	var failure *modelprovider.MalformedResponseError
 	require.ErrorAs(t, err, &failure)
 	broken = false
 	retried, err := f.store.MaintenanceCommand(context.Background(), domain.TopicMaintenanceCommand{Action: "retry", OperationKey: "complete-selected-retry", RetryRunID: originalRun, MaxBatches: 100}, time.Now().UTC(), nil)

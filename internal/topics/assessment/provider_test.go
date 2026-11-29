@@ -16,6 +16,11 @@ import (
 
 type fixtureTransport func(context.Context, modelprovider.StructuredRequest) (modelprovider.StructuredResult, error)
 
+func TestEquivalenceProviderIdentityPreservesBaseFraming(t *testing.T) {
+	provider := NewProvider(nil, "fixture-model", assessor.DefaultSemanticAssessmentLimits(), 65536).ForEquivalence()
+	require.Equal(t, "sha256:f8116de7f4cdefaff7292c073fc4be35a8cb6a141f28c88d2030cee206ae3511", provider.Identity())
+}
+
 func TestOrganizationExplicitContextWindow(t *testing.T) {
 	request, response := assessmentFixture()
 	limits := assessor.DefaultSemanticAssessmentLimits()

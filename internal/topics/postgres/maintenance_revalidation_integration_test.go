@@ -124,7 +124,7 @@ func TestOntologyMaintenanceRevalidationChurn(t *testing.T) {
 		for _, source := range sources {
 			state := revalidationQueue(t, f, source)
 			require.Equal(t, "organized", state.Status)
-			original[source.ID] = state.AssessmentID
+			original[source.ID] = assignmentInputHash(t, f, source)
 		}
 		for index := range 3 {
 			topic := testTopic(fmt.Sprintf("atlas-vocabulary-%d", index))
@@ -134,12 +134,14 @@ func TestOntologyMaintenanceRevalidationChurn(t *testing.T) {
 			for _, source := range sources {
 				state := revalidationQueue(t, f, source)
 				require.Equal(t, "organized", state.Status)
-				assert.Equal(t, original[source.ID], state.AssessmentID, "unused catalog additions must not prepare a new assessment")
+				assert.Equal(t, original[source.ID], assignmentInputHash(t, f, source), "unused catalog additions must not prepare a new assignment")
 			}
 		}
 		status, err := service.Status(context.Background())
 		require.NoError(t, err)
-		require.True(t, status.CoverageComplete)
+		require.True(t, status.DiscoveryComplete)
+		require.Zero(t, status.Counts.Pending)
+		require.Zero(t, status.Counts.Failed)
 		require.EqualValues(t, len(sources), status.Counts.Organized)
 		var markers int
 		require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_markers WHERE team_id=?::uuid`, f.team).Row().Scan(&markers))

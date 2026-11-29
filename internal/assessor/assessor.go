@@ -189,16 +189,6 @@ func PrepareSemanticAssessmentResponse(
 	limits = normalizeSemanticAssessmentLimits(limits)
 	response.RequestID = strings.TrimSpace(response.RequestID)
 	normalizeSemanticAssessmentSecurityResults(&response)
-	for i := range response.SecuritySignals {
-		response.SecuritySignals[i].EvidenceID = strings.TrimSpace(response.SecuritySignals[i].EvidenceID)
-		response.SecuritySignals[i].Kind = strings.TrimSpace(response.SecuritySignals[i].Kind)
-		response.SecuritySignals[i].StartRef = strings.TrimSpace(response.SecuritySignals[i].StartRef)
-		response.SecuritySignals[i].EndRef = strings.TrimSpace(response.SecuritySignals[i].EndRef)
-	}
-	for i := range response.SecurityResults {
-		response.SecurityResults[i].EvidenceID = strings.TrimSpace(response.SecurityResults[i].EvidenceID)
-		response.SecurityResults[i].Decision = strings.TrimSpace(response.SecurityResults[i].Decision)
-	}
 	for i := range response.EvidenceEquivalenceResults {
 		result := &response.EvidenceEquivalenceResults[i]
 		result.EvidenceID = strings.TrimSpace(result.EvidenceID)

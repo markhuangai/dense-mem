@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -23,26 +24,97 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
+const legacyManagerID = "c15a5180-cb87-4201-958c-26533fbaa390"
+
+func legacyManagementCreate() topiccontract.SaveDraftInput {
+	return topiccontract.SaveDraftInput{OperationKey: "legacy-create", Reason: "Original draft", Edits: []topiccontract.ManagementEdit{
+		{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "legacy", Label: "Legacy"}},
+	}}
+}
+
+const legacyManagementCreateHash = "sha256:61241159465bdfcd36581c9bc27ad2ee01e1b3e30658ab2023f20a25331c342f"
+
+type legacyDraftReceipt struct {
+	method, path, operationKey, hash string
+	request                          any
+	result                           topiccontract.ManagementDraft
+}
+
+func seedLegacyManagement(t *testing.T, f *ontologyFixture) ([]legacyDraftReceipt, topiccontract.PublicationResult, topiccontract.PublicationResult) {
+	t.Helper()
+	const draftID = "6c86a309-876b-4c89-b060-61bc3031b26a"
+	const discardedID = "ef5753f4-04d7-425d-9766-ec84f06758eb"
+	const targetID = "5f53a60f-b910-4037-b852-7803fe48fb0c"
+	const topicID = "c65fe51c-c4b2-4c5c-91a2-00199b05eda0"
+	create := legacyManagementCreate()
+	update := topiccontract.SaveDraftInput{OperationKey: "legacy-update", ExpectedVersion: 1, Reason: "Updated draft", Edits: create.Edits}
+	publish := topiccontract.DraftCommand{OperationKey: "legacy-publish", ExpectedVersion: 2, Reason: "Published draft"}
+	createDiscard := topiccontract.SaveDraftInput{OperationKey: "legacy-create-discard", ExpectedRevision: 1, Reason: "Another draft", Edits: create.Edits}
+	discard := topiccontract.DraftCommand{OperationKey: "legacy-discard", ExpectedVersion: 1, ExpectedRevision: 1, Reason: "Discarded draft"}
+	updatedAt := time.Date(2026, time.November, 12, 10, 0, 0, 0, time.UTC)
+	newDraft := func(id, state, reason string, version, revision int64) topiccontract.ManagementDraft {
+		return topiccontract.ManagementDraft{ID: id, Version: version, State: state, BaseRevision: revision, Reason: reason, Edits: create.Edits, UpdatedAt: updatedAt}
+	}
+	published := topiccontract.PublicationResult{ID: targetID, Revision: 1, Records: []topiccontract.RevisionRef{{ID: topicID, Version: 1}}}
+	rolledBack := topiccontract.PublicationResult{ID: "904ab146-417f-41f1-8c5b-abd5c6977d43", Revision: 2, Records: []topiccontract.RevisionRef{{ID: topicID, Version: 2}}}
+	publishedDraft := newDraft(draftID, "published", publish.Reason, 3, 0)
+	publishedDraft.Publication = &published
+	draftPath := "/drafts/" + draftID
+	receipts := []legacyDraftReceipt{
+		{http.MethodPost, "/drafts", create.OperationKey, legacyManagementCreateHash, create, newDraft(draftID, "open", create.Reason, 1, 0)},
+		{http.MethodPut, draftPath, update.OperationKey, "sha256:301367303e4c54e66e5dd5afe1812f8a2d7f206de5a91a4392bc8085d84ed8a3", update, newDraft(draftID, "open", update.Reason, 2, 0)},
+		{http.MethodPost, draftPath + "/publish", publish.OperationKey, "sha256:65825c01f1310f9b47b630037840747fc75dfcbbd4bc5e3fed6b5d330c2efef3", publish, publishedDraft},
+		{http.MethodPost, "/drafts", createDiscard.OperationKey, "sha256:566479da9c02286a43dec6623674c6bc27c9b4f0e4f7f5bb87508091d252f5fe", createDiscard, newDraft(discardedID, "open", createDiscard.Reason, 1, 1)},
+		{http.MethodPost, "/drafts/" + discardedID + "/discard", discard.OperationKey, "sha256:85985d48f144c5f71a3742e3e9c4ea6baa9ee66d972aaea33cabb9f8629d2876", discard, newDraft(discardedID, "discarded", discard.Reason, 2, 1)},
+	}
+	record := topiccontract.Record{ID: topicID, Kind: topiccontract.Topic, Definition: create.Edits[0].Definition}
+	for _, receipt := range receipts {
+		prepared := testPublication(receipt.operationKey, receipt.result.BaseRevision, topiccontract.Change{Record: record})
+		seedHistoricalDraftRevision(t, f, legacyManagerID, receipt.operationKey, receipt.hash, storedManagementDraft{Draft: receipt.result, Prepared: prepared})
+	}
+	publishedBody, err := json.Marshal(published)
+	require.NoError(t, err)
+	seedHistoricalPublication(t, f, historicalPublicationFixture{id: targetID, key: publish.OperationKey, hash: receipts[2].hash, origin: "manager", actor: legacyManagerID, reason: publish.Reason, result: publishedBody}, record)
+	rolledBody, err := json.Marshal(rolledBack)
+	require.NoError(t, err)
+	record.Retired = true
+	seedHistoricalPublication(t, f, historicalPublicationFixture{
+		id: rolledBack.ID, key: "legacy-rollback", hash: "sha256:0be6e137320fc4b9dcb9c86627ae2c5830929e92ac5c448a3455906086ebfd0e",
+		origin: "rollback", actor: legacyManagerID, reason: "Rolled back publication", rollbackOf: targetID, result: rolledBody,
+	}, record)
+	return receipts, published, rolledBack
+}
+
 func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
-	f := newOntologyFixture(t)
+	f := newHistoricalOntologyFixture(t)
+	migrator, err := storage.NewMigrator(f.admin)
+	require.NoError(t, err)
+	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
 	repository := access.NewCredentialRepository(f.app, f.rls, nil)
-	keys := make([]string, 2)
-	ownerIDs := make([]uuid.UUID, len(keys))
+	keys := make([]string, 3)
 	for index := range keys {
 		key, err := crypto.GenerateRawKey()
 		require.NoError(t, err)
 		hash, err := crypto.HashKey(key)
 		require.NoError(t, err)
 		credential := &domain.Credential{ID: uuid.New(), TeamID: uuid.MustParse(f.team), Name: "http-manager-" + uuid.NewString(), Role: "manager", Scopes: []string{"read", "write"}, KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(key), KeySuffix: crypto.GetKeySuffix(key)}
+		if index == 0 {
+			credential.ID = uuid.MustParse(legacyManagerID)
+		}
+		if index == 2 {
+			credential.Scopes = []string{"read"}
+		}
 		require.NoError(t, repository.CreateCredential(context.Background(), credential))
 		keys[index] = key
-		ownerIDs[index] = credential.ID
 	}
+	receipts, published, rolledBack := seedLegacyManagement(t, f)
+	require.NoError(t, migrator.RunUp(t.Context()))
 	evidence := f.evidence(t, 0, "Atlas uses PostgreSQL.")
 	before := f.canonicalSnapshot(t)
 	service := managementService(f)
@@ -79,7 +151,7 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	}
 	var status topiccontract.TeamTopicStatus
 	decode(request(0, http.MethodGet, "/status", nil), &status)
-	require.Zero(t, status.Revision)
+	require.Equal(t, rolledBack.Revision, status.Revision)
 	var sources topiccontract.ManagementSourcePage
 	decode(request(0, http.MethodGet, "/sources?q="+evidence.Evidence[0].FragmentID, nil), &sources)
 	require.Len(t, sources.Sources, 1)
@@ -106,46 +178,78 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	decode(request(0, http.MethodGet, path+"?version=1", nil), &record)
 	require.Equal(t, "Durable storage", record.Definition.Description)
 
-	actor, ok := requestctx.ActorFromContext(f.actor(0, "manager"))
-	require.True(t, ok)
-	actor.OwnerID = ownerIDs[0]
-	legacyCtx := requestctx.WithActor(context.Background(), actor)
-	legacy := managementInput(publication.Revision, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "legacy", Label: "Legacy"}})
-	committed, err := service.SaveDraft(legacyCtx, "", legacy)
-	require.NoError(t, err)
+	draftPath := "/drafts/" + receipts[0].result.ID
 	var draft topiccontract.ManagementDraft
-	decode(request(0, http.MethodPost, "/drafts", legacy), &draft)
-	require.Equal(t, committed.ID, draft.ID)
-	decode(request(0, http.MethodGet, "/drafts/"+draft.ID, nil), &draft)
-	require.Equal(t, committed.ID, draft.ID)
-	require.Equal(t, http.StatusNotFound, request(1, http.MethodGet, "/drafts/"+draft.ID, nil).Code)
+	decode(request(0, http.MethodGet, draftPath, nil), &draft)
+	require.Equal(t, receipts[2].result, draft)
+	for _, receipt := range receipts {
+		var replayed topiccontract.ManagementDraft
+		decode(request(0, receipt.method, receipt.path, receipt.request), &replayed)
+		require.Equal(t, receipt.result, replayed)
+		require.Equal(t, http.StatusGone, request(1, receipt.method, receipt.path, receipt.request).Code)
+		require.Equal(t, http.StatusForbidden, request(2, receipt.method, receipt.path, receipt.request).Code)
+	}
+	require.Equal(t, http.StatusNotFound, request(1, http.MethodGet, draftPath, nil).Code)
+	require.Equal(t, http.StatusGone, request(0, http.MethodPost, draftPath+"/preview", map[string]int64{"expected_version": draft.Version}).Code)
+	legacy := legacyManagementCreate()
 	legacy.Reason = "Changed legacy content"
 	require.Equal(t, http.StatusConflict, request(0, http.MethodPost, "/drafts", legacy).Code)
 	legacy.OperationKey = uuid.NewString()
 	require.Equal(t, http.StatusGone, request(0, http.MethodPost, "/drafts", legacy).Code)
-	require.Equal(t, http.StatusGone, request(0, http.MethodPost, "/drafts/"+draft.ID+"/publish", managementCommand(draft)).Code)
+	require.Equal(t, http.StatusGone, request(0, http.MethodPost, draftPath+"/publish", topiccontract.DraftCommand{
+		OperationKey: "new-publish", ExpectedVersion: draft.Version, ExpectedRevision: draft.BaseRevision, Reason: "New publish",
+	}).Code)
+	rollbackPath := "/publications/" + published.ID + "/rollback"
+	command := map[string]any{"operation_key": "legacy-rollback", "expected_revision": published.Revision, "reason": "Rolled back publication"}
+	decode(request(0, http.MethodPost, rollbackPath, command), &replay)
+	rolledBack.Existing = true
+	require.Equal(t, rolledBack, replay)
+	require.Equal(t, http.StatusConflict, request(1, http.MethodPost, rollbackPath, command).Code)
+	require.Equal(t, http.StatusForbidden, request(2, http.MethodPost, rollbackPath, command).Code)
+	command["reason"] = "Changed rollback content"
+	require.Equal(t, http.StatusConflict, request(0, http.MethodPost, rollbackPath, command).Code)
+	command["operation_key"] = "new-rollback"
+	require.Equal(t, http.StatusGone, request(0, http.MethodPost, rollbackPath, command).Code)
+	var history topiccontract.ManagementPublication
+	decode(request(0, http.MethodGet, "/publications/"+rolledBack.ID, nil), &history)
+	require.Equal(t, published.ID, history.RollbackOf)
+	require.Len(t, history.RecordsView, 1)
+	require.True(t, history.RecordsView[0].Retired)
+	var revisions, publications, audits int64
+	require.NoError(t, f.admin.Raw(`SELECT
+		(SELECT count(*) FROM topic_draft_revisions WHERE team_id=?::uuid),
+		(SELECT count(*) FROM topic_publications WHERE team_id=?::uuid),
+		(SELECT count(*) FROM audit_log WHERE team_id=?::uuid AND operation IN ('TOPIC_PUBLISH','TOPIC_DRAFT_SAVE','TOPIC_DRAFT_DISCARD','TOPIC_ROLLBACK'))`,
+		f.team, f.team, f.team).Row().Scan(&revisions, &publications, &audits))
+	require.EqualValues(t, len(receipts), revisions)
+	require.EqualValues(t, publication.Revision, publications)
+	require.EqualValues(t, 2, audits)
 	require.Equal(t, before, f.canonicalSnapshot(t))
 
 }
 
 func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
-	f := newOntologyFixture(t)
+	f := newHistoricalOntologyFixture(t)
+	migrator, err := storage.NewMigrator(f.admin)
+	require.NoError(t, err)
+	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
 	managementOwnerC(t, f)
 	service := managementService(f)
 	ctx := f.actor(0, "manager")
 	before := f.canonicalSnapshot(t)
-	input := managementInput(0, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "storage", Label: "Storage", Description: "Durable storage"}})
-	draft, err := service.SaveDraft(ctx, "", input)
-	require.NoError(t, err)
+	input := legacyManagementCreate()
+	draft := topiccontract.ManagementDraft{ID: uuid.NewString(), Version: 1, State: "open", Reason: input.Reason, Edits: input.Edits, UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	seedHistoricalDraftRevision(t, f, f.owners[0], input.OperationKey, legacyManagementCreateHash, storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, 0)})
+	require.NoError(t, migrator.RunUp(t.Context()))
 	stored, err := managementService(f).Draft(ctx, draft.ID)
 	require.NoError(t, err)
 	require.Equal(t, draft, stored)
-	replayed, err := service.SaveDraft(ctx, "", input)
+	replayed, err := service.ReplayDraft(ctx, "", "save", input.OperationKey, input)
 	require.NoError(t, err)
 	require.Equal(t, draft, replayed)
 	changed := input
 	changed.Reason = "Changed retry"
-	_, err = service.SaveDraft(ctx, "", changed)
+	_, err = service.ReplayDraft(ctx, "", "save", changed.OperationKey, changed)
 	require.ErrorIs(t, err, topiccontract.ErrConflict)
 	_, err = service.Draft(f.actor(1, "manager"), draft.ID)
 	require.ErrorIs(t, err, topiccontract.ErrNotFound)
@@ -156,7 +260,7 @@ func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	readOnly := requestctx.WithActor(context.Background(), actor)
 	_, err = service.Draft(readOnly, draft.ID)
 	require.NoError(t, err)
-	_, err = service.CommandDraft(readOnly, draft.ID, "publish", managementCommand(draft))
+	_, err = service.ReplayDraft(readOnly, "", "save", input.OperationKey, input)
 	require.ErrorIs(t, err, topiccontract.ErrUnauthorized)
 	foreign := maintenanceOtherTeam(t, f)
 	_, err = service.Draft(foreign.actor(0, "manager"), draft.ID)
@@ -167,18 +271,7 @@ func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM pg_class WHERE relname IN ('topic_draft_heads','topic_draft_revisions') AND relforcerowsecurity AND relrowsecurity`).Row().Scan(&forced))
 	require.Equal(t, 2, forced)
 	require.Error(t, f.admin.Exec(`UPDATE topic_draft_revisions SET version=version+1`).Error)
-	preview, err := service.Preview(ctx, draft.ID, draft.Version)
-	require.NoError(t, err)
-	require.Equal(t, 1, preview.ChangedRecords)
-	require.Empty(t, preview.Examples)
-	published, err := service.CommandDraft(ctx, draft.ID, "publish", managementCommand(draft))
-	require.NoError(t, err)
-	require.Equal(t, "published", published.State)
-	require.NotNil(t, published.Publication)
-	input.ExpectedVersion = draft.Version
-	input.OperationKey = uuid.NewString()
-	_, err = service.SaveDraft(ctx, draft.ID, input)
-	require.ErrorIs(t, err, topiccontract.ErrConflict)
+	require.ErrorIs(t, service.RetiredPreview(ctx), topiccontract.ErrLegacyMutation)
 	require.Equal(t, before, f.canonicalSnapshot(t))
 }
 
@@ -186,26 +279,22 @@ func TestOntologyManagementAuditFailureIsAtomic(t *testing.T) {
 	f := newOntologyFixture(t)
 	service := managementService(f)
 	ctx := f.actor(0, "manager")
-	draft, err := service.SaveDraft(ctx, "", managementInput(0, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "atomic", Label: "Atomic", Description: "Audit atomicity"}}))
-	require.NoError(t, err)
+	input := managementEdits(topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "atomic", Label: "Atomic", Description: "Audit atomicity"}})
 	before := f.canonicalSnapshot(t)
 	require.NoError(t, f.admin.Exec(`CREATE FUNCTION reject_management_publication_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.operation='TOPIC_PUBLISH' THEN RAISE EXCEPTION 'fixture audit rejection'; END IF; RETURN NEW; END $$;
  CREATE TRIGGER reject_management_publication_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_management_publication_audit()`).Error)
-	command := managementCommand(draft)
-	_, err = service.CommandDraft(ctx, draft.ID, "publish", command)
+	_, err := service.SaveEdits(ctx, input)
 	require.ErrorIs(t, err, topiccontract.ErrAuditUnavailable)
-	stored, err := service.Draft(ctx, draft.ID)
-	require.NoError(t, err)
-	require.Equal(t, draft, stored)
 	page, err := service.Publications(ctx, 0, 20)
 	require.NoError(t, err)
 	require.Empty(t, page.Publications)
 	require.NoError(t, f.admin.Exec(`DROP TRIGGER reject_management_publication_audit ON audit_log`).Error)
-	published, err := service.CommandDraft(ctx, draft.ID, "publish", command)
+	published, err := service.SaveEdits(ctx, input)
 	require.NoError(t, err)
-	replayed, err := service.CommandDraft(ctx, draft.ID, "publish", command)
+	replayed, err := service.SaveEdits(ctx, input)
 	require.NoError(t, err)
-	require.Equal(t, published, replayed)
+	require.True(t, replayed.Existing)
+	require.Equal(t, published.ID, replayed.ID)
 	var count int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM audit_log WHERE team_id=?::uuid AND operation='TOPIC_PUBLISH'`, f.team).Row().Scan(&count))
 	require.Equal(t, 1, count)
@@ -216,27 +305,30 @@ func TestOntologyManagementCompetingDraftsAndPublications(t *testing.T) {
 	f := newOntologyFixture(t)
 	service := managementService(f)
 	ctx := f.actor(0, "manager")
-	input := managementInput(0, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "races", Label: "Races"}})
+	definition := &topiccontract.Definition{Key: "races", Label: "Races"}
+	input := managementEdits(topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: definition})
 	var group sync.WaitGroup
-	drafts := make([]topiccontract.ManagementDraft, 2)
+	publications := make([]topiccontract.PublicationResult, 2)
 	errs := make([]error, 2)
 	for i := range 2 {
 		group.Add(1)
-		go func(index int) { defer group.Done(); drafts[index], errs[index] = service.SaveDraft(ctx, "", input) }(i)
+		go func(index int) { defer group.Done(); publications[index], errs[index] = service.SaveEdits(ctx, input) }(i)
 	}
 	group.Wait()
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
-	require.Equal(t, drafts[0], drafts[1])
-	input2 := managementInput(0, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "other", Label: "Other"}})
-	second, err := service.SaveDraft(f.actor(1, "manager"), "", input2)
-	require.NoError(t, err)
-	drafts[1] = second
+	require.Equal(t, publications[0].ID, publications[1].ID)
+	require.NotEqual(t, publications[0].Existing, publications[1].Existing)
+	target := publications[0].Records[0]
 	for i := range 2 {
 		group.Add(1)
 		go func(index int) {
 			defer group.Done()
-			_, errs[index] = service.CommandDraft(f.actor(index, "manager"), drafts[index].ID, "publish", managementCommand(drafts[index]))
+			edited := *definition
+			edited.Description = []string{"First edit", "Second edit"}[index]
+			_, errs[index] = service.SaveEdits(f.actor(index, "manager"), managementEdits(topiccontract.ManagementEdit{
+				Action: "define", Kind: topiccontract.Topic, RecordID: target.ID, ExpectedVersion: target.Version, Definition: &edited,
+			}))
 		}(i)
 	}
 	group.Wait()
@@ -248,7 +340,7 @@ func TestOntologyManagementCompetingDraftsAndPublications(t *testing.T) {
 	}
 	page, err := service.Publications(ctx, 0, 20)
 	require.NoError(t, err)
-	require.Len(t, page.Publications, 1)
+	require.Len(t, page.Publications, 2)
 }
 
 func TestOntologyManagementPrivateForeignAndStaleSources(t *testing.T) {
@@ -269,13 +361,13 @@ func TestOntologyManagementPrivateForeignAndStaleSources(t *testing.T) {
 	require.NoError(t, err)
 	for _, id := range []string{privateEvidence.Evidence[0].FragmentID, foreignEvidence.Evidence[0].FragmentID} {
 		source := topiccontract.SourceHandle{Kind: topiccontract.EvidenceSource, ID: id, Version: 1}
-		_, err = service.SaveDraft(ctx, "", managementInput(1, topiccontract.ManagementEdit{Action: "classify", Source: &source, DefinitionID: topic.ID}))
+		_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "classify", Source: &source, DefinitionID: topic.ID}))
 		require.ErrorIs(t, err, topiccontract.ErrInvalid)
 		page, err := service.Sources(ctx, topiccontract.EvidenceSource, "", id, 50)
 		require.NoError(t, err)
 		require.Empty(t, page.Sources)
 	}
-	_, err = service.SaveDraft(ctx, "", managementInput(1, topiccontract.ManagementEdit{Action: "classify", Source: &handle, DefinitionID: topic.ID}))
+	_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "classify", Source: &handle, DefinitionID: topic.ID}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
 	visible, err := service.Sources(ctx, topiccontract.EvidenceSource, "", handle.ID, 50)
 	require.NoError(t, err)

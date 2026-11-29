@@ -122,7 +122,8 @@ func TestOntologyManagerOverridesAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, current.Current)
 	require.Equal(t, engineer.ID, current.Assignment.DefinitionID)
-	rolled, err := f.store.Rollback(manager, f.team, changed.ID, "restore-membership", changed.Revision, "restore ordinary topic membership")
+	membership.Assignment = &topiccontract.Assignment{Source: handle, DefinitionID: people.ID}
+	rolled, err := f.store.PublishAutomatic(ctx, f.team, testPublication("restore-membership", changed.Revision, topiccontract.Change{ExpectedVersion: 2, Record: membership}))
 	require.NoError(t, err)
 	require.Equal(t, changed.Revision+1, rolled.Revision)
 	restored, err := f.store.GetRecord(manager, f.team, membership.ID, 0)
@@ -148,7 +149,8 @@ func TestOntologyRollbackRejectsStaleSources(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.knowledge.RetractEvidence(f.actor(0, "manager"), knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{handle.ID}, Reason: "source is obsolete", IdempotencyKey: "retract", RequestHash: testHash("retract")})
 	require.NoError(t, err)
-	_, err = f.store.Rollback(f.actor(0, "manager"), f.team, changed.ID, "unsafe-rollback", changed.Revision, "restore classification")
+	assignment.Assignment.DefinitionID = first.ID
+	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("restore-classification", changed.Revision, topiccontract.Change{ExpectedVersion: 2, Record: assignment}))
 	require.ErrorIs(t, err, topiccontract.ErrSourceStale)
 	history, err := f.store.History(f.actor(0, "manager"), f.team, 0, 20)
 	require.NoError(t, err)

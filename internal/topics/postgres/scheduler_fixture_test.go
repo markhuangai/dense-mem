@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
@@ -132,34 +132,40 @@ func schedulerConfig(t *testing.T, f *ontologyFixture, global, team int) *settin
 	return concurrencyConfig(t, f, global, team)
 }
 
-func schedulerFixtureService(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, edit func(assessment.Request, *assessment.Response), repositories ...topiccontract.MaintenanceRepository) (*organization.MaintenanceService, func() int32) {
+type schedulerAdmissionObserver struct {
+	modelprovider.StructuredTransport
+	observe func(context.Context)
+}
+
+func (observer schedulerAdmissionObserver) Complete(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+	parent := ctx
+	return observer.StructuredTransport.Complete(modelprovider.WithAdmissionCallback(ctx, func(admitted context.Context) error {
+		if err := modelprovider.NotifyAdmission(parent); err != nil {
+			return err
+		}
+		observer.observe(admitted)
+		return admitted.Err()
+	}), request)
+}
+
+func schedulerFixtureService(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, observe func(context.Context), repositories ...topiccontract.MaintenanceRepository) (*organization.MaintenanceService, func() int32) {
 	t.Helper()
-	var calls atomic.Int32
 	var repository topiccontract.MaintenanceRepository = f.store
 	if len(repositories) > 0 {
 		repository = repositories[0]
 	}
 	limits := maintenanceFixtureLimits()
-	placement, _ := cohortTopicTransport(t, "fixture-model")
+	transport, calls := assignmentTestTransport(t, nil, map[string]int{"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60})
+	if observe != nil {
+		transport = schedulerAdmissionObserver{StructuredTransport: transport, observe: observe}
+	}
+	assigner := organization.NewAssignmentService(f.store, config, transport, nil, limits, "fixture-model", nil)
+	communityTransport, _ := cohortTopicTransport(t, "fixture-model")
 	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: repository, Config: config, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
-		Communities: f.store, Placement: organization.CommunityAssessor{Transport: placement, Limits: limits},
-		Organizer: func(model string, contextWindowTokens int64, accounting assessment.AttemptAccounting) *organization.Service {
-			if accounting == nil {
-				return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
-			}
-			organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, func(request assessment.Request, response *assessment.Response) {
-				calls.Add(1)
-				for i := range response.Definitions {
-					response.Definitions[i].Key += "-" + request.RequestID
-					response.Definitions[i].Label = response.Definitions[i].Key
-				}
-				if edit != nil {
-					edit(request, response)
-				}
-			}, model, limits, accounting, int(contextWindowTokens), map[string]int{"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60})
-			return organizer
+		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
+			return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 		},
-	})
+	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, f.store, organization.CommunityAssessor{Transport: communityTransport, Limits: limits}, nil)
 	return service, calls.Load
 }
 
@@ -219,8 +225,8 @@ func schedulerAssertDrained(t *testing.T, f *ontologyFixture) {
 	require.Zero(t, status.ActiveWork)
 }
 
-func schedulerProvider(m *schedulerMeasurement, f *ontologyFixture, entered chan<- struct{}, gate <-chan struct{}) func(assessment.Request, *assessment.Response) {
-	return func(_ assessment.Request, _ *assessment.Response) {
+func schedulerProvider(m *schedulerMeasurement, f *ontologyFixture, entered chan<- struct{}, gate <-chan struct{}) func() {
+	return func() {
 		m.mu.Lock()
 		if m.ProviderCalls == 0 {
 			m.FirstDispatchMS = float64(time.Since(m.started).Microseconds()) / 1000

@@ -17,32 +17,30 @@ func TestOntologyManagementPinUnpinRollbackAndHistory(t *testing.T) {
 	service := managementService(f)
 	ctx := f.actor(0, "manager")
 	topic := testTopic("storage")
-	seed, err := f.store.PublishAutomatic(context.Background(), f.team, testPublication("seed", 0, topiccontract.Change{Record: topic}))
+	_, err := f.store.PublishAutomatic(context.Background(), f.team, testPublication("seed", 0, topiccontract.Change{Record: topic}))
 	require.NoError(t, err)
 	before := f.canonicalSnapshot(t)
 	definition := *topic.Definition
 	definition.Label = "Durable storage"
 	definition.Description = "Manager-maintained label"
 	definition.Aliases = []string{"database platform"}
-	draft, err := service.SaveDraft(ctx, "", managementInput(seed.Revision, topiccontract.ManagementEdit{Action: "define", RecordID: topic.ID, ExpectedVersion: 1, Kind: topiccontract.Topic, Definition: &definition}))
-	require.NoError(t, err)
-	preview, err := service.Preview(ctx, draft.ID, draft.Version)
-	require.NoError(t, err)
-	require.Equal(t, 1, preview.ChangedRecords)
-	pub, err := service.CommandDraft(ctx, draft.ID, "publish", managementCommand(draft))
+	edit := topiccontract.ManagementEdit{Action: "define", RecordID: topic.ID, ExpectedVersion: 1, Kind: topiccontract.Topic, Definition: &definition}
+	published, err := service.SaveEdits(ctx, managementEdits(edit))
 	require.NoError(t, err)
 	page, err := service.Records(ctx, topiccontract.OverrideKind, "", 200)
 	require.NoError(t, err)
 	require.Empty(t, page.Records)
-	rolled, err := service.Rollback(ctx, pub.Publication.ID, topiccontract.DraftCommand{OperationKey: "restore-definition", ExpectedRevision: pub.Publication.Revision, Reason: "Restore prior label"})
+	edit.ExpectedVersion = published.Records[0].Version
+	edit.Definition = topic.Definition
+	restore := managementEdits(edit)
+	restored, err := service.SaveEdits(ctx, restore)
 	require.NoError(t, err)
-	replayed, err := service.Rollback(ctx, pub.Publication.ID, topiccontract.DraftCommand{OperationKey: "restore-definition", ExpectedRevision: pub.Publication.Revision, Reason: "Restore prior label"})
+	replayed, err := service.SaveEdits(ctx, restore)
 	require.NoError(t, err)
 	require.True(t, replayed.Existing)
-	require.Equal(t, rolled.ID, replayed.ID)
-	history, err := service.Publication(ctx, rolled.ID)
+	require.Equal(t, restored.ID, replayed.ID)
+	history, err := service.Publication(ctx, restored.ID)
 	require.NoError(t, err)
-	require.Equal(t, pub.Publication.ID, history.RollbackOf)
 	require.Len(t, history.RecordsView, 1)
 	require.Equal(t, topic.Definition.Label, history.RecordsView[0].Definition.Label)
 	page1, err := service.Publications(ctx, 0, 1)
@@ -82,7 +80,7 @@ func TestOntologyManagementPreviewsAreBoundedAndPreserveOtherGroups(t *testing.T
 	require.NotEmpty(t, otherID)
 	before := f.canonicalSnapshot(t)
 	priorCalls := calls.Load()
-	_, err = service.SaveDraft(ctx, "", managementInput(otherPage.Revision, topiccontract.ManagementEdit{Action: "keep_separate", Members: handles}))
+	_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "keep_separate", Members: handles}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
 	require.Equal(t, priorCalls, calls.Load())
 	view, err := service.Record(ctx, otherID, 0)
@@ -97,14 +95,13 @@ func TestOntologyManagementPreviewsAreBoundedAndPreserveOtherGroups(t *testing.T
 	require.Len(t, topics.Records, 1)
 	definition := *topics.Records[0].Definition
 	definition.Label = "Shared storage topic"
-	definitionDraft, err := service.SaveDraft(ctx, "", managementInput(topics.Revision, topiccontract.ManagementEdit{Action: "define", RecordID: topics.Records[0].ID, ExpectedVersion: topics.Records[0].Version, Kind: topiccontract.Topic, Definition: &definition}))
+	result, err := service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "define", RecordID: topics.Records[0].ID, ExpectedVersion: topics.Records[0].EditVersion, Kind: topiccontract.Topic, Definition: &definition}))
 	require.NoError(t, err)
-	definitionPreview, err := service.Preview(ctx, definitionDraft.ID, definitionDraft.Version)
+	require.Len(t, result.Records, 1)
+	view, err = service.Record(ctx, otherID, 0)
 	require.NoError(t, err)
-	require.EqualValues(t, 14, definitionPreview.AffectedSources)
-	require.Len(t, definitionPreview.Examples, 10)
-	require.True(t, definitionPreview.ExamplesTruncated)
-	require.True(t, definitionPreview.Complete)
+	require.True(t, view.Current)
+	require.Equal(t, priorCalls, calls.Load())
 	require.Equal(t, before, f.canonicalSnapshot(t))
 }
 
@@ -117,12 +114,12 @@ func TestOntologyManagementRejectsCyclesAndExplicitReplacementCollisions(t *test
 	_, err := f.store.PublishAutomatic(context.Background(), f.team, testPublication("seed", 0, topiccontract.Change{Record: a}, topiccontract.Change{Record: b}))
 	require.NoError(t, err)
 	a.Definition.ParentID = b.ID
-	_, err = service.SaveDraft(ctx, "", managementInput(1, topiccontract.ManagementEdit{Action: "define", RecordID: a.ID, ExpectedVersion: 1, Kind: topiccontract.Topic, Definition: a.Definition}))
+	_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "define", RecordID: a.ID, ExpectedVersion: 1, Kind: topiccontract.Topic, Definition: a.Definition}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
-	_, err = service.SaveDraft(ctx, "", managementInput(1, topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "another", Label: "parent"}}))
+	_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "define", Kind: topiccontract.Topic, Definition: &topiccontract.Definition{Key: "another", Label: "parent"}}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
 	handle := f.organizationEvidence(t, 1, "Atlas uses PostgreSQL.", nil)
-	_, err = service.SaveDraft(ctx, "", managementInput(1, topiccontract.ManagementEdit{Action: "classify", Source: &handle, DefinitionID: b.ID}))
+	_, err = service.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "classify", Source: &handle, DefinitionID: b.ID}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)
 	page, err := service.Records(ctx, topiccontract.OverrideKind, "", 200)
 	require.NoError(t, err)
@@ -137,14 +134,9 @@ func TestOntologyManagementCorrectionWhileMaintenanceInFlight(t *testing.T) {
 	config := maintenanceSettings(t, f)
 	var once sync.Once
 	var publicationError error
-	worker, calls := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, _ *assessment.Response) {
+	worker, calls := maintenanceServiceFixture(t, f, config, func(_ assignmentTestRequest, _ *assignmentTestAnswer) {
 		once.Do(func() {
-			page, err := manager.Records(f.actor(0, "manager"), "", "", 1)
-			if err != nil {
-				publicationError = err
-				return
-			}
-			_, publicationError = manager.SaveDraft(f.actor(0, "manager"), "", managementInput(page.Revision, topiccontract.ManagementEdit{Action: "keep_separate", Members: handles}))
+			_, publicationError = manager.SaveEdits(f.actor(0, "manager"), managementEdits(topiccontract.ManagementEdit{Action: "keep_separate", Members: handles}))
 		})
 	})
 	for range 20 {

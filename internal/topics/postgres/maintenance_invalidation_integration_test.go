@@ -65,12 +65,16 @@ func TestOntologyMaintenanceInvalidationFamilies(t *testing.T) {
 				markerFamily = "topic_record_heads"
 				target = f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 				mutation = func() {
-					page, err := f.store.ListRecords(ctx, f.team, "", "", 1)
+					page, err := f.store.ListRecords(ctx, f.team, topic.AssignmentKind, "", 2)
 					require.NoError(t, err)
-					view, err := f.store.GetRecord(ctx, f.team, topic.OrganizationRecordID(f.team, topic.Topic, "postgresql"), 0)
+					require.Len(t, page.Records, 1)
+					require.Equal(t, target, page.Records[0].Assignment.Source)
+					manager := managementService(f)
+					actor := f.actor(0, "manager")
+					view, err := manager.Record(actor, page.Records[0].Assignment.DefinitionID, 0)
 					require.NoError(t, err)
 					view.Definition.Label = "Database systems"
-					_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("definition-change", page.Revision, topic.Change{ExpectedVersion: view.Version, Record: view.Record}))
+					_, err = manager.SaveEdits(actor, managementEdits(topic.ManagementEdit{Action: "define", RecordID: view.ID, ExpectedVersion: view.EditVersion, Kind: topic.Topic, Definition: view.Definition}))
 					require.NoError(t, err)
 				}
 			case "knowledge_ingests":
@@ -127,7 +131,8 @@ func TestOntologyMaintenanceInvalidationFamilies(t *testing.T) {
 			status, err := service.Status(ctx)
 			require.NoError(t, err)
 			require.True(t, status.DiscoveryComplete)
-			require.True(t, status.CoverageComplete)
+			require.Zero(t, status.Counts.Pending)
+			require.Zero(t, status.Counts.Failed)
 			var baselineSequence, revision int64
 			require.NoError(t, f.admin.Raw(`SELECT last_value FROM topic_maintenance_marker_seq`).Row().Scan(&baselineSequence))
 			require.NoError(t, f.admin.Raw(`SELECT revision FROM topic_maintenance_sources WHERE team_id=?::uuid AND source_kind=? AND source_id=?`, f.team, target.Kind, target.ID).Row().Scan(&revision))

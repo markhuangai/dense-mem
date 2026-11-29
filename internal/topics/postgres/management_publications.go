@@ -95,58 +95,6 @@ func (s *Store) GetManagementPublication(ctx context.Context, teamID, id string)
 	return result, err
 }
 
-func (s *Store) RollbackManagementPublication(ctx context.Context, teamID, id string, input topic.DraftCommand, audit topic.ManagementAudit) (topic.PublicationResult, error) {
-	var result topic.PublicationResult
-	if parsed, err := uuid.Parse(id); err != nil || parsed == uuid.Nil || parsed.String() != id {
-		return result, topic.ErrInvalid
-	}
-	if err := topic.ValidateOperation(input.OperationKey, input.ExpectedRevision, input.Reason); err != nil {
-		return result, err
-	}
-	err := s.withManagerScope(ctx, teamID, true, func(tx *gorm.DB, fence scope, owner string) error {
-		publication := topic.Publication{OperationKey: input.OperationKey, ExpectedRevision: input.ExpectedRevision, Reason: input.Reason, RollbackOf: id}
-		hash, err := topic.RequestHash(publication, "rollback", owner)
-		if err != nil {
-			return err
-		}
-		if err := lockDraftOperation(tx, fence, owner, input.OperationKey); err != nil {
-			return err
-		}
-		var found bool
-		result, found, err = replayPublication(tx, fence, input.OperationKey, hash)
-		if err != nil || found {
-			return err
-		}
-		var origin string
-		err = tx.Raw(`SELECT origin FROM topic_publications WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND publication_id=?::uuid`, fence.TeamID, fence.SpaceID, fence.Generation, id).Row().Scan(&origin)
-		if errors.Is(err, sql.ErrNoRows) {
-			return topic.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if diagnostic := topic.PublicationDiagnosticFromContext(ctx); diagnostic != nil {
-			diagnostic.RollbackOf = id
-		}
-		if origin != "manager" && origin != "rollback" {
-			return topic.ErrInvalid
-		}
-		publication, err = prepareTopicRollback(tx, fence, publication)
-		if err != nil {
-			return err
-		}
-		if _, _, err = validateManagementPublication(tx, fence, publication); err != nil {
-			return err
-		}
-		result, err = s.commitPublication(tx, fence, publication, "rollback", owner, hash, "")
-		if err != nil {
-			return err
-		}
-		return insertManagementAudit(ctx, tx, audit, topic.ManagementAuditEvent{Operation: "TOPIC_ROLLBACK", EntityID: result.ID, Reason: input.Reason, Revision: result.Revision})
-	})
-	return result, err
-}
-
 func (s *Store) SaveManagementEdits(ctx context.Context, teamID string, input topic.SaveEditsInput, audit topic.ManagementAudit) (topic.PublicationResult, error) {
 	var result topic.PublicationResult
 	draft := topic.SaveDraftInput{OperationKey: input.OperationKey, Reason: input.Reason, Edits: input.Edits}
@@ -189,7 +137,7 @@ func (s *Store) SaveManagementEdits(ctx context.Context, teamID string, input to
 			}
 			draft.Edits[i].ExpectedVersion = definitionVersion
 		}
-		current, err := managementEditContext(tx, fence, uuid.NewString(), draft, false)
+		current, err := managementEditContext(tx, fence, uuid.NewString(), draft)
 		if err != nil {
 			return err
 		}

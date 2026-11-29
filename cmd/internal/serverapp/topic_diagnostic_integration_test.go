@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/markhuangai/dense-mem/internal/topics"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -31,14 +30,13 @@ import (
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
-	"github.com/markhuangai/dense-mem/internal/topics/assessment"
-	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
+	"github.com/markhuangai/dense-mem/internal/topics"
 	topicpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"github.com/stretchr/testify/require"
 )
 
 func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T) {
-	for _, mode := range []string{"invalid_response", "canceled", "success", "repair_success", "repair_exhausted", "unused_exhausted", "stale_source"} {
+	for _, mode := range []string{"invalid_response", "canceled", "success", "repair_success", "repair_exhausted", "quote_exhausted", "stale_source"} {
 		t.Run(mode, func(t *testing.T) {
 			admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
 			defer cleanup()
@@ -77,54 +75,40 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 					cancel()
 					return
 				}
-				if mode == "success" || mode == "stale_source" || mode == "unused_exhausted" || strings.HasPrefix(mode, "repair_") {
-					var input assessment.Request
-					if err := json.Unmarshal([]byte(envelope.Messages[1].Content), &input); err != nil {
-						http.Error(w, "invalid fixture assessment", 400)
-						return
+				if mode == "success" || mode == "stale_source" || mode == "quote_exhausted" || strings.HasPrefix(mode, "repair_") {
+					answer, err := runnerTopicProcessResponse("topic_assignment_v1", []byte(envelope.Messages[1].Content))
+					require.NoError(t, err)
+					var response struct {
+						RequestID string              `json:"request_id"`
+						Status    string              `json:"status"`
+						Matches   []map[string]string `json:"matches"`
+						Proposals []map[string]string `json:"proposals"`
 					}
-					response := runnerOrganizationResponse(input)
-					if mode == "unused_exhausted" {
+					require.NoError(t, json.Unmarshal(answer, &response))
+					if mode == "stale_source" && calls.Load() == 1 {
+						_, err := store.RetractEvidence(context.Background(), knowledge.RetractEvidenceInput{TeamID: teamID.String(), OwnerProfileID: ownerID.String(),
+							EvidenceIDs: []string{evidenceID}, Reason: "withdrawn during provider exchange", IdempotencyKey: uuid.NewString(), RequestHash: hex.EncodeToString(contentHash[:])})
+						require.NoError(t, err)
+					}
+					if strings.HasPrefix(mode, "repair_") || mode == "quote_exhausted" {
 						if calls.Load() > 1 {
 							var feedback struct {
 								ValidationErrors []assessor.SemanticValidationError `json:"validation_errors"`
 							}
 							require.NoError(t, json.Unmarshal([]byte(envelope.Messages[len(envelope.Messages)-1].Content), &feedback))
 							require.Len(t, feedback.ValidationErrors, 1)
-							require.Contains(t, feedback.ValidationErrors[0].Message, "has no source assignment")
-						}
-						ref := fmt.Sprintf("unused_%d", calls.Load())
-						response.Definitions = append(response.Definitions, assessment.Definition{Ref: ref, Kind: contract.Topic,
-							Key: ref, Label: "Unused definition", Description: "A new unused proposal on each complete regeneration.", Aliases: []string{}})
-					}
-					if mode == "stale_source" && calls.Load() == 1 {
-						_, err := store.RetractEvidence(context.Background(), knowledge.RetractEvidenceInput{TeamID: teamID.String(), OwnerProfileID: ownerID.String(),
-							EvidenceIDs: []string{evidenceID}, Reason: "withdrawn during provider exchange", IdempotencyKey: uuid.NewString(), RequestHash: hex.EncodeToString(contentHash[:])})
-						require.NoError(t, err)
-					}
-					if strings.HasPrefix(mode, "repair_") {
-						if calls.Load() > 1 {
-							var feedback struct {
-								ValidationErrors []assessor.SemanticValidationError `json:"validation_errors"`
-							}
-							require.NoError(t, json.Unmarshal([]byte(envelope.Messages[len(envelope.Messages)-1].Content), &feedback))
-							require.Len(t, feedback.ValidationErrors, 3)
-							require.Equal(t, "definitions[0]", feedback.ValidationErrors[0].Field)
-							require.Equal(t, "items[0].definition_ref", feedback.ValidationErrors[1].Field)
-							require.Equal(t, "items[0].reason", feedback.ValidationErrors[2].Field)
-							detail := (&assessor.SemanticAssessmentResponseValidationError{Errors: feedback.ValidationErrors}).Error()
-							require.Contains(t, detail, input.Items[0].Ref)
-							require.Contains(t, detail, "requires an Evidence topic")
-							require.Contains(t, detail, `received kind "entity_class"`)
-							require.Contains(t, detail, "at most 128 bytes")
-							for _, issue := range feedback.ValidationErrors {
-								require.Empty(t, issue.Code)
+							if mode == "quote_exhausted" {
+								require.Equal(t, "proposals.quote", feedback.ValidationErrors[0].Field)
+							} else {
+								require.Equal(t, "matches", feedback.ValidationErrors[0].Field)
 							}
 						}
-						if mode == "repair_exhausted" || calls.Load() < 3 {
-							require.Len(t, response.Definitions, 1)
-							response.Definitions[0].Kind = "entity_class"
-							response.Items[0].Reason = strings.Repeat("x", 129)
+						switch {
+						case mode == "quote_exhausted":
+							require.Len(t, response.Proposals, 1)
+							response.Proposals[0]["quote"] = fmt.Sprintf("unknown quote %d", calls.Load())
+						case mode == "repair_exhausted" || calls.Load() < 3:
+							response.Matches = []map[string]string{{"id": uuid.NewString(), "quote": content}}
 						}
 					}
 					body, err := json.Marshal(response)
@@ -140,7 +124,7 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			defer upstream.Close()
 			protector := observability.NewCredentialProtector(secret)
 			level := slog.LevelInfo
-			if mode == "stale_source" || mode == "repair_exhausted" || mode == "unused_exhausted" {
+			if mode == "stale_source" || mode == "repair_exhausted" || mode == "quote_exhausted" {
 				level = slog.LevelDebug
 			}
 			logger := observability.NewWithProtector(level, protector)
@@ -148,7 +132,11 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			require.NoError(t, logger.AttachSink(logs))
 			client := observability.DiagnosticHTTPClient(upstream.Client(), rootDiagnosticLogger(logger), protector)
 			provider := structured.NewOpenAI(&config.Config{AIVerifierAPIURL: upstream.URL, AIVerifierAPIKey: secret, AIVerifierModel: "fixture-model"}, client)
-			maintenance := buildTopicMaintenance(topicpg.NewStore(app, rls), configuration, provider, assessor.DefaultSemanticAssessmentLimits(), "fixture-model", time.Minute, 0, nil, rootSlogLogger(logger), topics.MaintenanceDiagnostics(logs, protector, rootDiagnosticLogger(logger)))
+			topicStore := topicpg.NewStore(app, rls)
+			limits := assessor.DefaultSemanticAssessmentLimits()
+			assigner := topics.NewAssignmentService(topicStore, configuration, provider, nil, limits, "fixture-model", rootDiagnosticLogger(logger))
+			maintenance := buildTopicMaintenance(topicStore, configuration, provider, limits, "fixture-model", time.Minute, 0, nil, rootSlogLogger(logger), topics.MaintenanceDiagnostics(logs, protector, rootDiagnosticLogger(logger)))
+			maintenance.WithTopicProcessing(assigner, struct{ topics.IncrementalAssignments }{topicStore}, nil, topics.CommunityAssessor{}, nil)
 			var failure *domain.OperationLog
 			for range 12 {
 				_, runErr := maintenance.RunTurn(ctx)
@@ -161,6 +149,11 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 					failure = &page.Items[0]
 					break
 				}
+				if mode == "success" || mode == "repair_success" {
+					if calls.Load() > 0 {
+						break
+					}
+				}
 			}
 			require.Positive(t, calls.Load())
 			if mode == "success" || mode == "repair_success" {
@@ -172,61 +165,28 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			}
 			require.NotNil(t, failure, "native maintenance must retain the failed provider exchanges")
 			if mode == "stale_source" {
-				require.Equal(t, "stale_input", failure.Attrs["failure_code"])
-				warnings, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic_freshness_rejected", TeamID: &teamID})
+				warnings, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic_maintenance.item_commit_rejected", TeamID: &teamID})
 				require.NoError(t, err)
 				require.Len(t, warnings.Items, 1)
 				require.Equal(t, "WARN", warnings.Items[0].Severity)
-				require.Equal(t, "source_fingerprint", warnings.Items[0].Attrs["check"])
-				comparisonFilter := domain.OperationLogFilter{Event: "topic_freshness_payload", TeamID: &teamID,
-					ReferenceType: "topic_run", ReferenceID: failure.Attrs["reference_id"].(string), AttemptID: failure.Attrs["attempt_id"].(string), Limit: 500}
-				comparison, err := logs.ListOperationLogs(context.Background(), comparisonFilter)
-				require.NoError(t, err)
-				require.EqualValues(t, failure.Attrs["freshness_record_count"], comparison.Total)
-				require.Len(t, comparison.Items, 1)
-				encoded, err := json.Marshal(comparison.Items[0].Attrs["payload_chunk"])
-				require.NoError(t, err)
-				var chunk observability.DiagnosticBodyChunk
-				require.NoError(t, json.Unmarshal(encoded, &chunk))
-				require.Equal(t, "captured", chunk.State)
-				require.Equal(t, 1, chunk.Count)
-				digest := sha256.Sum256([]byte(chunk.Body))
-				require.Equal(t, hex.EncodeToString(digest[:]), chunk.SHA256)
-				var rejection contract.FreshnessRejection
-				require.NoError(t, json.Unmarshal([]byte(chunk.Body), &rejection))
-				require.True(t, rejection.Valid())
-				require.Equal(t, evidenceID, rejection.Source.ID)
-				require.NotEqual(t, rejection.Expected, rejection.Observed)
-				require.NotContains(t, chunk.Body, secret)
-				foreign := uuid.New()
-				comparisonFilter.TeamID = &foreign
-				invisible, err := logs.ListOperationLogs(context.Background(), comparisonFilter)
-				require.NoError(t, err)
-				require.Zero(t, invisible.Total)
+				require.Equal(t, evidenceID, warnings.Items[0].Attrs["evidence_id"])
+				require.Equal(t, "stale_input", warnings.Items[0].Attrs["reason"])
+				require.Equal(t, failure.Attrs["batch_id"], warnings.Items[0].Attrs["batch_id"])
 			}
-			if mode == "invalid_response" || mode == "repair_exhausted" || mode == "unused_exhausted" {
-				require.Equal(t, "provider_response_invalid", failure.Attrs["failure_code"])
-				attempts, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic maintenance assessment attempt", TeamID: &teamID})
+			if mode == "invalid_response" || mode == "repair_exhausted" || mode == "quote_exhausted" {
+				failed, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic_assignment.generation_failed", TeamID: &teamID})
 				require.NoError(t, err)
-				require.Len(t, attempts.Items, 3)
-				for _, attempt := range attempts.Items {
-					measured, ok := attempt.Attrs["diagnostics"].(map[string]any)
-					require.True(t, ok, "provider durations must remain visible after credential protection")
-					require.Contains(t, measured, "http_ms")
-					validation, ok := attempt.Attrs["validation"].(map[string]any)
-					require.True(t, ok, "the closed validation reason must remain visible after credential protection")
-					stage := "decode"
-					if mode == "repair_exhausted" {
-						stage = "validate"
-						require.Equal(t, "definition_record", validation["code"])
-					}
-					if mode == "unused_exhausted" {
-						stage = "validate"
-						require.Equal(t, "definition_unused", validation["code"])
-					}
-					require.Equal(t, stage, validation["stage"])
-					require.NotEmpty(t, validation["code"])
-				}
+				require.Len(t, failed.Items, 1)
+				require.Equal(t, evidenceID, failed.Items[0].Attrs["evidence_id"])
+				require.Equal(t, "provider_response_invalid", failed.Items[0].Attrs["reason_code"])
+				require.Equal(t, failure.Attrs["batch_id"], failed.Items[0].Attrs["operation_id"])
+				require.EqualValues(t, 3, failure.Attrs["exchange_count"])
+				finalized, err := logs.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "topic_maintenance.batch_finalized", TeamID: &teamID})
+				require.NoError(t, err)
+				require.Len(t, finalized.Items, 1)
+				require.Equal(t, failure.Attrs["run_id"], finalized.Items[0].Attrs["run_id"])
+				require.EqualValues(t, 1, finalized.Items[0].Attrs["failed_count"])
+				require.Equal(t, true, finalized.Items[0].Attrs["run_retryable"])
 			} else {
 				require.NotEmpty(t, failure.Attrs["failure_code"])
 			}
@@ -246,13 +206,12 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			}
 			if mode == "repair_exhausted" {
 				require.Contains(t, string(encoded), "validation_errors")
-				require.Contains(t, string(encoded), "requires an Evidence topic")
-				require.Contains(t, string(encoded), "entity_class")
+				require.Contains(t, string(encoded), "unknown or repeated topic id")
 			}
-			if mode == "unused_exhausted" {
+			if mode == "quote_exhausted" {
 				require.Contains(t, string(encoded), "validation_errors")
-				require.Contains(t, string(encoded), "has no source assignment")
-				require.Contains(t, string(encoded), "unused_3")
+				require.Contains(t, string(encoded), "quote must be a bounded exact passage")
+				require.Contains(t, string(encoded), "unknown quote 3")
 			}
 			require.NotContains(t, string(encoded), secret)
 			otherTeam := uuid.New()

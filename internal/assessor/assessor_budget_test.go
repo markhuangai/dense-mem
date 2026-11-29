@@ -72,12 +72,8 @@ func TestSemanticAssessmentBudgetFailureStageIdentifiesProviderFramingOverflow(t
 	limits.MaxInputTokens = framingTokens + (SemanticAssessmentMaxProviderTurns-1)*(limits.MaxOutputTokens+semanticAssessmentRepairSafetyTokens) - 1
 	require.Equal(t, "provider_framing", SemanticAssessmentBudgetFailureStage(SemanticAssessmentRequest{}, "input_tokens", limits))
 
-	limits.LegacyProviderFraming = true
-	legacyFramingTokens, err := CountSemanticAssessmentProviderFramingTokens(limits)
-	require.NoError(t, err)
-	require.Greater(t, legacyFramingTokens, 0)
-	limits.MaxInputTokens = legacyFramingTokens - 1
-	require.Equal(t, "provider_framing", SemanticAssessmentBudgetFailureStage(SemanticAssessmentRequest{}, "input_tokens", limits))
+	limits.MaxInputTokens++
+	require.NoError(t, ValidateSemanticAssessmentLimits(limits))
 }
 
 func TestSemanticAssessmentBudgetFailureStageUsesRepairAwareInputLimit(t *testing.T) {

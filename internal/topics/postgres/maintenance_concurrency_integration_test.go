@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
@@ -362,7 +363,15 @@ func TestOntologyMaintenanceParallelSchedulerExecution(t *testing.T) {
 	finish := func() { once.Do(func() { close(release) }) }
 	defer finish()
 	t.Cleanup(finish)
-	service, _ := maintenanceServiceFixture(t, f, config, func(_ assessment.Request, _ *assessment.Response) { arrived <- struct{}{}; <-release })
+	var providerBatches sync.Map
+	service, _ := schedulerFixtureService(t, f, config, func(ctx context.Context) {
+		batchID := observability.ExchangeScopeFromContext(ctx).BatchID
+		batch, _ := providerBatches.LoadOrStore(batchID, &sync.Once{})
+		batch.(*sync.Once).Do(func() {
+			arrived <- struct{}{}
+			<-release
+		})
+	})
 	before := f.canonicalSnapshot(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

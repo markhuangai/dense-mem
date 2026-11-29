@@ -6,18 +6,6 @@ import (
 )
 
 func normalizeSemanticAssessmentSecurityResults(response *SemanticAssessmentResponse) {
-	if response == nil {
-		return
-	}
-	if len(response.EvidenceSecurityResults) == 0 && response.SecurityResults != nil {
-		response.EvidenceSecurityResults = make([]SemanticAssessmentEvidenceSecurityResult, 0, len(response.SecurityResults))
-		for _, result := range response.SecurityResults {
-			response.EvidenceSecurityResults = append(response.EvidenceSecurityResults, SemanticAssessmentEvidenceSecurityResult{
-				EvidenceID: result.EvidenceID, Decision: result.Decision, Signals: append([]SemanticAssessmentSecuritySignal(nil), result.Signals...),
-			})
-		}
-	}
-	legacySignals := response.SecuritySignals
 	for i := range response.EvidenceSecurityResults {
 		result := &response.EvidenceSecurityResults[i]
 		result.EvidenceID = strings.TrimSpace(result.EvidenceID)
@@ -35,16 +23,7 @@ func normalizeSemanticAssessmentSecurityResults(response *SemanticAssessmentResp
 			signal.StartRef = strings.TrimSpace(signal.StartRef)
 			signal.EndRef = strings.TrimSpace(signal.EndRef)
 		}
-		if len(result.Signals) == 0 && len(legacySignals) > 0 {
-			for _, signal := range legacySignals {
-				if strings.TrimSpace(signal.EvidenceID) == result.EvidenceID {
-					result.Signals = append(result.Signals, signal)
-				}
-			}
-		}
 	}
-	response.SecuritySignals = nil
-	response.SecurityResults = nil
 }
 
 func validateSemanticAssessmentEvidenceEquivalenceCandidates(req SemanticAssessmentRequest) []SemanticValidationError {
