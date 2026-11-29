@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type OperationLogRepositoryImpl struct {
 }
 
 var errOperationLogProbeRollback = errors.New("operation log readiness probe rollback")
+
+const operationLogCountQuery = `SELECT count(*) FROM operation_logs`
 
 // ProbeOperationLogSink exercises the operation_logs write path and always
 // rolls back the synthetic row, so trigger and permission failures remain
@@ -101,31 +104,17 @@ func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []dom
 func (r *OperationLogRepositoryImpl) List(ctx context.Context, filter domain.OperationLogFilter) (*domain.OperationLogPage, error) {
 	normalized := operationscontract.NormalizeOperationLogFilter(filter)
 	var page domain.OperationLogPage
-	severity := normalized.Severity
-	teamID := uuidPtrValue(normalized.TeamID)
-	from, to := timePtrValue(normalized.From), timePtrValue(normalized.To)
-	retryable := retryableFilterValue(normalized.Retryable)
+	where, args := buildOperationLogWhere(normalized)
 
 	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
 		var total int64
-		whereClause := operationLogWhereClause(normalized)
-		filterArgs := operationLogFilterArgs(normalized, severity, teamID, retryable, from, to)
-		if err := tx.Raw(`SELECT count(*) FROM operation_logs WHERE `+whereClause, filterArgs...).Scan(&total).Error; err != nil {
+		if err := operationLogRaw(tx, operationLogCountQuery+where, args).Scan(&total).Error; err != nil {
 			return err
 		}
 		page.Total = total
 
-		pageArgs := append([]any{}, filterArgs...)
-		pageArgs = append(pageArgs, normalized.Limit, normalized.Offset)
-		rows, err := tx.Raw(`
-				SELECT
-					id::text, timestamp, severity, severity_rank, message, source,
-					team_id::text, profile_id::text, correlation_id, error, attrs
-				FROM operation_logs
-				WHERE `+whereClause+`
-				`+operationLogOrderClause(normalized)+`
-				LIMIT $14 OFFSET $15
-			`, pageArgs...).Rows()
+		query := operationLogPageQuery(where, normalized, len(args))
+		rows, err := operationLogRaw(tx, query, append(args, normalized.Limit, normalized.Offset)).Rows()
 		if err != nil {
 			return err
 		}
@@ -179,44 +168,66 @@ func operationLogID(id uuid.UUID) uuid.UUID {
 	return id
 }
 
-func operationLogWhereClause(filter domain.OperationLogFilter) string {
-	teamPredicate := "($3::uuid IS NULL OR team_id = $3::uuid)"
-	invocationPredicate := "($5 = '' OR attrs ->> 'invocation_id' = $5)"
-	if filter.TeamID != nil && *filter.TeamID != uuid.Nil && filter.InvocationID != "" {
-		teamPredicate = "team_id = $3::uuid"
-		invocationPredicate = "attrs ->> 'invocation_id' = $5"
-	}
-	return `($1 = '' OR severity = $1)
-	  AND ($2 = '' OR message = $2)
-	  AND ` + teamPredicate + `
-	  AND ($4 = '' OR correlation_id = $4)
-	  AND ` + invocationPredicate + `
-	  AND ($6 = '' OR attrs ->> 'request_hash' = $6)
-	  AND ($7 = '' OR attrs ->> 'submission_id' = $7 OR attrs ->> 'attempt_id' = $7 OR attrs ->> 'canonical_attempt_id' = $7)
-	  AND ($8 = '' OR attrs ->> 'classification' = $8)
-	  AND ($9 = '' OR attrs ->> 'retryable' = $9)
-	  AND ($10 = '' OR attrs ->> 'reference_type' = $10)
-	  AND ($11 = '' OR attrs ->> 'reference_id' = $11)
-	  AND ($12::timestamptz IS NULL OR timestamp >= $12::timestamptz)
-	  AND ($13::timestamptz IS NULL OR timestamp <= $13::timestamptz)`
+func operationLogRaw(tx *gorm.DB, query string, args []any) *gorm.DB {
+	statement := tx.Raw(query)
+	statement.Statement.Vars = args
+	return statement
 }
 
-func operationLogFilterArgs(filter domain.OperationLogFilter, severity string, teamID any, retryable string, from, to any) []any {
-	return []any{
-		severity,
-		filter.Event,
-		teamID,
-		filter.CorrelationID,
-		filter.InvocationID,
-		filter.RequestHash,
-		filter.AttemptID,
-		filter.Classification,
-		retryable,
-		filter.ReferenceType,
-		filter.ReferenceID,
-		from,
-		to,
+func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
+	var predicates []string
+	var args []any
+	bind := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
 	}
+	equal := func(column, value string) {
+		if value != "" {
+			predicates = append(predicates, column+" = "+bind(value))
+		}
+	}
+	switch filter.Severity {
+	case "TRACE":
+		predicates = append(predicates, "severity = 'TRACE'")
+	case "DEBUG":
+		predicates = append(predicates, "severity = 'DEBUG'")
+	case "INFO":
+		predicates = append(predicates, "severity = 'INFO'")
+	case "WARN":
+		predicates = append(predicates, "severity = 'WARN'")
+	case "ERROR":
+		predicates = append(predicates, "severity = 'ERROR'")
+	case "FATAL":
+		predicates = append(predicates, "severity = 'FATAL'")
+	default:
+		equal("severity", filter.Severity)
+	}
+	equal("message", filter.Event)
+	if teamID := uuidPtrValue(filter.TeamID); teamID != nil {
+		predicates = append(predicates, "team_id = "+bind(teamID)+"::uuid")
+	}
+	equal("correlation_id", filter.CorrelationID)
+	equal("invocation_id", filter.InvocationID)
+	equal("attrs ->> 'request_hash'", filter.RequestHash)
+	if filter.AttemptID != "" {
+		placeholder := bind(filter.AttemptID)
+		predicates = append(predicates, "(attrs ->> 'submission_id' = "+placeholder+
+			" OR attrs ->> 'attempt_id' = "+placeholder+" OR attrs ->> 'canonical_attempt_id' = "+placeholder+")")
+	}
+	equal("attrs ->> 'classification'", filter.Classification)
+	equal("attrs ->> 'retryable'", retryableFilterValue(filter.Retryable))
+	equal("reference_type", filter.ReferenceType)
+	equal("reference_id", filter.ReferenceID)
+	if from := timePtrValue(filter.From); from != nil {
+		predicates = append(predicates, "timestamp >= "+bind(from)+"::timestamptz")
+	}
+	if to := timePtrValue(filter.To); to != nil {
+		predicates = append(predicates, "timestamp <= "+bind(to)+"::timestamptz")
+	}
+	if len(predicates) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(predicates, " AND "), args
 }
 
 func retryableFilterValue(value *bool) string {
@@ -229,15 +240,23 @@ func retryableFilterValue(value *bool) string {
 	return "false"
 }
 
+func operationLogPageQuery(where string, filter domain.OperationLogFilter, filterArgs int) string {
+	return fmt.Sprintf(`
+		SELECT id::text, timestamp, severity, severity_rank, message, source,
+			team_id::text, profile_id::text, correlation_id, error, attrs
+		FROM operation_logs%s
+		%s LIMIT $%d OFFSET $%d`, where, operationLogOrderClause(filter), filterArgs+1, filterArgs+2)
+}
+
 func operationLogOrderClause(filter domain.OperationLogFilter) string {
 	direction := "DESC"
 	if filter.Direction == "asc" {
 		direction = "ASC"
 	}
 	if filter.Sort == "severity" {
-		return "ORDER BY severity_rank " + direction + ", timestamp DESC, id DESC"
+		return "ORDER BY severity_rank " + direction + ", timestamp DESC, operation_logs.id DESC"
 	}
-	return "ORDER BY timestamp " + direction + ", id " + direction
+	return "ORDER BY timestamp " + direction + ", operation_logs.id " + direction
 }
 
 func scanOperationLog(rows *sql.Rows) (domain.OperationLog, error) {

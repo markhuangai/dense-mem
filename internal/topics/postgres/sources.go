@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"github.com/lib/pq"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -17,14 +18,31 @@ func (s *Store) ReadSources(ctx context.Context, teamID string, handles []topic.
 	}
 	var result []topic.SourceSnapshot
 	err := s.withScope(ctx, teamID, true, func(tx *gorm.DB, fence scope) error {
-		for _, handle := range handles {
-			snapshot, err := readSource(tx, fence, handle)
-			if err != nil {
-				return err
+		valid := handles
+		var invalid error
+		for index, handle := range handles {
+			if invalid = topic.ValidateSourceHandle(handle); invalid != nil {
+				valid = handles[:index]
+				break
 			}
+		}
+		snapshots, err := readSources(tx, fence, valid)
+		if err != nil {
+			return err
+		}
+		seen := make(map[topic.SourceHandle]bool, len(snapshots))
+		for _, handle := range valid {
+			snapshot, found := snapshots[handle]
+			if !found || !snapshot.Eligible || snapshot.SourceHandle != handle {
+				return topic.ErrSourceStale
+			}
+			if seen[handle] {
+				snapshot.State = maps.Clone(snapshot.State)
+			}
+			seen[handle] = true
 			result = append(result, snapshot)
 		}
-		return nil
+		return invalid
 	})
 	return result, err
 }

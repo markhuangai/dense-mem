@@ -122,15 +122,27 @@ func (s *Store) PublishAssignmentsTx(ctx context.Context, tx *gorm.DB, input ass
 	if err := lockTopicNames(tx, fence, proposalNames); err != nil {
 		return err
 	}
-	var locked []string
-	if err := tx.Raw(`SELECT target.topic_id::text FROM topics AS target
-		JOIN topic_record_heads AS head ON (head.team_id,head.shared_space_id,head.space_generation,head.record_id)=
-			(target.team_id,target.shared_space_id,target.space_generation,target.topic_id)
-		WHERE target.team_id=?::uuid AND target.shared_space_id=?::uuid AND target.space_generation=?
-		  AND (target.topic_id=ANY(?::uuid[]) OR (NOT target.retired AND head.names && ?::text[]))
-		ORDER BY target.topic_id FOR SHARE OF target`,
-		fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(topicIDs), pq.Array(proposalNames)).Scan(&locked).Error; err != nil {
-		return err
+	if len(topicIDs) > 0 || len(proposalNames) > 0 {
+		const targetScope = `target.team_id=?::uuid AND target.shared_space_id=?::uuid AND target.space_generation=?`
+		query := `SELECT target.topic_id::text FROM topics AS target
+			WHERE ` + targetScope + ` AND target.topic_id=ANY(?::uuid[])
+			ORDER BY target.topic_id FOR SHARE OF target`
+		args := []any{fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(topicIDs)}
+		if len(proposalNames) > 0 {
+			query = `WITH matched AS (
+				SELECT target.topic_id FROM topics AS target WHERE ` + targetScope + ` AND target.topic_id=ANY(?::uuid[])
+				UNION
+				SELECT head.record_id FROM topic_record_heads AS head
+				WHERE head.team_id=?::uuid AND head.shared_space_id=?::uuid AND head.space_generation=?
+				AND head.kind='topic' AND NOT head.retired AND head.names && ?::text[]
+			)
+			SELECT target.topic_id::text FROM topics AS target JOIN matched USING (topic_id)
+			WHERE ` + targetScope + ` ORDER BY target.topic_id FOR SHARE OF target`
+			args = append(args, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(proposalNames), fence.TeamID, fence.SpaceID, fence.Generation)
+		}
+		if err := tx.Exec(query, args...).Error; err != nil {
+			return err
+		}
 	}
 	sort.Strings(ids)
 	for _, id := range ids {

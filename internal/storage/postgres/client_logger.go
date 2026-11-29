@@ -75,7 +75,13 @@ func (l *sanitizingGORMLogger) Trace(
 	query, rows := sql()
 	duration := time.Since(begin)
 	observability.RecordReadSQLStatement(ctx)
-	if l.operatorLogger != nil && !observability.SinkSuppressed(ctx) {
+	suppressed := observability.SinkSuppressed(ctx)
+	if suppressed {
+		if _, contextual := l.operatorLogger.(observability.ContextLogProvider); !contextual || (err == nil && duration < l.slowThreshold) {
+			return
+		}
+	}
+	if l.operatorLogger != nil {
 		attrs := []observability.LogAttr{
 			observability.String("sql", query),
 			observability.Int("rows", int(rows)),
@@ -89,7 +95,9 @@ func (l *sanitizingGORMLogger) Trace(
 			logWithContext(l.operatorLogger, ctx, slogLevelDebug, "postgres query", nil, attrs...)
 		}
 	}
-	l.delegate.Trace(ctx, begin, sql, sanitizeGORMError(err))
+	if !suppressed {
+		l.delegate.Trace(ctx, begin, sql, sanitizeGORMError(err))
+	}
 }
 
 const (
