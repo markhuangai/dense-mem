@@ -63,7 +63,9 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 				return err
 			}
 		}
-		searchState, err = recallEvidenceSearchState(ctx, tx, input, contract)
+		stateCtx, stateStage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageSearchState)
+		searchState, err = recallEvidenceSearchState(stateCtx, tx, input, contract)
+		stateStage.Finish(err, 1)
 		if err != nil {
 			return err
 		}
@@ -146,18 +148,28 @@ func (r *Store) LoadRecallConflicts(ctx context.Context, input RecallEvidenceInp
 	return &recallcontract.RecallConflicts{Evidence: evidence}, err
 }
 
+// recallEvidenceSearchState reports the worst search state among the eligible
+// Evidence documents: failed, then pending, otherwise current. Each EXISTS
+// stops at its first match on search_documents_contract_state_idx instead of
+// aggregating every eligible team document; one statement keeps one snapshot.
+// Raw(...).Scan traces query errors through the logger, unlike Row().Scan,
+// which defers them past the trace.
 func recallEvidenceSearchState(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract) (string, error) {
 	filter, args := recallEvidenceEligibility(input, "fragment", true)
-	parameters := []any{input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt)}
-	parameters = append(parameters, args...)
-	var state string
-	err := tx.WithContext(ctx).Raw(`SELECT CASE WHEN bool_or(document.search_state='failed') THEN 'failed'
-        WHEN bool_or(document.search_state='pending') THEN 'pending' ELSE 'current' END
-        FROM search_documents AS document JOIN evidence_fragments AS fragment
+	exists := func(state string) string {
+		return `EXISTS (SELECT 1 FROM search_documents AS document JOIN evidence_fragments AS fragment
           ON fragment.team_id=document.team_id AND fragment.fragment_id=document.source_id
         WHERE document.team_id=?::uuid AND document.source_kind='evidence' AND document.embedding_contract_id=?::uuid
-          AND (document.search_state IN ('pending','current','failed') OR (?::timestamptz IS NOT NULL AND document.search_state='not_required'))
-        `+filter, parameters...).Row().Scan(&state)
+          AND document.search_state='` + state + `'` + filter + `)`
+	}
+	parameters := make([]any, 0, 2*(len(args)+2))
+	for range 2 {
+		parameters = append(parameters, input.TeamID, contract.EmbeddingContractID)
+		parameters = append(parameters, args...)
+	}
+	var state string
+	err := tx.WithContext(ctx).Raw(`SELECT CASE WHEN `+exists("failed")+` THEN 'failed'
+        WHEN `+exists("pending")+` THEN 'pending' ELSE 'current' END`, parameters...).Scan(&state).Error
 	return state, err
 }
 

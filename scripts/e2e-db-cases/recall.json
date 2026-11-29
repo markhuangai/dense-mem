@@ -309,6 +309,20 @@
       "run": "^TestEvidenceOnlyPostgresTopicLogDiagnosis$",
       "phase": "precheck",
       "source": "internal/recall/postgres/evidence_only_topics_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallEvidenceSearchStateMatchesLegacyAggregate",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallEvidenceSearchStateMatchesLegacyAggregate$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallSearchStateIgnoresForeignPrivateFailures",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallSearchStateIgnoresForeignPrivateFailures$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     }
   ]
 }
