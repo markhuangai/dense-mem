@@ -90,10 +90,14 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 				require.Equal(t, finalized["batch_id"], fields["batch_id"])
 				diagnostics, ok := fields["transport"].(map[string]any)
 				require.True(t, ok)
-				for _, field := range []string{"queue_ms", "admission_ms", "http_ms", "reconciliation_ms"} {
+				for _, field := range []string{"queue_ms", "admission_ms", "http_ms"} {
 					require.Contains(t, diagnostics, field)
 				}
 			}
+			status, err := service.Status(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, attemptCount, status.Usage.Attempts)
+			require.Zero(t, status.Usage.UnreconciledAttempts)
 			if invalid {
 				require.Len(t, validations, 3)
 				for _, fields := range validations {

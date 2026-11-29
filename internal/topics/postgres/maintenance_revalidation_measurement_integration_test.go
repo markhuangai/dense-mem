@@ -135,15 +135,17 @@ func TestOntologyMaintenanceRevalidationMeasurement(t *testing.T) {
 				report := revalidationMeasurement(t, f, started)
 				require.Zero(t, changed)
 				require.Equal(t, originalCalls, calls())
-				status, err := service.Status(t.Context())
-				require.NoError(t, err)
+				var attempts, input, output, unknownUsage int64
+				require.NoError(t, f.admin.Raw(`SELECT count(*),COALESCE(sum(attempt.reported_input),0),COALESCE(sum(attempt.reported_output),0),
+					count(*) FILTER (WHERE attempt.reconciled_at IS NOT NULL AND COALESCE(attempt.reported_input,0)=0
+						AND COALESCE(attempt.reported_output,0)=0 AND COALESCE(attempt.reported_total,0)=0)
+					FROM topic_maintenance_attempts AS attempt JOIN topic_maintenance_batches AS batch USING(batch_id)
+					WHERE batch.team_id=?::uuid AND batch.batch_kind='assignment'`, f.team).Row().Scan(&attempts, &input, &output, &unknownUsage))
 				report["fixture"] = "topic-assignment-revalidation-v1"
 				report["repetition"], report["vocabulary_round"] = repeat+1, round
 				report["provider_calls"], report["changed_fixed_assessments"] = calls(), changed
-				report["provider_attempts"] = status.Usage.Attempts
-				report["reported_input_tokens"] = status.Usage.ReportedInputTokens
-				report["reported_output_tokens"] = status.Usage.ReportedOutputTokens
-				report["attempts_without_reported_usage"] = status.Usage.UnavailableUsageAttempts
+				report["provider_attempts"], report["reported_input_tokens"] = attempts, input
+				report["reported_output_tokens"], report["attempts_without_reported_usage"] = output, unknownUsage
 				report["canonical_before"], report["canonical_after"] = canonical, schedulerCanonical(t, f)
 				require.Equal(t, report["canonical_before"], report["canonical_after"])
 				encoded, err := json.Marshal(report)

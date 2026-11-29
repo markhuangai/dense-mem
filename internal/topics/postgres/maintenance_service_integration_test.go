@@ -101,12 +101,13 @@ func maintenanceServiceFixture(t *testing.T, f *ontologyFixture, config *setting
 	transport, calls := assignmentTestTransport(t, edit, nil)
 	limits := maintenanceFixtureLimits()
 	assigner := organization.NewAssignmentService(f.store, config, transport, nil, limits, fixtureModel, nil)
+	communityTransport, _ := cohortTopicTransport(t, fixtureModel)
 	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
 		Repository: f.store, Config: config, Audit: audit, DefaultModel: fixtureModel, ProviderTimeout: time.Minute,
 		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
 			return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 		},
-	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, nil, organization.CommunityAssessor{}, nil)
+	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, f.store, organization.CommunityAssessor{Transport: communityTransport, Limits: limits}, nil)
 	return service, calls.Load
 }
 
@@ -620,7 +621,7 @@ func TestOntologyMaintenanceAccountingFailurePreventsPublication(t *testing.T) {
 			break
 		}
 	}
-	require.ErrorIs(t, failure, topic.ErrAccounting)
+	require.ErrorContains(t, failure, "fixture accounting failure")
 	require.EqualValues(t, 1, calls())
 	page, err := f.store.ListRecords(context.Background(), f.team, topic.AssignmentKind, "", 20)
 	require.NoError(t, err)

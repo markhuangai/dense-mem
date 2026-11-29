@@ -160,11 +160,12 @@ func schedulerFixtureService(t *testing.T, f *ontologyFixture, config *settings.
 		transport = schedulerAdmissionObserver{StructuredTransport: transport, observe: observe}
 	}
 	assigner := organization.NewAssignmentService(f.store, config, transport, nil, limits, "fixture-model", nil)
+	communityTransport, _ := cohortTopicTransport(t, "fixture-model")
 	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: repository, Config: config, DefaultModel: "fixture-model", ProviderTimeout: time.Minute,
 		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
 			return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 		},
-	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, nil, organization.CommunityAssessor{}, nil)
+	}).WithTopicProcessing(assigner, assignmentOnlyStore{f.store}, f.store, organization.CommunityAssessor{Transport: communityTransport, Limits: limits}, nil)
 	return service, calls.Load
 }
 
