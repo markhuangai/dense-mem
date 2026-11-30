@@ -159,7 +159,7 @@ flowchart TB
 | Remember privately / ingest session | Own active private space; team-read-only callers retain private write access. |
 | Remember shared | Explicit shared target and current write permission. |
 | Supersede/retract | Target ownership as well as destination permission. |
-| Trace/export | Read authorization for every Evidence target and exposed provenance. |
+| Trace | Read authorization for the Evidence target and exposed provenance. |
 | Topic assignment | Eligible shared sources in the current space generation. |
 
 Every API credential has its own private space through its API-client membership. SSO, customer-IdP OAuth, and built-in SSO grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
@@ -188,7 +188,6 @@ Initial security rejection retains only bounded rule, span, and correlation meta
 | Admitted operator diagnostics | Exact admitted fields/text can remain in bounded protected captures for diagnosis. Configured operational secrets and supported serialized authentication forms are protected. |
 | Initial security rejection | No request-content capture. |
 | Public errors and audit | Separate bounded projections; no cross-team existence disclosure. |
-| External exports | Authorized Evidence/provenance under their explicit omission/content contract. |
 
 A field name or secret-like phrase alone does not cause masking. Registered operational credentials and authentication material must remain protected. Diagnostic capture availability, delivery observations, and retention are defined in [Telemetry]({{ '/Telemetry/#operation-logs-and-protected-captures' | relative_url }}).
 

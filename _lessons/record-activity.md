@@ -54,5 +54,5 @@ frames:
       - ["cache", "Pricing refresh", "Read current snapshot", "gate"]
       - ["usage", "Telemetry estimate", "Combine rate with known usage", "result"]
     fields: ["pricing", "metric-tokens"]
-sources: [["Worker registrations", "cmd/internal/serverapp/server.go#L492"], ["Credential activity writer", "internal/service/access/credential_activity.go#L64"], ["Optional pricing refresh", "internal/operations/telemetry_pricing.go#L26"]]
+sources: [["Worker registrations", "cmd/internal/serverapp/server.go#L489"], ["Credential activity writer", "internal/service/access/credential_activity.go#L64"], ["Optional pricing refresh", "internal/operations/telemetry_pricing.go#L26"]]
 ---

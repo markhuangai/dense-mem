@@ -76,4 +76,4 @@ Read `search_states.evidence` and `degradations` before drawing conclusions from
 
 ## Trace And Feedback
 
-Use a returned `evidence_id` for bounded trace or export. Honor omissions and truncation. Recall feedback is voluntary and observational; the tool does not prompt for mandatory feedback. Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).
+Use a returned `evidence_id` for bounded trace. Honor omissions and truncation. Recall feedback is voluntary and observational; the tool does not prompt for mandatory feedback. Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).

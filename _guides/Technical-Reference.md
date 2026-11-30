@@ -2,7 +2,7 @@
 title: "Technical Reference"
 permalink: "/Technical-Reference/"
 legacy_source: "Technical-Reference.md"
-workflows: ["evidence","session","corrections","feedback","packs"]
+workflows: ["evidence","session","corrections","feedback"]
 ---
 
 # Technical Reference
@@ -23,9 +23,8 @@ Examples below are tool argument/result objects except where explicitly shown as
 | `recall_memory` | Read | Eligible Evidence, current topic hints, conflicts, and degradations. |
 | `trace_memory` | Read visibility to the Evidence target | Bounded provenance and lifecycle. |
 | `submit_recall_session_feedback` | Write; feedback enabled | Recorded count or explicit partial failure. |
-| `export_memory_pack` | Read visibility to selected Evidence | Canonical Evidence/provenance artifact, hash, counts, and omissions. |
 
-Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}).
+Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}). Released v2.9.2 also lists `export_memory_pack`, which the reviewed source removes; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 ## Common Rules
 
@@ -379,21 +378,6 @@ Supply 1–50 owned Evidence IDs, a nonempty reason of at most 1000 characters, 
 Submit 1–20 judgments. Required fields are shown; `quality` is `high`, `medium`, or `low`. Optional comments are bounded at 1000 characters. `irrelevant_result_refs` accepts at most 100 `{type, id, rank}` references with type `evidence` or `topic`.
 
 The result reports `recorded` and `recorded_count`. Partial failure additionally identifies `failed_index` and the next action. Earlier items were recorded: do not resend that prefix. See [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}).
-
-## export_memory_pack
-
-### Request
-
-```json
-{
-  "name": "project-memory",
-  "description": "Selected project Evidence and provenance",
-  "evidence_ids": ["<returned_evidence_id>"],
-  "include_evidence": true
-}
-```
-
-Select 1–500 unique authorized Evidence UUIDs. Name and description are bounded at 256 and 1024 characters. The result contains `artifact_json`, `content_sha256`, `filename`, per-kind `counts`, and `{item_id, reason}` omissions. The artifact format is `dense-mem.memory-pack.v3.0`; see [Memory Packs]({{ '/Memory-Packs/' | relative_url }}).
 
 ## Errors And Client Actions
 

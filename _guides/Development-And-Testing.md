@@ -62,7 +62,7 @@ The [scenario registry](https://github.com/markhuangai/dense-mem/blob/f786f02390
 | Session intake | Changed event, exact Unicode/whitespace offsets, prior-context exclusion, explicit empty extraction, and private erasure fences. |
 | Recall/topics | Private/team isolation, unavailable or stale topics, direct membership without descendant expansion, and visible optional degradation. |
 | Lifecycle/conflicts | Different owners, stale versions/revisions, exact conflict positions, and rollback preserving source history. |
-| Trace/export | Unauthorized targets, bounded history/content, canonical hashes, and explicit omissions. |
+| Trace | Unauthorized targets, bounded history/content, canonical hashes, and explicit omissions. |
 
 Isolation-sensitive cross-profile behavior needs real A/B/C actors, including different read-visible and mutation-owning profiles.
 
