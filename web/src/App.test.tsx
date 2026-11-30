@@ -20,7 +20,7 @@ describe("App", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
-    await userEvent.type(screen.getByLabelText(/control token/i), "bad-token");
+    await userEvent.type(await screen.findByLabelText(/control token/i), "bad-token");
     await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("invalid token");
