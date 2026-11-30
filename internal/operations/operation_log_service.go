@@ -508,7 +508,7 @@ func (s *OperationLogServiceImpl) markGapCountReason(count int, reason string) {
 	dropped, logger := s.dropped, s.pruneLogger
 	s.stateMu.Unlock()
 	if first && logger != nil {
-		logger.Log(sinkSuppressedLogContext(nil), slog.LevelWarn, "operation_log_events_dropped",
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelWarn, "operation_log_events_dropped",
 			"event", "operation_log_events_dropped", "reason", reason, "dropped_events", count, "dropped_total", dropped,
 			"queued", len(s.queue))
 	}
@@ -537,7 +537,7 @@ func (s *OperationLogServiceImpl) markFailure(err error, batchSize, retainedRows
 		if retainedRows >= 0 {
 			attrs = append(attrs, "retained_rows", retainedRows)
 		}
-		logger.Log(sinkSuppressedLogContext(nil), slog.LevelWarn, "operation_log_persist_failed", attrs...)
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelWarn, "operation_log_persist_failed", attrs...)
 	}
 }
 
@@ -554,7 +554,7 @@ func (s *OperationLogServiceImpl) markHealthy() {
 	logger := s.pruneLogger
 	s.stateMu.Unlock()
 	if recovered && logger != nil {
-		logger.Log(sinkSuppressedLogContext(nil), slog.LevelInfo, "operation_log_persist_recovered",
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelInfo, "operation_log_persist_recovered",
 			"event", "operation_log_persist_recovered", "failure_duration_ms", failedFor.Milliseconds())
 	}
 }
