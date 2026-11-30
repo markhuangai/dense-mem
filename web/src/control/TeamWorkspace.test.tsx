@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi } from "../api";
 import { jsonResponse, keyA, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
 import { TeamOverviewPanel } from "./TeamWorkspace";
+import { TeamCredentialsPanel } from "./TeamCredentialsPanel";
+import { TeamManagementPanel } from "../user/TeamManagementPanel";
+import type { UserApi, UserSession } from "../user/api";
 
 function renderOverview() {
   return render(<TeamOverviewPanel api={new ControlApi("test-control-token")} team={profileA} />);
@@ -86,6 +89,43 @@ describe("Team overview telemetry", () => {
     await act(async () => finishPrevious(jsonResponse({ message: "late error" }, 503)));
     expect(telemetryRegion().getByRole("group", { name: "HTTP requests samples" })).toBeVisible();
     expect(telemetryRegion().queryByText("Telemetry unavailable")).not.toBeInTheDocument();
+  });
+});
+
+describe("Credential list cancellation", () => {
+  it("stops walking credential pages when the overview unmounts", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const initialFetch = fetchMock.getMockImplementation()!;
+    let release!: (response: Response) => void;
+    let firstSignal: AbortSignal | null | undefined;
+    const credentialRequests = () => fetchMock.mock.calls.filter(([input]) => new URL(String(input), location.origin).pathname.endsWith("/credentials")).length;
+    fetchMock.mockImplementation((input, init) => {
+      if (!new URL(String(input), location.origin).pathname.endsWith("/credentials")) return initialFetch(input, init);
+      firstSignal ??= init?.signal;
+      return new Promise<Response>((resolve) => { release = resolve; });
+    });
+    const view = renderOverview();
+    await waitFor(() => expect(credentialRequests()).toBe(1));
+
+    view.unmount();
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => release(jsonResponse({ data: [keyA()], pagination: { limit: 100, offset: 0, total: 250 } })));
+    expect(credentialRequests()).toBe(1);
+  });
+
+  it("aborts the credential list when either credentials panel unmounts", async () => {
+    const control = vi.fn((_teamId: string, _signal?: AbortSignal) => new Promise<never>(() => {}));
+    const controlView = render(<TeamCredentialsPanel api={{ listTeamCredentials: control } as unknown as ControlApi} team={profileA} />);
+    await waitFor(() => expect(control).toHaveBeenCalledTimes(1));
+    controlView.unmount();
+    expect(control.mock.calls[0][1]?.aborted).toBe(true);
+
+    const user = vi.fn((_signal?: AbortSignal) => new Promise<never>(() => {}));
+    const session = { team: { id: profileA.id, name: profileA.name, description: "" }, membership: { role: "manager", grants: ["read", "write"] } } as unknown as UserSession;
+    const userView = render(<TeamManagementPanel api={{ listTeamCredentials: user } as unknown as UserApi} session={session} onTeamUpdated={() => {}} />);
+    await waitFor(() => expect(user).toHaveBeenCalledTimes(1));
+    userView.unmount();
+    expect(user.mock.calls[0][0]?.aborted).toBe(true);
   });
 });
 

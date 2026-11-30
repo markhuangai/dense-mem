@@ -49,10 +49,11 @@ export function TeamOverviewPanel({
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setMetricsUnavailable(false);
     setCredentialsFailed(false);
-    api.listTeamCredentials(team.id)
+    api.listTeamCredentials(team.id, controller.signal)
       .then((page) => {
         if (active) setCredentials(page.data);
       })
@@ -70,6 +71,7 @@ export function TeamOverviewPanel({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [api, team.id]);
 

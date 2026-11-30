@@ -7,6 +7,7 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { ControlApi, CreatedCredential, Credential, CredentialRole, Team } from "../api";
+import { isAbortError } from "../http";
 import { CredentialPermissionCheckboxes, MemoryAccessSummary, normalizeCredentialScopes } from "../credentialPermissions";
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { credentialRoleLabel, displayKeySuffix, formatDate, readError } from "./utils";
@@ -25,17 +26,21 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
   const [rotatingCredentialId, setRotatingCredentialId] = useState("");
 
   const loadRequest = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
   const loadCredentials = useCallback(async () => {
     const request = ++loadRequest.current;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setError("");
     try {
-      const page = await api.listTeamCredentials(team.id);
+      const page = await api.listTeamCredentials(team.id, controller.signal);
       if (request !== loadRequest.current) return;
       setCredentials(page.data);
       setTotal(page.pagination.total);
     } catch (err) {
-      if (request === loadRequest.current) setError(readError(err));
+      if (request === loadRequest.current && !isAbortError(err)) setError(readError(err));
     } finally {
       if (request === loadRequest.current) setLoading(false);
     }
@@ -48,6 +53,7 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
 
   useEffect(() => {
     void loadCredentials();
+    return () => { loadRequest.current += 1; loadController.current?.abort(); };
   }, [loadCredentials]);
 
   async function updateCredentialName(credentialId: string, name: string) {

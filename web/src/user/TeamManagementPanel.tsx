@@ -7,6 +7,7 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from ".
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { CreatedCredential, UserApi, UserCredential, UserSession, UserTeam } from "./api";
+import { isAbortError } from "../http";
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { CredentialPermissionCheckboxes, normalizeCredentialScopes } from "../credentialPermissions";
 
@@ -40,17 +41,21 @@ export function TeamManagementPanel({
   useUnsavedChanges(teamName !== session.team.name || teamDescription !== (session.team.description ?? ""));
 
   const loadRequest = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
   const loadCredentials = useCallback(async () => {
     const request = ++loadRequest.current;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setError("");
     try {
-      const page = await api.listTeamCredentials();
+      const page = await api.listTeamCredentials(controller.signal);
       if (request !== loadRequest.current) return;
       setCredentials(page.data);
       setTotal(page.pagination.total);
     } catch (err) {
-      if (request === loadRequest.current) setError(readError(err));
+      if (request === loadRequest.current && !isAbortError(err)) setError(readError(err));
     } finally {
       if (request === loadRequest.current) setLoading(false);
     }
@@ -68,6 +73,7 @@ export function TeamManagementPanel({
 
   useEffect(() => {
     void loadCredentials();
+    return () => { loadRequest.current += 1; loadController.current?.abort(); };
   }, [loadCredentials, session.team.id]);
 
   async function saveTeam(event: FormEvent<HTMLFormElement>) {
