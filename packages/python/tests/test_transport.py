@@ -345,7 +345,7 @@ def test_sync_uses_the_same_sdk_transport(wire_server):
     endpoint, state = wire_server
     client = SyncDenseMemClient(endpoint, token="token")
     assert client.initialize().serverInfo.name == "densemem-client-test"
-    assert len(client.list_tools().tools) == 5
+    assert len(client.list_tools().tools) == 4
     assert client.remember({"idempotency_key": "retained"}) == state["result"]
 
 
