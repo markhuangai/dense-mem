@@ -562,10 +562,6 @@ export class ControlApi {
     return this.requestEnvelope<SecuritySettings>("/security/settings");
   }
 
-  updateSecuritySettings(input: SecuritySettings): Promise<SecuritySettings> {
-    return this.requestEnvelope<SecuritySettings>("/security/settings", { method: "PATCH", body: input });
-  }
-
   listSecurityBans(includeExpired = false, limit = 20, offset = 0): Promise<Page<SecurityBan>> {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (includeExpired) params.set("include_expired", "true");
@@ -649,16 +645,8 @@ export class ControlApi {
     return this.requestEnvelope<SSOGroupMapping>(`/sso/providers/${providerId}/mappings`, { method: "POST", body: input });
   }
 
-  updateSSOGroupMapping(providerId: string, mappingId: string, input: SSOGroupMappingInput): Promise<SSOGroupMapping> {
-    return this.requestEnvelope<SSOGroupMapping>(`/sso/providers/${providerId}/mappings/${mappingId}`, { method: "PATCH", body: input });
-  }
-
   deleteSSOGroupMapping(providerId: string, mappingId: string): Promise<{ status: string }> {
     return this.requestEnvelope<{ status: string }>(`/sso/providers/${providerId}/mappings/${mappingId}`, { method: "DELETE" });
-  }
-
-  listDirectoryConnectors(): Promise<DirectoryConnector[]> {
-    return this.requestEnvelope<DirectoryConnector[]>("/sso/directory/connectors");
   }
 
   getDirectoryConnector(providerId: string): Promise<DirectoryConnector> {

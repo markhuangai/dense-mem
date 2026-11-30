@@ -25,10 +25,6 @@ export type TopicDraft = {
   reason: string; edits: TopicEdit[]; publication?: TopicPublication; updated_at: string;
 };
 export type SaveTopicEdits = { operation_key: string; reason: string; edits: TopicEdit[] };
-export type TopicPreview = {
-  draft_id: string; draft_version: number; revision: number; changed_records: number; affected_records: number;
-  affected_sources: number; requires_reassessment: boolean; examples: TopicSource[]; examples_truncated: boolean; complete: boolean;
-};
 export type TopicCoverage = {
   observed_at: string; revision: number; discovery_complete: boolean; coverage_complete: boolean; pending_markers: number;
   counts: { eligible: number; organized: number; pending: number; ambiguous: number; failed: number; uncategorized?: number };

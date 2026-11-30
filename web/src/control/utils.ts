@@ -46,27 +46,6 @@ export function formatCount(value: number): string {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
 }
 
-export function formatLatency(value: number): string {
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 }).format(value)} ms`;
-}
-
-export function formatPercent(value: number, total: number): string {
-  if (total <= 0) {
-    return "0%";
-  }
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format((value / total) * 100)}%`;
-}
-
-export function dependencyStatusClass(status: string): string {
-  if (status === "ok") {
-    return "neutral";
-  }
-  if (status === "degraded") {
-    return "warning";
-  }
-  return "error";
-}
-
 export function shortId(value: string): string {
   return value.slice(0, 8);
 }

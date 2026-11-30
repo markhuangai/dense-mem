@@ -87,13 +87,6 @@ export type UpdateCredentialInput =
   | { name: string; scopes?: never }
   | { name?: never; scopes: string[] };
 
-export type ListResponse<T> = {
-  items: T[];
-  next_cursor?: string;
-  has_more?: boolean;
-  total?: number;
-};
-
 export type RecallEvidenceContext = {
   evidence_id: string;
   rank: number;
@@ -359,16 +352,6 @@ export class UserApi {
 
   async createSSOCredential(input: CreateCredentialInput): Promise<CreatedCredential> {
     const payload = await this.request<Envelope<CreatedCredential>>("/ui/api/sso/credentials", { method: "POST", body: input });
-    return payload.data;
-  }
-
-  async listSSOCredentials(): Promise<UserCredential[]> {
-    const payload = await this.request<Envelope<UserCredential[]>>("/ui/api/sso/credentials");
-    return payload.data;
-  }
-
-  async getSSOCredential(credentialId: string): Promise<UserCredential> {
-    const payload = await this.request<Envelope<UserCredential>>(`/ui/api/sso/credentials/${credentialId}`);
     return payload.data;
   }
 

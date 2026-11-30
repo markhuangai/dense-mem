@@ -100,7 +100,7 @@
     .section-heading h2 { font-size: 18px; }
     .edit-grid > label, .key-form > label, .security-grid > label { padding-top: 0; }
     .secret-box, .key-detail-grid { grid-template-columns: minmax(0, 1fr); }
-    .security-summary, .metrics-summary, .dependency-grid, .conflict-summary, .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .security-summary, .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .table-page-size { margin-left: 0; }
     .team-directory-toolbar { align-items: stretch; flex-direction: column; }
     .team-directory-toolbar .search-input-wrap { width: 100%; }
