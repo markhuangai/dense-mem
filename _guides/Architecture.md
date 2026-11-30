@@ -47,7 +47,7 @@ flowchart LR
 | Access | Identity, memberships, credentials, sessions, grants, and access policy. |
 | Remember / Session | Strict intake, exact session staging, bounded provider orchestration, and terminal outcomes. |
 | Knowledge | Evidence, occurrences, source revisions, lifecycle, Evidence conflicts, and authoritative search writes. |
-| Recall / Trace / Memory packs | Authorized retrieval, bounded provenance reads, and portable Evidence exports. |
+| Recall / Trace | Authorized retrieval and bounded provenance reads. |
 | Topics | Shared-Evidence Topic assignment, direct memberships, Community placement, and Evidence equivalence. |
 | Search | Search contracts, query orchestration, index mechanics, and reconciliation. |
 | Privacy / Settings / Operations / Audit | Erasure and retention, configuration, diagnostics, and audit use cases. |

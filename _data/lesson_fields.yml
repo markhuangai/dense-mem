@@ -150,22 +150,6 @@ retracted:
   use: "The result lists the exact owned IDs whose current Recall eligibility changed."
   value: ["00000000-0000-4000-8000-000000000001"]
   contract: ["retract_evidence", "result", "retracted_evidence_ids"]
-export-ids:
-  path: "evidence_ids"
-  type: "array of UUIDs"
-  from: "Assistant · selected authorized IDs"
-  to: "Memory pack builder"
-  use: "Dense-Mem authorizes each ID before collecting the exact Evidence and its bounded provenance."
-  value: ["00000000-0000-4000-8000-000000000001"]
-  contract: ["export_memory_pack", "request", "evidence_ids"]
-pack-hash:
-  path: "content_sha256"
-  type: "SHA-256 hex"
-  from: "Memory pack · canonical content"
-  to: "Recipient’s integrity check"
-  use: "The digest identifies the canonical pack content. Compare the received pack with its reported digest to detect a change."
-  value: "d48daad0dbeca33fa943fac104a06330cb4c01a87f6b73b28bf7c7a2e8d04ade"
-  contract: ["export_memory_pack", "result", "content_sha256"]
 feedback-id:
   path: "recalls[0].recall_event_id"
   type: "string"

@@ -224,7 +224,7 @@ OTLP is opt-in and requires telemetry. Traces and metrics use independent OTLP/H
 | Audit NDJSON | Control-admin download; default page 100, maximum 1000 events and 1 MiB. |
 | Diagnostic JSON | Control-admin sanitized operational bundle, capped at 1 MiB. |
 
-Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. These exports are not memory packs or database backups. Keep administrative ingress private.
+Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. These exports are not database backups. Keep administrative ingress private.
 
 ## Diagnose Without Inventing State
 

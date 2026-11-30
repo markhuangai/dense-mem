@@ -201,13 +201,9 @@
     "Memory-Packs.md": {
       "path": "/Memory-Packs/",
       "anchors": [
-        "memory-packs",
-        "export-boundary",
-        "artifact-contents",
-        "use-at-a-destination",
-        "recovery-boundary"
+        "memory-packs"
       ],
-      "diagrams": 2
+      "diagrams": 0
     },
     "Operations-Runbook.md": {
       "path": "/Operations-Runbook/",
@@ -360,8 +356,6 @@
         "request-4",
         "submit_recall_session_feedback",
         "request-5",
-        "export_memory_pack",
-        "request-6",
         "errors-and-client-actions",
         "http-surface"
       ],
