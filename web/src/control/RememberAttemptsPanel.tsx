@@ -266,6 +266,7 @@ export function RememberAttemptsPanel({ api, team, onOpenLogs, initialView = "at
       invocationListRequestRef.current += 1;
       invocationDetailRequestRef.current += 1;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loaders change every render; adding them would repeat this full reset, which must follow only the team and the linked target.
   }, [api, team.id, initialView, initialAttemptID, initialInvocationID]);
 
   const rangeStart = total === 0 ? 0 : offset + 1;

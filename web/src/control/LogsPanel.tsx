@@ -104,6 +104,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
 
   useEffect(() => {
     void loadLogs({ limit: 100, offset: 0, sort: "timestamp", direction: "desc", ...initialQuery });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- loadLogs changes every render; adding it would repeat this full reload, which must follow only the initial query.
   }, [initialQuery]);
 
   useEffect(() => clearFreeTextFilterTimer, []);
