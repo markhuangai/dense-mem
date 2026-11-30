@@ -201,7 +201,7 @@ export function TeamManagementPanel({
           actions={(
             <div className="button-row">
               <span>{total}</span>
-              <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh credentials" onClick={() => void loadCredentials()}>
+              <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh credentials" disabled={loading} onClick={() => void loadCredentials()}>
                 <RefreshCw size={16} aria-hidden="true" />
               </Button>
             </div>

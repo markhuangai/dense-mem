@@ -2,26 +2,18 @@ import { FieldRow } from "../ui/components";
 import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
 import { Button } from "../ui/primitives/button";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import { type TopicEdit, type TopicRecord } from "./topic-types";
 
 export function TopicEditor({ records, target, disabled, onAdd, onDirtyChange }: {
   records: TopicRecord[]; target: TopicRecord | null; disabled: boolean; onAdd: (edit: TopicEdit) => void; onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [key, setKey] = useState("");
-  const [label, setLabel] = useState("");
-  const [description, setDescription] = useState("");
-  const [aliases, setAliases] = useState("");
-  const [parent, setParent] = useState("");
-
-  useEffect(() => {
-    if (!target) return;
-    if (target.definition) {
-      setKey(target.definition.key); setLabel(target.definition.label);
-      setDescription(target.definition.description); setAliases((target.definition.aliases ?? []).join(", "));
-      setParent(target.definition.parent_id ?? "");
-    }
-  }, [target]);
+  // The parent remounts the editor (by key) whenever the target changes, so the fields start from it.
+  const [key, setKey] = useState(() => target?.definition?.key ?? "");
+  const [label, setLabel] = useState(() => target?.definition?.label ?? "");
+  const [description, setDescription] = useState(() => target?.definition?.description ?? "");
+  const [aliases, setAliases] = useState(() => (target?.definition?.aliases ?? []).join(", "));
+  const [parent, setParent] = useState(() => target?.definition?.parent_id ?? "");
 
   const definitions = records.filter((record) => record.definition && !record.retired);
   const valid = key.trim() && label.trim() && description.trim();

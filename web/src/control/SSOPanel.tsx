@@ -45,37 +45,13 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
 
   useUnsavedChanges(JSON.stringify(providerDraft) !== JSON.stringify(selectedProvider ? providerToInput(selectedProvider) : emptyProviderInput()) || JSON.stringify(mappingDraft) !== JSON.stringify(emptyMappingInput(mappingDraft.team_id)));
 
-  function selectProvider(providerId: string) {
-    if (providerId !== selectedProviderIdRef.current) setMappingDraft(emptyMappingInput(teams[0]?.id ?? ""));
-    selectedProviderIdRef.current = providerId;
-    mappingsRequestId.current += 1;
-    setMappings([]);
-    setSelectedProviderId(providerId);
-  }
-
-  async function loadProviders(nextSelectedId?: string) {
-    setLoading(true);
-    setError("");
-    try {
-      const items = await api.listSSOProviders();
-      setProviders(items);
-      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
-      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "");
-    } catch (err) {
-      setError(readError(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadMappings(providerId: string) {
+  const loadMappings = useCallback(async (providerId: string) => {
     const requestId = mappingsRequestId.current + 1;
     mappingsRequestId.current = requestId;
+    setMappings([]);
     if (!providerId) {
-      setMappings([]);
       return;
     }
-    setMappings([]);
     setError("");
     try {
       const items = await api.listSSOGroupMappings(providerId);
@@ -87,21 +63,41 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
         setError(readError(err));
       }
     }
-  }
+  }, [api]);
+
+  // Selecting another provider resets both drafts. keepDraft leaves the provider
+  // draft alone when the selection does not change, so deleting another
+  // provider keeps unsaved edits.
+  const selectProvider = useCallback((providerId: string, items: SSOProvider[], keepDraft = false) => {
+    const changed = providerId !== selectedProviderIdRef.current;
+    if (changed) setMappingDraft((current) => emptyMappingInput(current.team_id));
+    if (changed || !keepDraft) {
+      const provider = items.find((item) => item.id === providerId);
+      setProviderDraft(provider ? providerToInput(provider) : emptyProviderInput());
+    }
+    selectedProviderIdRef.current = providerId;
+    setSelectedProviderId(providerId);
+    void loadMappings(providerId);
+  }, [loadMappings]);
+
+  const loadProviders = useCallback(async (nextSelectedId = "", keepDraft = false) => {
+    setLoading(true);
+    setError("");
+    try {
+      const items = await api.listSSOProviders();
+      setProviders(items);
+      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
+      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "", items, keepDraft);
+    } catch (err) {
+      setError(readError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [api, selectProvider]);
 
   useEffect(() => {
     void loadProviders();
-  }, []);
-
-  useEffect(() => {
-    if (selectedProvider) {
-      setProviderDraft(providerToInput(selectedProvider));
-      void loadMappings(selectedProvider.id);
-    } else {
-      setProviderDraft(emptyProviderInput());
-      setMappings([]);
-    }
-  }, [selectedProviderId, providers]);
+  }, [loadProviders]);
 
   useEffect(() => {
     setMappingDraft((current) => ({ ...current, team_id: current.team_id || teams[0]?.id || "" }));
@@ -131,7 +127,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     setError("");
     try {
       await api.deleteSSOProvider(providerId);
-      await loadProviders("");
+      await loadProviders("", true);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -198,10 +194,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
               <Button variant="outline"
                 className="ghost-button"
                 type="button"
-                onClick={() => void transition(() => {
-                  selectProvider("");
-                  setProviderDraft(emptyProviderInput());
-                })}
+                onClick={() => void transition(() => selectProvider("", providers))}
               >
                 <Plus size={16} aria-hidden="true" />
                 New
@@ -229,10 +222,11 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
                   <TableCell><span className={provider.enabled ? "status-pill neutral" : "status-pill warning"}>{provider.enabled ? "enabled" : "disabled"}</span></TableCell>
                   <TableCell className="actions-cell">
                     <div className="button-row">
-                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id))}>
+                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id, providers))}>
                         <Pencil size={16} aria-hidden="true" />
                       </Button>
-                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void deleteProvider(provider.id)}>
+                      {/* Only deleting the selected provider discards its draft, so only that path asks first. */}
+                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void (provider.id === selectedProviderId ? transition(() => deleteProvider(provider.id)) : deleteProvider(provider.id))}>
                         <Trash2 size={16} aria-hidden="true" />
                       </Button>
                     </div>

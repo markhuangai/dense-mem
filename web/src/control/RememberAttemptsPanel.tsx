@@ -3,7 +3,6 @@ import { Button } from "../ui/primitives/button";
 import { Label } from "../ui/primitives/label";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
-import { Input } from "../ui/primitives/input";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Clock3, RefreshCw } from "lucide-react";
 import {
@@ -621,11 +620,11 @@ function DiagnosticExchange({ exchange, requestOnly = false, responseOnly = fals
 
 function DiagnosticBody({ label, content }: { label: string; content: string }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const copyFallbackRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   async function copyBody() {
-    setCopyState(await writeClipboardText(content, copyFallbackRef.current) ? "copied" : "failed");
+    setCopyState(await writeClipboardText(content, bodyRef.current) ? "copied" : "failed");
   }
-  return <div className="remember-diagnostic-body"><div className="remember-diagnostic-body-heading"><strong>{label}</strong><Button variant="outline" className="ghost-button" type="button" onClick={() => void copyBody()} disabled={!content}>{copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}</Button></div><Input ref={copyFallbackRef} className="sr-only" value={content} readOnly tabIndex={-1} aria-hidden="true" /><pre>{content || "(empty body)"}</pre></div>;
+  return <div className="remember-diagnostic-body" ref={bodyRef}><div className="remember-diagnostic-body-heading"><strong>{label}</strong><Button variant="outline" className="ghost-button" type="button" onClick={() => void copyBody()} disabled={!content}>{copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}</Button></div><pre>{content || "(empty body)"}</pre></div>;
 }
 
 function DiagnosticUnavailable({ message }: { message: string }) {

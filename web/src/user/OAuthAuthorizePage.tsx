@@ -44,6 +44,8 @@ export function OAuthAuthorizePage({
   const [request, setRequest] = useState<OAuthConsentRequest | null>(null);
   const [invalid, setInvalid] = useState(!requestId);
   const [loadError, setLoadError] = useState("");
+  // While a provider-backed request checks for an SSO session, the team-key form would flash before the SSO view.
+  const [checkingSSO, setCheckingSSO] = useState(false);
   const [identity, setIdentity] = useState<OAuthSSOConsent | null>(null);
   const [method, setMethod] = useState<Method>("team_key");
   const [teamKey, setTeamKey] = useState("");
@@ -58,6 +60,7 @@ export function OAuthAuthorizePage({
     let active = true;
     async function load() {
       setLoadError("");
+      setCheckingSSO(false);
       let loaded: OAuthConsentRequest;
       try {
         loaded = await api.load();
@@ -70,6 +73,7 @@ export function OAuthAuthorizePage({
       if (!active) return;
       setRequest(loaded);
       if (loaded.sso_providers.length === 0) return;
+      setCheckingSSO(true);
       try {
         const signedIn = await api.ssoIdentity();
         if (!active) return;
@@ -83,6 +87,8 @@ export function OAuthAuthorizePage({
         // A signed-in identity that cannot authorize this request gets the uniform denial.
         else if (status === 403) setActionError(OAUTH_DENIAL_MESSAGE);
         else if (status !== 401) setActionError(SSO_CHECK_MESSAGE);
+      } finally {
+        if (active) setCheckingSSO(false);
       }
     }
     void load();
@@ -151,7 +157,7 @@ export function OAuthAuthorizePage({
         Try again
       </Button>
     </>;
-  } else if (!request) {
+  } else if (!request || checkingSSO) {
     panel = <LoadingState label="Loading authorization request" compact />;
   } else if (redirecting) {
     panel = <>

@@ -83,6 +83,39 @@ describe("SSOPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Leave mappings" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   });
+
+  it("keeps the selected provider's unsaved draft when another provider is deleted", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+    vi.mocked(api.listSSOProviders).mockResolvedValue([providerA]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider B" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).not.toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.queryByText("Provider B")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).toHaveBeenCalledWith(providerB.id);
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
+  });
+
+  it("asks before deleting the selected provider with an unsaved draft", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider A" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
+  });
 	it("renders and saves the protected-resource contract", async () => {
 		const oauthProvider: SSOProvider = {
 			...providerA,

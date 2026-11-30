@@ -27,6 +27,8 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
   const [cursorHistory, setCursorHistory] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  // Opening or reviewing one conflict can fail without taking the list down with it.
+  const [detailError, setDetailError] = useState<unknown>(null);
   const [eventError, setEventError] = useState<unknown>(null);
   const [eventLoading, setEventLoading] = useState(false);
   const [reason, setReason] = useState("");
@@ -63,6 +65,7 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
       setReason("");
       setPreferred("");
       setStale(false);
+      setDetailError(null);
     }
     if (!teamChanged && skipResetCursorFetch.current) {
       skipResetCursorFetch.current = false;
@@ -100,14 +103,14 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
       if (requestEpoch !== teamEpoch.current || requestID !== detailRequestSequence.current) return;
       setSelected(detail);
       setSelectedTeamID(requestTeamID);
-      setError(null);
+      setDetailError(null);
       setReason("");
       setPreferred(detail.conflict.preferred_position_id ?? "");
       setStale(false);
       setEventError(null);
     } catch (nextError) {
       if (requestEpoch === teamEpoch.current && requestID === detailRequestSequence.current) {
-        setError(nextError);
+        setDetailError(nextError);
       }
     }
   }
@@ -161,19 +164,20 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
       setReason("");
       setSelected(null);
       setSelectedTeamID(null);
+      setDetailError(null);
       setCursorHistory([]);
       setListRefreshNonce((value) => value + 1);
     } catch (nextError) {
       if (requestEpoch !== teamEpoch.current || requestID !== detailRequestSequence.current) return;
       setStale(nextError instanceof ApiError && nextError.status === 409);
-      setError(nextError);
+      setDetailError(nextError);
       if (nextError instanceof ApiError && nextError.status === 409) {
         try {
           const latest = await api.getEvidenceConflict(requestTeamID, conflictID, 50);
           if (requestEpoch !== teamEpoch.current || requestID !== detailRequestSequence.current) return;
           setSelected(latest);
           setSelectedTeamID(requestTeamID);
-          setError(null);
+          setDetailError(null);
           setPreferred((current) => latest.conflict.positions.some((position) => position.position_id === current) ? current : "");
         } catch { /* preserve the stale banner and form input */ }
       }
@@ -188,7 +192,7 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
   return <div className="evidence-conflict-view" aria-label="Evidence conflicts">
     <div className="conflict-queue-toolbar">
       <Label htmlFor="evidence-conflict-status">Show</Label>
-      <NativeSelect id="evidence-conflict-status" value={status} onChange={(event) => { detailRequestSequence.current++; setStale(false); setStatus(event.target.value as typeof status); setCursorHistory([]); setSelected(null); setSelectedTeamID(null); setNextCursor(null); }}>
+      <NativeSelect id="evidence-conflict-status" value={status} onChange={(event) => { detailRequestSequence.current++; setStale(false); setDetailError(null); setStatus(event.target.value as typeof status); setCursorHistory([]); setSelected(null); setSelectedTeamID(null); setNextCursor(null); }}>
         <NativeSelectOption value="open">Open</NativeSelectOption><NativeSelectOption value="resolved">Resolved</NativeSelectOption><NativeSelectOption value="dismissed">Dismissed</NativeSelectOption>
       </NativeSelect>
     </div>
@@ -208,8 +212,9 @@ function EvidenceConflictView({ api, team, refreshNonce }: { api: ControlApi; te
       <span>Page {cursorHistory.length + 1}</span>
       <Button variant="outline" className="ghost-button" type="button" disabled={!nextCursor} onClick={() => nextCursor && setCursorHistory((current) => [...current, nextCursor])}>Next</Button>
     </div>}
+    {Boolean(detailError) && <div className="banner error" role="alert">{readError(detailError)}</div>}
     {visibleSelected && <div className="evidence-conflict-detail">
-      <div className="evidence-conflict-detail-heading"><div><span className="status-pill neutral">{visibleSelected.conflict.status} · v{visibleSelected.conflict.version}</span><h3>Cited evidence conflict</h3></div><Button variant="outline" className="ghost-button" type="button" onClick={() => void transition(() => { detailRequestSequence.current++; setStale(false); setSelected(null); setSelectedTeamID(null); setReason(""); })}>Close</Button></div>
+      <div className="evidence-conflict-detail-heading"><div><span className="status-pill neutral">{visibleSelected.conflict.status} · v{visibleSelected.conflict.version}</span><h3>Cited evidence conflict</h3></div><Button variant="outline" className="ghost-button" type="button" onClick={() => void transition(() => { detailRequestSequence.current++; setStale(false); setDetailError(null); setSelected(null); setSelectedTeamID(null); setReason(""); })}>Close</Button></div>
       <div className="evidence-position-grid">{visibleSelected.conflict.positions.map((position) => <article className="evidence-position-card" key={position.position_id}><span className="status-pill neutral">{position.authority}{position.submitted ? " · submitted" : " · existing"}</span><p>{position.quote}</p><code>{position.evidence_id} · {position.occurrence_id}</code><small>Runes {position.span_start}–{position.span_end}</small></article>)}</div>
       <Label htmlFor="evidence-conflict-reason">Review reason</Label>
       <Textarea id="evidence-conflict-reason" value={reason} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain the review decision" />

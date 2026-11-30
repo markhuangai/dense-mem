@@ -334,6 +334,23 @@ describe("OAuthAuthorizePage SSO consent", () => {
     expect(headerOf(approveInit, "X-Dense-Mem-CSRF")).toBe("sso-csrf-value");
   });
 
+  it("keeps loading until the SSO check settles, so a signed-in user never sees the team-key form", async () => {
+    let finish!: (response: Response) => void;
+    const fetchMock = mockConsent({
+      [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),
+      [`GET ${base}/sso`]: () => new Promise<Response>((resolve) => { finish = resolve; }),
+    });
+    renderPage();
+
+    await waitFor(() => expect(callsTo(fetchMock, "GET", `${base}/sso`)).toHaveLength(1));
+    expect(screen.getByText("Loading authorization request")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Team key")).not.toBeInTheDocument();
+
+    finish(jsonResponse({ data: { ...ssoIdentity, teams: [ssoIdentity.teams[0]] } }));
+    expect(await screen.findByText(/Signed in as/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Team key")).not.toBeInTheDocument();
+  });
+
   it("switches between the signed-in SSO account and a team key", async () => {
     mockConsent({
       [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),

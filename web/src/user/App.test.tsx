@@ -521,7 +521,7 @@ describe("UserPortalApp", () => {
     expect(screen.queryByText("Second key")).not.toBeInTheDocument();
   });
 
-  it("keeps SSO read-only owned API key rotation disabled", async () => {
+  it("keeps SSO read-only owned API key rotation and revocation disabled", async () => {
     const { initial, switched } = ssoSessions(baseSession);
     mockSSOUserFetch(initial, switched);
 
@@ -533,6 +533,8 @@ describe("UserPortalApp", () => {
 
     expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /regenerate key/i })).toBeDisabled();
+    // The revoke route requires the write grant, which this membership lacks.
+    expect(screen.getByRole("button", { name: /revoke key/i })).toBeDisabled();
   });
 });
 

@@ -8,7 +8,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Braces, RefreshCw } from "lucide-react";
 import { ControlApi, OperationLog, OperationLogQuery, Team } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
-import { formatDate, readError, shortId } from "./utils";
+import { formatDate, FREE_TEXT_FILTER_DEBOUNCE_MS, readError, shortId } from "./utils";
 
 const SEVERITIES = ["", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"];
 const PAGE_SIZES = [25, 50, 100, 250, 500];
@@ -48,7 +48,6 @@ const DETAIL_KEYS = [
 ];
 const RAW_DUPLICATE_KEYS = new Set(["time", "timestamp", "level", "severity", "msg", "message"]);
 const EMPTY_LOG_QUERY: OperationLogQuery = {};
-const FREE_TEXT_FILTER_DEBOUNCE_MS = 300;
 
 export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api: ControlApi; teams: Team[]; initialQuery?: OperationLogQuery }) {
   const { ref, compact } = useCompactWorkspace(760);

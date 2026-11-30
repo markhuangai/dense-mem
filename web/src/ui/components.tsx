@@ -209,26 +209,43 @@ export function InfoTooltip({ label, children }: InfoTooltipProps) {
   </Tooltip></TooltipProvider>;
 }
 
-export async function writeClipboardText(text: string, fallbackInput: HTMLInputElement | null): Promise<boolean> {
+// writeClipboardText falls back to selecting text when the Clipboard API is
+// unavailable. A single-line input is selected directly; any other fallback
+// element hosts a temporary textarea, because an input drops line breaks.
+export async function writeClipboardText(text: string, fallback: HTMLInputElement | HTMLElement | null): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
       return true;
     }
   } catch {
-    // Fall back to the selected input path below.
+    // Fall back to the selected text path below.
   }
 
-  if (!fallbackInput) {
+  if (!fallback) {
     return false;
   }
-  fallbackInput.focus();
-  fallbackInput.select();
-  fallbackInput.setSelectionRange(0, text.length);
+  let target: HTMLInputElement | HTMLTextAreaElement;
+  if (fallback instanceof HTMLInputElement) {
+    target = fallback;
+  } else {
+    target = document.createElement("textarea");
+    target.value = text;
+    target.readOnly = true;
+    target.tabIndex = -1;
+    target.className = "sr-only";
+    target.setAttribute("aria-hidden", "true");
+    fallback.appendChild(target);
+  }
   try {
+    target.focus();
+    target.select();
+    target.setSelectionRange(0, text.length);
     return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    if (target !== fallback) target.remove();
   }
 }
 

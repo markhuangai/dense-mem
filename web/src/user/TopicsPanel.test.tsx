@@ -76,6 +76,20 @@ describe("TopicsPanel", () => {
     }]);
   });
 
+  it("requests sources only when the Sources tab first opens", async () => {
+    const fetcher = install();
+    const sourceRequests = () => fetcher.mock.calls.filter(([url]) => url.includes("/sources")).length;
+    render(<TopicsPanel api={new UserApi("key")} session={session} />);
+    await screen.findByRole("region", { name: "Team topic coverage" });
+    expect(sourceRequests()).toBe(0);
+
+    await selectTab("Sources");
+    await waitFor(() => expect(sourceRequests()).toBe(1));
+    await selectTab("Catalog");
+    await selectTab("Sources");
+    expect(sourceRequests()).toBe(1);
+  });
+
   it("reuses the operation key when a Save response is lost", async () => {
     const keys: unknown[] = [];
     install([], (url, body) => {

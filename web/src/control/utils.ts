@@ -7,11 +7,16 @@ export function readError(error: unknown): string {
   return "Request failed.";
 }
 
+// Free-text and date filters wait this long after the last keystroke before loading.
+export const FREE_TEXT_FILTER_DEBOUNCE_MS = 300;
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+
 export function formatDate(value: string): string {
   if (!value) {
     return "";
   }
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+  return dateFormat.format(new Date(value));
 }
 
 export function displayKeySuffix(credential: Credential): string {

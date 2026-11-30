@@ -534,19 +534,9 @@ function CredentialPanel({
   const maxScopes = session.membership.grants;
   const canCreateWrite = maxScopes.includes("write");
   const canRotate = Boolean(personalCredential?.scopes.includes("write") && maxScopes.includes("write"));
-  const canRevoke = Boolean(personalCredential);
+  // The revoke route requires the write grant (user_portal_routes.go).
+  const canRevoke = Boolean(personalCredential) && maxScopes.includes("write");
   const clearDirty = useUnsavedChanges(isSSO && Boolean(name || expiresAt || rateLimit !== "120" || permission !== (canCreateWrite ? "read_write" : "read")));
-
-  useEffect(() => {
-    if (!isSSO) {
-      setSelectedCredentialID(null);
-      return;
-    }
-    if (selectedCredentialID && personalCredentials.some((credential) => credential.id === selectedCredentialID)) {
-      return;
-    }
-    setSelectedCredentialID(personalCredentials[0]?.id ?? null);
-  }, [isSSO, personalCredentials, selectedCredentialID]);
 
   useEffect(() => {
     if (!canCreateWrite) {
