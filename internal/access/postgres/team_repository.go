@@ -24,8 +24,16 @@ var emptyMetadata = map[string]any{}
 // policies (app.current_profile_id / app.tx_mode) enforce tenant isolation
 // even if a caller ever reaches the repository without the service layer.
 type teamRepository struct {
-	db  *gorm.DB
-	rls storagepostgres.RLSHelper
+	db               *gorm.DB
+	rls              storagepostgres.RLSHelper
+	oauthRevocations storagepostgres.OAuthGrantRevocationObserver
+}
+
+// WithOAuthGrantRevocationObserver reports built-in OAuth grants revoked or
+// removed by team deletion after the lifecycle transaction commits.
+func (r *teamRepository) WithOAuthGrantRevocationObserver(observer storagepostgres.OAuthGrantRevocationObserver) *teamRepository {
+	r.oauthRevocations = observer
+	return r
 }
 
 // NewTeamRepository creates a new team repository instance.
@@ -280,6 +288,7 @@ func (r *teamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 	now := time.Now().UTC()
 
 	// Soft-delete is an UPDATE; must satisfy profiles_self_access (id = app.current_profile_id).
+	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, id.String(), func(tx *gorm.DB) error {
 		var lockedID string
 		if err := tx.Raw(`
@@ -309,6 +318,11 @@ func (r *teamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 		`, now, id).Error; err != nil {
 			return err
 		}
+		var err error
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &id}, domain.OAuthRevokedTeamDeleted, now)
+		if err != nil {
+			return err
+		}
 		if err := tx.Exec(`
 			UPDATE team_memberships
 			SET status = 'revoked', updated_at = $1
@@ -326,6 +340,7 @@ func (r *teamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("failed to soft delete team: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 
 	return nil
 }
@@ -334,6 +349,7 @@ func (r *teamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 // audit_log is intentionally not deleted: it is append-only and no longer has
 // live FKs to teams/api_keys, so historical audit entries remain immutable.
 func (r *teamRepository) HardDelete(ctx context.Context, id uuid.UUID) error {
+	var removedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, id.String(), func(tx *gorm.DB) error {
 		// Serialize all team-scoped diagnostic inserts, including global records
 		// that cannot take a memory-space lock, before purging their rows.
@@ -352,6 +368,18 @@ func (r *teamRepository) HardDelete(ctx context.Context, id uuid.UUID) error {
 			DELETE FROM ownership_aliases
 			WHERE team_id = $1
 		`, id).Error; err != nil {
+			return err
+		}
+		// oauth_* rows are system-only under forced RLS and reference the
+		// credentials, memberships, and identities deleted below.
+		if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
+			return err
+		}
+		var err error
+		if removedGrants, err = deleteOAuthTeamRowsTx(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(`DELETE FROM credentials WHERE team_id = $1`, id).Error; err != nil {
@@ -422,6 +450,7 @@ func (r *teamRepository) HardDelete(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("failed to hard delete team: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, removedGrants)
 
 	return nil
 }

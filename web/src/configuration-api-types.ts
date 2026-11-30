@@ -22,6 +22,48 @@ export type SSOConfigInput = {
   }>;
 };
 
+export type OAuthAuthorityMode = "dormant" | "external" | "builtin" | "unavailable";
+
+export type OAuthStatus = {
+  authority_mode: OAuthAuthorityMode;
+  reason_code: string;
+  mcp_public_base_url: string;
+  sso_public_base_url: string;
+  origins_match: boolean;
+  active_grant_count: number;
+};
+
+export type ControlOAuthGrant = {
+  id: string;
+  team_id: string;
+  team_name: string;
+  client_id: string;
+  client_name: string;
+  auth_source: "team_key" | "sso";
+  subject_display_name: string;
+  resource: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+};
+
+export type ControlOAuthGrantPage = {
+  grants: ControlOAuthGrant[];
+  total: number;
+};
+
+export type ControlOAuthGrantQuery = {
+  team_id?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type OAuthGrantRevocation = {
+  id: string;
+  revoked: true;
+};
+
 export type DecisionTasks = {
   deduplication: boolean;
   security_review: boolean;

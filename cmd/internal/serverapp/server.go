@@ -118,6 +118,7 @@ func RunActiveServer(
 	credentialVerifier := accessAuthentication.CredentialVerifier
 	activityWriter := accessAuthentication.ActivityWriter
 	ssoRepo := accesspostgres.NewSSORepository(pgDB.GetDB(), rlsHelper)
+	oauthASRepo := accesspostgres.NewOAuthASRepository(pgDB.GetDB(), rlsHelper)
 	portalSessionRepo := accesspostgres.NewUserPortalSessionRepository(pgDB.GetDB(), rlsHelper)
 	directoryIdentityRepo := accesspostgres.NewDirectoryIdentityRepository(pgDB.GetDB(), rlsHelper)
 	controlIdentityRepo := accesspostgres.NewControlIdentityRepository(pgDB.GetDB(), rlsHelper)
@@ -213,7 +214,16 @@ func RunActiveServer(
 		Logger:                logger,
 		StatePurger:           backend.cleanupRepo,
 		SessionInvalidator:    backend.cleanupRepo,
+		OAuthASRepo:           oauthASRepo,
+		OAuthCredentials:      credentialRepo,
 	})
+	if oauthAS := accessApplication.OAuthAS; oauthAS != nil {
+		// Lifecycle revocations commit in these adapters; the OAuth service logs them.
+		teamRepo.WithOAuthGrantRevocationObserver(oauthAS)
+		credentialRepo.WithOAuthGrantRevocationObserver(oauthAS)
+		credentialDeletionRepo.WithOAuthGrantRevocationObserver(oauthAS)
+		ssoRepo.WithOAuthGrantRevocationObserver(oauthAS)
+	}
 	teamService := accessApplication.TeamService
 	credentialService := accessApplication.CredentialService
 	ssoService := accessApplication.SSOService
@@ -364,6 +374,8 @@ func RunActiveServer(
 		teamService:              teamService,
 		credentialService:        credentialService,
 		ssoService:               ssoService,
+		oauthAS:                  accessApplication.OAuthAS,
+		oauthGrantActivity:       accessApplication.OAuthGrantActivity,
 		portalSession:            portalSessionService,
 		directoryIdentity:        directoryIdentityService,
 		controlIdentity:          controlIdentityService,
@@ -483,6 +495,26 @@ func RunActiveServer(
 	}
 	activityWriter.Start(lifecycle.Context())
 	lifecycle.add(managedRuntimeWorker{name: "credential activity", shutdown: activityWriter.Shutdown, shutdownTimeout: writerShutdownTimeout})
+	if err := startupCheck(); err != nil {
+		return abortStartup(err)
+	}
+	oauthGrantActivity := accessApplication.OAuthGrantActivity
+	oauthGrantActivity.Start(lifecycle.Context())
+	lifecycle.add(managedRuntimeWorker{name: "oauth grant activity", shutdown: oauthGrantActivity.Close, shutdownTimeout: writerShutdownTimeout})
+	oauthAS := accessApplication.OAuthAS
+	lifecycle.start("oauth retention", func(ctx context.Context) {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				// Prune logs its own outcome with stage=oauth_prune.
+				_, _ = oauthAS.Prune(ctx)
+			}
+		}
+	})
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}

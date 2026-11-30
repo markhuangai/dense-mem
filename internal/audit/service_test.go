@@ -224,6 +224,37 @@ func TestRedactPayloadHandlesTypedNestedValues(t *testing.T) {
 	require.Contains(t, string(raw), "keep")
 }
 
+func TestRedactPayloadRemovesOAuthAuthorizationServerSecrets(t *testing.T) {
+	redacted := RedactPayload(map[string]interface{}{
+		"code":                   "auth-code-secret",
+		"code_verifier":          "pkce-verifier-secret",
+		"codeVerifier":           "pkce-verifier-camel",
+		"authorization_code":     "authorization-code-secret",
+		"team_key":               "team-key-secret",
+		"teamKey":                "team-key-camel",
+		"refresh_token":          "dmor_secret",
+		"access_token":           "dmoa_secret",
+		"csrf":                   "csrf-secret",
+		"csrf_token":             "csrf-token-secret",
+		"X-Dense-Mem-OAuth-CSRF": "header-csrf-secret",
+		"browser_binding":        "browser-binding-secret",
+		"client_secret":          "client-secret-value",
+		"pkce_verifier":          "pkce-secret",
+		"oauth_client_id":        "dmc_keep",
+		"revocation_reason":      "code_replayed",
+		"operation_key":          "keep-operation-key",
+	})
+	raw, err := json.Marshal(redacted)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "secret")
+	require.NotContains(t, string(raw), "camel")
+	require.Equal(t, map[string]interface{}{
+		"oauth_client_id":   "dmc_keep",
+		"revocation_reason": "code_replayed",
+		"operation_key":     "keep-operation-key",
+	}, redacted)
+}
+
 func stringPointer(value string) *string {
 	return &value
 }

@@ -77,7 +77,7 @@ func RateLimitMiddleware(svc accessservice.RateLimitServiceInterface, cfg httpco
 
 func rateLimitRoutePath(routePath string) string {
 	switch routePath {
-	case "/mcp", "/teams/:teamId/mcp":
+	case "/mcp", "/teams/:teamId/mcp", MCPAliasRoute:
 		return "/mcp"
 	default:
 		return routePath

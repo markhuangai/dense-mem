@@ -8,10 +8,13 @@ import { Input } from "../ui/primitives/input";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
 import { Switch } from "../ui/primitives/switch";
 import { Checkbox } from "../ui/primitives/checkbox";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Check, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
+  ApiError,
   ControlApi,
+  ControlOAuthGrant,
+  ControlOAuthGrantPage,
   MembershipRole,
   SSOGroupMapping,
   SSOGroupMappingInput,
@@ -19,9 +22,11 @@ import {
   SSOProviderInput,
   Team,
 } from "../api";
-import { FieldRow, SectionHeading } from "../ui/components";
+import { FieldRow, LoadingState, SectionHeading } from "../ui/components";
 import { DirectoryAutomationPanel } from "./DirectoryAutomationPanel";
-import { membershipGrantLabel, membershipRoleLabel, readError, shortId } from "./utils";
+import { formatDate, membershipGrantLabel, membershipRoleLabel, readError, shortId } from "./utils";
+
+const OAUTH_GRANT_PAGE_SIZE = 50;
 
 export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   const confirm = useConfirmation();
@@ -178,7 +183,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="panel-tabs">
       <SectionHeading title="Identity & access" subtitle={selectedProvider ? `Provider: ${selectedProvider.name}` : "Manage sign-in providers, group mappings, and directory provisioning."} />
-      <TabsList aria-label="Identity and access sections"><TabsTrigger value="providers">Providers</TabsTrigger><TabsTrigger value="mappings">Mappings</TabsTrigger><TabsTrigger value="directory">Directory provisioning</TabsTrigger></TabsList>
+      <TabsList aria-label="Identity and access sections"><TabsTrigger value="providers">Providers</TabsTrigger><TabsTrigger value="mappings">Mappings</TabsTrigger><TabsTrigger value="directory">Directory provisioning</TabsTrigger><TabsTrigger value="oauth">OAuth connections</TabsTrigger></TabsList>
       <TabsContent value="providers" forceMount hidden={activeTab !== "providers"}><section className="surface">
         <SectionHeading
           title="SSO providers"
@@ -255,7 +260,148 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
 	      {selectedProvider && <DirectoryAutomationPanel key={selectedProvider.id} api={api} provider={selectedProvider} teams={teams} />}
       {!selectedProvider && <div className="table-placeholder">Select a provider in Providers to configure directory provisioning.</div>}
       </TabsContent>
+
+      <TabsContent value="oauth"><OAuthConnectionsPanel api={api} teams={teams} /></TabsContent>
     </Tabs>
+  );
+}
+
+function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
+  const confirm = useConfirmation();
+  const [teamId, setTeamId] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<ControlOAuthGrantPage | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [revoking, setRevoking] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const requestId = useRef(0);
+
+  const load = useCallback(async () => {
+    const request = ++requestId.current;
+    setLoading(true);
+    setError("");
+    setMessage("");
+    try {
+      const next = await api.listOAuthGrants({ team_id: teamId || undefined, limit: OAUTH_GRANT_PAGE_SIZE, offset });
+      if (request === requestId.current) setPage(next);
+    } catch (err) {
+      if (request === requestId.current) setError(readError(err));
+    } finally {
+      if (request === requestId.current) setLoading(false);
+    }
+  }, [api, teamId, offset]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function removeFromPage(grantId: string) {
+    setPage((current) => current && { grants: current.grants.filter((item) => item.id !== grantId), total: Math.max(0, current.total - 1) });
+  }
+
+  async function revoke(grant: ControlOAuthGrant) {
+    if (!await confirm({
+      title: "Revoke OAuth connection?",
+      description: `Revoke ${grant.client_name} for ${grant.team_name}? The client loses MCP access immediately and must be authorized again. This action is audited.`,
+      confirmLabel: "Revoke",
+      destructive: true,
+    })) {
+      return;
+    }
+    setRevoking(true);
+    setError("");
+    setMessage("");
+    try {
+      await api.revokeOAuthGrant(grant.id);
+      removeFromPage(grant.id);
+      setMessage(`Revoked ${grant.client_name} for ${grant.team_name}.`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        removeFromPage(grant.id);
+        setError("This connection was already revoked or has expired.");
+      } else {
+        setError(readError(err));
+      }
+    } finally {
+      setRevoking(false);
+    }
+  }
+
+  const grants = page?.grants ?? [];
+  const total = page?.total ?? 0;
+  return (
+    <section className="surface">
+      <SectionHeading
+        title="OAuth connections"
+        actions={(
+          <div className="button-row">
+            <span className="form-meta">{total} active</span>
+            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => void load()}>
+              <RefreshCw size={16} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+      />
+      <p className="form-meta">MCP clients authorized through the built-in OAuth server. Revoking a connection stops its access tokens and refresh tokens.</p>
+      <div className="inline-form">
+        <FieldRow label="Team" htmlFor="oauth-grants-team">
+          <NativeSelect id="oauth-grants-team" value={teamId} onChange={(event) => { setTeamId(event.target.value); setOffset(0); }}>
+            <NativeSelectOption value="">All teams</NativeSelectOption>
+            {teams.map((team) => <NativeSelectOption value={team.id} key={team.id}>{team.name}</NativeSelectOption>)}
+          </NativeSelect>
+        </FieldRow>
+      </div>
+      {error && <div className="banner error" role="alert">{error}</div>}
+      {message && <div className="banner neutral" role="status">{message}</div>}
+      {page === null ? (
+        loading ? <LoadingState label="Loading OAuth connections" compact /> : null
+      ) : grants.length === 0 ? (
+        <div className="table-placeholder">No active OAuth connections</div>
+      ) : (
+        <div className="table-wrap">
+          <Table className="data-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Client</TableHead>
+                <TableHead>Team</TableHead>
+                <TableHead>Signed in as</TableHead>
+                <TableHead>Resource</TableHead>
+                <TableHead>Scopes</TableHead>
+                <TableHead>Last used</TableHead>
+                <TableHead>Expires</TableHead>
+                <TableHead className="actions-cell">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {grants.map((grant) => (
+                <TableRow key={grant.id}>
+                  <TableCell>{grant.client_name}</TableCell>
+                  <TableCell>{grant.team_name || shortId(grant.team_id)}</TableCell>
+                  <TableCell>{grant.subject_display_name}<small className="table-subline">{grant.auth_source === "sso" ? "SSO" : "Team key"}</small></TableCell>
+                  <TableCell><code>{grant.resource}</code></TableCell>
+                  <TableCell>{grant.scopes.join(", ") || "none"}</TableCell>
+                  <TableCell>{grant.last_used_at ? formatDate(grant.last_used_at) : "Never"}</TableCell>
+                  <TableCell>{formatDate(grant.expires_at)}</TableCell>
+                  <TableCell className="actions-cell">
+                    <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Revoke ${grant.client_name} for ${grant.team_name || shortId(grant.team_id)}`} disabled={revoking} onClick={() => void revoke(grant)}>
+                      <Trash2 size={16} aria-hidden="true" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      {total > OAUTH_GRANT_PAGE_SIZE && (
+        <div className="button-row">
+          <span className="form-meta">{offset + 1}–{offset + grants.length} of {total}</span>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - OAUTH_GRANT_PAGE_SIZE))}>Previous</Button>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset + OAUTH_GRANT_PAGE_SIZE >= total} onClick={() => setOffset(offset + OAUTH_GRANT_PAGE_SIZE)}>Next</Button>
+        </div>
+      )}
+    </section>
   );
 }
 

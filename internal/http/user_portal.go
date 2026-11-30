@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	nethttp "net/http"
@@ -46,8 +47,19 @@ type UserPortalDeps struct {
 	CredentialVerifier       httpcontract.CredentialVerifier
 	CredentialLookupPrefixes httpcontract.CredentialLookupPrefixes
 	LastUsedRecorder         httpmw.LastUsedRecorder
-	UserStaticDir            string
-	ExtraMiddleware          []echo.MiddlewareFunc
+	// OAuthGrants lists and revokes the caller's own built-in OAuth grants.
+	// The /ui authenticator never receives a built-in OAuth bearer
+	// authenticator, so dmoa_ tokens cannot reach /ui/api.
+	OAuthGrants     UserPortalOAuthGrantService
+	UserStaticDir   string
+	ExtraMiddleware []echo.MiddlewareFunc
+}
+
+// UserPortalOAuthGrantService is the owner-scoped grant subset of
+// accessservice.OAuthAuthorizationServer.
+type UserPortalOAuthGrantService interface {
+	ListOwnedGrants(ctx context.Context, filter domain.OAuthGrantOwnerFilter) ([]*domain.OAuthGrant, error)
+	RevokeOwnedGrant(ctx context.Context, filter domain.OAuthGrantOwnerFilter, grantID uuid.UUID, actor accessservice.OAuthAuditActor) error
 }
 
 type userPortalHandler struct {
@@ -60,6 +72,7 @@ type userPortalHandler struct {
 	portal        accessservice.UserPortalSessionManager
 	appConfig     settings.AppConfigService
 	privateMemory PrivateMemoryServiceInterface
+	oauthGrants   UserPortalOAuthGrantService
 }
 
 type userPortalSSOCredentialService interface {
@@ -800,6 +813,108 @@ func userPortalPrincipalProfileID(principal *httpmw.Principal) *string {
 	}
 	profileID := principal.GetOwnerID().String()
 	return &profileID
+}
+
+type userPortalOAuthGrantResponse struct {
+	ID         string   `json:"id"`
+	ClientID   string   `json:"client_id"`
+	ClientName string   `json:"client_name"`
+	Resource   string   `json:"resource"`
+	Scopes     []string `json:"scopes"`
+	AuthSource string   `json:"auth_source"`
+	CreatedAt  string   `json:"created_at"`
+	LastUsedAt *string  `json:"last_used_at"`
+	ExpiresAt  string   `json:"expires_at"`
+}
+
+type userPortalOAuthGrantsResponse struct {
+	Grants []userPortalOAuthGrantResponse `json:"grants"`
+}
+
+type userPortalOAuthRevokeResponse struct {
+	ID      string `json:"id"`
+	Revoked bool   `json:"revoked"`
+}
+
+// userPortalOAuthOwnerFilter derives the grant owner only from the
+// authenticated principal: a team-key session owns grants minted from its
+// credential, and an SSO session owns grants minted for its identity.
+func userPortalOAuthOwnerFilter(principal *httpmw.Principal) (domain.OAuthGrantOwnerFilter, error) {
+	if principal == nil || principal.TeamID == uuid.Nil {
+		return domain.OAuthGrantOwnerFilter{}, httperr.New(httperr.AUTH_MISSING, "authentication required")
+	}
+	switch principal.AuthMethod {
+	case "api_key", "credential_session":
+		if principal.CredentialID == nil || *principal.CredentialID == uuid.Nil {
+			return domain.OAuthGrantOwnerFilter{}, httperr.New(httperr.FORBIDDEN, "api credential required")
+		}
+		credentialID := *principal.CredentialID
+		return domain.OAuthGrantOwnerFilter{TeamID: principal.TeamID, AuthSource: domain.OAuthAuthSourceTeamKey, CredentialID: &credentialID}, nil
+	case "sso_session":
+		if principal.IdentityID == uuid.Nil {
+			return domain.OAuthGrantOwnerFilter{}, httperr.New(httperr.FORBIDDEN, "sso identity required")
+		}
+		identityID := principal.IdentityID
+		return domain.OAuthGrantOwnerFilter{TeamID: principal.TeamID, AuthSource: domain.OAuthAuthSourceSSO, IdentityID: &identityID}, nil
+	default:
+		return domain.OAuthGrantOwnerFilter{}, httperr.New(httperr.FORBIDDEN, "oauth grants are unavailable for this sign-in")
+	}
+}
+
+func (h *userPortalHandler) listOAuthGrants(c *echo.Context) error {
+	filter, err := userPortalOAuthOwnerFilter(httpmw.GetPrincipal(c.Request().Context()))
+	if err != nil {
+		return err
+	}
+	grants, err := h.oauthGrants.ListOwnedGrants(c.Request().Context(), filter)
+	if err != nil {
+		return err
+	}
+	items := make([]userPortalOAuthGrantResponse, 0, len(grants))
+	for _, grant := range grants {
+		if grant == nil {
+			continue
+		}
+		items = append(items, userPortalOAuthGrantResponse{
+			ID:         grant.ID.String(),
+			ClientID:   grant.ClientID,
+			ClientName: grant.ClientName,
+			Resource:   grant.Resource,
+			Scopes:     nonNilStrings(grant.Scopes),
+			AuthSource: grant.Subject.AuthSource,
+			CreatedAt:  grant.CreatedAt.UTC().Format(time.RFC3339),
+			LastUsedAt: controlTimePtr(grant.LastUsedAt),
+			ExpiresAt:  grant.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return c.JSON(nethttp.StatusOK, map[string]any{"data": userPortalOAuthGrantsResponse{Grants: items}})
+}
+
+func (h *userPortalHandler) revokeOAuthGrant(c *echo.Context) error {
+	principal := httpmw.GetPrincipal(c.Request().Context())
+	filter, err := userPortalOAuthOwnerFilter(principal)
+	if err != nil {
+		return err
+	}
+	notFound := httperr.New(httperr.NOT_FOUND, "oauth grant not found")
+	grantID, err := uuid.Parse(strings.TrimSpace(c.Param("grantId")))
+	if err != nil || grantID == uuid.Nil {
+		return notFound
+	}
+	err = h.oauthGrants.RevokeOwnedGrant(c.Request().Context(), filter, grantID, accessservice.OAuthAuditActor{
+		TeamID:        principal.TeamID,
+		CredentialID:  principal.CredentialID,
+		Role:          principal.Role,
+		ClientIP:      c.RealIP(),
+		CorrelationID: httpmw.GetCorrelationID(c.Request().Context()),
+	})
+	if errors.Is(err, accessservice.ErrOAuthGrantNotFound) {
+		return notFound
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(nethttp.StatusOK, map[string]any{"data": userPortalOAuthRevokeResponse{ID: grantID.String(), Revoked: true}})
 }
 
 func (h *userPortalHandler) ssoCallbackURL(ctx context.Context) (string, error) {

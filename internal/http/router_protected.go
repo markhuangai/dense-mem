@@ -33,6 +33,11 @@ type ProtectedDeps struct {
 	}
 	// OAuthAuthenticator validates customer-IdP JWT bearer tokens for MCP.
 	OAuthAuthenticator middleware.OAuthBearerAuthenticator
+	// BuiltinOAuthAuthenticator validates built-in dmoa_ access tokens. Only
+	// MCP routes receive it.
+	BuiltinOAuthAuthenticator middleware.BuiltinOAuthAuthenticator
+	// OAuthGrantActivity coalesces built-in OAuth grant last-used updates.
+	OAuthGrantActivity middleware.OAuthGrantActivityRecorder
 	// OAuthMetadata publishes and links the protected-resource contract.
 	OAuthMetadata OAuthProtectedResourceProvider
 	// Config is the application configuration.
@@ -52,17 +57,19 @@ type ProtectedDeps struct {
 // limiting, route-specific validation, and handler execution.
 func RegisterProtectedRoutesWithHandlers(e *echo.Echo, deps ProtectedDeps, handlers ProtectedHandlers) {
 	credentialAuthMW := middleware.AuthMiddlewareWithOptions(deps.CredentialRepo, deps.AuditService, deps.SecurityService, middleware.AuthOptions{
-		CredentialVerifier:       deps.CredentialVerifier,
-		CredentialLookupPrefixes: deps.CredentialLookupPrefixes,
-		SSOEntitlementValidator:  deps.SSOAuthenticator,
-		OAuthBearerAuthenticator: deps.OAuthAuthenticator,
+		CredentialVerifier:        deps.CredentialVerifier,
+		CredentialLookupPrefixes:  deps.CredentialLookupPrefixes,
+		SSOEntitlementValidator:   deps.SSOAuthenticator,
+		OAuthBearerAuthenticator:  deps.OAuthAuthenticator,
+		BuiltinOAuthAuthenticator: deps.BuiltinOAuthAuthenticator,
 	})
 	challengeMW := oauthProtectedResourceChallenge(deps.OAuthMetadata)
 	usageMW := middleware.UsageMetricsMiddleware(deps.UsageMetrics)
 	rateLimitMW := middleware.RateLimitMiddleware(deps.RateLimitService, deps.Config, deps.AuditService)
-	lastUsedMW := middleware.LastUsedMiddleware(deps.LastUsedRecorder)
-	protectedGroup := func(prefix string) *echo.Group {
+	lastUsedMW := middleware.LastUsedMiddlewareWithGrantActivity(deps.LastUsedRecorder, deps.OAuthGrantActivity)
+	protectedGroup := func(prefix string, pathValidation ...echo.MiddlewareFunc) *echo.Group {
 		group := e.Group(prefix)
+		group.Use(pathValidation...)
 		group.Use(challengeMW)
 		group.Use(credentialAuthMW)
 		group.Use(middleware.TeamResolutionMiddleware(deps.TeamSvc))
@@ -88,6 +95,16 @@ func RegisterProtectedRoutesWithHandlers(e *echo.Echo, deps ProtectedDeps, handl
 	}
 	if handlers.MCPGet != nil {
 		scopedMCPGroup.GET("", handlers.MCPGet)
+	}
+
+	// Opaque per-connection aliases give each MCP client connector its own
+	// RFC 8707 resource URL; the team still comes only from authentication.
+	aliasMCPGroup := protectedGroup(middleware.MCPAliasRoute, middleware.MCPAliasMiddleware())
+	if handlers.MCPPost != nil {
+		aliasMCPGroup.POST("", handlers.MCPPost)
+	}
+	if handlers.MCPGet != nil {
+		aliasMCPGroup.GET("", handlers.MCPGet)
 	}
 }
 

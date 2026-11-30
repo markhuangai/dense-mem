@@ -31,23 +31,39 @@ func New(store contract.Store) *Service {
 }
 
 // sensitiveFields contains exact normalized field names redacted from audit data.
+// OAuth authorization-server names cover authorization codes, PKCE verifiers,
+// team API keys submitted for consent, and browser-binding values.
 var sensitiveFields = map[string]struct{}{
-	"access_token":     {},
-	"accesstoken":      {},
-	"ai_api_key":       {},
-	"api_key":          {},
-	"apikey":           {},
-	"authorization":    {},
-	"encrypted_secret": {},
-	"embedding":        {},
-	"embeddings":       {},
-	"key_hash":         {},
-	"password":         {},
-	"raw_key":          {},
-	"refresh_token":    {},
-	"refreshtoken":     {},
-	"secret":           {},
-	"token":            {},
+	"access_token":       {},
+	"accesstoken":        {},
+	"ai_api_key":         {},
+	"api_key":            {},
+	"apikey":             {},
+	"auth_code":          {},
+	"authcode":           {},
+	"authorization":      {},
+	"authorization_code": {},
+	"authorizationcode":  {},
+	"browser_binding":    {},
+	"browserbinding":     {},
+	"code":               {},
+	"code_verifier":      {},
+	"codeverifier":       {},
+	"csrf":               {},
+	"encrypted_secret":   {},
+	"embedding":          {},
+	"embeddings":         {},
+	"key_hash":           {},
+	"password":           {},
+	"pkce_verifier":      {},
+	"pkceverifier":       {},
+	"raw_key":            {},
+	"refresh_token":      {},
+	"refreshtoken":       {},
+	"secret":             {},
+	"team_key":           {},
+	"teamkey":            {},
+	"token":              {},
 }
 
 // RedactPayload removes sensitive fields from audit maps and returns a new map.
@@ -83,7 +99,8 @@ func isSensitiveAuditField(key string) bool {
 		strings.HasSuffix(compact, "apikey") ||
 		strings.HasSuffix(compact, "password") ||
 		strings.HasSuffix(compact, "secret") ||
-		strings.HasSuffix(compact, "token")
+		strings.HasSuffix(compact, "token") ||
+		strings.HasSuffix(compact, "csrf")
 }
 
 func redactAuditValue(value interface{}) interface{} {

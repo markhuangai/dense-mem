@@ -17,8 +17,16 @@ import (
 )
 
 type sSORepository struct {
-	db  *gorm.DB
-	rls storagepostgres.RLSHelper
+	db               *gorm.DB
+	rls              storagepostgres.RLSHelper
+	oauthRevocations storagepostgres.OAuthGrantRevocationObserver
+}
+
+// WithOAuthGrantRevocationObserver reports built-in OAuth grants revoked by
+// provider disablement or retirement after the transaction commits.
+func (r *sSORepository) WithOAuthGrantRevocationObserver(observer storagepostgres.OAuthGrantRevocationObserver) *sSORepository {
+	r.oauthRevocations = observer
+	return r
 }
 
 func NewSSORepository(db *gorm.DB, rls storagepostgres.RLSHelper) *sSORepository {
@@ -150,6 +158,7 @@ func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSO
 	if err != nil {
 		return fmt.Errorf("failed to encode protected-resource config: %w", err)
 	}
+	var revokedGrants []domain.OAuthGrantRevocation
 	err = r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
 			return err
@@ -183,17 +192,24 @@ func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSO
 			if err := disableDirectoryProvisioningForProviderTx(tx, provider.ID, now); err != nil {
 				return err
 			}
+			var err error
+			revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{SSOProviderID: &provider.ID}, domain.OAuthRevokedSSOProvider, now)
+			if err != nil {
+				return err
+			}
 		}
 		return enforceSSOProtectedResourceProfileLimitTx(tx)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update sso provider: %w", oauthProviderWriteError(err))
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	return nil
 }
 
 func (r *sSORepository) DeleteProvider(ctx context.Context, id uuid.UUID) error {
 	now := time.Now().UTC()
+	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
 			return err
@@ -209,11 +225,17 @@ func (r *sSORepository) DeleteProvider(ctx context.Context, id uuid.UUID) error 
 		if res.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		return disableDirectoryProvisioningForProviderTx(tx, id, now)
+		if err := disableDirectoryProvisioningForProviderTx(tx, id, now); err != nil {
+			return err
+		}
+		var err error
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{SSOProviderID: &id}, domain.OAuthRevokedSSOProvider, now)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("failed to delete sso provider: %w", err)
 	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	return nil
 }
 

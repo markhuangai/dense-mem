@@ -1,0 +1,101 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/markhuangai/dense-mem/internal/domain"
+)
+
+// OAuthGrantSelector chooses built-in OAuth grant families for revocation. At
+// least one field must be set so a caller can never revoke every grant.
+type OAuthGrantSelector struct {
+	GrantID       *uuid.UUID
+	TeamID        *uuid.UUID
+	CredentialID  *uuid.UUID
+	SSOProviderID *uuid.UUID
+}
+
+// OAuthGrantRevocationObserver receives grant families revoked by a lifecycle
+// change after its transaction commits. The OAuth authorization service
+// implements it to emit the stage=oauth_revoke diagnostic.
+type OAuthGrantRevocationObserver interface {
+	ObserveOAuthGrantsRevoked(context.Context, []domain.OAuthGrantRevocation)
+}
+
+// RevokeOAuthGrantFamiliesTx revokes matching active grants and every access
+// and refresh token in those families, returning the revoked grants. The
+// transaction must be in system mode because oauth_* tables are system-only
+// under forced row-level security.
+func RevokeOAuthGrantFamiliesTx(tx *gorm.DB, selector OAuthGrantSelector, reason string, now time.Time) ([]domain.OAuthGrantRevocation, error) {
+	if selector.GrantID == nil && selector.TeamID == nil && selector.CredentialID == nil && selector.SSOProviderID == nil {
+		return nil, errors.New("oauth grant revocation requires a selector")
+	}
+	if reason == "" {
+		return nil, errors.New("oauth grant revocation requires a reason")
+	}
+	rows, err := tx.Raw(`
+		WITH revoked AS (
+			UPDATE oauth_grants
+			SET revoked_at = $1, revoked_reason = $2
+			WHERE revoked_at IS NULL
+			  AND ($3::uuid IS NULL OR id = $3)
+			  AND ($4::uuid IS NULL OR team_id = $4)
+			  AND ($5::uuid IS NULL OR credential_id = $5)
+			  AND ($6::uuid IS NULL OR sso_provider_id = $6)
+			RETURNING id, client_id, team_id
+		), revoked_access AS (
+			UPDATE oauth_access_tokens
+			SET revoked_at = $1
+			WHERE revoked_at IS NULL AND grant_id IN (SELECT id FROM revoked)
+		), revoked_refresh AS (
+			UPDATE oauth_refresh_tokens
+			SET revoked_at = $1
+			WHERE revoked_at IS NULL AND grant_id IN (SELECT id FROM revoked)
+		)
+		SELECT id, client_id, team_id FROM revoked
+	`, now, reason, selector.GrantID, selector.TeamID, selector.CredentialID, selector.SSOProviderID).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var revoked []domain.OAuthGrantRevocation
+	for rows.Next() {
+		item := domain.OAuthGrantRevocation{Reason: reason}
+		if err := rows.Scan(&item.GrantID, &item.ClientID, &item.TeamID); err != nil {
+			return nil, err
+		}
+		revoked = append(revoked, item)
+	}
+	return revoked, rows.Err()
+}
+
+// RevokeOAuthGrantFamiliesInTeamTx revokes grant families from a team-mode
+// lifecycle transaction by switching to system mode locally and restoring
+// team mode afterwards.
+func RevokeOAuthGrantFamiliesInTeamTx(tx *gorm.DB, selector OAuthGrantSelector, reason string, now time.Time) ([]domain.OAuthGrantRevocation, error) {
+	if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
+		return nil, err
+	}
+	revoked, err := RevokeOAuthGrantFamiliesTx(tx, selector, reason, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
+		return nil, err
+	}
+	return revoked, nil
+}
+
+// NotifyOAuthGrantsRevoked reports revocations from a committed transaction.
+// It does nothing without an observer or revoked grants.
+func NotifyOAuthGrantsRevoked(ctx context.Context, observer OAuthGrantRevocationObserver, revoked []domain.OAuthGrantRevocation) {
+	if observer == nil || len(revoked) == 0 {
+		return
+	}
+	observer.ObserveOAuthGrantsRevoked(ctx, revoked)
+}

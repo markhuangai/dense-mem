@@ -11,6 +11,7 @@ import {
   KeyRound,
   LogOut,
   Network,
+  Plug,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import {
+  oauthAuthorizeBasePath,
   RotateResponse,
   SSOProvider,
   UserApi,
@@ -37,13 +39,15 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 
 const TeamManagementPanel = lazy(() => import("./TeamManagementPanel").then((module) => ({ default: module.TeamManagementPanel })));
 const TopicsPanel = lazy(() => import("./TopicsPanel").then((module) => ({ default: module.TopicsPanel })));
+const ConnectedAppsPanel = lazy(() => import("./ConnectedAppsPanel").then((module) => ({ default: module.ConnectedAppsPanel })));
+const OAuthAuthorizePage = lazy(() => import("./OAuthAuthorizePage").then((module) => ({ default: module.OAuthAuthorizePage })));
 
 const TOKEN_STORAGE_KEY = "denseMem.userApiKey";
 const THEME_STORAGE_KEY = "denseMem.userTheme";
 
 type Theme = ThemeName;
 type AuthMode = "none" | "api_key" | "api_key_session" | "sso";
-type UserTab = "search" | "team" | "credential" | "topics";
+type UserTab = "search" | "team" | "credential" | "topics" | "connected-apps";
 type CredentialPermission = "read" | "read_write";
 
 function sessionAuthMode(session: UserSession, token: string): AuthMode {
@@ -67,7 +71,28 @@ function canShowMyCredential(session: UserSession | null): boolean {
   return !canManageTeam(session) && session.membership.grants.includes("read");
 }
 
-export function UserPortalApp() { return <PortalEnvironment><UserAuth /></PortalEnvironment>; }
+export function UserPortalApp() {
+  const oauthBasePath = oauthAuthorizeBasePath(window.location.pathname);
+  if (oauthBasePath !== null) {
+    return <OAuthAuthorizeRoute basePath={oauthBasePath} />;
+  }
+  return <PortalEnvironment><UserAuth /></PortalEnvironment>;
+}
+
+function OAuthAuthorizeRoute({ basePath }: { basePath: string }) {
+  const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
+  const requestId = new URLSearchParams(window.location.search).get("request") ?? "";
+  return (
+    <Suspense fallback={<LoadingState label="Loading authorization request" />}>
+      <OAuthAuthorizePage
+        basePath={basePath}
+        requestId={requestId}
+        theme={theme}
+        themeMenu={<ThemeControl preference={preference} onChange={setPreference} />}
+      />
+    </Suspense>
+  );
+}
 
 function UserAuth() {
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
@@ -264,7 +289,7 @@ function UserPortal({
   const [session, setSession] = useState<UserSession | null>(null);
   const { parameters, navigate, transition } = usePortalNavigation();
   const requestedTab = parameters.get("section");
-  const allowedTabs: UserTab[] = ["search", ...(canManageTeam(session) ? ["topics", "team"] as const : []), ...(canShowMyCredential(session) ? ["credential"] as const : [])];
+  const allowedTabs: UserTab[] = ["search", ...(canManageTeam(session) ? ["topics", "team"] as const : []), ...(canShowMyCredential(session) ? ["credential"] as const : []), ...(session ? ["connected-apps"] as const : [])];
   const activeTab: UserTab = allowedTabs.includes(requestedTab as UserTab) ? requestedTab as UserTab : "search";
   function setActiveTab(section: UserTab) { return navigate({ section, tab: null, team_id: null, team_tab: null, remember_view: null, attempt_id: null, invocation_id: null }); }
   const [error, setError] = useState("");
@@ -329,6 +354,9 @@ function UserPortal({
     ...(canShowMyCredential(session) ? [
       { id: "credential", label: "My credentials", group: "Account", icon: <KeyRound size={17} aria-hidden="true" />, active: activeTab === "credential", href: portalHref({ section: "credential", tab: null }), disabled: !session || switchingTeam, onClick: () => setActiveTab("credential") },
     ] : []),
+    ...(session ? [
+      { id: "connected-apps", label: "Connected apps", group: "Account", icon: <Plug size={17} aria-hidden="true" />, active: activeTab === "connected-apps", href: portalHref({ section: "connected-apps", tab: null }), disabled: switchingTeam, onClick: () => setActiveTab("connected-apps") },
+    ] : []),
   ];
   const ssoTeamOptions = session?.teams ?? [];
   const canSwitchTeams = authMode === "sso" && ssoTeamOptions.length > 1;
@@ -359,6 +387,7 @@ function UserPortal({
       {(!session || switchingTeam) ? <LoadingState label={switchingTeam ? "Switching team" : loading ? "Loading workspace" : "Workspace unavailable. Refresh your session to retry."} /> : <LazyPanelErrorBoundary key={session.team.id + ":" + activeTab}>
         <Suspense fallback={<LazyPanelFallback />}>
           {activeTab === "search" && <SearchPanel api={api} />}
+          {activeTab === "connected-apps" && <ConnectedAppsPanel api={api} />}
           {activeTab === "topics" && session && canManageTeam(session) && <TopicsPanel key={session.team.id} api={api} session={session} />}
           {activeTab === "team" && session && canManageTeam(session) && (
             <TeamManagementPanel
@@ -416,6 +445,9 @@ function UserContextBar({ session }: { session: UserSession }) {
           <Button variant="outline" size="sm" className="mt-3" aria-label={copied ? "MCP URL copied" : "Copy MCP URL"} onClick={async () => setCopied(await writeClipboardText(mcpURL, copyFallbackRef.current))}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? "Copied" : "Copy MCP URL"}</Button>
           {!configuredBase && <p className="form-meta">Using this browser origin because MCP_PUBLIC_BASE_URL is not configured.</p>}
         </div>
+        {configuredBase && <div><h3>Several OAuth connections</h3><code aria-label="MCP connection alias URL">{configuredBase + "/mcp/c/<alias>"}</code>
+          <p className="form-meta">To add more than one connector to the same client, give each its own alias, such as team-a or team-b. Each alias signs in separately for one team. Use letters, numbers, hyphens, and underscores, up to 64 characters.</p>
+        </div>}
         <div><h3>Your memory access</h3><MemoryAccessSummary access={session.memory_access} /></div>
       </div>
     </DialogContent>

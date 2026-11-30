@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	statementScopedSpacePoliciesPreviousVersion int64 = 20261128010001
+	statementScopedSpacePoliciesPreviousVersion int64 = 20261129010000
 	statementScopedSpacePoliciesVersion         int64 = 20261129020000
 )
 

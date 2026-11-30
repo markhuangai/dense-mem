@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserPortalApp } from "./App";
@@ -61,6 +61,20 @@ describe("UserPortalApp MCP context", () => {
     expect(screen.queryByText(/browser origin/i)).not.toBeInTheDocument();
   });
 
+  it("explains per-connection alias URLs without adding another copy target", async () => {
+    mockUserSession(baseSession);
+
+    render(<UserPortalApp />);
+
+    await expectCurrentWorkspace("Research Team");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const dialog = screen.getByRole("dialog", { name: "Connect to Dense-Mem" });
+    expect(within(dialog).getByLabelText("MCP connection alias URL")).toHaveTextContent("https://memory.example.test/mcp/c/<alias>");
+    expect(within(dialog).getByText(/Each alias signs in separately for one team/)).toBeInTheDocument();
+    expect(document.querySelectorAll('input[aria-hidden="true"]')).toHaveLength(1);
+    expect(within(dialog).getAllByRole("button", { name: "Copy MCP URL" })).toHaveLength(1);
+  });
+
   it("labels the browser-origin fallback for MCP URLs", async () => {
     mockUserSession({ ...baseSession, mcp_public_base_url: "" });
 
@@ -70,6 +84,7 @@ describe("UserPortalApp MCP context", () => {
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(screen.getByText(`${window.location.origin}/teams/${baseSession.team.id}/mcp`)).toBeInTheDocument();
     expect(screen.getByText("Using this browser origin because MCP_PUBLIC_BASE_URL is not configured.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
   });
 
   it("normalizes configured MCP origins before rendering and copying", async () => {

@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -175,6 +176,60 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 		return nil, ErrSSOAccessDenied
 	}
 	return &entitlement, nil
+}
+
+// SSOEntitlementRenewal describes how a subject's cached SSO entitlement is
+// renewed once it expires.
+type SSOEntitlementRenewal struct {
+	// InteractiveOnly is true when only an interactive SSO login can renew the
+	// entitlement: the provider has no active directory authority and cannot
+	// refresh groups without the user's access token.
+	InteractiveOnly bool
+	// ExpiresAt is the expiry of an active cached entitlement; zero when the
+	// entitlement is directory-managed or no active cache exists.
+	ExpiresAt time.Time
+	// RefreshFailed is true when the cache records a failed background renewal.
+	RefreshFailed bool
+}
+
+// EntitlementRenewal reports how the entitlement for (providerID, subject)
+// renews. It mirrors validateSSOEntitlement: directory authority needs no
+// cache; otherwise an expired cache is renewed through resolveGroups without
+// a user token, which succeeds only for a custom resolver or a groups endpoint
+// with client credentials. A denied cache is ErrSSOAccessDenied.
+func (s *SSOService) EntitlementRenewal(ctx context.Context, providerID uuid.UUID, subject string) (SSOEntitlementRenewal, error) {
+	if s == nil || s.repo == nil || providerID == uuid.Nil || strings.TrimSpace(subject) == "" {
+		return SSOEntitlementRenewal{}, ErrSSOAccessDenied
+	}
+	provider, err := s.repo.GetProvider(ctx, providerID)
+	if err != nil {
+		return SSOEntitlementRenewal{}, err
+	}
+	if provider == nil || !provider.Enabled || provider.RetiredAt != nil {
+		return SSOEntitlementRenewal{}, ErrSSOProviderDisabled
+	}
+	directoryAuthority, err := s.repo.DirectoryAuthorityActive(ctx, provider.ID)
+	if err != nil {
+		return SSOEntitlementRenewal{}, err
+	}
+	if directoryAuthority {
+		return SSOEntitlementRenewal{}, nil
+	}
+	renewal := SSOEntitlementRenewal{InteractiveOnly: s.groupResolver == nil && !ssoBackgroundGroupRefreshConfigured(*provider)}
+	cache, err := s.repo.GetEntitlementCache(ctx, provider.ID, subject)
+	if err != nil {
+		return SSOEntitlementRenewal{}, err
+	}
+	switch {
+	case cache == nil:
+	case cache.Status == "active":
+		renewal.ExpiresAt = cache.ExpiresAt
+	case cache.Status == "error":
+		renewal.RefreshFailed = true
+	default:
+		return SSOEntitlementRenewal{}, ErrSSOAccessDenied
+	}
+	return renewal, nil
 }
 
 func intersectSSOGrants(maximum, entitled []string) []string {

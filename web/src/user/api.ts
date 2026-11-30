@@ -146,6 +146,149 @@ type Envelope<T> = {
   data: T;
 };
 
+const PORTAL_SESSION_CSRF = { cookieName: "dense_mem_ui_csrf", headerName: "X-Dense-Mem-CSRF" };
+const SSO_SESSION_CSRF = { cookieName: "dense_mem_sso_csrf", headerName: "X-Dense-Mem-CSRF" };
+
+export type OAuthGrant = {
+  id: string;
+  client_id: string;
+  client_name: string;
+  resource: string;
+  scopes: string[];
+  auth_source: "team_key" | "sso";
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+};
+
+export type OAuthGrantRevocation = {
+  id: string;
+  revoked: true;
+};
+
+export const OAUTH_AUTHORIZE_PATH = "/ui/oauth/authorize";
+export const OAUTH_CSRF_HEADER = "X-Dense-Mem-OAuth-CSRF";
+export const OAUTH_DENIAL_MESSAGE = "This sign-in cannot authorize the requested connection.";
+
+export type OAuthTeamSharedAccess = "write" | "read" | "none";
+
+export type OAuthConsentRequest = {
+  request_id: string;
+  client: {
+    client_id: string;
+    client_name: string;
+    registration_kind: "dcr" | "cimd";
+    redirect_uri: string;
+  };
+  resource: string;
+  resource_kind: "default" | "team" | "alias";
+  connection_alias: string | null;
+  locked_team_id: string | null;
+  requested_scopes: string[];
+  expires_at: string;
+  sso_providers: Array<{ id: string; name: string }>;
+};
+
+export type OAuthKeyPreview = {
+  team_id: string;
+  team_name: string;
+  credential_name: string;
+  role: string;
+  scopes: string[];
+  private_memory: boolean;
+  team_shared_access: OAuthTeamSharedAccess;
+};
+
+export type OAuthSSOTeam = {
+  team_id: string;
+  team_name: string;
+  role: string;
+  scopes: string[];
+  team_shared_access: OAuthTeamSharedAccess;
+};
+
+export type OAuthSSOConsent = {
+  provider_id: string;
+  display_name: string;
+  email: string;
+  teams: OAuthSSOTeam[];
+};
+
+export type OAuthRedirect = {
+  redirect_url: string;
+};
+
+// The base path is the pathname prefix before /ui/oauth/authorize. Each segment
+// must be non-empty so a crafted "//host" prefix can never become a
+// protocol-relative request target.
+const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~%-]+)*)\/ui\/oauth\/authorize\/?$/;
+
+export function oauthAuthorizeBasePath(pathname: string): string | null {
+  return OAUTH_AUTHORIZE_ROUTE.exec(pathname)?.[1] ?? null;
+}
+
+export function oauthSSOStartUrl(basePath: string, providerId: string, requestId: string): string {
+  const returnPath = `${basePath}${OAUTH_AUTHORIZE_PATH}?request=${encodeURIComponent(requestId)}`;
+  return `/ui/api/sso/start/${encodeURIComponent(providerId)}?redirect=${encodeURIComponent(returnPath)}`;
+}
+
+// OAuthConsentApi calls the browser-bound consent endpoints for one
+// authorization request. The per-request CSRF token stays in this instance's
+// memory. Every GET rotates it server-side, so only the most recently started
+// load() may replace it.
+export class OAuthConsentApi {
+  private readonly path: string;
+  private csrfToken = "";
+  private loadSequence = 0;
+
+  constructor(basePath: string, requestId: string) {
+    this.path = `${basePath}/oauth/requests/${encodeURIComponent(requestId)}`;
+  }
+
+  async load(): Promise<OAuthConsentRequest> {
+    const sequence = ++this.loadSequence;
+    const { csrf_token: csrfToken, ...request } = (await this.request<Envelope<OAuthConsentRequest & { csrf_token: string }>>("", "GET")).data;
+    if (sequence === this.loadSequence) {
+      this.csrfToken = csrfToken;
+    }
+    return request;
+  }
+
+  async ssoIdentity(): Promise<OAuthSSOConsent> {
+    return (await this.request<Envelope<OAuthSSOConsent>>("/sso", "GET")).data;
+  }
+
+  async previewKey(teamKey: string): Promise<OAuthKeyPreview> {
+    return (await this.request<Envelope<OAuthKeyPreview>>("/preview-key", "POST", { team_key: teamKey })).data;
+  }
+
+  async approveWithTeamKey(teamKey: string): Promise<OAuthRedirect> {
+    return (await this.request<Envelope<OAuthRedirect>>("/approve", "POST", { method: "team_key", team_key: teamKey })).data;
+  }
+
+  async approveWithSSO(teamId: string): Promise<OAuthRedirect> {
+    return (await this.request<Envelope<OAuthRedirect>>("/approve", "POST", { method: "sso", team_id: teamId }, true)).data;
+  }
+
+  async deny(): Promise<OAuthRedirect> {
+    return (await this.request<Envelope<OAuthRedirect>>("/deny", "POST")).data;
+  }
+
+  private request<T>(suffix: string, method: string, body?: unknown, ssoCSRF = false): Promise<T> {
+    if (suffix && !this.csrfToken) {
+      return Promise.reject(new Error("Authorization request is not loaded."));
+    }
+    return requestJson<T>(this.path + suffix, {
+      method,
+      body,
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: this.csrfToken ? { [OAUTH_CSRF_HEADER]: this.csrfToken } : undefined,
+      csrf: ssoCSRF ? SSO_SESSION_CSRF : undefined,
+    });
+  }
+}
+
 export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
@@ -243,6 +386,14 @@ export class UserApi {
     return payload.data;
   }
 
+  async oauthGrants(): Promise<OAuthGrant[]> {
+    return (await this.request<Envelope<{ grants: OAuthGrant[] }>>("/ui/api/oauth/grants")).data.grants;
+  }
+
+  async revokeOAuthGrant(grantId: string): Promise<OAuthGrantRevocation> {
+    return (await this.request<Envelope<OAuthGrantRevocation>>(`/ui/api/oauth/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" })).data;
+  }
+
   async rotateCredential(): Promise<RotateResponse> {
     const payload = await this.request<Envelope<RotateResponse>>("/ui/api/credential/rotate", { method: "POST", body: {} });
     return payload.data;
@@ -299,10 +450,7 @@ export class UserApi {
       headers: options.headers,
       cache: options.cache,
       signal: options.signal,
-      csrf: this.token ? undefined : {
-        cookieName: this.authMode === "api_key_session" ? "dense_mem_ui_csrf" : "dense_mem_sso_csrf",
-        headerName: "X-Dense-Mem-CSRF",
-      },
+      csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
     });
   }
 }

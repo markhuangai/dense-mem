@@ -11,7 +11,7 @@ function serveUserPortalAtUi(): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const path = req.url?.split("?")[0];
-        if (path !== "/ui" && path !== "/ui/") {
+        if (path !== "/ui" && path !== "/ui/" && !path?.startsWith("/ui/oauth/")) {
           next();
           return;
         }
@@ -61,6 +61,14 @@ export default defineConfig({
   server: {
     proxy: {
       "/ui/api": {
+        target: "http://127.0.0.1:8080",
+        changeOrigin: true,
+      },
+      "/oauth/": {
+        target: "http://127.0.0.1:8080",
+        changeOrigin: true,
+      },
+      "/.well-known/": {
         target: "http://127.0.0.1:8080",
         changeOrigin: true,
       },

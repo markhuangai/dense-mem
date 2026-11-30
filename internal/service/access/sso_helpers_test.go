@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,24 @@ func TestSSOTokenAndRedirectHelpers(t *testing.T) {
 	assert.Equal(t, "/ui", safeRedirectPath("//evil.example/path"))
 	assert.Equal(t, "/ui", safeRedirectPath("/\\evil.example/path"))
 	assert.Equal(t, "/ui/team", safeRedirectPath("/ui/team"))
+}
+
+func TestSafeRedirectPathRejectsBrowserNormalizedTricks(t *testing.T) {
+	for _, raw := range []string{
+		"/ui/\\evil.example",
+		"/\t/evil.example",
+		"/\n/evil.example",
+		"/\r/evil.example",
+		"/ui\x00/x",
+		"/ui\x7f",
+		"/ui\u0085x",
+		"/" + strings.Repeat("a", maxSafeRedirectPathLength),
+	} {
+		assert.Equal(t, "/ui", safeRedirectPath(raw), "%q", raw)
+	}
+	consent := "/ui/oauth/authorize?request=" + strings.Repeat("A", 43)
+	assert.Equal(t, consent, safeRedirectPath(consent))
+	assert.Equal(t, consent, safeRedirectPath("  "+consent+"  "))
 }
 
 func TestSSOClaimAndGroupHelpers(t *testing.T) {
