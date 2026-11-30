@@ -74,6 +74,28 @@ func TestDockerComposeExpertExample_PreservesUiPathForCustomDomain(t *testing.T)
 	assert.NotContains(t, text, "replacepath")
 }
 
+// TestDockerComposePostgresTuning pins the tunable PostgreSQL server settings
+// and shared memory size in every Compose example with a postgres service.
+func TestDockerComposePostgresTuning(t *testing.T) {
+	expected := []string{
+		"postgres",
+		"-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}",
+		"-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}",
+		"-c", "work_mem=${POSTGRES_WORK_MEM:-8MB}",
+		"-c", "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}",
+		"-c", "shared_preload_libraries=${POSTGRES_SHARED_PRELOAD_LIBRARIES:-pg_stat_statements}",
+	}
+	for _, name := range []string{"docker-compose.base.yml", "docker-compose.expert.yml", "docker-compose.demo.yml"} {
+		t.Run(name, func(t *testing.T) {
+			postgres := requireComposeService(t, readComposeExample(t, name), "postgres")
+			var command []string
+			require.NoError(t, postgres.Command.Decode(&command))
+			assert.Equal(t, expected, command)
+			assert.Equal(t, "${POSTGRES_SHM_SIZE:-256mb}", postgres.ShmSize)
+		})
+	}
+}
+
 func removedGraphServiceName() string {
 	return "neo" + "4j"
 }
@@ -126,6 +148,8 @@ type composeExample struct {
 
 type composeService struct {
 	Image       string                      `yaml:"image"`
+	Command     yaml.Node                   `yaml:"command"`
+	ShmSize     string                      `yaml:"shm_size"`
 	Profiles    []string                    `yaml:"profiles"`
 	Environment map[string]string           `yaml:"environment"`
 	DependsOn   map[string]composeDependsOn `yaml:"depends_on"`

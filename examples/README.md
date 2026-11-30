@@ -73,5 +73,34 @@ for team/credential administration and the
 [logging reference](https://markhuangai.github.io/dense-mem/Telemetry/#operation-logs-and-protected-captures)
 for diagnostics.
 
+## PostgreSQL tuning
+
+The Compose `postgres` service sets `shared_buffers`, `effective_cache_size`,
+`work_mem`, `maintenance_work_mem`, `shared_preload_libraries`, and its shared
+memory size from `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`,
+`POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`,
+`POSTGRES_SHARED_PRELOAD_LIBRARIES`, and `POSTGRES_SHM_SIZE`. The defaults suit
+a small host; [.env.example](.env.example) lists production starting values.
+Keep `POSTGRES_SHM_SIZE` at least as large as the shared memory parallel
+queries need, and recreate the container after a change:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml up -d --force-recreate postgres
+```
+
+`pg_stat_statements` is preloaded by default. To read its statistics, create
+the extension once as the database superuser; the server's migrations cannot,
+because restricted deployments migrate as a non-superuser and the extension is
+not trusted:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml exec postgres \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"'
+```
+
+The [PostgreSQL and pgvector](https://markhuangai.github.io/dense-mem/Configuration/#postgresql-and-pgvector)
+settings and the [Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/)
+own the full tuning and diagnosis guidance.
+
 When changing an example, update this guide and its canonical documentation
 in the same feature delivery. Keep generated data and credentials out of Git.

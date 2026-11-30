@@ -17,6 +17,21 @@
 services:
   postgres:
     image: pgvector/pgvector:0.8.2-pg18-trixie
+    # Server tuning defaults; set the variables in .env and recreate the
+    # postgres container to apply new values.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - shared_preload_libraries=${POSTGRES_SHARED_PRELOAD_LIBRARIES:-pg_stat_statements}
+    shm_size: ${POSTGRES_SHM_SIZE:-256mb}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-densemem}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
