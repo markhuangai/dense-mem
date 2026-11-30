@@ -1,0 +1,4 @@
+{
+  "accepted": ["", "/base", "/a-b_c.d~e/v2"],
+  "rejected": ["/caf%C3%A9", "/tenant:one", "/user@org", "/a;b", "/a%21b", "/a$b", "/a&b", "/a+b", "/a,b", "/a=b"]
+}

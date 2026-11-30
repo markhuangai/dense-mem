@@ -1,13 +1,19 @@
 package access
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
@@ -49,6 +55,36 @@ func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
 
 	authority = (*SSOService)(nil).ResolveOAuthAuthority(t.Context())
 	require.Equal(t, domain.OAuthAuthorityUnavailable, authority.Mode)
+}
+
+func TestResolveOAuthAuthorityWarnsWhenRuntimeConfigFails(t *testing.T) {
+	var logs bytes.Buffer
+	cause := errors.New("invalid app config: MCP_PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits, '.', '_', '~' and '-'")
+	service := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{
+		RuntimeConfig: ssoRuntimeConfigStub{err: cause},
+		Logger:        observability.NewConsoleWithProtector(slog.LevelInfo, nil, &logs),
+	})
+	ctx := correlation.WithID(t.Context(), "corr-authority-config")
+
+	authority := service.ResolveOAuthAuthority(ctx)
+	require.Equal(t, domain.OAuthAuthorityUnavailable, authority.Mode)
+	require.Equal(t, OAuthAuthorityReasonPublicBaseURLInvalid, authority.ReasonCode)
+
+	var warnings []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
+		if record["msg"] == "oauth authority runtime config failed" {
+			warnings = append(warnings, record)
+		}
+	}
+	require.Len(t, warnings, 1, logs.String())
+	record := warnings[0]
+	require.Equal(t, "WARN", record["level"])
+	require.Equal(t, "oauth_discovery", record["stage"])
+	require.Equal(t, OAuthAuthorityReasonPublicBaseURLInvalid, record["reason_code"])
+	require.Equal(t, cause.Error(), record["error"])
+	require.Equal(t, "corr-authority-config", record["correlation_id"])
 }
 
 func TestResolveOAuthAuthorityPrefersExternalAndNeverFallsBackFromCorruption(t *testing.T) {
