@@ -3,6 +3,8 @@ package topics
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -314,4 +317,56 @@ func TestTopicMaintenancePreparationReportsAdmission(t *testing.T) {
 			require.Equal(t, test.want, preparationAdmission(test.work, test.admission, "consolidation", test.err))
 		})
 	}
+}
+
+func TestTopicFailurePayloadPacksChunksWithinRecordBudget(t *testing.T) {
+	sink := &captureLogSink{}
+	capture := MaintenanceDiagnostics(sink, observability.NewCredentialProtector(), nil)
+	// Quotes and newlines expand under JSON escaping, so packing must measure
+	// the marshaled record rather than the raw body.
+	request := []byte(strings.Repeat(`{"text":"line \"quoted\"\n"} `, 1800))
+	response := []byte(`{"error":"short"}`)
+	claim := contract.MaintenanceClaim{ID: uuid.NewString(), RunID: uuid.NewString(), TeamID: uuid.NewString(), Kind: "assignment"}
+	require.NoError(t, capture.RecordFailure(t.Context(), claim, contract.OrganizationResult{FailureCode: "provider_unavailable"},
+		[]modelprovider.ProviderExchange{{Component: "organizer", Model: "fixture-model", RequestBody: request, ResponseBody: response, CaptureState: "captured"}}))
+
+	unpacked := len(observability.ChunkProtectedDiagnosticBody(request, modelprovider.MaxProviderDiagnosticBodyBytes))
+	bodies := map[string][]observability.DiagnosticBodyChunk{}
+	var manifest map[string]any
+	payloads := 0
+	for _, record := range sink.records {
+		encoded, err := json.Marshal(record.Attrs)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(encoded), observability.MaxOperationMetadataBytes)
+		switch record.Message {
+		case "topic_failure_capture":
+			manifest = record.Attrs
+		case "topic_failure_payload":
+			payloads++
+			var chunk observability.DiagnosticBodyChunk
+			raw, err := json.Marshal(record.Attrs["payload_chunk"])
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &chunk))
+			direction := record.Attrs["direction"].(string)
+			bodies[direction] = append(bodies[direction], chunk)
+		}
+	}
+	require.NotNil(t, manifest)
+	require.EqualValues(t, payloads, manifest["record_count"])
+	for direction, original := range map[string][]byte{"request": request, "response": response} {
+		chunks := bodies[direction]
+		var joined strings.Builder
+		for index, chunk := range chunks {
+			require.Equal(t, index, chunk.Index)
+			require.Equal(t, len(chunks), chunk.Count)
+			require.Equal(t, chunks[0].SHA256, chunk.SHA256)
+			joined.WriteString(chunk.Body)
+		}
+		require.Equal(t, string(original), joined.String(), direction)
+		digest := sha256.Sum256(original)
+		require.Equal(t, hex.EncodeToString(digest[:]), chunks[0].SHA256)
+	}
+	require.Greater(t, unpacked, 10)
+	require.Less(t, len(bodies["request"]), unpacked/3, "consecutive chunks must be packed into fewer records")
+	require.Len(t, bodies["response"], 1)
 }

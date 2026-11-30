@@ -111,7 +111,8 @@ func TestOperationLogRepositoryAppendsListsAndPrunes(t *testing.T) {
 	teamID := uuid.New()
 	profileID := uuid.New()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO operation_logs")).WithArgs(
-		sqlmock.AnyArg(), now, "WARN", 30, "warning", "test", teamID.String(), profileID.String(), "corr", "", "{}",
+		sqlmock.AnyArg(), `{"2026-09-01T12:00:00Z"}`, `{"WARN"}`, `{30}`, `{"warning"}`, `{"test"}`,
+		`{"`+teamID.String()+`"}`, `{"`+profileID.String()+`"}`, `{"corr"}`, `{""}`, `{"{}"}`,
 	).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(`^SELECT count\(\*\) FROM operation_logs$`).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
 	mock.ExpectQuery(`^SELECT id::text,.*FROM operation_logs ORDER BY timestamp DESC, operation_logs\.id DESC LIMIT \$1 OFFSET \$2$`).WithArgs(1, 0).WillReturnRows(sqlmock.NewRows([]string{
@@ -131,6 +132,29 @@ func TestOperationLogRepositoryAppendsListsAndPrunes(t *testing.T) {
 	require.Equal(t, "warning", page.Items[0].Message)
 	_, err = repo.PruneBefore(context.Background(), now)
 	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestOperationLogRepositoryAppendBatchEncodesOneStatement pins the single
+// unnest insert: every column is one array argument, empty team and profile
+// identities are encoded for NULLIF, and attributes keep their JSON text.
+func TestOperationLogRepositoryAppendBatchEncodesOneStatement(t *testing.T) {
+	sqlDB, mock, db := newOperationsMockDB(t)
+	defer sqlDB.Close()
+	first, second, teamID := uuid.New(), uuid.New(), uuid.New()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 123456000, time.FixedZone("offset", 3600))
+	mock.ExpectExec(`INSERT INTO operation_logs \(.*\)\s+SELECT .*NULLIF\(entry\.team_id, ''\)::uuid.*FROM unnest\(.*ON CONFLICT \(id\) DO NOTHING`).WithArgs(
+		`{"`+first.String()+`","`+second.String()+`"}`,
+		`{"2026-11-29T11:00:00.123456Z","2026-11-29T11:00:00.123456Z"}`,
+		`{"INFO","ERROR"}`, `{20,50}`, `{"started","failed"}`, `{"worker",""}`,
+		`{"`+teamID.String()+`",""}`, `{"",""}`, `{"corr-1",""}`, `{"","boom"}`,
+		`{"{\"note\":\"say \\\"hi\\\"\"}","{}"}`,
+	).WillReturnResult(sqlmock.NewResult(0, 2))
+	repo := NewOperationLogRepository(db, passthroughRLS{})
+	require.NoError(t, repo.AppendBatch(context.Background(), []domain.OperationLog{
+		{ID: first, Timestamp: now, Severity: "info", SeverityRank: 20, Message: "started", Source: "worker", TeamID: &teamID, CorrelationID: "corr-1", Attrs: map[string]any{"note": `say "hi"`}},
+		{ID: second, Timestamp: now, Severity: "error", SeverityRank: 50, Message: "failed", ProfileID: &uuid.Nil, Error: "boom"},
+	}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

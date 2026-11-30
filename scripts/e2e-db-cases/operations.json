@@ -52,6 +52,13 @@
       "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
     },
     {
+      "id": "repository/TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows",
+      "package": "./internal/operations/postgres",
+      "run": "^TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows$",
+      "phase": "precheck",
+      "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
+    },
+    {
       "id": "repository/TestUsageMetricsSnapshotLabelsSSOOwnershipAlias",
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsSnapshotLabelsSSOOwnershipAlias$",
@@ -132,6 +139,13 @@
       "id": "operations/TestEvidenceOnlyPostgresOperationalTelemetryFailureIsVisible",
       "package": "./internal/operations/postgres",
       "run": "^TestEvidenceOnlyPostgresOperationalTelemetryFailureIsVisible$",
+      "phase": "precheck",
+      "source": "internal/operations/postgres/telemetry_repository_integration_test.go"
+    },
+    {
+      "id": "operations/TestOperationalTelemetryWindowsMatchLegacy",
+      "package": "./internal/operations/postgres",
+      "run": "^TestOperationalTelemetryWindowsMatchLegacy$",
       "phase": "precheck",
       "source": "internal/operations/postgres/telemetry_repository_integration_test.go"
     },

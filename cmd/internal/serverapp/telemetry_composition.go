@@ -47,7 +47,7 @@ func buildTelemetryApplication(
 	composition.PricingRefreshEnabled = true
 	prometheusMetrics := observability.NewPrometheusMetrics(operations.NewTelemetryPricingResolver(pricing, cfg.GetAIVerifierModel(), cfg.GetAIEmbeddingModel()))
 	prometheusMetrics.SetCredentialMetadataProtector(protector)
-	if err := prometheusMetrics.RegisterOperationalTelemetryCollector(operationalReader); err != nil {
+	if err := prometheusMetrics.RegisterOperationalTelemetryCollector(operationalReader, logger); err != nil {
 		return telemetryComposition{}, err
 	}
 	composition.Metrics = prometheusMetrics

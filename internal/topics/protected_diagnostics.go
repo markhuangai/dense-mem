@@ -150,6 +150,32 @@ func PublicationDiagnostics(logger *slog.Logger, protector observability.Diagnos
 	}
 }
 
+var errTopicDiagnosticRecordBudget = errors.New("topic diagnostic metadata exceeds record budget")
+
+// packDiagnosticChunks merges consecutive captured chunks of one protected
+// body while fits accepts the merged record, then renumbers index and count.
+// The body digest is unchanged, so a reader reassembles the same bytes.
+func packDiagnosticChunks(chunks []observability.DiagnosticBodyChunk, fits func(observability.DiagnosticBodyChunk) bool) []observability.DiagnosticBodyChunk {
+	if len(chunks) < 2 {
+		return chunks
+	}
+	packed := []observability.DiagnosticBodyChunk{chunks[0]}
+	for _, next := range chunks[1:] {
+		current := &packed[len(packed)-1]
+		candidate := *current
+		candidate.Body += next.Body
+		if current.State == "captured" && next.State == "captured" && fits(candidate) {
+			*current = candidate
+			continue
+		}
+		packed = append(packed, next)
+	}
+	for index := range packed {
+		packed[index].Index, packed[index].Count = index, len(packed)
+	}
+	return packed
+}
+
 func MaintenanceDiagnostics(sink observability.LogSink, protector *observability.CredentialProtector, logger *slog.Logger) MaintenanceDiagnosticCapture {
 	return MaintenanceDiagnosticCapture{
 		protector:   protector,
@@ -164,7 +190,9 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 			}
 			captureID := uuid.NewString()
 			base := map[string]any{"reference_type": "topic_run", "reference_id": claim.RunID, "run_id": claim.RunID, "batch_id": claim.ID, "assessment_id": result.AssessmentID, "attempt_id": captureID}
-			write := func(event string, attrs map[string]any, chunk *observability.DiagnosticBodyChunk) error {
+			// record builds the protected operation-log attributes for one
+			// event and fails when they exceed the metadata record budget.
+			record := func(attrs map[string]any, chunk *observability.DiagnosticBodyChunk) (map[string]any, error) {
 				if chunk != nil {
 					metadata := *chunk
 					metadata.Body = ""
@@ -175,27 +203,34 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 				}
 				body, err := json.Marshal(attrs)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				body, reason := protector.ProtectDiagnosticBytes(body, observability.MaxOperationMetadataBytes, observability.AuthenticationSecretsFromContext(ctx)...)
 				if reason != observability.CredentialProtectionAvailable {
-					return errors.New("topic diagnostic metadata unavailable")
+					return nil, errors.New("topic diagnostic metadata unavailable")
 				}
 				var protected map[string]any
 				if err := json.Unmarshal(body, &protected); err != nil {
-					return err
+					return nil, err
 				}
 				if chunk != nil {
 					metadata, ok := protected["payload_chunk"].(map[string]any)
 					if !ok || metadata["body"] != "" {
-						return errors.New("topic diagnostic chunk metadata unavailable")
+						return nil, errors.New("topic diagnostic chunk metadata unavailable")
 					}
 					// Complete bodies are protected before splitting so credential matches cannot cross chunk boundaries.
 					metadata["body"] = chunk.Body
 					body, err = json.Marshal(protected)
 					if err != nil || len(body) > observability.MaxOperationMetadataBytes {
-						return errors.New("topic diagnostic metadata exceeds record budget")
+						return nil, errTopicDiagnosticRecordBudget
 					}
+				}
+				return protected, nil
+			}
+			write := func(event string, attrs map[string]any, chunk *observability.DiagnosticBodyChunk) error {
+				protected, err := record(attrs, chunk)
+				if err != nil {
+					return err
 				}
 				return sink.WriteLog(ctx, observability.LogRecord{Timestamp: time.Now().UTC(), Severity: "DEBUG", Message: event, TeamID: claim.TeamID, Attrs: protected, Contextual: true})
 			}
@@ -206,10 +241,17 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 					if direction == "response" {
 						body = exchange.ResponseBody
 					}
-					for _, chunk := range observability.ChunkProtectedDiagnosticBody(body, modelprovider.MaxProviderDiagnosticBodyBytes) {
-						attrs := map[string]any{"exchange": index, "direction": direction, "component": exchange.Component, "model": exchange.Model,
+					attrs := func() map[string]any {
+						return map[string]any{"exchange": index, "direction": direction, "component": exchange.Component, "model": exchange.Model,
 							"status_code": exchange.StatusCode, "outcome": exchange.Outcome, "capture_state": exchange.CaptureState, "capture_reason": exchange.CaptureReason}
-						if err := write("topic_failure_payload", attrs, &chunk); err != nil {
+					}
+					chunks := packDiagnosticChunks(observability.ChunkProtectedDiagnosticBody(body, modelprovider.MaxProviderDiagnosticBodyBytes),
+						func(candidate observability.DiagnosticBodyChunk) bool {
+							_, err := record(attrs(), &candidate)
+							return err == nil
+						})
+					for _, chunk := range chunks {
+						if err := write("topic_failure_payload", attrs(), &chunk); err != nil {
 							return err
 						}
 						records++

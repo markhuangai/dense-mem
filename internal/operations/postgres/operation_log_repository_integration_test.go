@@ -283,3 +283,80 @@ func createOperationLogInvocationIndex(ctx context.Context, db *sql.DB) error {
 	`)
 	return err
 }
+
+// TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows writes a
+// 100-row batch in one statement and reads every column back, including NULL
+// identities, a 16 KiB attribute value and the projection columns derived
+// from attributes. The same insert outside system mode is rejected.
+func TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows(t *testing.T) {
+	_, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewOperationLogRepository(appDB, rls)
+	teamID, profileID := uuid.New(), uuid.New()
+	base := time.Date(2026, 11, 29, 12, 0, 0, 123456000, time.UTC)
+	large := strings.Repeat("é\"\\", 16*1024/4)
+	entries := make([]domain.OperationLog, 100)
+	for index := range entries {
+		entry := domain.OperationLog{ID: uuid.New(), Timestamp: base.Add(time.Duration(index) * time.Millisecond), Severity: "WARN", SeverityRank: 30,
+			Message: "batch row " + strconv.Itoa(index), Source: "batch", CorrelationID: "corr-" + strconv.Itoa(index),
+			Attrs: map[string]any{"reference_type": "topic_run", "reference_id": "ref-" + strconv.Itoa(index), "invocation_id": "inv-" + strconv.Itoa(index)}}
+		if index%2 == 0 {
+			entry.TeamID, entry.ProfileID = &teamID, &profileID
+		}
+		if index == 7 {
+			entry.Error, entry.Attrs["payload"] = "boom", large
+		}
+		entries[index] = entry
+	}
+	// A retried event inside the same batch is written once.
+	require.NoError(t, repo.AppendBatch(ctx, append(entries, entries[3])))
+	require.NoError(t, repo.AppendBatch(ctx, entries[:10]))
+
+	type stored struct {
+		ID, Severity, Message, Source, CorrelationID, Error, Attrs  string
+		SeverityRank                                                int
+		Timestamp                                                   time.Time
+		TeamID, ProfileID, InvocationID, ReferenceType, ReferenceID *string
+	}
+	var rows []stored
+	require.NoError(t, rls.WithSystemTx(ctx, appDB, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT id::text AS id,severity,message,source,correlation_id,error,attrs::text AS attrs,severity_rank,timestamp,
+			team_id::text AS team_id,profile_id::text AS profile_id,invocation_id,reference_type,reference_id
+			FROM operation_logs WHERE source='batch' ORDER BY timestamp`).Scan(&rows).Error
+	}))
+	require.Len(t, rows, len(entries))
+	for index, row := range rows {
+		entry := entries[index]
+		require.Equal(t, entry.ID.String(), row.ID)
+		require.True(t, entry.Timestamp.Equal(row.Timestamp), index)
+		require.Equal(t, "WARN", row.Severity)
+		require.Equal(t, 30, row.SeverityRank)
+		require.Equal(t, entry.Message, row.Message)
+		require.Equal(t, entry.CorrelationID, row.CorrelationID)
+		require.Equal(t, entry.Error, row.Error)
+		if index%2 == 0 {
+			require.Equal(t, teamID.String(), *row.TeamID)
+			require.Equal(t, profileID.String(), *row.ProfileID)
+		} else {
+			require.Nil(t, row.TeamID)
+			require.Nil(t, row.ProfileID)
+		}
+		var attrs map[string]any
+		require.NoError(t, json.Unmarshal([]byte(row.Attrs), &attrs))
+		require.Equal(t, entry.Attrs["reference_id"], attrs["reference_id"])
+		require.Equal(t, "topic_run", *row.ReferenceType)
+		require.Equal(t, entry.Attrs["reference_id"], *row.ReferenceID)
+		require.Equal(t, entry.Attrs["invocation_id"], *row.InvocationID)
+		if index == 7 {
+			require.Equal(t, large, attrs["payload"])
+		}
+	}
+
+	err := rls.WithTeamTx(ctx, appDB, teamID.String(), func(tx *gorm.DB) error {
+		return (&OperationLogRepositoryImpl{db: tx, rls: passthroughRLS{}}).AppendBatch(ctx, []domain.OperationLog{{
+			ID: uuid.New(), Timestamp: base, Severity: "INFO", Message: "team-mode write", Source: "batch",
+		}})
+	})
+	require.Error(t, err, "operation logs are written only in system mode")
+}

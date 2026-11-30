@@ -23,6 +23,9 @@ type sanitizingGORMLogger struct {
 	delegate       gormlogger.Interface
 	operatorLogger observability.LogProvider
 	slowThreshold  time.Duration
+	// summaries, when set, receives slow statements for the persisted
+	// per-fingerprint summary; each statement then logs to the console only.
+	summaries *slowQuerySummarizer
 }
 
 func newGORMLogger(output io.Writer) gormlogger.Interface {
@@ -33,7 +36,11 @@ func newGORMLoggerWithRoot(logger observability.LogProvider, threshold time.Dura
 	if threshold <= 0 {
 		threshold = 200 * time.Millisecond
 	}
-	return newSanitizingGORMLogger(io.Discard, logger, threshold, gormlogger.Silent)
+	gormLogger := newSanitizingGORMLogger(io.Discard, logger, threshold, gormlogger.Silent).(*sanitizingGORMLogger)
+	if contextual, ok := logger.(observability.ContextLogProvider); ok {
+		gormLogger.summaries = newSlowQuerySummarizer(contextual)
+	}
+	return gormLogger
 }
 
 func newSanitizingGORMLogger(output io.Writer, logger observability.LogProvider, threshold time.Duration, level gormlogger.LogLevel) gormlogger.Interface {
@@ -51,7 +58,7 @@ func newSanitizingGORMLogger(output io.Writer, logger observability.LogProvider,
 }
 
 func (l *sanitizingGORMLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
-	return &sanitizingGORMLogger{delegate: l.delegate.LogMode(level), operatorLogger: l.operatorLogger, slowThreshold: l.slowThreshold}
+	return &sanitizingGORMLogger{delegate: l.delegate.LogMode(level), operatorLogger: l.operatorLogger, slowThreshold: l.slowThreshold, summaries: l.summaries}
 }
 
 func (l *sanitizingGORMLogger) Info(ctx context.Context, message string, args ...interface{}) {
@@ -90,7 +97,16 @@ func (l *sanitizingGORMLogger) Trace(
 		if err != nil {
 			logWithContext(l.operatorLogger, ctx, slogLevelError, "postgres query", sanitizeGORMError(err), attrs...)
 		} else if duration >= l.slowThreshold {
-			logWithContext(l.operatorLogger, ctx, slogLevelWarn, "slow postgres query", nil, attrs...)
+			fingerprint := sqlFingerprint(query)
+			attrs = append(attrs, observability.String("sql_fingerprint", fingerprint))
+			if l.summaries != nil && !suppressed {
+				// The console keeps every slow statement; the sink receives
+				// the window summary instead.
+				logWithContext(l.operatorLogger, observability.WithSinkSuppressed(ctx), slogLevelWarn, "slow postgres query", nil, attrs...)
+				l.summaries.record(query, fingerprint, duration)
+			} else {
+				logWithContext(l.operatorLogger, ctx, slogLevelWarn, "slow postgres query", nil, attrs...)
+			}
 		} else {
 			logWithContext(l.operatorLogger, ctx, slogLevelDebug, "postgres query", nil, attrs...)
 		}

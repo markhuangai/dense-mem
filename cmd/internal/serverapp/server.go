@@ -454,6 +454,9 @@ func RunActiveServer(
 	// The operation sink is added first so reverse-order shutdown flushes it
 	// after producers have stopped emitting records.
 	lifecycle.add(managedRuntimeWorker{name: "operation log", shutdown: operationLogService.Shutdown, shutdownTimeout: writerShutdownTimeout})
+	// Registered right after the sink, so shutdown emits the open slow-query
+	// window after every other worker stops and before the sink's final flush.
+	lifecycle.add(managedRuntimeWorker{name: "slow query summaries", done: pgDB.RunSlowQuerySummaries(lifecycle.Context()), shutdown: pgDB.FlushSlowQuerySummaries})
 	abortStartup := func(startupErr error) error {
 		closeBoundListeners()
 		workerCtx, workerCancel := context.WithTimeout(context.Background(), workerJoinTimeout)

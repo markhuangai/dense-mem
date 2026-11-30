@@ -263,25 +263,32 @@ func boundedMetricLabel(value string, allowed []string) string {
 	return unknownMetricLabel
 }
 
-func (m *PrometheusMetrics) RegisterOperationalTelemetryCollector(reader operationscontract.OperationalTelemetryReader) error {
+func (m *PrometheusMetrics) RegisterOperationalTelemetryCollector(reader operationscontract.OperationalTelemetryReader, logger LogProvider) error {
 	if m == nil || m.registry == nil {
 		return nil
 	}
-	return m.registry.Register(NewOperationalTelemetryCollector(reader))
+	return m.registry.Register(NewOperationalTelemetryCollector(reader, logger))
 }
+
+// operationalLedgerCacheTTL is how long a collection result, success or
+// failure, answers scrapes before the ledger is read again.
+const operationalLedgerCacheTTL = 15 * time.Second
 
 type OperationalTelemetryCollector struct {
 	reader           operationscontract.OperationalTelemetryReader
+	logger           LogProvider
 	collection       singleflight.Group
 	snapshotMu       sync.Mutex
 	snapshot         operationscontract.OperationalTelemetrySnapshot
+	snapshotErr      error
 	snapshotExpires  time.Time
+	failing          bool
 	status           *prometheus.Desc
 	rememberAttempts *prometheus.Desc
 }
 
-func NewOperationalTelemetryCollector(reader operationscontract.OperationalTelemetryReader) *OperationalTelemetryCollector {
-	return &OperationalTelemetryCollector{reader: reader,
+func NewOperationalTelemetryCollector(reader operationscontract.OperationalTelemetryReader, logger LogProvider) *OperationalTelemetryCollector {
+	return &OperationalTelemetryCollector{reader: reader, logger: logger,
 		status:           prometheus.NewDesc("densemem_operational_ledger_collection_success", "Whether the latest canonical-ledger collection succeeded.", nil, nil),
 		rememberAttempts: prometheus.NewDesc("densemem_operational_remember_attempts", "Canonical Remember attempts by durable outcome and window.", []string{"window", "outcome"}, nil)}
 }
@@ -299,17 +306,35 @@ func (c *OperationalTelemetryCollector) readOperationalTelemetry() <-chan single
 		c.snapshotMu.Lock()
 		defer c.snapshotMu.Unlock()
 		if time.Now().Before(c.snapshotExpires) {
-			return c.snapshot, nil
+			return c.snapshot, c.snapshotErr
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), operationalLedgerCollectionTimeout)
 		defer cancel()
 		snapshot, err := c.reader.ReadOperationalTelemetry(ctx)
-		if err == nil {
-			c.snapshot = snapshot
-			c.snapshotExpires = time.Now().Add(15 * time.Second)
-		}
+		// A failure is cached like a success, so a failing ledger is not
+		// queried on every scrape; the success gauge reports it meanwhile.
+		c.snapshot, c.snapshotErr = snapshot, err
+		c.snapshotExpires = time.Now().Add(operationalLedgerCacheTTL)
+		c.logCollectionStateLocked(err)
 		return snapshot, err
 	})
+}
+
+// logCollectionStateLocked reports a change between failing and succeeding
+// collections once per transition.
+func (c *OperationalTelemetryCollector) logCollectionStateLocked(err error) {
+	failed := err != nil
+	changed := failed != c.failing
+	c.failing = failed
+	if !changed || c.logger == nil {
+		return
+	}
+	if failed {
+		c.logger.Warn("operational_ledger_collection_failed", String("error", err.Error()),
+			String("cached_until", c.snapshotExpires.UTC().Format(time.RFC3339Nano)))
+		return
+	}
+	c.logger.Info("operational_ledger_collection_recovered")
 }
 
 func (c *OperationalTelemetryCollector) Collect(ch chan<- prometheus.Metric) {

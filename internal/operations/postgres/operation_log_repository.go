@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -61,39 +62,42 @@ func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []dom
 	if len(logs) == 0 {
 		return nil
 	}
-	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
-		for _, entry := range logs {
-			attrs, err := json.Marshal(nonNilMap(entry.Attrs))
-			if err != nil {
-				return err
-			}
-			if err := tx.Exec(`
-				INSERT INTO operation_logs (
-					id,
-					timestamp, severity, severity_rank, message, source,
-					team_id, profile_id, correlation_id, error, attrs
-				) VALUES (
-					$1, $2, $3, $4, $5, $6,
-					$7, $8, $9, $10, $11::jsonb
-				)
-				ON CONFLICT (id) DO NOTHING
-			`,
-				operationLogID(entry.ID),
-				entry.Timestamp.UTC(),
-				operationscontract.NormalizeOperationLogSeverity(entry.Severity),
-				entry.SeverityRank,
-				entry.Message,
-				entry.Source,
-				uuidPtrValue(entry.TeamID),
-				uuidPtrValue(entry.ProfileID),
-				entry.CorrelationID,
-				entry.Error,
-				string(attrs),
-			).Error; err != nil {
-				return err
-			}
+	batch := operationLogBatch{}
+	for _, entry := range logs {
+		attrs, err := json.Marshal(nonNilMap(entry.Attrs))
+		if err != nil {
+			return fmt.Errorf("failed to append operation logs: %w", err)
 		}
-		return nil
+		batch.ids = append(batch.ids, operationLogID(entry.ID).String())
+		batch.timestamps = append(batch.timestamps, entry.Timestamp.UTC().Format(time.RFC3339Nano))
+		batch.severities = append(batch.severities, operationscontract.NormalizeOperationLogSeverity(entry.Severity))
+		batch.ranks = append(batch.ranks, int64(entry.SeverityRank))
+		batch.messages = append(batch.messages, entry.Message)
+		batch.sources = append(batch.sources, entry.Source)
+		batch.teams = append(batch.teams, uuidPtrText(entry.TeamID))
+		batch.profiles = append(batch.profiles, uuidPtrText(entry.ProfileID))
+		batch.correlations = append(batch.correlations, entry.CorrelationID)
+		batch.errors = append(batch.errors, entry.Error)
+		batch.attrs = append(batch.attrs, string(attrs))
+	}
+	// One statement per batch; an empty team or profile is NULL.
+	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			INSERT INTO operation_logs (
+				id,
+				timestamp, severity, severity_rank, message, source,
+				team_id, profile_id, correlation_id, error, attrs
+			)
+			SELECT entry.id::uuid,
+				entry.timestamp::timestamptz, entry.severity, entry.severity_rank, entry.message, entry.source,
+				NULLIF(entry.team_id, '')::uuid, NULLIF(entry.profile_id, '')::uuid, entry.correlation_id, entry.error, entry.attrs::jsonb
+			FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[],
+				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
+				AS entry(id, timestamp, severity, severity_rank, message, source, team_id, profile_id, correlation_id, error, attrs)
+			ON CONFLICT (id) DO NOTHING
+		`, pq.Array(batch.ids), pq.Array(batch.timestamps), pq.Array(batch.severities), pq.Array(batch.ranks),
+			pq.Array(batch.messages), pq.Array(batch.sources), pq.Array(batch.teams), pq.Array(batch.profiles),
+			pq.Array(batch.correlations), pq.Array(batch.errors), pq.Array(batch.attrs)).Error
 	})
 	if err != nil {
 		return fmt.Errorf("failed to append operation logs: %w", err)
@@ -307,6 +311,20 @@ func parseNullableUUID(raw sql.NullString) *uuid.UUID {
 		return nil
 	}
 	return &parsed
+}
+
+// operationLogBatch holds AppendBatch's columns for one unnest insert.
+type operationLogBatch struct {
+	ids, timestamps, severities, messages, sources []string
+	teams, profiles, correlations, errors, attrs   []string
+	ranks                                          []int64
+}
+
+func uuidPtrText(id *uuid.UUID) string {
+	if id == nil || *id == uuid.Nil {
+		return ""
+	}
+	return id.String()
 }
 
 func uuidPtrValue(id *uuid.UUID) any {
