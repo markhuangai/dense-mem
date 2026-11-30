@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,6 +24,9 @@ type sanitizingGORMLogger struct {
 	delegate       gormlogger.Interface
 	operatorLogger observability.LogProvider
 	slowThreshold  time.Duration
+	// summaries, when set, receives slow statements for the persisted
+	// per-fingerprint summary; each statement then logs to the console only.
+	summaries *slowQuerySummarizer
 }
 
 func newGORMLogger(output io.Writer) gormlogger.Interface {
@@ -33,7 +37,11 @@ func newGORMLoggerWithRoot(logger observability.LogProvider, threshold time.Dura
 	if threshold <= 0 {
 		threshold = 200 * time.Millisecond
 	}
-	return newSanitizingGORMLogger(io.Discard, logger, threshold, gormlogger.Silent)
+	gormLogger := newSanitizingGORMLogger(io.Discard, logger, threshold, gormlogger.Silent).(*sanitizingGORMLogger)
+	if contextual, ok := logger.(observability.ContextLogProvider); ok {
+		gormLogger.summaries = newSlowQuerySummarizer(contextual)
+	}
+	return gormLogger
 }
 
 func newSanitizingGORMLogger(output io.Writer, logger observability.LogProvider, threshold time.Duration, level gormlogger.LogLevel) gormlogger.Interface {
@@ -51,7 +59,7 @@ func newSanitizingGORMLogger(output io.Writer, logger observability.LogProvider,
 }
 
 func (l *sanitizingGORMLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
-	return &sanitizingGORMLogger{delegate: l.delegate.LogMode(level), operatorLogger: l.operatorLogger, slowThreshold: l.slowThreshold}
+	return &sanitizingGORMLogger{delegate: l.delegate.LogMode(level), operatorLogger: l.operatorLogger, slowThreshold: l.slowThreshold, summaries: l.summaries}
 }
 
 func (l *sanitizingGORMLogger) Info(ctx context.Context, message string, args ...interface{}) {
@@ -88,9 +96,19 @@ func (l *sanitizingGORMLogger) Trace(
 			observability.Int("duration_ms", int(duration/time.Millisecond)),
 		}
 		if err != nil {
+			attrs = append(attrs, postgresErrorAttrs(ctx, query, err)...)
 			logWithContext(l.operatorLogger, ctx, slogLevelError, "postgres query", sanitizeGORMError(err), attrs...)
 		} else if duration >= l.slowThreshold {
-			logWithContext(l.operatorLogger, ctx, slogLevelWarn, "slow postgres query", nil, attrs...)
+			fingerprint := sqlFingerprint(query)
+			attrs = append(attrs, observability.String("sql_fingerprint", fingerprint))
+			if l.summaries != nil && !suppressed {
+				// The console keeps every slow statement; the sink receives
+				// the window summary instead.
+				logWithContext(l.operatorLogger, observability.WithSinkSuppressed(ctx), slogLevelWarn, "slow postgres query", nil, attrs...)
+				l.summaries.record(query, fingerprint, duration)
+			} else {
+				logWithContext(l.operatorLogger, ctx, slogLevelWarn, "slow postgres query", nil, attrs...)
+			}
 		} else {
 			logWithContext(l.operatorLogger, ctx, slogLevelDebug, "postgres query", nil, attrs...)
 		}
@@ -172,6 +190,41 @@ func sanitizeGORMError(err error) error {
 		return errors.New("database operation failed (SQLSTATE " + postgresError.Code + ")")
 	}
 	return errors.New("database operation failed")
+}
+
+// rlsPolicyTablePattern reads the table from an RLS WITH CHECK violation,
+// whose PostgreSQL error leaves TableName empty.
+var rlsPolicyTablePattern = regexp.MustCompile(`row-level security policy for table "([^"]+)"`)
+
+// writeTargetPattern reads the target table of a write statement, the call
+// site's table when the error names none.
+var writeTargetPattern = regexp.MustCompile(`(?is)^\s*(?:WITH\s.*?\)\s*)?(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?`)
+
+// postgresErrorAttrs adds the SQLSTATE of a PostgreSQL error and, for an RLS
+// denial (42501) or a policy RAISE (P0001), the table and the transaction's
+// team and authorized-space count.
+func postgresErrorAttrs(ctx context.Context, query string, err error) []observability.LogAttr {
+	var postgresError *pgconn.PgError
+	if !errors.As(err, &postgresError) || !validSQLState(postgresError.Code) {
+		return nil
+	}
+	attrs := []observability.LogAttr{observability.String("db_sqlstate", postgresError.Code)}
+	if postgresError.Code != "42501" && postgresError.Code != "P0001" {
+		return attrs
+	}
+	table := postgresError.TableName
+	if table == "" {
+		if match := rlsPolicyTablePattern.FindStringSubmatch(postgresError.Message); match != nil {
+			table = match[1]
+		} else if match := writeTargetPattern.FindStringSubmatch(query); match != nil {
+			table = match[1]
+		}
+	}
+	attrs = append(attrs, observability.String("table", table))
+	if scope, ok := rlsScopeFromContext(ctx); ok {
+		attrs = append(attrs, observability.String("team_id", scope.teamID), observability.Int("allowed_space_count", scope.allowedSpaces))
+	}
+	return attrs
 }
 
 func validSQLState(code string) bool {

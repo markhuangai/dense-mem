@@ -42,21 +42,20 @@ func authorizeMemoryMutationTx(ctx context.Context, tx *gorm.DB, teamID, ownerID
 	}
 	grants := append([]string(nil), actor.Grants...)
 	if actor.CredentialID != nil {
+		// One locked read returns both the scopes and the issuing identity of
+		// the live credential row.
 		var scopes pq.StringArray
+		var issuer *uuid.UUID
 		err := tx.WithContext(ctx).Raw(`
-			SELECT scopes FROM credentials
+			SELECT scopes, owner_identity_id FROM credentials
 			WHERE id = ? AND team_id = ? AND actor_identity_id = ?
 			  AND kind = 'api_key' AND status = 'active' AND revoked_at IS NULL
 			  AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR SHARE
-		`, *actor.CredentialID, actor.TeamID, actor.IdentityID).Row().Scan(&scopes)
+		`, *actor.CredentialID, actor.TeamID, actor.IdentityID).Row().Scan(&scopes, &issuer)
 		if err != nil {
 			return memoryAuthorizationError(err)
 		}
 		grants = intersectMemoryGrants(grants, scopes)
-		var issuer *uuid.UUID
-		if err := tx.Raw(`SELECT owner_identity_id FROM credentials WHERE id=? AND team_id=?`, *actor.CredentialID, actor.TeamID).Row().Scan(&issuer); err != nil {
-			return memoryAuthorizationError(err)
-		}
 		if issuer != nil {
 			var issuerGrants pq.StringArray
 			if err := tx.Raw(`SELECT dense_mem_sso_memory_grants(?,?)`, actor.TeamID, *issuer).Row().Scan(&issuerGrants); err != nil {

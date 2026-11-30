@@ -19,6 +19,7 @@ type Store struct {
 	rls                 storage.RLSHelper
 	recallCache         *recallReadCache
 	publicationObserver topic.PublicationObserver
+	lockWaitObserver    topic.LockWaitObserver
 }
 type scope struct {
 	TeamID     string
@@ -33,10 +34,27 @@ func (s *Store) WithPublicationDiagnostics(observer topic.PublicationObserver) *
 	return s
 }
 
+// WithLockWaitObserver reports maintenance lock waits of at least
+// topic.LockWaitReportThreshold to observer.
+func (s *Store) WithLockWaitObserver(observer topic.LockWaitObserver) *Store {
+	s.lockWaitObserver = observer
+	return s
+}
+
+// lockWaitContext carries the store's lock-wait observer into a transaction,
+// where the lock helpers read it from the statement context.
+func (s *Store) lockWaitContext(ctx context.Context) context.Context {
+	if s.lockWaitObserver == nil {
+		return ctx
+	}
+	return topic.WithLockWaitObserver(ctx, s.lockWaitObserver)
+}
+
 func (s *Store) withScope(ctx context.Context, teamID string, readOnly bool, fn func(*gorm.DB, scope) error) error {
 	if s == nil || s.db == nil || s.rls == nil {
 		return errors.New("topics: database and RLS helper are required")
 	}
+	ctx = s.lockWaitContext(ctx)
 	id, err := uuid.Parse(teamID)
 	if err != nil || id == uuid.Nil || id.String() != teamID {
 		return fmt.Errorf("%w: team UUID required", topic.ErrInvalid)

@@ -491,3 +491,126 @@ func TestOperationLogContextualWriterBoundsQueueAdmissionAndShutdownClosesAdmiss
 	require.ErrorIs(t, svc.WriteLog(context.Background(), observability.LogRecord{Message: "shutdown", Contextual: true}), ErrOperationLogShutdown)
 	assert.Len(t, repo.appended, operationLogQueueSize)
 }
+
+type sinkVisibilityRecord struct {
+	level      slog.Level
+	message    string
+	suppressed bool
+	attrs      map[string]any
+}
+
+type sinkVisibilityHandler struct {
+	records *[]sinkVisibilityRecord
+}
+
+func (h sinkVisibilityHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h sinkVisibilityHandler) Handle(ctx context.Context, record slog.Record) error {
+	attrs := map[string]any{}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value.Any()
+		return true
+	})
+	*h.records = append(*h.records, sinkVisibilityRecord{level: record.Level, message: record.Message, suppressed: observability.SinkSuppressed(ctx), attrs: attrs})
+	return nil
+}
+func (h sinkVisibilityHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h sinkVisibilityHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestOperationLogServiceLogsPersistFailureEpisodeOnce(t *testing.T) {
+	var records []sinkVisibilityRecord
+	repo := &operationLogRepoStub{appendErr: errors.New("append failed")}
+	svc := NewOperationLogService(repo, nil)
+	svc.SetPruneLogger(slog.New(sinkVisibilityHandler{records: &records}))
+	events := func(message string) []sinkVisibilityRecord {
+		var found []sinkVisibilityRecord
+		for _, record := range records {
+			if record.message == message {
+				found = append(found, record)
+			}
+		}
+		return found
+	}
+	ctx := context.Background()
+	require.NoError(t, svc.WriteLog(ctx, observability.LogRecord{Message: "retry"}))
+	require.Error(t, svc.Flush(ctx))
+	time.Sleep(operationLogRetryInterval)
+	require.Error(t, svc.Flush(ctx))
+	failed := events("operation_log_persist_failed")
+	require.Len(t, failed, 1, "one failure episode is reported once")
+	require.Equal(t, slog.LevelWarn, failed[0].level)
+	require.Contains(t, failed[0].attrs["error"].(error).Error(), "append failed")
+	require.EqualValues(t, 1, failed[0].attrs["batch_size"])
+	require.EqualValues(t, 1, failed[0].attrs["retained_rows"])
+	require.Contains(t, failed[0].attrs, "queued")
+	require.EqualValues(t, operationLogRetryInterval.Milliseconds(), failed[0].attrs["retry_after_ms"])
+	require.Empty(t, events("operation_log_persist_recovered"))
+
+	repo.appendErr = nil
+	time.Sleep(operationLogRetryInterval)
+	require.NoError(t, svc.Flush(ctx))
+	require.NoError(t, svc.Flush(ctx))
+	recovered := events("operation_log_persist_recovered")
+	require.Len(t, recovered, 1)
+	require.Equal(t, slog.LevelInfo, recovered[0].level)
+	require.GreaterOrEqual(t, recovered[0].attrs["failure_duration_ms"], int64(operationLogRetryInterval.Milliseconds()))
+
+	for range operationLogQueueSize {
+		require.NoError(t, svc.WriteLog(ctx, observability.LogRecord{Message: "queued"}))
+	}
+	require.ErrorIs(t, svc.WriteLog(ctx, observability.LogRecord{Message: "overflow"}), ErrOperationLogQueueFull)
+	require.ErrorIs(t, svc.WriteLog(ctx, observability.LogRecord{Message: "overflow"}), ErrOperationLogQueueFull)
+	dropped := events("operation_log_events_dropped")
+	require.Len(t, dropped, 1, "one drop episode is reported once")
+	require.Equal(t, slog.LevelWarn, dropped[0].level)
+	require.Equal(t, "queue_full", dropped[0].attrs["reason"])
+	require.NoError(t, svc.Flush(ctx))
+	gap := events("operation_log_gap_recovered")
+	require.Len(t, gap, 1)
+	require.EqualValues(t, 2, gap[0].attrs["dropped_events"])
+	require.Equal(t, true, gap[0].attrs["drop_episode_closed"])
+
+	for range operationLogQueueSize {
+		require.NoError(t, svc.WriteLog(ctx, observability.LogRecord{Message: "queued"}))
+	}
+	require.ErrorIs(t, svc.WriteLog(ctx, observability.LogRecord{Message: "overflow"}), ErrOperationLogQueueFull)
+	require.Len(t, events("operation_log_events_dropped"), 2, "a new drop after recovery starts a new episode")
+	for _, record := range records {
+		require.True(t, record.suppressed, "%s must not queue back into the sink", record.message)
+	}
+}
+
+type recordingOperationSink struct{ records []observability.LogRecord }
+
+func (s *recordingOperationSink) WriteLog(_ context.Context, record observability.LogRecord) error {
+	s.records = append(s.records, record)
+	return nil
+}
+
+// TestOperationLogServiceSinkEventsStayOnProtectedConsole runs the sink
+// episode events through the real root logger at INFO: they reach the console
+// as JSON with configured credentials protected, and never the sink.
+func TestOperationLogServiceSinkEventsStayOnProtectedConsole(t *testing.T) {
+	const secret = "synthetic-sink-credential"
+	var console strings.Builder
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(secret), &console)
+	sink := &recordingOperationSink{}
+	require.NoError(t, root.AttachSink(sink))
+	repo := &operationLogRepoStub{appendErr: errors.New("append failed for " + secret)}
+	svc := NewOperationLogService(repo, nil)
+	svc.SetPruneLogger(root.Slog())
+	require.NoError(t, svc.WriteLog(context.Background(), observability.LogRecord{Message: "retry"}))
+	require.Error(t, svc.Flush(context.Background()))
+	repo.appendErr = nil
+	time.Sleep(operationLogRetryInterval)
+	require.NoError(t, svc.Flush(context.Background()))
+
+	require.Empty(t, sink.records, "sink episode events must not queue back into the sink")
+	require.NotContains(t, console.String(), secret)
+	var messages []string
+	for _, line := range strings.Split(strings.TrimSpace(console.String()), "\n") {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &fields))
+		messages = append(messages, fields["msg"].(string))
+	}
+	require.Equal(t, []string{"operation_log_persist_failed", "operation_log_persist_recovered"}, messages)
+}

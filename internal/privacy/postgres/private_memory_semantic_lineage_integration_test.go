@@ -81,7 +81,7 @@ func TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage(t 
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, operation.ID, claim.ID)
-	completed, err := repository.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := repository.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {

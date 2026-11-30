@@ -150,6 +150,13 @@
       "phase": "scenario",
       "source": "cmd/internal/serverapp/synchronous_assessment_compose_e2e_integration_test.go",
       "scenario": "synchronous_write_primitives"
+    },
+    {
+      "id": "remember/TestRememberPartitionReconstructionValidatesOncePerItem",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestRememberPartitionReconstructionValidatesOncePerItem$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/remember_partition_integration_test.go"
     }
   ]
 }

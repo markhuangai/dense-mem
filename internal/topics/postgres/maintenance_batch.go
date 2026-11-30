@@ -95,7 +95,7 @@ func (s *Store) admitMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 	var admitted bool
 	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		var err error
-		admitted, err = admitMaintenanceBatchTx(tx, turn, claim, community, now)
+		admitted, err = admitMaintenanceBatchTx(ctx, tx, turn, claim, community, now)
 		return err
 	})
 	if err != nil || !admitted {
@@ -104,7 +104,10 @@ func (s *Store) admitMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 	return claim, nil
 }
 
-func admitMaintenanceBatchTx(tx *gorm.DB, turn topic.MaintenanceTurn, claim *topic.MaintenanceClaim, community *topic.CommunityInput, now time.Time) (bool, error) {
+// admitMaintenanceBatchTx admits a claim into its run without waiting on the
+// run or team rows. A refusal because either row is unavailable is recorded
+// in ctx for the turn's preparation event.
+func admitMaintenanceBatchTx(ctx context.Context, tx *gorm.DB, turn topic.MaintenanceTurn, claim *topic.MaintenanceClaim, community *topic.CommunityInput, now time.Time) (bool, error) {
 	paused, err := maintenanceState(tx)
 	if err != nil {
 		return false, err
@@ -128,6 +131,7 @@ func admitMaintenanceBatchTx(tx *gorm.DB, turn topic.MaintenanceTurn, claim *top
 		 AND (run.max_batches=0 OR run.completed_batches+(SELECT count(*) FROM topic_maintenance_batches AS batch WHERE batch.run_id=run.run_id AND batch.status='running')<run.max_batches)
 		 FOR NO KEY UPDATE OF run SKIP LOCKED`, turn.RunID, claim.WindowID, now).Row().Scan(&runID)
 	if errors.Is(err, sql.ErrNoRows) {
+		topic.RecordMaintenanceRefusal(ctx, maintenanceBatchKind(claim, community), topic.MaintenanceRunUnavailable)
 		return false, nil
 	}
 	if err != nil {
@@ -146,6 +150,9 @@ func admitMaintenanceBatchTx(tx *gorm.DB, turn topic.MaintenanceTurn, claim *top
 		err = tx.Raw(liveTeamLease, leaseArgs...).Row().Scan(&valid)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, topic.ErrLeaseLost
+		}
+		if err == nil {
+			topic.RecordMaintenanceRefusal(ctx, maintenanceBatchKind(claim, community), topic.MaintenanceTeamLocked)
 		}
 		return false, err
 	}
@@ -177,12 +184,7 @@ func admitMaintenanceBatchTx(tx *gorm.DB, turn topic.MaintenanceTurn, claim *top
 	if err != nil {
 		return false, err
 	}
-	kind := claim.Kind
-	if community != nil {
-		kind = "community"
-	} else if kind == "" {
-		kind = "assignment"
-	}
+	kind := maintenanceBatchKind(claim, community)
 	claim.Kind = kind
 	if err := tx.Exec(`INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,created_at,community_topic_id,batch_kind) VALUES(?::uuid,?::uuid,?::uuid,?::uuid,?::uuid,?,?::uuid,?,?::jsonb,?::jsonb,?,NULLIF(?,'')::uuid,?)`, claim.ID, runID, claim.WindowID, claim.TeamID, claim.SpaceID, claim.Generation, claim.LeaseToken, claim.LeaseUntil, string(sources), string(revisions), now, communityTopicID, kind).Error; err != nil {
 		return false, err
@@ -327,7 +329,8 @@ func collectMaintenanceRevisions(tx *gorm.DB, fence scope, claim *topic.Maintena
 
 func (s *Store) CompleteMaintenanceBatch(ctx context.Context, claim topic.MaintenanceClaim, result topic.OrganizationResult, failure string, now time.Time) error {
 	started, phase := time.Now(), "batch_fence"
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	// Only the transaction context carries the claim, for lock-wait reports.
+	err := s.withMaintenanceSystem(topic.WithMaintenanceClaim(ctx, claim), func(tx *gorm.DB) error {
 		if err := completeMaintenanceBatch(tx, claim, result, failure, now, &phase); err != nil {
 			return err
 		}
@@ -337,12 +340,26 @@ func (s *Store) CompleteMaintenanceBatch(ctx context.Context, claim topic.Mainte
 	return maintenanceFinalizationError(ctx, claim, phase, started, err)
 }
 
+// maintenanceBatchKind is the batch_kind a claim is recorded with.
+func maintenanceBatchKind(claim *topic.MaintenanceClaim, community *topic.CommunityInput) string {
+	switch {
+	case community != nil:
+		return "community"
+	case claim.Kind == "":
+		return "assignment"
+	default:
+		return claim.Kind
+	}
+}
+
 func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result topic.OrganizationResult, failure string, now time.Time, phase *string) error {
 	*phase = "batch_fence"
 	var status string
 	var live bool
-	err := tx.Raw(`SELECT status,lease_until>? AND lease_until>clock_timestamp() FROM topic_maintenance_batches
-	 WHERE batch_id=?::uuid AND run_id=?::uuid AND window_id=?::uuid AND team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid FOR UPDATE`, now, claim.ID, claim.RunID, claim.WindowID, claim.TeamID, claim.SpaceID, claim.Generation, claim.LeaseToken).Row().Scan(&status, &live)
+	err := timeMaintenanceLock(tx, topic.LockWait{Lock: "batch_fence", Phase: "batch_completion", Stage: claim.Kind, TeamID: claim.TeamID, RunID: claim.RunID, BatchID: claim.ID}, func() error {
+		return tx.Raw(`SELECT status,lease_until>? AND lease_until>clock_timestamp() FROM topic_maintenance_batches
+		 WHERE batch_id=?::uuid AND run_id=?::uuid AND window_id=?::uuid AND team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid FOR UPDATE`, now, claim.ID, claim.RunID, claim.WindowID, claim.TeamID, claim.SpaceID, claim.Generation, claim.LeaseToken).Row().Scan(&status, &live)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return topic.ErrLeaseLost
 	}
@@ -354,10 +371,6 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 	}
 	if status != "running" || !live {
 		return topic.ErrLeaseLost
-	}
-	*phase = "run_fence"
-	if err := lockMaintenanceRun(tx, claim.RunID); err != nil {
-		return err
 	}
 	*phase = "receipt_revalidation"
 	receipt, revisions, err := currentMaintenanceCompletion(tx, claim, result, failure)
@@ -450,9 +463,17 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 		return topic.ErrLeaseLost
 	}
 	if claim.Kind == "community" {
-		if err := tx.Exec(`UPDATE topic_maintenance_community_work SET lease_batch_id=NULL,lease_until=NULL WHERE lease_batch_id=?::uuid`, claim.ID).Error; err != nil {
+		if err := tx.Exec(`UPDATE topic_maintenance_community_work SET lease_batch_id=NULL,lease_until=NULL
+			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND topic_id=ANY(?::uuid[]) AND lease_batch_id=?::uuid`,
+			claim.TeamID, claim.SpaceID, claim.Generation, pq.Array(claimTopicIDs(claim)), claim.ID).Error; err != nil {
 			return err
 		}
+	}
+	// Every waiting path locks state, batch, catalog, team, names, Topics,
+	// Evidence and sources, work or embeddings before the run row.
+	*phase = "run_fence"
+	if err := lockMaintenanceRun(tx, claim.RunID); err != nil {
+		return err
 	}
 	*phase = "run_update"
 	var bounded bool

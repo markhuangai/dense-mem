@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
@@ -244,6 +245,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		observability.RecordLogicalRecovery(p.metrics, "remember", "attempted")
 	} else if lookupErr != nil && !errors.Is(lookupErr, repository.ErrRememberAttemptNotFound) {
 		if errors.Is(lookupErr, domain.ErrMemoryWriteDenied) || errors.Is(lookupErr, domain.ErrMemoryOperationErased) {
+			p.logRememberAuthorizationDenied(ctx, input, "pre_provider", lookupErr)
 			return nil, lookupErr
 		}
 		return fail(lookupErr, "commit")
@@ -297,7 +299,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 	if errors.Is(commitMetricErr, repository.ErrRememberReplay) {
 		commitMetricErr = nil
 	}
-	p.observeRememberPhase(ctx, input, ingestID, "commit", commitMetricErr, commitStarted, nil)
+	p.observeRememberPhase(ctx, input, ingestID, "commit", commitMetricErr, commitStarted, nil, rememberCommitDocumentAttrs(committed)...)
 	if errors.Is(err, repository.ErrRememberReplay) {
 		replay, replayErr := p.loadRememberReplay(ctx, input, ingestID)
 		canonicalAttemptID := ""
@@ -322,6 +324,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		return replay, replayErr
 	}
 	if errors.Is(err, domain.ErrMemoryWriteDenied) || errors.Is(err, domain.ErrMemoryOperationErased) {
+		p.logRememberAuthorizationDenied(ctx, input, "commit", err)
 		return nil, err
 	}
 	if err != nil {
@@ -630,12 +633,41 @@ func (p *rememberSynchronousProcessor) logRememberFailure(
 		if stage := p.commitStage(failure); stage != "" {
 			attrs = append(attrs, observability.String("commit_stage", stage))
 		}
+		var postgresErr *pgconn.PgError
+		if errors.As(failure, &postgresErr) {
+			attrs = append(attrs, observability.String("db_sqlstate", postgresErr.Code))
+		}
 	}
 	if contextual, ok := p.logger.(observability.ContextLogProvider); ok {
 		contextual.ErrorContext(ctx, "remember_processing_failed", logError, attrs...)
 		return
 	}
 	p.logger.Error("remember_processing_failed", errors.New("[diagnostic unavailable]"), attrs...)
+}
+
+// logRememberAuthorizationDenied reports a Remember write refused by memory
+// authorization before provider work or at commit, for example after a
+// credential was revoked or its private space erased mid-request.
+func (p *rememberSynchronousProcessor) logRememberAuthorizationDenied(ctx context.Context, input RememberProcessRequest, phase string, err error) {
+	if p == nil || p.logger == nil {
+		return
+	}
+	reason := "write_denied"
+	if errors.Is(err, domain.ErrMemoryOperationErased) {
+		reason = "operation_erased"
+	}
+	attrs := []observability.LogAttr{
+		observability.String("authorization_phase", phase),
+		observability.String("team_id", input.TeamID),
+		observability.String("profile_id", input.OwnerProfileID),
+		observability.String("space_kind", string(input.SpaceKind)),
+		observability.String("reason", reason),
+	}
+	if contextual, ok := p.logger.(observability.ContextLogProvider); ok {
+		contextual.LogContext(ctx, slog.LevelWarn, "remember_authorization_denied", attrs...)
+		return
+	}
+	p.logger.Warn("remember_authorization_denied", attrs...)
 }
 
 func clampAssessorTurns(value int) int {

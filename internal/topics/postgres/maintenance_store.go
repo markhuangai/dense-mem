@@ -1,11 +1,14 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,7 +25,7 @@ func (s *Store) withMaintenanceSystem(ctx context.Context, fn func(*gorm.DB) err
 	if s == nil || s.db == nil || s.rls == nil {
 		return fmt.Errorf("%w: database and RLS required", topic.ErrAccounting)
 	}
-	return s.rls.WithSystemTx(ctx, s.db, fn)
+	return s.rls.WithSystemTx(s.lockWaitContext(ctx), s.db, fn)
 }
 
 func (s *Store) readMaintenanceSystem(ctx context.Context, fn func(*gorm.DB) error) error {
@@ -84,14 +87,58 @@ func maintenanceEnabled(tx *gorm.DB) (bool, error) {
 
 func maintenanceState(tx *gorm.DB) (bool, error) {
 	var paused bool
-	err := tx.Raw(`SELECT paused FROM topic_maintenance_state WHERE singleton FOR UPDATE`).Row().Scan(&paused)
+	err := timeMaintenanceLock(tx, topic.LockWait{Lock: "state"}, func() error {
+		return tx.Raw(`SELECT paused FROM topic_maintenance_state WHERE singleton FOR UPDATE`).Row().Scan(&paused)
+	})
 	return paused, err
 }
 
 func maintenanceStateShared(tx *gorm.DB) (bool, error) {
 	var paused bool
-	err := tx.Raw(`SELECT paused FROM topic_maintenance_state WHERE singleton FOR SHARE`).Row().Scan(&paused)
+	err := timeMaintenanceLock(tx, topic.LockWait{Lock: "state"}, func() error {
+		return tx.Raw(`SELECT paused FROM topic_maintenance_state WHERE singleton FOR SHARE`).Row().Scan(&paused)
+	})
 	return paused, err
+}
+
+// timeMaintenanceLock runs one lock statement and reports its duration, which
+// for these single-row and advisory locks is the lock wait, to the
+// transaction's LockWaitObserver once it reaches the report threshold. The
+// phase defaults to the function that requested the lock.
+func timeMaintenanceLock(tx *gorm.DB, wait topic.LockWait, lock func() error) error {
+	started := time.Now()
+	err := lock()
+	wait.Wait = time.Since(started)
+	if wait.Wait < topic.LockWaitReportThreshold || tx.Statement == nil || tx.Statement.Context == nil {
+		return err
+	}
+	ctx := tx.Statement.Context
+	observer := topic.LockWaitObserverFromContext(ctx)
+	if observer == nil {
+		return err
+	}
+	if claim, ok := topic.MaintenanceClaimFromContext(ctx); ok {
+		wait.TeamID = cmp.Or(wait.TeamID, claim.TeamID)
+		wait.RunID = cmp.Or(wait.RunID, claim.RunID)
+		wait.BatchID = cmp.Or(wait.BatchID, claim.ID)
+		wait.Stage = cmp.Or(wait.Stage, claim.Kind)
+	}
+	if wait.Phase == "" {
+		wait.Phase = lockWaitCaller()
+	}
+	observer(ctx, wait)
+	return err
+}
+
+// lockWaitCaller names the function that called the lock helper which called
+// timeMaintenanceLock, without its package path.
+func lockWaitCaller() string {
+	pc, _, _, ok := runtime.Caller(3)
+	if !ok {
+		return ""
+	}
+	name := runtime.FuncForPC(pc).Name()
+	return name[strings.LastIndex(name, "/")+1:]
 }
 
 func recordTeamMaintenanceProgress(tx *gorm.DB, teamID, spaceID string, generation int64) error {
@@ -116,6 +163,9 @@ func (s *Store) CurrentMaintenanceWindow(ctx context.Context, now time.Time) (*t
 
 func (s *Store) EnsureMaintenanceWindow(ctx context.Context, policy domain.TopicMaintenanceConfig, now time.Time) (*topic.MaintenanceWindow, error) {
 	policy = maintenanceWindowPolicy(policy)
+	if current, err := s.currentOpenMaintenanceWindow(ctx, policy, now); err != nil || current != nil {
+		return current, err
+	}
 	var result *topic.MaintenanceWindow
 	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		if _, err := maintenanceState(tx); err != nil {
@@ -166,6 +216,36 @@ func (s *Store) EnsureMaintenanceWindow(ctx context.Context, policy domain.Topic
 	return result, err
 }
 
+// currentOpenMaintenanceWindow is EnsureMaintenanceWindow's lock-free fast
+// path. In a read-only snapshot it applies the locked path's settings-version
+// check and its selection of the latest window, and returns that window only
+// when the locked path would also keep it. Every other case returns nil so the
+// caller takes the locked path.
+func (s *Store) currentOpenMaintenanceWindow(ctx context.Context, policy domain.TopicMaintenanceConfig, now time.Time) (*topic.MaintenanceWindow, error) {
+	if policy.SettingsVersion == "" {
+		return nil, nil
+	}
+	var result *topic.MaintenanceWindow
+	err := s.readMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		var version string
+		if err := tx.Raw(`SELECT value FROM app_config WHERE key=?`, domain.AppConfigUpdateTimeKey).Row().Scan(&version); err != nil {
+			return err
+		}
+		if version != policy.SettingsVersion {
+			return nil
+		}
+		latest, err := scanMaintenanceWindow(tx.Raw(`SELECT ` + maintenanceWindowColumns + ` FROM topic_maintenance_windows ORDER BY starts_at DESC LIMIT 1`).Row())
+		if err != nil {
+			return err
+		}
+		if latest != nil && latest.Policy.ContextWindowTokens > 0 && now.Before(latest.EndsAt) {
+			result = latest
+		}
+		return nil
+	})
+	return result, err
+}
+
 func seedMaintenanceTeams(tx *gorm.DB) error {
 	return tx.Exec(`INSERT INTO topic_maintenance_teams(team_id,shared_space_id,space_generation)
 	 SELECT team.id,space.id,space.generation FROM teams AS team JOIN memory_spaces AS space
@@ -210,12 +290,24 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 		if len(expiredIDs) == 0 {
 			return nil
 		}
-		if err := tx.Exec(`UPDATE topic_maintenance_community_work SET lease_batch_id=NULL,lease_until=NULL
-			WHERE lease_batch_id=ANY(?::uuid[])`, pq.Array(expiredIDs)).Error; err != nil {
+		// Only community and consolidation batches lease these rows, and their
+		// revisions are keyed by Topic ID; other batches use evidence:<id> keys.
+		if err := tx.Exec(`WITH leased AS MATERIALIZED (
+				SELECT batch.batch_id,batch.team_id,batch.shared_space_id,batch.space_generation,revision.topic_id
+				FROM topic_maintenance_batches AS batch CROSS JOIN LATERAL jsonb_object_keys(batch.revisions) AS revision(topic_id)
+				WHERE batch.batch_id=ANY(?::uuid[]) AND batch.batch_kind='community')
+			UPDATE topic_maintenance_community_work AS work SET lease_batch_id=NULL,lease_until=NULL FROM leased
+			WHERE work.team_id=leased.team_id AND work.shared_space_id=leased.shared_space_id AND work.space_generation=leased.space_generation
+			AND work.topic_id=leased.topic_id::uuid AND work.lease_batch_id=leased.batch_id`, pq.Array(expiredIDs)).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`UPDATE topic_embeddings SET consolidation_batch_id=NULL,consolidation_lease_until=NULL
-			WHERE consolidation_batch_id=ANY(?::uuid[])`, pq.Array(expiredIDs)).Error
+		return tx.Exec(`WITH leased AS MATERIALIZED (
+				SELECT batch.batch_id,batch.team_id,batch.shared_space_id,batch.space_generation,revision.topic_id
+				FROM topic_maintenance_batches AS batch CROSS JOIN LATERAL jsonb_object_keys(batch.revisions) AS revision(topic_id)
+				WHERE batch.batch_id=ANY(?::uuid[]) AND batch.batch_kind='consolidation')
+			UPDATE topic_embeddings AS embedding SET consolidation_batch_id=NULL,consolidation_lease_until=NULL FROM leased
+			WHERE embedding.team_id=leased.team_id AND embedding.shared_space_id=leased.shared_space_id AND embedding.space_generation=leased.space_generation
+			AND embedding.topic_id=leased.topic_id::uuid AND embedding.consolidation_batch_id=leased.batch_id`, pq.Array(expiredIDs)).Error
 	})
 }
 
@@ -538,7 +630,9 @@ func maintenancePublicationFence(ctx context.Context, tx *gorm.DB, fence scope) 
 		return topic.ErrUnauthorized
 	}
 	var status string
-	err := tx.Raw(`SELECT status FROM topic_maintenance_batches WHERE batch_id=?::uuid AND team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid AND lease_until>clock_timestamp() FOR UPDATE`, claim.ID, fence.TeamID, fence.SpaceID, fence.Generation, claim.LeaseToken).Row().Scan(&status)
+	err := timeMaintenanceLock(tx, topic.LockWait{Lock: "batch_fence", Phase: "publication_fence", Stage: claim.Kind, TeamID: claim.TeamID, RunID: claim.RunID, BatchID: claim.ID}, func() error {
+		return tx.Raw(`SELECT status FROM topic_maintenance_batches WHERE batch_id=?::uuid AND team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid AND lease_until>clock_timestamp() FOR UPDATE`, claim.ID, fence.TeamID, fence.SpaceID, fence.Generation, claim.LeaseToken).Row().Scan(&status)
+	})
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && status != "running") {
 		return topic.ErrLeaseLost
 	}
@@ -546,13 +640,17 @@ func maintenancePublicationFence(ctx context.Context, tx *gorm.DB, fence scope) 
 }
 
 func lockMaintenanceRun(tx *gorm.DB, runID string) error {
-	return tx.Exec(`SELECT 1 FROM topic_maintenance_runs WHERE run_id=?::uuid FOR NO KEY UPDATE`, runID).Error
+	return timeMaintenanceLock(tx, topic.LockWait{Lock: "run", RunID: runID}, func() error {
+		return tx.Exec(`SELECT 1 FROM topic_maintenance_runs WHERE run_id=?::uuid FOR NO KEY UPDATE`, runID).Error
+	})
 }
 
 func lockMaintenanceProgressTeam(tx *gorm.DB, fence scope) error {
-	return tx.Exec(`SELECT 1 FROM topic_maintenance_teams
-		WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? FOR NO KEY UPDATE`,
-		fence.TeamID, fence.SpaceID, fence.Generation).Error
+	return timeMaintenanceLock(tx, topic.LockWait{Lock: "team", TeamID: fence.TeamID}, func() error {
+		return tx.Exec(`SELECT 1 FROM topic_maintenance_teams
+			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? FOR NO KEY UPDATE`,
+			fence.TeamID, fence.SpaceID, fence.Generation).Error
+	})
 }
 
 var _ topic.MaintenanceRepository = (*Store)(nil)

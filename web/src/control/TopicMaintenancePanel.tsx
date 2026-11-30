@@ -70,10 +70,19 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
   }, [api, onStatus]);
   const refresh = useCallback(() => loadHistory(), [loadHistory]);
 
+  // Polling pauses while the page is hidden and resumes with an immediate
+  // refresh when it becomes visible again.
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10000);
-    return () => window.clearInterval(timer);
+    const refreshVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    const timer = window.setInterval(refreshVisible, 10000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, [refresh]);
 
   async function command(action: "run" | "pause" | "resume", runId?: string) {

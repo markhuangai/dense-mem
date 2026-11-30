@@ -185,6 +185,48 @@
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
+      "id": "repository/TestPrivateErasureDestinationHoldBlocksPurge",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureDestinationHoldBlocksPurge$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureHoldPlacedMidRunSerializes",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureHoldPlacedMidRunSerializes$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureHoldGuardSkipCannotBeForged",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureHoldGuardSkipCannotBeForged$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureSameTeamWorkersBothComplete",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureSameTeamWorkersBothComplete$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureLockTimeoutUsesAttempt",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureLockTimeoutUsesAttempt$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureDeletedCountsParity",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureDeletedCountsParity$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
+    },
+    {
       "id": "repository/TestCredentialAuditResolvesMembershipPrivateSpace",
       "package": "./internal/privacy/postgres",
       "run": "^TestCredentialAuditResolvesMembershipPrivateSpace$",
@@ -239,6 +281,13 @@
       "run": "^TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage$",
       "phase": "precheck",
       "source": "internal/privacy/postgres/private_memory_semantic_lineage_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberCommitCredentialRevocationSerializes",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberCommitCredentialRevocationSerializes$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     }
   ]
 }

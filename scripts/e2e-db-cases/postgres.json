@@ -966,6 +966,48 @@
       "run": "^TestFeatureStoragePostgresOverlappingSingleConnectionStarters$",
       "phase": "precheck",
       "source": "internal/storage/postgres/feature_storage_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestStatementScopedSpacePoliciesPreserveVisibility",
+      "package": "./internal/storage/postgres",
+      "run": "^TestStatementScopedSpacePoliciesPreserveVisibility$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/statement_scoped_space_policies_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestStatementScopedSpacePoliciesDownRestoresCatalog",
+      "package": "./internal/storage/postgres",
+      "run": "^TestStatementScopedSpacePoliciesDownRestoresCatalog$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/statement_scoped_space_policies_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestStatementScopedSpacePoliciesConcurrentGenerationBump",
+      "package": "./internal/storage/postgres",
+      "run": "^TestStatementScopedSpacePoliciesConcurrentGenerationBump$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/statement_scoped_space_policies_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestSpaceHelpersWithoutSubtransactionsRestoreMode",
+      "package": "./internal/storage/postgres",
+      "run": "^TestSpaceHelpersWithoutSubtransactionsRestoreMode$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/space_helpers_without_subtransactions_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestRLSContextSingleStatement",
+      "package": "./internal/storage/postgres",
+      "run": "^TestRLSContextSingleStatement$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/rls_integration_test.go"
+    },
+    {
+      "id": "postgres/TestActiveSemanticSpaceGenerationSemiJoinMatchesLegacy",
+      "package": "./internal/storage/postgres",
+      "run": "^TestActiveSemanticSpaceGenerationSemiJoinMatchesLegacy$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/space_generation_predicate_integration_test.go"
     }
   ]
 }

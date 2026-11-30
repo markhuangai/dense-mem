@@ -1,9 +1,11 @@
 package observability
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -103,7 +105,7 @@ func TestOperationalTelemetryCollectorEmitsDurableSnapshotAndFixedLabelSets(t *t
 			},
 		}, nil
 	})
-	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader))
+	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader, nil))
 
 	recorder := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
@@ -123,7 +125,7 @@ func TestOperationalTelemetryCollectorDoesNotPublishFalseZerosOnPartialFailure(t
 	reader := operationalTelemetryReaderFunc(func(context.Context) (operationscontract.OperationalTelemetrySnapshot, error) {
 		return operationscontract.OperationalTelemetrySnapshot{RememberAttempts: []operationscontract.WindowedTelemetryCount{{Window: "1h", Kind: "completed", Count: 12}}}, errors.New("remember attempt query failed")
 	})
-	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader))
+	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader, nil))
 
 	recorder := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
@@ -150,7 +152,7 @@ func TestOperationalTelemetryCollectorCoalescesInFlightLedgerReads(t *testing.T)
 			RememberAttempts: []operationscontract.WindowedTelemetryCount{{Window: "1h", Kind: "completed", Count: 7}},
 		}, nil
 	})
-	collector := NewOperationalTelemetryCollector(reader)
+	collector := NewOperationalTelemetryCollector(reader, nil)
 	defer func() {
 		select {
 		case <-releaseReader:
@@ -189,7 +191,7 @@ func TestOperationalTelemetryCollectorCanReadDurableStateAfterRecreation(t *test
 	})
 	read := func() string {
 		metrics := NewPrometheusMetrics()
-		require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader))
+		require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader, nil))
 		recorder := httptest.NewRecorder()
 		metrics.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
 		return recorder.Body.String()
@@ -202,7 +204,7 @@ func TestOperationalTelemetryCollectorRegistersWithRealPrometheusRegistry(t *tes
 	registry := prometheus.NewRegistry()
 	collector := NewOperationalTelemetryCollector(operationalTelemetryReaderFunc(func(context.Context) (operationscontract.OperationalTelemetrySnapshot, error) {
 		return operationscontract.OperationalTelemetrySnapshot{}, nil
-	}))
+	}), nil)
 	require.NoError(t, registry.Register(collector))
 	families, err := registry.Gather()
 	require.NoError(t, err)
@@ -212,4 +214,79 @@ func TestOperationalTelemetryCollectorRegistersWithRealPrometheusRegistry(t *tes
 			require.NotEmpty(t, family.Metric)
 		}
 	}
+}
+
+func TestOperationalTelemetryCollectorCachesFailure(t *testing.T) {
+	var calls atomic.Int32
+	var failing atomic.Bool
+	failing.Store(true)
+	reader := operationalTelemetryReaderFunc(func(context.Context) (operationscontract.OperationalTelemetrySnapshot, error) {
+		calls.Add(1)
+		if failing.Load() {
+			return operationscontract.OperationalTelemetrySnapshot{}, errors.New("ledger unavailable for synthetic-ledger-credential")
+		}
+		return operationscontract.OperationalTelemetrySnapshot{
+			RememberAttempts: []operationscontract.WindowedTelemetryCount{{Window: "1h", Kind: "completed", Count: 3}},
+		}, nil
+	})
+	var console bytes.Buffer
+	root := NewConsoleWithProtector(slog.LevelInfo, NewCredentialProtector("synthetic-ledger-credential"), &console)
+	sink := &collectorEventSink{}
+	require.NoError(t, root.AttachSink(sink))
+	collector := NewOperationalTelemetryCollector(reader, root)
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(collector))
+	success := func() float64 {
+		families, err := registry.Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() == "densemem_operational_ledger_collection_success" {
+				return family.Metric[0].GetGauge().GetValue()
+			}
+		}
+		t.Fatal("collection success gauge missing")
+		return -1
+	}
+	events := func(message string) int {
+		return strings.Count(console.String(), `"msg":"`+message+`"`)
+	}
+	expire := func() {
+		collector.snapshotMu.Lock()
+		collector.snapshotExpires = time.Time{}
+		collector.snapshotMu.Unlock()
+	}
+	require.Zero(t, success())
+	require.Zero(t, success())
+	require.Equal(t, int32(1), calls.Load(), "a failure is cached for the same interval as a success")
+	require.Equal(t, 1, events("operational_ledger_collection_failed"))
+	require.Contains(t, console.String(), "ledger unavailable")
+	require.NotContains(t, console.String(), "synthetic-ledger-credential")
+	require.Contains(t, console.String(), `"cached_until":`)
+
+	expire()
+	require.Zero(t, success())
+	require.Equal(t, int32(2), calls.Load())
+	require.Equal(t, 1, events("operational_ledger_collection_failed"), "a continuing failure is not reported again")
+
+	failing.Store(false)
+	expire()
+	require.Equal(t, 1.0, success())
+	require.Equal(t, 1, events("operational_ledger_collection_recovered"))
+	expire()
+	require.Equal(t, 1.0, success())
+	require.Equal(t, 1, events("operational_ledger_collection_recovered"))
+	require.Equal(t, 1, events("operational_ledger_collection_failed"))
+	severities := map[string]string{}
+	for _, record := range sink.records {
+		severities[record.Message] = record.Severity
+	}
+	require.Equal(t, map[string]string{"operational_ledger_collection_failed": "WARN", "operational_ledger_collection_recovered": "INFO"}, severities,
+		"both state changes must reach the sink at their levels")
+}
+
+type collectorEventSink struct{ records []LogRecord }
+
+func (s *collectorEventSink) WriteLog(_ context.Context, record LogRecord) error {
+	s.records = append(s.records, record)
+	return nil
 }

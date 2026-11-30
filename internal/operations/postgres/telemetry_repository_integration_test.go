@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestEvidenceOnlyPostgresOperationalTelemetryCountsActiveGenerations(t *test
 
 	for _, recreated := range []*TelemetryLifecycleRepository{reader, NewTelemetryLifecycleRepository(appDB, rls)} {
 		metrics := observability.NewPrometheusMetrics()
-		require.NoError(t, metrics.RegisterOperationalTelemetryCollector(recreated))
+		require.NoError(t, metrics.RegisterOperationalTelemetryCollector(recreated, nil))
 		response := httptest.NewRecorder()
 		metrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
 		body := response.Body.String()
@@ -93,7 +94,7 @@ func TestEvidenceOnlyPostgresOperationalTelemetryFailureIsVisible(t *testing.T) 
 	_, err := reader.ReadOperationalTelemetry(ctx)
 	require.ErrorContains(t, err, "permission denied")
 	metrics := observability.NewPrometheusMetrics()
-	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader))
+	require.NoError(t, metrics.RegisterOperationalTelemetryCollector(reader, nil))
 	response := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
 	require.Contains(t, response.Body.String(), `densemem_operational_ledger_collection_success 0`)
@@ -132,13 +133,7 @@ func assertOperationalTelemetryIndexPlan(t *testing.T, ctx context.Context, db *
 		if err := tx.Exec("SET LOCAL enable_seqscan = off").Error; err != nil {
 			return err
 		}
-		rows, err := tx.Raw(`EXPLAIN (COSTS OFF) WITH ` + operationalTelemetryWindowedCTEs + `, ` + operationalTelemetryRecentRememberAttemptsCTE + `
-            SELECT window_bounds.window_key, attempt.outcome, count(*)
-            FROM recent_remember_attempts attempt
-            JOIN active_semantic_spaces active_space ON active_space.team_id=attempt.team_id
-                AND active_space.space_id=attempt.space_id AND active_space.generation=attempt.space_generation
-            CROSS JOIN window_bounds WHERE attempt.created_at>=window_bounds.starts_at
-            GROUP BY window_bounds.window_key, attempt.outcome`).Rows()
+		rows, err := tx.Raw(`EXPLAIN (COSTS OFF) ` + operationalTelemetryRememberAttemptsQuery).Rows()
 		if err != nil {
 			return err
 		}
@@ -164,4 +159,70 @@ func findWindowedTelemetryCount(values []operationscontract.WindowedTelemetryCou
 		}
 	}
 	return 0
+}
+
+// legacyOperationalTelemetryRememberAttemptsQuery is the windowed cross join
+// the single FILTER pass replaced, kept as its oracle.
+const legacyOperationalTelemetryRememberAttemptsQuery = `
+	WITH ` + operationalTelemetryWindowedCTEs + `, ` + operationalTelemetryRecentRememberAttemptsCTE + `
+	SELECT window_bounds.window_key, attempt.outcome, count(*)::double precision
+	FROM recent_remember_attempts AS attempt
+	JOIN active_semantic_spaces AS active_space ON active_space.team_id=attempt.team_id
+	AND active_space.space_id=attempt.space_id AND active_space.generation=attempt.space_generation
+	CROSS JOIN window_bounds WHERE attempt.created_at>=window_bounds.starts_at
+	GROUP BY window_bounds.window_key,attempt.outcome`
+
+func scanOperationalTelemetryCounts(ctx context.Context, tx *gorm.DB, query string, counts *[]operationscontract.WindowedTelemetryCount) error {
+	return scanOperationalTelemetryRows(ctx, tx, query, func(rows *sql.Rows) error {
+		var value operationscontract.WindowedTelemetryCount
+		if err := rows.Scan(&value.Window, &value.Kind, &value.Count); err != nil {
+			return err
+		}
+		*counts = append(*counts, value)
+		return nil
+	})
+}
+
+// TestOperationalTelemetryWindowsMatchLegacy seeds attempts across every
+// window boundary, outcome and space state and compares the FILTER pass with
+// the cross join it replaced.
+func TestOperationalTelemetryWindowsMatchLegacy(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	team := createLedgerTeam(t, adminDB, rls, "telemetry-oracle")
+	owner := createLedgerProfile(t, adminDB, rls, team, "oracle-owner")
+	other := createLedgerProfile(t, adminDB, rls, team, "oracle-other")
+	active, err := ensurePrivateSpaceForOwner(t, appDB, rls, ctx, uuid.MustParse(team), uuid.MustParse(owner))
+	require.NoError(t, err)
+	stale, err := ensurePrivateSpaceForOwner(t, appDB, rls, ctx, uuid.MustParse(team), uuid.MustParse(other))
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	ages := []time.Duration{5 * time.Minute, 20 * time.Minute, 45 * time.Minute, 6 * time.Hour, 20 * time.Hour, 3 * 24 * time.Hour, 20 * 24 * time.Hour, 40 * 24 * time.Hour}
+	outcomes := []string{"completed", "rejected", "quarantined", "failed"}
+	for index, age := range ages {
+		for _, space := range []*domain.MemorySpace{nil, active, stale} {
+			insertTelemetryAttempt(t, adminDB, rls, team, owner, space, outcomes[index%len(outcomes)], "", now.Add(-age))
+		}
+	}
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE memory_spaces SET generation=generation+1, updated_at=now() WHERE id=?`, stale.ID).Error
+	}))
+
+	var legacy []operationscontract.WindowedTelemetryCount
+	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, appDB, func(tx *gorm.DB) error {
+		return scanOperationalTelemetryCounts(ctx, tx, legacyOperationalTelemetryRememberAttemptsQuery, &legacy)
+	}))
+	snapshot, err := NewTelemetryLifecycleRepository(appDB, rls).ReadOperationalTelemetry(ctx)
+	require.NoError(t, err)
+	asMap := func(values []operationscontract.WindowedTelemetryCount) map[string]float64 {
+		counts := map[string]float64{}
+		for _, value := range values {
+			counts[value.Window+"/"+value.Kind] += value.Count
+		}
+		return counts
+	}
+	require.NotEmpty(t, legacy)
+	require.Equal(t, asMap(legacy), asMap(snapshot.RememberAttempts))
+	require.Len(t, snapshot.RememberAttempts, len(legacy), "windows without attempts are omitted as before")
 }

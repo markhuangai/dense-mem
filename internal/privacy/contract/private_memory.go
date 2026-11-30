@@ -25,7 +25,34 @@ var (
 	ErrPrivateMemoryRetentionDisabled = errors.New("private memory retention is disabled")
 	ErrPrivateMemoryHoldConflict      = errors.New("private memory legal hold conflict")
 	ErrPrivateMemoryInternal          = errors.New("private memory storage operation failed")
+	ErrPrivateMemoryLockTimeout       = errors.New("private memory erasure lock wait timed out")
 )
+
+// Erasure progress steps reported to an ErasureProgressObserver.
+const (
+	ErasureStepHoldCheck   = "hold_check"
+	ErasureStepTablePurged = "table_purged"
+	ErasureStepFinalizing  = "finalizing"
+)
+
+// ErasureProgress is one content-free erasure step: no space IDs, row
+// content or credentials. Table and Rows describe ErasureStepTablePurged;
+// DestinationCount describes ErasureStepHoldCheck. ErasureStepFinalizing is
+// reported immediately before the operation row is marked completed.
+type ErasureProgress struct {
+	Step string
+	// Phase is "lineage" for the lineage purge and "manifest" for the
+	// target-space manifest deletes that follow it.
+	Phase            string
+	Table            string
+	Rows             int64
+	DestinationCount int
+	Elapsed          time.Duration
+}
+
+// ErasureProgressObserver receives erasure progress synchronously from the
+// executing transaction. A nil observer is allowed.
+type ErasureProgressObserver func(ErasureProgress)
 
 const MaximumAttempts = 5
 
@@ -116,6 +143,9 @@ type PrivateMemoryRepository interface {
 	RunRetention(context.Context, PrivateMemoryRetentionRequest) (*domain.PrivateMemoryRetentionRun, bool, error)
 	ListRetentionRuns(context.Context, int, int) ([]domain.PrivateMemoryRetentionRun, error)
 	ClaimNext(context.Context, string, time.Duration) (*domain.PrivateMemoryErasureOperation, error)
-	ExecuteClaim(context.Context, uuid.UUID, string, int64) (*domain.PrivateMemoryErasureOperation, error)
+	ExecuteClaim(context.Context, uuid.UUID, string, int64, ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error)
+	// RenewClaim extends a processing claim's lease. It returns
+	// ErrPrivateMemoryClaimLost when the worker no longer owns the fenced claim.
+	RenewClaim(context.Context, uuid.UUID, string, int64, time.Duration) error
 	ReleaseClaim(context.Context, uuid.UUID, string, int64, string) error
 }

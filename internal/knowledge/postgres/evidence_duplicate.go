@@ -370,7 +370,7 @@ func listRememberDuplicateCandidatesInTx(
 		  AND document.search_state = 'current'
 		  AND document.embedding IS NOT NULL
 		  AND space.lifecycle_state = 'active'
-		  AND fragment.space_generation = dense_mem_active_space_generation(fragment.team_id, fragment.space_id)
+		  AND fragment.space_generation = space.generation
 		  AND NOT EXISTS (
 		      SELECT 1 FROM evidence_exact_aliases AS alias
 		      WHERE alias.team_id = fragment.team_id
@@ -428,9 +428,11 @@ func listRememberDuplicateCandidatesInTx(
 
 func rememberDuplicateSpacePredicate(spaceID string, generation int64, tableAlias string) (string, []any) {
 	if strings.TrimSpace(spaceID) == "" {
+		// One team-shared space exists per team (memory_spaces_team_shared_unique),
+		// so this uncorrelated semi-join matches the per-row helper calls.
 		return fmt.Sprintf(
-			"AND %s.space_id = dense_mem_team_shared_space(%s.team_id) AND %s.space_generation = dense_mem_active_space_generation(%s.team_id, %s.space_id)",
-			tableAlias, tableAlias, tableAlias, tableAlias, tableAlias,
+			"AND (%[1]s.team_id, %[1]s.space_id, %[1]s.space_generation) IN (SELECT shared_scope.team_id, shared_scope.id, shared_scope.generation FROM memory_spaces AS shared_scope WHERE shared_scope.kind = 'team_shared' AND shared_scope.lifecycle_state = 'active')",
+			tableAlias,
 		), nil
 	}
 	return fmt.Sprintf(
@@ -581,7 +583,7 @@ func rememberDuplicateCandidateByIDInTx(
 		  AND document.search_state = 'current'
 		  AND document.embedding IS NOT NULL
 		  AND space.lifecycle_state = 'active'
-		  AND fragment.space_generation = dense_mem_active_space_generation(fragment.team_id, fragment.space_id)
+		  AND fragment.space_generation = space.generation
 		  AND NOT EXISTS (
 		      SELECT 1 FROM evidence_exact_aliases AS alias
 		      WHERE alias.team_id = fragment.team_id

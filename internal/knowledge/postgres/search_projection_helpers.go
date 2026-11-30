@@ -82,21 +82,36 @@ func upsertSearchDocumentInTx(
 	if err != nil {
 		return nil, err
 	}
+	// A Remember commit supplies the validated provider vector for this
+	// rendered document through the context, so the row is written once as
+	// current instead of being inserted pending and updated afterwards. The
+	// conflict ladder is ordered: an exact alias never carries a vector; a
+	// same-hash current row keeps its stored vector; a supplied vector makes
+	// the row current; otherwise every branch reduces to the vector-less form
+	// used by reconciliation and repository writers.
+	vector := inlineEmbeddingVector(ctx, input.DocumentHash)
 	rows, err := tx.WithContext(ctx).Raw(`
-		WITH upserted AS (
+		WITH inline AS (SELECT NULLIF(?, '')::vector AS v),
+		exact_alias AS (
+			SELECT ? = 'evidence' AND EXISTS (
+			    SELECT 1 FROM evidence_exact_aliases AS alias
+			    WHERE alias.team_id = ?::uuid AND alias.alias_fragment_id = ?::uuid
+			) AS present
+		),
+		upserted AS (
 			INSERT INTO search_documents (
 			    team_id, owner_profile_id, space_id, space_generation, source_kind, source_id, source_version,
 			    projection_format_version, projection_generation_id,
 			    document_version, embedding_contract_id, embedding_dimensions,
-			    search_state, document_text, document_hash, metadata
-			) VALUES (
-			    ?::uuid, ?::uuid, COALESCE(NULLIF(?, '')::uuid, dense_mem_team_shared_space(?::uuid)), NULLIF(?, 0)::bigint, ?, ?::uuid, ?, ?, NULLIF(?, '')::uuid, 1, ?::uuid, ?,
-			    CASE WHEN ? = 'evidence' AND EXISTS (
-			        SELECT 1 FROM evidence_exact_aliases AS alias
-			        WHERE alias.team_id = ?::uuid AND alias.alias_fragment_id = ?::uuid
-			    ) THEN 'not_required' ELSE 'pending' END,
-			    ?, ?, ?::jsonb
+			    search_state, document_text, document_hash, metadata, embedding, embedding_updated_at
 			)
+			SELECT
+			    ?::uuid, ?::uuid, COALESCE(NULLIF(?, '')::uuid, dense_mem_team_shared_space(?::uuid)), NULLIF(?, 0)::bigint, ?, ?::uuid, ?, ?, NULLIF(?, '')::uuid, 1, ?::uuid, ?,
+			    CASE WHEN exact_alias.present THEN 'not_required' WHEN inline.v IS NOT NULL THEN 'current' ELSE 'pending' END,
+			    ?, ?, ?::jsonb,
+			    CASE WHEN exact_alias.present THEN NULL ELSE inline.v END,
+			    CASE WHEN exact_alias.present OR inline.v IS NULL THEN NULL ELSE now() END
+			FROM inline, exact_alias
 			ON CONFLICT (team_id, source_kind, source_id, embedding_contract_id)
 			DO UPDATE SET
 			    owner_profile_id = EXCLUDED.owner_profile_id,
@@ -119,8 +134,14 @@ func upsertSearchDocumentInTx(
 			        WHEN search_documents.document_hash = EXCLUDED.document_hash
 			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
 			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
-			         AND search_documents.search_state IN ('current', 'failed')
-			        THEN search_documents.search_state
+			         AND search_documents.search_state = 'current'
+			        THEN 'current'
+			        WHEN EXCLUDED.embedding IS NOT NULL THEN 'current'
+			        WHEN search_documents.document_hash = EXCLUDED.document_hash
+			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
+			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
+			         AND search_documents.search_state = 'failed'
+			        THEN 'failed'
 			        ELSE 'pending'
 			    END,
 			    document_text = EXCLUDED.document_text,
@@ -131,6 +152,12 @@ func upsertSearchDocumentInTx(
 			            WHERE alias.team_id = search_documents.team_id
 			              AND alias.alias_fragment_id = search_documents.source_id
 			        ) THEN NULL
+			        WHEN search_documents.document_hash = EXCLUDED.document_hash
+			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
+			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
+			         AND search_documents.search_state = 'current'
+			        THEN search_documents.embedding
+			        WHEN EXCLUDED.embedding IS NOT NULL THEN EXCLUDED.embedding
 			        WHEN search_documents.document_hash = EXCLUDED.document_hash
 			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
 			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
@@ -146,6 +173,12 @@ func upsertSearchDocumentInTx(
 			        WHEN search_documents.document_hash = EXCLUDED.document_hash
 			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
 			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
+			         AND search_documents.search_state = 'current'
+			        THEN search_documents.embedding_updated_at
+			        WHEN EXCLUDED.embedding IS NOT NULL THEN EXCLUDED.embedding_updated_at
+			        WHEN search_documents.document_hash = EXCLUDED.document_hash
+			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
+			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
 			        THEN search_documents.embedding_updated_at
 			        ELSE NULL
 			    END,
@@ -155,6 +188,12 @@ func upsertSearchDocumentInTx(
 			            WHERE alias.team_id = search_documents.team_id
 			              AND alias.alias_fragment_id = search_documents.source_id
 			        ) THEN ''
+			        WHEN search_documents.document_hash = EXCLUDED.document_hash
+			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
+			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
+			         AND search_documents.search_state = 'current'
+			        THEN search_documents.embedding_error
+			        WHEN EXCLUDED.embedding IS NOT NULL THEN ''
 			        WHEN search_documents.document_hash = EXCLUDED.document_hash
 			         AND search_documents.projection_format_version = EXCLUDED.projection_format_version
 			         AND search_documents.projection_generation_id IS NOT DISTINCT FROM EXCLUDED.projection_generation_id
@@ -174,9 +213,10 @@ func upsertSearchDocumentInTx(
 			          embedding_contract_id::text, embedding_dimensions, search_state
 		)
 		SELECT * FROM upserted
-		`, input.TeamID, input.OwnerProfileID, input.SpaceID, input.TeamID, input.SpaceGeneration, input.SourceKind, input.SourceID, input.SourceVersion,
+		`, vector, input.SourceKind, input.TeamID, input.SourceID,
+		input.TeamID, input.OwnerProfileID, input.SpaceID, input.TeamID, input.SpaceGeneration, input.SourceKind, input.SourceID, input.SourceVersion,
 		input.ProjectionFormat, input.ProjectionGenerationID,
-		contract.EmbeddingContractID, contract.EmbeddingDimensions, input.SourceKind, input.TeamID, input.SourceID,
+		contract.EmbeddingContractID, contract.EmbeddingDimensions,
 		input.DocumentText,
 		input.DocumentHash, string(metadata)).Rows()
 	if err != nil {

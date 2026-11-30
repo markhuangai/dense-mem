@@ -82,6 +82,36 @@ describe("Topic maintenance controls", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
     expect(retry).toBeEnabled();
   });
+  it("pauses polling while the page is hidden and refreshes when it becomes visible", async () => {
+    const api = fixture();
+    let poll: () => void = () => {};
+    const interval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((callback, timeout, ...args) => {
+      if (timeout === 10000) poll = callback as () => void;
+      return interval(callback, timeout, ...args);
+    });
+    // jsdom always reports a visible document, so the test controls it.
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const settled = () => waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
+    render(<TopicMaintenancePanel api={api} />);
+    await settled();
+    expect(api.getTopicMaintenanceStatus).toHaveBeenCalledTimes(1);
+
+    hidden = true;
+    act(() => { poll(); });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await settled();
+    expect(api.getTopicMaintenanceStatus).toHaveBeenCalledTimes(1);
+
+    hidden = false;
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(api.getTopicMaintenanceStatus).toHaveBeenCalledTimes(2));
+    await settled();
+    act(() => { poll(); });
+    await waitFor(() => expect(api.getTopicMaintenanceStatus).toHaveBeenCalledTimes(3));
+  });
+
   it("keeps empty discovery distinct from completed coverage", async () => {
     const api = fixture();
     vi.mocked(api.getTopicMaintenanceStatus).mockResolvedValue({ ...status, window: undefined, counts: { eligible: 0, organized: 0, pending: 0, failed: 0, ambiguous: 0 } });

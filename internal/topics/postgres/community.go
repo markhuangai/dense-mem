@@ -127,7 +127,7 @@ func (s *Store) ClaimCommunities(ctx context.Context, turn topic.MaintenanceTurn
 	admitted := false
 	err = s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		var err error
-		admitted, err = admitMaintenanceBatchTx(tx, turn, claim, nil, now)
+		admitted, err = admitMaintenanceBatchTx(ctx, tx, turn, claim, nil, now)
 		if err != nil || !admitted {
 			return err
 		}
@@ -245,7 +245,8 @@ func (s *Store) CompleteCommunityItem(ctx context.Context, claim topic.Maintenan
 }
 
 func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceClaim, input topic.CommunityInput, outcome topic.CommunityOutcome, failure string, now time.Time, finalize bool) error {
-	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	// Only the transaction context carries the claim, for lock-wait reports.
+	return s.withMaintenanceSystem(topic.WithMaintenanceClaim(ctx, claim), func(tx *gorm.DB) error {
 		fence, err := sharedScope(ctx, tx, claim.TeamID)
 		if err != nil {
 			return err
@@ -259,11 +260,7 @@ func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceCl
 		if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, claim), tx, fence); err != nil {
 			return err
 		}
-		if finalize {
-			if err := lockMaintenanceRun(tx, claim.RunID); err != nil {
-				return err
-			}
-		}
+		// A finalizing outcome locks the run row last, in completeMaintenanceBatch.
 		if err := lockOrganizationCatalog(tx, fence); err != nil {
 			return err
 		}

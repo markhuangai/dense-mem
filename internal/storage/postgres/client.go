@@ -45,8 +45,10 @@ func (d *DB) Ping(ctx context.Context) error {
 	return d.sqlDB.PingContext(pingCtx)
 }
 
-// Close closes the database connection.
+// Close emits any open slow-query summary window and closes the database
+// connection.
 func (d *DB) Close() error {
+	_ = d.FlushSlowQuerySummaries(context.Background())
 	return d.sqlDB.Close()
 }
 

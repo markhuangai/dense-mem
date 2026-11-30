@@ -31,6 +31,8 @@ func TestOperationLogRepositoryRetriesStableEventIDWithoutDuplication(t *testing
 	entry := domain.OperationLog{ID: eventID, Timestamp: time.Now().UTC(), Severity: "INFO", SeverityRank: 20, Message: "stable event", Source: "test"}
 	require.NoError(t, repo.AppendBatch(context.Background(), []domain.OperationLog{entry}))
 	require.NoError(t, repo.AppendBatch(context.Background(), []domain.OperationLog{entry}))
+	// The single batch statement also absorbs a retry inside one batch.
+	require.NoError(t, repo.AppendBatch(context.Background(), []domain.OperationLog{entry, entry}))
 	page, err := repo.List(context.Background(), domain.OperationLogFilter{Limit: 100})
 	require.NoError(t, err)
 	count := 0

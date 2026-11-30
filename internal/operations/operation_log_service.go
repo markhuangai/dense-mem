@@ -83,6 +83,11 @@ type OperationLogServiceImpl struct {
 	probeID        uuid.UUID
 	minimumLevel   slog.Level
 	pruneLogger    *slog.Logger
+	// persistFailing and dropping mark the current sink failure and drop
+	// episodes, which are reported to the console once each.
+	persistFailing bool
+	failingSince   time.Time
+	dropping       bool
 }
 
 var _ OperationLogService = (*OperationLogServiceImpl)(nil)
@@ -357,7 +362,7 @@ func (s *OperationLogServiceImpl) flushFailed(ctx context.Context) error {
 		return nil
 	}
 	if err := s.persist(ctx, s.failed); err != nil {
-		s.markFailure(err)
+		s.markFailure(err, len(s.failed), len(s.failed))
 		return err
 	}
 	s.failed = nil
@@ -371,7 +376,7 @@ func (s *OperationLogServiceImpl) appendOrRetain(ctx context.Context, batch []do
 	}
 	if err := s.persist(ctx, batch); err != nil {
 		s.failed = append([]domain.OperationLog(nil), batch...)
-		s.markFailure(err)
+		s.markFailure(err, len(batch), len(s.failed))
 		return err
 	}
 	s.markHealthy()
@@ -425,7 +430,7 @@ func (s *OperationLogServiceImpl) flushGap(ctx context.Context) error {
 	markerCount := s.gapMarkerCount
 	s.stateMu.Unlock()
 	if err := s.persist(ctx, []domain.OperationLog{marker}); err != nil {
-		s.markFailure(err)
+		s.markFailure(err, 1, len(s.failed))
 		return err
 	}
 	s.stateMu.Lock()
@@ -438,8 +443,37 @@ func (s *OperationLogServiceImpl) flushGap(ctx context.Context) error {
 		s.gapMarker = nil
 		s.gapMarkerCount = 0
 	}
+	recovered := s.gapPending == 0 && s.dropping
+	if recovered {
+		s.dropping = false
+	}
+	logger := s.pruneLogger
 	s.stateMu.Unlock()
+	if logger != nil {
+		// Mirrored to the console so a persisted gap marker is also visible
+		// to an operator reading process logs.
+		logger.Log(sinkSuppressedLogContext(ctx), operationLogGapLogLevel(markerSeverity), "operation_log_gap_recovered",
+			"event", "operation_log_gap_recovered", "dropped_events", markerCount, "drop_episode_closed", recovered)
+	}
 	return nil
+}
+
+func sinkSuppressedLogContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return observability.WithSinkSuppressed(context.WithoutCancel(ctx))
+}
+
+func operationLogGapLogLevel(severity string) slog.Level {
+	switch severity {
+	case "ERROR":
+		return slog.LevelError
+	case "WARN":
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func (s *OperationLogServiceImpl) persist(ctx context.Context, logs []domain.OperationLog) error {
@@ -451,11 +485,17 @@ func (s *OperationLogServiceImpl) persist(ctx context.Context, logs []domain.Ope
 	return s.repo.AppendBatch(observability.WithSinkSuppressed(persistCtx), logs)
 }
 
-func (s *OperationLogServiceImpl) markGap(_ string) {
-	s.markGapCount(1)
+func (s *OperationLogServiceImpl) markGap(reason string) {
+	s.markGapCountReason(1, reason)
 }
 
 func (s *OperationLogServiceImpl) markGapCount(count int) {
+	s.markGapCountReason(count, "shutdown_flush_failed")
+}
+
+// markGapCountReason records dropped events. The first drop of an episode is
+// reported to the console; the episode closes when its gap marker persists.
+func (s *OperationLogServiceImpl) markGapCountReason(count int, reason string) {
 	if count <= 0 {
 		return
 	}
@@ -463,23 +503,60 @@ func (s *OperationLogServiceImpl) markGapCount(count int) {
 	s.gapPending += int64(count)
 	s.dropped += int64(count)
 	s.healthy = false
+	first := !s.dropping
+	s.dropping = true
+	dropped, logger := s.dropped, s.pruneLogger
 	s.stateMu.Unlock()
+	if first && logger != nil {
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelWarn, "operation_log_events_dropped",
+			"event", "operation_log_events_dropped", "reason", reason, "dropped_events", count, "dropped_total", dropped,
+			"queued", len(s.queue))
+	}
 }
 
-func (s *OperationLogServiceImpl) markFailure(err error) {
+// retainedRowsUnknown marks a failure reported without the flush lock, which
+// guards the retained batch.
+const retainedRowsUnknown = -1
+
+// markFailure records a failed sink write of batchSize rows. The first failure
+// of an episode is reported to the console.
+func (s *OperationLogServiceImpl) markFailure(err error, batchSize, retainedRows int) {
 	s.stateMu.Lock()
 	s.healthy = false
 	s.lastError = err
 	s.retryAfter = time.Now().Add(operationLogRetryInterval)
+	first := !s.persistFailing
+	if first {
+		s.persistFailing, s.failingSince = true, time.Now()
+	}
+	logger := s.pruneLogger
 	s.stateMu.Unlock()
+	if first && logger != nil {
+		attrs := []any{"event", "operation_log_persist_failed", "error", err, "batch_size", batchSize,
+			"queued", len(s.queue), "retry_after_ms", operationLogRetryInterval.Milliseconds()}
+		if retainedRows >= 0 {
+			attrs = append(attrs, "retained_rows", retainedRows)
+		}
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelWarn, "operation_log_persist_failed", attrs...)
+	}
 }
 
+// markHealthy records a successful sink write and reports the end of a
+// failure episode to the console.
 func (s *OperationLogServiceImpl) markHealthy() {
 	s.stateMu.Lock()
 	s.healthy = true
 	s.lastError = nil
 	s.retryAfter = time.Time{}
+	recovered := s.persistFailing
+	failedFor := time.Since(s.failingSince)
+	s.persistFailing = false
+	logger := s.pruneLogger
 	s.stateMu.Unlock()
+	if recovered && logger != nil {
+		logger.Log(sinkSuppressedLogContext(context.Background()), slog.LevelInfo, "operation_log_persist_recovered",
+			"event", "operation_log_persist_recovered", "failure_duration_ms", failedFor.Milliseconds())
+	}
 }
 
 func (s *OperationLogServiceImpl) retryDelay() (time.Duration, bool) {
@@ -545,7 +622,7 @@ func (s *OperationLogServiceImpl) probe(ctx context.Context) error {
 	if minimumLevel > slog.LevelInfo {
 		if prober, ok := s.repo.(operationscontract.OperationLogSinkProber); ok {
 			if err := prober.ProbeOperationLogSink(ctx); err != nil {
-				s.markFailure(err)
+				s.markFailure(err, 1, retainedRowsUnknown)
 				return err
 			}
 			s.markHealthy()
@@ -563,7 +640,7 @@ func (s *OperationLogServiceImpl) probe(ctx context.Context) error {
 		},
 	}
 	if err := s.persist(ctx, []domain.OperationLog{probe}); err != nil {
-		s.markFailure(err)
+		s.markFailure(err, 1, retainedRowsUnknown)
 		return err
 	}
 	s.markHealthy()

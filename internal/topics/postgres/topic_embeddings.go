@@ -120,15 +120,6 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 			return topic.ErrLeaseLost
 		}
 		var valid bool
-		err = tx.Raw(`SELECT true FROM topic_maintenance_runs AS run JOIN topic_maintenance_windows AS maintenance_window USING(window_id)
-			WHERE run.run_id=?::uuid AND run.status IN ('pending','running') AND maintenance_window.ends_at>clock_timestamp()
-			FOR SHARE OF run,maintenance_window`, turn.RunID).Row().Scan(&valid)
-		if errors.Is(err, sql.ErrNoRows) {
-			return topic.ErrWindowClosed
-		}
-		if err != nil {
-			return err
-		}
 		err = tx.Raw(`SELECT lease_until>clock_timestamp() FROM topic_maintenance_teams
 			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid FOR NO KEY UPDATE`,
 			turn.TeamID, turn.SpaceID, turn.Generation, turn.LeaseToken).Row().Scan(&valid)
@@ -184,6 +175,17 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 			}
 			count += int(updated.RowsAffected)
 		}
+		// The run row is locked after the team, Topic and embedding rows, in
+		// the order finalization uses, so the two cannot deadlock.
+		err = tx.Raw(`SELECT true FROM topic_maintenance_runs AS run JOIN topic_maintenance_windows AS maintenance_window USING(window_id)
+			WHERE run.run_id=?::uuid AND run.status IN ('pending','running') AND maintenance_window.ends_at>clock_timestamp()
+			FOR SHARE OF run,maintenance_window`, turn.RunID).Row().Scan(&valid)
+		if errors.Is(err, sql.ErrNoRows) {
+			return topic.ErrWindowClosed
+		}
+		if err != nil {
+			return err
+		}
 		if err := checkMaintenanceTurn(tx, turn); err != nil {
 			return err
 		}
@@ -192,5 +194,9 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 		}
 		return nil
 	})
-	return count, err
+	if err != nil {
+		// The transaction rolled back, so none of the counted rows committed.
+		return 0, err
+	}
+	return count, nil
 }

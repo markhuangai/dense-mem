@@ -354,7 +354,9 @@ func decodeOrganization(body []byte) (topic.OrganizationReceipt, error) {
 const organizationCatalogLockClass = 25021
 
 func lockOrganizationCatalog(tx *gorm.DB, fence scope) error {
-	return tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?::text,?))`, fence.SpaceID, organizationCatalogLockClass).Error
+	return timeMaintenanceLock(tx, topic.LockWait{Lock: "catalog", TeamID: fence.TeamID}, func() error {
+		return tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?::text,?))`, fence.SpaceID, organizationCatalogLockClass).Error
+	})
 }
 
 func tryLockOrganizationCatalog(tx *gorm.DB, fence scope) (bool, error) {

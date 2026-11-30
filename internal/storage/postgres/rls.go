@@ -41,27 +41,17 @@ func NewRLS() *RLS {
 
 // WithTeamTx executes fn inside a transaction with team session variables set.
 func (r *RLS) WithTeamTx(ctx context.Context, db *gorm.DB, teamID string, fn func(tx *gorm.DB) error) error {
+	if err := validateRLSTeam("team", teamID); err != nil {
+		return err
+	}
+	ctx = withRLSScope(ctx, teamID)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		setupCtx, setup := observability.StartReadStage(ctx, "", observability.ReadStageTransactionSetup)
 		setupTx := tx
 		if setup.Active() {
 			setupTx = tx.WithContext(setupCtx)
 		}
-		setupErr := func() error {
-			if err := setupTx.Exec("SELECT set_config('app.current_team_id', ?, true)", teamID).Error; err != nil {
-				return fmt.Errorf("failed to set app.current_team_id: %w", err)
-			}
-			if err := setupTx.Exec("SELECT set_config('app.current_profile_id', ?, true)", teamID).Error; err != nil {
-				return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-			}
-			if err := setAllowedSpaceIDs(setupTx, ctx); err != nil {
-				return err
-			}
-			if err := setupTx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.tx_mode: %w", err)
-			}
-			return nil
-		}()
+		setupErr := setRLSContext(setupTx, teamRLSSettings(ctx, teamID)...)
 		setup.Finish(setupErr, 0)
 		if setupErr != nil {
 			return setupErr
@@ -74,18 +64,13 @@ func (r *RLS) WithTeamTx(ctx context.Context, db *gorm.DB, teamID string, fn fun
 // transaction. semantic tables use this for owner-scoped mutations where
 // same-team read visibility must not imply mutation authority.
 func (r *RLS) WithTeamProfileTx(ctx context.Context, db *gorm.DB, teamID string, profileID string, fn func(tx *gorm.DB) error) error {
+	if err := validateRLSTeam("profile", teamID); err != nil {
+		return err
+	}
+	ctx = withRLSScope(ctx, teamID)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT set_config('app.current_team_id', ?, true)", teamID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_team_id: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.current_profile_id', ?, true)", profileID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-		}
-		if err := setAllowedSpaceIDs(tx, ctx); err != nil {
+		if err := setRLSContext(tx, profileRLSSettings(ctx, teamID, profileID)...); err != nil {
 			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'profile', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.tx_mode: %w", err)
 		}
 		return fn(tx)
 	})
@@ -102,24 +87,7 @@ func (r *RLS) WithSystemTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB
 		if setup.Active() {
 			setupTx = tx.WithContext(setupCtx)
 		}
-		setupErr := func() error {
-			if err := setupTx.Exec("SELECT set_config('app.current_team_id', '', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.current_team_id: %w", err)
-			}
-			if err := setupTx.Exec("SELECT set_config('app.current_profile_id', '', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-			}
-			if err := setupTx.Exec("SELECT set_config('app.allowed_space_ids', '', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.allowed_space_ids: %w", err)
-			}
-			if err := setupTx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.tx_mode: %w", err)
-			}
-			if err := setupTx.Exec("SELECT set_config('app.role', 'admin', true)").Error; err != nil {
-				return fmt.Errorf("failed to set app.role: %w", err)
-			}
-			return nil
-		}()
+		setupErr := setRLSContext(setupTx, systemRLSSettings...)
 		setup.Finish(setupErr, 0)
 		if setupErr != nil {
 			return setupErr
@@ -137,13 +105,16 @@ func WithSystemModeInTx(
 	profileID string,
 	fn func(systemTx *gorm.DB) error,
 ) error {
-	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_team_id', '', true)").Error; err != nil {
+	if err := validateRLSTeam("profile", teamID); err != nil {
 		return err
 	}
-	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_profile_id', '', true)").Error; err != nil {
-		return err
-	}
-	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
+	// app.allowed_space_ids is deliberately left in place: system mode ignores
+	// it, and resetProfileModeInTx restores the caller's profile scope.
+	if err := setRLSContext(tx.WithContext(ctx),
+		rlsSetting{"app.current_team_id", ""},
+		rlsSetting{"app.current_profile_id", ""},
+		rlsSetting{"app.tx_mode", "system"},
+	); err != nil {
 		return err
 	}
 	fnErr := fn(tx)
@@ -155,31 +126,24 @@ func WithSystemModeInTx(
 }
 
 func resetProfileModeInTx(ctx context.Context, tx *gorm.DB, teamID, profileID string) error {
-	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_team_id', ?, true)", teamID).Error; err != nil {
-		return err
-	}
-	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_profile_id', ?, true)", profileID).Error; err != nil {
-		return err
-	}
-	return tx.WithContext(ctx).Exec("SELECT set_config('app.tx_mode', 'profile', true)").Error
+	return setRLSContext(tx.WithContext(ctx),
+		rlsSetting{"app.current_team_id", teamID},
+		rlsSetting{"app.current_profile_id", profileID},
+		rlsSetting{"app.tx_mode", "profile"},
+	)
 }
 
 // WithTeamReadOnlyRepeatableTx executes a bounded read model query against one
 // team in a repeatable-read, read-only transaction. The transaction-local RLS
 // settings are installed before any application table is read.
 func (r *RLS) WithTeamReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, teamID string, fn func(tx *gorm.DB) error) error {
+	if err := validateRLSTeam("team", teamID); err != nil {
+		return err
+	}
+	ctx = withRLSScope(ctx, teamID)
 	return r.withReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT set_config('app.current_team_id', ?, true)", teamID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_team_id: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.current_profile_id', ?, true)", teamID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-		}
-		if err := setAllowedSpaceIDs(tx, ctx); err != nil {
+		if err := setRLSContext(tx, teamRLSSettings(ctx, teamID)...); err != nil {
 			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.tx_mode: %w", err)
 		}
 		return fn(tx)
 	})
@@ -188,18 +152,13 @@ func (r *RLS) WithTeamReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, tea
 // WithTeamProfileReadOnlyRepeatableTx executes an owner-scoped read model query
 // in a repeatable-read, read-only transaction with both RLS identities set.
 func (r *RLS) WithTeamProfileReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, teamID, profileID string, fn func(tx *gorm.DB) error) error {
+	if err := validateRLSTeam("profile", teamID); err != nil {
+		return err
+	}
+	ctx = withRLSScope(ctx, teamID)
 	return r.withReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT set_config('app.current_team_id', ?, true)", teamID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_team_id: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.current_profile_id', ?, true)", profileID).Error; err != nil {
-			return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-		}
-		if err := setAllowedSpaceIDs(tx, ctx); err != nil {
+		if err := setRLSContext(tx, profileRLSSettings(ctx, teamID, profileID)...); err != nil {
 			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'profile', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.tx_mode: %w", err)
 		}
 		return fn(tx)
 	})
@@ -209,26 +168,107 @@ func (r *RLS) WithTeamProfileReadOnlyRepeatableTx(ctx context.Context, db *gorm.
 // a repeatable-read, read-only transaction.
 func (r *RLS) WithSystemReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	return r.withReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT set_config('app.current_team_id', '', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.current_team_id: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.current_profile_id', '', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.current_profile_id: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.allowed_space_ids', '', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.allowed_space_ids: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.tx_mode: %w", err)
-		}
-		if err := tx.Exec("SELECT set_config('app.role', 'admin', true)").Error; err != nil {
-			return fmt.Errorf("failed to set app.role: %w", err)
+		if err := setRLSContext(tx, systemRLSSettings...); err != nil {
+			return err
 		}
 		return fn(tx)
 	})
 }
 
-func setAllowedSpaceIDs(tx *gorm.DB, ctx context.Context) error {
+// ErrInvalidRLSTeam reports a team or profile transaction requested without a
+// valid team ID. It is returned before any SQL runs: the RLS policies resolve
+// the caller's spaces from app.current_team_id, so an empty team would only
+// produce empty results instead of a visible failure.
+var ErrInvalidRLSTeam = errors.New("rls: team and profile transactions require a valid team ID")
+
+func validateRLSTeam(mode, teamID string) error {
+	if parsed, err := uuid.Parse(teamID); err != nil || parsed == uuid.Nil {
+		return fmt.Errorf("%w: mode=%s reason=missing_team", ErrInvalidRLSTeam, mode)
+	}
+	return nil
+}
+
+type rlsScopeKey struct{}
+
+// rlsScope is the team and authorized-space count of a team or profile
+// transaction, carried in its context for RLS denial diagnostics.
+type rlsScope struct {
+	teamID        string
+	allowedSpaces int
+}
+
+func withRLSScope(ctx context.Context, teamID string) context.Context {
+	allowed, _ := allowedSpaceSettings(ctx)
+	count := 0
+	if allowed != "" {
+		count = strings.Count(allowed, ",") + 1
+	}
+	return context.WithValue(ctx, rlsScopeKey{}, rlsScope{teamID: teamID, allowedSpaces: count})
+}
+
+func rlsScopeFromContext(ctx context.Context) (rlsScope, bool) {
+	if ctx == nil {
+		return rlsScope{}, false
+	}
+	scope, ok := ctx.Value(rlsScopeKey{}).(rlsScope)
+	return scope, ok
+}
+
+type rlsSetting struct {
+	name  string
+	value string
+}
+
+var systemRLSSettings = []rlsSetting{
+	{"app.current_team_id", ""},
+	{"app.current_profile_id", ""},
+	{"app.allowed_space_ids", ""},
+	{"app.tx_mode", "system"},
+	{"app.role", "admin"},
+}
+
+// setRLSContext installs transaction-local RLS settings in one statement.
+// Setting names are fixed by this package; values are bound parameters.
+func setRLSContext(tx *gorm.DB, settings ...rlsSetting) error {
+	calls := make([]string, len(settings))
+	args := make([]any, len(settings))
+	for index, setting := range settings {
+		calls[index] = "set_config('" + setting.name + "', ?, true)"
+		args[index] = setting.value
+	}
+	if err := tx.Exec("SELECT "+strings.Join(calls, ", "), args...).Error; err != nil {
+		return fmt.Errorf("failed to set RLS context: %w", err)
+	}
+	return nil
+}
+
+// teamRLSSettings keeps the legacy behavior of mirroring the team ID into
+// app.current_profile_id for team-mode transactions.
+func teamRLSSettings(ctx context.Context, teamID string) []rlsSetting {
+	allowed, owner := allowedSpaceSettings(ctx)
+	return []rlsSetting{
+		{"app.current_team_id", teamID},
+		{"app.current_profile_id", teamID},
+		{"app.allowed_space_ids", allowed},
+		{"app.memory_owner_id", owner},
+		{"app.tx_mode", "team"},
+	}
+}
+
+func profileRLSSettings(ctx context.Context, teamID, profileID string) []rlsSetting {
+	allowed, owner := allowedSpaceSettings(ctx)
+	return []rlsSetting{
+		{"app.current_team_id", teamID},
+		{"app.current_profile_id", profileID},
+		{"app.allowed_space_ids", allowed},
+		{"app.memory_owner_id", owner},
+		{"app.tx_mode", "profile"},
+	}
+}
+
+// allowedSpaceSettings returns the comma-separated authorized space IDs and
+// the memory owner ID carried by the request context.
+func allowedSpaceSettings(ctx context.Context) (string, string) {
 	actor, ok := requestctx.ActorFromContext(ctx)
 	ownerID := ""
 	if ok && actor.OwnerID != uuid.Nil {
@@ -249,7 +289,7 @@ func setAllowedSpaceIDs(tx *gorm.DB, ctx context.Context) error {
 			ids = append(ids, space.ID.String())
 		}
 	}
-	return tx.Exec("SELECT set_config('app.allowed_space_ids', ?, true), set_config('app.memory_owner_id', ?, true)", strings.Join(ids, ","), ownerID).Error
+	return strings.Join(ids, ","), ownerID
 }
 
 func (r *RLS) withReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {

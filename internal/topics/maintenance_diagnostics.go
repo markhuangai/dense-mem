@@ -309,7 +309,29 @@ func (s *MaintenanceService) logMaintenanceDiscovery(ctx context.Context, turn c
 		slog.String("error_code", maintenanceDiagnosticError(err)))
 }
 
-func (s *MaintenanceService) logMaintenancePreparation(ctx context.Context, turn contract.MaintenanceTurn, work *maintenanceWork, duration time.Duration, err error) {
+// maintenanceLockWaitWarn is the lock wait at which the Topic maintenance
+// lock-wait event escalates from INFO to WARN.
+const maintenanceLockWaitWarn = 10 * time.Second
+
+// MaintenanceLockWaits logs the Topic store's maintenance lock waits: INFO
+// from contract.LockWaitReportThreshold and WARN from ten seconds.
+func MaintenanceLockWaits(logger *slog.Logger) contract.LockWaitObserver {
+	if logger == nil {
+		return nil
+	}
+	return func(ctx context.Context, wait contract.LockWait) {
+		level := slog.LevelInfo
+		if wait.Wait >= maintenanceLockWaitWarn {
+			level = slog.LevelWarn
+		}
+		logger.LogAttrs(context.WithoutCancel(ctx), level, "topic maintenance lock wait",
+			slog.String("lock", wait.Lock), slog.String("phase", wait.Phase), slog.Int64("wait_ms", wait.Wait.Milliseconds()),
+			slog.String("run_id", wait.RunID), slog.String("batch_id", wait.BatchID), slog.String("team_id", wait.TeamID),
+			slog.String("stage", wait.Stage))
+	}
+}
+
+func (s *MaintenanceService) logMaintenancePreparation(ctx context.Context, turn contract.MaintenanceTurn, work *maintenanceWork, admission maintenancePreparationAdmission, duration time.Duration, err error) {
 	if s.deps.Logger == nil {
 		return
 	}
@@ -320,6 +342,7 @@ func (s *MaintenanceService) logMaintenancePreparation(ctx context.Context, turn
 	s.deps.Logger.LogAttrs(ctx, slog.LevelInfo, "topic maintenance preparation",
 		slog.String("run_id", turn.RunID), slog.String("team_id", turn.TeamID), slog.String("batch_id", batchID),
 		slog.Bool("batch_prepared", work != nil), slog.Bool("includes_discovery", true),
+		slog.String("admission", admission.outcome), slog.String("stage", admission.stage),
 		slog.Float64("duration_ms", float64(duration)/float64(time.Millisecond)), slog.String("error_code", maintenanceDiagnosticError(err)))
 }
 

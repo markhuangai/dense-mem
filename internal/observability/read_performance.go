@@ -30,6 +30,7 @@ const (
 	ReadStageHydration        ReadStage = "hydration"
 	ReadStageSelection        ReadStage = "selection"
 	ReadStageConflicts        ReadStage = "conflicts"
+	ReadStageSearchState      ReadStage = "search_state"
 	ReadStageTransactionSetup ReadStage = "transaction_setup"
 )
 
@@ -172,7 +173,7 @@ func validReadStage(stage ReadStage) bool {
 	case ReadStageTotal, ReadStageContract, ReadStageReadiness,
 		ReadStageFullText, ReadStageVector, ReadStageExpansion,
 		ReadStageFusion, ReadStageHydration, ReadStageSelection,
-		ReadStageConflicts, ReadStageTransactionSetup:
+		ReadStageConflicts, ReadStageSearchState, ReadStageTransactionSetup:
 		return true
 	default:
 		return false

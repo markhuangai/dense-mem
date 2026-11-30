@@ -177,3 +177,63 @@ func TestSharedLifecycleRequiresLiveWritePermissionForOwnedRecords(t *testing.T)
 		return nil
 	}))
 }
+
+// TestRememberCommitCredentialRevocationSerializes verifies that the single
+// locked credentials read still serializes commit-time authorization against
+// revocation: a revocation waits for an authorizing transaction, and later
+// authorization sees it. It covers an API key (A), a revoker acting on it (B)
+// and an SSO-issued key (C).
+func TestRememberCommitCredentialRevocationSerializes(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	t.Cleanup(cleanup)
+	ctx := context.Background()
+	team := createLedgerTeam(t, admin, rls, "credential-revocation-serializes")
+	owner := createLedgerProfile(t, admin, rls, team, "credential-revocation-owner")
+	keys := access.NewCredentialRepository(app, rls, nil)
+	keyA, err := keys.GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(owner))
+	require.NoError(t, err)
+	issuer := createLedgerSSOIdentity(t, admin, rls, uuid.MustParse(team))
+	keyC := createOwnedCredential(t, keys, uuid.MustParse(team), issuer, "sso-C")
+
+	for _, key := range []*domain.Credential{keyA, keyC} {
+		actorContext := privateCredentialContext(key)
+		authorize := func(tx *gorm.DB) error {
+			return storage.AuthorizeMemoryMutationTx(actorContext, tx, team, key.OwnerID.String(), key.TeamSharedSpaceID.String(), key.TeamSharedSpaceGeneration)
+		}
+		holding := make(chan struct{})
+		release := make(chan struct{})
+		committed := make(chan error, 1)
+		go func() {
+			committed <- rls.WithTeamProfileTx(actorContext, app, team, key.OwnerID.String(), func(tx *gorm.DB) error {
+				if err := authorize(tx); err != nil {
+					return err
+				}
+				close(holding)
+				<-release
+				return nil
+			})
+		}()
+		select {
+		case <-holding:
+		case err := <-committed:
+			t.Fatalf("%s: authorization failed before revocation: %v", key.Name, err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: authorization did not start", key.Name)
+		}
+		revoked := make(chan error, 1)
+		go func() {
+			_, err := keys.RevokeForTeam(ctx, key.TeamID, key.ID)
+			revoked <- err
+		}()
+		select {
+		case err := <-revoked:
+			t.Fatalf("%s: revocation must wait for the authorizing transaction, finished with %v", key.Name, err)
+		case <-time.After(500 * time.Millisecond):
+		}
+		close(release)
+		require.NoError(t, <-committed, key.Name)
+		require.NoError(t, <-revoked, key.Name)
+		err := rls.WithTeamProfileTx(actorContext, app, team, key.OwnerID.String(), authorize)
+		require.ErrorIs(t, err, domain.ErrMemoryWriteDenied, "%s: authorization after revocation", key.Name)
+	}
+}

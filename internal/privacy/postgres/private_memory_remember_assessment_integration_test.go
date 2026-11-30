@@ -59,7 +59,7 @@ func TestPrivateMemoryErasureCleansSynchronousAssessmentAfterAttemptOrder(t *tes
 	claim, err := repo.ClaimNext(ctx, "synchronous-assessment-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, operation.ID, claim.ID)
-	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	require.EqualValues(t, 1, completed.DeletedCounts["semantic_assessments"])

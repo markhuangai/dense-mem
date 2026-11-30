@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -113,12 +114,95 @@ func TestGORMLoggerRoutesStructuredQueriesThroughRoot(t *testing.T) {
 	logger.Trace(context.Background(), time.Now().Add(-10*time.Millisecond), func() (string, int64) {
 		return "SELECT $1", 1
 	}, nil)
-	if len(sink.records) != 1 {
-		t.Fatalf("structured query records = %d, want 1", len(sink.records))
+	require.Empty(t, sink.records, "a slow statement reaches the sink only through its window summary")
+	logger.(*sanitizingGORMLogger).summaries.flush(t.Context(), false)
+	require.Len(t, sink.records, 1)
+	require.Equal(t, "slow_postgres_query_summary", sink.records[0].Message)
+	require.Equal(t, "SELECT $1", sink.records[0].Attrs["sql"])
+}
+
+func TestGORMLoggerPersistsSlowQuerySummary(t *testing.T) {
+	var console bytes.Buffer
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
+	sink := &recordingPostgresLogSink{}
+	require.NoError(t, root.AttachSink(sink))
+	logger := newGORMLoggerWithRoot(root, time.Millisecond).(*sanitizingGORMLogger)
+	clock := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	logger.summaries.now = func() time.Time { return clock }
+	slow := func(query string, duration time.Duration) {
+		logger.Trace(t.Context(), time.Now().Add(-duration), func() (string, int64) { return query, 1 }, nil)
 	}
-	if sink.records[0].Message != "slow postgres query" {
-		t.Fatalf("message = %q, want slow postgres query", sink.records[0].Message)
+	const first, second = "SELECT * FROM evidence_fragments WHERE team_id = $1", "UPDATE topic_maintenance_runs SET status = $1"
+	slow(first, 20*time.Millisecond)
+	slow(first, 40*time.Millisecond)
+	slow(second, 30*time.Millisecond)
+	require.Empty(t, sink.records)
+	consoleLines := func(message string) []map[string]any {
+		var found []map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte{'\n'}) {
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(line, &fields))
+			if fields["msg"] == message {
+				found = append(found, fields)
+			}
+		}
+		return found
 	}
+	statements := consoleLines("slow postgres query")
+	require.Len(t, statements, 3, "the console keeps every slow statement")
+	require.Equal(t, sqlFingerprint(first), statements[0]["sql_fingerprint"])
+
+	clock = clock.Add(20 * time.Second)
+	require.NoError(t, (&DB{db: &gorm.DB{Config: &gorm.Config{Logger: logger}}}).FlushSlowQuerySummaries(t.Context()))
+	require.Len(t, sink.records, 2)
+	byFingerprint := map[string]observability.LogRecord{}
+	for _, record := range sink.records {
+		require.Equal(t, "slow_postgres_query_summary", record.Message)
+		require.Equal(t, "WARN", record.Severity)
+		byFingerprint[record.Attrs["sql_fingerprint"].(string)] = record
+	}
+	summary := byFingerprint[sqlFingerprint(first)].Attrs
+	require.Equal(t, first, summary["sql"])
+	require.EqualValues(t, len(first), summary["sql_bytes"])
+	require.Equal(t, false, summary["sql_truncated"])
+	require.EqualValues(t, 2, summary["count"])
+	require.GreaterOrEqual(t, intAttr(t, summary["total_duration_ms"]), int64(60))
+	require.GreaterOrEqual(t, intAttr(t, summary["max_duration_ms"]), int64(40))
+	require.Equal(t, "2026-11-29T12:00:00Z", summary["window_start"])
+	require.EqualValues(t, 20, summary["window_seconds"])
+	require.Len(t, consoleLines("slow_postgres_query_summary"), 2)
+	logger.summaries.flush(t.Context(), false)
+	require.Len(t, sink.records, 2, "a flushed window is persisted exactly once")
+
+	// A statement after the window ends closes it; long SQL is bounded and
+	// fingerprints beyond the limit are counted as untracked.
+	long := "SELECT '" + strings.Repeat("é", slowQuerySummarySQLBytes) + "'"
+	slow(long, 5*time.Millisecond)
+	for index := range slowQuerySummaryFingerprints {
+		slow(fmt.Sprintf("SELECT %d", index), 5*time.Millisecond)
+	}
+	clock = clock.Add(slowQuerySummaryWindow)
+	slow(second, 5*time.Millisecond)
+	require.Len(t, sink.records, 2+slowQuerySummaryFingerprints+1)
+	var untracked, bounded bool
+	for _, record := range sink.records[2:] {
+		switch record.Attrs["sql_fingerprint"] {
+		case slowQueryUntracked:
+			untracked = true
+			require.EqualValues(t, 1, record.Attrs["count"])
+			require.Empty(t, record.Attrs["sql"])
+		case sqlFingerprint(long):
+			bounded = true
+			require.Equal(t, true, record.Attrs["sql_truncated"])
+			require.EqualValues(t, len(long), record.Attrs["sql_bytes"])
+			require.LessOrEqual(t, len(record.Attrs["sql"].(string)), slowQuerySummarySQLBytes)
+			require.True(t, utf8.ValidString(record.Attrs["sql"].(string)))
+		}
+	}
+	require.True(t, untracked)
+	require.True(t, bounded)
+	logger.summaries.flush(t.Context(), true)
+	require.Len(t, sink.records, 2+slowQuerySummaryFingerprints+1, "the open window has not ended")
 }
 
 func TestGORMLoggerSinkSuppressionKeepsOnlyContextualConsoleWarningsAndErrors(t *testing.T) {
@@ -163,6 +247,18 @@ func TestGORMLoggerSinkSuppressionKeepsOnlyContextualConsoleWarningsAndErrors(t 
 			}
 		})
 	}
+}
+
+func intAttr(t *testing.T, value any) int64 {
+	t.Helper()
+	switch number := value.(type) {
+	case int:
+		return int64(number)
+	case int64:
+		return number
+	}
+	t.Fatalf("attribute %v (%T) is not an integer", value, value)
+	return 0
 }
 
 type recordingPostgresLogSink struct {

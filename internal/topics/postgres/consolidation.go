@@ -166,7 +166,7 @@ func (s *Store) ClaimTopicConsolidation(ctx context.Context, turn topic.Maintena
 	admitted := false
 	err = s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		var err error
-		admitted, err = admitMaintenanceBatchTx(tx, turn, claim, nil, now)
+		admitted, err = admitMaintenanceBatchTx(ctx, tx, turn, claim, nil, now)
 		if err != nil || !admitted {
 			return err
 		}
@@ -627,7 +627,8 @@ func (s *Store) FinishTopicConsolidation(ctx context.Context, claim topic.Mainte
 			(embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id,embedding.topic_version)
 			AND NOT current.retired) THEN false ELSE consolidation_pending END,
 			consolidation_batch_id=NULL,consolidation_lease_until=NULL
-			WHERE embedding.team_id=?::uuid AND embedding.shared_space_id=?::uuid AND embedding.space_generation=? AND embedding.consolidation_batch_id=?::uuid`,
-			completed, claim.TeamID, claim.SpaceID, claim.Generation, claim.ID).Error
+			WHERE embedding.team_id=?::uuid AND embedding.shared_space_id=?::uuid AND embedding.space_generation=?
+			AND embedding.topic_id=ANY(?::uuid[]) AND embedding.consolidation_batch_id=?::uuid`,
+			completed, claim.TeamID, claim.SpaceID, claim.Generation, pq.Array(claimTopicIDs(claim)), claim.ID).Error
 	})
 }

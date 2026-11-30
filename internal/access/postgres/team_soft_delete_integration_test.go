@@ -210,6 +210,53 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 	}))
 }
 
+// TestTeamDeletionStillBlockedByPrivateHold keeps team hard deletion under
+// the private-hold guard: its system-mode deletes carry no erasure markers,
+// so the checked-erasure skip never applies and a held private diagnostic
+// blocks the whole deletion.
+func TestTeamDeletionStillBlockedByPrivateHold(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "team-hard-delete-private-hold"))
+	ownerID := createLedgerProfile(t, adminDB, rls, teamID.String(), "team-hard-delete-held-owner")
+	var spaceID uuid.UUID
+	var spaceGeneration int64
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Raw(`
+			SELECT space.id, space.generation
+			FROM credentials AS credential
+			JOIN team_memberships AS membership
+			  ON membership.team_id = credential.team_id AND membership.actor_identity_id = credential.actor_identity_id
+			JOIN memory_spaces AS space ON space.owner_membership_id = membership.id
+			WHERE credential.id = ? AND space.kind = 'private'
+		`, ownerID).Row().Scan(&spaceID, &spaceGeneration)
+	}))
+	invocationID := uuid.New()
+	require.NoError(t, knowledgepostgres.NewStore(appDB, rls).RecordRememberInvocationDiagnostic(ctx, knowledgecontract.RememberInvocationDiagnosticInput{
+		TeamID: teamID.String(), OwnerProfileID: ownerID, InvocationID: invocationID.String(),
+		SpaceID: spaceID.String(), SpaceGeneration: spaceGeneration,
+		Classification: "execution", Outcome: "failed", RequestBody: []byte(`{"held":"private"}`), RequestCaptureState: "captured",
+	}))
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO private_memory_legal_holds (team_id, space_id, reason_code, actor_class) VALUES (?, ?, 'team_delete_hold', 'control')`, teamID, spaceID).Error
+	}))
+	counts := func() (teams, invocations int64) {
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			if err := tx.Raw(`SELECT COUNT(*) FROM teams WHERE id = ?`, teamID).Scan(&teams).Error; err != nil {
+				return err
+			}
+			return tx.Raw(`SELECT COUNT(*) FROM remember_invocation_diagnostics WHERE invocation_id = ?`, invocationID).Scan(&invocations).Error
+		}))
+		return teams, invocations
+	}
+
+	require.ErrorContains(t, NewTeamRepository(appDB, rls).HardDelete(ctx, teamID), "private memory legal hold blocks deletion")
+	teams, invocations := counts()
+	require.EqualValues(t, 1, teams, "a held private space must keep its team")
+	require.EqualValues(t, 1, invocations, "a held private diagnostic must survive team deletion")
+}
+
 func TestTeamHardDeletePreservesAuditRowWhenMemorySpaceIsRemoved(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()

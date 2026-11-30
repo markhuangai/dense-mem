@@ -80,6 +80,16 @@ if (countOccurrences(serverLogs, eventMarker) !== 1) {
   throw new Error("operation log fan-out did not deliver the exact probe to console exactly once");
 }
 
+// The sink failure, its recovery and the dropped events are console-only,
+// one event per episode.
+for (const message of ["operation_log_persist_failed", "operation_log_persist_recovered", "operation_log_events_dropped"]) {
+  const events = consoleEvents(serverLogs, message, markerFrom);
+  if (events.length !== 1) {
+    throw new Error(`expected exactly one console ${message} event, found ${events.length}`);
+  }
+}
+const gapMarker = await waitForGapMarker(markerFrom);
+
 const traceFilter = await controlJSON("/logs?severity=TRACE&limit=1");
 if (traceFilter.response.status !== 200) {
   throw new Error(`TRACE operation-log filter was rejected: ${traceFilter.response.status}`);
@@ -121,6 +131,8 @@ console.log(JSON.stringify({
   saturation_max_latency_ms: saturation.max_latency_ms,
   sink_failure_visible: true,
   sink_recovery_verified: true,
+  sink_episode_console_events: true,
+  gap_marker_dropped_events: gapMarker.attrs.dropped_events,
   business_result_preserved: true,
 }, null, 2));
 
@@ -211,6 +223,37 @@ function composeServerLogs() {
   ], { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
   if (result.status !== 0) throw new Error(`could not inspect server console logs: ${result.error?.message || result.stderr || result.stdout}`);
   return `${result.stdout}\n${result.stderr}`;
+}
+
+function consoleEvents(logs, message, fromISO) {
+  const from = Date.parse(fromISO);
+  const events = [];
+  for (const line of logs.split("\n")) {
+    const start = line.indexOf("{");
+    if (start < 0) continue;
+    let record;
+    try {
+      record = JSON.parse(line.slice(start));
+    } catch {
+      continue;
+    }
+    if (record?.msg === message && Date.parse(record.time) >= from) events.push(record);
+  }
+  return events;
+}
+
+// The gap marker persists after the sink recovers and follows thousands of
+// saturation rows, so it is read through the exact message filter.
+async function waitForGapMarker(fromISO) {
+  let latest;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    latest = await controlJSON(`/logs?event=${encodeURIComponent("operation log gap recovered")}&from=${encodeURIComponent(fromISO)}&limit=20`);
+    const rows = Array.isArray(latest.body?.data) ? latest.body.data : [];
+    const marker = rows.find((row) => row?.attrs?.event === "operation_log_gap_recovered" && Number(row?.attrs?.dropped_events) > 0);
+    if (marker) return marker;
+    await sleep(250);
+  }
+  throw new Error(`persisted gap marker was not found: ${JSON.stringify(latest?.body)}`);
 }
 
 function countOccurrences(text, marker) {

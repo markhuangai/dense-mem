@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -134,6 +135,12 @@ func (r *Store) commitRememberInTx(ctx context.Context, tx *gorm.DB, input Synch
 		if err := validateRememberEmbeddingContractAgainstActive(embeddings, contract); err != nil {
 			return err
 		}
+		stage = "embeddings"
+		vectors, err := inlineEmbeddingVectorsByHash(embeddings, contract.EmbeddingDimensions)
+		if err != nil {
+			return err
+		}
+		ctx = withInlineEmbeddingVectors(ctx, vectors)
 		stage = "ingest"
 		createInput := rememberCreateIngestInput(input)
 		if err := validateCreateIngestInput(createInput); err != nil {
@@ -226,6 +233,7 @@ func (r *Store) commitRememberInTx(ctx context.Context, tx *gorm.DB, input Synch
 		common := RememberCommitScope{TeamID: input.TeamID, OwnerProfileID: input.OwnerProfileID, IngestID: input.IngestID}
 
 		stage = "search_documents"
+		searchStarted := time.Now()
 		for _, item := range evidence {
 			if item.FragmentID != item.SubmittedFragmentID {
 				continue
@@ -235,12 +243,16 @@ func (r *Store) commitRememberInTx(ctx context.Context, tx *gorm.DB, input Synch
 			if err != nil {
 				return err
 			}
+			// Required foreground embeddings must be committed with the
+			// document; a pending or failed row means its rendered hash had no
+			// validated provider vector.
+			if document.SearchState == string(domain.SearchProjectionPending) || document.SearchState == string(domain.SearchProjectionFailed) {
+				stage = "embeddings"
+				return fmt.Errorf("%w: rendered search document %s was not embedded", ErrInlineEmbeddingPlanMismatch, document.SearchDocumentID)
+			}
 			appendSemanticSearchDocument(semanticResult, document)
 		}
-		stage = "embeddings"
-		if err := applyInlineSubmissionEmbeddings(ctx, tx, input.Commit, semanticResult, embeddings); err != nil {
-			return err
-		}
+		result.SearchDocumentsDuration = time.Since(searchStarted)
 		publicResult := rememberPublicResult(input, evidence, semanticResult)
 		stage = "topic_assignment"
 		if err := r.commitTopicAssignments(ctx, tx, input, evidence); err != nil {
@@ -308,4 +320,33 @@ func validateRememberEmbeddingContractAgainstActive(embeddings []InlineEmbedding
 		return fmt.Errorf("%w: active embedding contract changed after provider work", ErrSearchContractMismatch)
 	}
 	return nil
+}
+
+// inlineEmbeddingVectorsByHash validates a provider batch once, before any
+// search document is written: every result needs a document hash and a vector
+// of the active contract's dimensions, hashes are unique, and one Remember
+// embeds at most 256 rendered documents.
+func inlineEmbeddingVectorsByHash(embeddings []InlineEmbeddingResult, dimensions int) (map[string]string, error) {
+	if len(embeddings) > 256 {
+		return nil, fmt.Errorf("%w: more than 256 rendered search documents", ErrInlineEmbeddingPlanMismatch)
+	}
+	vectors := make(map[string]string, len(embeddings))
+	for _, embedding := range embeddings {
+		hash := strings.TrimSpace(embedding.DocumentHash)
+		if hash == "" || len(embedding.Embedding) == 0 {
+			return nil, fmt.Errorf("%w: provider result has no document hash or vector", ErrInlineEmbeddingPlanMismatch)
+		}
+		if _, exists := vectors[hash]; exists {
+			return nil, fmt.Errorf("%w: duplicate provider result for document hash", ErrInlineEmbeddingPlanMismatch)
+		}
+		if len(embedding.Embedding) != dimensions {
+			return nil, fmt.Errorf("%w: vector dimensions do not match rendered document", ErrInlineEmbeddingPlanMismatch)
+		}
+		literal, err := vectorLiteral(embedding.Embedding)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInlineEmbeddingPlanMismatch, err)
+		}
+		vectors[hash] = literal
+	}
+	return vectors, nil
 }

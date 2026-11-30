@@ -991,3 +991,60 @@ func TestSearchReconciliationExcludesConflictResolutionDeletionOnlyEvidence(t *t
 	require.Zero(t, convergence.ExpectedDocuments)
 	require.Zero(t, convergence.DriftedDocuments)
 }
+
+// TestUpsertWithoutInlineVectorPreservesConflictStates pins the vector-less
+// conflict ladder used by reconciliation and repository writers: a same-hash
+// rewrite keeps a current or failed row and its vector, and changed text
+// returns the row to pending without a vector.
+func TestUpsertWithoutInlineVectorPreservesConflictStates(t *testing.T) {
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	insertSearchTestContract(t, adminDB, rls, "search-upsert-ladder", 3, "exact", "")
+	teamID := createLedgerTeam(t, adminDB, rls, "search-upsert-ladder")
+	ownerID := createLedgerProfile(t, adminDB, rls, teamID, "search-upsert-ladder-owner")
+	ledger := NewStore(appDB, rls)
+	searchRepo := newSearchFixtureStore(appDB, rls)
+	for _, state := range []string{"current", "failed", "pending"} {
+		t.Run(state, func(t *testing.T) {
+			ingest := createSemanticIngest(t, ctx, ledger, teamID, ownerID, "ladder-"+state, "Upsert ladder evidence in state "+state+".")
+			upsert := func(text string) *SearchDocumentResult {
+				t.Helper()
+				document, err := searchRepo.UpsertSearchDocument(ctx, UpsertSearchDocumentInput{TeamID: teamID, OwnerProfileID: ownerID,
+					SourceKind: "evidence", SourceID: ingest.Evidence[0].FragmentID, SourceVersion: 1, DocumentText: text})
+				require.NoError(t, err)
+				return document
+			}
+			first := upsert(ingest.Evidence[0].Content)
+			require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+				return tx.Exec(`UPDATE search_documents SET search_state = ?, embedding = CASE WHEN ? = 'pending' THEN NULL ELSE '[1,0,0]'::vector END,
+					embedding_error = CASE WHEN ? = 'failed' THEN 'provider timeout' ELSE '' END
+					WHERE search_document_id = ?::uuid`, state, state, state, first.SearchDocumentID).Error
+			}))
+			read := func() (string, bool, string) {
+				t.Helper()
+				var current, failure string
+				var hasVector bool
+				require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+					return tx.Raw(`SELECT search_state, embedding IS NOT NULL, embedding_error FROM search_documents WHERE search_document_id = ?::uuid`,
+						first.SearchDocumentID).Row().Scan(&current, &hasVector, &failure)
+				}))
+				return current, hasVector, failure
+			}
+			same := upsert(ingest.Evidence[0].Content)
+			require.Equal(t, state, same.SearchState, "a same-hash rewrite keeps the stored state")
+			gotState, hasVector, failure := read()
+			require.Equal(t, state, gotState)
+			require.Equal(t, state != "pending", hasVector)
+			if state == "failed" {
+				require.Equal(t, "provider timeout", failure)
+			}
+			changed := upsert(ingest.Evidence[0].Content + " Revised.")
+			require.Equal(t, "pending", changed.SearchState)
+			gotState, hasVector, failure = read()
+			require.Equal(t, "pending", gotState)
+			require.False(t, hasVector)
+			require.Empty(t, failure)
+		})
+	}
+}

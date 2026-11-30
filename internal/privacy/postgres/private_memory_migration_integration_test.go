@@ -380,7 +380,7 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		return tx.Raw(`UPDATE search_documents SET space_generation=space_generation+1,document_text='changed during rebase' WHERE team_id=? AND source_id=? RETURNING source_id`, f.team, f.independent).Row().Scan(&id)
 	})
 	require.ErrorContains(t, err, "private erasure rebase can change only the placement generation")
-	_, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	_, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		var count int
@@ -766,9 +766,11 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	require.NotNil(t, claim)
 	_, _, err = f.repo.PlaceLegalHold(ctx, f.legacy, "claimed-archive-hold")
 	require.NoError(t, err)
-	completed, err := f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	heldRun := &erasureProgressRecorder{}
+	completed, err := f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, heldRun.observe)
 	assert.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
 	assert.Nil(t, completed)
+	assert.Empty(t, heldRun.steps(privacy.ErasureStepTablePurged), "a hold placed before the run must block before any delete")
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		var before, after string
 		if err := tx.Raw(`SELECT COALESCE(before_payload->>'content',''),COALESCE(after_payload->>'content','') FROM audit_log WHERE id=?`, f.auditID).Row().Scan(&before, &after); err != nil {
@@ -794,9 +796,18 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	claim, err = f.repo.ClaimNext(ctx, "archive-hold-test", 0)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	completed, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	releasedRun := &erasureProgressRecorder{}
+	completed, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, releasedRun.observe)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
+	require.Len(t, releasedRun.steps(privacy.ErasureStepHoldCheck), 1)
+	require.Len(t, releasedRun.steps(privacy.ErasureStepFinalizing), 1)
+	purged := releasedRun.purgedRows()
+	for table, count := range completed.DeletedCounts {
+		if table != "audit_log" {
+			require.Equal(t, count, purged[table], "progress for %s must match deleted_counts", table)
+		}
+	}
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		var scrubbed bool
 		if err := tx.Raw(`SELECT before_payload IS NULL AND after_payload IS NULL FROM audit_log WHERE id=?`, f.auditID).Row().Scan(&scrubbed); err != nil {

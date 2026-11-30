@@ -32,6 +32,9 @@ func (s *MaintenanceScheduler) Start(ctx context.Context) {
 }
 
 func (s *MaintenanceScheduler) run(ctx context.Context) {
+	started := time.Now()
+	turns, admitted, refused := 0, 0, 0
+	defer func() { s.logTick(ctx, turns, admitted, refused, time.Since(started)) }()
 	policy, err := s.service.policy(ctx)
 	if err != nil {
 		s.logFailure(ctx, "configuration_unavailable", err)
@@ -77,6 +80,7 @@ func (s *MaintenanceScheduler) run(ctx context.Context) {
 			continue
 		}
 		remaining--
+		turns++
 		work, progress, err := s.service.prepareTurn(ctx)
 		if err != nil {
 			s.logTurnFailure(ctx, err)
@@ -85,8 +89,10 @@ func (s *MaintenanceScheduler) run(ctx context.Context) {
 			generation++
 		} else {
 			blocked = generation
+			refused++
 		}
 		if work != nil {
+			admitted++
 			active++
 			go func() {
 				completed <- turnResult{progress: true, err: s.service.executeBatch(ctx, *work)}
@@ -96,6 +102,17 @@ func (s *MaintenanceScheduler) run(ctx context.Context) {
 	for active > 0 {
 		finish()
 	}
+}
+
+// logTick reports every scheduler pass, including one that claimed no turn,
+// so an idle scheduler is distinguishable from a stopped one.
+func (s *MaintenanceScheduler) logTick(ctx context.Context, turns, admitted, refused int, duration time.Duration) {
+	if s.logger == nil {
+		return
+	}
+	s.logger.InfoContext(context.WithoutCancel(ctx), "topic maintenance tick",
+		slog.Int("turns", turns), slog.Int("admitted", admitted), slog.Int("blocked", refused),
+		slog.Int64("duration_ms", duration.Milliseconds()))
 }
 
 func (s *MaintenanceScheduler) logTurnFailure(ctx context.Context, err error) {

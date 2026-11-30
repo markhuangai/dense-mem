@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
@@ -480,14 +481,24 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 	leaseUntil := now.Add(lease)
 	var operation *domain.PrivateMemoryErasureOperation
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		// A running ExecuteClaim holds its claim row FOR KEY SHARE, which a
+		// plain UPDATE would not wait for; exhausted claims are therefore
+		// selected FOR UPDATE SKIP LOCKED, like candidates, so a live run is
+		// never failed underneath its worker.
 		row := tx.WithContext(ctx).Raw(`
-			WITH exhausted AS (
-				UPDATE private_memory_erasure_operations
+			WITH exhausted_candidates AS (
+				SELECT id
+				FROM private_memory_erasure_operations
+				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4
+				FOR UPDATE SKIP LOCKED
+			), exhausted AS (
+				UPDATE private_memory_erasure_operations AS operation
 				SET status = 'failed', worker_id = '', lease_until = NULL,
 				    next_attempt_at = NULL, last_error_code = 'worker_lease_expired',
-				    completed_at = COALESCE(completed_at, $1), updated_at = $1
-				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4
-				RETURNING id
+				    completed_at = COALESCE(operation.completed_at, $1), updated_at = $1
+				FROM exhausted_candidates
+				WHERE operation.id = exhausted_candidates.id
+				RETURNING operation.id
 			), candidate AS (
 				SELECT id
 				FROM private_memory_erasure_operations
@@ -531,7 +542,7 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 	return operation, wrapPrivateMemoryError("claim erasure", err)
 }
 
-func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operationID uuid.UUID, workerID string, fence int64) (*domain.PrivateMemoryErasureOperation, error) {
+func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operationID uuid.UUID, workerID string, fence int64, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
 	ordered, lineage, err := r.preparedManifest(ctx)
 	if err != nil {
 		return nil, err
@@ -554,7 +565,7 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			return ErrPrivateMemoryManifest
 		}
 
-		destinations, err := lockPrivateMemoryLineageTx(ctx, tx, operation.TeamID, *operation.SpaceID, operation.LegacySourceSpaceID)
+		destinations, err := lockPrivateMemoryLineageTx(ctx, tx, operation.TeamID, *operation.SpaceID, operation.LegacySourceSpaceID, r.erasureLockTimeout)
 		if err != nil {
 			return err
 		}
@@ -563,9 +574,12 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 		if err != nil {
 			return err
 		}
+		// KEY SHARE still excludes ClaimNext and ReleaseClaim, which lock the
+		// row FOR UPDATE, but lets RenewClaim extend the lease while the run is
+		// in progress.
 		operation, err = scanPrivateMemoryOperation(tx.WithContext(ctx).Raw(privateMemoryOperationSelect+`
 			WHERE id = $1
-			FOR UPDATE
+			FOR KEY SHARE
 		`, operationID).Row())
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -606,13 +620,16 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			}
 		}
 
-		if err := tx.WithContext(ctx).Exec(`SELECT set_config('app.private_erasure_space_id', $1, true)`, space.ID.String()).Error; err != nil {
+		// Both markers let the private_memory_held_deletion trigger skip its
+		// per-row lineage work for this processing operation's own rows.
+		if err := tx.WithContext(ctx).Exec(`SELECT set_config('app.private_erasure_space_id', $1, true), set_config('app.private_erasure_operation_id', $2, true)`,
+			space.ID.String(), operation.ID.String()).Error; err != nil {
 			return err
 		}
 		if err := tx.WithContext(ctx).Exec(`SET CONSTRAINTS ALL DEFERRED`).Error; err != nil {
 			return err
 		}
-		counts, err := purgePrivateMemoryLineageTx(ctx, tx, space, operation.ID, operation.LegacySourceSpaceID, destinations, ordered, lineage)
+		counts, err := purgePrivateMemoryLineageTx(ctx, tx, space, operation.LegacySourceSpaceID, destinations, ordered, lineage, observe)
 		if err != nil {
 			return err
 		}
@@ -621,11 +638,13 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			if err != nil {
 				return err
 			}
+			started := time.Now()
 			result := tx.WithContext(ctx).Exec(query, space.ID)
 			if result.Error != nil {
 				return fmt.Errorf("delete %s: %w", table, result.Error)
 			}
 			counts[table] += result.RowsAffected
+			reportErasureProgress(observe, privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "manifest", Table: table, Rows: result.RowsAffected, Elapsed: time.Since(started)})
 		}
 		for _, table := range ordered {
 			query, err := privateMemoryManifestCountQuery(table)
@@ -672,6 +691,7 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 		if err != nil {
 			return err
 		}
+		reportErasureProgress(observe, privacycontract.ErasureProgress{Step: privacycontract.ErasureStepFinalizing})
 		result := tx.WithContext(ctx).Exec(`
 			UPDATE private_memory_erasure_operations
 			SET status = 'completed',
@@ -697,7 +717,45 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 		completed, err = scanPrivateMemoryOperation(tx.WithContext(ctx).Raw(privateMemoryOperationSelect+` WHERE id = $1`, operation.ID).Row())
 		return err
 	})
-	return completed, wrapPrivateMemoryError("execute erasure", err)
+	return completed, wrapPrivateMemoryError("execute erasure", privateMemoryLockTimeoutError(err))
+}
+
+// RenewClaim extends a processing claim's lease without waiting on the
+// running erasure, which holds the claim row FOR KEY SHARE.
+func (r *PrivateMemoryRepositoryImpl) RenewClaim(ctx context.Context, operationID uuid.UUID, workerID string, fence int64, lease time.Duration) error {
+	if lease <= 0 {
+		lease = defaultPrivateMemoryLease
+	}
+	now := r.currentTime()
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).Exec(`SELECT set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", claimRenewalLockTimeout.Milliseconds())).Error; err != nil {
+			return err
+		}
+		result := tx.WithContext(ctx).Exec(`
+			UPDATE private_memory_erasure_operations
+			SET lease_until = $1, updated_at = $2
+			WHERE id = $3 AND status = 'processing' AND worker_id = $4 AND fence = $5
+		`, now.Add(lease), now, operationID, workerID, fence)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrPrivateMemoryClaimLost
+		}
+		return nil
+	})
+	return wrapPrivateMemoryError("renew erasure claim", privateMemoryLockTimeoutError(err))
+}
+
+// privateMemoryLockTimeoutError maps PostgreSQL's lock-not-available error
+// (SQLSTATE 55P03), raised by lock_timeout, to a bounded error. It is applied
+// to the transaction result so deferred constraint checks at COMMIT map too.
+func privateMemoryLockTimeoutError(err error) error {
+	var postgresErr *pgconn.PgError
+	if errors.As(err, &postgresErr) && postgresErr.Code == "55P03" {
+		return ErrPrivateMemoryLockTimeout
+	}
+	return err
 }
 
 func privateMemoryManifestDeleteQuery(table string) (string, error) {
@@ -892,6 +950,7 @@ func isPrivateMemoryBoundedError(err error) bool {
 		ErrPrivateMemoryClaimLost,
 		ErrPrivateMemoryRetentionDisabled,
 		ErrPrivateMemoryHoldConflict,
+		ErrPrivateMemoryLockTimeout,
 		context.Canceled,
 		context.DeadlineExceeded,
 	} {

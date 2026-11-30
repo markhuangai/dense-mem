@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
@@ -206,18 +207,84 @@ func TestPrivateMemoryExpiredLeaseIsReclaimedWithNewFence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, operation.ID, first.ID)
 
+	// A renewal extends the owner's lease from the renewal time.
+	repo.now = func() time.Time { return claimTime.Add(30 * time.Second) }
+	require.NoError(t, repo.RenewClaim(ctx, first.ID, first.WorkerID, first.Fence, time.Minute))
+	renewed, err := repo.GetOperation(ctx, operation.ID)
+	require.NoError(t, err)
+	require.NotNil(t, renewed.LeaseUntil)
+	require.Equal(t, claimTime.Add(90*time.Second), *renewed.LeaseUntil)
+
 	repo.now = func() time.Time { return claimTime.Add(2 * time.Minute) }
 	second, err := repo.ClaimNext(ctx, "worker-b", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, operation.ID, second.ID)
 	require.Greater(t, second.Fence, first.Fence)
 	require.Equal(t, "worker-b", second.WorkerID)
+	require.ErrorIs(t, repo.RenewClaim(ctx, first.ID, first.WorkerID, first.Fence, time.Minute), ErrPrivateMemoryClaimLost)
+	reclaimed, err := repo.GetOperation(ctx, operation.ID)
+	require.NoError(t, err)
+	require.Equal(t, claimTime.Add(3*time.Minute), *reclaimed.LeaseUntil, "a stale renewal must not extend the new lease")
 
-	_, err = repo.ExecuteClaim(ctx, first.ID, first.WorkerID, first.Fence)
+	_, err = repo.ExecuteClaim(ctx, first.ID, first.WorkerID, first.Fence, nil)
 	require.ErrorIs(t, err, ErrPrivateMemoryClaimLost)
-	completed, err := repo.ExecuteClaim(ctx, second.ID, second.WorkerID, second.Fence)
+	completed, err := repo.ExecuteClaim(ctx, second.ID, second.WorkerID, second.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
+
+	// A run on its last attempt holds its claim row FOR KEY SHARE. Once its
+	// lease expires, ClaimNext must neither fail it underneath the worker nor
+	// wait for it, and the run still completes.
+	last := createOwnedCredential(t, credentialRepo, teamID, ownerID, "fenced-last-attempt")
+	seedPrivateMemoryIngest(t, adminDB, rls, teamID, last.ID, last.MemorySpaceID, "last attempt private content")
+	lastOperation, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
+		TeamID: teamID, OwnerID: last.ID, CredentialID: last.ID,
+		IdempotencyScopeHash: Hash("fence-last", last.ID.String()),
+		RequestHash:          Hash("fence-last-request", last.ID.String()),
+		ReasonCode:           "owner_request",
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	attemptAt := claimTime.Add(time.Hour)
+	var lastClaim *domain.PrivateMemoryErasureOperation
+	for attempt := 1; attempt <= MaximumAttempts; attempt++ {
+		repo.SetNow(func() time.Time { return attemptAt })
+		lastClaim, err = repo.ClaimNext(ctx, "last-attempt-worker", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, lastClaim)
+		require.Equal(t, lastOperation.ID, lastClaim.ID)
+		require.Equal(t, attempt, lastClaim.AttemptCount)
+		if attempt == MaximumAttempts {
+			break
+		}
+		require.NoError(t, repo.ReleaseClaim(ctx, lastClaim.ID, lastClaim.WorkerID, lastClaim.Fence, "manifest_mismatch"))
+		stored, err := repo.GetOperation(ctx, lastOperation.ID)
+		require.NoError(t, err)
+		attemptAt = *stored.NextAttemptAt
+	}
+	recorder := pausingRecorder(privacycontract.ErasureStepTablePurged)
+	defer recorder.release()
+	executed := make(chan error, 1)
+	go func() {
+		_, err := repo.ExecuteClaim(ctx, lastClaim.ID, lastClaim.WorkerID, lastClaim.Fence, recorder.observe)
+		executed <- err
+	}()
+	awaitSignal(t, recorder.paused, "the last-attempt erasure did not start purging")
+	repo.SetNow(func() time.Time { return attemptAt.Add(2 * time.Minute) })
+	claimCtx, cancelClaim := context.WithTimeout(ctx, 5*time.Second)
+	idle, err := repo.ClaimNext(claimCtx, "takeover-worker", time.Minute)
+	cancelClaim()
+	require.NoError(t, err, "ClaimNext must skip the running claim instead of waiting for it")
+	require.Nil(t, idle)
+	running, err := repo.GetOperation(ctx, lastOperation.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.PrivateMemoryErasureProcessing, running.Status, "an expired lease on a running claim must not be failed")
+	require.Equal(t, lastClaim.Fence, running.Fence)
+	recorder.release()
+	require.NoError(t, <-executed)
+	finished, err := repo.GetOperation(ctx, lastOperation.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.PrivateMemoryErasureCompleted, finished.Status)
 }
 
 func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
@@ -298,7 +365,7 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, superseding.ID, claim.ID)
-	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 
@@ -356,7 +423,7 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 	claim, err = repo.ClaimNext(ctx, "retirement-recovery-worker", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	retired, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	retired, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, retired.Status)
 	require.NoError(t, adminDB.Raw(`
@@ -399,7 +466,7 @@ func TestPrivateMemoryMissingRetiredCredentialLosesClaim(t *testing.T) {
 			WHERE id = ?
 		`, uuid.New(), operation.ID).Error
 	}))
-	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.ErrorIs(t, err, ErrPrivateMemoryClaimLost)
 }
 
@@ -490,7 +557,7 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 	require.Equal(t, operation.ID, claim.ID)
 	_, _, err = repo.PlaceLegalHold(ctx, target.MemorySpaceID, "late_hold")
 	require.NoError(t, err)
-	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
 	require.NoError(t, repo.ReleaseClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, "legal_hold"))
 	_, released, err = repo.ReleaseLegalHold(ctx, target.MemorySpaceID)
@@ -505,7 +572,7 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 	claim, err = repo.ClaimNext(ctx, "private-test-worker", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence)
+	completed, err := repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	require.Contains(t, completed.DeletedCounts, "knowledge_ingests")

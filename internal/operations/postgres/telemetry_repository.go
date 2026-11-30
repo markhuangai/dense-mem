@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -42,6 +43,22 @@ const operationalTelemetryRecentRememberAttemptsCTE = `recent_remember_attempts 
 	WHERE created_at >= (SELECT starts_at FROM window_floor)
 )`
 
+// operationalTelemetryWindowKeys are window_bounds' keys in column order.
+var operationalTelemetryWindowKeys = []string{"15m", "30m", "1h", "12h", "1d", "7d", "30d"}
+
+var operationalTelemetryRememberAttemptsQuery = func() string {
+	columns := make([]string, len(operationalTelemetryWindowKeys))
+	for index, key := range operationalTelemetryWindowKeys {
+		columns[index] = fmt.Sprintf(`count(*) FILTER (WHERE attempt.created_at>=(SELECT starts_at FROM window_bounds WHERE window_key='%s'))::double precision`, key)
+	}
+	return `WITH ` + operationalTelemetryWindowedCTEs + `, ` + operationalTelemetryRecentRememberAttemptsCTE + `
+		SELECT attempt.outcome, ` + strings.Join(columns, ", ") + `
+		FROM recent_remember_attempts AS attempt
+		JOIN active_semantic_spaces AS active_space ON active_space.team_id=attempt.team_id
+		AND active_space.space_id=attempt.space_id AND active_space.generation=attempt.space_generation
+		GROUP BY attempt.outcome`
+}()
+
 type TelemetryLifecycleRepository struct {
 	db  *gorm.DB
 	rls storagepostgres.RLSHelper
@@ -59,15 +76,27 @@ func (r *TelemetryLifecycleRepository) ReadOperationalTelemetry(ctx context.Cont
 	}
 	snapshot.RememberAttempts = []operationscontract.WindowedTelemetryCount{}
 
+	// One pass counts every window with FILTER; the rows are unpivoted into
+	// the same (window, outcome) counts the windowed cross join produced.
 	read := func(tx *gorm.DB) error {
-		return scanOperationalTelemetryCounts(ctx, tx, `
-		 WITH `+operationalTelemetryWindowedCTEs+`, `+operationalTelemetryRecentRememberAttemptsCTE+`
-		 SELECT window_bounds.window_key, attempt.outcome, count(*)::double precision
-		 FROM recent_remember_attempts AS attempt
-		 JOIN active_semantic_spaces AS active_space ON active_space.team_id=attempt.team_id
-		 AND active_space.space_id=attempt.space_id AND active_space.generation=attempt.space_generation
-		 CROSS JOIN window_bounds WHERE attempt.created_at>=window_bounds.starts_at
-		 GROUP BY window_bounds.window_key,attempt.outcome`, &snapshot.RememberAttempts)
+		return scanOperationalTelemetryRows(ctx, tx, operationalTelemetryRememberAttemptsQuery, func(rows *sql.Rows) error {
+			var outcome string
+			counts := make([]float64, len(operationalTelemetryWindowKeys))
+			targets := []any{&outcome}
+			for index := range counts {
+				targets = append(targets, &counts[index])
+			}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			for index, count := range counts {
+				if count > 0 {
+					snapshot.RememberAttempts = append(snapshot.RememberAttempts, operationscontract.WindowedTelemetryCount{
+						Window: operationalTelemetryWindowKeys[index], Kind: outcome, Count: count})
+				}
+			}
+			return nil
+		})
 	}
 
 	err = r.rls.WithSystemReadOnlyRepeatableTx(ctx, r.db, read)
@@ -86,15 +115,4 @@ func scanOperationalTelemetryRows(ctx context.Context, tx *gorm.DB, query string
 		}
 	}
 	return rows.Err()
-}
-
-func scanOperationalTelemetryCounts(ctx context.Context, tx *gorm.DB, query string, counts *[]operationscontract.WindowedTelemetryCount) error {
-	return scanOperationalTelemetryRows(ctx, tx, query, func(rows *sql.Rows) error {
-		var value operationscontract.WindowedTelemetryCount
-		if err := rows.Scan(&value.Window, &value.Kind, &value.Count); err != nil {
-			return err
-		}
-		*counts = append(*counts, value)
-		return nil
-	})
 }

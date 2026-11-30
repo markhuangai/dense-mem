@@ -3,12 +3,14 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 )
 
 type privateErasureDestination struct {
@@ -17,8 +19,14 @@ type privateErasureDestination struct {
 	State      domain.MemorySpaceLifecycleState
 }
 
-func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uuid.UUID, legacy *uuid.UUID) ([]privateErasureDestination, error) {
+func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uuid.UUID, legacy *uuid.UUID, lockTimeout time.Duration) ([]privateErasureDestination, error) {
 	if err := tx.WithContext(ctx).Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))`, team.String()).Error; err != nil {
+		return nil, err
+	}
+	// Bound every later lock wait, including deferred constraint checks at
+	// COMMIT. It is set after the team lock so a same-team erasure on another
+	// worker still waits its turn without a limit.
+	if err := tx.WithContext(ctx).Exec(`SELECT set_config('lock_timeout', ?, true)`, fmt.Sprintf("%dms", lockTimeout.Milliseconds())).Error; err != nil {
 		return nil, err
 	}
 	rows, err := tx.Raw(`SELECT id,generation,lifecycle_state FROM memory_spaces
@@ -39,7 +47,7 @@ func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uu
 	return destinations, rows.Err()
 }
 
-func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, operationID uuid.UUID, legacy *uuid.UUID, destinations []privateErasureDestination, ordered []string, tables map[string]*privateMigrationTable) (map[string]int64, error) {
+func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, legacy *uuid.UUID, destinations []privateErasureDestination, ordered []string, tables map[string]*privateMigrationTable, observe privacycontract.ErasureProgressObserver) (map[string]int64, error) {
 	var err error
 	if err := tx.Exec(`CREATE TEMP TABLE private_memory_purge_rows(table_name TEXT NOT NULL,row_key JSONB NOT NULL,space_id UUID NOT NULL,PRIMARY KEY(table_name,row_key)) ON COMMIT DROP`).Error; err != nil {
 		return nil, err
@@ -139,7 +147,12 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 			return nil, fmt.Errorf("%w: dependent destination was not locked", ErrPrivateMemoryManifest)
 		}
 	}
+	if err := checkPrivateErasureDestinationHoldsTx(ctx, tx, space.ID, actual, observe); err != nil {
+		return nil, err
+	}
 	for _, name := range ordered {
+		started := time.Now()
+		var rows int64
 		for _, destination := range destinations {
 			if err := tx.Exec(`SELECT set_config('app.private_erasure_space_id',?,true)`, destination.ID.String()).Error; err != nil {
 				return nil, err
@@ -148,8 +161,10 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 			if result.Error != nil {
 				return nil, fmt.Errorf("purge private lineage %s: %w", name, result.Error)
 			}
-			counts[name] += result.RowsAffected
+			rows += result.RowsAffected
 		}
+		counts[name] += rows
+		reportErasureProgress(observe, privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "lineage", Table: name, Rows: rows, Elapsed: time.Since(started)})
 	}
 	for _, name := range ordered {
 		var remaining int64
@@ -166,9 +181,6 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 	}
 	counts["audit_log"], err = scrubPrivateMemoryLineageAuditTx(ctx, tx, space, originOwner, legacy, destinations)
 	if err != nil {
-		return nil, err
-	}
-	if err := tx.Exec(`SELECT set_config('app.private_erasure_operation_id',?,true)`, operationID.String()).Error; err != nil {
 		return nil, err
 	}
 	for _, destination := range destinations {
@@ -244,4 +256,45 @@ func privateMemoryRetryTombstonesTx(tx *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// checkPrivateErasureDestinationHoldsTx replaces the per-row lineage work of
+// the private_memory_held_deletion trigger for the rows this erasure deletes.
+// For every affected space other than the target, whose lineage ExecuteClaim
+// already locked and checked, it locks the union of the spaces' lineages in
+// one order and then checks legal holds in a separate statement, so the hold
+// check reads a snapshot taken after any lock wait. This is the same set of
+// spaces the trigger checked per deleted row.
+func checkPrivateErasureDestinationHoldsTx(ctx context.Context, tx *gorm.DB, target uuid.UUID, actual []string, observe privacycontract.ErasureProgressObserver) error {
+	started := time.Now()
+	others := make([]string, 0, len(actual))
+	for _, id := range actual {
+		if id != target.String() {
+			others = append(others, id)
+		}
+	}
+	if len(others) > 0 {
+		if err := tx.WithContext(ctx).Exec(`SELECT 1 FROM memory_spaces WHERE id IN (
+			SELECT lineage.space_id FROM unnest(?::uuid[]) AS affected(id)
+			CROSS JOIN LATERAL dense_mem_private_lineage_spaces(affected.id) AS lineage)
+			ORDER BY id FOR KEY SHARE`, pq.Array(others)).Error; err != nil {
+			return err
+		}
+		var held bool
+		if err := tx.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM unnest(?::uuid[]) AS affected(id)
+			WHERE dense_mem_private_space_held(affected.id))`, pq.Array(others)).Row().Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return ErrPrivateMemoryLegalHold
+		}
+	}
+	reportErasureProgress(observe, privacycontract.ErasureProgress{Step: privacycontract.ErasureStepHoldCheck, DestinationCount: len(others), Elapsed: time.Since(started)})
+	return nil
+}
+
+func reportErasureProgress(observe privacycontract.ErasureProgressObserver, progress privacycontract.ErasureProgress) {
+	if observe != nil {
+		observe(progress)
+	}
 }

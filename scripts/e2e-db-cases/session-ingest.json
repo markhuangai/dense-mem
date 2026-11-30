@@ -24,6 +24,13 @@
       "source": "internal/knowledge/postgres/session_commit_integration_test.go"
     },
     {
+      "id": "repository/TestSessionCommitWritesCurrentDocumentsOnce",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestSessionCommitWritesCurrentDocumentsOnce$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/session_commit_integration_test.go"
+    },
+    {
       "id": "repository/TestSessionDiagnosticsRetentionHonorsLegalHold",
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionDiagnosticsRetentionHonorsLegalHold$",

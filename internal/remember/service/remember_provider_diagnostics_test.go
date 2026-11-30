@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/jackc/pgx/v5/pgconn"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/config"
@@ -87,7 +89,11 @@ func TestRememberProcessorCommitsValidatedAssessmentAndResult(t *testing.T) {
 	ledger := &rememberPipelineLedgerStub{
 		rememberFailureLedgerStub: &rememberFailureLedgerStub{},
 		plan:                      &knowledgecontract.InlineEmbeddingPlan{},
-		commitResult:              &knowledgecontract.SynchronousRememberCommitResult{IngestID: "committed", Outcome: "completed", Receipt: mustTestRememberReceipt(t, commitResult)},
+		commitResult: &knowledgecontract.SynchronousRememberCommitResult{IngestID: "committed", Outcome: "completed", Receipt: mustTestRememberReceipt(t, commitResult),
+			SearchDocuments: []knowledgecontract.SearchDocumentResult{
+				{SearchState: string(domain.SearchProjectionCurrent)}, {SearchState: string(domain.SearchProjectionNotRequired)},
+			},
+			SearchDocumentsDuration: 12 * time.Millisecond},
 	}
 	metrics := observability.NewPrometheusMetrics()
 	logger := &rememberProcessorLogCapture{}
@@ -122,12 +128,28 @@ func TestRememberProcessorCommitsValidatedAssessmentAndResult(t *testing.T) {
 		require.GreaterOrEqual(t, attrs["duration_ms"].(int64), int64(0))
 	}
 	require.NotNil(t, phases[1]["assessor_diagnostics"])
+	require.Equal(t, 2, phases[3]["document_count"])
+	require.Equal(t, 1, phases[3]["documents_current"])
+	require.Equal(t, 1, phases[3]["documents_not_required"])
+	require.EqualValues(t, 12, phases[3]["search_documents_ms"])
 	ledger.commitErr = context.DeadlineExceeded
 	ledger.commitResult = nil
 	_, err = processor.ProcessRemember(ctx, input)
 	require.Error(t, err)
 	require.Equal(t, "commit", ledger.failure.Attempt.FailedPhase)
 	require.NotNil(t, ledger.failure.Attempt.AssessorDiagnostics)
+	ledger.commitErr = &pgconn.PgError{Code: "55P03", Message: "private lock detail"}
+	_, err = processor.ProcessRemember(ctx, input)
+	require.Error(t, err)
+	var failure map[string]any
+	for index, message := range logger.errors {
+		if message == "remember_processing_failed" {
+			failure = logger.errorAttrs[index]
+		}
+	}
+	require.NotNil(t, failure)
+	require.Equal(t, "commit", failure["failed_phase"])
+	require.Equal(t, "55P03", failure["db_sqlstate"])
 
 }
 

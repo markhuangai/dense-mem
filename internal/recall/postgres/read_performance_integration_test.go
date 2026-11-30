@@ -243,7 +243,8 @@ func TestRecallReadBenchmarkCountsTransactionStatements(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, value)
 	counts := counters.snapshot()
-	require.Equal(t, int64(5), counts.statements)
+	// One set_config setup statement plus the query (W1 of #874).
+	require.Equal(t, int64(2), counts.statements)
 	require.Equal(t, int64(1), counts.transactions)
 	require.Equal(t, int64(1), counts.commits)
 	require.Zero(t, counts.rollbacks)
@@ -317,11 +318,15 @@ func TestRecallReadPerformanceMetricsCountMultiSpaceStagesOnce(t *testing.T) {
 		observability.ReadStageTotal: 2, observability.ReadStageFullText: 2,
 		observability.ReadStageFusion: 2, observability.ReadStageHydration: 2,
 		observability.ReadStageSelection: 2, observability.ReadStageConflicts: 2,
+		observability.ReadStageSearchState:      2,
 		observability.ReadStageTransactionSetup: 6,
 	}, stageCounts)
 	require.Equal(t, 2, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageFullText))
-	require.Equal(t, 24, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageTransactionSetup))
-	require.Equal(t, 2, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageTotal))
+	// Six transactions, one set_config statement each (W1 of #874).
+	require.Equal(t, 6, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageTransactionSetup))
+	// The search-state query moved from the Total stage to its own stage (W2 of #874).
+	require.Equal(t, 0, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageTotal))
+	require.Equal(t, 2, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageSearchState))
 	require.Equal(t, 3, metrics.ReadSQLStatementCount(observability.ReadOperationSearchContract, observability.ReadStageContract))
 }
 

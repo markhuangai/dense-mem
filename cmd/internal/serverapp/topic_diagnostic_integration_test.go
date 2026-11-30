@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,7 +120,8 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 					_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(body)}}}})
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{"canary":"malformed assessment ` + secret + `"}`}}}})
+				// A multi-MiB malformed answer exercises packed payload capture.
+				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{"canary":"malformed assessment ` + secret + ` ` + strings.Repeat("payload", 2<<20/7) + `"}`}}}})
 			}))
 			defer upstream.Close()
 			protector := observability.NewCredentialProtector(secret)
@@ -203,6 +205,7 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			require.NoError(t, err)
 			if mode == "invalid_response" {
 				require.Contains(t, string(encoded), "malformed assessment")
+				assertPackedResponsePayloads(t, page.Items)
 			}
 			if mode == "repair_exhausted" {
 				require.Contains(t, string(encoded), "validation_errors")
@@ -225,5 +228,46 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 			require.NoError(t, err)
 			require.Zero(t, other.Total)
 		})
+	}
+}
+
+// assertPackedResponsePayloads reassembles every captured multi-MiB response
+// from its packed records: the bytes match the recorded digest and size, and
+// far fewer records were written than 2 KiB chunks would need.
+func assertPackedResponsePayloads(t *testing.T, items []domain.OperationLog) {
+	t.Helper()
+	type part struct {
+		index, count, original int
+		body, digest           string
+	}
+	byExchange := map[string][]part{}
+	for _, item := range items {
+		encoded, err := json.Marshal(item.Attrs)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(encoded), observability.MaxOperationMetadataBytes)
+		if item.Attrs["direction"] != "response" {
+			continue
+		}
+		chunk, ok := item.Attrs["payload_chunk"].(map[string]any)
+		require.True(t, ok)
+		key := fmt.Sprint(item.Attrs["exchange"])
+		byExchange[key] = append(byExchange[key], part{index: int(chunk["index"].(float64)), count: int(chunk["count"].(float64)),
+			original: int(chunk["original_bytes"].(float64)), body: chunk["body"].(string), digest: chunk["sha256"].(string)})
+	}
+	require.NotEmpty(t, byExchange)
+	for exchange, parts := range byExchange {
+		slices.SortFunc(parts, func(left, right part) int { return left.index - right.index })
+		var body strings.Builder
+		for index, piece := range parts {
+			require.Equal(t, index, piece.index, exchange)
+			require.Equal(t, len(parts), piece.count, exchange)
+			require.Equal(t, parts[0].digest, piece.digest, exchange)
+			body.WriteString(piece.body)
+		}
+		require.GreaterOrEqual(t, body.Len(), 2<<20, "exchange %s must carry the multi-MiB response", exchange)
+		require.Equal(t, parts[0].original, body.Len(), exchange)
+		digest := sha256.Sum256([]byte(body.String()))
+		require.Equal(t, hex.EncodeToString(digest[:]), parts[0].digest, exchange)
+		require.Less(t, len(parts), body.Len()/2048/4, "exchange %s must pack its 2 KiB chunks", exchange)
 	}
 }
