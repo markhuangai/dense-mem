@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ControlApi } from "./api";
+import { collectAllPages } from "./http";
 
 describe("ControlApi", () => {
   beforeEach(() => {
@@ -166,4 +167,49 @@ describe("ControlApi", () => {
 
 
 
+});
+
+describe("collectAllPages", () => {
+  const item = (index: number) => ({ id: `item-${index}` });
+
+  it("walks every page to the reported total", async () => {
+    const items = Array.from({ length: 205 }, (_, index) => item(index));
+    const loadPage = vi.fn(async (limit: number, offset: number) => ({
+      data: items.slice(offset, offset + limit),
+      pagination: { limit, offset, total: items.length },
+    }));
+    const page = await collectAllPages(loadPage);
+    expect(loadPage.mock.calls).toEqual([[100, 0], [100, 100], [100, 200]]);
+    expect(page.data).toEqual(items);
+    expect(page.pagination.total).toBe(205);
+  });
+
+  it("keeps one row per ID when a row shifts into the next page", async () => {
+    const loadPage = vi.fn(async (limit: number, offset: number) => ({
+      data: offset === 0 ? [item(1), item(2)] : [item(2), item(3)],
+      pagination: { limit, offset, total: 4 },
+    }));
+    const page = await collectAllPages(loadPage);
+    expect(page.data.map((value) => value.id)).toEqual(["item-1", "item-2", "item-3"]);
+  });
+
+  it("stops on an empty page even when the total says more remain", async () => {
+    const loadPage = vi.fn(async (limit: number, offset: number) => ({
+      data: offset === 0 ? [item(1)] : [],
+      pagination: { limit, offset, total: 50 },
+    }));
+    const page = await collectAllPages(loadPage);
+    expect(loadPage).toHaveBeenCalledTimes(2);
+    expect(page.data).toEqual([item(1)]);
+  });
+
+  it("stops before the next page once aborted", async () => {
+    const controller = new AbortController();
+    const loadPage = vi.fn(async (limit: number, offset: number) => {
+      controller.abort();
+      return { data: [item(offset)], pagination: { limit, offset, total: 500 } };
+    });
+    await expect(collectAllPages(loadPage, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(loadPage).toHaveBeenCalledTimes(1);
+  });
 });

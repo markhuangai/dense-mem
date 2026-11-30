@@ -1,5 +1,5 @@
 import type { MemoryAccess } from "../credentialPermissions";
-import { ApiError, requestJson } from "../http";
+import { ApiError, collectAllPages, requestJson } from "../http";
 import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
 export { ApiError } from "../http";
 
@@ -404,8 +404,8 @@ export class UserApi {
     return payload.data;
   }
 
-  listTeamCredentials(): Promise<Page<UserCredential>> {
-    return this.request<Page<UserCredential>>("/ui/api/team/credentials");
+  listTeamCredentials(signal?: AbortSignal): Promise<Page<UserCredential>> {
+    return collectAllPages((limit, offset) => this.request<Page<UserCredential>>(`/ui/api/team/credentials?limit=${limit}&offset=${offset}`, { signal }), signal);
   }
 
   async createTeamCredential(input: CreateCredentialInput): Promise<CreatedCredential> {

@@ -75,7 +75,7 @@ describe("coverage contracts", () => {
   });
 
   it("covers the ControlApi request surface and encoded filters", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: {}, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ data: String(input).includes("/credentials?") ? [] : {}, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const api = new ControlApi("token", "/control/api");
     await api.session(); await api.listTeams(); await api.createTeam({ name: "x", description: "" }); await api.updateTeam("team/a", { name: "x", description: "" }); await api.deleteTeam("team/a");
@@ -91,7 +91,7 @@ describe("coverage contracts", () => {
   it("covers UserApi authentication modes, recall normalization, and request builders", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : {};
+      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
       return new Response(JSON.stringify({ data, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -173,7 +173,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Add ban" }));
     await waitFor(() => expect(api.createSecurityBan).toHaveBeenCalled());
     await user.click(screen.getByLabelText("Include expired"));
-    await waitFor(() => expect(api.listSecurityBans).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(api.listSecurityBans).toHaveBeenLastCalledWith(true, 20, 0));
     await user.click(screen.getByRole("button", { name: "Clear IP ban and reset strikes for 192.0.2.1" }));
     await waitFor(() => expect(api.deleteSecurityBan).toHaveBeenCalledWith("192.0.2.1"));
   });

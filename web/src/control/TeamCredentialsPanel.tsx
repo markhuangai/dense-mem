@@ -4,7 +4,7 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from ".
 import { Input } from "../ui/primitives/input";
 import { Button } from "../ui/primitives/button";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { ControlApi, CreatedCredential, Credential, CredentialRole, Team } from "../api";
 import { CredentialPermissionCheckboxes, MemoryAccessSummary, normalizeCredentialScopes } from "../credentialPermissions";
@@ -14,6 +14,7 @@ import { credentialRoleLabel, displayKeySuffix, formatDate, readError } from "./
 export function TeamCredentialsPanel({ api, team, embedded = false }: { api: ControlApi; team: Team; embedded?: boolean }) {
   const confirm = useConfirmation();
   const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [total, setTotal] = useState(0);
   const [createdCredential, setCreatedCredential] = useState<CreatedCredential | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -23,23 +24,31 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
   const [updatingScopesCredentialId, setUpdatingScopesCredentialId] = useState("");
   const [rotatingCredentialId, setRotatingCredentialId] = useState("");
 
-  async function loadCredentials() {
+  const loadRequest = useRef(0);
+  const loadCredentials = useCallback(async () => {
+    const request = ++loadRequest.current;
     setLoading(true);
     setError("");
     try {
       const page = await api.listTeamCredentials(team.id);
+      if (request !== loadRequest.current) return;
       setCredentials(page.data);
+      setTotal(page.pagination.total);
     } catch (err) {
-      setError(readError(err));
+      if (request === loadRequest.current) setError(readError(err));
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
-  }
+  }, [api, team.id]);
 
+  // Kept apart from the load, so a reload never hides a one-time key.
   useEffect(() => {
     setCreatedCredential(null);
-    void loadCredentials();
   }, [team.id]);
+
+  useEffect(() => {
+    void loadCredentials();
+  }, [loadCredentials]);
 
   async function updateCredentialName(credentialId: string, name: string) {
     const trimmedName = name.trim();
@@ -130,7 +139,7 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
 
   return (
     <section className={embedded ? "team-embedded-panel" : "surface"}>
-      <SectionHeading title="Credentials" meta={credentials.length} />
+      <SectionHeading title="Credentials" meta={total} />
       {createdCredential && <CreatedCredentialNotice createdCredential={createdCredential} onDismiss={() => setCreatedCredential(null)} />}
       {error && <div className="banner error" role="alert">{error}</div>}
       <CredentialCreateForm

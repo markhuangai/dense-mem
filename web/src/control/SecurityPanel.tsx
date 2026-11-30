@@ -5,17 +5,21 @@ import { Label } from "../ui/primitives/label";
 import { Input } from "../ui/primitives/input";
 import { Checkbox } from "../ui/primitives/checkbox";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
-import { FormEvent, Fragment, useEffect, useState } from "react";
+import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Ban, RefreshCw, Trash2 } from "lucide-react";
 import { ControlApi, SecurityBan, SecuritySettings, SecurityRequestSnapshot } from "../api";
 import { ResponsiveInspector, useCompactWorkspace } from "../ui/inspector";
 import { FieldRow, LoadingState, SectionHeading, SummaryCard } from "../ui/components";
 import { formatDate, readError } from "./utils";
 
+const BAN_PAGE_SIZE = 20;
+
 export function SecurityPanel({ api }: { api: ControlApi }) {
   const confirm = useConfirmation();
   const [settings, setSettings] = useState<SecuritySettings | null>(null);
   const [bans, setBans] = useState<SecurityBan[]>([]);
+  const [banTotal, setBanTotal] = useState(0);
+  const [banOffset, setBanOffset] = useState(0);
   const [includeExpired, setIncludeExpired] = useState(false);
   const [ip, setIp] = useState("");
   const [reason, setReason] = useState("");
@@ -25,26 +29,44 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
 
   useUnsavedChanges(Boolean(ip || reason || expiresAt));
 
-  async function loadSecurity(nextIncludeExpired = includeExpired) {
+  const banRequest = useRef(0);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      setSettings(await api.getSecuritySettings());
+    } catch (err) {
+      setError(readError(err));
+    }
+  }, [api]);
+
+  // The last response wins only if no newer request started, so a quick
+  // toggle or page change cannot show a list that contradicts the controls.
+  const loadBans = useCallback(async (nextIncludeExpired: boolean, offset: number) => {
+    const request = ++banRequest.current;
     setBusy(true);
     setError("");
     try {
-      const [nextSettings, page] = await Promise.all([
-        api.getSecuritySettings(),
-        api.listSecurityBans(nextIncludeExpired),
-      ]);
-      setSettings(nextSettings);
+      let page = await api.listSecurityBans(nextIncludeExpired, BAN_PAGE_SIZE, offset);
+      if (page.data.length === 0 && offset > 0 && page.pagination.total > 0) {
+        // Clearing the only row of the last page steps back to the new last page.
+        offset = Math.floor((page.pagination.total - 1) / BAN_PAGE_SIZE) * BAN_PAGE_SIZE;
+        page = await api.listSecurityBans(nextIncludeExpired, BAN_PAGE_SIZE, offset);
+      }
+      if (request !== banRequest.current) return;
       setBans(page.data);
+      setBanTotal(page.pagination.total);
+      setBanOffset(offset);
     } catch (err) {
-      setError(readError(err));
+      if (request === banRequest.current) setError(readError(err));
     } finally {
-      setBusy(false);
+      if (request === banRequest.current) setBusy(false);
     }
-  }
+  }, [api]);
 
   useEffect(() => {
-    void loadSecurity();
-  }, []);
+    void loadSettings();
+    void loadBans(false, 0);
+  }, [loadSettings, loadBans]);
 
   async function createBan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -63,7 +85,7 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
       setIp("");
       setReason("");
       setExpiresAt("");
-      await loadSecurity();
+      await loadBans(includeExpired, 0);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -79,7 +101,7 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
     setError("");
     try {
       await api.deleteSecurityBan(ipAddress);
-      await loadSecurity();
+      await loadBans(includeExpired, banOffset);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -93,7 +115,7 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
         title="IP Bans"
         subtitle="Review failed-auth bans, add manual bans, and clear strikes."
         actions={(
-          <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh security" onClick={() => void loadSecurity()} disabled={busy}>
+          <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh security" onClick={() => { void loadSettings(); void loadBans(includeExpired, banOffset); }} disabled={busy}>
             <RefreshCw size={16} aria-hidden="true" />
           </Button>
         )}
@@ -132,7 +154,7 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
       <div className="list-toolbar">
         <div>
           <h3>Ban list</h3>
-          <span>{bans.length} IPs</span>
+          <span>{banTotal} IPs</span>
         </div>
         <Label className="check-row include-row" htmlFor="include-expired">
           <Checkbox
@@ -140,13 +162,26 @@ export function SecurityPanel({ api }: { api: ControlApi }) {
             checked={includeExpired}
             onCheckedChange={(event) => {
               setIncludeExpired((event === true));
-              void loadSecurity((event === true));
+              void loadBans((event === true), 0);
             }}
           />
           Include expired
         </Label>
       </div>
       <SecurityBanTable bans={bans} busy={busy} onDelete={(ipAddress) => void deleteBan(ipAddress)} />
+      {banTotal > 0 && (
+        <div className="pagination-bar" aria-label="IP ban page navigation">
+          <span className="form-meta">{banOffset + 1}-{banOffset + bans.length} of {banTotal}</span>
+          <Button variant="outline" className="ghost-button" type="button" disabled={busy || banOffset === 0}
+            onClick={() => void loadBans(includeExpired, Math.max(0, banOffset - BAN_PAGE_SIZE))}>
+            Previous
+          </Button>
+          <Button variant="outline" className="ghost-button" type="button" disabled={busy || banOffset + BAN_PAGE_SIZE >= banTotal}
+            onClick={() => void loadBans(includeExpired, banOffset + BAN_PAGE_SIZE)}>
+            Next
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

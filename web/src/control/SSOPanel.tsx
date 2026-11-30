@@ -184,6 +184,8 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     <Tabs value={activeTab} onValueChange={setActiveTab} className="panel-tabs">
       <SectionHeading title="Identity & access" subtitle={selectedProvider ? `Provider: ${selectedProvider.name}` : "Manage sign-in providers, group mappings, and directory provisioning."} />
       <TabsList aria-label="Identity and access sections"><TabsTrigger value="providers">Providers</TabsTrigger><TabsTrigger value="mappings">Mappings</TabsTrigger><TabsTrigger value="directory">Directory provisioning</TabsTrigger><TabsTrigger value="oauth">OAuth connections</TabsTrigger></TabsList>
+      {/* Shown above the tabs so provider and mapping errors stay visible on every tab. */}
+      {error && <div className="banner error" role="alert">{error}</div>}
       <TabsContent value="providers" forceMount hidden={activeTab !== "providers"}><section className="surface">
         <SectionHeading
           title="SSO providers"
@@ -207,7 +209,6 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
             </div>
           )}
         />
-        {error && <div className="banner error" role="alert">{error}</div>}
         <div className="table-wrap sso-provider-table-wrap">
           <Table className="data-table">
             <TableHeader>
@@ -484,16 +485,16 @@ function SSOProviderForm({
       </fieldset>
       <fieldset className="setting-group"><legend>Claims and groups</legend>
       <FieldRow label="Scopes" htmlFor="sso-scopes">
-        <Input id="sso-scopes" value={draft.scopes.join(", ")} onChange={(event) => onChange({ ...draft, scopes: splitList(event.target.value) })} />
+        <ListInput id="sso-scopes" value={draft.scopes} onChange={(scopes) => onChange({ ...draft, scopes })} />
       </FieldRow>
       <FieldRow label="Group claims" htmlFor="sso-group-claims">
-        <Input id="sso-group-claims" value={draft.group_claims.join(", ")} onChange={(event) => onChange({ ...draft, group_claims: splitList(event.target.value) })} />
+        <ListInput id="sso-group-claims" value={draft.group_claims} onChange={(group_claims) => onChange({ ...draft, group_claims })} />
       </FieldRow>
       <FieldRow label="Groups endpoint" htmlFor="sso-groups-endpoint">
         <Input id="sso-groups-endpoint" value={draft.groups_endpoint} onChange={(event) => onChange({ ...draft, groups_endpoint: event.target.value })} />
       </FieldRow>
 		<FieldRow label="Groups scopes" htmlFor="sso-groups-scopes">
-    <Input id="sso-groups-scopes" value={draft.groups_scopes.join(", ")} onChange={(event) => onChange({ ...draft, groups_scopes: splitList(event.target.value) })} />
+    <ListInput id="sso-groups-scopes" value={draft.groups_scopes} onChange={(groups_scopes) => onChange({ ...draft, groups_scopes })} />
   </FieldRow>
 		</fieldset>
 		<fieldset className="oauth-provider-config setting-group">
@@ -503,7 +504,7 @@ function SSOProviderForm({
 				<Switch id="sso-oauth-enabled" checked={protectedResource.enabled} onCheckedChange={(event) => updateProtectedResource({ enabled: (event === true) })} />
 			</Label>
 			<FieldRow label="Allowed audiences" htmlFor="sso-oauth-audiences">
-     <Input id="sso-oauth-audiences" value={protectedResource.audiences.join(", ")} onChange={(event) => updateProtectedResource({ audiences: splitList(event.target.value) })} placeholder="api://dense-mem" />
+     <ListInput id="sso-oauth-audiences" value={protectedResource.audiences} onChange={(audiences) => updateProtectedResource({ audiences })} placeholder="api://dense-mem" />
    </FieldRow>
 			<FieldRow label="JWKS source" htmlFor="sso-oauth-jwks-source">
      <NativeSelect id="sso-oauth-jwks-source" value={protectedResource.jwks_source} onChange={(event) => updateProtectedResource({ jwks_source: event.target.value as "discovery" | "static", jwks_uri: event.target.value === "discovery" ? "" : protectedResource.jwks_uri })}>
@@ -515,7 +516,7 @@ function SSOProviderForm({
      <Input id="sso-oauth-jwks-uri" value={protectedResource.jwks_uri} disabled={protectedResource.jwks_source === "discovery"} onChange={(event) => updateProtectedResource({ jwks_uri: event.target.value })} placeholder="https://idp.example.com/.well-known/jwks.json" />
    </FieldRow>
 			<FieldRow label="Signature algorithms" htmlFor="sso-oauth-algorithms">
-     <Input id="sso-oauth-algorithms" value={protectedResource.algorithms.join(", ")} onChange={(event) => updateProtectedResource({ algorithms: splitList(event.target.value) })} />
+     <ListInput id="sso-oauth-algorithms" value={protectedResource.algorithms} onChange={(algorithms) => updateProtectedResource({ algorithms })} />
    </FieldRow>
 			<FieldRow label="Scope claim" htmlFor="sso-oauth-scope-claim">
      <Input id="sso-oauth-scope-claim" value={protectedResource.scope_claim} onChange={(event) => updateProtectedResource({ scope_claim: event.target.value })} placeholder="scope or scp" />
@@ -726,6 +727,19 @@ function emptyMappingInput(teamId: string): SSOGroupMappingInput {
     role: "member",
     enabled: true,
   };
+}
+
+// ListInput keeps the typed text, including a trailing comma, for display while
+// the parent receives the parsed list on every change. It shows the parent's
+// list again whenever that list no longer matches the typed text.
+function ListInput({ id, value, onChange, placeholder }: { id: string; value: string[]; onChange: (next: string[]) => void; placeholder?: string }) {
+  const [text, setText] = useState(() => value.join(", "));
+  const display = sameList(splitList(text), value) ? text : value.join(", ");
+  return <Input id={id} value={display} placeholder={placeholder} onChange={(event) => { setText(event.target.value); onChange(splitList(event.target.value)); }} />;
+}
+
+function sameList(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 function splitList(value: string): string[] {

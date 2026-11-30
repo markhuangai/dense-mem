@@ -643,7 +643,7 @@ function mockUserFetch(session: UserSession, credentials: UserCredential[] = [],
       currentTeam = { ...currentTeam, name: body.name ?? currentTeam.name, description: body.description ?? currentTeam.description, config: body.config ?? currentTeam.config };
       return jsonResponse({ data: currentTeam });
     }
-    if (url === "/ui/api/team/credentials" && method === "GET") {
+    if (url.split("?")[0] === "/ui/api/team/credentials" && method === "GET") {
       return jsonResponse({ data: currentCredentials, pagination: { limit: 20, offset: 0, total: currentCredentials.length } });
     }
     if (url === "/ui/api/team/credentials" && method === "POST") {

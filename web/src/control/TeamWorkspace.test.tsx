@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi } from "../api";
-import { jsonResponse, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
+import { jsonResponse, keyA, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
 import { TeamOverviewPanel } from "./TeamWorkspace";
 
 function renderOverview() {
@@ -86,5 +86,28 @@ describe("Team overview telemetry", () => {
     await act(async () => finishPrevious(jsonResponse({ message: "late error" }, 503)));
     expect(telemetryRegion().getByRole("group", { name: "HTTP requests samples" })).toBeVisible();
     expect(telemetryRegion().queryByText("Telemetry unavailable")).not.toBeInTheDocument();
+  });
+});
+
+describe("Team overview credentials", () => {
+  it("shows credentials as unavailable, not zero, when the load fails", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const initialFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => new URL(String(input), location.origin).pathname.endsWith("/credentials")
+      ? Promise.resolve(jsonResponse({ message: "credentials unavailable" }, 503))
+      : initialFetch(input, init));
+    renderOverview();
+    const summary = within(screen.getByRole("generic", { name: "Summary" }));
+    expect(await summary.findByText("Credentials unavailable")).toBeVisible();
+    expect(summary.queryByText("0 managers")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Recent credential changes" })).getByText("Credentials unavailable")).toBeVisible();
+  });
+
+  it("counts every credential page", async () => {
+    const keys = Array.from({ length: 21 }, (_, index) => ({ ...keyA(), id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, name: `Key ${index + 1}` }));
+    mockPortalFetch({ teams: [profileA], keys });
+    renderOverview();
+    const summary = within(screen.getByRole("generic", { name: "Summary" }));
+    expect(await summary.findByText("21")).toBeVisible();
   });
 });

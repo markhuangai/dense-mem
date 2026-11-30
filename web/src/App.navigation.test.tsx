@@ -132,7 +132,7 @@ it("keeps the current team's edits when a filtered workspace switch is cancelled
   await user.type(await screen.findByLabelText("Name", { exact: true }), " edited");
   await user.click(screen.getByRole("button", { name: "Choose team" }));
   await user.type(screen.getByRole("textbox", { name: "Find a team" }), "unmatched");
-  expect(screen.getByText("No matching loaded teams.")).toBeInTheDocument();
+  expect(screen.getByText("No matching teams.")).toBeInTheDocument();
   await user.clear(screen.getByRole("textbox", { name: "Find a team" }));
   await user.type(screen.getByRole("textbox", { name: "Find a team" }), "research");
   await user.click(screen.getByRole("button", { name: "Research" }));
@@ -148,9 +148,9 @@ it("keeps the current team's edits when a filtered workspace switch is cancelled
   expect(screen.queryByRole("textbox", { name: "Find a team" })).not.toBeInTheDocument();
 });
 
-it("loads the next team page from the workspace picker before selecting an unloaded team", async () => {
+it("selects a 21st team from the workspace picker without loading more", async () => {
   const research = { ...profileA, id: "22222222-2222-4222-8222-222222222222", name: "Research" };
-  const teams = [profileA, ...Array.from({ length: 19 }, (_, index) => ({
+  const teams = [profileA, ...Array.from({ length: 119 }, (_, index) => ({
     ...profileA, id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, name: `Team ${index + 1}`,
   })), research];
   const fetchMock = mockPortalFetch({ teams, keys: [] });
@@ -158,16 +158,15 @@ it("loads the next team page from the workspace picker before selecting an unloa
   render(<App />);
   await screen.findByRole("button", { name: /Default/ });
   await user.click(screen.getByRole("button", { name: "Choose team" }));
+  expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Load more teams" })).not.toBeInTheDocument();
   await user.type(screen.getByRole("textbox", { name: "Find a team" }), "Research");
-  expect(screen.getByText("No matching loaded teams.")).toBeInTheDocument();
-  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Load more teams" }));
   await user.click(await screen.findByRole("button", { name: "Research" }));
   await waitFor(() => expect(screen.getByLabelText("Current workspace")).toHaveTextContent("Research"));
   expect(new URLSearchParams(location.search).get("team_id")).toBe(research.id);
-  expect(fetchMock.mock.calls.some(([url]) => {
-    const parsed = new URL(String(url), location.origin);
-    return parsed.pathname === "/control/api/teams" && parsed.searchParams.get("offset") === "20";
-  })).toBe(true);
+  const teamPages = fetchMock.mock.calls.map(([url]) => new URL(String(url), location.origin))
+    .filter((parsed) => parsed.pathname === "/control/api/teams")
+    .map((parsed) => `${parsed.searchParams.get("limit")}:${parsed.searchParams.get("offset")}`);
+  expect(teamPages).toEqual(["100:0", "100:100"]);
 });
 
 it.each(["unchanged", "changed", "failed"])("discards a confirmed Control team draft before a %s refresh", async (outcome) => {

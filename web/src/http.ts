@@ -95,6 +95,33 @@ export async function requestBytes(url: string, options: JsonRequestOptions = {}
   return body;
 }
 
+export type PagedList<T> = {
+  data: T[];
+  pagination: { limit: number; offset: number; total: number };
+};
+
+const COLLECT_PAGE_SIZE = 100;
+
+// collectAllPages walks a paged list endpoint to its end, so a caller never
+// presents the first page as the whole list.
+export async function collectAllPages<T extends { id: string }>(
+  loadPage: (limit: number, offset: number) => Promise<PagedList<T>>,
+  signal?: AbortSignal,
+): Promise<PagedList<T>> {
+  const byID = new Map<string, T>();
+  let offset = 0;
+  let total = 0;
+  for (;;) {
+    signal?.throwIfAborted();
+    const page = await loadPage(COLLECT_PAGE_SIZE, offset);
+    total = page.pagination.total;
+    for (const item of page.data) byID.set(item.id, item);
+    offset = page.pagination.offset + page.data.length;
+    if (page.data.length === 0 || offset >= total) break;
+  }
+  return { data: [...byID.values()], pagination: { limit: COLLECT_PAGE_SIZE, offset: 0, total } };
+}
+
 export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }

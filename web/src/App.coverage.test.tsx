@@ -23,7 +23,7 @@ describe("App coverage additions", () => {
       const url = String(input);
       if (url === "/control/auth/providers") return jsonResponse({ data: [] });
       if (url.endsWith("/session")) return jsonResponse({ data: { authenticated: true } });
-      if (url.endsWith("/teams") && (init?.method ?? "GET") === "GET") return jsonResponse(page([]));
+      if (new URL(url, location.origin).pathname.endsWith("/teams") && (init?.method ?? "GET") === "GET") return jsonResponse(page([]));
       if (url === "/control/auth/logout") return jsonResponse({});
       return jsonResponse({ data: {} });
     });
@@ -76,7 +76,7 @@ describe("App coverage additions", () => {
       const url = String(input);
       const method = init?.method ?? "GET";
       if (url.endsWith("/session")) return jsonResponse({ data: { authenticated: true } });
-      if (url.endsWith("/teams") && method === "GET") return jsonResponse(page([profileA]));
+      if (new URL(url, location.origin).pathname.endsWith("/teams") && method === "GET") return jsonResponse(page([profileA]));
       if (url.endsWith("/teams") && method === "POST") return jsonResponse({ message: "team create failed" }, 500);
       if (url.includes("/credentials") && method === "GET") return jsonResponse(page([]));
       if (url.includes("/metrics")) return jsonResponse({ data: metricsSnapshot });

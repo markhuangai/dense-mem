@@ -437,8 +437,8 @@ function DirectoryPreviewTable({ candidates, teams, onAdopt }: { candidates: Dir
       <Table className="data-table">
         <TableHeader><TableRow><TableHead>Group</TableHead><TableHead>Team</TableHead><TableHead>Access</TableHead><TableHead>Binding</TableHead><TableHead className="actions-cell">Actions</TableHead></TableRow></TableHeader>
         <TableBody>{candidates.map((candidate) => {
-          const team = teams.find((item) => item.name === candidate.team_name);
-          const canAdopt = candidate.binding_origin === "directory_created" && Boolean(team);
+          // Gate on the same team ID the adopt action uses; names are not unique.
+          const canAdopt = candidate.binding_origin === "directory_created" && teams.some((item) => item.id === candidate.team_id);
           return (
             <TableRow key={candidate.group_id}>
               <TableCell>{candidate.display_name}</TableCell>

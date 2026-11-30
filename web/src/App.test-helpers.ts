@@ -370,8 +370,10 @@ export function mockPortalFetch({
     if (url.endsWith("/security/settings") && method === "PATCH") {
       return jsonResponse({ data: { ...securitySettings, ...JSON.parse(String(init?.body)) } });
     }
-    if (url.includes("/security/bans") && method === "GET") {
-      return jsonResponse(page(currentBans));
+    if (parsedUrl.pathname.endsWith("/security/bans") && method === "GET") {
+      const limit = Number(parsedUrl.searchParams.get("limit") ?? "20");
+      const offset = Number(parsedUrl.searchParams.get("offset") ?? "0");
+      return jsonResponse({ data: currentBans.slice(offset, offset + limit), pagination: { limit, offset, total: currentBans.length } });
     }
     if (url.endsWith("/security/bans") && method === "POST") {
       const body = JSON.parse(String(init?.body));

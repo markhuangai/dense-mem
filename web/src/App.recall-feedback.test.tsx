@@ -243,7 +243,7 @@ function mockPortalFetch() {
         pagination: { limit, offset, total: filtered.length },
       });
     }
-    if (url.endsWith("/teams") && method === "GET") {
+    if (new URL(url, location.origin).pathname.endsWith("/teams") && method === "GET") {
       return jsonResponse(page([team]));
     }
     if (url.includes("/credentials") && method === "GET") {
