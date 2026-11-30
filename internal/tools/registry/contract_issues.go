@@ -90,7 +90,7 @@ func ValidateContractInputIssues(tool Tool, args map[string]any, scopes []string
 				if err := validateRecall(args); err != nil {
 					collector.add("", classifyContractIssue(err.Error()), err.Error())
 				}
-			case ToolRetractEvidence, ToolExportMemoryPack:
+			case ToolRetractEvidence:
 				field := "evidence_ids"
 				if err := validateUniqueStringArray(args, field); err != nil {
 					collector.add("/"+jsonPointerToken(field), classifyContractIssue(err.Error()), err.Error())

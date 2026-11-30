@@ -49,7 +49,6 @@ async def test_evidence_only_sdk_discovery_and_every_method_preserve_payload_and
         "ingest_session",
         "recall_memory",
         "trace_memory",
-        "export_memory_pack",
     }
     response = {
         "processing_state": "completed",
@@ -80,12 +79,11 @@ async def test_evidence_only_sdk_discovery_and_every_method_preserve_payload_and
         client.ingest_session,
         client.recall_memory,
         client.trace_memory,
-        client.export_memory_pack,
     ):
         assert await method(request) == response
     assert all(args == original for _, args in state["calls"])
     assert request == original
-    assert len(state["calls"]) == 5
+    assert len(state["calls"]) == 4
     assert all(auth == b"Bearer static-secret" for auth, _ in state["requests"])
 
 

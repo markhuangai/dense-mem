@@ -136,31 +136,6 @@
     }
   },
   {
-    "name": "valid memory pack export",
-    "tool": "export_memory_pack",
-    "scopes": [
-      "read"
-    ],
-    "valid": true,
-    "input": {
-      "name": "release-workflow",
-      "description": "Reusable release Evidence",
-      "include_evidence": true,
-      "evidence_ids": [
-        "00000000-0000-0000-0000-000000000001"
-      ]
-    },
-    "output": {
-      "artifact_json": "{\"format\":\"dense-mem.memory-pack.v3.0\",\"evidence\":[]}",
-      "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "filename": "release-workflow.json",
-      "counts": {
-        "evidence": 1
-      },
-      "omissions": []
-    }
-  },
-  {
     "name": "unknown lifecycle field",
     "tool": "remember",
     "scopes": [

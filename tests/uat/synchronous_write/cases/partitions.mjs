@@ -44,9 +44,6 @@ export async function run({ rpc, rawRPC, runStep }) {
     const bounded = (await rpc("tools/call", { name: "trace_memory", arguments: { evidence_id: result.evidence[1].evidence_id, max_fragment_content_runes: 32 } })).structuredContent;
     assert.equal(bounded.evidence.content_truncated, true);
     assert(bounded.truncated && bounded.omissions.length > 0);
-    const exported = (await rpc("tools/call", { name: "export_memory_pack", arguments: { name: "partition source", include_evidence: true, evidence_ids: result.evidence.map((item) => item.evidence_id) } })).structuredContent;
-    const artifact = JSON.parse(exported.artifact_json);
-    assert(artifact.evidence.some((item) => item.content.endsWith(suffix)));
     const replay = await progressCall({ apiKey, args: receipt.args, token: "0" });
     assert.deepEqual(replay.terminal.result.structuredContent.evidence, result.evidence);
     assert.equal(replay.progress.at(-1).params.message, "Returning saved result");

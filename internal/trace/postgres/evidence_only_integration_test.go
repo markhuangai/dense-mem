@@ -4,22 +4,17 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -29,37 +24,26 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestEvidenceOnlyPostgresMemoryPackMaximumOmissionCardinality(t *testing.T) {
+func TestEvidenceOnlyPostgresTraceDefaultEventBudgetReportsOmissions(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 	ctx := t.Context()
-	team := createLedgerTeam(t, admin, rls, "maximum-evidence-export")
-	owner := createLedgerProfile(t, admin, rls, team, "export owner")
+	team := createLedgerTeam(t, admin, rls, "default-trace-budget")
+	owner := createLedgerProfile(t, admin, rls, team, "trace owner")
 	store := knowledge.NewStore(app, rls)
-	ids := make([]string, 0, 500)
-	var originalIngest string
-	for batch := range 25 {
-		evidence := make([]knowledge.EvidenceInput, 20)
-		for index := range evidence {
-			evidence[index] = knowledge.EvidenceInput{Content: fmt.Sprintf("Exact export Evidence %d.", batch*20+index), ForceInsert: true}
-		}
-		if batch == 0 {
-			evidence[0].InitialEvent = &knowledge.SecurityEventDraft{EventKind: "deterministic_scan", Decision: "pass", Reason: "accepted"}
-		}
-		key := fmt.Sprintf("export-batch-%d", batch)
-		ingest, err := store.CreateIngestForTest(ctx, knowledge.CreateIngestInput{TeamID: team, OwnerProfileID: owner, IdempotencyKey: key, RequestHash: key, Evidence: evidence})
-		require.NoError(t, err)
-		if batch == 0 {
-			originalIngest = ingest.IngestID
-		}
-		for _, item := range ingest.Evidence {
-			ids = append(ids, item.FragmentID)
-		}
-	}
+	evidence := []knowledge.EvidenceInput{{
+		Content:      "Exact trace budget Evidence.",
+		ForceInsert:  true,
+		InitialEvent: &knowledge.SecurityEventDraft{EventKind: "deterministic_scan", Decision: "pass", Reason: "accepted"},
+	}}
+	ingest, err := store.CreateIngestForTest(ctx, knowledge.CreateIngestInput{TeamID: team, OwnerProfileID: owner, IdempotencyKey: "trace-budget", RequestHash: "trace-budget", Evidence: evidence})
+	require.NoError(t, err)
+	id := ingest.Evidence[0].FragmentID
+	originalIngest := ingest.IngestID
 	var space string
 	var generation int64
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT space_id::text,space_generation FROM evidence_fragments WHERE team_id=?::uuid AND fragment_id=?::uuid`, team, ids[0]).Row().Scan(&space, &generation)
+		return tx.Raw(`SELECT space_id::text,space_generation FROM evidence_fragments WHERE team_id=?::uuid AND fragment_id=?::uuid`, team, id).Row().Scan(&space, &generation)
 	}))
 	actorCtx := requestctx.WithActor(ctx, requestctx.Actor{TeamID: uuid.MustParse(team), OwnerID: uuid.MustParse(owner), Grants: []string{"read", "write"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.MustParse(space), Kind: domain.MemorySpaceTeamShared, Generation: generation}}})
 	require.NoError(t, rls.WithTeamProfileTx(actorCtx, app, team, owner, func(tx *gorm.DB) error {
@@ -67,70 +51,27 @@ func TestEvidenceOnlyPostgresMemoryPackMaximumOmissionCardinality(t *testing.T) 
 			ingestID := uuid.NewString()
 			if err := tx.Exec(`INSERT INTO knowledge_ingests
  SELECT (jsonb_populate_record(NULL::knowledge_ingests,to_jsonb(ingest)||jsonb_build_object('ingest_id',?::uuid,'idempotency_key',?::text))).*
- FROM knowledge_ingests ingest WHERE team_id=?::uuid AND ingest_id=?::uuid`, ingestID, "export-history:"+ingestID, team, originalIngest).Error; err != nil {
+ FROM knowledge_ingests ingest WHERE team_id=?::uuid AND ingest_id=?::uuid`, ingestID, "trace-history:"+ingestID, team, originalIngest).Error; err != nil {
 				return err
 			}
 			if err := tx.Exec(`INSERT INTO evidence_occurrences
  SELECT (jsonb_populate_record(NULL::evidence_occurrences,to_jsonb(occurrence)||jsonb_build_object('occurrence_id',?::uuid,'ingest_id',?::uuid))).*
- FROM evidence_occurrences occurrence WHERE team_id=?::uuid AND occurrence_id=?::uuid`, uuid.NewString(), ingestID, team, ids[0]).Error; err != nil {
+ FROM evidence_occurrences occurrence WHERE team_id=?::uuid AND occurrence_id=?::uuid`, uuid.NewString(), ingestID, team, id).Error; err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
 	excludeContent := false
-	budgeted, err := New(app, rls).TraceEvidence(actorCtx, tracecontract.Input{TeamID: team, EvidenceID: ids[0], IncludeEvidenceContent: &excludeContent})
+	budgeted, err := New(app, rls).TraceEvidence(actorCtx, tracecontract.Input{TeamID: team, EvidenceID: id, IncludeEvidenceContent: &excludeContent})
 	require.NoError(t, err)
 	require.Len(t, budgeted.Occurrences, 100)
 	require.Contains(t, budgeted.Omissions, "decisions_max_events")
 	require.Contains(t, budgeted.Omissions, "evidence_content_excluded_by_request")
 	require.True(t, budgeted.Evidence.ContentOmitted)
-	exporter := memorypack.NewMemoryPackService(memorypack.MemoryPackDependencies{Semantic: New(app, rls)})
-	active, err := registry.BuildActive(registry.Dependencies{MemoryPackBindings: registry.MemoryPackBindings{Service: exporter}})
-	require.NoError(t, err)
-	tool, ok := active.Get(registry.ToolExportMemoryPack)
-	require.True(t, ok)
-	output, err := tool.Invoke(actorCtx, team, map[string]any{"name": "Maximum Evidence export", "evidence_ids": ids, "include_evidence": false})
-	require.NoError(t, err)
-	require.NoError(t, registry.ValidateInput(registry.Tool{InputSchema: tool.OutputSchema}, output))
-	omissions := output["omissions"].([]map[string]any)
-	require.Len(t, omissions, 500)
-	projected := make(map[string]string, len(omissions))
-	for _, omission := range omissions {
-		projected[omission["item_id"].(string)] = omission["reason"].(string)
-		require.Contains(t, ids, omission["item_id"])
-		require.Contains(t, omission["reason"], "evidence_content_excluded_by_request")
-		if omission["item_id"] == ids[0] {
-			require.Contains(t, omission["reason"], "decisions_max_events")
-		}
-	}
-	var artifact memorypack.MemoryPackArtifact
-	require.NoError(t, json.Unmarshal([]byte(output["artifact_json"].(string)), &artifact))
-	require.Len(t, artifact.Evidence, 500)
-	require.Greater(t, len(artifact.Omissions), 500)
-	require.Contains(t, artifact.Omissions, ids[0]+":decisions_max_events")
-	for _, omission := range artifact.Omissions {
-		id, reason, scoped := strings.Cut(omission, ":")
-		require.True(t, scoped)
-		require.Contains(t, projected[id], reason)
-	}
-	for _, item := range artifact.Evidence {
-		require.True(t, item.ContentOmitted)
-		if item.FragmentID == ids[0] {
-			require.Len(t, item.Occurrences, 100)
-			require.Contains(t, item.Omissions, "decisions_max_events")
-		}
-	}
-	hash := artifact.ContentSHA256
-	artifact.ContentSHA256 = ""
-	canonical, err := json.Marshal(artifact)
-	require.NoError(t, err)
-	digest := sha256.Sum256(canonical)
-	require.Equal(t, hex.EncodeToString(digest[:]), hash)
-	require.Equal(t, hash, output["content_sha256"])
 }
 
-func TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance(t *testing.T) {
+func TestEvidenceOnlyPostgresTraceBudgetsAndCanonicalProvenance(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 	ctx := t.Context()
@@ -195,37 +136,14 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance(t *tes
 	require.Equal(t, "revision-1", retained.SourceRevisions[0].RevisionToken)
 	require.Equal(t, map[string]any{"exact": "Original source envelope"}, retained.SourceRevisions[0].Envelope)
 	require.Equal(t, owner, retained.Evidence.OwnerProfileID)
-	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-	exporter := memorypack.NewMemoryPackService(memorypack.MemoryPackDependencies{Semantic: adapter, Logger: logger, Now: func() time.Time { return now }})
-	request := memorypack.ExportRequest{Name: "Retained Evidence", EvidenceIDs: []string{id}}
-	pack, err := exporter.Export(actorCtx, request)
-	require.NoError(t, err)
-	require.Equal(t, memorypack.MemoryPackFormat, pack.Artifact.Format)
-	require.Equal(t, 1, pack.ItemCount)
-	require.Len(t, pack.Artifact.Evidence[0].SourceRevisions, 1)
-	require.Equal(t, "revision-1", pack.Artifact.Evidence[0].SourceRevisions[0].RevisionToken)
-	require.Equal(t, map[string]any{"exact": "Original source envelope"}, pack.Artifact.Evidence[0].SourceRevisions[0].Envelope)
-	require.Equal(t, owner, pack.Artifact.Evidence[0].OwnerProfileID)
-	require.Contains(t, pack.Omissions, id+":evidence_content_max_runes")
-	canonical := pack.Artifact
-	canonical.ContentSHA256 = ""
-	encoded, err := json.Marshal(canonical)
-	require.NoError(t, err)
-	digest := sha256.Sum256(encoded)
-	require.Equal(t, hex.EncodeToString(digest[:]), pack.SHA256)
-	replayed, err := exporter.Export(actorCtx, request)
-	require.NoError(t, err)
-	require.Equal(t, pack.CanonicalJSON, replayed.CanonicalJSON)
 	foreign := createLedgerTeam(t, admin, rls, "foreign trace")
 	foreignOwner := createLedgerProfile(t, admin, rls, foreign, "reader C")
 	foreignCtx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: uuid.MustParse(foreign), OwnerID: uuid.MustParse(foreignOwner), Grants: []string{"read"}})
-	_, err = exporter.Export(foreignCtx, request)
-	require.ErrorIs(t, err, tracecontract.ErrEvidenceNotFound)
 	require.NoError(t, output.Close())
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "trace-export-credential-canary")
-	traced, exported, failed := 0, 0, 0
+	traced := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 		var record map[string]any
 		require.NoError(t, json.Unmarshal([]byte(line), &record))
@@ -239,23 +157,9 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance(t *tes
 			require.NotEmpty(t, record["selection"])
 			require.NotEmpty(t, record["omissions"])
 			require.Equal(t, "completed", record["outcome"])
-		case "memory_pack_evidence_selection":
-			require.Equal(t, []any{id}, record["requested_evidence_ids"])
-			require.Equal(t, float64(100), record["max_events"])
-			require.Equal(t, float64(16384), record["max_content_runes"])
-			if record["outcome"] == "failed" {
-				failed++
-				require.NotEmpty(t, record["reason"])
-			} else {
-				exported++
-				require.NotEmpty(t, record["omissions"])
-				require.Equal(t, pack.SHA256, record["content_sha256"])
-			}
 		}
 	}
 	require.Equal(t, 5, traced)
-	require.Equal(t, 2, exported)
-	require.Equal(t, 1, failed)
 
 	t.Run("historical_alias_lifecycle", func(t *testing.T) {
 		aliases := []string{uuid.NewString(), uuid.NewString()}
@@ -318,10 +222,5 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance(t *tes
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(limited.Occurrences)+len(limited.SourceRevisions)+len(limited.Decisions)+len(limited.Lifecycle)+len(limited.SearchDocuments), 1)
 		require.True(t, limited.Truncated)
-		aliasExporter := memorypack.NewMemoryPackService(memorypack.MemoryPackDependencies{Semantic: adapter})
-		aliasPack, err := aliasExporter.Export(actorCtx, memorypack.ExportRequest{Name: "Historical alias history", EvidenceIDs: append([]string{id}, aliases...)})
-		require.NoError(t, err)
-		require.Len(t, aliasPack.Artifact.Evidence, 1)
-		require.Len(t, aliasPack.Artifact.Evidence[0].Lifecycle, 2)
 	})
 }

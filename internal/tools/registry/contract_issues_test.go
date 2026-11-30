@@ -69,7 +69,6 @@ func TestValidateContractInputIssuesDispatchesToolSpecificValidation(t *testing.
 	}{
 		{name: "recall", tool: ToolRecallMemory, args: map[string]any{"query": "durable memory", "known_evidence_ids": []any{duplicateID, duplicateID}}, scope: "read", want: "duplicate"},
 		{name: "retract", tool: ToolRetractEvidence, args: map[string]any{"evidence_ids": []any{duplicateID, duplicateID}}, scope: "write", want: "duplicate"},
-		{name: "export", tool: ToolExportMemoryPack, args: map[string]any{"evidence_ids": []any{duplicateID, duplicateID}}, scope: "read", want: "duplicate"},
 		{name: "recall feedback", tool: ToolSubmitRecallSessionFeedback, args: map[string]any{"recalls": []any{map[string]any{"quality": "low"}}}, scope: "write", want: "feedback_comment"},
 	}
 	for _, tc := range cases {

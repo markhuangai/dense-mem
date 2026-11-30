@@ -26,7 +26,7 @@ func TestApplicationBundleBuildsEveryCapabilityService(t *testing.T) {
 		Metrics: observability.NoopDiscoverabilityMetrics(),
 		Logger:  observability.New(slog.LevelInfo),
 	})
-	if bundle.Remember == nil || bundle.Recall == nil || bundle.Lifecycle == nil || bundle.Context == nil || bundle.MemoryPack == nil || bundle.RecallFeedback == nil {
+	if bundle.Remember == nil || bundle.Recall == nil || bundle.Lifecycle == nil || bundle.Context == nil || bundle.RecallFeedback == nil {
 		t.Fatal("application composition did not build every capability service")
 	}
 }

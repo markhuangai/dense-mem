@@ -114,14 +114,6 @@ func recallFeedbackInputSchema() map[string]any {
 	})
 }
 
-func exportMemoryPackInputSchema() map[string]any {
-	ids := array(uuidStringSchema("Authorized Evidence ID to export."), 1, 500)
-	ids["uniqueItems"] = true
-	return contractInput([]string{"name", "evidence_ids"}, map[string]any{
-		"name": schemaString("Memory pack name.", 256), "description": schemaString("Memory pack description.", 1024), "evidence_ids": ids, "include_evidence": map[string]any{"type": "boolean"},
-	})
-}
-
 func rememberOutputSchema() map[string]any {
 	properties := map[string]any{
 		"space_kind":       schemaEnum([]string{"private", "team_shared"}),
