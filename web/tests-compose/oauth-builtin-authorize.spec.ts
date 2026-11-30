@@ -83,8 +83,8 @@ test("SSO consent picks one entitled team without switching the portal team", as
   expect((await session.json()).data?.team?.id).toBe(firstTeamID);
   const cookies = await context.cookies();
   const ssoSessions = cookies.filter((cookie) => cookie.name === "dense_mem_sso_session");
-  expect(ssoSessions).toHaveLength(1);
-  // Compared as a boolean so a failure never prints the session token.
+  // Counts and booleans only, so a failure never prints a cookie value.
+  expect(ssoSessions.length).toBe(1);
   expect(ssoSessions[0].value === sessionToken).toBe(true);
   expect(portalCookieNames(cookies).filter((name) => name.startsWith("dense_mem_ui_"))).toEqual([]);
 });
