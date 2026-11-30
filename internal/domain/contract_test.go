@@ -134,9 +134,8 @@ func TestContractUsesTypedPublicIDs(t *testing.T) {
 	ids := []any{
 		IngestID("ing-1"),
 		EvidenceID("ev-1"),
-		MemoryPackID("pack-1"),
 	}
-	if len(ids) != 3 {
+	if len(ids) != 2 {
 		t.Fatalf("typed ID count = %d", len(ids))
 	}
 }

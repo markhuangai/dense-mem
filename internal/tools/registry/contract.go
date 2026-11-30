@@ -16,7 +16,6 @@ const (
 	ToolRecallMemory                = "recall_memory"
 	ToolTraceMemory                 = "trace_memory"
 	ToolSubmitRecallSessionFeedback = "submit_recall_session_feedback"
-	ToolExportMemoryPack            = "export_memory_pack"
 )
 
 var contractToolNames = []string{
@@ -26,7 +25,6 @@ var contractToolNames = []string{
 	ToolRecallMemory,
 	ToolTraceMemory,
 	ToolSubmitRecallSessionFeedback,
-	ToolExportMemoryPack,
 }
 
 // ContractTools returns the frozen contract tool contract catalog. The returned
@@ -68,13 +66,6 @@ func ContractTools() []Tool {
 			[]string{"write"},
 			recallFeedbackInputSchema(),
 			recallFeedbackOutputSchema(),
-		),
-		contractTool(
-			ToolExportMemoryPack,
-			contractToolDescription(ToolExportMemoryPack),
-			[]string{"read"},
-			exportMemoryPackInputSchema(),
-			exportMemoryPackOutputSchema(),
 		),
 	}
 }
@@ -161,8 +152,6 @@ func ValidateContractInput(tool Tool, args map[string]any, scopes []string) erro
 		return validateUniqueStringArray(args, "evidence_ids")
 	case ToolSubmitRecallSessionFeedback:
 		return validateRecallFeedback(args)
-	case ToolExportMemoryPack:
-		return validateUniqueStringArray(args, "evidence_ids")
 	default:
 		return nil
 	}

@@ -34,13 +34,6 @@ func TestBuildActiveExecutableToolsRequireDependencies(t *testing.T) {
 				"evidence_id": "00000000-0000-0000-0000-000000000001",
 			},
 		},
-		{
-			name: ToolExportMemoryPack,
-			args: map[string]any{
-				"name":         "PostgreSQL pack",
-				"evidence_ids": []any{"00000000-0000-0000-0000-000000000001"},
-			},
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

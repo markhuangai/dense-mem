@@ -18,8 +18,6 @@ type Dependencies struct {
 	RecallBindings    RecallBindings
 	LifecycleBindings LifecycleBindings
 	TraceBindings     TraceBindings
-
-	MemoryPackBindings MemoryPackBindings
 }
 type RecallFeedbackEventRecorder interface {
 	RecordRecallSnapshot(ctx context.Context, event domain.RecallFeedbackEvent) error

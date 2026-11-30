@@ -49,9 +49,6 @@ export async function run({ runStep }) {
     const trace = await call("trace_memory", { evidence_id: evidenceID }, { version });
     assert.equal(success(trace).evidence.evidence_id, evidenceID);
     stages(trace, ["Validating input", "Reading the authorized Evidence trace", "Preparing result"]);
-    const pack = await call("export_memory_pack", { name: "progress pack", evidence_ids: [evidenceID] }, { version });
-    assert.equal(JSON.parse(success(pack).artifact_json).evidence[0].fragment_id ?? JSON.parse(success(pack).artifact_json).evidence[0].evidence_id, evidenceID);
-    stages(pack, ["Validating input", "Reading Evidence for export", "Building the memory pack"]);
     const feedback = await call("submit_recall_session_feedback", { recalls: [{ recall_event_id: recall.recall_id, used: true,
       answer_supported: true, quality: "high", missing_context: false, irrelevant: false }] }, { version });
     assert.equal(success(feedback).recorded_count, 1);
@@ -71,8 +68,7 @@ export async function run({ runStep }) {
       assert(!JSON.stringify(result.terminal.result).includes(evidenceID));
     }
     for (const actor of actors.slice(1)) {
-      for (const [name, args] of [["export_memory_pack", { name: "denied", evidence_ids: [evidenceID] }],
-        ["retract_evidence", { evidence_ids: [evidenceID], reason: "non-owner", idempotency_key: randomUUID() }]]) {
+      for (const [name, args] of [["retract_evidence", { evidence_ids: [evidenceID], reason: "non-owner", idempotency_key: randomUUID() }]]) {
         const denied = await call(name, args, { apiKey: actor.apiKey });
         assert(denied.terminal.result?.isError, `${name} must preserve private isolation`);
       }

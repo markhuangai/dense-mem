@@ -158,7 +158,7 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	var logs toolProgressLog
 	logger := observability.NewWithHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	bundle := buildApplicationBundle(applicationCompositionDependencies{
-		Knowledge: knowledge, RememberPersistence: knowledge, TraceStore: traceStore, MemoryPackReader: traceStore,
+		Knowledge: knowledge, RememberPersistence: knowledge, TraceStore: traceStore,
 		SessionRepository:    sessionpostgres.New(app, rls, knowledge.CommitEvidenceTx, knowledge.WithSubmissionLock),
 		RecallSearch:         recallpostgres.NewStore(app, rls, searchpostgres.NewStore(app, rls), recallpostgres.LoadRecallEvidenceConflictRecords),
 		RecallFeedbackEvents: recallpostgres.NewFeedbackStore(app, rls), Assessor: provider, SessionAssessor: provider,
@@ -174,8 +174,8 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	reg, err := registry.BuildActive(registry.Dependencies{
 		RememberBindings: registry.RememberBindings{Service: bundle.Remember}, SessionBindings: registry.SessionBindings{Service: bundle.Session},
 		RecallBindings: registry.RecallBindings{Service: bundle.Recall}, TraceBindings: registry.TraceBindings{Service: bundle.Context},
-		LifecycleBindings: registry.LifecycleBindings{Service: bundle.Lifecycle}, MemoryPackBindings: registry.MemoryPackBindings{Service: bundle.MemoryPack},
-		Core: registry.CoreDependencies{RecallFeedbackConfig: toolProgressConfig{}, RecallFeedbackEvents: bundle.RecallFeedback, Metrics: observability.NoopDiscoverabilityMetrics()},
+		LifecycleBindings: registry.LifecycleBindings{Service: bundle.Lifecycle},
+		Core:              registry.CoreDependencies{RecallFeedbackConfig: toolProgressConfig{}, RecallFeedbackEvents: bundle.RecallFeedback, Metrics: observability.NoopDiscoverabilityMetrics()},
 	})
 	require.NoError(t, err)
 	actors := map[string]requestctx.Actor{}
@@ -288,9 +288,6 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	traced := stream(a, "trace_memory", map[string]any{"evidence_id": id})
 	hasStages(traced, "Validating input", "Reading the authorized Evidence trace", "Preparing result")
 	require.Equal(t, id, content(traced)["evidence"].(map[string]any)["evidence_id"])
-	pack := stream(a, "export_memory_pack", map[string]any{"name": "progress pack", "evidence_ids": []string{id}})
-	content(pack)
-	hasStages(pack, "Reading Evidence for export", "Building the memory pack")
 	feedback := stream(a, "submit_recall_session_feedback", map[string]any{"recalls": []any{map[string]any{"recall_event_id": recallID, "used": true, "answer_supported": true, "quality": "high"}}})
 	require.EqualValues(t, 1, content(feedback)["recorded_count"])
 	hasStages(feedback, "Recording Recall feedback", "Preparing result")

@@ -21,13 +21,14 @@ const removedTools = [
   "eval_list_recall_feedback_events",
   "eval_get_recall_feedback_event",
   "eval_score_retrieval_case",
+  "export_memory_pack",
 ];
 let rpcID = 0;
 
 await updateRecallFeedback(false);
 
 let names = await listedToolNames();
-for (const required of ["remember", "retract_evidence", "recall_memory", "trace_memory", "export_memory_pack"]) {
+for (const required of ["remember", "retract_evidence", "recall_memory", "trace_memory"]) {
   assertHas(names, required, "production core tool");
 }
 for (const absent of [feedbackTool, ...dreamTools, ...activeEvalTools, ...removedTools]) {
@@ -186,6 +187,7 @@ async function assertTransportLogOutcomes() {
     rows = Array.isArray(page.data) ? page.data : [];
     const hasLookupError = rows.some((row) => row?.message === "mcp_tool_outcome"
       && rowCorrelationID(row) === lookupCorrelationID
+      && row?.team_id === teamID
       && row?.attrs?.application_outcome === "rpc_error"
       && row?.attrs?.lookup_reason === "tool_not_available");
     const hasSuccess = rows.some((row) => row?.message === "mcp_tool_outcome" && row?.attrs?.application_outcome === "success");
@@ -198,6 +200,7 @@ async function assertTransportLogOutcomes() {
   }
   if (!rows.some((row) => row?.message === "mcp_tool_outcome"
     && rowCorrelationID(row) === lookupCorrelationID
+    && row?.team_id === teamID
     && row?.attrs?.application_outcome === "rpc_error"
     && row?.attrs?.lookup_reason === "tool_not_available")) {
     throw new Error("persisted missing-tool lookup outcome was missing");

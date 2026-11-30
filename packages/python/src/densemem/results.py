@@ -102,11 +102,3 @@ class TraceResult(TypedDict):
     search_documents: list[dict[str, Any]]
     omissions: list[str]
     truncated: bool
-
-
-class ExportResult(TypedDict):
-    artifact_json: str
-    content_sha256: str
-    filename: str
-    counts: dict[str, int]
-    omissions: list[dict[str, str]]

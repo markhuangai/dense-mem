@@ -188,10 +188,6 @@ func progressMessage(stage rememberapp.ProgressStage) string {
 		return "Applying Evidence retraction"
 	case "feedback_record":
 		return "Recording Recall feedback"
-	case "export_read":
-		return "Reading Evidence for export"
-	case "export_artifact":
-		return "Building the memory pack"
 	default:
 		return ""
 	}

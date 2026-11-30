@@ -33,8 +33,9 @@ production owners. Their scenario registrations, helper containers and dedicated
 fixtures are retired together. Evidence conflicts remain covered through the
 Remember scenario and the Evidence-conflict browser journey; direct Evidence
 topics and organizational hierarchy remain in the ontology scenarios. The full
-scenario retains operational telemetry and Evidence export. Historical sealed
-evaluation captures and experimental artifacts are unchanged.
+scenario retains operational telemetry; Evidence trace provenance remains covered
+through the synchronous-write scenarios. Historical sealed evaluation captures and
+experimental artifacts are unchanged.
 
 The predicate-reference write guard and its SQL seed tested privileged writes to
 the retired factual predicate catalog. Its test, case registration and baseline

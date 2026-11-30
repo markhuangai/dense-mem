@@ -104,10 +104,5 @@ func contractToolExamples() map[string]contractToolExample {
 			Result:     "The result reports recorded and recorded_count, or a bounded partial failure with the failed index and remediation.",
 			NextAction: "For a partial failure, use failed_index with the returned next_action and remediation. Items before failed_index were recorded; omit them. For correct_and_resubmit, correct the failed item and submit it with all later unprocessed items. For retry_same_request, resend the failed item and all later unprocessed items unchanged; stop only when instructed. Do not invent feedback for a recall you did not use.",
 		},
-		ToolExportMemoryPack: {
-			WhenToUse: "Export 1–500 authorized Evidence IDs with provenance.", Prerequisites: "Use Evidence IDs returned by supported memory tools.",
-			Request: map[string]any{"name": "project-memory-pack", "description": "Project Evidence and provenance.", "evidence_ids": []any{returnedEvidenceID}, "include_evidence": true},
-			Result:  "Returns canonical dense-mem.memory-pack.v3.0 JSON, content_sha256, counts and explicit omissions.", NextAction: "Verify the hash and counts and report all omissions.",
-		},
 	}
 }

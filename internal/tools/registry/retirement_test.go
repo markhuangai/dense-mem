@@ -27,6 +27,17 @@ func TestRetiredDreamToolsAndHypothesisInputsAreAbsent(t *testing.T) {
 	}}}, []string{"write"}))
 }
 
+func TestRetiredMemoryPackToolsAreAbsent(t *testing.T) {
+	reg, err := BuildActive(Dependencies{})
+	require.NoError(t, err)
+	for _, name := range []string{"export_memory_pack", "find_memory_pack_candidates", "inspect_memory_pack", "import_memory_pack", "rollback_memory_pack_import"} {
+		_, present := reg.Get(name)
+		require.False(t, present, name)
+		require.NotContains(t, ContractToolNames(), name)
+	}
+	require.Equal(t, "dense-mem.v2.8.0", domain.ContractVersion)
+}
+
 func TestRecallDoesNotPromptForOptionalFeedback(t *testing.T) {
 	output := recallContractOutput(&recall.RecallResult{RecallID: "rec-1"})
 	require.NotContains(t, output, "related_hypotheses")

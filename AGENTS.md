@@ -94,7 +94,7 @@
   must succeed before commit; versioned derived state cannot overwrite newer
   sources. Session intake uses exact current-event excerpts and original offsets;
   empty extraction produces an explicit no-memory outcome.
-- Trace and memory-pack export use authorized Evidence IDs. Retain original
+- Trace uses authorized Evidence IDs. Retain original
   content, canonical hashes, provenance, bounded history, and explicit omissions.
 - Required failures remain visible and typed. Optional degradation must be
   reported; never replace a required failure with an empty result or silent

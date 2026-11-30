@@ -2,12 +2,10 @@ package registry
 
 import (
 	"github.com/markhuangai/dense-mem/internal/domain"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	tracecontract "github.com/markhuangai/dense-mem/internal/trace/contract"
-	"strings"
 )
 
 func rememberRequestFromContractInput(input map[string]any) (rememberapp.RememberRequest, error) {
@@ -16,49 +14,6 @@ func rememberRequestFromContractInput(input map[string]any) (rememberapp.Remembe
 		return req, err
 	}
 	return req, nil
-}
-
-func exportMemoryPackContractOutput(res *memorypack.ExportResult) map[string]any {
-	if res == nil {
-		return map[string]any{
-			"artifact_json":  "",
-			"content_sha256": strings.Repeat("0", 64),
-			"filename":       "",
-			"counts":         map[string]any{},
-			"omissions":      []any{},
-		}
-	}
-	return map[string]any{
-		"artifact_json":  res.CanonicalJSON,
-		"content_sha256": res.SHA256,
-		"filename":       res.Filename,
-		"counts": map[string]any{
-
-			"evidence": len(res.Artifact.Evidence),
-		},
-		"omissions": memoryPackOmissionsContractOutput(res.Omissions),
-	}
-}
-
-func memoryPackOmissionsContractOutput(omissions []string) []map[string]any {
-	out := make([]map[string]any, 0, len(omissions))
-	indices := make(map[string]int)
-	for _, omission := range omissions {
-		if strings.TrimSpace(omission) == "" {
-			continue
-		}
-		id, reason, scoped := strings.Cut(omission, ":")
-		if !scoped {
-			id, reason = "artifact", omission
-		}
-		if index, exists := indices[id]; exists {
-			out[index]["reason"] = out[index]["reason"].(string) + "; " + reason
-			continue
-		}
-		indices[id] = len(out)
-		out = append(out, map[string]any{"item_id": id, "reason": reason})
-	}
-	return out
 }
 
 func recallContractOutput(res *recall.RecallResult) map[string]any {

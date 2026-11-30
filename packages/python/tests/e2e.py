@@ -80,9 +80,9 @@ async def main():
     assert (await client.initialize()).serverInfo.name
     tools = {tool.name for tool in (await client.list_tools()).tools}
     assert {
-        "remember", "ingest_session", "recall_memory", "trace_memory", "export_memory_pack"
+        "remember", "ingest_session", "recall_memory", "trace_memory"
     } <= tools
-    assert not {"correct_relationship", "query_graph", "list_dreams"} & tools
+    assert not {"correct_relationship", "query_graph", "list_dreams", "export_memory_pack"} & tools
     assert "get_submission_status" not in tools
     for token in (shared, readonly):
         private_client = DenseMemClient(USER_URL + "/mcp", token=token)
@@ -162,16 +162,6 @@ async def main():
         await rejected(client.remember(retired), DenseMemProtocolError)
         no_canonical_write(retired["idempotency_key"])
         assert await provider_health() == before
-    pack = await client.export_memory_pack(
-        {"name": "Python Evidence", "evidence_ids": evidence_ids(session_result)}
-    )
-    artifact = json.loads(pack["artifact_json"])
-    assert artifact["format"] == "dense-mem.memory-pack.v3.0"
-    assert pack["counts"]["evidence"] == len(evidence_ids(session_result))
-    assert pack["content_sha256"] == artifact["content_sha256"]
-    for foreign in (token_b, token_c):
-        await rejected(DenseMemClient(USER_URL + "/mcp", token=foreign).export_memory_pack(
-            {"name": "Foreign Evidence", "evidence_ids": evidence_ids(session_result)}))
     await cancellation_and_timeout(client)
     oauth, profile_key, oauth_owner, credential_owner = oauth_credentials()
     count = 0

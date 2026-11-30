@@ -43,30 +43,29 @@ type testRateLimitConfig struct {
 	rateLimitPerMinute int
 }
 
-func (c *testRateLimitConfig) GetPostgresDSN() string              { return "" }
-func (c *testRateLimitConfig) GetRedisAddr() string                { return "" }
-func (c *testRateLimitConfig) GetRedisPassword() string            { return "" }
-func (c *testRateLimitConfig) GetRedisDB() int                     { return 0 }
-func (c *testRateLimitConfig) GetHTTPMaxBodyBytes() int            { return 1048576 }
-func (c *testRateLimitConfig) GetRateLimitPerMinute() int          { return c.rateLimitPerMinute }
-func (c *testRateLimitConfig) GetSSEHeartbeatSeconds() int         { return 30 }
-func (c *testRateLimitConfig) GetSSEMaxDurationSeconds() int       { return 300 }
-func (c *testRateLimitConfig) GetEmbeddingDimensions() int         { return 1536 }
-func (c *testRateLimitConfig) GetAIAPIURL() string                 { return "" }
-func (c *testRateLimitConfig) GetAIAPIKey() string                 { return "" }
-func (c *testRateLimitConfig) GetAIEmbeddingModel() string         { return "" }
-func (c *testRateLimitConfig) GetAIEmbeddingDimensions() int       { return 0 }
-func (c *testRateLimitConfig) GetAIEmbeddingTimeoutSeconds() int   { return 30 }
-func (c *testRateLimitConfig) IsEmbeddingConfigured() bool         { return false }
-func (c *testRateLimitConfig) GetAIVerifierAPIURL() string         { return "" }
-func (c *testRateLimitConfig) GetAIVerifierAPIKey() string         { return "" }
-func (c *testRateLimitConfig) GetAIVerifierModel() string          { return "gpt-4o-mini" }
-func (c *testRateLimitConfig) GetAIVerifierTimeoutSeconds() int    { return 60 }
-func (c *testRateLimitConfig) GetAIVerifierMaxConcurrency() int    { return 5 }
-func (c *testRateLimitConfig) GetPromoteTxTimeoutSeconds() int     { return 10 }
-func (c *testRateLimitConfig) GetMemoryPackImportHistoryDays() int { return 30 }
-func (c *testRateLimitConfig) GetControlHTTPAddr() string          { return "127.0.0.1:8090" }
-func (c *testRateLimitConfig) GetControlPortalToken() string       { return "" }
+func (c *testRateLimitConfig) GetPostgresDSN() string            { return "" }
+func (c *testRateLimitConfig) GetRedisAddr() string              { return "" }
+func (c *testRateLimitConfig) GetRedisPassword() string          { return "" }
+func (c *testRateLimitConfig) GetRedisDB() int                   { return 0 }
+func (c *testRateLimitConfig) GetHTTPMaxBodyBytes() int          { return 1048576 }
+func (c *testRateLimitConfig) GetRateLimitPerMinute() int        { return c.rateLimitPerMinute }
+func (c *testRateLimitConfig) GetSSEHeartbeatSeconds() int       { return 30 }
+func (c *testRateLimitConfig) GetSSEMaxDurationSeconds() int     { return 300 }
+func (c *testRateLimitConfig) GetEmbeddingDimensions() int       { return 1536 }
+func (c *testRateLimitConfig) GetAIAPIURL() string               { return "" }
+func (c *testRateLimitConfig) GetAIAPIKey() string               { return "" }
+func (c *testRateLimitConfig) GetAIEmbeddingModel() string       { return "" }
+func (c *testRateLimitConfig) GetAIEmbeddingDimensions() int     { return 0 }
+func (c *testRateLimitConfig) GetAIEmbeddingTimeoutSeconds() int { return 30 }
+func (c *testRateLimitConfig) IsEmbeddingConfigured() bool       { return false }
+func (c *testRateLimitConfig) GetAIVerifierAPIURL() string       { return "" }
+func (c *testRateLimitConfig) GetAIVerifierAPIKey() string       { return "" }
+func (c *testRateLimitConfig) GetAIVerifierModel() string        { return "gpt-4o-mini" }
+func (c *testRateLimitConfig) GetAIVerifierTimeoutSeconds() int  { return 60 }
+func (c *testRateLimitConfig) GetAIVerifierMaxConcurrency() int  { return 5 }
+func (c *testRateLimitConfig) GetPromoteTxTimeoutSeconds() int   { return 10 }
+func (c *testRateLimitConfig) GetControlHTTPAddr() string        { return "127.0.0.1:8090" }
+func (c *testRateLimitConfig) GetControlPortalToken() string     { return "" }
 
 // runRateLimitMiddlewareContract is the shared contract helper for rate limit
 // middleware. It exercises header contract and 429 behavior for any backend
