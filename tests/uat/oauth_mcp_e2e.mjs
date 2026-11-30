@@ -495,6 +495,8 @@ async function assertDormantAuthorizationServer() {
       ["/oauth/token", { method: "POST", form: { grant_type: "refresh_token" } }],
       ["/oauth/revoke", { method: "POST", form: { token: "dormant-check" } }],
       [`/oauth/requests/${randomSecret()}`, {}],
+      // The authority gate answers before the cross-site check, so this is 404 rather than 403.
+      [`/oauth/requests/${randomSecret()}/deny`, { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } }],
     ]) assertNotFound(await httpRaw(path, options), `dormant ${path.split("?")[0]}`);
     const missingAuth = await mcpRequest(undefined, "/mcp");
     assert(missingAuth.status === 401 && missingAuth.headers.get("www-authenticate") === null, "dormant MCP advertised an OAuth challenge");
@@ -631,11 +633,16 @@ async function assertDynamicClientRegistration() {
     ["javascript redirect", dcrInput({ redirect_uris: ["javascript:alert(1)"] }), "invalid_redirect_uri"],
     ["nine redirects", dcrInput({ redirect_uris: Array.from({ length: 9 }, (_, index) => loopbackRedirect(47613, `/callback-${index}`)) }), "invalid_redirect_uri"],
     ["private_key_jwt", dcrInput({ token_endpoint_auth_method: "private_key_jwt" }), "invalid_client_metadata"],
+    ["out-of-range redirect port", dcrInput({ redirect_uris: [loopbackRedirect(65536)] }), "invalid_redirect_uri"],
+    ["implicit grant", dcrInput({ grant_types: ["implicit"] }), "invalid_client_metadata"],
   ]) {
     const rejected = await httpRaw("/oauth/register", { method: "POST", json: body });
     assertOAuthError(rejected, 400, code, `DCR ${label}`);
     expectOAuthLog(rejected, "oauth_dcr", code, `DCR ${label}`);
   }
+  // RFC 7591 section 3.2.1: every client receives refresh tokens, so both grant types are registered.
+  const codeOnly = await httpRaw("/oauth/register", { method: "POST", json: dcrInput({ grant_types: ["authorization_code"] }) });
+  assert(codeOnly.status === 201 && JSON.stringify(codeOnly.payload.grant_types) === JSON.stringify(["authorization_code", "refresh_token"]), "DCR did not register both grant types for an authorization_code-only request");
   return client;
 }
 
@@ -682,6 +689,16 @@ async function assertAuthorizeRejections(client) {
   assert(location.searchParams.get("state") === state && location.searchParams.get("iss") === mcpPublicBaseURL && !location.searchParams.has("code"), "PKCE plain error redirect lost state or RFC 9207 iss");
   assert(plain.headers.getSetCookie().length === 0, "PKCE plain bound a browser before rejecting the request");
   expectOAuthLog(plain, "oauth_authorize_init", "pkce_plain_rejected", "PKCE plain");
+  // Only the port can reject this otherwise valid request: loopback matching ignores the port number.
+  const outOfRangePort = await authorize({ client_id: client.client_id, redirect_uri: loopbackRedirect(65536), code_challenge: challenge, state: randomSecret(16) });
+  assertUnverifiedAuthorize(outOfRangePort, "out-of-range loopback redirect port");
+  expectOAuthLog(outOfRangePort, "oauth_authorize_init", "invalid_redirect_uri", "out-of-range loopback redirect port");
+  // authorize() would re-encode the escape, so the query is written by hand.
+  const malformed = await httpRaw(`/oauth/authorize?response_type=code&client_id=${encodeURIComponent(client.client_id)}`
+    + `&redirect_uri=${encodeURIComponent(loopbackRedirect(47613))}&code_challenge=${challenge}&code_challenge_method=S256`
+    + `&state=${randomSecret(16)}&resource=%ZZ`, { headers: { Accept: "text/html" } });
+  assertUnverifiedAuthorize(malformed, "malformed resource escape");
+  expectOAuthLog(malformed, "oauth_authorize_init", "malformed_query", "malformed resource escape");
 }
 
 async function assertConsentRejections(client, keyA) {
@@ -901,6 +918,8 @@ async function assertOperatorControls(a, grantA, keyA) {
   const operatorView = listed?.grants?.find((grant) => grant.id === grantA.id);
   assert(listed?.total === 2 && listed.grants.length === 2 && operatorView?.team_id === seedTeamID && operatorView.team_name === seedTeamName, "control grant list lost team context or listed inactive grants");
   assert(operatorView.auth_source === "team_key" && operatorView.subject_display_name === keyA.name && operatorView.resource === a.resource, "control grant list lost subject or resource context");
+  const nilTeam = await controlRaw("/oauth/grants?team_id=00000000-0000-0000-0000-000000000000");
+  assert(nilTeam.status === 400 && apiError(nilTeam).code === "INVALID_UUID", `control grant list with the nil team UUID returned HTTP ${nilTeam.status}`);
   assert((await controlRaw(`/oauth/grants/${randomUUID()}`, { method: "DELETE" })).status === 404, "operator revoked an unknown grant");
   const revoked = await controlRaw(`/oauth/grants/${grantA.id}`, { method: "DELETE" });
   assert(revoked.status === 200 && revoked.payload.data?.id === grantA.id && revoked.payload.data.revoked === true, `operator revocation returned HTTP ${revoked.status}`);

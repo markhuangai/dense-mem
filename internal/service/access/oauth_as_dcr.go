@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -61,6 +62,12 @@ func validateOAuthRedirectURI(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User != nil || parsed.Fragment != "" {
 		return errOAuthRedirectURIInvalid
+	}
+	// url.Parse checks only that a port is numeric.
+	if port := parsed.Port(); port != "" {
+		if value, err := strconv.ParseUint(port, 10, 16); err != nil || value == 0 {
+			return errOAuthRedirectURIInvalid
+		}
 	}
 	switch scheme {
 	case "https":
@@ -191,21 +198,19 @@ func normalizedOAuthClient(document oauthClientMetadataDocument, maxRedirectURIs
 		return nil, invalidRedirectURIMetadata(fmt.Sprintf("redirect_uris must contain between 1 and %d URIs", maxRedirectURIs))
 	}
 
-	grantTypes := []string{oauthGrantAuthorizationCode, oauthGrantRefreshToken}
 	if document.GrantTypes != nil {
-		grantTypes = make([]string, 0, 2)
 		for _, grantType := range document.GrantTypes {
 			if grantType != oauthGrantAuthorizationCode && grantType != oauthGrantRefreshToken {
 				return nil, invalidClientMetadata("grant_types may contain only authorization_code and refresh_token", "invalid_client_metadata")
 			}
-			if !containsString(grantTypes, grantType) {
-				grantTypes = append(grantTypes, grantType)
-			}
 		}
-		if !containsString(grantTypes, oauthGrantAuthorizationCode) {
+		if !containsString(document.GrantTypes, oauthGrantAuthorizationCode) {
 			return nil, invalidClientMetadata("grant_types must include authorization_code", "invalid_client_metadata")
 		}
 	}
+	// RFC 7591 §3.2.1: the server may replace requested metadata. Every client
+	// receives a refresh token, so both grant types are always registered.
+	grantTypes := []string{oauthGrantAuthorizationCode, oauthGrantRefreshToken}
 	if document.ResponseTypes != nil {
 		for _, responseType := range document.ResponseTypes {
 			if responseType != oauthResponseTypeCode {

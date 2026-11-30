@@ -582,6 +582,11 @@ func TestPortalGrantOwnershipOperatorRevocationAndStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Equal(t, grantB, grants[0].ID)
+	nilTeam := uuid.Nil
+	grants, total, err = f.service.ListGrants(t.Context(), &nilTeam, 0, 0)
+	require.NoError(t, err)
+	require.Zero(t, total, "the nil UUID filters to no team rather than every team")
+	require.Empty(t, grants)
 	require.NoError(t, f.service.RevokeGrantAsOperator(t.Context(), grantB, OAuthAuditActor{ClientIP: "203.0.113.10"}))
 	require.ErrorIs(t, f.service.RevokeGrantAsOperator(t.Context(), grantB, OAuthAuditActor{}), ErrOAuthGrantNotFound)
 

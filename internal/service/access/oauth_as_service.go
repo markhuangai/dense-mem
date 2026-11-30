@@ -1301,9 +1301,6 @@ func (s *OAuthASService) ListGrants(ctx context.Context, teamID *uuid.UUID, limi
 	if offset < 0 {
 		offset = 0
 	}
-	if teamID != nil && *teamID == uuid.Nil {
-		teamID = nil
-	}
 	grants, total, err := s.store.ListActiveGrants(ctx, teamID, limit, offset, s.now())
 	if err != nil {
 		return nil, 0, fmt.Errorf("list oauth grants: %w", err)

@@ -517,6 +517,35 @@ func TestOAuthASProtocolRateLimitIsOAuthFormatted(t *testing.T) {
 	}
 }
 
+func TestOAuthASAuthorityGateRunsBeforeRateLimitAndCrossSite(t *testing.T) {
+	for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityDormant, domain.OAuthAuthorityExternal} {
+		t.Run(string(mode), func(t *testing.T) {
+			e := echo.New()
+			e.HTTPErrorHandler = httperr.ErrorHandler
+			service := &fakeOAuthAS{authority: domain.OAuthAuthority{Mode: mode}}
+			logs := &oauthLogRecorder{}
+			RegisterOAuthAuthorizationServerRoutes(e, OAuthASRouteDeps{Service: service, RateLimitSvc: fakeOAuthRateLimit{allowed: false}, Config: oauthTestConfig{limit: 5}, Logger: logs})
+			crossSite := oauthConsentRequest(nethttp.MethodPost, "/oauth/requests/request-id/deny", "")
+			crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+			for _, req := range []*nethttp.Request{
+				oauthFormRequest("/oauth/token", url.Values{"grant_type": {"refresh_token"}}),
+				oauthFormRequest("/oauth/register", url.Values{}),
+				oauthFormRequest("/oauth/revoke", url.Values{"token": {"dmor_x"}}),
+				httptest.NewRequest(nethttp.MethodGet, "/oauth/authorize?client_id=x", nil),
+				crossSite,
+			} {
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				require.Equal(t, nethttp.StatusNotFound, rec.Code, req.URL.Path)
+				require.Empty(t, rec.Header().Get("Retry-After"), req.URL.Path)
+			}
+			require.Nil(t, logs.find("warn", "reason_code", "rate_limited"), logs.dump())
+			require.Nil(t, logs.find("warn", "reason_code", "cross_site_blocked"), logs.dump())
+			require.Zero(t, service.calls)
+		})
+	}
+}
+
 func TestOAuthASAuthorizeStartsBrowserFlow(t *testing.T) {
 	server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
 	server.service.authorizeOK = &accessservice.OAuthAuthorizeStart{RequestID: "request+id/secret", BrowserBinding: "binding-secret", ExpiresAt: time.Now().Add(10 * time.Minute), BasePath: "/base"}
@@ -561,6 +590,34 @@ func TestOAuthASAuthorizeCookieAndLocationFollowBasePath(t *testing.T) {
 			cookies := rec.Result().Cookies()
 			require.Len(t, cookies, 1)
 			require.Equal(t, tc.basePath+"/oauth/requests/request-id", cookies[0].Path)
+		})
+	}
+}
+
+func TestOAuthASAuthorizeRejectsMalformedQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name, rawQuery, value string
+	}{
+		{"resource escape", "client_id=dmc_client&resource=" + url.QueryEscape(oauthTestIssuer+"/mcp") + "%ZZ", "%ZZ"},
+		{"scope escape", "client_id=dmc_client&scope=read%", "read%"},
+		{"semicolon", "client_id=dmc_client&state=a;b", "a;b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
+			server.service.authorizeOK = &accessservice.OAuthAuthorizeStart{RequestID: "request-id", BrowserBinding: "binding-secret", ExpiresAt: time.Now().Add(10 * time.Minute)}
+			rec := server.serve(httptest.NewRequest(nethttp.MethodGet, "/oauth/authorize?"+tc.rawQuery, nil))
+			require.Equal(t, nethttp.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Header().Get(echo.HeaderContentType), "text/html")
+			require.Empty(t, rec.Header().Get(echo.HeaderLocation))
+			require.Empty(t, rec.Result().Cookies())
+			require.Zero(t, server.service.calls)
+			record := server.logs.find("warn", "reason_code", "malformed_query")
+			require.NotNil(t, record, server.logs.dump())
+			require.Equal(t, "oauth_authorize_init", record.attrs["stage"])
+			require.Equal(t, "invalid_request", record.attrs["oauth_error"])
+			for key, value := range record.attrs {
+				require.NotContains(t, value, tc.value, "the rejection log carries no parameter value (%s)", key)
+			}
 		})
 	}
 }

@@ -211,6 +211,17 @@ func TestControlPortalOAuthRoutes(t *testing.T) {
 	rec = serveControlSSO(e, nethttp.MethodGet, "/control/api/oauth/grants?team_id=bad", "")
 	require.Equal(t, nethttp.StatusBadRequest, rec.Code)
 
+	// The nil UUID is not a team; it must not widen the filter to every team.
+	store.limit, store.offset = -1, -1
+	rec = serveControlSSO(e, nethttp.MethodGet, "/control/api/oauth/grants?team_id="+uuid.Nil.String(), "")
+	require.Equal(t, nethttp.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), `"INVALID_UUID"`)
+	require.Equal(t, []int{-1, -1}, []int{store.limit, store.offset}, "the store is not called")
+
+	rec = serveControlSSO(e, nethttp.MethodGet, "/control/api/oauth/grants", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	require.Nil(t, store.listTeamID, "an omitted team_id stays unfiltered")
+
 	rec = serveControlSSO(e, nethttp.MethodDelete, "/control/api/oauth/grants/"+grant.ID.String(), "")
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `{"data":{"id":"`+grant.ID.String()+`","revoked":true}}`, rec.Body.String())
