@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
@@ -293,7 +292,7 @@ func telemetryWindowedCardSpecsForAudience(scope TelemetryScope, baseLabels map[
 		{ID: "http_requests", Label: "HTTP requests", Unit: "requests", Query: telemetryIncrease("densemem_http_requests_total", scope, baseLabels, nil, window)},
 		{ID: "http_errors", Label: "HTTP errors", Unit: "requests", Query: telemetryIncrease("densemem_http_requests_total", scope, baseLabels, map[string]string{"status_class": "~\"4xx|5xx\""}, window)},
 		{ID: "embedding_requests", Label: "Embedding requests", Unit: "requests", Query: telemetrySparseCounterIncrease("densemem_embedding_requests_total", scope, baseLabels, nil, window)},
-		{ID: "embedding_errors", Label: "Embedding errors", Unit: "errors", Query: telemetrySparseCounterIncrease("densemem_embedding_errors_total", scope, baseLabels, map[string]string{"code": telemetryEmbeddingErrorCodeMatcher()}, window)},
+		{ID: "embedding_errors", Label: "Embedding errors", Unit: "errors", Query: telemetrySparseCounterIncrease("densemem_embedding_errors_total", scope, baseLabels, nil, window)},
 		{ID: "embedding_tokens", Label: "Embedding tokens", Unit: "tokens", Query: telemetrySparseCounterIncrease("densemem_embedding_tokens_total", scope, baseLabels, map[string]string{"kind": "total"}, window)},
 		{ID: "verifier_requests", Label: "Verifier requests", Unit: "requests", Query: telemetrySparseCounterIncrease("densemem_verifier_requests_total", scope, baseLabels, nil, window)},
 		{ID: "verifier_tokens", Label: "Verifier tokens", Unit: "tokens", Query: telemetrySparseCounterIncrease("densemem_verifier_tokens_total", scope, baseLabels, map[string]string{"kind": "total"}, window)},
@@ -323,7 +322,6 @@ func telemetryWindowedCardSpecsForAudience(scope TelemetryScope, baseLabels map[
 		{ID: "assessor_validation_failures", Label: "Assessor validation failures", Unit: "failures", Query: telemetrySparseCounterIncrease("densemem_assessor_validation_failures_total", scope, baseLabels, nil, window)},
 		{ID: "assessor_tokens", Label: "Assessor tokens", Unit: "tokens", Query: telemetrySparseCounterIncrease("densemem_assessor_tokens_total", scope, baseLabels, nil, window)},
 		{ID: "avg_assessor_duration", Label: "Avg assessor duration", Unit: "ms", Query: telemetrySparseHistogramAverage("densemem_assessor_duration_seconds", scope, baseLabels, nil, window, 1000)},
-		{ID: "assessor_terminal_failures", Label: "Assessor terminal failures", Unit: "failures", Query: telemetrySparseCounterIncrease("densemem_assessor_terminal_failures_total", scope, baseLabels, nil, window)},
 	}
 	if includeAssessorTelemetry {
 		specs = append(specs, assessorSpecs...)
@@ -351,12 +349,12 @@ func telemetryActivitySeriesSpecs(selector string, rateWindow string) []telemetr
 	return telemetryActivitySeriesSpecsForAudience(selector, rateWindow, false)
 }
 
-func telemetryActivitySeriesSpecsForAudience(selector string, rateWindow string, includeTerminalFailures bool) []telemetryQuerySpec {
+func telemetryActivitySeriesSpecsForAudience(selector string, rateWindow string, includeAssessorTelemetry bool) []telemetryQuerySpec {
 	specs := []telemetryQuerySpec{
 		{ID: "http_rps", Label: "HTTP requests", Unit: "rps", Query: telemetryRangeSparseCounterRate("densemem_http_requests_total", selector, rateWindow)},
 		{ID: "http_errors_rps", Label: "HTTP errors", Unit: "rps", Query: telemetryRangeSparseCounterRate("densemem_http_requests_total", telemetrySelectorWithRaw(selector, `status_class=~"4xx|5xx"`), rateWindow)},
 		{ID: "embedding_requests", Label: "Embedding requests", Unit: "requests/s", Query: telemetryRangeSparseCounterRate("densemem_embedding_requests_total", selector, rateWindow)},
-		{ID: "embedding_errors", Label: "Embedding errors", Unit: "errors/s", Query: telemetryRangeSparseCounterRate("densemem_embedding_errors_total", telemetrySelectorWithRaw(selector, "code="+telemetryEmbeddingErrorCodeMatcher()), rateWindow)},
+		{ID: "embedding_errors", Label: "Embedding errors", Unit: "errors/s", Query: telemetryRangeSparseCounterRate("densemem_embedding_errors_total", selector, rateWindow)},
 		{ID: "embedding_tokens", Label: "Embedding tokens", Unit: "tokens/s", Query: telemetryRangeSparseCounterRate("densemem_embedding_tokens_total", telemetrySelectorWithRaw(selector, `kind="total"`), rateWindow)},
 		{ID: "verifier_requests", Label: "Verifier requests", Unit: "requests/s", Query: telemetryRangeSparseCounterRate("densemem_verifier_requests_total", selector, rateWindow)},
 		{ID: "verifier_tokens", Label: "Verifier tokens", Unit: "tokens/s", Query: telemetryRangeSparseCounterRate("densemem_verifier_tokens_total", telemetrySelectorWithRaw(selector, `kind="total"`), rateWindow)},
@@ -369,7 +367,7 @@ func telemetryActivitySeriesSpecsForAudience(selector string, rateWindow string,
 		{ID: "llm_recall_missing_context_rate", Label: "LLM missing context", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `missing_context="true"`, rateWindow)},
 		{ID: "llm_recall_irrelevant_rate", Label: "LLM irrelevant recall", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `irrelevant="true"`, rateWindow)},
 	}
-	if !includeTerminalFailures {
+	if !includeAssessorTelemetry {
 		return bindTelemetryCatalog(specs)
 	}
 	return bindTelemetryCatalog(append(specs,
@@ -378,14 +376,7 @@ func telemetryActivitySeriesSpecsForAudience(selector string, rateWindow string,
 		telemetryQuerySpec{ID: "assessor_validation_failures", Label: "Assessor validation failures", Unit: "failures/s", Query: telemetryRangeSparseCounterRate("densemem_assessor_validation_failures_total", selector, rateWindow)},
 		telemetryQuerySpec{ID: "assessor_tokens", Label: "Assessor tokens", Unit: "tokens/s", Query: telemetryRangeSparseCounterRate("densemem_assessor_tokens_total", selector, rateWindow)},
 		telemetryQuerySpec{ID: "assessor_duration", Label: "Assessor duration", Unit: "ms", Query: telemetryRangeSparseHistogramAverage("densemem_assessor_duration_seconds", selector, "", rateWindow, 1000)},
-		telemetryQuerySpec{ID: "assessor_terminal_failures", Label: "Assessor terminal failures", Unit: "failures/s", Query: telemetryRangeSparseCounterRate("densemem_assessor_terminal_failures_total", selector, rateWindow)},
 	))
-}
-
-func telemetryEmbeddingErrorCodeMatcher() string {
-	codes := domain.EmbeddingFailureCodes()
-	codes = append(codes, "stale", "lease_lost")
-	return `~"` + strings.Join(codes, "|") + `"`
 }
 
 func telemetryStateSeriesSpecs(selector string) []telemetryQuerySpec {
@@ -634,12 +625,12 @@ func telemetryEmptySeries() []TelemetrySeries {
 	return telemetryEmptySeriesForAudience(false)
 }
 
-func telemetryEmptySeriesForAudience(includeTerminalFailures bool) []TelemetrySeries {
-	return appendTelemetrySeries(telemetryEmptyActivitySeriesForAudience(includeTerminalFailures), telemetryEmptyStateSeries())
+func telemetryEmptySeriesForAudience(includeAssessorTelemetry bool) []TelemetrySeries {
+	return appendTelemetrySeries(telemetryEmptyActivitySeriesForAudience(includeAssessorTelemetry), telemetryEmptyStateSeries())
 }
 
-func telemetryEmptyActivitySeriesForAudience(includeTerminalFailures bool) []TelemetrySeries {
-	return telemetryEmptySeriesFromSpecs(telemetryActivitySeriesSpecsForAudience("", "1m", includeTerminalFailures))
+func telemetryEmptyActivitySeriesForAudience(includeAssessorTelemetry bool) []TelemetrySeries {
+	return telemetryEmptySeriesFromSpecs(telemetryActivitySeriesSpecsForAudience("", "1m", includeAssessorTelemetry))
 }
 
 func telemetryEmptyStateSeries() []TelemetrySeries {

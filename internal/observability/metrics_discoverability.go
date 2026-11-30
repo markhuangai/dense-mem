@@ -1,7 +1,6 @@
 package observability
 
 import (
-	"strings"
 	"sync"
 	"time"
 
@@ -16,8 +15,6 @@ type DiscoverabilityMetrics interface {
 	ObserveRecallLatency(durationMs float64)
 	ObserveRecall(durationMs float64, resultCount int, outcome string)
 	ObserveRecallFeedback(feedback recallcontract.FeedbackObservation)
-
-	IncVerifyVerdict(outcome string)
 }
 
 // AssessorMetrics is an optional V2.4 write-path metric surface. Its methods
@@ -27,11 +24,6 @@ type AssessorMetrics interface {
 	ObserveAssessorCall(inputTokens, outputTokens int, durationSeconds float64, outcome string)
 	IncAssessorValidationFailure(stage string)
 	IncAssessorValidationFieldFailure(stage, family string)
-	IncAssessorCandidateTruncation()
-	IncAssessorAssessmentPersistence(outcome string)
-	IncAssessorDuplicateRequestPrevention(stage string)
-	IncAssessorConfidenceGate(band string)
-	IncAssessorTerminalFailure(stage string)
 }
 
 // NoopDiscoverabilityMetrics returns a recorder that discards all metrics.
@@ -47,16 +39,10 @@ func (noopMetrics) ObserveRecallLatency(float64)                             {}
 func (noopMetrics) ObserveRecall(float64, int, string)                       {}
 func (noopMetrics) ObserveRecallFeedback(recallcontract.FeedbackObservation) {}
 
-func (noopMetrics) IncVerifyVerdict(string)                       {}
 func (noopMetrics) ObserveAssessorCall(int, int, float64, string) {}
 func (noopMetrics) IncAssessorValidationFailure(string)           {}
 func (noopMetrics) IncAssessorValidationFieldFailure(string, string) {
 }
-func (noopMetrics) IncAssessorCandidateTruncation()              {}
-func (noopMetrics) IncAssessorAssessmentPersistence(string)      {}
-func (noopMetrics) IncAssessorDuplicateRequestPrevention(string) {}
-func (noopMetrics) IncAssessorConfidenceGate(string)             {}
-func (noopMetrics) IncAssessorTerminalFailure(string)            {}
 
 // InMemoryDiscoverabilityMetrics is a test-friendly recorder.
 type InMemoryDiscoverabilityMetrics struct {
@@ -69,15 +55,9 @@ type InMemoryDiscoverabilityMetrics struct {
 	recallSamples         []RecallSample
 	recallFeedbackSamples []RecallFeedbackSample
 
-	verifyVerdicts              map[string]int
-	assessorCalls               []AssessorCallSample
-	assessorValidation          map[string]int
-	assessorValidationFields    map[assessorValidationFieldKey]int
-	assessorTruncations         int
-	assessorPersistence         map[string]int
-	assessorDuplicatePrevention map[string]int
-	assessorGateBands           map[string]int
-	assessorTerminalFailures    map[string]int
+	assessorCalls            []AssessorCallSample
+	assessorValidation       map[string]int
+	assessorValidationFields map[assessorValidationFieldKey]int
 }
 
 // ReadStageSample records one complete stage duration and its returned-item count.
@@ -132,15 +112,10 @@ var _ ReadPerformanceMetrics = (*InMemoryDiscoverabilityMetrics)(nil)
 // NewInMemoryDiscoverabilityMetrics constructs a fresh recorder.
 func NewInMemoryDiscoverabilityMetrics() *InMemoryDiscoverabilityMetrics {
 	return &InMemoryDiscoverabilityMetrics{
-		readSQLStatements:           make(map[readStatementKey]int),
-		embeddingErrors:             make(map[string]int),
-		verifyVerdicts:              make(map[string]int),
-		assessorValidation:          make(map[string]int),
-		assessorValidationFields:    make(map[assessorValidationFieldKey]int),
-		assessorPersistence:         make(map[string]int),
-		assessorDuplicatePrevention: make(map[string]int),
-		assessorGateBands:           make(map[string]int),
-		assessorTerminalFailures:    make(map[string]int),
+		readSQLStatements:        make(map[readStatementKey]int),
+		embeddingErrors:          make(map[string]int),
+		assessorValidation:       make(map[string]int),
+		assessorValidationFields: make(map[assessorValidationFieldKey]int),
 	}
 }
 
@@ -228,12 +203,6 @@ func (m *InMemoryDiscoverabilityMetrics) ObserveRecallFeedback(feedback recallco
 	})
 }
 
-func (m *InMemoryDiscoverabilityMetrics) IncVerifyVerdict(outcome string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.verifyVerdicts[outcome]++
-}
-
 func (m *InMemoryDiscoverabilityMetrics) EmbeddingSamples() []EmbeddingSample {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -272,12 +241,6 @@ func (m *InMemoryDiscoverabilityMetrics) RecallFeedbackSamples() []RecallFeedbac
 	return out
 }
 
-func (m *InMemoryDiscoverabilityMetrics) VerifyVerdictCount(outcome string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.verifyVerdicts[outcome]
-}
-
 func (m *InMemoryDiscoverabilityMetrics) ObserveAssessorCall(inputTokens, outputTokens int, durationSeconds float64, outcome string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -298,36 +261,6 @@ func (m *InMemoryDiscoverabilityMetrics) IncAssessorValidationFieldFailure(stage
 	m.assessorValidationFields[assessorValidationFieldKey{stage: stage, family: family}]++
 }
 
-func (m *InMemoryDiscoverabilityMetrics) IncAssessorCandidateTruncation() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.assessorTruncations++
-}
-
-func (m *InMemoryDiscoverabilityMetrics) IncAssessorAssessmentPersistence(outcome string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.assessorPersistence[outcome]++
-}
-
-func (m *InMemoryDiscoverabilityMetrics) IncAssessorDuplicateRequestPrevention(stage string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.assessorDuplicatePrevention[stage]++
-}
-
-func (m *InMemoryDiscoverabilityMetrics) IncAssessorConfidenceGate(band string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.assessorGateBands[band]++
-}
-
-func (m *InMemoryDiscoverabilityMetrics) IncAssessorTerminalFailure(stage string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.assessorTerminalFailures[NormalizeAssessorTerminalFailureStage(stage)]++
-}
-
 func (m *InMemoryDiscoverabilityMetrics) AssessorCalls() []AssessorCallSample {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -346,52 +279,4 @@ func (m *InMemoryDiscoverabilityMetrics) AssessorValidationFieldFailureCount(sta
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.assessorValidationFields[assessorValidationFieldKey{stage: stage, family: family}]
-}
-
-func (m *InMemoryDiscoverabilityMetrics) AssessorCandidateTruncationCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.assessorTruncations
-}
-
-func (m *InMemoryDiscoverabilityMetrics) AssessorPersistenceCount(outcome string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.assessorPersistence[outcome]
-}
-
-func (m *InMemoryDiscoverabilityMetrics) AssessorDuplicatePreventionCount(stage string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.assessorDuplicatePrevention[stage]
-}
-
-func (m *InMemoryDiscoverabilityMetrics) AssessorConfidenceGateCount(band string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.assessorGateBands[band]
-}
-
-func (m *InMemoryDiscoverabilityMetrics) AssessorTerminalFailureCount(stage string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.assessorTerminalFailures[NormalizeAssessorTerminalFailureStage(stage)]
-}
-
-// NormalizeAssessorTerminalFailureStage keeps terminal failure telemetry and
-// status projections on a bounded, system-only vocabulary.
-func NormalizeAssessorTerminalFailureStage(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "trusted_context_validation",
-		"deterministic_security_scan",
-		"assessment_input_overflow", "candidate_context_validation", "candidate_context_limit",
-		"candidate_prefetch", "assessment_attempt_consumed", "assessment", "provider",
-		"security_signal", "confidence_policy", "policy_validation",
-		"deterministic_policy", "replacement_conflict", "assessment_scope",
-		"stale_source", "semantic_commit", "verification", "stored_response",
-		"extraction", "preflight":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return "unknown"
-	}
 }

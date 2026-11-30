@@ -248,12 +248,12 @@ func RunActiveServer(
 	recallStore.WithTopicDiagnostics(logger, diagnosticProtector)
 	publicationDiagnostics := topics.PublicationDiagnostics(rootDiagnosticLogger(logger), diagnosticProtector)
 	topicStore.WithPublicationDiagnostics(publicationDiagnostics)
-	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger)))
 	telemetry, err := buildTelemetryApplication(startupCtx, cfg, appConfigService, telemetryLifecycleRepo, logger, diagnosticProtector)
 	if err != nil {
 		return fmt.Errorf("failed to build telemetry application: %w", err)
 	}
 	discoverabilityMetrics := telemetry.Metrics
+	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger), discoverabilityMetrics))
 	defer func() {
 		if err := telemetry.Exports.Shutdown(context.Background()); err != nil {
 			logger.Warn("optional OTLP shutdown incomplete", observability.String("reason", "shutdown_deadline"))
@@ -294,6 +294,7 @@ func RunActiveServer(
 		Transport: assessorProvider, Decisions: decisions, Settings: appConfigService, Limits: assessmentLimits, Logger: rootLogger,
 	}, appConfigService)
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
+	topicMaintenance.WithMetrics(discoverabilityMetrics)
 	applications := buildApplicationBundle(applicationCompositionDependencies{
 		TopicAssignment:      topicAssignment,
 		PublicSeedAdmission:  seedAdmission,

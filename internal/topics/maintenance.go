@@ -48,6 +48,7 @@ type MaintenanceDependencies struct {
 	Consolidation     contract.TopicConsolidationRepository
 	Decisions         modelprovider.DecisionProvider
 	DecisionSettings  modelprovider.DecisionSettings
+	Metrics           observability.DiscoverabilityMetrics
 }
 
 type MaintenanceDiagnosticCapture struct {
@@ -371,6 +372,42 @@ func preparationAdmission(work *maintenanceWork, admission *contract.Maintenance
 	}
 }
 
+// maintenanceWorkStage names the stage of an admitted batch with the same
+// vocabulary as maintenanceStageNames.
+func maintenanceWorkStage(work maintenanceWork) string {
+	switch {
+	case work.embedding != nil:
+		return "topic_embedding"
+	case work.community != nil || len(work.communities) > 0:
+		return "community"
+	default:
+		return maintenanceClaimStage(work.claim.Kind)
+	}
+}
+
+// maintenanceTurnInterrupted reports whether a turn stopped for an operator
+// pause, disablement, a closed window, or shutdown rather than failing. A
+// finalization error is always a failure.
+func maintenanceTurnInterrupted(err error) bool {
+	var finalization *contract.MaintenanceFinalizationError
+	if err == nil || errors.As(err, &finalization) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, contract.ErrMaintenanceDisabled) ||
+		errors.Is(err, contract.ErrMaintenancePaused) || errors.Is(err, contract.ErrWindowClosed)
+}
+
+func maintenanceBatchOutcome(err error) string {
+	switch {
+	case err == nil:
+		return observability.TopicMaintenanceBatchOK
+	case maintenanceTurnInterrupted(err):
+		return observability.TopicMaintenanceBatchInterrupted
+	default:
+		return observability.TopicMaintenanceBatchFailed
+	}
+}
+
 func maintenanceClaimStage(kind string) string {
 	if kind == "" {
 		return "assignment"
@@ -378,7 +415,17 @@ func maintenanceClaimStage(kind string) string {
 	return kind
 }
 
+// WithMetrics sets the recorder for Topic maintenance batch outcomes.
+func (s *MaintenanceService) WithMetrics(metrics observability.DiscoverabilityMetrics) *MaintenanceService {
+	s.deps.Metrics = metrics
+	return s
+}
+
 func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceWork) (runErr error) {
+	// Registered first so it runs last and sees the error every branch returns.
+	defer func() {
+		observability.RecordTopicMaintenanceBatch(s.deps.Metrics, maintenanceWorkStage(work), maintenanceBatchOutcome(runErr))
+	}()
 	if work.embedding != nil {
 		return s.backfillTopicEmbeddings(ctx, *work.turn, *work.embedding)
 	}

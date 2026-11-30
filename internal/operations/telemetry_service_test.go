@@ -64,8 +64,9 @@ func TestTelemetryCostCardsAreOperatorOnly(t *testing.T) {
 	for _, id := range []string{"ai_cost_usd", "verifier_cost_usd", "embedding_cost_usd"} {
 		require.NotContains(t, userIDs, id)
 	}
-	require.Contains(t, operatorIDs, "assessor_terminal_failures")
-	require.NotContains(t, userIDs, "assessor_terminal_failures")
+	require.Contains(t, operatorIDs, "assessor_requests")
+	require.NotContains(t, userIDs, "assessor_requests")
+	require.NotContains(t, operatorIDs, "assessor_terminal_failures")
 	for _, id := range []string{"recall_embedding_cost_usd", "background_embedding_cost_usd", "ai_unpriced_operations"} {
 		require.NotContains(t, operatorIDs, id)
 		require.NotContains(t, userIDs, id)
@@ -105,26 +106,32 @@ func TestTelemetryCostCardsAreOperatorOnly(t *testing.T) {
 	require.NotContains(t, profileEmbeddingCost.Query, `operation="background_embedding"`)
 }
 
-func TestTelemetryTerminalFailureSeriesIsOperatorSystemOnly(t *testing.T) {
+func TestTelemetryAssessorSeriesAreOperatorSystemOnly(t *testing.T) {
 	system := TelemetryScope{Type: "system"}
-	operatorCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(system, nil, "1h", true), "assessor_terminal_failures")
+	operatorCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(system, nil, "1h", true), "assessor_requests")
 	require.NotNil(t, operatorCard)
-	require.Contains(t, operatorCard.Query, "densemem_assessor_terminal_failures_total")
+	require.Contains(t, operatorCard.Query, "densemem_assessor_requests_total")
 	require.NotContains(t, operatorCard.Query, "team_id=")
 
-	operatorSeries := telemetryQuerySpecByID(telemetryActivitySeriesSpecsForAudience(`{job="dense-mem"}`, "1m", true), "assessor_terminal_failures")
+	operatorSeriesSpecs := telemetryActivitySeriesSpecsForAudience(`{job="dense-mem"}`, "1m", true)
+	operatorSeries := telemetryQuerySpecByID(operatorSeriesSpecs, "assessor_requests")
 	require.NotNil(t, operatorSeries)
-	require.Equal(t, "failures/s", operatorSeries.Unit)
-	require.Contains(t, operatorSeries.Query, `densemem_assessor_terminal_failures_total{job="dense-mem"}`)
+	require.Equal(t, "requests/s", operatorSeries.Unit)
+	require.Contains(t, operatorSeries.Query, `densemem_assessor_requests_total{job="dense-mem"}`)
+	for _, id := range []string{"assessor_request_failures", "assessor_validation_failures", "assessor_tokens", "assessor_duration"} {
+		require.NotNil(t, telemetryQuerySpecByID(operatorSeriesSpecs, id), id)
+		require.Nil(t, telemetryQuerySpecByID(telemetryActivitySeriesSpecsForAudience(`{job="dense-mem"}`, "1m", false), id), id)
+	}
+	require.Nil(t, telemetryQuerySpecByID(operatorSeriesSpecs, "assessor_terminal_failures"))
 
 	teamID := uuid.MustParse("11111111-1111-4111-8111-111111111111")
 	team := TelemetryScope{Type: "team", TeamID: &teamID}
-	teamCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(team, nil, "1h", true), "assessor_terminal_failures")
+	teamCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(team, nil, "1h", true), "assessor_requests")
 	require.Nil(t, teamCard)
 
 	profileID := uuid.MustParse("22222222-2222-4222-8222-222222222222")
 	profile := TelemetryScope{Type: "profile", TeamID: &teamID, ProfileID: &profileID}
-	profileCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(profile, nil, "1h", true), "assessor_terminal_failures")
+	profileCard := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(profile, nil, "1h", true), "assessor_requests")
 	require.Nil(t, profileCard)
 
 	teamCost := telemetryQuerySpecByID(telemetryWindowedCardSpecsForAudience(team, nil, "1h", true), "verifier_cost_usd")
@@ -612,10 +619,9 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 		"assessor_requests":            {Scalar: operationscontract.TelemetryScalar{Value: 2, Available: true}},
 		"assessor_request_failures":    {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: false}},
 		"assessor_validation_failures": {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: false}},
-		"assessor_terminal_failures":   {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: false}},
 	}
 	cards := buildTelemetryCards(windowedSpecs, windowedResults, nil, scope)
-	for _, id := range []string{"assessor_request_failures", "assessor_validation_failures", "assessor_terminal_failures"} {
+	for _, id := range []string{"assessor_request_failures", "assessor_validation_failures"} {
 		card := telemetrySpecByID(cards, id)
 		require.NotNil(t, card, id)
 		require.Equal(t, TelemetryItemReady, card.Status, id)
@@ -627,12 +633,10 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 		[]telemetryQuerySpec{
 			*telemetryQuerySpecByID(seriesSpecs, "assessor_request_failures"),
 			*telemetryQuerySpecByID(seriesSpecs, "assessor_validation_failures"),
-			*telemetryQuerySpecByID(seriesSpecs, "assessor_terminal_failures"),
 		},
 		map[string]telemetryRangeResult{
 			"assessor_request_failures":    {Points: []operationscontract.TelemetryPoint{}},
 			"assessor_validation_failures": {Points: []operationscontract.TelemetryPoint{}},
-			"assessor_terminal_failures":   {Points: []operationscontract.TelemetryPoint{}},
 		},
 		nil,
 		time.Unix(1770000000, 0).UTC(),
@@ -640,7 +644,7 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 		cards,
 		scope,
 	)
-	require.Len(t, series, 3)
+	require.Len(t, series, 2)
 	for _, item := range series {
 		require.Equal(t, TelemetryItemReady, item.Status, item.ID)
 		require.Len(t, item.Points, 2, item.ID)

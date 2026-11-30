@@ -104,6 +104,8 @@ const unsupportedScope = await validateUnsupportedScope();
 const profileScopeValidation = await validateProfileScopeRequiresTeam(profileID);
 const retiredUserTelemetry = await validateRetiredUserTelemetry();
 const grafanaParity = await validateGrafanaDashboardParity(profileID);
+// Runs before the outage step, which restarts the server and resets in-process counters.
+const embeddingErrorCount = await validateEmbeddingErrorsCountEveryCode();
 const partialFailure = await validatePartialPrometheusFailure(grafanaParity);
 
 console.log(JSON.stringify({
@@ -123,6 +125,7 @@ console.log(JSON.stringify({
   profile_scope_validation: profileScopeValidation,
   retired_user_telemetry: retiredUserTelemetry,
   grafana_parity: grafanaParity,
+  embedding_error_count: embeddingErrorCount,
   partial_prometheus_failure: partialFailure,
 }, null, 2));
 
@@ -152,7 +155,7 @@ function assertTelemetrySnapshot(snapshot, expectedScope, expectedWindow) {
   const series = [...(snapshot.activity_series ?? []), ...(snapshot.state_series ?? [])];
   assert(cards.length > 0, `${expectedScope}/${expectedWindow} returned no telemetry cards`);
   assert(series.length > 0, `${expectedScope}/${expectedWindow} returned no telemetry series`);
-  const retired = new Set(["verify_verdicts", "dream_promote_candidates"]);
+  const retired = new Set(["verify_verdicts", "dream_promote_candidates", "assessor_terminal_failures"]);
   for (const item of [...cards, ...series]) {
     assert(!retired.has(item.id), `${expectedScope}/${expectedWindow} returned retired item ${item.id}`);
     assert(["ready", "inactive", "unavailable", "unsupported"].includes(item.status), `${item.id} returned an invalid item status`);
@@ -869,6 +872,27 @@ function withinTolerance(actual, expected) {
 
 function assertClose(actual, expected, label) {
   assert(withinTolerance(actual, expected), `${label}=${actual} differed from the API value ${expected}`);
+}
+
+// The provider fixture closes the connection for this marker, so the retrying
+// provider records a network_error code that the old dashboard filter dropped.
+async function validateEmbeddingErrorsCountEveryCode() {
+  const recalled = await mcpTool("recall_memory", {
+    query: `[fixture-fault:embedding-unavailable] Embedding error telemetry E2E ${runID}`,
+    limit: 5,
+  });
+  assert((recalled.degradations ?? []).some((item) => item.frontier === "evidence" && item.code === "provider_unavailable"),
+    `a failed query embedding did not degrade vector recall: ${JSON.stringify(recalled.degradations ?? [])}`);
+  let card;
+  for (let attempt = 0; attempt < 45; attempt += 1) {
+    const snapshot = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
+    card = (snapshot.data?.windowed_cards ?? []).find((item) => item.id === "embedding_errors");
+    if (card?.status === "ready" && Number(card.value) >= 1) {
+      return { status: card.status, value: Number(card.value) };
+    }
+    await delay(2_000);
+  }
+  throw new Error(`the embedding-error card did not count the failed query embedding: ${JSON.stringify(card)}`);
 }
 
 async function validatePartialPrometheusFailure(grafana) {

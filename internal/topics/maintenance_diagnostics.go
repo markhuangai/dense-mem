@@ -314,12 +314,21 @@ func (s *MaintenanceService) logMaintenanceDiscovery(ctx context.Context, turn c
 const maintenanceLockWaitWarn = 10 * time.Second
 
 // MaintenanceLockWaits logs the Topic store's maintenance lock waits: INFO
-// from contract.LockWaitReportThreshold and WARN from ten seconds.
-func MaintenanceLockWaits(logger *slog.Logger) contract.LockWaitObserver {
-	if logger == nil {
+// from contract.LockWaitReportThreshold and WARN from ten seconds. An optional
+// metrics recorder also receives every reported wait.
+func MaintenanceLockWaits(logger *slog.Logger, metrics ...observability.DiscoverabilityMetrics) contract.LockWaitObserver {
+	var recorder observability.DiscoverabilityMetrics
+	if len(metrics) > 0 {
+		recorder = metrics[0]
+	}
+	if logger == nil && recorder == nil {
 		return nil
 	}
 	return func(ctx context.Context, wait contract.LockWait) {
+		observability.RecordTopicMaintenanceSlowLockWait(recorder, wait.Lock, wait.Wait)
+		if logger == nil {
+			return
+		}
 		level := slog.LevelInfo
 		if wait.Wait >= maintenanceLockWaitWarn {
 			level = slog.LevelWarn
