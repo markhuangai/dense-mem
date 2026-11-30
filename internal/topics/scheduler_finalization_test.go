@@ -139,6 +139,7 @@ func TestMaintenanceFailureDiagnosticsProtectErrorBeforeTruncation(t *testing.T)
 type maintenancePreparationRepository struct {
 	contract.MaintenanceRepository
 	turn         contract.MaintenanceTurn
+	noTurn       bool
 	discoveryErr error
 	batchErr     error
 }
@@ -152,6 +153,9 @@ func (*maintenancePreparationRepository) EnsureMaintenanceWindow(_ context.Conte
 }
 
 func (repository *maintenancePreparationRepository) ClaimMaintenanceTurn(context.Context, string, time.Time, time.Duration) (*contract.MaintenanceTurn, error) {
+	if repository.noTurn {
+		return nil, nil
+	}
 	return &repository.turn, nil
 }
 
@@ -223,6 +227,91 @@ func TestMaintenancePreparationFailureDiagnostics(t *testing.T) {
 			require.Equal(t, "preparation", record.Attrs["stage"])
 			require.Equal(t, "maintenance_failure", record.Attrs["failure_code"])
 			require.Equal(t, "database preparation failed: "+observability.CredentialProtectionRedacted, record.Attrs["error"])
+		})
+	}
+}
+
+func logEvents(t *testing.T, output *bytes.Buffer, message string) []map[string]any {
+	t.Helper()
+	var events []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(line, &fields))
+		if fields["msg"] == message {
+			events = append(events, fields)
+		}
+	}
+	return events
+}
+
+// TestTopicSchedulerLogsTickWhenCapacityFull runs one scheduler pass in which
+// every team lease is taken, so no turn is claimed, and expects exactly one
+// tick that says so.
+func TestTopicSchedulerLogsTickWhenCapacityFull(t *testing.T) {
+	service := NewMaintenanceService(MaintenanceDependencies{
+		Repository:   &maintenancePreparationRepository{noTurn: true},
+		Config:       testAssignmentSettings{Enabled: true, ContextWindowTokens: 500000, MaxConcurrency: 1},
+		DefaultModel: "fixture-model",
+		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *Service {
+			return NewService(nil, assessment.NewProvider(nil, model, assessor.DefaultSemanticAssessmentLimits(), int(contextWindowTokens)))
+		},
+	})
+	var output bytes.Buffer
+	NewMaintenanceScheduler(service, slog.New(slog.NewJSONHandler(&output, nil))).run(t.Context())
+	ticks := logEvents(t, &output, "topic maintenance tick")
+	require.Len(t, ticks, 1)
+	require.Equal(t, "INFO", ticks[0]["level"])
+	require.EqualValues(t, 1, ticks[0]["turns"])
+	require.EqualValues(t, 0, ticks[0]["admitted"])
+	require.EqualValues(t, 1, ticks[0]["blocked"])
+	require.GreaterOrEqual(t, ticks[0]["duration_ms"].(float64), float64(0))
+
+	output.Reset()
+	NewMaintenanceScheduler(NewMaintenanceService(MaintenanceDependencies{Config: testConfig(false)}), slog.New(slog.NewJSONHandler(&output, nil))).run(t.Context())
+	require.Len(t, logEvents(t, &output, "topic maintenance tick"), 1, "a disabled pass still reports its tick")
+}
+
+func TestTopicLockWaitObserverWarnsAtTenSeconds(t *testing.T) {
+	require.Nil(t, MaintenanceLockWaits(nil))
+	var output bytes.Buffer
+	observe := MaintenanceLockWaits(slog.New(slog.NewJSONHandler(&output, nil)))
+	wait := contract.LockWait{Lock: "team", Phase: "batch_completion", Stage: "assignment", TeamID: "team-1", RunID: "run-1", BatchID: "batch-1"}
+	wait.Wait = 1500 * time.Millisecond
+	observe(t.Context(), wait)
+	wait.Wait = 10 * time.Second
+	observe(t.Context(), wait)
+	events := logEvents(t, &output, "topic maintenance lock wait")
+	require.Len(t, events, 2)
+	require.Equal(t, "INFO", events[0]["level"])
+	require.Equal(t, "WARN", events[1]["level"])
+	require.EqualValues(t, 1500, events[0]["wait_ms"])
+	require.EqualValues(t, 10000, events[1]["wait_ms"])
+	for key, value := range map[string]string{"lock": "team", "phase": "batch_completion", "stage": "assignment", "team_id": "team-1", "run_id": "run-1", "batch_id": "batch-1"} {
+		require.Equal(t, value, events[1][key], key)
+	}
+}
+
+func TestTopicMaintenancePreparationReportsAdmission(t *testing.T) {
+	refused := &contract.MaintenanceAdmission{Reason: contract.MaintenanceTeamLocked, Stage: "community"}
+	for _, test := range []struct {
+		name      string
+		work      *maintenanceWork
+		admission *contract.MaintenanceAdmission
+		err       error
+		want      maintenancePreparationAdmission
+	}{
+		{"assignment admitted", &maintenanceWork{}, refused, nil, maintenancePreparationAdmission{contract.MaintenanceAdmitted, "assignment"}},
+		{"community admitted", &maintenanceWork{claim: contract.MaintenanceClaim{Kind: "community"}}, &contract.MaintenanceAdmission{}, nil, maintenancePreparationAdmission{contract.MaintenanceAdmitted, "community"}},
+		{"embedding admitted", &maintenanceWork{embedding: &contract.TopicEmbeddingBatch{}}, &contract.MaintenanceAdmission{}, nil, maintenancePreparationAdmission{contract.MaintenanceAdmitted, "topic_embedding"}},
+		{"stale claim", nil, &contract.MaintenanceAdmission{}, contract.ErrSourceStale, maintenancePreparationAdmission{contract.MaintenanceStale, "consolidation"}},
+		{"refused claim", nil, refused, nil, maintenancePreparationAdmission{contract.MaintenanceTeamLocked, "community"}},
+		{"no work", nil, &contract.MaintenanceAdmission{}, nil, maintenancePreparationAdmission{contract.MaintenanceNoWork, ""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, preparationAdmission(test.work, test.admission, "consolidation", test.err))
 		})
 	}
 }

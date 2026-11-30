@@ -233,7 +233,11 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 	if turn == nil {
 		return nil, false, claimErr
 	}
-	defer func() { s.logMaintenancePreparation(ctx, *turn, work, time.Since(started), runErr) }()
+	admission := &contract.MaintenanceAdmission{}
+	stageName := ""
+	defer func() {
+		s.logMaintenancePreparation(ctx, *turn, work, preparationAdmission(work, admission, stageName, runErr), time.Since(started), runErr)
+	}()
 	defer func() {
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
@@ -263,6 +267,7 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 	}
 	turnCtx, cancel := context.WithTimeout(ctx, lease-5*time.Second)
 	defer cancel()
+	turnCtx = contract.WithMaintenanceAdmission(turnCtx, admission)
 	discovery, err := s.deps.Repository.DiscoverMaintenance(turnCtx, *turn, contract.MaintenancePageSize)
 	s.logMaintenanceDiscovery(ctx, *turn, discovery, err)
 	if err != nil {
@@ -273,6 +278,7 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 		if turn.ReassessTeamID != "" && stage != 0 || turn.RetryRunID != "" && stage != 0 && stage != 4 {
 			continue
 		}
+		stageName = maintenanceStageNames[stage]
 		switch stage {
 		case 0:
 			claim, err := s.deps.Repository.ClaimMaintenanceBatch(turnCtx, *turn, window.ID, s.deps.Now())
@@ -339,6 +345,37 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 		}
 	}
 	return nil, true, nil
+}
+
+// maintenanceStageNames names prepareTurn's claim stages in log events.
+var maintenanceStageNames = [5]string{"assignment", "topic_embedding", "consolidation", "community", "equivalence"}
+
+type maintenancePreparationAdmission struct {
+	outcome, stage string
+}
+
+// preparationAdmission reports whether a turn admitted work and, if not,
+// whether a claim was refused, went stale, or found nothing to do.
+func preparationAdmission(work *maintenanceWork, admission *contract.MaintenanceAdmission, stage string, err error) maintenancePreparationAdmission {
+	switch {
+	case work != nil && work.embedding != nil:
+		return maintenancePreparationAdmission{contract.MaintenanceAdmitted, "topic_embedding"}
+	case work != nil:
+		return maintenancePreparationAdmission{contract.MaintenanceAdmitted, maintenanceClaimStage(work.claim.Kind)}
+	case errors.Is(err, contract.ErrSourceStale):
+		return maintenancePreparationAdmission{contract.MaintenanceStale, stage}
+	case admission.Reason != "":
+		return maintenancePreparationAdmission{admission.Reason, admission.Stage}
+	default:
+		return maintenancePreparationAdmission{contract.MaintenanceNoWork, ""}
+	}
+}
+
+func maintenanceClaimStage(kind string) string {
+	if kind == "" {
+		return "assignment"
+	}
+	return kind
 }
 
 func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceWork) (runErr error) {

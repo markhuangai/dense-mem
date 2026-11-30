@@ -766,6 +766,55 @@
       "source": "internal/topics/postgres/maintenance_lock_contention_integration_test.go"
     },
     {
+      "id": "repository/TestTopicMaintenanceFinalizationTakesRunRowLast",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceFinalizationTakesRunRowLast$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicMaintenanceEmbeddingCompletionAndFinalizationNoDeadlock",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceEmbeddingCompletionAndFinalizationNoDeadlock$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicMaintenanceWindowFastPathTakesNoStateLock",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceWindowFastPathTakesNoStateLock$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicMaintenanceAdmissionReportsRefusalReason",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceAdmissionReportsRefusalReason$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicMaintenanceLockWaitLogged",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceLockWaitLogged$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestCommunityLeaseRenewalScopedRows",
+      "package": "./internal/topics/postgres",
+      "run": "^TestCommunityLeaseRenewalScopedRows$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestConsolidationLeaseRenewalScopedRows",
+      "package": "./internal/topics/postgres",
+      "run": "^TestConsolidationLeaseRenewalScopedRows$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
       "id": "repository/TestOntologyMaintenanceEmptyPreviewUsesCurrentSources",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceEmptyPreviewUsesCurrentSources$",

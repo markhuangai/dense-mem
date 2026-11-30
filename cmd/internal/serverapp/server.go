@@ -238,6 +238,7 @@ func RunActiveServer(
 	recallStore.WithTopicDiagnostics(logger, diagnosticProtector)
 	publicationDiagnostics := topics.PublicationDiagnostics(rootDiagnosticLogger(logger), diagnosticProtector)
 	topicStore.WithPublicationDiagnostics(publicationDiagnostics)
+	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger)))
 	telemetry, err := buildTelemetryApplication(startupCtx, cfg, appConfigService, telemetryLifecycleRepo, logger, diagnosticProtector)
 	if err != nil {
 		return fmt.Errorf("failed to build telemetry application: %w", err)

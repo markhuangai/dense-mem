@@ -135,6 +135,62 @@ type maintenanceStagesKey struct{}
 type maintenanceEquivalenceStageKey struct{}
 type maintenanceConsolidationStageKey struct{}
 
+// Admission outcomes the topic maintenance preparation event reports.
+const (
+	MaintenanceAdmitted       = "admitted"
+	MaintenanceRunUnavailable = "run_unavailable"
+	MaintenanceTeamLocked     = "team_locked"
+	MaintenanceNoWork         = "no_work"
+	MaintenanceStale          = "stale"
+)
+
+// MaintenanceAdmission records why the latest claim of a maintenance turn
+// was refused and which stage refused it. One goroutine uses it at a time.
+type MaintenanceAdmission struct {
+	Reason string
+	Stage  string
+}
+
+type maintenanceAdmissionKey struct{}
+
+// LockWaitReportThreshold is the shortest Topic maintenance lock wait the
+// store reports to its LockWaitObserver.
+const LockWaitReportThreshold = time.Second
+
+// LockWait is one Topic maintenance lock wait. Lock is state, run, team,
+// catalog or batch_fence; Phase names the waiting code path.
+type LockWait struct {
+	Lock, Phase, Stage     string
+	TeamID, RunID, BatchID string
+	Wait                   time.Duration
+}
+
+// LockWaitObserver receives lock waits of at least LockWaitReportThreshold.
+type LockWaitObserver func(context.Context, LockWait)
+
+type lockWaitObserverKey struct{}
+
+func WithLockWaitObserver(ctx context.Context, observer LockWaitObserver) context.Context {
+	return context.WithValue(ctx, lockWaitObserverKey{}, observer)
+}
+
+func LockWaitObserverFromContext(ctx context.Context) LockWaitObserver {
+	observer, _ := ctx.Value(lockWaitObserverKey{}).(LockWaitObserver)
+	return observer
+}
+
+func WithMaintenanceAdmission(ctx context.Context, admission *MaintenanceAdmission) context.Context {
+	return context.WithValue(ctx, maintenanceAdmissionKey{}, admission)
+}
+
+// RecordMaintenanceRefusal stores a refused admission in the context's
+// MaintenanceAdmission, if any.
+func RecordMaintenanceRefusal(ctx context.Context, stage, reason string) {
+	if admission, _ := ctx.Value(maintenanceAdmissionKey{}).(*MaintenanceAdmission); admission != nil {
+		admission.Reason, admission.Stage = reason, stage
+	}
+}
+
 func WithTopicEmbeddingStage(ctx context.Context) context.Context {
 	return context.WithValue(ctx, maintenanceStagesKey{}, true)
 }

@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
 )
@@ -64,13 +67,22 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 			claim.ID, assessmentID, number, claim.WindowID, input, output, now, renewedUntil, claim.AttemptLease > 0, renewedUntil).Error; err != nil {
 			return err
 		}
+		// Leased rows are addressed by primary key through the claim's Topic
+		// revisions; the batch fence keeps a row re-leased by a newer batch.
 		if claim.Kind == "community" && claim.AttemptLease > 0 {
 			return tx.Exec(`UPDATE topic_maintenance_community_work AS work SET lease_until=batch.lease_until
-				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid AND work.lease_batch_id=batch.batch_id`, claim.ID).Error
+				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid
+				AND work.team_id=batch.team_id AND work.shared_space_id=batch.shared_space_id AND work.space_generation=batch.space_generation
+				AND work.topic_id=ANY(?::uuid[]) AND work.lease_batch_id=batch.batch_id AND work.lease_until IS DISTINCT FROM batch.lease_until`,
+				claim.ID, pq.Array(claimTopicIDs(claim))).Error
 		}
 		if claim.Kind == "consolidation" && claim.AttemptLease > 0 {
 			return tx.Exec(`UPDATE topic_embeddings AS embedding SET consolidation_lease_until=batch.lease_until
-				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid AND embedding.consolidation_batch_id=batch.batch_id`, claim.ID).Error
+				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid
+				AND embedding.team_id=batch.team_id AND embedding.shared_space_id=batch.shared_space_id AND embedding.space_generation=batch.space_generation
+				AND embedding.topic_id=ANY(?::uuid[]) AND embedding.consolidation_batch_id=batch.batch_id
+				AND embedding.consolidation_lease_until IS DISTINCT FROM batch.lease_until`,
+				claim.ID, pq.Array(claimTopicIDs(claim))).Error
 		}
 		return nil
 	})
@@ -103,4 +115,11 @@ func (s *Store) ReconcileMaintenanceAttempt(ctx context.Context, claim topic.Mai
 		return tx.Exec(`UPDATE topic_maintenance_attempts SET reported_input=?,reported_output=?,reported_total=?,reconciled_at=clock_timestamp()
 		 WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=? AND window_id=?::uuid`, attempt.ReportedInputTokens, attempt.ReportedOutputTokens, attempt.ReportedTotalTokens, claim.ID, assessmentID, attempt.Number, claim.WindowID).Error
 	})
+}
+
+// claimTopicIDs returns the Topic IDs a community or consolidation claim
+// leased. Those claims key their revisions by Topic ID, which leads the
+// primary keys of topic_maintenance_community_work and topic_embeddings.
+func claimTopicIDs(claim topic.MaintenanceClaim) []string {
+	return slices.Sorted(maps.Keys(claim.Revisions))
 }
