@@ -58,9 +58,24 @@ Use the environment example from the same release as your image. The
 | `POSTGRES_MAX_IDLE_CONNS` | `10` | Idle pool target. |
 | `POSTGRES_CONN_MAX_LIFETIME_SECONDS` | `1800` | Connection lifetime. |
 | `POSTGRES_MIGRATION_TIMEOUT_SECONDS` | `0` | No overall migration deadline; positive values are limited to 86400 seconds. Shutdown still cancels. |
-| `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `200` | Positive slow-query threshold. |
+| `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `200` | Positive slow-query threshold. Each slower statement logs a console WARN `slow postgres query` with its `sql_fingerprint`; the operation log persists one `slow_postgres_query_summary` per fingerprint per 60-second window ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). |
 
 Base Compose keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
+
+### Compose Server Tuning
+
+The example Compose files pass these PostgreSQL server settings to the `postgres` service. The defaults suit a small host; the starting values in `examples/.env.example` suit a dedicated host with about 8 GB of RAM. A changed value applies only after the `postgres` container is recreated.
+
+| Variable | Server setting | Compose default | Production starting value |
+| --- | --- | --- | --- |
+| `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `256MB` | `2GB` |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `1GB` | `6GB` |
+| `POSTGRES_WORK_MEM` | `work_mem` | `8MB` | `16MB` |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `128MB` | `512MB` |
+| `POSTGRES_SHARED_PRELOAD_LIBRARIES` | `shared_preload_libraries` | `pg_stat_statements` | `pg_stat_statements` |
+| `POSTGRES_SHM_SIZE` | Container `/dev/shm` size | `256mb` | `1gb` |
+
+Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. These settings arrive with the pending application change listed in [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
 
