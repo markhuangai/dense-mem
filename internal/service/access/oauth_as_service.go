@@ -1469,6 +1469,7 @@ func (s *OAuthASService) Prune(ctx context.Context) (domain.OAuthPruneResult, er
 		observability.LogAttr{Key: "refresh_tokens", Value: result.RefreshTokens},
 		observability.LogAttr{Key: "grants", Value: result.Grants},
 		observability.LogAttr{Key: "clients", Value: result.Clients},
+		observability.LogAttr{Key: "clients_retained_for_history", Value: result.ClientsRetainedForHistory},
 		oauthDurationAttr(started))
 	return result, nil
 }
