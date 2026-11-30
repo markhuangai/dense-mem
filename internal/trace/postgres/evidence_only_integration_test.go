@@ -78,6 +78,13 @@ func TestEvidenceOnlyPostgresMemoryPackMaximumOmissionCardinality(t *testing.T) 
 		}
 		return nil
 	}))
+	excludeContent := false
+	budgeted, err := New(app, rls).TraceEvidence(actorCtx, tracecontract.Input{TeamID: team, EvidenceID: ids[0], IncludeEvidenceContent: &excludeContent})
+	require.NoError(t, err)
+	require.Len(t, budgeted.Occurrences, 100)
+	require.Contains(t, budgeted.Omissions, "decisions_max_events")
+	require.Contains(t, budgeted.Omissions, "evidence_content_excluded_by_request")
+	require.True(t, budgeted.Evidence.ContentOmitted)
 	exporter := memorypack.NewMemoryPackService(memorypack.MemoryPackDependencies{Semantic: New(app, rls)})
 	active, err := registry.BuildActive(registry.Dependencies{MemoryPackBindings: registry.MemoryPackBindings{Service: exporter}})
 	require.NoError(t, err)
@@ -182,6 +189,12 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance(t *tes
 	require.LessOrEqual(t, len(bounded.Occurrences)+len(bounded.SourceRevisions)+len(bounded.Decisions)+len(bounded.Lifecycle)+len(bounded.SearchDocuments), 1)
 	require.True(t, bounded.Truncated)
 	require.Contains(t, bounded.Omissions, "source_revisions_max_events")
+	retained, err := adapter.TraceEvidence(actorCtx, tracecontract.Input{TeamID: team, EvidenceID: id})
+	require.NoError(t, err)
+	require.Len(t, retained.SourceRevisions, 1)
+	require.Equal(t, "revision-1", retained.SourceRevisions[0].RevisionToken)
+	require.Equal(t, map[string]any{"exact": "Original source envelope"}, retained.SourceRevisions[0].Envelope)
+	require.Equal(t, owner, retained.Evidence.OwnerProfileID)
 	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	exporter := memorypack.NewMemoryPackService(memorypack.MemoryPackDependencies{Semantic: adapter, Logger: logger, Now: func() time.Time { return now }})
 	request := memorypack.ExportRequest{Name: "Retained Evidence", EvidenceIDs: []string{id}}

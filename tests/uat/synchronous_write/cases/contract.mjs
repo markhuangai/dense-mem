@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rememberWithEmbeddingRetry } from "../remember_retry.mjs";
 import { TERMINAL_TOOLS, assertContractInvalidInput, assertTerminalRememberResult } from "../surface.mjs";
 
@@ -64,6 +64,23 @@ export async function run({ rpc, expect }) {
   const foreign = await call(actorC, "trace_memory", { evidence_id: evidenceID });
   expect(unknown.result?.isError === true && foreign.result?.isError === true, "missing and foreign Evidence must be unavailable");
   expect(!JSON.stringify(foreign).includes(evidenceID), "foreign Trace errors must not disclose the target identity");
+  const privateMarker = `${runID} exact private Evidence.`;
+  const privateContent = `${privateMarker} café 🧭 {"password":"admitted user text"}`;
+  const privateArgs = { target_space: "private", idempotency_key: `${runID}-private`, evidence: [{ content: privateContent, source_type: "document", source: runID, source_key: `${runID}-private`, source_revision: "1" }] };
+  const privateSource = successfulToolResult(await call(actorA, "remember", privateArgs), expect);
+  assertTerminalRememberResult(privateSource);
+  expect(privateSource.processing_state === "completed" && privateSource.evidence.length === 1 && privateSource.evidence[0].evidence_id, "private Evidence must be stored as one item");
+  const privateID = privateSource.evidence[0].evidence_id;
+  const privateTrace = successfulToolResult(await call(actorA, "trace_memory", { evidence_id: privateID }), expect);
+  expect(privateTrace.evidence.content === privateContent, "Trace must return exact private Evidence, including non-ASCII and secret-like admitted text");
+  expect(privateTrace.evidence.content_hash?.replace(/^sha256:/, "") === createHash("sha256").update(privateContent).digest("hex"), "Trace must return the exact content hash");
+  expect(privateTrace.source_revisions.length === 1, "Trace must retain the private source revision");
+  for (const actor of [actorB, actorC]) {
+    const denied = await call(actor, "trace_memory", { evidence_id: privateID });
+    expect(denied.result?.isError === true && denied.result.structuredContent?.reason_code === "reference_not_found", "other credentials must not read private Evidence");
+    const serialized = JSON.stringify(denied);
+    expect(!serialized.includes(privateID) && !serialized.includes(privateMarker), "private Trace denial must disclose neither the content nor the identity");
+  }
   for (const actor of [actorB, actorC]) {
     const denied = await call(actor, "retract_evidence", { evidence_ids: [evidenceID], reason: "non-owner", idempotency_key: `${runID}-${actor === actorB ? "B" : "C"}-retract` });
     expect(denied.result?.isError === true, "read visibility must not grant mutation ownership");

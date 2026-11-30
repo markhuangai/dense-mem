@@ -735,6 +735,8 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
   `, "historical-evidence-handles-fixture").trim().split(/\r?\n/);
   expect(JSON.stringify(fixture) === JSON.stringify([alias, alias, alias, mapping]), "historical fixtures must create every intended row");
 
+  const aliasTrace = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias });
+  expect(aliasTrace.evidence.evidence_id === canonical && aliasTrace.occurrences.length === 2, "an authorized alias must resolve to one canonical Evidence item with both historical occurrences");
   const exportArgs = { name: label, evidence_ids: [canonical, alias] };
   const pack = await mcpSuccessWithKey(owner.apiKey, "export_memory_pack", exportArgs);
   const artifact = JSON.parse(pack.artifact_json);
@@ -762,8 +764,11 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
   const boundedTrace = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias, max_events: 1 });
   expect(["occurrences", "source_revisions", "decisions", "lifecycle", "search_documents"].reduce((count, field) => count + boundedTrace[field].length, 0) <= 1 && boundedTrace.truncated, "alias history must honor the total event budget");
   for (const [name, actor] of [["B", peer], ["C", foreign]]) {
-    const deniedTrace = await rawRPCWithKey(actor.apiKey, "tools/call", { name: "trace_memory", arguments: { evidence_id: alias } });
-    expect(deniedTrace.result?.isError === true && !JSON.stringify(deniedTrace.result).includes(alias), `${name} must not read private alias lifecycle history`);
+    for (const evidenceID of [canonical, alias]) {
+      const deniedTrace = await rawRPCWithKey(actor.apiKey, "tools/call", { name: "trace_memory", arguments: { evidence_id: evidenceID } });
+      const serialized = JSON.stringify(deniedTrace.result);
+      expect(deniedTrace.result?.isError === true && !serialized.includes(canonical) && !serialized.includes(alias), `${name} must not read private canonical or alias lifecycle history`);
+    }
   }
   const correction = singleItemArguments("historical-owner-replacement", "", "private");
   correction.evidence[0].supersedes_evidence_ids = [historical];
