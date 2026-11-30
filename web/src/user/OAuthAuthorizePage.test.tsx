@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthAuthorizePage } from "./OAuthAuthorizePage";
 import { OAUTH_DENIAL_MESSAGE, OAuthConsentApi, oauthAuthorizeBasePath, oauthSSOStartUrl } from "./api";
 import { jsonResponse } from "./App.test-helpers";
+import oauthBasePaths from "./oauth-base-paths.json";
 
 const REQUEST_ID = "req-123";
 const CSRF = "oauth-csrf-1";
@@ -438,6 +439,15 @@ describe("OAuth consent client helpers", () => {
     ["/ui/", null],
   ])("derives the base path of %s", (pathname, expected) => {
     expect(oauthAuthorizeBasePath(pathname)).toBe(expected);
+  });
+
+  // The Go settings test reads the same fixture, so both path rules stay equal.
+  it.each(oauthBasePaths.accepted)("admits configured base path %s", (basePath) => {
+    expect(oauthAuthorizeBasePath(`${basePath}/ui/oauth/authorize`)).toBe(basePath);
+  });
+
+  it.each(oauthBasePaths.rejected)("rejects base path %s", (basePath) => {
+    expect(oauthAuthorizeBasePath(`${basePath}/ui/oauth/authorize`)).toBeNull();
   });
 
   it("encodes request and provider identifiers", async () => {

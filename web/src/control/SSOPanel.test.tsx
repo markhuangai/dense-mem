@@ -227,10 +227,15 @@ describe("SSOPanel OAuth connections", () => {
   it("loads grants only when opened, filters by team, and revokes after confirmation", async () => {
     const keyGrant = oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key");
     const ssoGrant = oauthGrant("grant-sso", "Claude Code", secondTeam, "sso", "Ada Lovelace");
+    let keyRevoked = false;
+    const teamGrants = () => (keyRevoked ? [] : [keyGrant]);
     const fetchMock = mockOAuthGrantFetch({
-      "GET /control/api/oauth/grants?limit=50&offset=0": () => jsonResponse({ data: { grants: [keyGrant, ssoGrant], total: 2 } }),
-      [`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=0`]: () => jsonResponse({ data: { grants: [keyGrant], total: 1 } }),
-      [`DELETE /control/api/oauth/grants/${keyGrant.id}`]: () => jsonResponse({ data: { id: keyGrant.id, revoked: true } }),
+      "GET /control/api/oauth/grants?limit=50&offset=0": () => jsonResponse({ data: { grants: [...teamGrants(), ssoGrant], total: teamGrants().length + 1 } }),
+      [`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=0`]: () => jsonResponse({ data: { grants: teamGrants(), total: teamGrants().length } }),
+      [`DELETE /control/api/oauth/grants/${keyGrant.id}`]: () => {
+        keyRevoked = true;
+        return jsonResponse({ data: { id: keyGrant.id, revoked: true } });
+      },
     });
     render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team, secondTeam]} /></PortalEnvironment>);
     await screen.findByRole("heading", { name: "SSO providers" });
@@ -262,7 +267,7 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
 
     expect(await screen.findByText("Revoked Claude Desktop for Default.")).toBeInTheDocument();
-    expect(screen.getByText("No active OAuth connections")).toBeInTheDocument();
+    expect(await screen.findByText("No active OAuth connections")).toBeInTheDocument();
     expect(screen.getByText("0 active")).toBeInTheDocument();
     const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE")!;
     expect((deleteCall[1]?.headers as Record<string, string>).Authorization).toBe("Bearer control-token");
@@ -270,13 +275,18 @@ describe("SSOPanel OAuth connections", () => {
 
   it("pages through grants and reports revoke and load failures", async () => {
     const firstPage = Array.from({ length: 50 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    let secondPage = [oauthGrant("grant-50", "Client 50", team, "sso", "Ada"), oauthGrant("grant-51", "Client 51", team, "sso", "Ada")];
     let failNextLoad = false;
     mockOAuthGrantFetch({
       "GET /control/api/oauth/grants?limit=50&offset=0": () => failNextLoad
         ? jsonResponse({ message: "Grant listing failed" }, 503)
-        : jsonResponse({ data: { grants: firstPage, total: 52 } }),
-      "GET /control/api/oauth/grants?limit=50&offset=50": () => jsonResponse({ data: { grants: [oauthGrant("grant-50", "Client 50", team, "sso", "Ada"), oauthGrant("grant-51", "Client 51", team, "sso", "Ada")], total: 52 } }),
-      "DELETE /control/api/oauth/grants/grant-50": () => jsonResponse({ error: { code: "NOT_FOUND", message: "not found" } }, 404),
+        : jsonResponse({ data: { grants: firstPage, total: 50 + secondPage.length } }),
+      "GET /control/api/oauth/grants?limit=50&offset=50": () => jsonResponse({ data: { grants: secondPage, total: 50 + secondPage.length } }),
+      "DELETE /control/api/oauth/grants/grant-50": () => {
+        // Another operator already revoked it.
+        secondPage = secondPage.filter((grant) => grant.id !== "grant-50");
+        return jsonResponse({ error: { code: "NOT_FOUND", message: "not found" } }, 404);
+      },
       "DELETE /control/api/oauth/grants/grant-51": () => jsonResponse({ message: "Revocation failed" }, 500),
     });
     render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
@@ -291,6 +301,7 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Revoke Client 50 for Default" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This connection was already revoked or has expired.");
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
     expect(screen.queryByText("Client 50")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Revoke Client 51 for Default" }));
@@ -302,9 +313,132 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Previous" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Grant listing failed"));
   });
+
+  it("returns to the last remaining page when the final row of a later page is revoked", async () => {
+    let grants = Array.from({ length: 51 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 51")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Client 50 for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+
+    expect(await screen.findByText("Client 0")).toBeInTheDocument();
+    expect(screen.getByText("50 active")).toBeInTheDocument();
+    expect(screen.queryByText("No active OAuth connections")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Revoked Client 50 for Default.");
+  });
+
+  it("keeps the selected team's list and total when a revocation finishes after the filter changes", async () => {
+    let grants = [
+      oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key"),
+      oauthGrant("grant-sso", "Claude Code", secondTeam, "sso", "Ada Lovelace"),
+    ];
+    const deletion = deferred<Response>();
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }, deletion.promise));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team, secondTeam]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("2 active")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Claude Desktop for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+    await userEvent.selectOptions(screen.getByLabelText("Team"), secondTeam.id);
+    expect(await screen.findByText("1 active")).toBeInTheDocument();
+
+    await act(async () => {
+      deletion.resolve(jsonResponse({ data: { id: "grant-key", revoked: true } }));
+      await deletion.promise;
+    });
+
+    expect(await screen.findByText("Revoked Claude Desktop for Default.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh OAuth connections" })).toBeEnabled());
+    expect(screen.getByText("1 active")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+  });
+
+  it("keeps the next page's range when a revocation finishes after a page change", async () => {
+    let grants = Array.from({ length: 52 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    const deletion = deferred<Response>();
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }, deletion.promise));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 52")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Client 0 for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("51–52 of 52")).toBeInTheDocument();
+
+    await act(async () => {
+      deletion.resolve(jsonResponse({ data: { id: "grant-0", revoked: true } }));
+      await deletion.promise;
+    });
+
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
+    expect(screen.getByText("Client 51")).toBeInTheDocument();
+    expect(screen.queryByText("Client 50")).not.toBeInTheDocument();
+  });
+
+  it("keeps the revocation notice when the follow-up reload fails", async () => {
+    let grants = [oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key")];
+    let failLoads = false;
+    const routes = statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+      failLoads = true;
+    });
+    const listFirstPage = routes["GET /control/api/oauth/grants?limit=50&offset=0"];
+    routes["GET /control/api/oauth/grants?limit=50&offset=0"] = () => failLoads
+      ? jsonResponse({ message: "Grant listing failed" }, 503)
+      : listFirstPage();
+    mockOAuthGrantFetch(routes);
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke Claude Desktop for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Grant listing failed");
+    expect(screen.getByRole("status")).toHaveTextContent("Revoked Claude Desktop for Default.");
+  });
 });
 
-function mockOAuthGrantFetch(routes: Record<string, () => Response>) {
+// statefulGrantRoutes serves the control grant list from current server state.
+// A pending deletion holds the DELETE response and applies it on resolution.
+function statefulGrantRoutes(
+  current: () => ControlOAuthGrant[],
+  remove: (id: string) => void,
+  pendingDeletion?: Promise<Response>,
+): Record<string, () => Response | Promise<Response>> {
+  const routes: Record<string, () => Response | Promise<Response>> = {};
+  const list = (teamID: string | undefined, offset: number) => () => {
+    const matching = current().filter((grant) => teamID === undefined || grant.team_id === teamID);
+    return jsonResponse({ data: { grants: matching.slice(offset, offset + 50), total: matching.length } });
+  };
+  for (const offset of [0, 50]) {
+    routes[`GET /control/api/oauth/grants?limit=50&offset=${offset}`] = list(undefined, offset);
+    routes[`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=${offset}`] = list(team.id, offset);
+    routes[`GET /control/api/oauth/grants?team_id=${secondTeam.id}&limit=50&offset=${offset}`] = list(secondTeam.id, offset);
+  }
+  for (const grant of current()) {
+    routes[`DELETE /control/api/oauth/grants/${grant.id}`] = async () => {
+      const response = pendingDeletion ? await pendingDeletion : jsonResponse({ data: { id: grant.id, revoked: true } });
+      remove(grant.id);
+      return response;
+    };
+  }
+  return routes;
+}
+
+function mockOAuthGrantFetch(routes: Record<string, () => Response | Promise<Response>>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";

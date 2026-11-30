@@ -77,6 +77,11 @@ type oauthIssuedTokens struct {
 // mintTokens creates a token pair. A non-zero expiryCap bounds the access
 // token, refresh token, and grant expiry; the standard TTLs apply otherwise.
 func (s *OAuthASService) mintTokens(now time.Time, grantID uuid.UUID, scopes []string, expiryCap time.Time) (oauthIssuedTokens, error) {
+	// The cap is compared with the issuance time, not the earlier live check,
+	// so a cap reached in between rejects instead of minting expired tokens.
+	if !expiryCap.IsZero() && expiryCap.Sub(now) < time.Second {
+		return oauthIssuedTokens{}, oauthSSOEntitlementStale()
+	}
 	capped := func(ttl time.Duration) time.Time {
 		at := now.Add(ttl)
 		if !expiryCap.IsZero() && expiryCap.Before(at) {
@@ -215,6 +220,9 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 	now := s.now()
 	tokens, err := s.mintTokens(now, uuid.New(), nil, expiryCap)
 	if err != nil {
+		if OAuthErrorReasonCode(err) != "" {
+			return nil, s.rejectToken(ctx, stage, req, &pending, s.issuanceLiveError(err))
+		}
 		return nil, err
 	}
 	ctx = withOAuthSecrets(ctx, tokens.access, tokens.refresh)
@@ -228,6 +236,11 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 		return nil
 	}, tokens.issue)
 	if err != nil {
+		// The pending grant identifies team and client in the rejection log.
+		// Replays never use it: a non-nil grant there means a revoked family.
+		if errors.Is(err, domain.ErrOAuthSSOProviderDisabled) {
+			grant = &pending
+		}
 		return nil, s.tokenStoreError(ctx, stage, req, grant, err)
 	}
 	if grant == nil {
@@ -307,6 +320,9 @@ func (s *OAuthASService) refreshTokens(ctx context.Context, authority domain.OAu
 	now := s.now()
 	tokens, err := s.mintTokens(now, snapshot.ID, requestedScopes, expiryCap)
 	if err != nil {
+		if OAuthErrorReasonCode(err) != "" {
+			return nil, s.rejectToken(ctx, stage, req, &snapshot, s.issuanceLiveError(err))
+		}
 		return nil, err
 	}
 	ctx = withOAuthSecrets(ctx, tokens.access, tokens.refresh)
@@ -376,6 +392,8 @@ func (s *OAuthASService) tokenStoreError(ctx context.Context, stage string, req 
 		return s.rejectReplay(ctx, stage, req, grant, domain.OAuthRevokedRefreshReplay)
 	case errors.Is(err, domain.ErrOAuthGrantRevoked):
 		return s.rejectToken(ctx, stage, req, grant, oauthInvalidGrant("the grant has been revoked", "grant_revoked"))
+	case errors.Is(err, domain.ErrOAuthSSOProviderDisabled):
+		return s.rejectToken(ctx, stage, req, grant, oauthInvalidGrant("the sign-in provider is disabled", "sso_provider_disabled"))
 	case errors.Is(err, domain.ErrOAuthRecordExpired):
 		reason := "code_expired"
 		if stage == oauthStageTokenRefresh {
@@ -632,7 +650,7 @@ func (s *OAuthASService) issuanceActor(ctx context.Context, grant *domain.OAuthG
 		return nil, time.Time{}, err
 	case !renewal.InteractiveOnly:
 		return actor, time.Time{}, nil
-	case renewal.RefreshFailed || !renewal.ExpiresAt.After(s.now()):
+	case renewal.RefreshFailed || renewal.ExpiresAt.IsZero():
 		return nil, time.Time{}, oauthSSOEntitlementStale()
 	}
 	return actor, renewal.ExpiresAt, nil

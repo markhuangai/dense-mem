@@ -213,8 +213,9 @@ export type OAuthRedirect = {
 
 // The base path is the pathname prefix before /ui/oauth/authorize. Each segment
 // must be non-empty so a crafted "//host" prefix can never become a
-// protocol-relative request target.
-const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~%-]+)*)\/ui\/oauth\/authorize\/?$/;
+// protocol-relative request target. Segments admit exactly the characters
+// MCP_PUBLIC_BASE_URL accepts; oauth-base-paths.json tests both rules.
+const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~-]+)*)\/ui\/oauth\/authorize\/?$/;
 
 export function oauthAuthorizeBasePath(pathname: string): string | null {
   return OAUTH_AUTHORIZE_ROUTE.exec(pathname)?.[1] ?? null;

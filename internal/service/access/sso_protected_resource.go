@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/url"
 	"sort"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 var (
@@ -90,7 +93,7 @@ func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuth
 	}
 	cfg, err := s.runtimeConfig(ctx)
 	if err != nil {
-		s.debugSSOFailure("oauth authority runtime config failed", err)
+		s.warnOAuthAuthorityRuntimeConfig(ctx, err)
 		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
 	}
 	if cfg.MCPPublicBaseURL == "" {
@@ -101,6 +104,28 @@ func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuth
 		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
 	}
 	return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}
+}
+
+// warnOAuthAuthorityRuntimeConfig keeps the cause of an unavailable authority,
+// such as a stored MCP_PUBLIC_BASE_URL that no longer validates, visible at INFO.
+func (s *SSOService) warnOAuthAuthorityRuntimeConfig(ctx context.Context, err error) {
+	if s.logger == nil {
+		return
+	}
+	attrs := []observability.LogAttr{
+		observability.String("stage", "oauth_discovery"),
+		observability.String("reason_code", OAuthAuthorityReasonPublicBaseURLInvalid),
+		observability.String("error", err.Error()),
+	}
+	const message = "oauth authority runtime config failed"
+	if contextual, ok := s.logger.(observability.ContextLogProvider); ok {
+		contextual.LogContext(ctx, slog.LevelWarn, message, attrs...)
+		return
+	}
+	if id := correlation.FromContext(ctx); id != "" {
+		attrs = append(attrs, observability.CorrelationID(id))
+	}
+	s.logger.Warn(message, attrs...)
 }
 
 // canonicalOAuthPublicBaseURL applies the MCP_PUBLIC_BASE_URL rules used by
