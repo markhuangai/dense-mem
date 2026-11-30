@@ -1,4 +1,4 @@
-import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";

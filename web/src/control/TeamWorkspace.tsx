@@ -1,11 +1,11 @@
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
-import { Activity, CheckCircle2, Moon, Network, Users } from "lucide-react";
+import { Activity, CheckCircle2, Users } from "lucide-react";
 import { ControlApi, Credential, Team } from "../api";
 import type { TelemetrySnapshot, TelemetryWindowKey } from "../telemetry/types";
 import { useVisiblePolling } from "../telemetry/useVisiblePolling";
 import { InfoTooltip, SectionHeading, SummaryCard } from "../ui/components";
 import { TelemetryChart, useLaserIndicator } from "../ui/motion";
-import { credentialPermissionLabel, credentialRoleLabel, formatDate, shortId } from "./utils";
+import { credentialPermissionLabel, credentialRoleLabel, formatDate } from "./utils";
 
 export type TeamWorkspaceTab = "overview" | "remember-attempts" | "credentials" | "evidence-conflicts" | "settings";
 const telemetryWindows = ["15m", "1h", "12h", "1d"] as const satisfies readonly TelemetryWindowKey[];
@@ -68,7 +68,7 @@ export function TeamOverviewPanel({
     };
   }, [api, team.id]);
 
-  const refreshMetrics = useVisiblePolling(async (signal) => {
+  useVisiblePolling(async (signal) => {
     const requestID = ++metricsRequestRef.current;
     setMetricsLoading(true);
     setMetricsUnavailable(false);

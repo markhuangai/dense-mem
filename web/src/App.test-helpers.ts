@@ -191,7 +191,7 @@ export const operationLogsSnapshot: OperationLog[] = [
 
 
 
-export function keyA(profileId = profileA.id): Credential {
+export function keyA(): Credential {
   return {
     id: "22222222-2222-4222-8222-222222222222",
     team_id: profileA.id,

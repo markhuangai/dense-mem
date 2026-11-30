@@ -13,7 +13,6 @@ import { RecallFeedbackPanel } from "./control/RecallFeedbackPanel";
 import { ConfigPanel } from "./control/ConfigPanel";
 import { TeamManagementPanel } from "./user/TeamManagementPanel";
 import { UserApi, UserSession } from "./user/api";
-import { SearchPanel } from "./user/SearchPanel";
 import { InfoTooltip, PortalShell, SecretBox, writeClipboardText } from "./ui/components";
 
 

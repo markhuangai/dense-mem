@@ -2,9 +2,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { ControlMetrics, Credential, GeneralConfig, OperationLog, OperationLogConfig, SecurityBan, SecuritySettings, SSOConfig, Team } from "./api";
+import { ControlMetrics, SecurityBan, Team } from "./api";
 
-import { generalConfigSnapshot, jsonResponse, keyA, metricsSnapshot, mockPortalFetch, operationLogConfigSnapshot, operationLogsSnapshot, page, profileA, securityBan, securitySettings, ssoConfigSnapshot } from "./App.test-helpers";
+import { jsonResponse, keyA, metricsSnapshot, mockPortalFetch, profileA, securityBan } from "./App.test-helpers";
 
 beforeEach(() => {
   sessionStorage.clear();

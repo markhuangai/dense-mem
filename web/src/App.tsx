@@ -11,7 +11,6 @@ import {
   ListFilter,
   LogOut,
   MessageSquare,
-  Moon,
   Pencil,
   Plus,
   RefreshCw,
