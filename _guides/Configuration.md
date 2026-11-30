@@ -211,7 +211,7 @@ Use canonical origins without credentials, queries, or fragments. The MCP base p
 
 Release v2.9.2 introduces the built-in MCP OAuth authorization server; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
-`MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash.
+`MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash. The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) narrows the path: each segment may contain only letters, digits, `.`, `_`, `~` and `-`, both when the value is saved and when stored settings load. Run the [base path upgrade check](#base-path-upgrade-check) before upgrading to an image that includes it.
 
 One resolver selects the OAuth authority for MCP discovery:
 
@@ -230,6 +230,30 @@ An `unavailable` authority never falls back to built-in mode. Repair the invalid
 | --- | --- |
 | SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Use the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. The control status reports whether the origins match. |
 | Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. The `/ui` bundle still loads its assets from `/ui/` at the origin root, so a proxy that publishes Dense-Mem under a path must also serve `/ui/` at the root or rewrite it. Subpath-mounted `/ui` assets are not supported. |
+
+### Base Path Upgrade Check
+
+The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) rejects a stored `MCP_PUBLIC_BASE_URL` whose path contains any other character, such as `:`, `@`, `;`, or a percent-escape. Such a path cannot be carried by the consent cookie or the consent page route. After an upgrade to an image that includes the change, loading app config fails until the value is repaired. With a decision provider configured, the server does not start.
+
+Run this check against the database before upgrading, and repair any returned value first. `app_config` uses forced row-level security, so the check sets system mode; without it a role that is not a superuser sees no rows.
+
+```sql
+BEGIN;
+SET LOCAL app.tx_mode = 'system';
+SELECT value FROM app_config
+WHERE key = 'MCP_PUBLIC_BASE_URL' AND value <> ''
+  AND value !~* '^https?://[^/]+(/[A-Za-z0-9._~-]+)*/?$';
+ROLLBACK;
+```
+
+If an upgrade skipped the check:
+
+| State | Repair |
+| --- | --- |
+| The server starts (no decision provider configured) | Call `PATCH /control/api/config/sso` with `{"items":[{"key":"MCP_PUBLIC_BASE_URL","value":"<new URL>"}]}`. The control portal settings form cannot load in this state. Until the repair, built-in OAuth reports `unavailable` with `public_base_url_invalid`. |
+| The server does not start (decision provider configured) | Roll back to the previous image and repair the value there. This works only when the upgrade applied no migration newer than that image; #885 adds none. As a last resort, update the row with SQL under system mode, which skips validation and audit. Expect `UPDATE 1`; `UPDATE 0` means system mode was not set. |
+
+The startup failure logs ERROR `decision.settings.unavailable` with `reason_code=no_valid_snapshot`. A running server logs WARN `oauth authority runtime config failed` with `stage=oauth_discovery`. Both `error` fields name `MCP_PUBLIC_BASE_URL` and the rule; see [MCP OAuth diagnostics]({{ '/Telemetry/#mcp-oauth-diagnostics' | relative_url }}).
 
 ## Private Session Ingestion
 

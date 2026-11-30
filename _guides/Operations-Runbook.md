@@ -39,6 +39,8 @@ curl -fsS http://127.0.0.1:8080/ready
 
 Migrations have no overall deadline by default (`POSTGRES_MIGRATION_TIMEOUT_SECONDS=0`); shutdown still cancels. Structured phase/count observations and liveness heartbeats are described in [Telemetry]({{ '/Telemetry/#migration-observations' | relative_url }}). Extend startup/healthcheck grace and rollout deadlines for a long migration instead of launching a competing migration process. See [Configuration]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}).
 
+Before upgrading to an image that includes the pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885), run the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}). A stored `MCP_PUBLIC_BASE_URL` path that the change rejects stops the server from starting when a decision provider is configured.
+
 ### Destructive Migration Boundary
 
 For a database that still needs the Evidence-only cutover, use the released v2.8.0 upgrade procedure. Stop its application services and verify a matching restore-tested backup. Migration `20261110010000` removes retired graph data and resets derived organization in one transaction with inventory, hold, dependency, and retained-Evidence checks. A blocked check stops the upgrade; inspect the bounded failure before proceeding.
