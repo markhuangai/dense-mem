@@ -267,7 +267,8 @@ func TestUsageMetricsFlushScalingCardinalities(t *testing.T) {
 				}
 				require.Len(t, state.Owners, expectedOwners)
 				require.Len(t, state.Credentials, expectedCredentials)
-				require.Equal(t, [8]int64{1, int64(buckets), int64(expectedCredentials), 5, 0, 1, 1, 0}, usageFlushCounts(*f.counters))
+				// One RLS setup statement per transaction installs every setting.
+				require.Equal(t, [8]int64{1, int64(buckets), int64(expectedCredentials), 1, 0, 1, 1, 0}, usageFlushCounts(*f.counters))
 			})
 		}
 	}
@@ -288,7 +289,7 @@ func TestUsageMetricsFlushScalingCommittedRetryPreservesNewEvents(t *testing.T) 
 	*f.counters = usageFlushCounters{}
 	require.NoError(t, f.service.Flush(context.Background()))
 	require.NotEqual(t, committedID, f.probe.lastID)
-	require.Equal(t, [8]int64{2, 2, 2, 10, 0, 2, 2, 0}, usageFlushCounts(*f.counters))
+	require.Equal(t, [8]int64{2, 2, 2, 2, 0, 2, 2, 0}, usageFlushCounts(*f.counters))
 	f.verify(t, append(events, newer...))
 	require.NoError(t, f.rls.WithSystemTx(context.Background(), f.adminDB, func(tx *gorm.DB) error {
 		var count int64
