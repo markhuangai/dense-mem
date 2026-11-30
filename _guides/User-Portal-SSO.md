@@ -56,7 +56,7 @@ intentional for deployments such as the hosted demo.
 
 ## Provider Fields
 
-Configure providers in the control portal SSO section.
+Configure providers under **Identity & access → Providers** in the control portal.
 
 | Field | Meaning |
 | --- | --- |
@@ -77,10 +77,10 @@ settings are complete:
 
 | Protected-resource field | Meaning |
 | --- | --- |
-| OAuth protected resource | Enables access-token validation and RFC 9728 discovery for this issuer. |
+| Accept OAuth JWTs on MCP | Under **MCP access tokens**. Enables access-token validation and RFC 9728 discovery for this issuer. |
 | Allowed audiences | Exact accepted `aud` values; at least one is required. |
-| JWKS source | `discovery` reads the issuer's OIDC document; `static` uses the configured JWKS URI. |
-| JWKS URI | Absolute HTTPS public-key endpoint, required only for `static`. |
+| JWKS source | `discovery` reads the issuer's OIDC document; `static` uses the configured JWKS URL. |
+| JWKS URL | Absolute HTTPS public-key endpoint, required only for `static`. |
 | Signature algorithms | Explicit asymmetric allowlist; `RS256` is the initial default. |
 | Scope claim | Token claim containing a space-delimited string or string array, commonly `scope` or `scp`. |
 | Team claim | Optional claim containing a Dense-Mem team UUID. A team-scoped MCP URL is preferred for multi-team users. |
@@ -90,7 +90,7 @@ Dense-Mem matches the token subject through the provider's configured identity
 claim and requires an existing active SSO identity and team membership. It does
 not auto-provision from an MCP token and never stores the token.
 
-Enabling **OAuth protected resource** on any enabled provider makes that
+Enabling **Accept OAuth JWTs on MCP** on any enabled provider makes that
 customer IdP the MCP OAuth authority and turns off built-in MCP sign-in. An
 invalid protected-resource provider makes discovery fail closed. See
 [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
@@ -102,10 +102,10 @@ Group mappings connect provider group values to Dense-Mem teams:
 | Mapping field | Meaning |
 | --- | --- |
 | Team | Dense-Mem team to grant access to. |
-| Group | Exact group or role value from the provider claim. |
+| Group ID | Exact group or role value from the provider claim. |
 | Permission | Dense-Mem API scopes for member mappings, such as read-only or read/write. Manager mappings always grant read/write. |
 | Role | Dense-Mem membership role, either member or manager. Manager role grants the `/ui` Team tab for that team. |
-| Status | Disable a mapping without deleting it. |
+| Enabled | Turn off to disable a mapping without deleting it. |
 
 ## Microsoft Entra ID / Azure AD SCIM Directory Automation
 
@@ -312,10 +312,10 @@ Create a Dense-Mem group mapping whose `Group` value is the ZITADEL role key:
 | Dense-Mem mapping field | Example |
 | --- | --- |
 | Team | `Mark` |
-| Group | `dense-mem-admin` |
+| Group ID | `dense-mem-admin` |
 | Permission | Not shown for `Manager`; manager implies read/write. |
 | Role | `Manager` |
-| Status | `enabled` |
+| Enabled | On |
 
 With debug logging enabled, a successful claim read should show the ZITADEL role
 claim names and a group value matching the role key:

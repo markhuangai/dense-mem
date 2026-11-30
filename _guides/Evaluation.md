@@ -89,6 +89,6 @@ deterministic 1k comparison unless the linked issue records explicit
 maintainer approval of a waiver and replacement verification.
 
 Keep generated seeds, downloaded corpora, databases, and protected captures in
-ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/152448a4c4c4192a7492ad3ae2ca311fcb82851a/tests/eval/baseline.json)
+ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/tests/eval/baseline.json)
 only after a complete, verified campaign across all five datasets. The current
 baseline describes the recorded source revisions and limitations.

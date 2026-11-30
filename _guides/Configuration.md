@@ -34,7 +34,7 @@ Compose forwards a selected set of environment variables. Use a deployment overr
 | `CONTROL_PORTAL_TOKEN` | Control access in the bundled setup. |
 
 Use the environment example from the same release as your image. The
-[application source example at revision `6d433352`](https://github.com/markhuangai/dense-mem/blob/6d4333523b2f650e9b900e350ea4e37e3c27ac75/examples/.env.example) shows the updated settings. Keep credentials private.
+[application source example at revision `f786f023`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/examples/.env.example) shows the updated settings. Keep credentials private.
 
 ## Listeners
 
@@ -75,7 +75,7 @@ The example Compose files pass these PostgreSQL server settings to the `postgres
 | `POSTGRES_SHARED_PRELOAD_LIBRARIES` | `shared_preload_libraries` | `pg_stat_statements` | `pg_stat_statements` |
 | `POSTGRES_SHM_SIZE` | Container `/dev/shm` size | `256mb` | `1gb` |
 
-Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. These settings arrive with the pending application change listed in [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. These settings arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
 
@@ -147,7 +147,7 @@ Set `DECISION_MAX_INPUT_TOKENS` for a request and `DECISION_MAX_QUESTION_INPUT_T
 
 The portal displays the effective limits and any saved value that exceeds the active provider's ceiling. Correct or clear an invalid override before starting Decision work. OpenAI's model input capacity does not establish its Decisions endpoint limit. Requests are bounded to 64 MiB, and operator diagnostics explicitly report when the 16 MiB capture limit prevents retaining a payload.
 
-These runtime settings describe [application revision `5525662de19a`](https://github.com/markhuangai/dense-mem/blob/5525662de19a0bee41caefb93b141377cb2870cd/adr/0022-authoritative-decision-api-and-runtime-token-budgets.md). Check the application revision in your deployment before using them.
+These runtime settings describe [application revision `f786f02390fb`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/adr/0022-authoritative-decision-api-and-runtime-token-budgets.md). Check the application revision in your deployment before using them.
 
 ## Recall Search Modes
 
@@ -174,7 +174,7 @@ These are runtime `app_config` keys edited in the control portal:
 | `TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY` | `1`; range 1–8. |
 | `TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON` | Empty list; at most 128 unique team overrides, each concurrency 1–8. |
 | `TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS` | Empty until configured; 1–1000000000, and must leave room for output. |
-| `APP_TIMEZONE` | General runtime timezone, bootstrapped from the startup value (`Local` when unset). |
+| `APP_TIMEZONE` | General runtime timezone, set under **Settings → General**; `Local` until changed. The startup `APP_TIMEZONE` variable is validated but does not set this key. |
 
 Configure the model's full request context, including response headroom. Topic-vector backfill uses the active embedding contract and batches up to 256 Topics; the configured embedding provider still controls its upstream request size. Manager Save makes no embedding or Decision call. The Topic storage upgrade migrates all eight supported `ONTOLOGY_MAINTENANCE_*` settings to the corresponding `TOPIC_MAINTENANCE_*` keys. See [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) and [Operations Runbook]({{ '/Operations-Runbook/#topic-maintenance' | relative_url }}).
 
@@ -209,7 +209,7 @@ Use canonical origins without credentials, queries, or fragments. The MCP base p
 
 ## MCP OAuth Authority
 
-The built-in MCP OAuth authorization server is introduced by the pending application change; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Release v2.9.2 introduces the built-in MCP OAuth authorization server; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 `MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash.
 
@@ -218,13 +218,13 @@ One resolver selects the OAuth authority for MCP discovery:
 | Condition, checked in order | Authority | RFC 9728 / RFC 8414 discovery and `/oauth/*` |
 | --- | --- | --- |
 | Provider list or configuration cannot be read | `unavailable` | `503` |
-| An enabled SSO provider enables **OAuth protected resource** | `external` | Customer IdP issuers; built-in endpoints `404` |
+| An enabled SSO provider enables **Accept OAuth JWTs on MCP** | `external` | Customer IdP issuers; built-in endpoints `404` |
 | An enabled protected-resource provider is invalid, including a blank issuer | `unavailable` | `503` |
 | `MCP_PUBLIC_BASE_URL` is non-empty and invalid | `unavailable` | `503` |
 | `MCP_PUBLIC_BASE_URL` is empty | `dormant` | `404`; API keys still work |
 | `MCP_PUBLIC_BASE_URL` is valid and no external provider applies | `builtin` | Built-in authorization server is active |
 
-An `unavailable` authority never falls back to built-in mode. Repair the invalid provider or base URL, or disable **OAuth protected resource** on that provider when built-in mode is intended. External-provider settings are in [User Portal SSO]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}). The control portal reports the resolved mode; see [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+An `unavailable` authority never falls back to built-in mode. Repair the invalid provider or base URL, or disable **Accept OAuth JWTs on MCP** on that provider when built-in mode is intended. External-provider settings are in [User Portal SSO]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}). The control portal reports the resolved mode; see [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 
 | Deployment detail | Requirement |
 | --- | --- |

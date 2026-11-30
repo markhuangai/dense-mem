@@ -89,7 +89,7 @@ IdP configuration, claim/group mapping, directory provisioning, and entitled-tea
 
 ## Connected Apps
 
-The pending application change introduces this tab; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). **Account → Connected apps** lists the MCP hosts you authorized through [browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}) for the selected team. Every role can use it, including read-only members and SSO managers.
+Release v2.9.2 introduces this tab; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). **Account → Connected apps** lists the MCP hosts you authorized through [browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}) for the selected team. Every role can use it, including read-only members and SSO managers.
 
 | Shown | Meaning |
 | --- | --- |

@@ -52,7 +52,7 @@ scripts/e2e.sh session_ingest
 scripts/e2e.sh ontology_management
 ```
 
-The [scenario registry](https://github.com/markhuangai/dense-mem/blob/152448a4c4c4192a7492ad3ae2ca311fcb82851a/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
+The [scenario registry](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
 
 ## Behavioral Acceptance
 
@@ -101,7 +101,7 @@ Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release id
 | Full validation | Actual successful Repository CI, CodeQL, CodeQL analysis, Production image E2E, and all other applicable checks on the final head. |
 | After a push | Prior head/activity receipts are invalid; repeat required gates. |
 
-Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/152448a4c4c4192a7492ad3ae2ca311fcb82851a/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
+Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
 
 ## Data, Migrations, And Artifacts
 
@@ -128,7 +128,7 @@ every registered scenario. Available names live in
 ```bash
 gh workflow run development-e2e.yml --ref main \
   -f source_ref=issue/my-change \
-  -f scenarios=conflict,mcp_oauth \
+  -f scenarios=synchronous_write_primitives,mcp_oauth \
   -f postgres_shards=all
 ```
 

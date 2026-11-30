@@ -38,10 +38,10 @@ The factual graph and Neo4j have no executable production or evaluation path. Hi
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart LR
-  Intake["Durable exact intake"] --> Pending["Required provider work"]
+  Intake["Validated Remember request<br/>or staged session intake"] --> Pending["Required provider work"]
   Pending -->|"Validated + embedded"| Transaction["Atomic acceptance transaction"]
   Transaction --> Accepted["Accepted Evidence + provenance<br/>Lifecycle/conflicts + search + receipt"]
-  Pending -->|"Failure"| Recoverable["Retained intake and diagnostics<br/>No new semantic memory"]
+  Pending -->|"Failure"| Recoverable["Bounded failure outcome and diagnostics<br/>Staged session intake remains<br/>No new semantic memory"]
 ```
 
 Normal lifecycle actions append history instead of rewriting accepted text. Exact and semantic reuse retain original occurrences. Source pointers and current views do not replace source-revision or lifecycle history.

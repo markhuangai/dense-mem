@@ -8,7 +8,7 @@ figure: "Save Topic changes"
 caption: "The catalog shows the saved definition."
 guide: "/Topics-And-Organization/#enablement-and-freshness"
 question: "Inspect this step"
-details: ["An edit can invalidate affected memberships. The scheduler revisits eligible Evidence on its normal cadence."]
+details: ["A material edit requeues the Topic’s direct members for reassessment. Their memberships stay current until the scheduler reassesses them on its normal cadence."]
 ---
 
 Check History for the saved revision and follow the Topic in Recall to verify its direct members.

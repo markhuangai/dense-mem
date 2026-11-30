@@ -21,7 +21,7 @@ frames:
   - id: connect
     title: "Open Connect"
     behavior: "Connect shows which address Maya should put in her assistant."
-    mechanics: "The portal displays the current team and MCP endpoint. The assistant uses its own supported bearer authentication."
+    mechanics: "The portal displays the current team and MCP endpoint. With a public MCP base URL configured, it also shows the /mcp/c/<alias> address for adding several OAuth connections to one client. The assistant signs in through the browser where built-in sign-in is available, or uses its own supported bearer authentication."
     story:
       - ["team", "User Portal · Connect", "Band workspace", ""]
       - ["client", "Assistant settings", "MCP endpoint", "result"]
@@ -29,5 +29,5 @@ frames:
       - ["team", "Session response", "Team and public MCP base", ""]
       - ["client", "Assistant", "Authenticated tools/list", "result"]
     fields: ["workspace", "mcp-base"]
-sources: [["Connect dialog", "web/src/user/App.tsx#L403"]]
+sources: [["Connect dialog", "web/src/user/App.tsx#L440"]]
 ---

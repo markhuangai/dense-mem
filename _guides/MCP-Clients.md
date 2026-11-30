@@ -36,7 +36,7 @@ OAuth-aware hosts can use the RFC 9728 resource metadata and `401` challenge lin
 
 ## Browser Sign-In
 
-The pending application change introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
+Release v2.9.2 introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
 
 Choose one URL per connection:
 
@@ -125,7 +125,7 @@ dense-mem · remember
   Final result: saved Evidence or actionable error
 ~~~
 
-The final line comes from the tool result. A progress message alone never establishes success or a reason to resubmit.
+The final line comes from the tool result. The sequence is abbreviated: a current server also reports partitioning, validation, Topic assignment, and provider waits or retries, and every other tool reports its own stages. A progress message alone never establishes success or a reason to resubmit.
 
 | Client tested on 2026-11-12 | Observed CLI display | Verification limit |
 | --- | --- | --- |

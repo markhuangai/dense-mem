@@ -40,7 +40,7 @@ For lexical/vector branch ranks starting at 1:
 score(id) = sum(1 / (60 + branch_rank))
 ```
 
-Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
+With `RECALL_EXPANSION_ENABLED=true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
 
 | Candidate | Lexical rank | Vector rank | RRF score |
 | --- | ---: | ---: | ---: |

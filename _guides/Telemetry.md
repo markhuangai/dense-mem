@@ -78,7 +78,7 @@ Collect the complete server console operation window, including `remember_reques
 
 ### MCP OAuth Diagnostics
 
-The pending application change introduces these records; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each built-in OAuth step logs `correlation_id`, `stage`, and `reason_code`, with `team_id`, `grant_id`, and `oauth_client_id` when known. INFO is enough to identify every failure; DEBUG and TRACE add timings and decision details. Logs never contain raw team keys, codes, verifiers, `dmoa_`/`dmor_` tokens, client secrets, or browser cookies.
+Release v2.9.2 introduces these records; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each built-in OAuth step logs `correlation_id`, `stage`, and `reason_code`, with `team_id`, `grant_id`, and `oauth_client_id` when known. INFO is enough to identify every failure; DEBUG and TRACE add timings and decision details. Logs never contain raw team keys, codes, verifiers, `dmoa_`/`dmor_` tokens, client secrets, or browser cookies.
 
 | `stage` | Level | Common `reason_code` values |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Replay and operator revocations also write audit events. Interpretation and resp
 
 ### PostgreSQL Load Diagnostics
 
-These events arrive with the pending application change listed in [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each survives the default INFO level.
+These events arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each survives `LOG_LEVEL=info`.
 
 | Event | Where and level | Fields |
 | --- | --- | --- |

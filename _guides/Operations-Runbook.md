@@ -87,7 +87,7 @@ Install `deploy-staging-copy.sh` and its `sync.sh` dependency beside the staging
 
 Validation checks migration state, catalog compatibility, and Evidence preservation. The source database must have reached v2.8.0. Validate retained attribution with its recorded fingerprints. A failed migration or deployment does not restart an older fallback image.
 
-Prerelease publication performs its separate source-based production-copy rehearsal before publishing images. It does not start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/41e278673679c1d9634cd63a68d13c74e8a46452/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries.
+Prerelease publication performs its separate source-based production-copy rehearsal before publishing images. It does not start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries.
 
 Use the workflow guide to rebuild a production or demo image from an existing prerelease tag. [Publish a prerelease image](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-a-prerelease-image)
 
@@ -178,10 +178,10 @@ See [Configuration]({{ '/Configuration/#topic-maintenance' | relative_url }}) an
 
 ## Topic Storage Upgrade
 
-This procedure applies to images that include the relational Topics cutover and its later hybrid Topic migrations. [Cutover migration](https://github.com/markhuangai/dense-mem/blob/8b94038237b7291fe5b1eb97958fa7b4cf4c3175/migrations/postgres/v2_8/20261125010002_relational_topics_cutover.sql)
+This procedure applies to images that include the relational Topics cutover and its later hybrid Topic migrations. [Cutover migration](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/migrations/postgres/v2_8/20261125010002_relational_topics_cutover.sql)
 
 1. Check the database version and source image. This upgrade supports v2.8.0 and later, including interrupted migrations within that range. For a database below the floor, use the released v2.8.0 upgrade procedure first.
-2. Close application ingress, pause the old worker, and drain active requests. Stop every application service and confirm that writers have disconnected. With a server image that includes migration `20261127010000`, startup discards stale in-flight Topic maintenance batches and releases maintenance leases before applying pending migrations. It records orphaned provider attempts as unavailable usage and retains their attempt history. [Maintenance cleanup migration](https://github.com/markhuangai/dense-mem/blob/299c0d6e42c80e5f5be82040037e8a02668cae72/migrations/postgres/v2_8/20261127010000_cleanup_inflight_topic_maintenance.sql)
+2. Close application ingress, pause the old worker, and drain active requests. Stop every application service and confirm that writers have disconnected. With a server image that includes migration `20261127010000`, startup discards stale in-flight Topic maintenance batches and releases maintenance leases before applying pending migrations. It records orphaned provider attempts as unavailable usage and retains their attempt history. [Maintenance cleanup migration](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/migrations/postgres/v2_8/20261127010000_cleanup_inflight_topic_maintenance.sql)
 3. Verify a PostgreSQL backup by restoring it in isolation. Record the source version, scoped counts, canonical fingerprints, legal holds, and historical receipts.
 4. Start one compatible server with ingress held. Follow the protected stdout migration events for the version, phase, batch, row count, fingerprint, and outcome. The database fences writes until the migration reconciles the copy. Startup validates the completed migration before opening listeners.
 5. Check Topic history, direct Recall, and retained settings before reopening traffic. After interruption, resume with the same version and check the new receipts. Use the verified backup for recovery before reopening writes and forward repair afterward.
@@ -208,7 +208,7 @@ Erasure includes raw intake, extraction checkpoints, retained memory, dependent 
 
 ## MCP OAuth Connections
 
-The pending application change introduces these controls; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Release v2.9.2 introduces these controls; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 | Control portal location | Purpose |
 | --- | --- |
@@ -274,7 +274,7 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -
 
 Compare a statement with the `sql_fingerprint` in `slow_postgres_query_summary` events ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). Reset the statistics with `SELECT pg_stat_statements_reset();` before measuring a change.
 
-Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-level security policies, replace two space helper functions, check Remember partitions once per item, and replace the private-hold deletion guard. Apply them as an offline upgrade under [ADR 0021](https://github.com/markhuangai/dense-mem/blob/a6a5ef67439cef691cea858f6f018c78c6d7ee93/adr/0021-relational-topics-and-offline-upgrades.md): stop all application services, verify quiescence and a restore-tested backup, then start the new image so it migrates before serving. Each migration checks the exact definitions it replaces and runs in one transaction, so a failed check rolls back and leaves the previous definitions in place. The policy rewrite also stops after a 5-second lock wait; with application services stopped it does not wait.
+Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-level security policies, replace two space helper functions, check Remember partitions once per item, and replace the private-hold deletion guard. Apply them as an offline upgrade under [ADR 0021](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/adr/0021-relational-topics-and-offline-upgrades.md): stop all application services, verify quiescence and a restore-tested backup, then start the new image so it migrates before serving. Each migration checks the exact definitions it replaces and runs in one transaction, so a failed check rolls back and leaves the previous definitions in place. The policy rewrite also stops after a 5-second lock wait; with application services stopped it does not wait.
 
 ## Routine Maintenance And Shutdown
 

@@ -4,13 +4,13 @@ area: "control-portal"
 order: 4
 title: "Connect sign-in and access"
 summary: "Map a sign-in provider to team access and inspect security settings."
-references: [["User Portal SSO", "/User-Portal-SSO/"], ["Request lifecycle and security", "/Request-Lifecycle-And-Security/"], ["Configuration", "/Configuration/"]]
-covers: ["control:sso", "control:security", "directory-provisioning", "control-sso:providers", "control-sso:mappings", "control-sso:directory"]
+references: [["User Portal SSO", "/User-Portal-SSO/"], ["Request lifecycle and security", "/Request-Lifecycle-And-Security/"], ["Configuration", "/Configuration/"], ["MCP OAuth connections", "/Operations-Runbook/#mcp-oauth-connections"]]
+covers: ["control:sso", "control:security", "directory-provisioning", "control-sso:providers", "control-sso:mappings", "control-sso:directory", "control-sso:oauth-connections"]
 frames:
   - id: provider
     title: "Configure team sign-in"
     behavior: "An operator adds the band’s sign-in provider and maps who can join the team."
-    mechanics: "Provider settings and role mappings resolve each user’s entitled memberships. Directory-managed assignments follow their own provisioning rules."
+    mechanics: "Provider settings and role mappings resolve each user’s entitled memberships. Directory-managed assignments follow their own provisioning rules. OAuth connections lists the MCP hosts authorized through built-in sign-in. Revoking one ends that host’s access and is audited."
     story:
       - ["provider", "Control Portal · Identity & access", "Band sign-in", ""]
       - ["team", "Entitlements", "Band member or manager", "result"]
@@ -29,5 +29,5 @@ frames:
       - ["ip", "Ban record", "Recorded network address", ""]
       - ["scope", "Security middleware", "Enforce current policy", "gate"]
     fields: ["ban-address", "correlation"]
-sources: [["Control Portal administration", "web/src/App.tsx#L298"]]
+sources: [["Control Portal administration", "web/src/App.tsx#L300"]]
 ---

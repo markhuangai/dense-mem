@@ -10,7 +10,7 @@ frames:
   - id: general
     title: "Choose how activity is displayed"
     behavior: "An operator chooses the time zone for service activity."
-    mechanics: "General settings and SSO runtime settings are saved under separate scoped settings contracts."
+    mechanics: "General settings and SSO runtime settings are saved under separate scoped settings contracts. SSO runtime also reports the MCP OAuth status and the active grant count."
     story:
       - ["operator", "Control Portal · General", "Select time zone", ""]
       - ["display", "Activity display", "Use saved time zone", "result"]
@@ -32,7 +32,7 @@ frames:
   - id: decisions
     title: "Review the optional decisions"
     behavior: "The operator checks which extra model decisions are enabled."
-    mechanics: "The Decisions tab reports task switches and its configured provider. Each enabled task still follows its own bounded decision contract."
+    mechanics: "The Decisions tab reports task switches, input-token limits, and its configured provider. Each enabled task still follows its own bounded decision contract."
     story:
       - ["decision", "Settings · Decisions", "Retrieval relevance off", ""]
       - ["provider", "Assistant search", "Regular ranking remains available", "result"]
@@ -40,5 +40,5 @@ frames:
       - ["decision", "Decision task policy", "Read the task switch", ""]
       - ["provider", "Recall service", "Use optional decision when configured", "gate"]
     fields: ["decision-task"]
-sources: [["Control settings sections", "web/src/control/ConfigPanel.tsx#L112"]]
+sources: [["Control settings sections", "web/src/control/ConfigPanel.tsx#L116"]]
 ---

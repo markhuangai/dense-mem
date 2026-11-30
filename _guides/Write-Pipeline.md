@@ -7,7 +7,7 @@ workflows: ["evidence","session"]
 
 # Memory Write Pipeline
 
-Remember performs required provider work, then commits the exact original input, accepted Evidence, search state, and terminal receipt atomically. The intake order below depends on the deployed image. [PR #777](https://github.com/markhuangai/dense-mem/pull/777)
+Remember performs required provider work, then commits the exact original input, accepted Evidence, eligible direct Topic memberships, search state, and terminal receipt atomically. The intake order below depends on the deployed image. [PR #777](https://github.com/markhuangai/dense-mem/pull/777)
 
 ## End-To-End Flow
 
@@ -22,11 +22,13 @@ flowchart TB
   Intake --> Context["Authorized duplicate/conflict context"]
   Context --> Assessment["Validate equivalence and conflicts"]
   Assessment --> Search["Prepare required search state<br/>Reuse or generate embeddings"]
-  Search --> Commit[("Fenced atomic commit")]
+  Search --> Topics["Assign Topics to team-shared Evidence<br/>when organization is enabled"]
+  Topics --> Commit[("Fenced atomic commit")]
   Commit --> Done["Terminal Evidence receipt"]
   Intake -->|"Required failure"| Failed["Record bounded failure outcome"]
   Assessment -->|"Required failure"| Failed
   Search -->|"Required failure"| Failed
+  Topics -->|"Required failure"| Failed
   Commit -->|"Rollback"| Failed
 ```
 
@@ -71,6 +73,8 @@ sequenceDiagram
   App->>PG: Read authorized candidate context
   App->>AI: Resolve remaining equivalence, conflicts and search vectors
   AI-->>App: Assessment proposals / vectors / required failure
+  App->>AI: Assign Topics to team-shared Evidence when organization is enabled
+  AI-->>App: Topic matches and proposals / required failure
   Note over App: Validate complete responses<br/>and apply server policy
   alt Required processing fails
     App-->>Host: Final actionable error
@@ -79,7 +83,7 @@ sequenceDiagram
       App-->>Host: Committing (nonterminal)
     end
     App->>PG: Begin transaction and recheck authority/versions
-    App->>PG: Evidence, provenance, lifecycle, search and receipt
+    App->>PG: Evidence, provenance, lifecycle, Topic memberships, search and receipt
     alt All checks and writes succeed
       App->>PG: Commit
       PG-->>App: Durable terminal result
@@ -91,7 +95,7 @@ sequenceDiagram
   end
 ```
 
-Notifications follow reached preparation, duplicate checking, assessment, search preparation and commit boundaries. Duplicate-candidate embedding can precede equivalence and conflict assessment. Cached or empty embedding work adds no provider call. Regeneration does not repeat the assessment notification. Notifications add no model calls and never imply accepted memory. Notify before entering the semantic transaction; no network notification delivery belongs inside it. A retained-result replay returns directly without simulated processing.
+Notifications follow reached preparation, partitioning, duplicate checking, assessment, search preparation, Topic assignment and commit boundaries, and report blocking provider waits and retries. Duplicate-candidate embedding can precede equivalence and conflict assessment. Cached or empty embedding work adds no provider call. Regeneration reports its own notification. Notifications add no model calls and never imply accepted memory. Notify before entering the semantic transaction; no network notification delivery belongs inside it. A retained-result replay reports that it is returning the saved result, without simulated processing.
 
 Optional notification writes follow the [bounded delivery rules]({{ '/Request-Lifecycle-And-Security/#progress-notification-boundary' | relative_url }}). Required processing still owns its terminal outcome; a broken response stream can make receipt delivery unknown.
 

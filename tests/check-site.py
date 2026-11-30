@@ -127,14 +127,15 @@ def verify_lessons():
     coverage = {item for page in lesson_pages for item in page.coverage}
     # Supported surfaces checked against the tool registry, portal navigation, and runtime composition.
     required = set(contracts["tools"]) | set("""
-        ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:topics
+        ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:connected-apps ui:topics
         control:all-teams control:overview control:credentials control:remember-attempts
         control:evidence-conflicts control:settings control:search control:recall-feedback control:logs
         control:maintenance control:sso control:security control:config
         control-config:general control-config:sso control-config:operation-logs
         control-config:recall-feedback control-config:telemetry-pricing control-config:decisions
-        control-sso:providers control-sso:mappings control-sso:directory
-        worker:operation-log worker:credential-activity worker:usage-metrics worker:recall-feedback
+        control-sso:providers control-sso:mappings control-sso:directory control-sso:oauth-connections
+        worker:operation-log worker:slow-query-summaries worker:credential-activity worker:oauth-grant-activity
+        worker:oauth-retention worker:usage-metrics worker:recall-feedback
         worker:private-memory worker:private-retention worker:telemetry-pricing-refresh
         worker:search-reconciliation worker:remember-diagnostics worker:topic-maintenance worker:demo-cleanup
         ops:deploy ops:migrations ops:backup ops:restore ops:monitoring ops:evaluation

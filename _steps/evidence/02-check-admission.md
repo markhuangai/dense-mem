@@ -11,7 +11,7 @@ fallback: "The server authorizes the shared destination and checks the request k
 caption: "The destination comes from the request. Authentication supplies the actual space and owner."
 question: "What if the same key arrives twice?"
 details: ["The service hashes the request and serializes attempts for that key within the authenticated team and owner. A simultaneous caller waits for the first attempt’s outcome. Changing the payload under that key produces a conflict.","The destination matters here. A read-only team member can write their own private memory. Writing into the shared space requires the appropriate shared grant. A payload field cannot grant that access."]
-refs: ["internal/remember/service/service.go:163","internal/remember/service/processor/remember_processor.go:101","internal/remember/service/processor/remember_processor.go:215"]
+refs: ["internal/remember/service/service.go:117","internal/remember/service/remember_processor.go:94","internal/remember/service/remember_processor.go:205"]
 guide: "/Request-Lifecycle-And-Security/"
 ---
 

@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["Retain successful entries and do not infer that later observations were stored when the result says otherwise."]
 ---
 
-Inspect the per-entry outcome and retry only where the returned recovery information permits it.
+Inspect recorded_count and failed_index. Entries before the failed index were recorded. Retry the failed and later entries only where the returned recovery information permits it.

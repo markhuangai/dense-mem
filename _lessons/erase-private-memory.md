@@ -40,7 +40,7 @@ frames:
       - ["policy", "Runtime retention policy", "Calculate age cutoff", ""]
       - ["operation", "Retention run", "Queue eligible operations", "result"]
     fields: ["retention-days", "erase-id"]
-sources: [["Worker and retention scheduler", "internal/privacy/service/service.go#L269"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L70"]]
+sources: [["Worker and retention scheduler", "internal/privacy/service/service.go#L301"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L69"]]
 variant:
   id: legal-hold
   label: "Try with a legal hold"

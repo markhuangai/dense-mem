@@ -31,6 +31,6 @@ frames:
       - ["room", "Authorized result", "$room", "result"]
     fields: ["authenticated-team", "sample-space", "destination-private"]
     diagram: "compare"
-sources: [["User Portal authentication and Recall route", "internal/http/user_portal_routes.go#L55"]]
+sources: [["User Portal authentication and Recall route", "internal/http/user_portal_routes.go#L56"]]
 related_lesson: {"label": "Try shared and private versions", "url": "/learn/rehearsal/"}
 ---

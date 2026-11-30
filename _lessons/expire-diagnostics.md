@@ -29,5 +29,5 @@ frames:
       - ["clock", "Scheduled pass", "Select expired records", ""]
       - ["diag", "Bounded purge", "Remove eligible diagnostics", "result"]
     fields: ["diagnostic-expiration"]
-sources: [["Remember diagnostic purger", "internal/knowledge/postgres/remember_attempt_repository.go#L724"]]
+sources: [["Remember diagnostic purger", "internal/knowledge/postgres/remember_attempt_repository.go#L725"], ["Hourly retention loop", "cmd/internal/serverapp/lifecycle_runtime.go#L74"]]
 ---

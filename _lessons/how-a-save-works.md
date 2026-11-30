@@ -43,7 +43,7 @@ frames:
       - ["search", "Required search data", "Ready for Recall", ""]
       - ["result", "One durable commit", "Completed receipt", "result"]
     fields: ["receipt", "search-current", "source-item"]
-sources: [["Exact span validation", "internal/knowledge/contract/partition.go#L45"], ["Atomic write", "internal/knowledge/postgres/remember_commit.go#L44"]]
+sources: [["Exact span validation", "internal/knowledge/contract/partition.go#L45"], ["Atomic write", "internal/knowledge/postgres/remember_commit.go#L46"]]
 tools: ["remember"]
 variant:
   id: invalid-split

@@ -42,8 +42,7 @@ frames:
       - ["worker", "Topic assignment", "Validate membership and current inputs", "gate"]
       - ["topic", "Published direct membership", "$topic", "result"]
     fields: ["topic-id", "topic-filter", "maintenance-paused-false"]
-source_revision: 174afa13fdadf1bf9d4366669066e1ee4912c47b
-sources: [["Control Portal pause action", "web/src/control/TopicMaintenancePanel.tsx#L161"], ["Pause and persisted state", "internal/topics/postgres/maintenance_operations.go#L65"], ["Atomic Remember assignment", "internal/knowledge/postgres/remember_commit.go#L234"], ["Community placement", "internal/topics/postgres/community.go#L102"]]
+sources: [["Control Portal pause action", "web/src/control/TopicMaintenancePanel.tsx#L208"], ["Pause and persisted state", "internal/topics/postgres/maintenance_operations.go#L65"], ["Atomic Remember assignment", "internal/knowledge/postgres/remember_commit.go#L258"], ["Community placement", "internal/topics/postgres/community.go#L239"]]
 variant:
   id: paused
   label: "Try with maintenance paused"

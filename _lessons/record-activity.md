@@ -5,12 +5,12 @@ order: 5
 title: "Record activity in the background"
 summary: "Follow the signals a request produces for operators and account holders."
 references: [["Telemetry", "/Telemetry/"], ["Recall feedback", "/Recall-Feedback/"]]
-covers: ["worker:credential-activity", "worker:usage-metrics", "worker:operation-log", "worker:recall-feedback", "worker:telemetry-pricing-refresh", "control:recall-feedback", "ops:monitoring"]
+covers: ["worker:credential-activity", "worker:oauth-grant-activity", "worker:oauth-retention", "worker:usage-metrics", "worker:operation-log", "worker:slow-query-summaries", "worker:recall-feedback", "worker:telemetry-pricing-refresh", "control:recall-feedback", "ops:monitoring"]
 frames:
   - id: activity
     title: "Update a credential’s last use"
     behavior: "Maya can check when the band assistant’s credential was last used."
-    mechanics: "A background writer coalesces activity observations by credential. The most recent authenticated use can appear after the request returns."
+    mechanics: "A background writer coalesces activity observations by credential. The most recent authenticated use can appear after the request returns. A second writer records OAuth grant use at most about once a minute for each grant. An hourly job removes expired OAuth state."
     story:
       - ["request", "Assistant", "Use the band credential", ""]
       - ["activity", "Credential details", "Last used updated", "result"]
@@ -21,7 +21,7 @@ frames:
   - id: logs
     title: "Collect operational signals"
     behavior: "The operator can see usage counts and find request entries in Logs."
-    mechanics: "Operation logs and usage metrics have separate background writers and distinct outputs."
+    mechanics: "Operation logs and usage metrics have separate background writers and distinct outputs. A slow-query worker adds one summary for each statement fingerprint in a 60-second window to the operation log."
     story:
       - ["request", "Operation", "Save the rehearsal note", ""]
       - ["logs", "Control Portal", "Logs and usage", "result"]
@@ -54,5 +54,5 @@ frames:
       - ["cache", "Pricing refresh", "Read current snapshot", "gate"]
       - ["usage", "Telemetry estimate", "Combine rate with known usage", "result"]
     fields: ["pricing", "metric-tokens"]
-sources: [["Worker registrations", "cmd/internal/serverapp/server.go#L465"], ["Credential activity writer", "internal/service/access/credential_activity.go#L64"], ["Optional pricing refresh", "internal/operations/telemetry_pricing.go#L26"]]
+sources: [["Worker registrations", "cmd/internal/serverapp/server.go#L492"], ["Credential activity writer", "internal/service/access/credential_activity.go#L64"], ["Optional pricing refresh", "internal/operations/telemetry_pricing.go#L26"]]
 ---

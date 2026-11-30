@@ -44,7 +44,7 @@ Topic publication rechecks shared-source dependencies, revisions, leases, and ge
 
 | Work | Durable authority |
 | --- | --- |
-| Remember and session intake | Exact staging and terminal receipts; required semantic work completes synchronously. |
+| Remember and session intake | Session intake stages exact events. Remember commits original items with its terminal receipt. Required semantic work completes synchronously. |
 | Topic maintenance | PostgreSQL runs, attempts, source progress, leases, and publication history. |
 | Search reconciliation | Current source/contract fences and bounded recovery outcomes. |
 | Private erasure/retention | Sealed target, generation fences, holds, operation progress, and completion verification. |

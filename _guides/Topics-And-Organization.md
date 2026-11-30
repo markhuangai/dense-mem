@@ -7,7 +7,7 @@ workflows: ["manage-topics", "evidence", "diagnose"]
 
 # Topics And Organization
 
-Topics organize eligible team-shared Evidence. The editor and storage behavior below describes the relational Topics source. Check the revision of your installed image for availability. [Relational Topics and Offline Upgrades](https://github.com/markhuangai/dense-mem/blob/8b94038237b7291fe5b1eb97958fa7b4cf4c3175/adr/0021-relational-topics-and-offline-upgrades.md)
+Topics organize eligible team-shared Evidence. The editor and storage behavior below describes the relational Topics source. Check the revision of your installed image for availability. [Relational Topics and Offline Upgrades](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/adr/0021-relational-topics-and-offline-upgrades.md)
 
 ## Organization Boundary
 
@@ -25,7 +25,7 @@ Remember can assign several direct Topics to each Evidence item. Its scoped shor
 
 The scheduler interleaves assignment, Topic-vector backfill, consolidation, Community placement, and Evidence equivalence. New Topics do not requeue the existing corpus. A material edit or retirement rechecks direct members; an uncategorized item remains terminal until its Evidence changes or an operator requests reassessment. Consolidation preserves the manager-authored Topic when there is one, then the earliest published Topic, then the lower ID. It retains the survivor's memberships and placement and moves eligible memberships with history.
 
-Community placement considers manager-authored Topics and Topics with at least two active direct members. When enabled, a Community Decision places a Topic under its selected parent at a probability of at least 0.80 and otherwise records a standalone result. Consolidation and independent Evidence equivalence use the Topic assignment Decision setting and a 0.95 threshold. Disabled Decision stages use structured generation. Evidence equivalence preserves each passage's exact text and provenance. This describes [application revision `8a7222414a79`](https://github.com/markhuangai/dense-mem/blob/8a7222414a79d61d4b2cf28a3efd3ecd5044bfb4/adr/0023-non-recursive-hybrid-topic-assignment-and-consolidation.md); check your deployed application revision for availability.
+Community placement considers manager-authored Topics and Topics with at least two active direct members. When enabled, a Community Decision places a Topic under its selected parent at a probability of at least 0.80 and otherwise records a standalone result. Consolidation and independent Evidence equivalence use the Topic assignment Decision setting and a 0.95 threshold. Disabled Decision stages use structured generation. Evidence equivalence preserves each passage's exact text and provenance. This describes [application revision `f786f02390fb`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/adr/0023-non-recursive-hybrid-topic-assignment-and-consolidation.md); check your deployed application revision for availability.
 
 ## Discover And Follow A Topic
 
@@ -65,7 +65,7 @@ Follow the offline [upgrade procedure]({{ '/Operations-Runbook/#topic-storage-up
 
 ## Evidence-Only Cutover
 
-The one-time migration `20261110010000` resets derived organization before normal Evidence-based maintenance resumes.
+The one-time migration `20261110010000`, applied by released v2.8.0, resets derived organization before normal Evidence-based maintenance resumes. Bring an older database through v2.8.0 first; the current application refuses to start on an existing database that lacks this migration.
 
 | State | Cutover behavior |
 | --- | --- |

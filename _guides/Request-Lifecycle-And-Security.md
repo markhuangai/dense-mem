@@ -85,7 +85,7 @@ RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the
 
 ### Built-In Authorization Server
 
-The pending application change introduces this mode; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Dense-Mem acts as the OAuth 2.1 authorization server for MCP clients. A browser sign-in replaces a static key in the client configuration. [Architecture]({{ '/Architecture/#built-in-mcp-oauth' | relative_url }}) links the governing decision.
+Release v2.9.2 introduces this mode; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Dense-Mem acts as the OAuth 2.1 authorization server for MCP clients. A browser sign-in replaces a static key in the client configuration. [Architecture]({{ '/Architecture/#built-in-mcp-oauth' | relative_url }}) links the governing decision.
 
 ```mermaid
 %%{init: {"sequence": {"rightAngles": true}}}%%
@@ -202,7 +202,7 @@ See [implementation status]({{ '/Documentation-Maintenance/#implementation-statu
 | --- | --- |
 | Request and actor | Route progress only to the originating authenticated call/session. Equal tokens from different clients never merge routing or authority. |
 | Correlation token | Client metadata correlates messages; it cannot choose team, profile, destination, ownership, or another request. Treat it as untrusted caller metadata when producing diagnostics. |
-| Public payload | Fixed bounded stage messages; no Evidence text, provider output/reasoning, operational credentials, or private-context details. Operator captures remain a separate exposure contract. |
+| Public payload | Server-authored bounded stage and wait messages; no Evidence text, provider output/reasoning, operational credentials, or private-context details. Operator captures remain a separate exposure contract. |
 | Delivery | Bound each optional write to 100 ms and the earlier phase/request deadline, outside semantic transactions. Unsupported write deadlines or delivery failure disable subsequent updates. Preserve required outcomes and existing disconnect/cancellation rules. |
 | Lifetime | Stop notifications before the final response; preserve phase/operation deadlines and release stream resources on every exit. |
 

@@ -32,5 +32,5 @@ frames:
       - ["room", "Expected source mapping", "Score retrieved support", "gate"]
       - ["result", "Dataset report", "Record score and completion", "result"]
     fields: ["eval-result", "recall-id"]
-sources: [["Public evaluation workflow", ".github/workflows/evaluation.yml#L105"], ["Evaluation guide", "tests/eval/README.md"]]
+sources: [["Public evaluation workflow", ".github/workflows/evaluation.yml#L148"], ["Evaluation guide", "tests/eval/README.md"]]
 ---

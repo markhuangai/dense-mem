@@ -47,8 +47,9 @@ cookie. Do not expose plain HTTP outside loopback/private networks.
 
 The expert Traefik route matches the configured host and forwards the original
 request path to the Dense-Mem listener on port `8080`; it must not strip or
-rewrite `/ui` or `/ui/api`. The portal cookies are host-only and scoped to
-`/ui`, so a custom domain works without a cookie `Domain` override. Set the
+rewrite `/ui` or `/ui/api`. The portal cookies are host-only. API-key session
+cookies are scoped to `/ui` and SSO session cookies to `/`, so a custom domain
+works without a cookie `Domain` override. Set the
 runtime `SSO_COOKIE_SECURE` setting to `true` for the HTTPS custom-domain
 deployment. The setting is PostgreSQL-backed and changed through the private
 control portal; it is not an authoritative Compose environment variable.
@@ -79,7 +80,9 @@ IP rather than a changing pod or proxy address.
 
 | Surface | Public? |
 | --- | --- |
-| `/mcp` | only intentionally over HTTPS |
+| `/mcp`, `/teams/{team_id}/mcp`, `/mcp/c/{alias}` | only intentionally over HTTPS |
+| `/.well-known/oauth-protected-resource*`, `/.well-known/oauth-authorization-server*`, `/oauth/*` | when MCP OAuth discovery or built-in sign-in is used |
+| `/scim/*` | only for a configured directory connector |
 | `/ui` and its first-party browser handlers | only for authenticated users when intended |
 | `/health` | according to ingress/orchestrator policy |
 | `/ready` | usually internal load-balancer probe |
@@ -136,8 +139,9 @@ memory.
 ## Single Instance
 
 Leaving `REDIS_ADDR` empty is a valid intentional mode for one server process.
-Health should state `coordination_mode=in_process`. It need not call the
-deployment degraded when the topology matches.
+`GET /health` returns `200` with `"degraded": true` and the reason
+`in-memory backend: no cross-instance rate limiting or session cleanup`.
+That is the expected report for an intentional single-process deployment.
 
 Do not add a second process until all coordination contracts use a shared
 backend.

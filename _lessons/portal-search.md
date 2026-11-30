@@ -30,6 +30,6 @@ frames:
       - ["room", "Result context", "$room", "result"]
       - ["source", "Result inspector", "Source · destination · rank", ""]
     fields: ["selected-quote", "sample-space", "recall-id"]
-sources: [["Search form and result inspector", "web/src/user/SearchPanel.tsx#L26"], ["Portal Recall route", "internal/http/user_portal_routes.go#L83"]]
+sources: [["Search form and result inspector", "web/src/user/SearchPanel.tsx#L26"], ["Portal Recall route", "internal/http/user_portal_routes.go#L82"]]
 related_lesson: {"label": "See when results get topics", "url": "/learn/rehearsal-topic/"}
 ---

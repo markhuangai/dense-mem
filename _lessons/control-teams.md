@@ -29,5 +29,5 @@ frames:
       - ["team", "Selected team", "Scope the creation route", ""]
       - ["key", "Credential record", "Identity and effective access", "result"]
     fields: ["credential", "private-read", "control-team"]
-sources: [["Control Portal workspaces", "web/src/App.tsx#L283"], ["Control credential routes", "internal/http/control_portal.go#L177"]]
+sources: [["Control Portal workspaces", "web/src/App.tsx#L284"], ["Control credential routes", "internal/http/control_portal.go#L181"]]
 ---

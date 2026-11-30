@@ -43,5 +43,5 @@ frames:
       - ["server", "Readiness response", "Ready", "result"]
       - ["public", "Deployment", "Enable normal routing", ""]
     fields: ["ready-status"]
-sources: [["Readiness response", "internal/http/router_public.go#L58"], ["Listener settings", "internal/config/config.go#L565"]]
+sources: [["Readiness response", "internal/http/router_public.go#L58"], ["Listener settings", "internal/config/config.go#L575"]]
 ---

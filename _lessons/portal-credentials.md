@@ -5,12 +5,12 @@ order: 3
 title: "Manage access for your team"
 summary: "See which actions belong to a member and which belong to a team manager."
 references: [["Portals and API keys", "/Portals-And-API-Keys/"], ["Request lifecycle and security", "/Request-Lifecycle-And-Security/"]]
-covers: ["ui:team", "ui:my-credentials", "ui:credential-rotation", "ui:team-settings", "ui:team-audit"]
+covers: ["ui:team", "ui:my-credentials", "ui:connected-apps", "ui:credential-rotation", "ui:team-settings", "ui:team-audit"]
 frames:
   - id: member
     title: "Use My credentials"
     behavior: "An SSO member can see credentials they own in the selected team."
-    mechanics: "The browser lists only the credentials allowed for the selected identity and team."
+    mechanics: "The browser lists only the credentials allowed for the selected identity and team. Connected apps lists the MCP hosts this identity authorized through browser sign-in for the selected team, and each can be revoked there."
     story:
       - ["identity", "Maya · SSO member", "My credentials", ""]
       - ["key", "Owned credential", "Band assistant", "result"]
@@ -40,5 +40,5 @@ frames:
       - ["key", "Stable credential", "Same owner and private space", ""]
       - ["secret", "Rotation response", "New secret shown once", "result"]
     fields: ["credential"]
-sources: [["User Portal role checks", "web/src/user/App.tsx#L264"], ["Team and credential routes", "internal/http/user_portal_routes.go#L68"]]
+sources: [["User Portal role checks", "web/src/user/App.tsx#L290"], ["Team and credential routes", "internal/http/user_portal_routes.go#L67"]]
 ---

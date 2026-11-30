@@ -25,12 +25,12 @@ Redis is optional for this one-process setup. [Public HTTPS And Redis]({{ '/Publ
 
 ## 1. Pin Deployment Inputs
 
-This fresh-install example selects the published stable release `v2.8.0`:
+This fresh-install example selects the published stable release `v2.9.2`:
 
 ```bash
 mkdir dense-mem-local
 cd dense-mem-local
-export DENSE_MEM_VERSION=v2.8.0
+export DENSE_MEM_VERSION=v2.9.2
 export DENSE_MEM_IMAGE="ghcr.io/markhuangai/dense-mem:${DENSE_MEM_VERSION}"
 curl -fsSLo docker-compose.yml \
   "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/docker-compose.base.yml"
