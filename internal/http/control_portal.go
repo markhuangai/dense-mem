@@ -246,9 +246,7 @@ func NewControlPortalServerWithServices(
 		api.DELETE("/sso/providers/:providerId/control-admin-groups/:groupId", identity.deleteControlAdminGroup)
 	}
 
-	if staticDir := defaultPortalStaticDir(); staticDir != "" {
-		e.Static("/", staticDir)
-	}
+	registerControlPortalStatic(e, defaultPortalStaticDir())
 
 	return e, nil
 }
@@ -740,12 +738,18 @@ func controlTelemetryFilter(c *echo.Context) (operations.TelemetryFilter, error)
 		profileID = &parsed
 	}
 
+	var series []string
+	if c.QueryParams().Has("series") {
+		series = strings.Split(c.QueryParam("series"), ",")
+	}
+
 	return operations.TelemetryFilter{
 		Window:    strings.TrimSpace(c.QueryParam("window")),
 		Scope:     scope,
 		TeamID:    teamID,
 		ProfileID: profileID,
 		Audience:  operations.TelemetryAudienceOperator,
+		Series:    series,
 	}, nil
 }
 

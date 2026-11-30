@@ -111,6 +111,9 @@ jobs:
       - name: Run repository lint
         run: npm run --prefix .lint lint:lines
 
+      - name: Run browser lint
+        run: npm run lint --prefix web
+
       - name: Run shared regressions
         run: bash scripts/test-shared-regressions.sh
 

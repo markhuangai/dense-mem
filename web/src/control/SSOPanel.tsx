@@ -49,37 +49,13 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
 
   useUnsavedChanges(JSON.stringify(providerDraft) !== JSON.stringify(selectedProvider ? providerToInput(selectedProvider) : emptyProviderInput()) || JSON.stringify(mappingDraft) !== JSON.stringify(emptyMappingInput(mappingDraft.team_id)));
 
-  function selectProvider(providerId: string) {
-    if (providerId !== selectedProviderIdRef.current) setMappingDraft(emptyMappingInput(teams[0]?.id ?? ""));
-    selectedProviderIdRef.current = providerId;
-    mappingsRequestId.current += 1;
-    setMappings([]);
-    setSelectedProviderId(providerId);
-  }
-
-  async function loadProviders(nextSelectedId?: string) {
-    setLoading(true);
-    setError("");
-    try {
-      const items = await api.listSSOProviders();
-      setProviders(items);
-      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
-      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "");
-    } catch (err) {
-      setError(readError(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadMappings(providerId: string) {
+  const loadMappings = useCallback(async (providerId: string) => {
     const requestId = mappingsRequestId.current + 1;
     mappingsRequestId.current = requestId;
+    setMappings([]);
     if (!providerId) {
-      setMappings([]);
       return;
     }
-    setMappings([]);
     setError("");
     try {
       const items = await api.listSSOGroupMappings(providerId);
@@ -91,21 +67,41 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
         setError(readError(err));
       }
     }
-  }
+  }, [api]);
+
+  // Selecting another provider resets both drafts. keepDraft leaves the provider
+  // draft alone when the selection does not change, so deleting another
+  // provider keeps unsaved edits.
+  const selectProvider = useCallback((providerId: string, items: SSOProvider[], keepDraft = false) => {
+    const changed = providerId !== selectedProviderIdRef.current;
+    if (changed) setMappingDraft((current) => emptyMappingInput(current.team_id));
+    if (changed || !keepDraft) {
+      const provider = items.find((item) => item.id === providerId);
+      setProviderDraft(provider ? providerToInput(provider) : emptyProviderInput());
+    }
+    selectedProviderIdRef.current = providerId;
+    setSelectedProviderId(providerId);
+    void loadMappings(providerId);
+  }, [loadMappings]);
+
+  const loadProviders = useCallback(async (nextSelectedId = "", keepDraft = false) => {
+    setLoading(true);
+    setError("");
+    try {
+      const items = await api.listSSOProviders();
+      setProviders(items);
+      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
+      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "", items, keepDraft);
+    } catch (err) {
+      setError(readError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [api, selectProvider]);
 
   useEffect(() => {
     void loadProviders();
-  }, []);
-
-  useEffect(() => {
-    if (selectedProvider) {
-      setProviderDraft(providerToInput(selectedProvider));
-      void loadMappings(selectedProvider.id);
-    } else {
-      setProviderDraft(emptyProviderInput());
-      setMappings([]);
-    }
-  }, [selectedProviderId, providers]);
+  }, [loadProviders]);
 
   useEffect(() => {
     setMappingDraft((current) => ({ ...current, team_id: current.team_id || teams[0]?.id || "" }));
@@ -135,7 +131,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     setError("");
     try {
       await api.deleteSSOProvider(providerId);
-      await loadProviders("");
+      await loadProviders("", true);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -188,6 +184,8 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     <Tabs value={activeTab} onValueChange={setActiveTab} className="panel-tabs">
       <SectionHeading title="Identity & access" subtitle={selectedProvider ? `Provider: ${selectedProvider.name}` : "Manage sign-in providers, group mappings, and directory provisioning."} />
       <TabsList aria-label="Identity and access sections"><TabsTrigger value="providers">Providers</TabsTrigger><TabsTrigger value="mappings">Mappings</TabsTrigger><TabsTrigger value="directory">Directory provisioning</TabsTrigger><TabsTrigger value="oauth">OAuth connections</TabsTrigger></TabsList>
+      {/* Shown above the tabs so provider and mapping errors stay visible on every tab. */}
+      {error && <div className="banner error" role="alert">{error}</div>}
       <TabsContent value="providers" forceMount hidden={activeTab !== "providers"}><section className="surface">
         <SectionHeading
           title="SSO providers"
@@ -200,10 +198,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
               <Button variant="outline"
                 className="ghost-button"
                 type="button"
-                onClick={() => void transition(() => {
-                  selectProvider("");
-                  setProviderDraft(emptyProviderInput());
-                })}
+                onClick={() => void transition(() => selectProvider("", providers))}
               >
                 <Plus size={16} aria-hidden="true" />
                 New
@@ -211,7 +206,6 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
             </div>
           )}
         />
-        {error && <div className="banner error" role="alert">{error}</div>}
         <div className="table-wrap sso-provider-table-wrap">
           <Table className="data-table">
             <TableHeader>
@@ -232,10 +226,11 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
                   <TableCell><span className={provider.enabled ? "status-pill neutral" : "status-pill warning"}>{provider.enabled ? "enabled" : "disabled"}</span></TableCell>
                   <TableCell className="actions-cell">
                     <div className="button-row">
-                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id))}>
+                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id, providers))}>
                         <Pencil size={16} aria-hidden="true" />
                       </Button>
-                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void deleteProvider(provider.id)}>
+                      {/* Only deleting the selected provider discards its draft, so only that path asks first. */}
+                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void (provider.id === selectedProviderId ? transition(() => deleteProvider(provider.id)) : deleteProvider(provider.id))}>
                         <Trash2 size={16} aria-hidden="true" />
                       </Button>
                     </div>
@@ -498,16 +493,16 @@ function SSOProviderForm({
       </fieldset>
       <fieldset className="setting-group"><legend>Claims and groups</legend>
       <FieldRow label="Scopes" htmlFor="sso-scopes">
-        <Input id="sso-scopes" value={draft.scopes.join(", ")} onChange={(event) => onChange({ ...draft, scopes: splitList(event.target.value) })} />
+        <ListInput id="sso-scopes" value={draft.scopes} onChange={(scopes) => onChange({ ...draft, scopes })} />
       </FieldRow>
       <FieldRow label="Group claims" htmlFor="sso-group-claims">
-        <Input id="sso-group-claims" value={draft.group_claims.join(", ")} onChange={(event) => onChange({ ...draft, group_claims: splitList(event.target.value) })} />
+        <ListInput id="sso-group-claims" value={draft.group_claims} onChange={(group_claims) => onChange({ ...draft, group_claims })} />
       </FieldRow>
       <FieldRow label="Groups endpoint" htmlFor="sso-groups-endpoint">
         <Input id="sso-groups-endpoint" value={draft.groups_endpoint} onChange={(event) => onChange({ ...draft, groups_endpoint: event.target.value })} />
       </FieldRow>
 		<FieldRow label="Groups scopes" htmlFor="sso-groups-scopes">
-    <Input id="sso-groups-scopes" value={draft.groups_scopes.join(", ")} onChange={(event) => onChange({ ...draft, groups_scopes: splitList(event.target.value) })} />
+    <ListInput id="sso-groups-scopes" value={draft.groups_scopes} onChange={(groups_scopes) => onChange({ ...draft, groups_scopes })} />
   </FieldRow>
 		</fieldset>
 		<fieldset className="oauth-provider-config setting-group">
@@ -517,7 +512,7 @@ function SSOProviderForm({
 				<Switch id="sso-oauth-enabled" checked={protectedResource.enabled} onCheckedChange={(event) => updateProtectedResource({ enabled: (event === true) })} />
 			</Label>
 			<FieldRow label="Allowed audiences" htmlFor="sso-oauth-audiences">
-     <Input id="sso-oauth-audiences" value={protectedResource.audiences.join(", ")} onChange={(event) => updateProtectedResource({ audiences: splitList(event.target.value) })} placeholder="api://dense-mem" />
+     <ListInput id="sso-oauth-audiences" value={protectedResource.audiences} onChange={(audiences) => updateProtectedResource({ audiences })} placeholder="api://dense-mem" />
    </FieldRow>
 			<FieldRow label="JWKS source" htmlFor="sso-oauth-jwks-source">
      <NativeSelect id="sso-oauth-jwks-source" value={protectedResource.jwks_source} onChange={(event) => updateProtectedResource({ jwks_source: event.target.value as "discovery" | "static", jwks_uri: event.target.value === "discovery" ? "" : protectedResource.jwks_uri })}>
@@ -529,7 +524,7 @@ function SSOProviderForm({
      <Input id="sso-oauth-jwks-uri" value={protectedResource.jwks_uri} disabled={protectedResource.jwks_source === "discovery"} onChange={(event) => updateProtectedResource({ jwks_uri: event.target.value })} placeholder="https://idp.example.com/.well-known/jwks.json" />
    </FieldRow>
 			<FieldRow label="Signature algorithms" htmlFor="sso-oauth-algorithms">
-     <Input id="sso-oauth-algorithms" value={protectedResource.algorithms.join(", ")} onChange={(event) => updateProtectedResource({ algorithms: splitList(event.target.value) })} />
+     <ListInput id="sso-oauth-algorithms" value={protectedResource.algorithms} onChange={(algorithms) => updateProtectedResource({ algorithms })} />
    </FieldRow>
 			<FieldRow label="Scope claim" htmlFor="sso-oauth-scope-claim">
      <Input id="sso-oauth-scope-claim" value={protectedResource.scope_claim} onChange={(event) => updateProtectedResource({ scope_claim: event.target.value })} placeholder="scope or scp" />
@@ -740,6 +735,19 @@ function emptyMappingInput(teamId: string): SSOGroupMappingInput {
     role: "member",
     enabled: true,
   };
+}
+
+// ListInput keeps the typed text, including a trailing comma, for display while
+// the parent receives the parsed list on every change. It shows the parent's
+// list again whenever that list no longer matches the typed text.
+function ListInput({ id, value, onChange, placeholder }: { id: string; value: string[]; onChange: (next: string[]) => void; placeholder?: string }) {
+  const [text, setText] = useState(() => value.join(", "));
+  const display = sameList(splitList(text), value) ? text : value.join(", ");
+  return <Input id={id} value={display} placeholder={placeholder} onChange={(event) => { setText(event.target.value); onChange(splitList(event.target.value)); }} />;
+}
+
+function sameList(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 function splitList(value: string): string[] {

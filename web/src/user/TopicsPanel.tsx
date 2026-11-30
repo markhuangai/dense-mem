@@ -7,7 +7,7 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
 import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FieldRow, LoadingState, SectionHeading, UsageMeter } from "../ui/components";
 import { ApiError, newIdempotencyKey, UserApi, UserSession } from "./api";
 import { TopicEditor } from "./TopicEditor";
@@ -26,14 +26,17 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [recordCursor, setRecordCursor] = useState("");
   const [sources, setSources] = useState<TopicSource[]>([]);
   const [sourceKind, setSourceKind] = useState<SourceKind>("evidence");
+  // The query of the inspected page; the field's draft text lives in SourceQueryField.
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceCursor, setSourceCursor] = useState("");
+  const sourcesRequested = useRef(false);
   const [target, setTarget] = useState<TopicRecord | null>(null);
   const [coverage, setCoverage] = useState<TopicCoverage | null>(null);
   const [drafts, setDrafts] = useState<TopicDraft[]>([]);
   const [draftCursor, setDraftCursor] = useState("");
   const [edits, setEdits] = useState<TopicEdit[]>([]);
-  const [reason, setReason] = useState("");
+  const [reasonDirty, setReasonDirty] = useState(false);
+  const [reasonEpoch, setReasonEpoch] = useState(0);
   const [publications, setPublications] = useState<TopicPublication[]>([]);
   const [historyCursor, setHistoryCursor] = useState(0);
   const [publication, setPublication] = useState<TopicPublication | null>(null);
@@ -42,9 +45,11 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [stale, setStale] = useState(false);
-  useUnsavedChanges(edits.length > 0 || editorDirty || Boolean(reason));
+  useUnsavedChanges(edits.length > 0 || editorDirty || reasonDirty);
   const operationKeys = useRef(new Map<string, string>());
   const canWrite = session.membership.grants.includes("write");
+  const labels = useMemo(() => definitionLabels(records), [records]);
+  const publicationLabels = useMemo(() => definitionLabels(publication?.record_views ?? []), [publication]);
   async function load() {
     const [catalog, status, saved, history] = await Promise.all([api.topicRecords(recordKind), api.topicStatus(), api.topicDrafts(), api.topicPublications()]);
     setRecords(catalog.records); setRecordCursor(catalog.next_cursor ?? ""); setCoverage(status);
@@ -53,12 +58,11 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.topicRecords(), api.topicStatus(), api.topicDrafts(), api.topicPublications(), api.topicSources()])
-      .then(([catalog, status, saved, history, sourcePage]) => {
+    Promise.all([api.topicRecords(), api.topicStatus(), api.topicDrafts(), api.topicPublications()])
+      .then(([catalog, status, saved, history]) => {
         if (!active) return;
         setRecords(catalog.records); setRecordCursor(catalog.next_cursor ?? ""); setCoverage(status);
         setDrafts(saved.drafts); setDraftCursor(saved.next_cursor ?? ""); setPublications(history.publications); setHistoryCursor(history.next_revision ?? 0);
-        setSources(sourcePage.sources); setSourceCursor(sourcePage.next_cursor ?? "");
       }).catch((err) => { if (active) setError(readError(err)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [api, session.team.id]);
@@ -88,7 +92,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     setActiveTab("edit");
   }
 
-  async function save() {
+  async function save(reason: string) {
     const body = { reason, edits };
     const signature = JSON.stringify(body);
     let key = operationKeys.current.get(signature);
@@ -98,7 +102,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     }
     await api.saveTopicEdits({ ...body, operation_key: key });
     operationKeys.current.clear();
-    setReason("");
+    setReasonEpoch((value) => value + 1);
     setEdits([]);
     setTarget(null);
     setEditorEpoch((value) => value + 1);
@@ -108,8 +112,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
   async function refreshEdits() {
     const selected = target;
-    const current = selected ? await api.topicRecord(selected.id) : null;
-    await load();
+    const [current] = await Promise.all([selected ? api.topicRecord(selected.id) : Promise.resolve(null), load()]);
     setTarget(current);
     setEdits([]);
     setEditorDirty(false);
@@ -124,9 +127,18 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     setRecords((current) => more ? [...current, ...page.records] : page.records); setRecordCursor(page.next_cursor ?? ""); setRecordKind(kind);
   }
 
-  async function sourcePage(more = false) {
-    const page = await api.topicSources(sourceKind, more ? sourceCursor : "", sourceQuery);
-    setSources((current) => more ? [...current, ...page.sources] : page.sources); setSourceCursor(page.next_cursor ?? "");
+  async function sourcePage(more = false, query = sourceQuery) {
+    const page = await api.topicSources(sourceKind, more ? sourceCursor : "", query);
+    setSources((current) => more ? [...current, ...page.sources] : page.sources); setSourceCursor(page.next_cursor ?? ""); setSourceQuery(query);
+  }
+
+  // Sources load when their tab first opens rather than with the rest of the panel.
+  function openTab(tab: string) {
+    setActiveTab(tab);
+    if (tab === "sources" && !sourcesRequested.current) {
+      sourcesRequested.current = true;
+      void sourcePage().catch((err) => setError(readError(err)));
+    }
   }
 
   if (loading) return <LoadingState label="Loading topic" />;
@@ -140,21 +152,21 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       {!coverage.discovery_complete && <p className="banner warning">Discovery is in progress. Counts cover discovered shared records.</p>}
       <p className="form-meta">Processing runs under the operator’s maintenance schedule. Refresh to check progress.</p>
     </section>}
-    <Tabs className="panel-tabs topic-tabs" value={activeTab} onValueChange={setActiveTab}>
+    <Tabs className="panel-tabs topic-tabs" value={activeTab} onValueChange={openTab}>
       <TabsList aria-label="Topic sections"><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="sources">Sources</TabsTrigger>{canWrite && <TabsTrigger value="edit">Edit</TabsTrigger>}<TabsTrigger value="history">History</TabsTrigger></TabsList>
     <TabsContent value="catalog"><section className="surface" aria-label="Topic catalog"><SectionHeading title="Catalog and groups" actions={canWrite && <Button variant="outline" disabled={busy} onClick={() => void selectTarget(null)}>New topic</Button>} />
       <Label>Catalog type<NativeSelect aria-label="Catalog type" value={recordKind} disabled={busy} onChange={(event) => void perform(() => catalog(event.target.value as TopicKind | ""))}><NativeSelectOption value="">All records</NativeSelectOption>{["topic", "assignment", "evidence_group"].map((kind) => <NativeSelectOption key={kind} value={kind}>{kind.replaceAll("_", " ")}</NativeSelectOption>)}</NativeSelect></Label>
       <div className="table-wrap"><Table className="data-table"><TableHeader><TableRow><TableHead>Organization</TableHead><TableHead>Status</TableHead><TableHead>Sources or classification</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader><TableBody>{records.map((record) => <TableRow key={record.id}>
         <TableCell><strong>{recordLabel(record)}</strong>{record.definition && <p>{record.definition.description}</p>}<small title={record.id}>{record.id.slice(0, 8)} · revision {record.version}</small></TableCell>
         <TableCell><span className={`status-pill ${record.retired ? "neutral" : record.current ? "success" : "warning"}`}>{record.retired ? "Retired" : record.current ? "Current" : "Needs reassessment"}</span></TableCell>
-        <TableCell><RecordDetails record={record} records={records} /></TableCell>
+        <TableCell><RecordDetails record={record} labels={labels} /></TableCell>
         <TableCell>{!record.retired && record.definition && <Button variant="outline" disabled={busy || !canWrite} onClick={() => void selectTarget(record)}>Edit {record.definition.label}</Button>}
         </TableCell></TableRow>)}</TableBody></Table></div>
       {!records.length && <p>No catalog records yet.</p>}{recordCursor && <Button variant="outline" disabled={busy} onClick={() => void perform(() => catalog(recordKind, true))}>Load more catalog records</Button>}
     </section></TabsContent>
     <TabsContent value="sources"><section className="surface"><h3>Shared sources</h3>
       <Label>Source type<NativeSelect aria-label="Source type" value={sourceKind} disabled={busy} onChange={(event) => { setSourceKind(event.target.value as SourceKind); setSources([]); setSourceCursor(""); }}>{["evidence"].map((kind) => <NativeSelectOption key={kind}>{kind}</NativeSelectOption>)}</NativeSelect></Label>
-      <Label>Source text or ID<Input aria-label="Source text or ID" value={sourceQuery} maxLength={128} onChange={(event) => setSourceQuery(event.target.value)} /></Label><Button variant="outline" disabled={busy} onClick={() => void perform(() => sourcePage())}>Inspect sources</Button>
+      <SourceQueryField disabled={busy} onInspect={(query) => void perform(() => sourcePage(false, query))} />
       {sources.map((source) => <p key={sourceKey(source)}>{source.text}{source.truncated && " … (excerpt)"}</p>)}
       {sourceCursor && <Button variant="outline" disabled={busy} onClick={() => void perform(() => sourcePage(true))}>Load more sources</Button>}<p>Text filtering applies to each inspected page. Load more sources to continue searching. A source ID looks up that shared source directly.</p>
     </section></TabsContent>
@@ -163,21 +175,20 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       {stale && <Button variant="outline" disabled={busy} onClick={() => void perform(refreshEdits)}>Refresh records</Button>}
       <TopicEditor key={editorEpoch} onDirtyChange={setEditorDirty} records={records} target={target} disabled={busy || stale || edits.length >= 64} onAdd={add} />
       <ol>{edits.map((edit, index) => <li key={index}>
-        <EditDetails edit={edit} records={records} />
+        <EditDetails edit={edit} labels={labels} />
         <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => setEdits((current) => current.filter((_, position) => position !== index))}>Remove</Button>
       </li>)}</ol>
-      <FieldRow label="Audit reason" htmlFor="topic-audit-reason"><Textarea id="topic-audit-reason" value={reason} maxLength={512} disabled={busy} onChange={(event) => setReason(event.target.value)} /></FieldRow>
-      <Button className="primary-button" disabled={busy || stale || editorDirty || !reason.trim() || !edits.length} onClick={() => void perform(save)}>Save</Button>
+      <SaveEditsField key={`reason-${reasonEpoch}`} busy={busy} canSave={!busy && !stale && !editorDirty && edits.length > 0} onDirtyChange={setReasonDirty} onSave={(reason) => void perform(() => save(reason))} />
     </section></TabsContent>}
     <TabsContent value="history" forceMount hidden={activeTab !== "history"}><section className="surface"><h3>Publication history</h3>{publications.map((item) => <button type="button" className="interactive-card" key={item.id} disabled={busy} onClick={() => void perform(async () => setPublication(await api.topicPublication(item.id)))}>Revision {item.revision} · {item.origin} · {item.reason}</button>)}
       {historyCursor > 0 && <Button variant="outline" disabled={busy} onClick={() => void perform(async () => { const page = await api.topicPublications(historyCursor); setPublications((current) => [...current, ...page.publications]); setHistoryCursor(page.next_revision ?? 0); })}>Load more publications</Button>}
-      {publication && <div aria-label="Publication detail"><h3>Publication revision {publication.revision}</h3><p>{publication.reason}</p><ul>{publication.record_views?.map((record) => <li key={record.id}>{recordLabel(record)} · revision {record.version} · {record.current ? "Current" : "Historical or awaiting reassessment"}<RecordDetails record={record} records={publication.record_views ?? []} /></li>)}</ul>
+      {publication && <div aria-label="Publication detail"><h3>Publication revision {publication.revision}</h3><p>{publication.reason}</p><ul>{publication.record_views?.map((record) => <li key={record.id}>{recordLabel(record)} · revision {record.version} · {record.current ? "Current" : "Historical or awaiting reassessment"}<RecordDetails record={record} labels={publicationLabels} /></li>)}</ul>
       </div>}
       {drafts.length > 0 && <section aria-label="Previous drafts">
         <h3>Previous drafts</h3>
         {drafts.map((item) => <details key={item.id}>
           <summary>{item.reason} · {item.state} · revision {item.version}</summary>
-          <ul>{item.edits.map((edit, index) => <li key={index}><EditDetails edit={edit} records={records} /></li>)}</ul>
+          <ul>{item.edits.map((edit, index) => <li key={index}><EditDetails edit={edit} labels={labels} /></li>)}</ul>
         </details>)}
         {draftCursor && <Button variant="outline" disabled={busy} onClick={() => void perform(async () => {
           const page = await api.topicDrafts(draftCursor);
@@ -192,8 +203,29 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
 function readError(error: unknown) { return error instanceof Error ? error.message : "Topic catalog request failed."; }
 
-function definitionLabel(id: string, records: TopicRecord[]) {
-  const label = records.find((record) => record.id === id)?.definition?.label;
+// Typing in these fields re-renders only the field, not the catalog, edits and history.
+function SourceQueryField({ disabled, onInspect }: { disabled: boolean; onInspect: (query: string) => void }) {
+  const [query, setQuery] = useState("");
+  return <><Label>Source text or ID<Input aria-label="Source text or ID" value={query} maxLength={128} onChange={(event) => setQuery(event.target.value)} /></Label><Button variant="outline" disabled={disabled} onClick={() => onInspect(query)}>Inspect sources</Button></>;
+}
+
+function SaveEditsField({ busy, canSave, onDirtyChange, onSave }: { busy: boolean; canSave: boolean; onDirtyChange: (dirty: boolean) => void; onSave: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  useEffect(() => { onDirtyChange(Boolean(reason)); }, [reason, onDirtyChange]);
+  return <>
+    <FieldRow label="Audit reason" htmlFor="topic-audit-reason"><Textarea id="topic-audit-reason" value={reason} maxLength={512} disabled={busy} onChange={(event) => setReason(event.target.value)} /></FieldRow>
+    <Button className="primary-button" disabled={!canSave || !reason.trim()} onClick={() => onSave(reason)}>Save</Button>
+  </>;
+}
+
+type DefinitionLabels = ReadonlyMap<string, string>;
+
+function definitionLabels(records: TopicRecord[]): DefinitionLabels {
+  return new Map(records.flatMap((record) => record.definition ? [[record.id, record.definition.label] as const] : []));
+}
+
+function definitionLabel(id: string, labels: DefinitionLabels) {
+  const label = labels.get(id);
   return label ? `${label} (${id})` : id;
 }
 
@@ -201,26 +233,26 @@ function SourceDetails({ source }: { source: SourceHandle }) {
   return <span>{source.kind} {source.id} · version {source.version}</span>;
 }
 
-function DefinitionParent({ definition, records }: { definition: TopicDefinition; records: TopicRecord[] }) {
-  return <p>{definition.parent_id ? `Parent: ${definitionLabel(definition.parent_id, records)}` : "No parent"}</p>;
+function DefinitionParent({ definition, labels }: { definition: TopicDefinition; labels: DefinitionLabels }) {
+  return <p>{definition.parent_id ? `Parent: ${definitionLabel(definition.parent_id, labels)}` : "No parent"}</p>;
 }
 
-function RecordDetails({ record, records }: { record: TopicRecord; records: TopicRecord[] }) {
+function RecordDetails({ record, labels }: { record: TopicRecord; labels: DefinitionLabels }) {
   return <div>
-    {record.definition && <><p>Key: {record.definition.key}</p><p>Aliases: {record.definition.aliases?.join(", ") || "None"}</p><DefinitionParent definition={record.definition} records={records} /></>}
-    {record.assignment && <p><SourceDetails source={record.assignment.source} /> → {definitionLabel(record.assignment.definition_id, records)}</p>}
-    {record.community_parent_id && <p>Community: {definitionLabel(record.community_parent_id, records)}</p>}
-    {record.override?.target_id && <p>Target: {definitionLabel(record.override.target_id, records)}</p>}
-    {record.override?.definition_id && <p>Classification: {definitionLabel(record.override.definition_id, records)}</p>}
+    {record.definition && <><p>Key: {record.definition.key}</p><p>Aliases: {record.definition.aliases?.join(", ") || "None"}</p><DefinitionParent definition={record.definition} labels={labels} /></>}
+    {record.assignment && <p><SourceDetails source={record.assignment.source} /> → {definitionLabel(record.assignment.definition_id, labels)}</p>}
+    {record.community_parent_id && <p>Community: {definitionLabel(record.community_parent_id, labels)}</p>}
+    {record.override?.target_id && <p>Target: {definitionLabel(record.override.target_id, labels)}</p>}
+    {record.override?.definition_id && <p>Classification: {definitionLabel(record.override.definition_id, labels)}</p>}
     {(record.group?.members ?? record.override?.members)?.map((member) => <p key={sourceKey(member)}><SourceDetails source={member} /></p>)}
   </div>;
 }
 
-function EditDetails({ edit, records }: { edit: TopicEdit; records: TopicRecord[] }) {
+function EditDetails({ edit, labels }: { edit: TopicEdit; labels: DefinitionLabels }) {
   return <div>{edit.action.replaceAll("_", " ")}
-    {edit.definition && <><p>{edit.definition.label} · {edit.definition.description} · aliases: {edit.definition.aliases?.join(", ") || "None"}</p><DefinitionParent definition={edit.definition} records={records} /></>}
+    {edit.definition && <><p>{edit.definition.label} · {edit.definition.description} · aliases: {edit.definition.aliases?.join(", ") || "None"}</p><DefinitionParent definition={edit.definition} labels={labels} /></>}
     {edit.record_id && <p>Target record: {edit.record_id} · expected version {edit.expected_version}</p>}
-    {edit.definition_id && <p>Definition: {definitionLabel(edit.definition_id, records)}</p>}
+    {edit.definition_id && <p>Definition: {definitionLabel(edit.definition_id, labels)}</p>}
     {edit.source && <p><SourceDetails source={edit.source} /></p>}
     {edit.members?.map((member) => <p key={sourceKey(member)}><SourceDetails source={member} /></p>)}
   </div>;

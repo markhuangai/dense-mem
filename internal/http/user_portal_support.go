@@ -119,13 +119,14 @@ func registerUserPortalStatic(e *echo.Echo, staticDir string) {
 	indexFS := os.DirFS(staticDir)
 	indexFile := filepath.Base(indexPath)
 	serveIndex := func(c *echo.Context) error {
+		setPortalDocumentHeaders(c.Response().Header())
 		return c.FileFS(indexFile, indexFS)
 	}
 	e.GET("/ui", serveIndex)
 	e.GET("/ui/", serveIndex)
 
 	if assetsDir := filepath.Join(staticDir, "assets"); dirExists(assetsDir) {
-		e.Static("/ui/assets", assetsDir)
+		e.Static("/ui/assets", assetsDir, portalStaticMiddleware("/ui/assets/")...)
 	}
 
 	e.GET("/ui/*", func(c *echo.Context) error {

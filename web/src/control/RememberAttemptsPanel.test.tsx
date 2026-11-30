@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ControlApi, RememberAttemptDiagnosticDetail, RememberAttemptDiagnosticSummary, Team } from "../api";
@@ -431,6 +431,43 @@ describe("RememberAttemptsPanel", () => {
     expect(within(detailRegion).getByText('{"isError":true}')).toBeInTheDocument();
     await userEvent.click(within(detailRegion).getAllByRole("button", { name: "Copy" })[0]);
     expect(await within(detailRegion).findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("keeps line breaks when copying a body through the fallback", async () => {
+    const body = "{\n  \"name\": \"remember\",\n  \"arguments\": {}\n}";
+    const getRememberAttemptDiagnostic = vi.fn().mockResolvedValue({
+      ...baseDetail("multiline-attempt"),
+      outcome: "failed",
+      failed_phase: "assessment",
+      error_code: "provider_unavailable",
+      diagnostics: {
+        original_request: { diagnostic_id: "request-1", sequence_no: 1, kind: "original_request", component: "remember", request_body: body, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z", retained_by_legal_hold: false },
+        provider_exchanges: [],
+      },
+    });
+    const api = {
+      listRememberAttemptDiagnostics: vi.fn().mockResolvedValue({ data: [summary("multiline-attempt", "failed")], pagination: { limit: 50, offset: 0, total: 1 } }),
+      getRememberAttemptDiagnostic,
+    } as unknown as ControlApi;
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("clipboard blocked"));
+    let copied = "";
+    const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => { copied = (document.activeElement as HTMLTextAreaElement).value; return true; } });
+    try {
+      render(<RememberAttemptsPanel api={api} team={team()} initialAttemptID="multiline-attempt" />);
+      const detailRegion = await screen.findByRole("region", { name: "Remember attempt details" });
+      expect(detailRegion.querySelector("input.sr-only, textarea")).toBeNull();
+
+      fireEvent.click((await within(detailRegion).findAllByRole("button", { name: "Copy" }))[0]);
+      expect(await within(detailRegion).findByRole("button", { name: "Copied" })).toBeInTheDocument();
+      expect(writeText).toHaveBeenCalledWith(body);
+      expect(copied).toBe(body);
+      expect(detailRegion.querySelector("textarea")).toBeNull();
+    } finally {
+      writeText.mockRestore();
+      if (original) Object.defineProperty(document, "execCommand", original);
+      else delete (document as { execCommand?: unknown }).execCommand;
+    }
   });
 
   it("renders explicit expired, unavailable, and interrupted capture states", async () => {

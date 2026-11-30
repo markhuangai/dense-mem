@@ -127,7 +127,7 @@ func (s *MaintenanceScheduler) logTurnFailure(ctx context.Context, err error) {
 		}
 		return
 	}
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, contract.ErrMaintenanceDisabled) || errors.Is(err, contract.ErrMaintenancePaused) || errors.Is(err, contract.ErrWindowClosed) {
+	if err == nil || maintenanceTurnInterrupted(err) {
 		return
 	}
 	code := maintenanceDiagnosticError(err)

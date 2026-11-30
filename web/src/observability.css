@@ -93,11 +93,6 @@
   font-size: 13px;
 }
 
-.submission-guidance .submission-remediation {
-  color: var(--text);
-  font-weight: 650;
-}
-
 .submission-timeline {
   display: grid;
   gap: 0;

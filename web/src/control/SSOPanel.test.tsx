@@ -52,11 +52,69 @@ describe("SSOPanel", () => {
     expect(screen.getByLabelText("Group ID")).toHaveValue(discard ? "" : "unsaved-group");
   });
 
+  it("shows a mapping failure while the Mappings tab is open", async () => {
+    const api = await renderMappingWorkspace();
+    (api as unknown as { createSSOGroupMapping: unknown }).createSSOGroupMapping = vi.fn(async () => { throw new ApiError(500, "mapping store unavailable"); });
+    await userEvent.click(screen.getByRole("tab", { name: "Mappings" }));
+    await userEvent.type(screen.getByLabelText("Group ID"), "failing-group");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("mapping store unavailable");
+    expect(alert).toBeVisible();
+  });
+
+  it("keeps a typed trailing comma and saves the parsed scope list", async () => {
+    const api = await renderMappingWorkspace();
+    const updateSSOProvider = vi.fn(async (_providerId: string, input: object) => ({ ...providerA, ...input }));
+    (api as unknown as { updateSSOProvider: unknown }).updateSSOProvider = updateSSOProvider;
+    const scopes = screen.getByLabelText("Scopes");
+    expect(scopes).toHaveValue("openid, profile, email");
+    await userEvent.type(scopes, ",");
+    expect(scopes).toHaveValue("openid, profile, email,");
+    await userEvent.type(scopes, " groups");
+    expect(scopes).toHaveValue("openid, profile, email, groups");
+    await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(updateSSOProvider).toHaveBeenCalledWith(providerA.id, expect.objectContaining({ scopes: ["openid", "profile", "email", "groups"] })));
+  });
+
   it("still guards navigation when provider fields are dirty", async () => {
     await renderMappingWorkspace();
     await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
     await userEvent.click(screen.getByRole("button", { name: "Leave mappings" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  it("keeps the selected provider's unsaved draft when another provider is deleted", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+    vi.mocked(api.listSSOProviders).mockResolvedValue([providerA]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider B" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).not.toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.queryByText("Provider B")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).toHaveBeenCalledWith(providerB.id);
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
+  });
+
+  it("asks before deleting the selected provider with an unsaved draft", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider A" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
   });
 	it("renders and saves the protected-resource contract", async () => {
 		const oauthProvider: SSOProvider = {

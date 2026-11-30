@@ -135,7 +135,7 @@ run_playwright() {
       export DENSE_MEM_E2E_DIAGNOSTIC_EXPIRED_INVOCATION_ID="$expired_invocation_id"
       ;;
   esac
-  local -a specs=("tests-compose/search-convergence.spec.ts" "tests-compose/compose-portal.spec.ts")
+  local -a specs=("tests-compose/search-convergence.spec.ts" "tests-compose/compose-portal.spec.ts" "tests-compose/portal-audit.spec.ts")
   case "$SCENARIO" in
     decision_providers) specs=("tests-compose/decisions.spec.ts") ;;
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;

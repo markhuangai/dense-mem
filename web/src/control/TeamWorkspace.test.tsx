@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi } from "../api";
-import { jsonResponse, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
+import { jsonResponse, keyA, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
 import { TeamOverviewPanel } from "./TeamWorkspace";
+import { TeamCredentialsPanel } from "./TeamCredentialsPanel";
+import { TeamManagementPanel } from "../user/TeamManagementPanel";
+import type { UserApi, UserSession } from "../user/api";
 
 function renderOverview() {
   return render(<TeamOverviewPanel api={new ControlApi("test-control-token")} team={profileA} />);
@@ -27,7 +30,7 @@ describe("Team overview telemetry", () => {
       await telemetryRegion().findByRole("group", { name: "HTTP requests samples" });
       const telemetryRequest = requests.mock.calls.find(([url]) => String(url).includes(`/telemetry?window=${window}`));
       const params = new URL(String(telemetryRequest?.[0]), "http://localhost").searchParams;
-      expect(Object.fromEntries(params)).toEqual({ scope: "team", team_id: profileA.id, window });
+      expect(Object.fromEntries(params)).toEqual({ scope: "team", team_id: profileA.id, window, series: "http_rps" });
     }
     expect(requests.mock.calls.filter(([url]) => String(url).includes("/metrics?"))).toHaveLength(1);
   });
@@ -86,5 +89,65 @@ describe("Team overview telemetry", () => {
     await act(async () => finishPrevious(jsonResponse({ message: "late error" }, 503)));
     expect(telemetryRegion().getByRole("group", { name: "HTTP requests samples" })).toBeVisible();
     expect(telemetryRegion().queryByText("Telemetry unavailable")).not.toBeInTheDocument();
+  });
+});
+
+describe("Credential list cancellation", () => {
+  it("stops walking credential pages when the overview unmounts", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const initialFetch = fetchMock.getMockImplementation()!;
+    let release!: (response: Response) => void;
+    let firstSignal: AbortSignal | null | undefined;
+    const credentialRequests = () => fetchMock.mock.calls.filter(([input]) => new URL(String(input), location.origin).pathname.endsWith("/credentials")).length;
+    fetchMock.mockImplementation((input, init) => {
+      if (!new URL(String(input), location.origin).pathname.endsWith("/credentials")) return initialFetch(input, init);
+      firstSignal ??= init?.signal;
+      return new Promise<Response>((resolve) => { release = resolve; });
+    });
+    const view = renderOverview();
+    await waitFor(() => expect(credentialRequests()).toBe(1));
+
+    view.unmount();
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => release(jsonResponse({ data: [keyA()], pagination: { limit: 100, offset: 0, total: 250 } })));
+    expect(credentialRequests()).toBe(1);
+  });
+
+  it("aborts the credential list when either credentials panel unmounts", async () => {
+    const control = vi.fn((_teamId: string, _signal?: AbortSignal) => new Promise<never>(() => {}));
+    const controlView = render(<TeamCredentialsPanel api={{ listTeamCredentials: control } as unknown as ControlApi} team={profileA} />);
+    await waitFor(() => expect(control).toHaveBeenCalledTimes(1));
+    controlView.unmount();
+    expect(control.mock.calls[0][1]?.aborted).toBe(true);
+
+    const user = vi.fn((_signal?: AbortSignal) => new Promise<never>(() => {}));
+    const session = { team: { id: profileA.id, name: profileA.name, description: "" }, membership: { role: "manager", grants: ["read", "write"] } } as unknown as UserSession;
+    const userView = render(<TeamManagementPanel api={{ listTeamCredentials: user } as unknown as UserApi} session={session} onTeamUpdated={() => {}} />);
+    await waitFor(() => expect(user).toHaveBeenCalledTimes(1));
+    userView.unmount();
+    expect(user.mock.calls[0][0]?.aborted).toBe(true);
+  });
+});
+
+describe("Team overview credentials", () => {
+  it("shows credentials as unavailable, not zero, when the load fails", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const initialFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => new URL(String(input), location.origin).pathname.endsWith("/credentials")
+      ? Promise.resolve(jsonResponse({ message: "credentials unavailable" }, 503))
+      : initialFetch(input, init));
+    renderOverview();
+    const summary = within(screen.getByRole("generic", { name: "Summary" }));
+    expect(await summary.findByText("Credentials unavailable")).toBeVisible();
+    expect(summary.queryByText("0 managers")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Recent credential changes" })).getByText("Credentials unavailable")).toBeVisible();
+  });
+
+  it("counts every credential page", async () => {
+    const keys = Array.from({ length: 21 }, (_, index) => ({ ...keyA(), id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, name: `Key ${index + 1}` }));
+    mockPortalFetch({ teams: [profileA], keys });
+    renderOverview();
+    const summary = within(screen.getByRole("generic", { name: "Summary" }));
+    expect(await summary.findByText("21")).toBeVisible();
   });
 });

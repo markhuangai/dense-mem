@@ -238,6 +238,28 @@ test("API key login, Evidence recall, and read-only navigation", async ({ page }
 
 
 
+test("wide Evidence details keep keyboard focus where the user expects it", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await mockUserApi(page, { key: readKey });
+  await openUserPortal(page, "dm_read");
+  const keyword = page.getByLabel("Keyword");
+  await keyword.fill("project");
+  await keyword.press("Enter");
+  const details = page.getByRole("complementary", { name: "Evidence details" });
+  await expect(details).toBeVisible();
+  await expect(keyword).toBeFocused();
+
+  await details.getByRole("button", { name: "Close details panel" }).click();
+  const trigger = page.getByRole("button", { name: "Open details", exact: true });
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await expect(details.getByRole("button", { name: "Close details panel" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(details).toBeHidden();
+  await expect(page.getByRole("button", { name: "Open details", exact: true })).toBeFocused();
+});
+
 test("read-only key cannot regenerate itself", async ({ page }) => {
   await mockUserApi(page, { key: readKey });
   await openUserPortal(page, "dm_read");
@@ -340,6 +362,10 @@ test("manager key retains Team navigation without a Usage dashboard", async ({ p
 });
 
 test("invalid API key shows login error", async ({ page }) => {
+  // A deployment without SSO answers 401 here, which means no providers rather than a failure.
+  await page.route("**/ui/api/sso/providers", async (route) => {
+    await route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "authentication required" }) });
+  });
   await page.route("**/ui/api/session", async (route) => {
     await route.fulfill({
       status: 401,

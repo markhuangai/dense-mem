@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -166,6 +166,49 @@ it("shows recall feedback query, params, result ids, and resolved state", async 
   });
 });
 
+it("loads a typed date filter once typing pauses", async () => {
+  const fetchMock = mockPortalFetch();
+  sessionStorage.setItem("denseMem.controlToken", "secret");
+  render(<App />);
+  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(screen.getByRole("link", { name: "Recall feedback" }));
+  await act(() => vi.dynamicImportSettled());
+  expect(await screen.findByText("Why was recall bad?")).toBeInTheDocument();
+  const dateFilterLoads = () => fetchMock.mock.calls.filter(([input]) => String(input).includes("/recall-feedback-events?") && String(input).includes("from=")).length;
+
+  const from = screen.getByLabelText("From");
+  for (const minute of ["01", "02", "03"]) fireEvent.change(from, { target: { value: `2026-06-23T10:${minute}` } });
+
+  await waitFor(() => expect(dateFilterLoads()).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(dateFilterLoads()).toBe(1);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("from=") && String(input).includes(encodeURIComponent(new Date("2026-06-23T10:03").toISOString())))).toBe(true);
+});
+
+it("refetches an expanded recall feedback detail after the list reloads", async () => {
+  const fetchMock = mockPortalFetch({ updatedComment: "Updated after review." });
+  sessionStorage.setItem("denseMem.controlToken", "secret");
+  render(<App />);
+  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(screen.getByRole("link", { name: "Recall feedback" }));
+  await act(() => vi.dynamicImportSettled());
+  const detailLoads = () => fetchMock.mock.calls.filter(([input]) => new URL(String(input), "http://localhost").pathname.endsWith("/recall-feedback-events/rec_1234567890")).length;
+
+  const commentDetails = () => screen.findByRole("table", { name: /Recall feedback comment details/i });
+  await userEvent.click(await screen.findByRole("button", { name: /view recall feedback rec_1234567890/i }));
+  expect(await commentDetails()).toHaveTextContent("Returned stale UI notes");
+  expect(detailLoads()).toBe(1);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+  const listLoads = fetchMock.mock.calls.length;
+  await userEvent.click(screen.getByRole("button", { name: "Refresh recall feedback" }));
+  await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(listLoads));
+  await userEvent.click(await screen.findByRole("button", { name: /view recall feedback rec_1234567890/i }));
+  await waitFor(async () => expect(await commentDetails()).toHaveTextContent("Updated after review."));
+  expect(detailLoads()).toBe(2);
+});
+
 it("edits recall feedback retention config", async () => {
   const fetchMock = mockPortalFetch();
   sessionStorage.setItem("denseMem.controlToken", "secret");
@@ -192,8 +235,9 @@ it("edits recall feedback retention config", async () => {
   expect(await screen.findByText("Changes saved")).toBeInTheDocument();
 });
 
-function mockPortalFetch() {
+function mockPortalFetch(options: { updatedComment?: string } = {}) {
   let currentRecallConfig = structuredClone(recallFeedbackConfig);
+  let detailLoads = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -225,7 +269,9 @@ function mockPortalFetch() {
       return jsonResponse({ data: currentRecallConfig });
     }
     if (parsedUrl.pathname.endsWith("/control/api/recall-feedback-events/rec_1234567890") && method === "GET") {
-      return jsonResponse({ data: recallFeedbackEvents[0] });
+      detailLoads += 1;
+      const comment = detailLoads > 1 && options.updatedComment ? options.updatedComment : recallFeedbackEvents[0].feedback_comment;
+      return jsonResponse({ data: { ...recallFeedbackEvents[0], feedback_comment: comment } });
     }
     if (parsedUrl.pathname.endsWith("/control/api/recall-feedback-events") && method === "GET") {
       const limit = Number(parsedUrl.searchParams.get("limit") ?? "100");
@@ -243,7 +289,7 @@ function mockPortalFetch() {
         pagination: { limit, offset, total: filtered.length },
       });
     }
-    if (url.endsWith("/teams") && method === "GET") {
+    if (new URL(url, location.origin).pathname.endsWith("/teams") && method === "GET") {
       return jsonResponse(page([team]));
     }
     if (url.includes("/credentials") && method === "GET") {

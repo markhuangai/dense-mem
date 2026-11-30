@@ -4,9 +4,10 @@ import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
 import { Button } from "../ui/primitives/button";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { CreatedCredential, UserApi, UserCredential, UserSession, UserTeam } from "./api";
+import { isAbortError } from "../http";
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { CredentialPermissionCheckboxes, normalizeCredentialScopes } from "../credentialPermissions";
 
@@ -27,6 +28,7 @@ export function TeamManagementPanel({
   const [teamName, setTeamName] = useState(session.team.name);
   const [teamDescription, setTeamDescription] = useState(session.team.description ?? "");
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
+  const [total, setTotal] = useState(0);
   const [createdCredential, setCreatedCredential] = useState<CreatedCredential | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -38,28 +40,41 @@ export function TeamManagementPanel({
 
   useUnsavedChanges(teamName !== session.team.name || teamDescription !== (session.team.description ?? ""));
 
-  async function loadCredentials() {
+  const loadRequest = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
+  const loadCredentials = useCallback(async () => {
+    const request = ++loadRequest.current;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setError("");
     try {
-      const page = await api.listTeamCredentials();
+      const page = await api.listTeamCredentials(controller.signal);
+      if (request !== loadRequest.current) return;
       setCredentials(page.data);
+      setTotal(page.pagination.total);
     } catch (err) {
-      setError(readError(err));
+      if (request === loadRequest.current && !isAbortError(err)) setError(readError(err));
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
-  }
+  }, [api]);
 
   useEffect(() => {
     setTeamName(session.team.name);
     setTeamDescription(session.team.description ?? "");
   }, [session.team.id, session.team.name, session.team.description, resetVersion]);
 
+  // Kept apart from the load, so a reload never hides a one-time key.
   useEffect(() => {
     setCreatedCredential(null);
-    void loadCredentials();
   }, [api, session.team.id]);
+
+  useEffect(() => {
+    void loadCredentials();
+    return () => { loadRequest.current += 1; loadController.current?.abort(); };
+  }, [loadCredentials, session.team.id]);
 
   async function saveTeam(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -191,8 +206,8 @@ export function TeamManagementPanel({
           title="Credentials"
           actions={(
             <div className="button-row">
-              <span>{credentials.length}</span>
-              <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh credentials" onClick={() => void loadCredentials()}>
+              <span>{total}</span>
+              <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh credentials" disabled={loading} onClick={() => void loadCredentials()}>
                 <RefreshCw size={16} aria-hidden="true" />
               </Button>
             </div>

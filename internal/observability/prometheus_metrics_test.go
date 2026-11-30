@@ -32,7 +32,6 @@ func TestPrometheusMetricsRecordsActiveScopedSignals(t *testing.T) {
 	metrics.ObserveEmbeddingTokens(ctx, "embed-model", 11, 22)
 	metrics.ObserveVerifierLatencyFor(ctx, "verify-model", 321, "ok")
 	metrics.ObserveVerifierTokens(ctx, "verify-model", 7, 8, 15)
-	metrics.IncVerifyVerdictFor(ctx, "verify-model", "verified")
 	metrics.ObserveRecallLatencyFor(ctx, 42)
 	metrics.ObserveRecallFor(ctx, 42, 3, "ok")
 	metrics.ObserveRecallFeedbackFor(ctx, recallcontract.FeedbackObservation{Used: true, AnswerSupported: true, Quality: "high"})
@@ -51,8 +50,6 @@ func TestPrometheusMetricsRecordsActiveScopedSignals(t *testing.T) {
 		`kind="total"`,
 		`densemem_verifier_tokens_total{`,
 		`kind="completion"`,
-		`densemem_verify_verdict_total{`,
-		`outcome="verified"`,
 		`densemem_recall_results_bucket{`,
 		`densemem_recall_feedback_total{`,
 		`used="true"`,
@@ -72,6 +69,14 @@ func TestPrometheusMetricsRecordsActiveScopedSignals(t *testing.T) {
 		"densemem_retractions_total",
 		"densemem_fact_needs_revalidation_total",
 		"densemem_community_detect_total",
+		"densemem_verify_verdict_total",
+		"densemem_assessor_terminal_failures_total",
+		"densemem_assessor_candidate_truncations_total",
+		"densemem_assessor_assessment_persistence_total",
+		"densemem_assessor_duplicate_request_prevented_total",
+		"densemem_assessor_confidence_gate_total",
+		"densemem_conflict_assessments_total",
+		"densemem_conflict_resolutions_total",
 	} {
 		if strings.Contains(body, retired) {
 			t.Fatalf("scraped metrics still contain retired metric %q\n%s", retired, body)
@@ -94,14 +99,12 @@ func TestPrometheusMetricsRecordsUnknownLabelsAndHelpers(t *testing.T) {
 	metrics.ObserveRecallLatency(2)
 	metrics.ObserveRecall(2, 0, "")
 	metrics.ObserveRecallFeedback(recallcontract.FeedbackObservation{Quality: "bad"})
-	metrics.IncVerifyVerdict("")
 
 	RecordEmbeddingLatency(ctx, metrics, "embed-model", 1, "ok")
 	RecordEmbeddingError(ctx, metrics, "embed-model", "error")
 	RecordEmbeddingTokens(ctx, metrics, "embed-model", 1, 2)
 	RecordVerifierLatency(ctx, metrics, "verify-model", 1, "ok")
 	RecordVerifierTokens(ctx, metrics, "verify-model", 1, 1, 2)
-	RecordVerifyVerdict(ctx, metrics, "verify-model", "verified")
 	RecordRecallLatency(ctx, metrics, 1)
 	RecordRecall(ctx, metrics, 1, 2, "ok")
 	RecordRecallFeedback(ctx, metrics, recallcontract.FeedbackObservation{Quality: "medium"})
@@ -278,11 +281,6 @@ func TestPrometheusMetrics_RecordsAssessorMetricsWithoutIdentityLabels(t *testin
 	metrics.IncAssessorValidationFailure("response")
 	metrics.IncAssessorValidationFieldFailure("response_contract", "security_signals")
 	metrics.IncAssessorValidationFieldFailure("not-a-stage", "provider supplied arbitrary field")
-	metrics.IncAssessorCandidateTruncation()
-	metrics.IncAssessorAssessmentPersistence("persisted")
-	metrics.IncAssessorDuplicateRequestPrevention("post_persist")
-	metrics.IncAssessorConfidenceGate("below_write_threshold")
-	metrics.IncAssessorTerminalFailure("assessment_input_overflow")
 
 	body := scrapePrometheusMetrics(t, metrics)
 	for _, want := range []string{
@@ -295,11 +293,6 @@ func TestPrometheusMetrics_RecordsAssessorMetricsWithoutIdentityLabels(t *testin
 		`densemem_assessor_validation_failures_total{stage="response"}`,
 		`densemem_assessor_validation_field_failures_total{family="security_signals",stage="response_contract"}`,
 		`densemem_assessor_validation_field_failures_total{family="other",stage="unknown"}`,
-		`densemem_assessor_candidate_truncations_total 1`,
-		`densemem_assessor_assessment_persistence_total{outcome="persisted"}`,
-		`densemem_assessor_duplicate_request_prevented_total{stage="post_persist"}`,
-		`densemem_assessor_confidence_gate_total{band="below_write_threshold"}`,
-		`densemem_assessor_terminal_failures_total{stage="assessment_input_overflow"} 1`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("scraped assessor metrics missing %q\n%s", want, body)
@@ -351,15 +344,9 @@ func TestNoopDiscoverabilityMetrics_ConsumesCalls(t *testing.T) {
 	metrics.ObserveRecallLatency(1)
 	metrics.ObserveRecall(1, 2, "ok")
 	metrics.ObserveRecallFeedback(recallcontract.FeedbackObservation{Used: true, AnswerSupported: true, Quality: "high"})
-	metrics.IncVerifyVerdict("verified")
 	assessor.ObserveAssessorCall(10, 5, 1, "ok")
 	assessor.IncAssessorValidationFailure("response")
 	assessor.IncAssessorValidationFieldFailure("response_contract", "request_id")
-	assessor.IncAssessorCandidateTruncation()
-	assessor.IncAssessorAssessmentPersistence("persisted")
-	assessor.IncAssessorDuplicateRequestPrevention("post_persist")
-	assessor.IncAssessorConfidenceGate("meets_write_threshold")
-	assessor.IncAssessorTerminalFailure("assessment")
 }
 
 func TestAssessorMetricHelpersRecordInMemorySamples(t *testing.T) {
@@ -367,11 +354,6 @@ func TestAssessorMetricHelpersRecordInMemorySamples(t *testing.T) {
 	RecordAssessorCall(metrics, 200, 50, 0.25, "ok")
 	RecordAssessorValidationFailure(metrics, "response")
 	RecordAssessorValidationFieldFailure(metrics, "response_contract", "request_id")
-	RecordAssessorCandidateTruncation(metrics)
-	RecordAssessorAssessmentPersistence(metrics, "persisted")
-	RecordAssessorDuplicateRequestPrevention(metrics, "post_persist")
-	RecordAssessorConfidenceGate(metrics, "below_write_threshold")
-	RecordAssessorTerminalFailure(metrics, "assessment")
 
 	calls := metrics.AssessorCalls()
 	if len(calls) != 1 {
@@ -386,38 +368,10 @@ func TestAssessorMetricHelpersRecordInMemorySamples(t *testing.T) {
 	if got := metrics.AssessorValidationFieldFailureCount("response_contract", "request_id"); got != 1 {
 		t.Fatalf("AssessorValidationFieldFailureCount() = %d, want 1", got)
 	}
-	if got := metrics.AssessorCandidateTruncationCount(); got != 1 {
-		t.Fatalf("AssessorCandidateTruncationCount() = %d, want 1", got)
-	}
-	if got := metrics.AssessorPersistenceCount("persisted"); got != 1 {
-		t.Fatalf("AssessorPersistenceCount() = %d, want 1", got)
-	}
-	if got := metrics.AssessorDuplicatePreventionCount("post_persist"); got != 1 {
-		t.Fatalf("AssessorDuplicatePreventionCount() = %d, want 1", got)
-	}
-	if got := metrics.AssessorConfidenceGateCount("below_write_threshold"); got != 1 {
-		t.Fatalf("AssessorConfidenceGateCount() = %d, want 1", got)
-	}
-	if got := metrics.AssessorTerminalFailureCount("assessment"); got != 1 {
-		t.Fatalf("AssessorTerminalFailureCount() = %d, want 1", got)
-	}
-	if got := NormalizeAssessorTerminalFailureStage("unexpected stage"); got != "unknown" {
-		t.Fatalf("NormalizeAssessorTerminalFailureStage() = %q, want unknown", got)
-	}
-	for _, stage := range []string{"assessment", "extraction", "preflight"} {
-		if got := NormalizeAssessorTerminalFailureStage(stage); got != stage {
-			t.Fatalf("NormalizeAssessorTerminalFailureStage(%q) = %q, want %q", stage, got, stage)
-		}
-	}
 
 	RecordAssessorCall(NoopDiscoverabilityMetrics(), 0, 0, 0, "")
 	RecordAssessorValidationFailure(NoopDiscoverabilityMetrics(), "")
 	RecordAssessorValidationFieldFailure(NoopDiscoverabilityMetrics(), "", "")
-	RecordAssessorCandidateTruncation(NoopDiscoverabilityMetrics())
-	RecordAssessorAssessmentPersistence(NoopDiscoverabilityMetrics(), "")
-	RecordAssessorDuplicateRequestPrevention(NoopDiscoverabilityMetrics(), "")
-	RecordAssessorConfidenceGate(NoopDiscoverabilityMetrics(), "")
-	RecordAssessorTerminalFailure(NoopDiscoverabilityMetrics(), "")
 }
 func scrapePrometheusMetrics(t *testing.T, metrics *PrometheusMetrics) string {
 	t.Helper()
@@ -482,7 +436,6 @@ func exerciseNilMetricHelpers(ctx context.Context) {
 	RecordEmbeddingTokens(ctx, nil, "model", 1, 2)
 	RecordVerifierLatency(ctx, nil, "model", 1, "ok")
 	RecordVerifierTokens(ctx, nil, "model", 1, 1, 2)
-	RecordVerifyVerdict(ctx, nil, "model", "verified")
 	RecordRecallLatency(ctx, nil, 1)
 	RecordRecall(ctx, nil, 1, 1, "ok")
 	RecordRecallFeedback(ctx, nil, recallcontract.FeedbackObservation{Quality: "high"})

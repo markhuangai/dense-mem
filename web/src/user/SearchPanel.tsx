@@ -20,7 +20,21 @@ export function SearchPanel({ api }: { api: UserApi }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // What opened the inspector: the details trigger, a result item (recorded at the click or key press), or a search.
+  const [opener, setOpener] = useState<HTMLElement | "trigger" | "search">("search");
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const { ref, compact } = useCompactWorkspace();
+
+  function openInspector(from: HTMLElement | "trigger") {
+    setOpener(from);
+    setInspectorOpen(true);
+  }
+
+  // The side panel's Close always returns to the trigger; the sheet returns to whatever opened it.
+  function restoreFocus() {
+    if (compact && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    else triggerRef.current?.focus();
+  }
 
   async function recall(selectedTopic: RelatedTopic | null) {
     const text = selectedTopic ? "" : query.trim();
@@ -35,6 +49,7 @@ export function SearchPanel({ api }: { api: UserApi }) {
       setTopic(selectedTopic);
       setSelectedID(result.results[0]?.evidence_id ?? "");
       setSource("all");
+      setOpener("search");
       setInspectorOpen(!compact);
     } catch (cause) {
       if (request === sequence.current) setError(cause instanceof Error ? cause.message : "Recall failed.");
@@ -63,7 +78,7 @@ export function SearchPanel({ api }: { api: UserApi }) {
         <div className="toolbar-actions">
           <NativeSelect aria-label="Source" value={source} onChange={(event) => setSource(event.target.value)}><NativeSelectOption value="all">All sources</NativeSelectOption>{sources.map((value) => <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>)}</NativeSelect>
           <NativeSelect aria-label="Sort" value={sort} onChange={(event) => setSort(event.target.value)}><NativeSelectOption value="relevance">Relevance</NativeSelectOption><NativeSelectOption value="date">Date</NativeSelectOption></NativeSelect>
-          {!inspectorOpen && <Button variant="outline" type="button" disabled={!selected} onClick={() => setInspectorOpen(true)}>Open details</Button>}
+          {!inspectorOpen && <Button ref={triggerRef} variant="outline" type="button" disabled={!selected} onClick={() => openInspector("trigger")}>Open details</Button>}
         </div>
       </div>
       {error && <div className="banner error" role="alert">{error}</div>}
@@ -73,8 +88,8 @@ export function SearchPanel({ api }: { api: UserApi }) {
         <div className="knowledge-list compact-list" role="listbox" aria-label="Recall result list">{results.map((item) =>
           <article key={item.evidence_id} role="option" aria-selected={item.evidence_id === selected?.evidence_id} tabIndex={0}
             className={item.evidence_id === selected?.evidence_id ? "knowledge-item knowledge-result-option selected" : "knowledge-item knowledge-result-option"}
-            onClick={() => { setSelectedID(item.evidence_id); setInspectorOpen(true); }}
-            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedID(item.evidence_id); setInspectorOpen(true); } }}>
+            onClick={(event) => { setSelectedID(item.evidence_id); openInspector(event.currentTarget); }}
+            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedID(item.evidence_id); openInspector(event.currentTarget); } }}>
             <div className="result-kicker"><FileText size={15} aria-hidden="true" /><span className="status-pill neutral">Evidence</span></div>
             <p>{item.context}</p><div className="result-meta-row"><span>Source: {sourceLabel(item)}</span><time>{item.created_at ? new Date(item.created_at).toLocaleString() : "Unknown date"}</time></div>
           </article>)}</div>}
@@ -82,7 +97,7 @@ export function SearchPanel({ api }: { api: UserApi }) {
         <div key={item.topic_id}><Button variant="outline" type="button" disabled={loading} onClick={() => void recall(item)}>{item.name} · {item.eligible_evidence_count} Evidence</Button><p>{item.description}</p></div>)}</section>}
       {payload?.topics_truncated && <p role="status">More related topics are available.</p>}
     </section>
-    <ResponsiveInspector compact={compact} open={inspectorOpen} onOpenChange={setInspectorOpen} title="Evidence details">
+    <ResponsiveInspector compact={compact} open={inspectorOpen} onOpenChange={setInspectorOpen} title="Evidence details" focusCloseOnOpen={opener === "trigger"} restoreFocus={restoreFocus}>
       {selected ? <div className="inspector-card"><h3>Evidence</h3><p>{selected.context}</p><dl className="evidence-list">
         <div><dt>ID</dt><dd className="font-mono break-all">{selected.evidence_id}</dd></div><div><dt>Source</dt><dd>{sourceLabel(selected)}</dd></div>
         <div><dt>Destination</dt><dd>{selected.space_kind ?? "Unknown"}</dd></div><div><dt>Rank</dt><dd>{selected.rank}</dd></div>

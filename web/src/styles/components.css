@@ -112,7 +112,6 @@
   .data-table :is(th, td):has(> .status-pill) { white-space: nowrap; }
   .data-table td > small, .data-table td > p { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
   .data-table td > p { max-width: 44ch; }
-  .row-button { color: var(--text); background: transparent; padding: 0; font-weight: 600; text-align: left; }
   .actions-cell { width: 68px; text-align: right; }
   .sso-provider-table-wrap .actions-cell, .key-table .actions-cell { width: 108px; }
   .sso-provider-table-wrap .button-row { justify-content: flex-end; }
@@ -127,7 +126,6 @@
   .security-request-details dd { min-width: 0; margin: 0; }
   .security-request-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .metrics-table :is(th, td):not(:first-child) { width: clamp(78px, 13%, 116px); }
-  .route-metrics-table :is(th, td):first-child { width: 38%; }
   .credential-name-cell, .table-actions { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 8px; }
 
   .table-placeholder, .empty-state {
@@ -163,10 +161,7 @@
   .pagination-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 12px; }
   .pagination-bar > label[data-slot="label"] { display: inline-flex; gap: 6px; }
 
-  .security-summary, .metrics-summary, .telemetry-card-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
-  .metrics-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .metrics-block { margin-top: 16px; }
-  .dependency-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .security-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
   .summary-item { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--panel); }
   .summary-item.warning { border-color: color-mix(in srgb, var(--warning) 34%, var(--border)); }
   .summary-item.danger { border-color: color-mix(in srgb, var(--danger) 34%, var(--border)); }

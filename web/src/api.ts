@@ -1,4 +1,4 @@
-import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
@@ -9,7 +9,7 @@ import type { OAuthProtectedResourceConfig } from "./oauth-protected-resource-ty
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
-import { requestJson } from "./http";
+import { collectAllPages, requestJson } from "./http";
 import {
   buildRememberAttemptDiagnosticPath, buildRememberAttemptDiagnosticsPath,
   buildRememberInvocationDiagnosticPath, buildRememberInvocationDiagnosticsPath,
@@ -518,8 +518,12 @@ export class ControlApi {
     return this.requestEnvelope<ControlSession>("/session");
   }
 
-  listTeams(limit?: number, offset = 0): Promise<Page<Team>> {
-    return this.request<Page<Team>>(`/teams${limit ? `?limit=${limit}&offset=${offset}` : ""}`);
+  listTeams(limit?: number, offset = 0, signal?: AbortSignal): Promise<Page<Team>> {
+    return this.request<Page<Team>>(`/teams${limit ? `?limit=${limit}&offset=${offset}` : ""}`, { signal });
+  }
+
+  listAllTeams(signal?: AbortSignal): Promise<Page<Team>> {
+    return collectAllPages((limit, offset) => this.listTeams(limit, offset, signal), signal);
   }
 
   createTeam(input: CreateTeamInput): Promise<Team> {
@@ -534,8 +538,8 @@ export class ControlApi {
     return this.requestEnvelope<{ status: string }>(`/teams/${teamId}`, { method: "DELETE" });
   }
 
-  listTeamCredentials(teamId: string): Promise<Page<Credential>> {
-    return this.request<Page<Credential>>(`/teams/${teamId}/credentials`);
+  listTeamCredentials(teamId: string, signal?: AbortSignal): Promise<Page<Credential>> {
+    return collectAllPages((limit, offset) => this.request<Page<Credential>>(`/teams/${teamId}/credentials?limit=${limit}&offset=${offset}`, { signal }), signal);
   }
 
   createTeamCredential(teamId: string, input: CreateCredentialInput): Promise<CreatedCredential> {
@@ -558,13 +562,10 @@ export class ControlApi {
     return this.requestEnvelope<SecuritySettings>("/security/settings");
   }
 
-  updateSecuritySettings(input: SecuritySettings): Promise<SecuritySettings> {
-    return this.requestEnvelope<SecuritySettings>("/security/settings", { method: "PATCH", body: input });
-  }
-
-  listSecurityBans(includeExpired = false): Promise<Page<SecurityBan>> {
-    const suffix = includeExpired ? "?include_expired=true" : "";
-    return this.request<Page<SecurityBan>>(`/security/bans${suffix}`);
+  listSecurityBans(includeExpired = false, limit = 20, offset = 0): Promise<Page<SecurityBan>> {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (includeExpired) params.set("include_expired", "true");
+    return this.request<Page<SecurityBan>>(`/security/bans?${params.toString()}`);
   }
 
   createSecurityBan(input: CreateSecurityBanInput): Promise<SecurityBan> {
@@ -595,8 +596,8 @@ export class ControlApi {
 
   resolveEvidenceConflict(teamId: string, conflictId: string, input: { expected_version: number; decision: "resolve" | "dismiss"; reason: string; preferred_position_id?: string }): Promise<{ conflict: EvidenceConflict }> { return resolveEvidenceConflictRequest(this.requestEnvelope.bind(this), teamId, conflictId, input); }
 
-  getSearchConvergence(): Promise<SearchConvergence> {
-    return this.requestEnvelope<SearchConvergence>("/search/convergence");
+  getSearchConvergence(signal?: AbortSignal): Promise<SearchConvergence> {
+    return this.requestEnvelope<SearchConvergence>("/search/convergence", { signal });
   }
 
   getTelemetry(query: ControlTelemetryQuery = {}, signal?: AbortSignal): Promise<TelemetrySnapshot> {
@@ -612,6 +613,9 @@ export class ControlApi {
     }
     if (query.profile_id) {
       params.set("profile_id", query.profile_id);
+    }
+    if (query.series?.length) {
+      params.set("series", query.series.join(","));
     }
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return this.requestEnvelope<TelemetrySnapshot>(`/telemetry${suffix}`, { signal });
@@ -641,16 +645,8 @@ export class ControlApi {
     return this.requestEnvelope<SSOGroupMapping>(`/sso/providers/${providerId}/mappings`, { method: "POST", body: input });
   }
 
-  updateSSOGroupMapping(providerId: string, mappingId: string, input: SSOGroupMappingInput): Promise<SSOGroupMapping> {
-    return this.requestEnvelope<SSOGroupMapping>(`/sso/providers/${providerId}/mappings/${mappingId}`, { method: "PATCH", body: input });
-  }
-
   deleteSSOGroupMapping(providerId: string, mappingId: string): Promise<{ status: string }> {
     return this.requestEnvelope<{ status: string }>(`/sso/providers/${providerId}/mappings/${mappingId}`, { method: "DELETE" });
-  }
-
-  listDirectoryConnectors(): Promise<DirectoryConnector[]> {
-    return this.requestEnvelope<DirectoryConnector[]>("/sso/directory/connectors");
   }
 
   getDirectoryConnector(providerId: string): Promise<DirectoryConnector> {

@@ -5,28 +5,34 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { Checkbox } from "../ui/primitives/checkbox";
 import { Input } from "../ui/primitives/input";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Braces, RefreshCw } from "lucide-react";
 import { ControlApi, RecallFeedbackEvent, RecallFeedbackEventQuery, RecallFeedbackJudgedResultRef, RecallFeedbackResolvedResult, RecallFeedbackResultRef, Team } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
-import { formatDate, readError, shortId } from "./utils";
+import { formatDate, FREE_TEXT_FILTER_DEBOUNCE_MS, readError, shortId } from "./utils";
 
 const PAGE_SIZES = [25, 50, 100, 250, 500];
 const QUALITIES = ["", "high", "medium", "low"];
+const INITIAL_QUERY: RecallFeedbackEventQuery = { limit: 100, offset: 0, include_pending: false };
 
 export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   const { ref, compact } = useCompactWorkspace(760);
   const [events, setEvents] = useState<RecallFeedbackEvent[]>([]);
   const [total, setTotal] = useState(0);
-  const [query, setQuery] = useState<RecallFeedbackEventQuery>({ limit: 100, offset: 0, include_pending: false });
+  const [query, setQuery] = useState<RecallFeedbackEventQuery>(INITIAL_QUERY);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [expandedRecallId, setExpandedRecallId] = useState("");
   const [details, setDetails] = useState<Record<string, RecallFeedbackEvent>>({});
   const [detailLoading, setDetailLoading] = useState("");
   const requestSeqRef = useRef(0);
+  const dateFilterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  async function loadEvents(nextQuery = query) {
+  const loadEvents = useCallback(async (nextQuery: RecallFeedbackEventQuery) => {
+    if (dateFilterTimerRef.current !== null) {
+      clearTimeout(dateFilterTimerRef.current);
+      dateFilterTimerRef.current = null;
+    }
     const requestSeq = requestSeqRef.current + 1;
     requestSeqRef.current = requestSeq;
     setLoading(true);
@@ -39,6 +45,9 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
       setEvents(page.data);
       setTotal(page.pagination.total);
       setQuery({ ...nextQuery, limit: page.pagination.limit, offset: page.pagination.offset });
+      // Cached details may be older than the rows just loaded; expanding again fetches fresh ones.
+      setDetails({});
+      setExpandedRecallId("");
     } catch (err) {
       if (requestSeq !== requestSeqRef.current) {
         return;
@@ -49,6 +58,16 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
         setLoading(false);
       }
     }
+  }, [api]);
+
+  // Typing a date fires a change per segment, so date filters load once typing pauses.
+  function scheduleDateFilterLoad(nextQuery: RecallFeedbackEventQuery) {
+    if (dateFilterTimerRef.current !== null) clearTimeout(dateFilterTimerRef.current);
+    requestSeqRef.current += 1;
+    dateFilterTimerRef.current = setTimeout(() => {
+      dateFilterTimerRef.current = null;
+      void loadEvents(nextQuery);
+    }, FREE_TEXT_FILTER_DEBOUNCE_MS);
   }
 
   async function toggleDetail(recallId: string) {
@@ -73,7 +92,11 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
   }
 
   useEffect(() => {
-    void loadEvents();
+    void loadEvents(INITIAL_QUERY);
+  }, [loadEvents]);
+
+  useEffect(() => () => {
+    if (dateFilterTimerRef.current !== null) clearTimeout(dateFilterTimerRef.current);
   }, []);
 
   const teamNames = new Map(teams.map((team) => [team.id, team.name]));
@@ -88,7 +111,7 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
         title="Recall Feedback"
         meta={total}
         actions={(
-          <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh recall feedback" onClick={() => void loadEvents()}>
+          <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh recall feedback" onClick={() => void loadEvents(query)}>
             <RefreshCw size={16} aria-hidden="true" />
           </Button>
         )}
@@ -171,7 +194,7 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
             onChange={(event) => {
               const next = { ...query, from: localInputToRFC3339(event.target.value), offset: 0 };
               setQuery(next);
-              void loadEvents(next);
+              scheduleDateFilterLoad(next);
             }}
           />
         </Label>
@@ -183,7 +206,7 @@ export function RecallFeedbackPanel({ api, teams }: { api: ControlApi; teams: Te
             onChange={(event) => {
               const next = { ...query, to: localInputToRFC3339(event.target.value), offset: 0 };
               setQuery(next);
-              void loadEvents(next);
+              scheduleDateFilterLoad(next);
             }}
           />
         </Label>

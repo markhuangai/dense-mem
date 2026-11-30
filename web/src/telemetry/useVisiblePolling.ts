@@ -52,6 +52,7 @@ export function useVisiblePolling(
       document.removeEventListener("visibilitychange", handleVisibility);
       cancelInFlight();
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- callers pass their reload inputs as a spread list, and polling must restart when any of them changes.
   }, [cancelInFlight, intervalMs, refresh, ...dependencies]);
 
   return refresh;

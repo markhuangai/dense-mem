@@ -1,5 +1,5 @@
-import { Check, Copy, Info, Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { FormEventHandler, ReactNode, useEffect, useRef, useState } from "react";
+import { Check, Copy, Info, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from "lucide-react";
+import { Component, FormEventHandler, ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "./primitives/button";
 import { Input } from "./primitives/input";
 import { Label } from "./primitives/label";
@@ -209,26 +209,43 @@ export function InfoTooltip({ label, children }: InfoTooltipProps) {
   </Tooltip></TooltipProvider>;
 }
 
-export async function writeClipboardText(text: string, fallbackInput: HTMLInputElement | null): Promise<boolean> {
+// writeClipboardText falls back to selecting text when the Clipboard API is
+// unavailable. A single-line input is selected directly; any other fallback
+// element hosts a temporary textarea, because an input drops line breaks.
+export async function writeClipboardText(text: string, fallback: HTMLInputElement | HTMLElement | null): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
       return true;
     }
   } catch {
-    // Fall back to the selected input path below.
+    // Fall back to the selected text path below.
   }
 
-  if (!fallbackInput) {
+  if (!fallback) {
     return false;
   }
-  fallbackInput.focus();
-  fallbackInput.select();
-  fallbackInput.setSelectionRange(0, text.length);
+  let target: HTMLInputElement | HTMLTextAreaElement;
+  if (fallback instanceof HTMLInputElement) {
+    target = fallback;
+  } else {
+    target = document.createElement("textarea");
+    target.value = text;
+    target.readOnly = true;
+    target.tabIndex = -1;
+    target.className = "sr-only";
+    target.setAttribute("aria-hidden", "true");
+    fallback.appendChild(target);
+  }
   try {
+    target.focus();
+    target.select();
+    target.setSelectionRange(0, text.length);
     return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    if (target !== fallback) target.remove();
   }
 }
 
@@ -248,4 +265,33 @@ export function UsageMeter({ label, value, limit, detail }: { label: string; val
     {percent !== null && <div className="usage-meter-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${value.toLocaleString()} of ${limit.toLocaleString()}`}><span style={{ width: `${percent}%` }} /></div>}
     {detail && <p className="form-meta">{detail}</p>}
   </div>;
+}
+
+type PanelErrorBoundaryState = { hasError: boolean };
+
+// PanelErrorBoundary contains a failed lazy panel, such as a chunk removed by a
+// deploy, so the rest of the portal stays usable. React caches a rejected lazy
+// import, so recovery needs a reload.
+export class PanelErrorBoundary extends Component<{ children: ReactNode }, PanelErrorBoundaryState> {
+  state: PanelErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): PanelErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="surface">
+          <SectionHeading title="Panel unavailable" />
+          <p className="field-error" role="alert">This panel could not load.</p>
+          <Button variant="outline" className="ghost-button" type="button" onClick={() => window.location.reload()}>
+            <RefreshCw size={17} aria-hidden="true" />
+            Reload
+          </Button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
 }

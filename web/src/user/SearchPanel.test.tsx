@@ -50,6 +50,35 @@ describe("Evidence-only SearchPanel", () => {
     expect(details).toHaveTextContent("Exact café Evidence.");
   });
 
+  it("returns focus to the result that opened the compact sheet by click, Enter or Space", async () => {
+    render(<SearchPanel api={{ recall: vi.fn().mockResolvedValue(payload()) } as unknown as UserApi} />);
+    const list = await search();
+    const [first, second] = within(list).getAllByRole("option");
+
+    await userEvent.click(first);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Evidence details" })).getByRole("button", { name: "Close details panel" }));
+    expect(first).toHaveFocus();
+
+    for (const key of ["{Enter}", " "]) {
+      second.focus();
+      await userEvent.keyboard(key);
+      await screen.findByRole("dialog", { name: "Evidence details" });
+      await userEvent.keyboard("{Escape}");
+      expect(second).toHaveFocus();
+    }
+  });
+
+  it("returns focus to the details trigger when it opened the compact sheet", async () => {
+    render(<SearchPanel api={{ recall: vi.fn().mockResolvedValue(payload()) } as unknown as UserApi} />);
+    await search();
+
+    await userEvent.click(screen.getByRole("button", { name: "Open details" }));
+    const details = await screen.findByRole("dialog", { name: "Evidence details" });
+    expect(within(details).getByRole("button", { name: "Close details panel" })).toHaveFocus();
+    await userEvent.click(within(details).getByRole("button", { name: "Close details panel" }));
+    expect(screen.getByRole("button", { name: "Open details" })).toHaveFocus();
+  });
+
   it("reports explicit topic failure and ordinary optional degradation visibly", async () => {
     const response = payload();
     response.degradations = [{ code: "topic_unavailable", message: "Topic discovery is unavailable." }];

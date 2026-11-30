@@ -37,7 +37,7 @@ asks, then choose the `job` variable matching the scrape configuration.
 | --- | --- |
 | Dense-Mem Overview | Scrape and collector health, HTTP and MCP failures, Remember failures, tail latency, read-stage backlog and pricing completeness. |
 | Dense-Mem AI and Recall | Provider, assessor, recall and feedback signals, plus AI usage by feature, model, token source and pricing status. |
-| Dense-Mem Remember and Evidence | Remember calls, attempts, phase outcomes and durations, MCP outcomes, and durable Evidence intake results. |
+| Dense-Mem Remember and Evidence | Remember calls, attempts, phase outcomes and durations, MCP outcomes, durable Evidence intake results, and Topic maintenance batch outcomes and slow lock waits. |
 | Dense-Mem Team and Credential Usage | Requests, errors, MCP outcomes, provider attempts, tokens and estimated cost by team, credential ID and protected credential name. |
 | Dense-Mem Performance and Dependencies | Read-stage p50/p95/p99, SQL and item volume, Remember phases, provider latency, HTTP transport detail, process health and optional dependency exporters. |
 
@@ -80,6 +80,24 @@ appear as falsely named keys. Credential bucket writes share the existing
 flush transaction and retry ID with owner totals.
 Prometheus `increase` values are scrape estimates, not billing ledger totals.
 Unpriced operations stay visible separately from estimated cost.
+
+The embedding request, error and latency panels count every error code the
+server writes. They cover recall query embeddings and Topic embedding backfill,
+the two paths that use the retrying embedding provider. Remember,
+session-intake and search-reconciliation embedding calls appear under Feature
+provider attempts (operation `search_document_embedding`); Remember and session
+intake also appear under Remember phase outcomes. Before 2026-08-31 each
+embedding failure was written under two codes, so older series would
+double-count; the default 30-day retention makes this moot. Panels named
+"Verifier" measure the structured LLM provider component that every structured
+AI operation uses.
+
+The Topic maintenance row counts batches by stage and outcome. `failed` means
+the batch's turn returned an error, including a batch with one rejected item; it
+does not mean the run failed. `interrupted` means a pause, disablement, a closed
+window or shutdown stopped the batch. Only lock waits of one second or more are
+recorded, matching the lock-wait log, so the row shows counts rather than
+percentiles.
 
 Telemetry pricing retains the three existing default-model rates. The
 `Additional model prices (JSON)` control setting accepts up to 32 exact

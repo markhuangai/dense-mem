@@ -11,6 +11,18 @@ import { LoadingState, SectionHeading, UsageMeter } from "../ui/components";
 import { formatDate, readError } from "./utils";
 import { TopicFailureDiagnostics } from "./TopicFailureDiagnostics";
 
+const TOPIC_MAINTENANCE_ACTIVE_POLL_MS = 10_000;
+const TOPIC_MAINTENANCE_IDLE_POLL_MS = 60_000;
+
+// Each status call runs whole-table aggregates, so poll quickly only while a
+// run is open or work is leased.
+function topicMaintenancePollInterval(status: TopicMaintenanceStatus | null): number {
+  if (!status || status.active_work > 0) return TOPIC_MAINTENANCE_ACTIVE_POLL_MS;
+  const latest = status.latest_run?.status;
+  if (status.enabled && !status.paused && (latest === "pending" || latest === "running")) return TOPIC_MAINTENANCE_ACTIVE_POLL_MS;
+  return TOPIC_MAINTENANCE_IDLE_POLL_MS;
+}
+
 export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onStatus?: (status: TopicMaintenanceStatus) => void }) {
   const [status, setStatus] = useState<TopicMaintenanceStatus | null>(null);
   const [runs, setRuns] = useState<TopicMaintenanceRunPage>({ runs: [] });
@@ -70,6 +82,8 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
   }, [api, onStatus]);
   const refresh = useCallback(() => loadHistory(), [loadHistory]);
 
+  const pollInterval = topicMaintenancePollInterval(status);
+
   // Polling pauses while the page is hidden and resumes with an immediate
   // refresh when it becomes visible again.
   useEffect(() => {
@@ -77,13 +91,17 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
     const refreshVisible = () => {
       if (!document.hidden) void refresh();
     };
-    const timer = window.setInterval(refreshVisible, 10000);
     document.addEventListener("visibilitychange", refreshVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
+    return () => document.removeEventListener("visibilitychange", refreshVisible);
   }, [refresh]);
+
+  // A separate effect, so a cadence change does not trigger an extra fetch.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, pollInterval);
+    return () => window.clearInterval(timer);
+  }, [refresh, pollInterval]);
 
   async function command(action: "run" | "pause" | "resume", runId?: string) {
     const intent = `${action}:${runId ?? ""}:${batches}`;
