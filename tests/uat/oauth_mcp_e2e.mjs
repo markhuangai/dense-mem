@@ -613,7 +613,7 @@ async function assertCorruptExternalProviderFailsClosed() {
 async function assertUnservableBasePathRejected() {
   // A path segment the consent cookie and portal route cannot carry is rejected before storage.
   const rejected = await controlRaw("/config/sso", { method: "PATCH", body: { items: [{ key: "MCP_PUBLIC_BASE_URL", value: `${mcpPublicBaseURL}/tenant:one` }] } });
-  assert(rejected.status === 400 && apiError(rejected).code === "VALIDATION_ERROR", `MCP_PUBLIC_BASE_URL with a ':' segment returned HTTP ${rejected.status}`);
+  assert(rejected.status === 422 && apiError(rejected).code === "VALIDATION_ERROR", `MCP_PUBLIC_BASE_URL with a ':' segment returned HTTP ${rejected.status}`);
   const stored = postgresCommand("BEGIN; SET LOCAL app.tx_mode = 'system'; SELECT value FROM app_config WHERE key = 'MCP_PUBLIC_BASE_URL'; ROLLBACK;");
   assert(stored.status === 0 && stored.stdout.split("\n").includes(mcpPublicBaseURL), "a rejected MCP_PUBLIC_BASE_URL changed the stored value");
   assert((await httpRaw("/.well-known/oauth-authorization-server")).status === 200, "built-in metadata did not survive a rejected base URL");
