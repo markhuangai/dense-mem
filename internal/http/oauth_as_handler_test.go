@@ -544,6 +544,27 @@ func TestOAuthASAuthorizeStartsBrowserFlow(t *testing.T) {
 	require.Equal(t, "S256", server.service.authorizeIn.CodeChallengeMethod)
 }
 
+func TestOAuthASAuthorizeCookieAndLocationFollowBasePath(t *testing.T) {
+	for _, tc := range []struct {
+		name, basePath string
+	}{
+		{"root", ""},
+		{"ascii segment", "/base"},
+		{"escaped segment", "/caf%C3%A9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
+			server.service.authorizeOK = &accessservice.OAuthAuthorizeStart{RequestID: "request-id", BrowserBinding: "binding-secret", ExpiresAt: time.Now().Add(10 * time.Minute), BasePath: tc.basePath}
+			rec := server.serve(httptest.NewRequest(nethttp.MethodGet, "/oauth/authorize?client_id=dmc_client", nil))
+			require.Equal(t, nethttp.StatusFound, rec.Code)
+			require.Equal(t, tc.basePath+"/ui/oauth/authorize?request=request-id", rec.Header().Get(echo.HeaderLocation))
+			cookies := rec.Result().Cookies()
+			require.Len(t, cookies, 1)
+			require.Equal(t, tc.basePath+"/oauth/requests/request-id", cookies[0].Path)
+		})
+	}
+}
+
 func TestOAuthASAuthorizeErrorSplit(t *testing.T) {
 	server := newOAuthASTestServer(t, domain.OAuthAuthorityBuiltin)
 

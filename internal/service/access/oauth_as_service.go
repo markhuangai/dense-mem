@@ -546,7 +546,7 @@ func oauthBasePath(baseURL string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSuffix(parsed.Path, "/")
+	return strings.TrimSuffix(parsed.EscapedPath(), "/")
 }
 
 // oauthRedirectWithParams appends response parameters to a verified redirect

@@ -2,8 +2,10 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
+	"os"
 	"testing"
 	"time"
 
@@ -520,6 +522,60 @@ func TestAppConfigServiceValidation(t *testing.T) {
 	}
 	_, err = svc.UpdateTelemetryPricingSettings(ctx, map[string]string{"unknown": "1"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
+}
+
+// TestMCPPublicBaseURLPathsMatchPortalRoute reads the fixture that the portal's
+// consent route test also reads, so the two path rules cannot drift apart.
+func TestMCPPublicBaseURLPathsMatchPortalRoute(t *testing.T) {
+	raw, err := os.ReadFile("../../web/src/user/oauth-base-paths.json")
+	require.NoError(t, err)
+	var paths struct {
+		Accepted []string `json:"accepted"`
+		Rejected []string `json:"rejected"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &paths))
+	require.NotEmpty(t, paths.Accepted)
+	require.NotEmpty(t, paths.Rejected)
+
+	ctx := context.Background()
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	svc := NewAppConfigService(newAppConfigRepoStub(now, map[string]string{domain.AppConfigUpdateTimeKey: "v1"}), nil)
+	svc.now = func() time.Time { return now }
+	for _, basePath := range paths.Accepted {
+		value := "https://memory.example.com" + basePath
+		updated, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: value}, "control", "", "")
+		require.NoError(t, err, value)
+		require.Equal(t, value, appConfigItem(t, updated, domain.AppConfigMCPPublicBaseURL).Value)
+	}
+	for _, basePath := range paths.Rejected {
+		value := "https://memory.example.com" + basePath
+		_, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: value}, "control", "", "")
+		require.ErrorIs(t, err, ErrInvalidAppConfig, value)
+	}
+}
+
+func TestAppConfigServiceLegacyMCPBasePathFailsLoadUntilRepaired(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	repo := newAppConfigRepoStub(now, map[string]string{
+		domain.AppConfigUpdateTimeKey:    "v1",
+		domain.AppConfigMCPPublicBaseURL: "https://memory.example.com/tenant:one",
+	})
+	svc := NewAppConfigService(repo, nil)
+	svc.now = func() time.Time { return now }
+
+	_, err := svc.SSORuntimeConfig(ctx)
+	require.ErrorIs(t, err, ErrInvalidAppConfig)
+	require.ErrorContains(t, err, "MCP_PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits")
+	_, err = svc.DecisionRuntimeConfig(ctx)
+	require.ErrorIs(t, err, ErrInvalidAppConfig)
+	require.ErrorContains(t, err, "MCP_PUBLIC_BASE_URL path must be canonical")
+
+	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: "https://memory.example.com/tenant-one"}, "control", "", "")
+	require.NoError(t, err)
+	runtime, err := svc.SSORuntimeConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "https://memory.example.com/tenant-one", runtime.MCPPublicBaseURL)
 }
 
 func TestAppConfigServiceAuditNoopAndUnavailableBranches(t *testing.T) {

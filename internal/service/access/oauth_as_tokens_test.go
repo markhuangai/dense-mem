@@ -219,6 +219,25 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 	require.Equal(t, f.clock.Now().Add(domain.OAuthAuthRequestTTL), start.ExpiresAt)
 }
 
+func TestBeginAuthorizationBasePathIsEscaped(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, want string
+	}{
+		{"root", "https://memory.example.test", ""},
+		{"ascii segment", "https://memory.example.test/base", "/base"},
+		{"escaped segment", "https://memory.example.test/caf%C3%A9", "/caf%C3%A9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthTestFixture(t)
+			f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: tc.base, PublicBaseURL: "https://memory.example.test"}}
+			f.registerClient()
+			start, err := f.service.BeginAuthorization(t.Context(), f.authorizeInput(""))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, start.BasePath)
+		})
+	}
+}
+
 func TestTokenExchangeEnforcesPKCEResourceRedirectAndRevokesOnCodeReplay(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
