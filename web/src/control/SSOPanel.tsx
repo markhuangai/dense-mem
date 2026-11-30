@@ -28,6 +28,10 @@ import { formatDate, membershipGrantLabel, membershipRoleLabel, readError, short
 
 const OAUTH_GRANT_PAGE_SIZE = 50;
 
+function lastOAuthGrantPageOffset(total: number): number {
+  return Math.max(0, Math.ceil(total / OAUTH_GRANT_PAGE_SIZE) - 1) * OAUTH_GRANT_PAGE_SIZE;
+}
+
 export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   const confirm = useConfirmation();
   const transition = useViewTransition();
@@ -270,7 +274,10 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
   const confirm = useConfirmation();
   const [teamId, setTeamId] = useState("");
   const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<ControlOAuthGrantPage | null>(null);
+  const [reload, setReload] = useState(0);
+  // The page keeps the offset that produced it, so the range label always
+  // describes the rows on screen.
+  const [page, setPage] = useState<(ControlOAuthGrantPage & { offset: number }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState("");
@@ -280,24 +287,31 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
   const load = useCallback(async () => {
     const request = ++requestId.current;
     setLoading(true);
-    setError("");
-    setMessage("");
     try {
       const next = await api.listOAuthGrants({ team_id: teamId || undefined, limit: OAUTH_GRANT_PAGE_SIZE, offset });
-      if (request === requestId.current) setPage(next);
+      if (request !== requestId.current) return;
+      if (next.grants.length === 0 && offset > 0) {
+        // The page emptied, for example after a revocation: step back and keep
+        // loading. The offset strictly decreases, so this always ends.
+        setOffset(Math.min(offset - OAUTH_GRANT_PAGE_SIZE, lastOAuthGrantPageOffset(next.total)));
+        return;
+      }
+      setPage({ ...next, offset });
+      setLoading(false);
     } catch (err) {
-      if (request === requestId.current) setError(readError(err));
-    } finally {
-      if (request === requestId.current) setLoading(false);
+      if (request !== requestId.current) return;
+      setError(readError(err));
+      setLoading(false);
     }
   }, [api, teamId, offset]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reload]);
 
-  function removeFromPage(grantId: string) {
-    setPage((current) => current && { grants: current.grants.filter((item) => item.id !== grantId), total: Math.max(0, current.total - 1) });
+  function clearNotices() {
+    setError("");
+    setMessage("");
   }
 
   async function revoke(grant: ControlOAuthGrant) {
@@ -314,12 +328,12 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
     setMessage("");
     try {
       await api.revokeOAuthGrant(grant.id);
-      removeFromPage(grant.id);
       setMessage(`Revoked ${grant.client_name} for ${grant.team_name}.`);
+      setReload((value) => value + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        removeFromPage(grant.id);
         setError("This connection was already revoked or has expired.");
+        setReload((value) => value + 1);
       } else {
         setError(readError(err));
       }
@@ -337,7 +351,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
         actions={(
           <div className="button-row">
             <span className="form-meta">{total} active</span>
-            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => void load()}>
+            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => { clearNotices(); void load(); }}>
               <RefreshCw size={16} aria-hidden="true" />
             </Button>
           </div>
@@ -346,7 +360,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
       <p className="form-meta">MCP clients authorized through the built-in OAuth server. Revoking a connection stops its access tokens and refresh tokens.</p>
       <div className="inline-form">
         <FieldRow label="Team" htmlFor="oauth-grants-team">
-          <NativeSelect id="oauth-grants-team" value={teamId} onChange={(event) => { setTeamId(event.target.value); setOffset(0); }}>
+          <NativeSelect id="oauth-grants-team" value={teamId} onChange={(event) => { clearNotices(); setTeamId(event.target.value); setOffset(0); }}>
             <NativeSelectOption value="">All teams</NativeSelectOption>
             {teams.map((team) => <NativeSelectOption value={team.id} key={team.id}>{team.name}</NativeSelectOption>)}
           </NativeSelect>
@@ -384,7 +398,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
                   <TableCell>{grant.last_used_at ? formatDate(grant.last_used_at) : "Never"}</TableCell>
                   <TableCell>{formatDate(grant.expires_at)}</TableCell>
                   <TableCell className="actions-cell">
-                    <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Revoke ${grant.client_name} for ${grant.team_name || shortId(grant.team_id)}`} disabled={revoking} onClick={() => void revoke(grant)}>
+                    <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Revoke ${grant.client_name} for ${grant.team_name || shortId(grant.team_id)}`} disabled={revoking || loading} onClick={() => void revoke(grant)}>
                       <Trash2 size={16} aria-hidden="true" />
                     </Button>
                   </TableCell>
@@ -394,11 +408,11 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
           </Table>
         </div>
       )}
-      {total > OAUTH_GRANT_PAGE_SIZE && (
+      {page !== null && total > OAUTH_GRANT_PAGE_SIZE && (
         <div className="button-row">
-          <span className="form-meta">{offset + 1}–{offset + grants.length} of {total}</span>
-          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - OAUTH_GRANT_PAGE_SIZE))}>Previous</Button>
-          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset + OAUTH_GRANT_PAGE_SIZE >= total} onClick={() => setOffset(offset + OAUTH_GRANT_PAGE_SIZE)}>Next</Button>
+          <span className="form-meta">{page.offset + 1}–{page.offset + grants.length} of {total}</span>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset === 0} onClick={() => { clearNotices(); setOffset(Math.max(0, offset - OAUTH_GRANT_PAGE_SIZE)); }}>Previous</Button>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset + OAUTH_GRANT_PAGE_SIZE >= total} onClick={() => { clearNotices(); setOffset(offset + OAUTH_GRANT_PAGE_SIZE); }}>Next</Button>
         </div>
       )}
     </section>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectedAppsPanel } from "./ConnectedAppsPanel";
@@ -29,7 +29,7 @@ const codeGrant: OAuthGrant = {
   last_used_at: "2026-11-28T10:00:00Z",
 };
 
-type Handler = (init: RequestInit | undefined) => Response;
+type Handler = (init: RequestInit | undefined) => Response | Promise<Response>;
 
 function mockGrantFetch(routes: Record<string, Handler>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -121,6 +121,41 @@ describe("ConnectedAppsPanel", () => {
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke access" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Revocation failed"));
     expect(screen.getByText("Claude Code")).toBeInTheDocument();
+  });
+
+  it("ignores a refresh response that started before a revocation finished", async () => {
+    let listCalls = 0;
+    let releaseRefresh!: () => void;
+    const heldRefresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    mockGrantFetch({
+      "GET /ui/api/oauth/grants": async () => {
+        listCalls += 1;
+        if (listCalls === 2) await heldRefresh;
+        return jsonResponse({ data: { grants: [desktopGrant, codeGrant] } });
+      },
+      [`DELETE /ui/api/oauth/grants/${desktopGrant.id}`]: () => jsonResponse({ data: { id: desktopGrant.id, revoked: true } }),
+    });
+    renderPanel(new UserApi("dm_member_key"));
+    await screen.findByText("Claude Desktop");
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh connected apps" }));
+    await waitFor(() => expect(listCalls).toBe(2));
+    await userEvent.click(screen.getByRole("button", { name: `Revoke Claude Desktop for ${desktopGrant.resource}` }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke access" }));
+    expect(await screen.findByText("Claude Desktop was revoked.")).toBeInTheDocument();
+
+    // Let the stale list response finish and apply, if anything would apply it.
+    await act(async () => {
+      releaseRefresh();
+      await heldRefresh;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByText(desktopGrant.resource)).not.toBeInTheDocument();
+    expect(screen.getByText("Claude Desktop was revoked.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh connected apps" })).toBeEnabled();
   });
 
   it("shows load failures and recovers on refresh", async () => {
