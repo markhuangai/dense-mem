@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ func (h *controlDiagnosticsHandler) getSearchConvergence(c *echo.Context) error 
 	}
 	projection, err := h.convergence.GetSearchConvergence(c.Request().Context())
 	if err != nil {
+		// A browser cancels hidden or superseded polls; that is not a failure.
+		if errors.Is(c.Request().Context().Err(), context.Canceled) {
+			return nil
+		}
 		if errors.Is(err, searchapp.ErrSearchConvergenceUnavailable) {
 			return httperr.New(httperr.SERVICE_UNAVAILABLE, "search convergence unavailable")
 		}

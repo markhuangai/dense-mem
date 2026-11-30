@@ -60,4 +60,5 @@ export type ControlTelemetryQuery = {
   scope?: "system" | "team" | "profile";
   team_id?: string;
   profile_id?: string;
+  series?: string[];
 };

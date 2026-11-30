@@ -1,6 +1,7 @@
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import { Activity, CheckCircle2, Users } from "lucide-react";
 import { ControlApi, Credential, Team } from "../api";
+import { isAbortError } from "../http";
 import type { TelemetrySnapshot, TelemetryWindowKey } from "../telemetry/types";
 import { useVisiblePolling } from "../telemetry/useVisiblePolling";
 import { InfoTooltip, SectionHeading, SummaryCard } from "../ui/components";
@@ -88,7 +89,8 @@ export function TeamOverviewPanel({
   useVisiblePolling(async (signal) => {
     const requestID = ++telemetryRequestRef.current;
     try {
-      const snapshot = await api.getTelemetry({ scope: "team", team_id: team.id, window }, signal);
+      // Only the request-rate chart is shown, so ask for that one series.
+      const snapshot = await api.getTelemetry({ scope: "team", team_id: team.id, window, series: ["http_rps"] }, signal);
       if (requestID === telemetryRequestRef.current && !signal.aborted) setTelemetry({ teamID: team.id, window, snapshot });
     } catch (error) {
       if (requestID === telemetryRequestRef.current && !signal.aborted && !isAbortError(error)) {
@@ -264,6 +266,3 @@ function compactNumber(value: number): string {
   return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}

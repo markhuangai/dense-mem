@@ -1,32 +1,34 @@
 import { Button } from "../ui/primitives/button";
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { ControlApi, SearchConvergence } from "../api";
+import { isAbortError } from "../http";
+import { useVisiblePolling } from "../telemetry/useVisiblePolling";
 import { LoadingState, SectionHeading, SummaryCard } from "../ui/components";
 import { formatDate, readError } from "./utils";
+
+// Each poll reads every search document, and drift changes slowly.
+const SEARCH_CONVERGENCE_POLL_MS = 5 * 60_000;
 
 export function SearchConvergencePanel({ api }: { api: ControlApi }) {
   const [snapshot, setSnapshot] = useState<SearchConvergence | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const requestRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useVisiblePolling(async (signal) => {
+    const request = ++requestRef.current;
     setLoading(true);
     setError("");
     try {
-      setSnapshot(await api.getSearchConvergence());
+      const next = await api.getSearchConvergence(signal);
+      if (request === requestRef.current) setSnapshot(next);
     } catch (err) {
-      setError(readError(err));
+      if (request === requestRef.current && !isAbortError(err)) setError(readError(err));
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
-  }, [api]);
-
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 60_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  }, [api], SEARCH_CONVERGENCE_POLL_MS);
 
   if (!snapshot && loading) {
     return <LoadingState label="Loading search convergence" />;

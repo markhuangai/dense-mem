@@ -595,8 +595,8 @@ export class ControlApi {
 
   resolveEvidenceConflict(teamId: string, conflictId: string, input: { expected_version: number; decision: "resolve" | "dismiss"; reason: string; preferred_position_id?: string }): Promise<{ conflict: EvidenceConflict }> { return resolveEvidenceConflictRequest(this.requestEnvelope.bind(this), teamId, conflictId, input); }
 
-  getSearchConvergence(): Promise<SearchConvergence> {
-    return this.requestEnvelope<SearchConvergence>("/search/convergence");
+  getSearchConvergence(signal?: AbortSignal): Promise<SearchConvergence> {
+    return this.requestEnvelope<SearchConvergence>("/search/convergence", { signal });
   }
 
   getTelemetry(query: ControlTelemetryQuery = {}, signal?: AbortSignal): Promise<TelemetrySnapshot> {
@@ -612,6 +612,9 @@ export class ControlApi {
     }
     if (query.profile_id) {
       params.set("profile_id", query.profile_id);
+    }
+    if (query.series?.length) {
+      params.set("series", query.series.join(","));
     }
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return this.requestEnvelope<TelemetrySnapshot>(`/telemetry${suffix}`, { signal });

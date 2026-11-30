@@ -82,6 +82,37 @@ describe("Topic maintenance controls", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
     expect(retry).toBeEnabled();
   });
+  it("polls every minute when no run is open and no work is active", async () => {
+    const api = fixture();
+    const getStatus = vi.spyOn(api, "getTopicMaintenanceStatus").mockResolvedValue({ ...status, active_work: 0, latest_run: { ...run, status: "completed" } });
+    const timers: number[] = [];
+    const interval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((callback, timeout, ...args) => {
+      timers.push(Number(timeout));
+      return interval(callback, timeout, ...args);
+    });
+    render(<TopicMaintenancePanel api={api} />);
+    await waitFor(() => expect(timers).toContain(60000));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
+    expect(getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the ten-second poll while the latest run is pending", async () => {
+    const api = fixture();
+    const getStatus = vi.spyOn(api, "getTopicMaintenanceStatus").mockResolvedValue({ ...status, active_work: 0, latest_run: { ...run, status: "pending" } });
+    const timers: number[] = [];
+    const interval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((callback, timeout, ...args) => {
+      timers.push(Number(timeout));
+      return interval(callback, timeout, ...args);
+    });
+    render(<TopicMaintenancePanel api={api} />);
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
+    expect(timers).toContain(10000);
+    expect(timers).not.toContain(60000);
+  });
+
   it("pauses polling while the page is hidden and refreshes when it becomes visible", async () => {
     const api = fixture();
     let poll: () => void = () => {};

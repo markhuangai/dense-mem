@@ -247,6 +247,27 @@ it("restores each Logs entry's initial query through Back, Forward and reload", 
 });
 
 
+it("queries Logs once when returning to it and again for a same-entry click", async () => {
+  const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+  const queries = () => fetchMock.mock.calls.map(([input]) => new URL(String(input), location.origin)).filter((url) => url.pathname === "/control/api/logs");
+  render(<App />);
+  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+  await screen.findByRole("heading", { name: "Operation Logs" });
+  await userEvent.click(screen.getByRole("link", { name: "All teams" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Operation Logs" })).not.toBeInTheDocument());
+  const before = queries().length;
+
+  await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+  await screen.findByRole("heading", { name: "Operation Logs" });
+  await waitFor(() => expect(queries()).toHaveLength(before + 1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(queries()).toHaveLength(before + 1);
+
+  await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+  await waitFor(() => expect(queries()).toHaveLength(before + 2));
+});
+
 it("omits retired graph and Dream destinations", async () => {
   mockPortalFetch({ teams: [profileA], keys: [] });
   render(<App />);

@@ -1,10 +1,43 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi, SearchConvergence } from "../api";
 import { SearchConvergencePanel } from "./SearchConvergencePanel";
 
 describe("SearchConvergencePanel", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("polls only while visible, every five minutes, and aborts a hidden request", () => {
+    let visibility: DocumentVisibilityState = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const intervals: number[] = [];
+    const interval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((callback, timeout, ...args) => {
+      intervals.push(Number(timeout));
+      return interval(callback, timeout, ...args);
+    });
+    const signals: AbortSignal[] = [];
+    const getSearchConvergence = vi.fn((signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<SearchConvergence>(() => {});
+    });
+
+    render(<SearchConvergencePanel api={{ getSearchConvergence } as unknown as ControlApi} />);
+    expect(getSearchConvergence).not.toHaveBeenCalled();
+    expect(intervals).toContain(300_000);
+    expect(intervals).not.toContain(60_000);
+
+    visibility = "visible";
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(getSearchConvergence).toHaveBeenCalledTimes(1);
+    expect(signals[0].aborted).toBe(false);
+
+    visibility = "hidden";
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(signals[0].aborted).toBe(true);
+    expect(getSearchConvergence).toHaveBeenCalledTimes(1);
+  });
+
   it("renders canonical document drift and refreshes read-only state", async () => {
     const getSearchConvergence = vi.fn().mockResolvedValue(failureSnapshot());
     const api = { getSearchConvergence } as unknown as ControlApi;

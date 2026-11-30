@@ -95,6 +95,10 @@ export async function requestBytes(url: string, options: JsonRequestOptions = {}
   return body;
 }
 
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
 function readCookie(name: string): string {
   const prefix = `${name}=`;
   return document.cookie

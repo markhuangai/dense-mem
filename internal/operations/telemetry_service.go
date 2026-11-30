@@ -57,6 +57,9 @@ type TelemetryFilter struct {
 	TeamID    *uuid.UUID
 	ProfileID *uuid.UUID
 	Audience  string
+	// Series, when set, limits the snapshot to these parent-free activity
+	// series and runs no card queries.
+	Series []string
 }
 
 type TelemetrySnapshot struct {
@@ -170,6 +173,15 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 	initialCurrentSpecs := telemetryCurrentCardSpecsForAudience(scope, nil, includeCost)
 	initialActivitySpecs := telemetryActivitySeriesSpecsForAudience(selector, windowDef.Rate, includeAssessorTelemetry)
 	initialStateSpecs := telemetryStateSeriesSpecs(selector)
+	selectedSeries, err := telemetrySeriesSelection(filter.Series, initialActivitySpecs)
+	if err != nil {
+		return nil, err
+	}
+	if selectedSeries != nil {
+		initialWindowedSpecs, initialCurrentSpecs = nil, nil
+		initialActivitySpecs = selectTelemetrySpecs(initialActivitySpecs, selectedSeries)
+		initialStateSpecs = selectTelemetrySpecs(initialStateSpecs, selectedSeries)
+	}
 	initialWindowedCards := telemetryEmptyCardsFromSpecs(initialWindowedSpecs)
 	initialCurrentCards := telemetryEmptyCardsFromSpecs(initialCurrentSpecs)
 	initialActivitySeries := telemetryEmptySeriesFromSpecs(initialActivitySpecs)
@@ -225,6 +237,9 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 	defer cancel()
 	windowedCardSpecs := telemetryWindowedCardSpecsForAudience(scope, baseLabels, windowKey, includeCost)
 	currentCardSpecs := telemetryCurrentCardSpecsForAudience(scope, baseLabels, includeCost)
+	if selectedSeries != nil {
+		windowedCardSpecs, currentCardSpecs = nil, nil
+	}
 	activitySpecs := initialActivitySpecs
 	stateSpecs := initialStateSpecs
 	featureStates := s.telemetryFeatureStates(queryCtx, scope)
@@ -635,6 +650,41 @@ func telemetryEmptyActivitySeriesForAudience(includeAssessorTelemetry bool) []Te
 
 func telemetryEmptyStateSeries() []TelemetrySeries {
 	return telemetryEmptySeriesFromSpecs(telemetryStateSeriesSpecs(""))
+}
+
+// telemetrySeriesSelection validates a requested series filter against the
+// activity series available to the request. Only series without a parent
+// activity source are allowed, because the others need card results to tell a
+// valid zero from missing data.
+func telemetrySeriesSelection(requested []string, activity []telemetryQuerySpec) (map[string]bool, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	available := make(map[string]bool, len(activity))
+	for _, spec := range activity {
+		if spec.Catalog.ParentActivitySource == telemetryParentNone {
+			available[spec.ID] = true
+		}
+	}
+	selected := make(map[string]bool, len(requested))
+	for _, raw := range requested {
+		id := strings.TrimSpace(raw)
+		if !available[id] {
+			return nil, httperr.New(httperr.VALIDATION_ERROR, "series must name activity series without a parent activity source for this scope")
+		}
+		selected[id] = true
+	}
+	return selected, nil
+}
+
+func selectTelemetrySpecs(specs []telemetryQuerySpec, selected map[string]bool) []telemetryQuerySpec {
+	out := make([]telemetryQuerySpec, 0, len(selected))
+	for _, spec := range specs {
+		if selected[spec.ID] {
+			out = append(out, spec)
+		}
+	}
+	return out
 }
 
 func telemetryEmptyCardsFromSpecs(specs []telemetryQuerySpec) []TelemetryCard {

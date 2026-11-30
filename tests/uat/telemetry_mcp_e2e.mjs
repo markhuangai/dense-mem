@@ -102,6 +102,7 @@ const disabledFeatures = await validateDisabledFeatureReasons();
 const isolation = await validateTelemetryIsolation(profileID);
 const unsupportedScope = await validateUnsupportedScope();
 const profileScopeValidation = await validateProfileScopeRequiresTeam(profileID);
+const seriesFilter = await validateTelemetrySeriesFilter();
 const retiredUserTelemetry = await validateRetiredUserTelemetry();
 const grafanaParity = await validateGrafanaDashboardParity(profileID);
 // Runs before the outage step, which restarts the server and resets in-process counters.
@@ -123,6 +124,7 @@ console.log(JSON.stringify({
   isolation,
   unsupported_scope: unsupportedScope,
   profile_scope_validation: profileScopeValidation,
+  series_filter: seriesFilter,
   retired_user_telemetry: retiredUserTelemetry,
   grafana_parity: grafanaParity,
   embedding_error_count: embeddingErrorCount,
@@ -243,6 +245,27 @@ async function validateProfileScopeRequiresTeam(profileID) {
   assert(body.includes("team_id is required"), "profile telemetry without team omitted the bounded validation reason");
   assert(!body.match(/password|stack trace|select .* from/i), "profile scope validation exposed an internal error");
   return { status: response.status, requires_team: true };
+}
+
+async function validateTelemetrySeriesFilter() {
+  const base = `/telemetry?window=15m&scope=team&team_id=${encodeURIComponent(teamID)}`;
+  const full = (await controlJSON(base, { method: "GET" })).data;
+  const fullRPS = (full.series ?? []).find((item) => item.id === "http_rps");
+  assert(fullRPS, "the full team snapshot omitted http_rps");
+  const only = (await controlJSON(`${base}&series=http_rps`, { method: "GET" })).data;
+  assert((only.series ?? []).length === 1 && only.series[0].id === "http_rps", `series=http_rps returned ${JSON.stringify((only.series ?? []).map((item) => item.id))}`);
+  assert(only.series[0].label === fullRPS.label && only.series[0].unit === fullRPS.unit, "the filtered series changed its label or unit");
+  for (const key of ["cards", "windowed_cards", "current_cards"]) {
+    assert(Array.isArray(only[key]) && only[key].length === 0, `series=http_rps returned ${key}: ${JSON.stringify(only[key])}`);
+  }
+  const response = await fetch(`${controlURL}/control/api${base}&series=bogus`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${controlToken}` },
+  });
+  const body = await response.text();
+  assert(response.status === 422, `series=bogus returned HTTP ${response.status}`);
+  assert(body.includes("series must name activity series"), "series=bogus omitted the bounded validation reason");
+  return { series: only.series[0].id, status: only.status, rejected_status: response.status };
 }
 
 async function validateRetiredUserTelemetry() {

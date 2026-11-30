@@ -27,7 +27,7 @@ describe("Team overview telemetry", () => {
       await telemetryRegion().findByRole("group", { name: "HTTP requests samples" });
       const telemetryRequest = requests.mock.calls.find(([url]) => String(url).includes(`/telemetry?window=${window}`));
       const params = new URL(String(telemetryRequest?.[0]), "http://localhost").searchParams;
-      expect(Object.fromEntries(params)).toEqual({ scope: "team", team_id: profileA.id, window });
+      expect(Object.fromEntries(params)).toEqual({ scope: "team", team_id: profileA.id, window, series: "http_rps" });
     }
     expect(requests.mock.calls.filter(([url]) => String(url).includes("/metrics?"))).toHaveLength(1);
   });

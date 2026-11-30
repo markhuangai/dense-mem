@@ -272,8 +272,11 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
   }, [api, linkedTeamID]);
 
   async function openSection(section: PortalTab) {
-    const accepted = await navigate({ section, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null });
-    if (accepted && section === "logs") setLogsResetVersion((version) => version + 1);
+    const patch = { section, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null };
+    // A new history entry already remounts Logs; only a same-entry click needs a reset.
+    const sameEntry = new URL(portalHref(patch), window.location.origin).href === window.location.href;
+    const accepted = await navigate(patch);
+    if (accepted && section === "logs" && sameEntry) setLogsResetVersion((version) => version + 1);
     return accepted;
   }
   function openTeamWorkspace(tab: TeamWorkspaceTab, teamID = selectedTeamId) {
