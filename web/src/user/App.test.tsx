@@ -72,7 +72,7 @@ describe("UserPortalApp", () => {
     const fetchMock = mockUserFetch(baseSession);
     render(<UserPortalApp />);
 
-    await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /sign in/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent("API key is required.");
     expect(fetchMock.mock.calls.some(([url, init]) => String(url) === "/ui/api/session" && init?.method === "POST")).toBe(false);
 
@@ -95,7 +95,7 @@ describe("UserPortalApp", () => {
     const fetchMock = mockUserFetch(baseSession);
     render(<UserPortalApp />);
 
-    await userEvent.type(screen.getByLabelText(/api key/i), "dm_key");
+    await userEvent.type(await screen.findByLabelText(/api key/i), "dm_key");
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
 
     await expectCurrentWorkspace("Research Team");

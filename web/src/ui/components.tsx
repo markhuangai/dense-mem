@@ -1,5 +1,5 @@
-import { Check, Copy, Info, Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { FormEventHandler, ReactNode, useEffect, useRef, useState } from "react";
+import { Check, Copy, Info, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from "lucide-react";
+import { Component, FormEventHandler, ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "./primitives/button";
 import { Input } from "./primitives/input";
 import { Label } from "./primitives/label";
@@ -248,4 +248,33 @@ export function UsageMeter({ label, value, limit, detail }: { label: string; val
     {percent !== null && <div className="usage-meter-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${value.toLocaleString()} of ${limit.toLocaleString()}`}><span style={{ width: `${percent}%` }} /></div>}
     {detail && <p className="form-meta">{detail}</p>}
   </div>;
+}
+
+type PanelErrorBoundaryState = { hasError: boolean };
+
+// PanelErrorBoundary contains a failed lazy panel, such as a chunk removed by a
+// deploy, so the rest of the portal stays usable. React caches a rejected lazy
+// import, so recovery needs a reload.
+export class PanelErrorBoundary extends Component<{ children: ReactNode }, PanelErrorBoundaryState> {
+  state: PanelErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): PanelErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="surface">
+          <SectionHeading title="Panel unavailable" />
+          <p className="field-error" role="alert">This panel could not load.</p>
+          <Button variant="outline" className="ghost-button" type="button" onClick={() => window.location.reload()}>
+            <RefreshCw size={17} aria-hidden="true" />
+            Reload
+          </Button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
 }

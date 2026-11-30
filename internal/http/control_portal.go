@@ -246,9 +246,7 @@ func NewControlPortalServerWithServices(
 		api.DELETE("/sso/providers/:providerId/control-admin-groups/:groupId", identity.deleteControlAdminGroup)
 	}
 
-	if staticDir := defaultPortalStaticDir(); staticDir != "" {
-		e.Static("/", staticDir)
-	}
+	registerControlPortalStatic(e, defaultPortalStaticDir())
 
 	return e, nil
 }

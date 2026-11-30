@@ -18,6 +18,24 @@ beforeEach(() => {
 });
 
 describe("App coverage additions", () => {
+  it("shows a loading state instead of the token form while the SSO session probe is pending", async () => {
+    let finish!: (response: Response) => void;
+    const probe = new Promise<Response>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/control/auth/providers") return jsonResponse({ data: [] });
+      if (url.endsWith("/session")) return probe;
+      return jsonResponse({ data: {} });
+    }));
+    render(<App />);
+    expect(await screen.findByText("Checking sign-in")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Control token")).not.toBeInTheDocument();
+
+    finish(jsonResponse({ message: "authentication required" }, 401));
+    expect(await screen.findByLabelText("Control token")).toBeInTheDocument();
+    expect(screen.queryByText("Checking sign-in")).not.toBeInTheDocument();
+  });
+
   it("derives control SSO sessions and signs out cleanly", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

@@ -3,7 +3,7 @@ import { Label } from "../ui/primitives/label";
 import { Input } from "../ui/primitives/input";
 import { Checkbox } from "../ui/primitives/checkbox";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
-import { Component, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Check,
@@ -19,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import {
+  ApiError,
   oauthAuthorizeBasePath,
   RotateResponse,
   SSOProvider,
@@ -26,7 +27,7 @@ import {
   UserCredential,
   UserSession,
 } from "./api";
-import { FieldRow, AuthShell, LoadingState, PortalShell, SecretBox, SectionHeading, writeClipboardText } from "../ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, SecretBox, SectionHeading, writeClipboardText } from "../ui/components";
 import { DenseMemMark } from "../ui/motion";
 import { SearchPanel } from "./SearchPanel";
 import { MemoryAccessSummary, memoryPermissionLabel } from "../credentialPermissions";
@@ -83,14 +84,16 @@ function OAuthAuthorizeRoute({ basePath }: { basePath: string }) {
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const requestId = new URLSearchParams(window.location.search).get("request") ?? "";
   return (
-    <Suspense fallback={<LoadingState label="Loading authorization request" />}>
-      <OAuthAuthorizePage
-        basePath={basePath}
-        requestId={requestId}
-        theme={theme}
-        themeMenu={<ThemeControl preference={preference} onChange={setPreference} />}
-      />
-    </Suspense>
+    <PanelErrorBoundary>
+      <Suspense fallback={<LoadingState label="Loading authorization request" />}>
+        <OAuthAuthorizePage
+          basePath={basePath}
+          requestId={requestId}
+          theme={theme}
+          themeMenu={<ThemeControl preference={preference} onChange={setPreference} />}
+        />
+      </Suspense>
+    </PanelErrorBoundary>
   );
 }
 
@@ -98,72 +101,81 @@ function UserAuth() {
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
   const [draftToken, setDraftToken] = useState(token);
   const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "api_key" : "none");
+  const [initialSession, setInitialSession] = useState<UserSession | null>(null);
   const [rememberSession, setRememberSession] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [ssoProviders, setSSOProviders] = useState<SSOProvider[]>([]);
+  const [providersError, setProvidersError] = useState("");
   const [authError, setAuthError] = useState("");
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
+  // A probe runs once per version while signed out; Retry asks for a new version.
+  const [probeVersion, setProbeVersion] = useState(0);
+  const [settledProbe, setSettledProbe] = useState<number | null>(null);
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
+  const signedOut = !token && authMode === "none";
+  const probing = signedOut && settledProbe !== probeVersion;
 
   useEffect(() => {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   }, []);
 
   useEffect(() => {
-    if (token) {
+    if (!signedOut || settledProbe === probeVersion) {
       return;
     }
     let active = true;
-    if (authMode === "api_key_session") {
-      new UserApi("", "api_key_session").session()
-        .then((session) => {
-          if (active) {
-            setAuthMode(sessionAuthMode(session, ""));
-            setAuthError("");
-          }
-        })
-        .catch(() => {
-          if (active) {
-            setAuthMode("none");
-          }
-        });
-      return () => {
-        active = false;
-      };
-    }
     const api = new UserApi("");
-    api.ssoProviders()
-      .then((providers) => {
-        if (active) {
-          setSSOProviders(providers);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setSSOProviders([]);
-        }
-      });
-    api.session()
-      .then((session) => {
-        if (active) {
-          setAuthMode(sessionAuthMode(session, ""));
-          setAuthError("");
-        }
-      })
-      .catch(() => undefined);
+    void Promise.allSettled([api.session(), api.ssoProviders()]).then(([session, providers]) => {
+      if (!active) return;
+      if (providers.status === "fulfilled") {
+        setSSOProviders(providers.value);
+        setProvidersError("");
+      } else {
+        setSSOProviders([]);
+        setProvidersError(isApiStatus(providers.reason, 401, 404) ? "" : readError(providers.reason));
+      }
+      if (session.status === "fulfilled") {
+        setInitialSession(session.value);
+        setAuthMode(sessionAuthMode(session.value, ""));
+        setAuthError("");
+        setSessionCheckFailed(false);
+      } else if (isApiStatus(session.reason, 401)) {
+        setAuthError("");
+        setSessionCheckFailed(false);
+      } else if (isApiStatus(session.reason, 403)) {
+        setAuthError(readError(session.reason));
+        setSessionCheckFailed(false);
+      } else {
+        setAuthError(`Could not check your sign-in: ${readError(session.reason)}`);
+        setSessionCheckFailed(true);
+      }
+      setSettledProbe(probeVersion);
+    });
     return () => {
       active = false;
     };
-  }, [authMode, token]);
+  }, [signedOut, probeVersion, settledProbe]);
+
+  const expireSession = useCallback(() => {
+    setInitialSession(null);
+    setAuthMode("none");
+    setAuthError("Session expired. Sign in again.");
+  }, []);
 
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (signingIn) {
+      return;
+    }
     const nextToken = draftToken.trim();
     if (!nextToken) {
       setAuthError("API key is required.");
       return;
     }
+    setSigningIn(true);
+    setSessionCheckFailed(false);
     try {
-      await new UserApi(nextToken).session();
       await new UserApi(nextToken).createPortalSession(rememberSession);
       let cookieSession: UserSession;
       try {
@@ -175,10 +187,13 @@ function UserAuth() {
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       setToken("");
       setDraftToken("");
+      setInitialSession(cookieSession);
       setAuthMode(sessionAuthMode(cookieSession, ""));
       setAuthError("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
+    } finally {
+      setSigningIn(false);
     }
   }
 
@@ -197,11 +212,20 @@ function UserAuth() {
     setToken("");
     setDraftToken("");
     setRememberSession(false);
+    setInitialSession(null);
     setAuthMode("none");
     setAuthError("");
   }
 
-  if (!token && authMode !== "sso" && authMode !== "api_key_session") {
+  if (probing) {
+    return (
+      <AuthShell theme={theme} title="Dense-Mem Knowledge" icon={<DenseMemMark />} onSubmit={(event) => event.preventDefault()} actions={themeMenu}>
+        <LoadingState label="Checking sign-in" />
+      </AuthShell>
+    );
+  }
+
+  if (signedOut) {
     return (
       <AuthShell
         theme={theme}
@@ -227,7 +251,14 @@ function UserAuth() {
           Keep me signed in for 7 days
         </Label>
         {authError && <p className="field-error" role="alert">{authError}</p>}
-        <Button variant="default" className="primary-button" type="submit">
+        {providersError && <p className="field-error" role="alert">Single sign-on options are unavailable: {providersError}</p>}
+        {(sessionCheckFailed || providersError) && (
+          <Button variant="outline" className="ghost-button" type="button" onClick={() => setProbeVersion((version) => version + 1)}>
+            <RefreshCw size={17} aria-hidden="true" />
+            Retry
+          </Button>
+        )}
+        <Button variant="default" className="primary-button" type="submit" disabled={signingIn}>
           <KeyRound size={17} aria-hidden="true" />
           Sign in
         </Button>
@@ -256,49 +287,60 @@ function UserAuth() {
     <UserPortal
       token={token}
       authMode={authMode}
+      initialSession={initialSession}
       theme={theme}
       onTokenChange={(nextToken) => {
         setToken(nextToken);
         setAuthMode(nextToken ? "api_key" : "none");
       }}
       onAuthModeChange={setAuthMode}
+      onSessionExpired={expireSession}
       themeMenu={themeMenu}
       onSignOut={signOut}
     />
   );
 }
 
+function isApiStatus(error: unknown, ...statuses: number[]): boolean {
+  return error instanceof ApiError && statuses.includes(error.status);
+}
+
 function UserPortal({
   token,
   authMode,
+  initialSession,
   theme,
   onTokenChange,
   onAuthModeChange,
+  onSessionExpired,
   themeMenu,
   onSignOut,
 }: {
   token: string;
   authMode: AuthMode;
+  initialSession: UserSession | null;
   theme: Theme;
   onTokenChange: (token: string) => void;
   onAuthModeChange: (mode: AuthMode) => void;
+  onSessionExpired: () => void;
   themeMenu: ReactNode;
   onSignOut: () => Promise<void>;
 }) {
-  const api = useMemo(() => new UserApi(token, authMode === "none" ? "anonymous" : authMode), [token, authMode]);
-  const [session, setSession] = useState<UserSession | null>(null);
+  const api = useMemo(() => new UserApi(token, authMode === "none" ? "anonymous" : authMode, onSessionExpired), [token, authMode, onSessionExpired]);
+  const [session, setSession] = useState<UserSession | null>(initialSession);
+  const skipInitialLoad = useRef(initialSession !== null);
   const { parameters, navigate, transition } = usePortalNavigation();
   const requestedTab = parameters.get("section");
   const allowedTabs: UserTab[] = ["search", ...(canManageTeam(session) ? ["topics", "team"] as const : []), ...(canShowMyCredential(session) ? ["credential"] as const : []), ...(session ? ["connected-apps"] as const : [])];
   const activeTab: UserTab = allowedTabs.includes(requestedTab as UserTab) ? requestedTab as UserTab : "search";
   function setActiveTab(section: UserTab) { return navigate({ section, tab: null, team_id: null, team_tab: null, remember_view: null, attempt_id: null, invocation_id: null }); }
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialSession === null);
   const [switchingTeam, setSwitchingTeam] = useState(false);
   const [teamEditorResetVersion, setTeamEditorResetVersion] = useState(0);
   const switchRequestId = useRef(0);
 
-  async function loadSession() {
+  const loadSession = useCallback(async () => {
     const requestId = ++switchRequestId.current;
     setLoading(true);
     setError("");
@@ -312,7 +354,7 @@ function UserPortal({
     } finally {
       if (requestId === switchRequestId.current) setLoading(false);
     }
-  }
+  }, [api, token, onAuthModeChange]);
 
   async function switchSSOTeam(teamId: string) {
     const requestId = switchRequestId.current + 1;
@@ -335,14 +377,21 @@ function UserPortal({
     } finally {
       if (switchRequestId.current === requestId) {
         setSwitchingTeam(false);
+        // A switch supersedes an in-flight session load, whose own cleanup is then skipped.
+        setLoading(false);
       }
     }
   }
 
   useEffect(() => {
+    // The sign-in probe already fetched this session; a later api change still reloads.
+    if (skipInitialLoad.current) {
+      skipInitialLoad.current = false;
+      return;
+    }
     void loadSession();
     return () => { switchRequestId.current += 1; };
-  }, [api]);
+  }, [loadSession]);
 
   const navItems = [
     { id: "search", label: "Search memory", group: "Explore", icon: <Search size={17} aria-hidden="true" />, active: activeTab === "search", href: portalHref({ section: "search", tab: null }), disabled: !session || switchingTeam, onClick: () => setActiveTab("search") },
@@ -384,7 +433,7 @@ function UserPortal({
       detailLabel="Knowledge details"
       error={error || (session && requestedTab && !allowedTabs.includes(requestedTab as UserTab) ? "This section is unavailable for your current access." : "")}
     >
-      {(!session || switchingTeam) ? <LoadingState label={switchingTeam ? "Switching team" : loading ? "Loading workspace" : "Workspace unavailable. Refresh your session to retry."} /> : <LazyPanelErrorBoundary key={session.team.id + ":" + activeTab}>
+      {(!session || switchingTeam) ? <LoadingState label={switchingTeam ? "Switching team" : loading ? "Loading workspace" : "Workspace unavailable. Refresh your session to retry."} /> : <PanelErrorBoundary key={session.team.id + ":" + activeTab}>
         <Suspense fallback={<LazyPanelFallback />}>
           {activeTab === "search" && <SearchPanel api={api} />}
           {activeTab === "connected-apps" && <ConnectedAppsPanel api={api} />}
@@ -420,7 +469,7 @@ function UserPortal({
             />
           )}
         </Suspense>
-      </LazyPanelErrorBoundary>}
+      </PanelErrorBoundary>}
     </PortalShell>
   );
 }
@@ -452,38 +501,6 @@ function UserContextBar({ session }: { session: UserSession }) {
       </div>
     </DialogContent>
   </Dialog>;
-}
-
-type LazyPanelErrorBoundaryProps = {
-  children: ReactNode;
-};
-
-type LazyPanelErrorBoundaryState = {
-  hasError: boolean;
-};
-
-class LazyPanelErrorBoundary extends Component<LazyPanelErrorBoundaryProps, LazyPanelErrorBoundaryState> {
-  state: LazyPanelErrorBoundaryState = { hasError: false };
-
-  static getDerivedStateFromError(): LazyPanelErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <section className="surface">
-          <SectionHeading title="Panel unavailable" />
-          <p className="field-error" role="alert">This panel could not load.</p>
-          <Button variant="outline" className="ghost-button" type="button" onClick={() => window.location.reload()}>
-            <RefreshCw size={17} aria-hidden="true" />
-            Reload
-          </Button>
-        </section>
-      );
-    }
-    return this.props.children;
-  }
 }
 
 function LazyPanelFallback() {

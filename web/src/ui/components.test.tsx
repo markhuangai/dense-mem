@@ -1,9 +1,36 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { lazy, Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LoadingState, PortalShell, SecretBox, UsageMeter } from "./components";
+import { LoadingState, PanelErrorBoundary, PortalShell, SecretBox, UsageMeter } from "./components";
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("PanelErrorBoundary", () => {
+  it("offers Reload when a lazy chunk fails to load", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    const Broken = lazy(() => Promise.reject(new TypeError("Failed to fetch dynamically imported module")));
+
+    render(<PanelErrorBoundary><Suspense fallback={<LoadingState label="Loading panel" />}><Broken /></Suspense></PanelErrorBoundary>);
+
+    expect(await screen.findByRole("heading", { name: "Panel unavailable" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a loaded lazy panel unchanged", async () => {
+    const Loaded = lazy(async () => ({ default: () => <p>Panel content</p> }));
+
+    render(<PanelErrorBoundary><Suspense fallback={<LoadingState label="Loading panel" />}><Loaded /></Suspense></PanelErrorBoundary>);
+
+    expect(await screen.findByText("Panel content")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Panel unavailable" })).not.toBeInTheDocument();
+  });
 });
 
 describe("SecretBox", () => {

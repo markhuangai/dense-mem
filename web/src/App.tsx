@@ -39,7 +39,7 @@ import { useConfirmation } from "./ui/confirmation";
 import { ThemeControl, usePortalTheme } from "./ui/theme";
 import type { ThemeName } from "./ui/theme";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/primitives/dialog";
-import { FieldRow, AuthShell, LoadingState, PortalShell, SectionHeading } from "./ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, SectionHeading } from "./ui/components";
 import { DenseMemMark } from "./ui/motion";
 
 const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module) => ({ default: module.SecurityPanel })));
@@ -84,6 +84,8 @@ function ControlApp() {
   const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "token" : "none");
   const [ssoProviders, setSSOProviders] = useState<ControlIdentityProvider[]>([]);
   const [authError, setAuthError] = useState("");
+  // Without a stored token the SSO session probe decides; do not flash the form first.
+  const [probingSession, setProbingSession] = useState(() => !token);
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const { transition } = usePortalNavigation();
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
@@ -118,7 +120,10 @@ function ControlApp() {
             setAuthMode("sso");
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (!cancelled) setProbingSession(false);
+        });
     }
     return () => {
       cancelled = true;
@@ -156,6 +161,14 @@ function ControlApp() {
     setToken("");
     setDraftToken("");
     setAuthMode("none");
+  }
+
+  if (!api && probingSession) {
+    return (
+      <AuthShell theme={theme} title="Dense-Mem Control" icon={<DenseMemMark />} onSubmit={(event) => event.preventDefault()} actions={themeMenu}>
+        <LoadingState label="Checking sign-in" />
+      </AuthShell>
+    );
   }
 
   if (!api) {
@@ -295,6 +308,7 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
     contextBar={<span className="current-team" aria-label="Current workspace">{selectedTeam?.name ?? "Service"}</span>}
     topbarActions={<>{themeMenu}<Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button><Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
     detailLabel="Control details" error={error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
       {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
       {activeTab === "teams" && (selectedTeam ? <TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
@@ -312,6 +326,7 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
       {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab })} />}
       {activeTab === "maintenance" && <TopicMaintenanceConfigPanel api={api} />}
     </Suspense>
+    </PanelErrorBoundary>
     <Dialog open={creatingTeam} onOpenChange={(open) => { if (open) setCreatingTeam(true); else void transition(() => setCreatingTeam(false)); }}>
       <DialogContent><DialogHeader><DialogTitle>Create team</DialogTitle><DialogDescription>Give the team a name and an optional description.</DialogDescription></DialogHeader><TeamCreateForm api={api} onCreated={(team) => { setCreatingTeam(false); setTeams((current) => [...current, team]); setTotalTeams((current) => current + 1); void openTeamWorkspace("overview", team.id); }} /></DialogContent>
     </Dialog>
@@ -397,6 +412,7 @@ function TeamWorkspace({
       {activeTab === "credentials" && <TeamCredentialsPanel api={api} team={team} embedded />}
       {activeTab === "evidence-conflicts" && <ConflictQueuePanel api={api} team={team} /> }
       {activeTab === "remember-attempts" && (
+        <PanelErrorBoundary>
         <Suspense fallback={<div className="team-embedded-panel"><LoadingState label="Loading Remember attempts" /></div>}>
           <RememberAttemptsPanel
             api={api} team={team} onOpenLogs={onOpenLogs}
@@ -406,6 +422,7 @@ function TeamWorkspace({
             onSelectionChange={onRememberSelection}
           />
         </Suspense>
+        </PanelErrorBoundary>
       )}
       {activeTab === "settings" && (
         <TeamEditor

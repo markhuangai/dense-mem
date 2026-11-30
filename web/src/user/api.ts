@@ -293,10 +293,13 @@ export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
   private readonly pendingCredentialRevocations = new Map<string, string>();
+  private readonly onUnauthorized?: () => void;
 
-  constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous") {
+  // onUnauthorized runs when a cookie session (SSO or remembered API key) answers 401, which means it expired.
+  constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous", onUnauthorized?: () => void) {
     this.token = token;
     this.authMode = authMode;
+    this.onUnauthorized = onUnauthorized;
   }
 
   async topicRecords(kind: TopicKind | "" = "", cursor = ""): Promise<TopicRecordPage> {
@@ -442,16 +445,23 @@ export class UserApi {
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = options.method ?? "GET";
-    return requestJson<T>(path, {
-      method,
-      token: this.token || undefined,
-      credentials: this.token ? "same-origin" : "include",
-      body: options.body,
-      headers: options.headers,
-      cache: options.cache,
-      signal: options.signal,
-      csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
-    });
+    try {
+      return await requestJson<T>(path, {
+        method,
+        token: this.token || undefined,
+        credentials: this.token ? "same-origin" : "include",
+        body: options.body,
+        headers: options.headers,
+        cache: options.cache,
+        signal: options.signal,
+        csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
+        this.onUnauthorized?.();
+      }
+      throw error;
+    }
   }
 }
 

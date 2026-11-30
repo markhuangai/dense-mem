@@ -4,8 +4,95 @@ import { navigate } from "../tests-support/portal";
 
 const controlUrl = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");
 const controlToken = requiredEnv("DENSE_MEM_CONTROL_TOKEN");
+const userUrl = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
+const immutable = "public, max-age=31536000, immutable";
 
 type Team = { id: string; name: string };
+
+test("serves hashed portal assets compressed and immutable, and portal HTML revalidated and unframeable", async ({ request }) => {
+  for (const portal of [
+    { origin: controlUrl, index: "/", script: /src="(\/assets\/[^"]+\.js)"/, missing: "/assets/index-Missing0.js" },
+    { origin: userUrl, index: "/ui/", script: /src="(\/ui\/assets\/[^"]+\.js)"/, missing: "/ui/assets/index-Missing0.js" },
+  ]) {
+    const html = await request.get(`${portal.origin}${portal.index}`);
+    expect(html.status(), portal.index).toBe(200);
+    expect(html.headers()["cache-control"], portal.index).toBe("no-cache");
+    expect(html.headers()["x-frame-options"], portal.index).toBe("DENY");
+    expect(html.headers()["content-security-policy"], portal.index).toBe("frame-ancestors 'none'");
+
+    const script = (await html.text()).match(portal.script)?.[1];
+    expect(script, portal.index).toBeTruthy();
+    const asset = await request.get(`${portal.origin}${script}`, { headers: { "Accept-Encoding": "gzip" } });
+    expect(asset.status(), script).toBe(200);
+    expect(asset.headers()["content-encoding"], script).toBe("gzip");
+    expect(asset.headers()["cache-control"], script).toBe(immutable);
+
+    const missing = await request.get(`${portal.origin}${portal.missing}`, { headers: { "Accept-Encoding": "gzip" } });
+    expect(missing.status(), portal.missing).toBe(404);
+    expect(missing.headers()["cache-control"] ?? "", portal.missing).not.toContain("immutable");
+  }
+});
+
+test("renders lazy control sections in turn and offers Reload when a chunk fails", async ({ page }) => {
+  await openControl(page, "/");
+  await navigate(page, "Logs");
+  await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
+  await navigate(page, "IP bans");
+  await expect(page.getByRole("heading", { name: "IP Bans", exact: true })).toBeVisible();
+
+  // A fresh page re-imports every chunk; routing also bypasses the HTTP cache.
+  const broken = await page.context().newPage();
+  try {
+    await broken.route(/\/assets\/LogsPanel-[^/]+\.js$/, (route) => route.abort());
+    await openControl(broken, "/");
+    await navigate(broken, "Logs");
+    await expect(broken.getByRole("heading", { name: "Panel unavailable", exact: true })).toBeVisible();
+    await expect(broken.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+
+    await broken.unrouteAll();
+    await broken.getByRole("button", { name: "Reload", exact: true }).click();
+    await expect(broken.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
+  } finally {
+    await broken.close();
+  }
+});
+
+test("opens a cookie session from one probe and keeps the form with Retry when the probe fails", async ({ page, request }) => {
+  const team: Team = await control(request, "/teams", { name: `Audit sign-in ${randomUUID().slice(0, 8)}`, description: "" });
+  try {
+    const created: { api_key: string } = await control(request, `/teams/${team.id}/credentials`, { name: "Audit sign-in key", scopes: ["read"], role: "member", rate_limit: 60 });
+    const secure = await request.patch(`${controlUrl}/control/api/config/sso`, { headers: { Authorization: `Bearer ${controlToken}` }, data: { items: [{ key: "SSO_COOKIE_SECURE", value: "false" }] } });
+    expect(secure.status()).toBe(200);
+
+    await page.goto(`${userUrl}/ui/`);
+    await page.getByLabel("API key").fill(created.api_key);
+    await page.getByRole("checkbox", { name: /7 days/i }).check();
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByLabel("Current workspace")).toHaveText(team.name);
+
+    const sessionProbes: string[] = [];
+    page.on("request", (sent) => {
+      if (sent.method() === "GET" && new URL(sent.url()).pathname === "/ui/api/session") sessionProbes.push(sent.url());
+    });
+    await page.reload();
+    await expect(page.getByLabel("Current workspace")).toHaveText(team.name);
+    await page.waitForLoadState("networkidle");
+    expect(sessionProbes).toHaveLength(1);
+    await expect(page.getByLabel("API key")).toHaveCount(0);
+
+    await page.route("**/ui/api/session", (route) => route.request().method() === "GET"
+      ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "INTERNAL_ERROR", message: "session store unavailable" }) })
+      : route.fallback());
+    await page.reload();
+    await expect(page.getByRole("alert").filter({ hasText: "Could not check your sign-in" })).toBeVisible();
+    await expect(page.getByLabel("API key")).toBeVisible();
+    await page.unrouteAll();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(page.getByLabel("Current workspace")).toHaveText(team.name);
+  } finally {
+    await control(request, `/teams/${team.id}`, undefined, "DELETE");
+  }
+});
 
 test("lists every credential and every team beyond the first page", async ({ page, request }) => {
   const prefix = `Audit lists ${randomUUID().slice(0, 8)}`;

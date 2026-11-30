@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserPortalApp } from "./App";
+import { authorizationHeader, expectCurrentWorkspace, jsonResponse, ssoSessions } from "./App.test-helpers";
 import type { UserSession } from "./api";
 
 const baseSession: UserSession = {
@@ -37,55 +38,238 @@ const baseSession: UserSession = {
   personal_credentials: [],
 };
 
+const signedOut = () => jsonResponse({ code: "AUTH_MISSING", message: "authentication required", details: null }, 401);
+
+type Handler = (init?: RequestInit) => Response | Promise<Response>;
+
+// Routes are keyed "METHOD /path"; anything else answers 404.
+function routeFetch(routes: Record<string, Handler>) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const handler = routes[`${init?.method ?? "GET"} ${String(input)}`];
+    return handler ? handler(init) : jsonResponse({ message: "not found" }, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function requestCount(fetchMock: ReturnType<typeof routeFetch>, route: string) {
+  return fetchMock.mock.calls.filter(([input, init]) => `${init?.method ?? "GET"} ${String(input)}` === route).length;
+}
+
+function deferred() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 describe("UserPortalApp cookie sessions", () => {
   it("exchanges a remembered API-key login without storing the raw key", async () => {
     let portalSessionCreated = false;
-    const cookieSession: UserSession = { ...baseSession };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const auth = new Headers(init?.headers).get("Authorization") ?? "";
-      if (url === "/ui/api/sso/providers" && method === "GET") {
-        return jsonResponse({ data: [] });
-      }
-      if (url === "/ui/api/session" && method === "GET") {
-        if (auth === "Bearer dm_key") {
-          return jsonResponse({ data: baseSession });
-        }
-        return portalSessionCreated
-          ? jsonResponse({ data: cookieSession })
-          : jsonResponse({ code: "AUTH_MISSING", message: "authentication required", details: null }, 401);
-      }
-      if (url === "/ui/api/session" && method === "POST") {
-        expect(auth).toBe("Bearer dm_key");
+    const fetchMock = routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": (init) => {
+        expect(authorizationHeader(init)).toBe("");
+        return portalSessionCreated ? jsonResponse({ data: baseSession }) : signedOut();
+      },
+      "POST /ui/api/session": (init) => {
+        expect(authorizationHeader(init)).toBe("Bearer dm_key");
         expect(init?.body).toBe(JSON.stringify({ remember: true }));
         portalSessionCreated = true;
         return jsonResponse({ data: { status: "signed_in" } });
-      }
-      return jsonResponse({ message: "not found" }, 404);
+      },
     });
-    vi.stubGlobal("fetch", fetchMock);
 
     render(<UserPortalApp />);
-    await userEvent.type(screen.getByLabelText(/api key/i), "dm_key");
+    await userEvent.type(await screen.findByLabelText(/api key/i), "dm_key");
     await userEvent.click(screen.getByRole("checkbox", { name: /7 days/i }));
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
 
-    const workspace = await screen.findByLabelText("Current workspace");
-    expect(workspace).toHaveTextContent("Research Team");
+    await expectCurrentWorkspace("Research Team");
     expect(sessionStorage.getItem("denseMem.userApiKey")).toBeNull();
-    expect(fetchMock.mock.calls.some(([url, request]) => String(url) === "/ui/api/session" && request?.method === "POST")).toBe(true);
+    expect(requestCount(fetchMock, "POST /ui/api/session")).toBe(1);
+    // The mount probe plus the cookie check after sign-in; the portal reuses that session.
+    expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(2);
+  });
+
+  it.each([
+    ["an SSO session", ssoSessions(baseSession).initial],
+    ["a remembered API-key session", baseSession],
+  ])("opens %s from one probe without showing the sign-in form", async (_mode, session) => {
+    const probe = deferred();
+    const fetchMock = routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => probe.promise,
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByText("Checking sign-in")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    probe.resolve(jsonResponse({ data: session }));
+
+    await expectCurrentWorkspace("Research Team");
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(1);
+    expect(requestCount(fetchMock, "GET /ui/api/sso/providers")).toBe(1);
+  });
+
+  it("treats a 401 probe as signed out", async () => {
+    routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": signedOut,
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByLabelText(/api key/i)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("shows the server's 403 message on the sign-in form without Retry", async () => {
+    routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => jsonResponse({ code: "FORBIDDEN", message: "SSO access was revoked for this account" }, 403),
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("SSO access was revoked for this account");
+    expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["429", () => jsonResponse({ code: "RATE_LIMITED", message: "too many requests" }, 429)],
+    ["500", () => jsonResponse({ code: "INTERNAL_ERROR", message: "session store unavailable" }, 500)],
+    ["a network failure", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("keeps the sign-in form with an error and Retry after %s", async (_failure, failure) => {
+    let attempts = 0;
+    const fetchMock = routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => (attempts += 1) === 1 ? failure() : jsonResponse({ data: baseSession }),
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not check your sign-in");
+    expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await expectCurrentWorkspace("Research Team");
+    expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(2);
+  });
+
+  it.each([401, 404])("shows no SSO notice when providers answer %i", async (status) => {
+    routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ message: "not available" }, status),
+      "GET /ui/api/session": signedOut,
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByLabelText(/api key/i)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("shows a providers failure beside the form and retries it", async () => {
+    let attempts = 0;
+    routeFetch({
+      "GET /ui/api/sso/providers": () => (attempts += 1) === 1
+        ? jsonResponse({ code: "INTERNAL_ERROR", message: "provider registry unavailable" }, 500)
+        : jsonResponse({ data: [{ id: "okta", name: "Okta" }] }),
+      "GET /ui/api/session": signedOut,
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("provider registry unavailable");
+    expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Okta" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("submits one sign-in while the first is pending", async () => {
+    const created = deferred();
+    let portalSessionCreated = false;
+    const fetchMock = routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => portalSessionCreated ? jsonResponse({ data: baseSession }) : signedOut(),
+      "POST /ui/api/session": () => created.promise,
+    });
+
+    render(<UserPortalApp />);
+    const key = await screen.findByLabelText(/api key/i);
+    await userEvent.type(key, "dm_key");
+    fireEvent.submit(key.closest("form")!);
+    await waitFor(() => expect(screen.getByRole("button", { name: /sign in/i })).toBeDisabled());
+    fireEvent.submit(key.closest("form")!);
+    expect(requestCount(fetchMock, "POST /ui/api/session")).toBe(1);
+
+    portalSessionCreated = true;
+    created.resolve(jsonResponse({ data: { status: "signed_in" } }));
+    await expectCurrentWorkspace("Research Team");
+    expect(requestCount(fetchMock, "POST /ui/api/session")).toBe(1);
+  });
+
+  it("returns to sign-in when a later cookie-session request answers 401", async () => {
+    let expired = false;
+    const fetchMock = routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => expired ? signedOut() : jsonResponse({ data: ssoSessions(baseSession).initial }),
+    });
+
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    expired = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Session expired. Sign in again.");
+    expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Current workspace")).not.toBeInTheDocument();
+    expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(2);
+  });
+
+  it("keeps a legacy bearer session in the portal when a request answers 401", async () => {
+    sessionStorage.setItem("denseMem.userApiKey", "dm_key");
+    let revoked = false;
+    routeFetch({
+      "GET /ui/api/session": () => revoked ? jsonResponse({ code: "AUTH_INVALID", message: "api key revoked" }, 401) : jsonResponse({ data: baseSession }),
+    });
+
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    revoked = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("api key revoked");
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+  });
+
+  it("re-enables Refresh when a team switch supersedes a pending refresh", async () => {
+    const { initial, switched, secondTeam } = ssoSessions(baseSession);
+    const refresh = deferred();
+    let refreshing = false;
+    routeFetch({
+      "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),
+      "GET /ui/api/session": () => refreshing ? refresh.promise : jsonResponse({ data: initial }),
+      "POST /ui/api/sso/team": () => jsonResponse({ data: switched }),
+    });
+
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(initial.team.name);
+    refreshing = true;
+    const refreshButton = screen.getByRole("button", { name: "Refresh session" });
+    await userEvent.click(refreshButton);
+    await waitFor(() => expect(refreshButton).toBeDisabled());
+
+    await userEvent.click(screen.getByRole("button", { name: "Choose team" }));
+    await userEvent.click(screen.getByRole("button", { name: secondTeam.name }));
+    await expectCurrentWorkspace(secondTeam.name);
+    await waitFor(() => expect(refreshButton).toBeEnabled());
+    refresh.resolve(jsonResponse({ data: initial }));
   });
 });
-
-function jsonResponse(payload: unknown, status = 200) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
