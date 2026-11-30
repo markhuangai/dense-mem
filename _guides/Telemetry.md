@@ -31,10 +31,15 @@ flowchart LR
 | Remember | `densemem_remember_acknowledgements_total`, `densemem_remember_acknowledgement_duration_seconds`. |
 | Recall | `densemem_recall_requests_total`, `densemem_recall_duration_seconds`, `densemem_recall_results`. |
 | Feedback | `densemem_recall_feedback_total`, `densemem_recall_feedback_quality_score`. |
-| Assessment | `densemem_assessor_requests_total`, `densemem_assessor_duration_seconds`, `densemem_assessor_tokens_total`, `densemem_assessor_validation_failures_total`, `densemem_assessor_validation_field_failures_total`, `densemem_assessor_terminal_failures_total`. |
+| Assessment | `densemem_assessor_requests_total`, `densemem_assessor_duration_seconds`, `densemem_assessor_tokens_total`, `densemem_assessor_validation_failures_total`, `densemem_assessor_validation_field_failures_total`. |
+| Topic maintenance | `densemem_topic_maintenance_batches_total` by `stage` and `outcome` (`ok`, `failed`, `interrupted`), `densemem_topic_maintenance_slow_lock_wait_seconds` by `lock`. |
 | Usage/cost | `densemem_ai_operation_tokens_total`, `densemem_ai_operation_cost_usd_total`, `densemem_ai_operation_items_total`, `densemem_ai_operation_unpriced_total`. |
 
-The source collector and ordered dashboard catalog define exact audience, scope, labels, and prerequisites. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor series have no team/profile labels.
+The source collector and ordered dashboard catalog define exact audience, scope, labels, and prerequisites. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor and Topic maintenance series have no team/profile labels.
+
+Embedding errors are counted for every error code; the control portal card and the dashboards no longer drop any code. The embedding families cover recall query embeddings and Topic embedding backfill. Remember, session intake, and search reconciliation embeddings are not counted yet ([#890](https://github.com/markhuangai/dense-mem/issues/890)).
+
+A Topic maintenance batch stopped because maintenance was paused, disabled, outside its window, or shutting down counts as `interrupted`, not `failed`. Lock waits enter the histogram from one second, the same threshold as the `topic maintenance lock wait` event.
 
 ## Operation Logs And Protected Captures
 
