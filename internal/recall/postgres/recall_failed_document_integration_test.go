@@ -217,6 +217,40 @@ func TestRecallEvidenceSearchStateMatchesLegacyAggregate(t *testing.T) {
 	addDocument("state-failed", "search state oracle failed evidence", nil, "failed")
 	assertState("failed document", "failed")
 
+	t.Run("plan uses the contract state index as a NOBYPASSRLS role", func(t *testing.T) {
+		// At production volume most documents are settled, which makes the
+		// state predicate selective; seed that shape before taking the plan.
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			if err := tx.Exec(`INSERT INTO search_documents (team_id, owner_profile_id, source_kind, source_id, source_version,
+					embedding_contract_id, embedding_dimensions, document_text, document_hash, space_id, search_state)
+				SELECT ?::uuid, ?::uuid, 'evidence', gen_random_uuid(), 1, ?::uuid, 3, 'settled filler ' || g, 'filler-' || g,
+					dense_mem_team_shared_space(?::uuid), 'not_required'
+				FROM generate_series(1, 4000) AS g`, teamID, ownerID, contractID, teamID).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`ANALYZE search_documents`).Error
+		}))
+		require.NoError(t, rls.WithTeamTx(ctx, appDB, teamID, func(tx *gorm.DB) error {
+			var bypass bool
+			if err := tx.Raw(`SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user`).Row().Scan(&bypass); err != nil {
+				return err
+			}
+			require.False(t, bypass, "the plan must be taken under row-level security")
+			if err := tx.Exec(`SET LOCAL enable_seqscan = off`).Error; err != nil {
+				return err
+			}
+			query, parameters := recallEvidenceSearchStateQuery(RecallEvidenceInput{TeamID: teamID}, contract)
+			var lines []string
+			if err := tx.Raw(`EXPLAIN (COSTS OFF) `+query, parameters...).Scan(&lines).Error; err != nil {
+				return err
+			}
+			plan := strings.Join(lines, "\n")
+			t.Logf("search-state plan as NOBYPASSRLS:\n%s", plan)
+			require.Contains(t, plan, "search_documents_contract_state_idx")
+			return nil
+		}))
+	})
+
 	t.Run("query failure reaches the persisted error log", func(t *testing.T) {
 		dsn := appDB.Dialector.(*gormpostgres.Dialector).Config.DSN
 		var console bytes.Buffer

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -95,6 +96,7 @@ func (l *sanitizingGORMLogger) Trace(
 			observability.Int("duration_ms", int(duration/time.Millisecond)),
 		}
 		if err != nil {
+			attrs = append(attrs, postgresErrorAttrs(ctx, query, err)...)
 			logWithContext(l.operatorLogger, ctx, slogLevelError, "postgres query", sanitizeGORMError(err), attrs...)
 		} else if duration >= l.slowThreshold {
 			fingerprint := sqlFingerprint(query)
@@ -188,6 +190,41 @@ func sanitizeGORMError(err error) error {
 		return errors.New("database operation failed (SQLSTATE " + postgresError.Code + ")")
 	}
 	return errors.New("database operation failed")
+}
+
+// rlsPolicyTablePattern reads the table from an RLS WITH CHECK violation,
+// whose PostgreSQL error leaves TableName empty.
+var rlsPolicyTablePattern = regexp.MustCompile(`row-level security policy for table "([^"]+)"`)
+
+// writeTargetPattern reads the target table of a write statement, the call
+// site's table when the error names none.
+var writeTargetPattern = regexp.MustCompile(`(?is)^\s*(?:WITH\s.*?\)\s*)?(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?`)
+
+// postgresErrorAttrs adds the SQLSTATE of a PostgreSQL error and, for an RLS
+// denial (42501) or a policy RAISE (P0001), the table and the transaction's
+// team and authorized-space count.
+func postgresErrorAttrs(ctx context.Context, query string, err error) []observability.LogAttr {
+	var postgresError *pgconn.PgError
+	if !errors.As(err, &postgresError) || !validSQLState(postgresError.Code) {
+		return nil
+	}
+	attrs := []observability.LogAttr{observability.String("db_sqlstate", postgresError.Code)}
+	if postgresError.Code != "42501" && postgresError.Code != "P0001" {
+		return attrs
+	}
+	table := postgresError.TableName
+	if table == "" {
+		if match := rlsPolicyTablePattern.FindStringSubmatch(postgresError.Message); match != nil {
+			table = match[1]
+		} else if match := writeTargetPattern.FindStringSubmatch(query); match != nil {
+			table = match[1]
+		}
+	}
+	attrs = append(attrs, observability.String("table", table))
+	if scope, ok := rlsScopeFromContext(ctx); ok {
+		attrs = append(attrs, observability.String("team_id", scope.teamID), observability.Int("allowed_space_count", scope.allowedSpaces))
+	}
+	return attrs
 }
 
 func validSQLState(code string) bool {

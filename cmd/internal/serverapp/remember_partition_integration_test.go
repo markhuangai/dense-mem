@@ -23,6 +23,7 @@ import (
 	remember "github.com/markhuangai/dense-mem/internal/remember/service"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	trace "github.com/markhuangai/dense-mem/internal/trace/contract"
 	tracepg "github.com/markhuangai/dense-mem/internal/trace/postgres"
 	"github.com/stretchr/testify/require"
@@ -497,5 +498,26 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		})
 		require.Error(t, err)
 		require.True(t, strings.Contains(err.Error(), "do not reconstruct") || strings.Contains(err.Error(), "coverage is incomplete"), err.Error())
+	})
+
+	t.Run("migration down restores per-row validation and up reapplies it", func(t *testing.T) {
+		sqlDB, err := admin.DB()
+		require.NoError(t, err)
+		definition := func() string {
+			var source string
+			require.NoError(t, sqlDB.QueryRowContext(t.Context(), `SELECT prosrc FROM pg_proc WHERE oid = 'dense_mem_validate_remember_reconstruction()'::regprocedure`).Scan(&source))
+			return source
+		}
+		current := definition()
+		migrator := storagepostgres.NewMigratorWithDB(sqlDB)
+		// 20261129020003 sits above the partition migration and rolls back first.
+		require.NoError(t, migrator.RunDown(t.Context()))
+		require.NoError(t, migrator.RunDown(t.Context()))
+		require.NotEqual(t, current, definition(), "down must restore the previous validator")
+		require.NoError(t, migrator.RunUp(t.Context()))
+		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")
+		_, err = service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
+			Evidence: []remember.RememberEvidenceInput{{Content: "Partition round trip one.\nPartition round trip two.", SourceType: "manual", ForceInsert: true}}})
+		require.NoError(t, err)
 	})
 }

@@ -155,6 +155,15 @@ func (r *Store) LoadRecallConflicts(ctx context.Context, input RecallEvidenceInp
 // Raw(...).Scan traces query errors through the logger, unlike Row().Scan,
 // which defers them past the trace.
 func recallEvidenceSearchState(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract) (string, error) {
+	query, parameters := recallEvidenceSearchStateQuery(input, contract)
+	var state string
+	err := tx.WithContext(ctx).Raw(query, parameters...).Scan(&state).Error
+	return state, err
+}
+
+// recallEvidenceSearchStateQuery reports failed, then pending, then current
+// with two EXISTS checks over the eligible Evidence documents.
+func recallEvidenceSearchStateQuery(input RecallEvidenceInput, contract *ActiveSearchContract) (string, []any) {
 	filter, args := recallEvidenceEligibility(input, "fragment", true)
 	exists := func(state string) string {
 		return `EXISTS (SELECT 1 FROM search_documents AS document JOIN evidence_fragments AS fragment
@@ -167,10 +176,8 @@ func recallEvidenceSearchState(ctx context.Context, tx *gorm.DB, input RecallEvi
 		parameters = append(parameters, input.TeamID, contract.EmbeddingContractID)
 		parameters = append(parameters, args...)
 	}
-	var state string
-	err := tx.WithContext(ctx).Raw(`SELECT CASE WHEN `+exists("failed")+` THEN 'failed'
-        WHEN `+exists("pending")+` THEN 'pending' ELSE 'current' END`, parameters...).Scan(&state).Error
-	return state, err
+	return `SELECT CASE WHEN ` + exists("failed") + ` THEN 'failed'
+        WHEN ` + exists("pending") + ` THEN 'pending' ELSE 'current' END`, parameters
 }
 
 func searchRecallFullText(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, limit int) ([]SearchHit, error) {

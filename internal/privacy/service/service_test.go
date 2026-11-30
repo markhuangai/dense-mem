@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -1018,4 +1021,77 @@ func TestPrivateMemoryErasureLockTimeoutReleasesWithCode(t *testing.T) {
 	require.Equal(t, "lock_timeout", timedOut[0].attrs["error_code"])
 	requireRunAttrs(t, timedOut[0], repo.claim.ID)
 	require.Empty(t, logger.find("private memory erasure failed"))
+}
+
+type erasureEventSink struct {
+	mu      sync.Mutex
+	records []observability.LogRecord
+}
+
+func (s *erasureEventSink) WriteLog(_ context.Context, record observability.LogRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, record)
+	return nil
+}
+
+// TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree runs the
+// erasure progress, lease and lock-timeout events through the real root logger
+// at INFO with an attached sink: each reaches the console as JSON and the sink,
+// DEBUG is filtered, configured credentials are protected, and no event carries
+// a space, team, owner or content field.
+func TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree(t *testing.T) {
+	const secret = "synthetic-erasure-credential"
+	var console bytes.Buffer
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(secret), &console)
+	sink := &erasureEventSink{}
+	require.NoError(t, root.AttachSink(sink))
+	repo := &privateMemoryRepositoryStub{}
+	kind := domain.MemorySpacePrivate
+	repo.claim = &domain.PrivateMemoryErasureOperation{ID: uuid.New(), WorkerID: "worker-a", Fence: 3, AttemptCount: 1, SpaceKind: &kind}
+	renewed := make(chan struct{})
+	var once sync.Once
+	repo.renewFunc = func(context.Context) error {
+		once.Do(func() { close(renewed) })
+		return nil
+	}
+	repo.executeFunc = func(_ context.Context, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
+		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepHoldCheck, DestinationCount: 1})
+		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "lineage", Table: "evidence_fragments", Rows: 2})
+		<-renewed
+		return nil, fmt.Errorf("private memory execute erasure %s: %w", secret, privacycontract.ErrPrivateMemoryLockTimeout)
+	}
+	svc := NewPrivateMemoryService(PrivateMemoryServiceConfig{Repository: repo, Logger: root, WorkerID: "worker-a", WorkerLease: 30 * time.Millisecond})
+	root.Debug("private_memory_debug_probe")
+	_, completed := svc.processOne(context.Background())
+	require.False(t, completed)
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	persisted := map[string]observability.LogRecord{}
+	for _, record := range sink.records {
+		require.NotEqual(t, "DEBUG", record.Severity, "DEBUG must be filtered at INFO")
+		persisted[record.Message] = record
+	}
+	for message, severity := range map[string]string{
+		"private_memory_erasure_hold_check":    "INFO",
+		"private_memory_erasure_table_purged":  "INFO",
+		"private_memory_erasure_lease_renewed": "INFO",
+		"private_memory_erasure_lock_timeout":  "WARN",
+	} {
+		record, ok := persisted[message]
+		require.True(t, ok, "%s must reach the sink", message)
+		require.Equal(t, severity, record.Severity, message)
+		require.Equal(t, repo.claim.ID.String(), record.Attrs["operation_id"], message)
+		for _, key := range []string{"space_id", "team_id", "owner_id", "profile_id", "content", "source_summary"} {
+			require.NotContains(t, record.Attrs, key, message)
+		}
+		require.Contains(t, console.String(), `"msg":"`+message+`"`)
+	}
+	require.NotContains(t, console.String(), "private_memory_debug_probe")
+	require.NotContains(t, console.String(), secret)
+	for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(line, &fields), "console output must be JSON")
+	}
 }

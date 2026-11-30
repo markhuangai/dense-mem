@@ -223,14 +223,17 @@ func TestOperationalTelemetryCollectorCachesFailure(t *testing.T) {
 	reader := operationalTelemetryReaderFunc(func(context.Context) (operationscontract.OperationalTelemetrySnapshot, error) {
 		calls.Add(1)
 		if failing.Load() {
-			return operationscontract.OperationalTelemetrySnapshot{}, errors.New("ledger unavailable")
+			return operationscontract.OperationalTelemetrySnapshot{}, errors.New("ledger unavailable for synthetic-ledger-credential")
 		}
 		return operationscontract.OperationalTelemetrySnapshot{
 			RememberAttempts: []operationscontract.WindowedTelemetryCount{{Window: "1h", Kind: "completed", Count: 3}},
 		}, nil
 	})
 	var console bytes.Buffer
-	collector := NewOperationalTelemetryCollector(reader, NewConsoleWithProtector(slog.LevelDebug, NewCredentialProtector(), &console))
+	root := NewConsoleWithProtector(slog.LevelInfo, NewCredentialProtector("synthetic-ledger-credential"), &console)
+	sink := &collectorEventSink{}
+	require.NoError(t, root.AttachSink(sink))
+	collector := NewOperationalTelemetryCollector(reader, root)
 	registry := prometheus.NewRegistry()
 	require.NoError(t, registry.Register(collector))
 	success := func() float64 {
@@ -257,6 +260,7 @@ func TestOperationalTelemetryCollectorCachesFailure(t *testing.T) {
 	require.Equal(t, int32(1), calls.Load(), "a failure is cached for the same interval as a success")
 	require.Equal(t, 1, events("operational_ledger_collection_failed"))
 	require.Contains(t, console.String(), "ledger unavailable")
+	require.NotContains(t, console.String(), "synthetic-ledger-credential")
 	require.Contains(t, console.String(), `"cached_until":`)
 
 	expire()
@@ -272,4 +276,17 @@ func TestOperationalTelemetryCollectorCachesFailure(t *testing.T) {
 	require.Equal(t, 1.0, success())
 	require.Equal(t, 1, events("operational_ledger_collection_recovered"))
 	require.Equal(t, 1, events("operational_ledger_collection_failed"))
+	severities := map[string]string{}
+	for _, record := range sink.records {
+		severities[record.Message] = record.Severity
+	}
+	require.Equal(t, map[string]string{"operational_ledger_collection_failed": "WARN", "operational_ledger_collection_recovered": "INFO"}, severities,
+		"both state changes must reach the sink at their levels")
+}
+
+type collectorEventSink struct{ records []LogRecord }
+
+func (s *collectorEventSink) WriteLog(_ context.Context, record LogRecord) error {
+	s.records = append(s.records, record)
+	return nil
 }

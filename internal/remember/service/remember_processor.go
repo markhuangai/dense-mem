@@ -245,6 +245,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		observability.RecordLogicalRecovery(p.metrics, "remember", "attempted")
 	} else if lookupErr != nil && !errors.Is(lookupErr, repository.ErrRememberAttemptNotFound) {
 		if errors.Is(lookupErr, domain.ErrMemoryWriteDenied) || errors.Is(lookupErr, domain.ErrMemoryOperationErased) {
+			p.logRememberAuthorizationDenied(ctx, input, "pre_provider", lookupErr)
 			return nil, lookupErr
 		}
 		return fail(lookupErr, "commit")
@@ -323,6 +324,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		return replay, replayErr
 	}
 	if errors.Is(err, domain.ErrMemoryWriteDenied) || errors.Is(err, domain.ErrMemoryOperationErased) {
+		p.logRememberAuthorizationDenied(ctx, input, "commit", err)
 		return nil, err
 	}
 	if err != nil {
@@ -641,6 +643,31 @@ func (p *rememberSynchronousProcessor) logRememberFailure(
 		return
 	}
 	p.logger.Error("remember_processing_failed", errors.New("[diagnostic unavailable]"), attrs...)
+}
+
+// logRememberAuthorizationDenied reports a Remember write refused by memory
+// authorization before provider work or at commit, for example after a
+// credential was revoked or its private space erased mid-request.
+func (p *rememberSynchronousProcessor) logRememberAuthorizationDenied(ctx context.Context, input RememberProcessRequest, phase string, err error) {
+	if p == nil || p.logger == nil {
+		return
+	}
+	reason := "write_denied"
+	if errors.Is(err, domain.ErrMemoryOperationErased) {
+		reason = "operation_erased"
+	}
+	attrs := []observability.LogAttr{
+		observability.String("authorization_phase", phase),
+		observability.String("team_id", input.TeamID),
+		observability.String("profile_id", input.OwnerProfileID),
+		observability.String("space_kind", string(input.SpaceKind)),
+		observability.String("reason", reason),
+	}
+	if contextual, ok := p.logger.(observability.ContextLogProvider); ok {
+		contextual.LogContext(ctx, slog.LevelWarn, "remember_authorization_denied", attrs...)
+		return
+	}
+	p.logger.Warn("remember_authorization_denied", attrs...)
 }
 
 func clampAssessorTurns(value int) int {

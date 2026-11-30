@@ -790,6 +790,25 @@ func TestTopicPolicyScopeEvaluatesOncePerStatement(t *testing.T) {
 						return false
 					}), "%s must not call space helpers per row: %+v", query, plan)
 				}
+				// Form P keys each row on its own space with one uncorrelated
+				// memory_spaces subquery, which runs as a hashed subplan.
+				query := `SELECT outcome.operation_id FROM topic_assignment_outcomes AS outcome`
+				plan := explainTopicStatement(t, tx, topicSQLStatement{query: query})
+				// PostgreSQL 18 marks the hashing where the filter references the subplan.
+				require.True(t, plan.any(func(node topicExplainNode) bool {
+					return node.Relation == "topic_assignment_outcomes" && strings.Contains(node.Filter, "hashed SubPlan")
+				}), "%s must evaluate its Form P space check as a hashed subplan: %+v", query, plan)
+				require.False(t, plan.any(func(node topicExplainNode) bool {
+					return node.Relation == "memory_spaces" && node.ActualLoops > 1
+				}), "%s must read memory_spaces once per statement: %+v", query, plan)
+				require.False(t, plan.any(func(node topicExplainNode) bool {
+					for _, helper := range helpers {
+						if strings.Contains(node.Filter, helper) {
+							return true
+						}
+					}
+					return false
+				}), "%s must not call space helpers per row: %+v", query, plan)
 				return nil
 			}))
 		})

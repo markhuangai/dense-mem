@@ -143,6 +143,7 @@ type maintenancePreparationRepository struct {
 	contract.MaintenanceRepository
 	turn         contract.MaintenanceTurn
 	noTurn       bool
+	refusal      string
 	discoveryErr error
 	batchErr     error
 }
@@ -166,7 +167,10 @@ func (repository *maintenancePreparationRepository) DiscoverMaintenance(context.
 	return contract.MaintenanceDiscoveryResult{}, repository.discoveryErr
 }
 
-func (repository *maintenancePreparationRepository) ClaimMaintenanceBatch(context.Context, contract.MaintenanceTurn, string, time.Time) (*contract.MaintenanceClaim, error) {
+func (repository *maintenancePreparationRepository) ClaimMaintenanceBatch(ctx context.Context, _ contract.MaintenanceTurn, _ string, _ time.Time) (*contract.MaintenanceClaim, error) {
+	if repository.refusal != "" {
+		contract.RecordMaintenanceRefusal(ctx, "assignment", repository.refusal)
+	}
 	return nil, repository.batchErr
 }
 
@@ -369,4 +373,54 @@ func TestTopicFailurePayloadPacksChunksWithinRecordBudget(t *testing.T) {
 	require.Greater(t, unpacked, 10)
 	require.Less(t, len(bodies["request"]), unpacked/3, "consecutive chunks must be packed into fewer records")
 	require.Len(t, bodies["response"], 1)
+}
+
+// TestTopicMaintenanceEventsReachConsoleAndSink runs the lock-wait, tick and
+// preparation admission events through the real root logger at INFO with an
+// attached sink: each reaches the console as JSON and the sink, DEBUG is
+// filtered, and configured credentials are protected.
+func TestTopicMaintenanceEventsReachConsoleAndSink(t *testing.T) {
+	const secret = "synthetic-topic-credential"
+	var console bytes.Buffer
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(secret), &console)
+	sink := &captureLogSink{}
+	require.NoError(t, root.AttachSink(sink))
+	logger := root.Slog()
+	logger.Debug("topic_maintenance_debug_probe")
+
+	MaintenanceLockWaits(logger)(t.Context(), contract.LockWait{Lock: "team", Phase: "phase " + secret, Stage: "assignment",
+		TeamID: uuid.NewString(), RunID: uuid.NewString(), BatchID: uuid.NewString(), Wait: 2 * time.Second})
+	turn := contract.MaintenanceTurn{RunID: uuid.NewString(), TeamID: uuid.NewString()}
+	repository := &maintenancePreparationRepository{turn: turn, refusal: contract.MaintenanceTeamLocked}
+	service := NewMaintenanceService(MaintenanceDependencies{
+		Repository: repository, Config: testAssignmentSettings{Enabled: true, ContextWindowTokens: 500000, MaxConcurrency: 1},
+		DefaultModel: "fixture-model", Logger: logger,
+		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *Service {
+			return NewService(nil, assessment.NewProvider(nil, model, assessor.DefaultSemanticAssessmentLimits(), int(contextWindowTokens)))
+		},
+	})
+	NewMaintenanceScheduler(service, logger).run(t.Context())
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	persisted := map[string]observability.LogRecord{}
+	for _, record := range sink.records {
+		require.NotEqual(t, "DEBUG", record.Severity, "DEBUG must be filtered at INFO")
+		persisted[record.Message] = record
+	}
+	for _, message := range []string{"topic maintenance lock wait", "topic maintenance tick", "topic maintenance preparation"} {
+		record, ok := persisted[message]
+		require.True(t, ok, "%s must reach the sink", message)
+		require.Equal(t, "INFO", record.Severity, message)
+		require.Contains(t, console.String(), `"msg":"`+message+`"`)
+	}
+	require.Equal(t, "team", persisted["topic maintenance lock wait"].Attrs["lock"])
+	require.Equal(t, contract.MaintenanceTeamLocked, persisted["topic maintenance preparation"].Attrs["admission"])
+	require.Equal(t, "assignment", persisted["topic maintenance preparation"].Attrs["stage"])
+	require.NotContains(t, console.String(), "topic_maintenance_debug_probe")
+	require.NotContains(t, console.String(), secret)
+	for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(line, &fields), "console output must be JSON")
+	}
 }

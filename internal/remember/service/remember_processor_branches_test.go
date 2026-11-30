@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	remembercontract "github.com/markhuangai/dense-mem/internal/remember/contract"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/stretchr/testify/require"
 )
@@ -973,4 +975,45 @@ func TestRememberInvocationLoggingDistinguishesRetentionDegradation(t *testing.T
 
 func processorEmbeddingFence(model string) semanticwrite.Fence {
 	return semanticwrite.Fence{Model: model, Dimensions: 2, EmbeddingContractID: "contract", SearchGenerationID: "generation", SearchGenerationVersion: 1}
+}
+
+// TestRememberAuthorizationDenialIsLoggedAtBothPhases checks the WARN for a
+// write refused before provider work and at commit against the real root
+// logger at INFO with an attached sink.
+func TestRememberAuthorizationDenialIsLoggedAtBothPhases(t *testing.T) {
+	teamID, ownerID := uuid.NewString(), uuid.NewString()
+	input := RememberProcessRequest{TeamID: teamID, OwnerProfileID: ownerID, SpaceKind: domain.MemorySpacePrivate, IdempotencyKey: "key", RequestHash: "hash",
+		Evidence: []EvidenceInput{{Content: "Exact Evidence.", ForceInsert: true}}}
+	for _, test := range []struct {
+		phase, reason string
+		ledger        remembercontract.Persistence
+		cause         error
+	}{
+		{"pre_provider", "write_denied", &rememberFailureLedgerStub{loadErr: domain.ErrMemoryWriteDenied}, domain.ErrMemoryWriteDenied},
+		{"commit", "operation_erased", &rememberPipelineLedgerStub{rememberFailureLedgerStub: &rememberFailureLedgerStub{}, commitErr: domain.ErrMemoryOperationErased}, domain.ErrMemoryOperationErased},
+	} {
+		t.Run(test.phase, func(t *testing.T) {
+			var console strings.Builder
+			root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
+			sink := &requestPayloadSink{}
+			require.NoError(t, root.AttachSink(sink))
+			processor := &rememberSynchronousProcessor{ledger: test.ledger, provider: &processorAssessmentProviderStub{}, logger: root}
+			_, err := processor.ProcessRemember(context.Background(), input)
+			require.ErrorIs(t, err, test.cause)
+
+			var denials []observability.LogRecord
+			for _, record := range sink.records {
+				if record.Message == "remember_authorization_denied" {
+					denials = append(denials, record)
+				}
+				require.NotEqual(t, "DEBUG", record.Severity, "DEBUG must be filtered at INFO")
+			}
+			require.Len(t, denials, 1)
+			require.Equal(t, "WARN", denials[0].Severity)
+			for key, value := range map[string]string{"authorization_phase": test.phase, "team_id": teamID, "profile_id": ownerID, "space_kind": "private", "reason": test.reason} {
+				require.Equal(t, value, denials[0].Attrs[key], key)
+			}
+			require.Equal(t, 1, strings.Count(console.String(), `"msg":"remember_authorization_denied"`))
+		})
+	}
 }

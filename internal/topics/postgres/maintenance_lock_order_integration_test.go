@@ -405,3 +405,61 @@ func TestConsolidationLeaseRenewalScopedRows(t *testing.T) {
 	require.Equal(t, "consolidation", claim.Kind)
 	assertScopedLeaseWrites(t, f, claim, "topic_embeddings", "consolidation_batch_id", "consolidation_lease_until")
 }
+
+// TestTopicMaintenanceFailedCommunityFinalizationRacesEmbeddingCompletion
+// pauses a failed community finalization, which takes no team lock, on its
+// community work row while an embedding batch for Topics without a vector
+// runs on a second turn of the same team at team concurrency 2. Once released,
+// both commit; neither may deadlock against the other.
+func TestTopicMaintenanceFailedCommunityFinalizationRacesEmbeddingCompletion(t *testing.T) {
+	f := newOrganizationFixture(t)
+	ctx := t.Context()
+	_, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(ctx, searchmaintenance.EnsureActiveSearchContractInput{Model: "fixture-embedding", Dimensions: 3})
+	require.NoError(t, err)
+	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("community-embedding-race", 0,
+		topic.Change{Record: testTopic("race-community-first")}, topic.Change{Record: testTopic("race-community-second")}))
+	require.NoError(t, err)
+	window := maintenanceWindow(t, f, concurrencyConfig(t, f, 2, 2))
+	communityTurn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now().UTC(), 3*time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, communityTurn)
+	input, claim, err := f.store.ClaimCommunity(ctx, *communityTurn, window.ID, time.Now().UTC())
+	require.NoError(t, err)
+	require.NotNil(t, input)
+	require.NotNil(t, claim)
+	embeddingTurn, err := f.store.ClaimMaintenanceTurn(topic.WithTopicEmbeddingStage(ctx), window.ID, time.Now().UTC(), 3*time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, embeddingTurn)
+	require.Equal(t, claim.TeamID, embeddingTurn.TeamID)
+	batch, err := f.store.ReadTopicEmbeddingBatch(ctx, *embeddingTurn)
+	require.NoError(t, err)
+	require.NotNil(t, batch, "the published Topics have no vector yet")
+	result := semantic.Result{Fence: batch.Fence, Model: batch.Fence.Model}
+	for _, item := range batch.Topics {
+		result.Embeddings = append(result.Embeddings, semantic.Embedding{DocumentHash: fmt.Sprintf("%s@%d", item.ID, item.Version), Vector: []float32{0, 1, 0}})
+	}
+
+	release := holdTopicLock(t, f.admin, `SELECT 1 FROM topic_maintenance_community_work WHERE team_id=?::uuid AND topic_id=?::uuid FOR UPDATE`,
+		claim.TeamID, input.Topic.ID)
+	defer release()
+	finalized := make(chan error, 1)
+	go func() {
+		finalized <- f.store.CompleteCommunity(ctx, *claim, *input, topic.CommunityOutcome{
+			InputHash: "sha256:race-failed", Method: "generation", Status: "failed"}, "provider_unavailable", time.Now().UTC())
+	}()
+	waitForTopicLockWaiters(t, f.admin, 1)
+	embedded := make(chan error, 1)
+	go func() {
+		_, err := f.store.CompleteTopicEmbeddingBatch(ctx, *embeddingTurn, *batch, result)
+		embedded <- err
+	}()
+	// The embedding may queue behind the paused finalization; once released,
+	// both must commit, and a lock cycle would surface here as 40P01.
+	time.Sleep(time.Second)
+	release()
+	require.NoError(t, <-finalized)
+	require.NoError(t, <-embedded)
+	var status string
+	require.NoError(t, f.admin.Raw(`SELECT status FROM topic_maintenance_batches WHERE batch_id=?::uuid`, claim.ID).Row().Scan(&status))
+	require.Equal(t, "completed", status)
+}

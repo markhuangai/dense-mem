@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"testing"
@@ -15,6 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	gormpostgres "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+
+	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
 const (
@@ -434,6 +441,7 @@ func TestStatementScopedSpacePoliciesPreserveVisibility(t *testing.T) {
 		}
 		run(t, createSpacePolicyProbeRole(t, ctx, db, "space_policy_probe"), true)
 	})
+	assertRLSDenialDiagnostics(t, ctx, db, createSpacePolicyProbeRole(t, ctx, db, "space_denial_probe"), fixture)
 }
 
 func TestStatementScopedSpacePoliciesDownRestoresCatalog(t *testing.T) {
@@ -497,4 +505,43 @@ func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	}))
 	require.Zero(t, visible(readCommitted), "a committed generation bump must hide stale rows from the next statement")
 	require.Equal(t, 1, visible(repeatableRead), "a repeatable-read snapshot must keep its generation")
+}
+
+// assertRLSDenialDiagnostics runs one adverse cell, a profile-mode insert of
+// another owner's Remember attempt as a NOBYPASSRLS role, through GORM and the
+// real root logger at INFO, and checks the structured denial fields.
+func assertRLSDenialDiagnostics(t *testing.T, ctx context.Context, db *sql.DB, role string, fixture spacePolicyFixture) {
+	t.Helper()
+	var console strings.Builder
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
+	sink := &recordingPostgresLogSink{}
+	require.NoError(t, root.AttachSink(sink))
+	gdb, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: db}), &gorm.Config{Logger: newGORMLoggerWithRoot(root, time.Minute)})
+	require.NoError(t, err)
+	var generation int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT generation FROM memory_spaces WHERE id = $1::uuid`, fixture.privateA2).Scan(&generation))
+	spaceCtx := requestctx.WithAllowedSpaces(ctx, []domain.MemorySpaceAccess{{ID: uuid.MustParse(fixture.sharedA)}, {ID: uuid.MustParse(fixture.privateA1)}})
+	err = NewRLS().WithTeamProfileTx(spaceCtx, gdb, fixture.teamA, fixture.profileA1, func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL ROLE " + role).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO remember_attempts (team_id, attempt_id, owner_profile_id, space_id, space_generation, idempotency_key,
+			request_hash, contract_version, submission_kind, outcome)
+			VALUES (?::uuid, ?::uuid, ?::uuid, ?::uuid, ?, ?, 'denial-hash', ?, 'remember', 'failed')`,
+			fixture.teamA, uuid.NewString(), fixture.profileA2, fixture.privateA2, generation, "denial-"+uuid.NewString(), domain.ContractVersion).Error
+	})
+	require.Error(t, err, "profile A1 must not write a Remember attempt owned by A2")
+	var denial *observability.LogRecord
+	for index := range sink.records {
+		if sink.records[index].Message == "postgres query" && sink.records[index].Attrs["db_sqlstate"] != nil {
+			denial = &sink.records[index]
+		}
+	}
+	require.NotNil(t, denial, "the denial must be persisted with its SQLSTATE")
+	require.Equal(t, "ERROR", denial.Severity)
+	require.Contains(t, []any{"42501", "P0001"}, denial.Attrs["db_sqlstate"])
+	require.Equal(t, "remember_attempts", denial.Attrs["table"])
+	require.Equal(t, fixture.teamA, denial.Attrs["team_id"])
+	require.EqualValues(t, 2, denial.Attrs["allowed_space_count"])
+	require.Contains(t, console.String(), `"db_sqlstate":"`)
 }

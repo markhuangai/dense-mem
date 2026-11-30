@@ -44,6 +44,7 @@ func (r *RLS) WithTeamTx(ctx context.Context, db *gorm.DB, teamID string, fn fun
 	if err := validateRLSTeam("team", teamID); err != nil {
 		return err
 	}
+	ctx = withRLSScope(ctx, teamID)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		setupCtx, setup := observability.StartReadStage(ctx, "", observability.ReadStageTransactionSetup)
 		setupTx := tx
@@ -66,6 +67,7 @@ func (r *RLS) WithTeamProfileTx(ctx context.Context, db *gorm.DB, teamID string,
 	if err := validateRLSTeam("profile", teamID); err != nil {
 		return err
 	}
+	ctx = withRLSScope(ctx, teamID)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := setRLSContext(tx, profileRLSSettings(ctx, teamID, profileID)...); err != nil {
 			return err
@@ -138,6 +140,7 @@ func (r *RLS) WithTeamReadOnlyRepeatableTx(ctx context.Context, db *gorm.DB, tea
 	if err := validateRLSTeam("team", teamID); err != nil {
 		return err
 	}
+	ctx = withRLSScope(ctx, teamID)
 	return r.withReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		if err := setRLSContext(tx, teamRLSSettings(ctx, teamID)...); err != nil {
 			return err
@@ -152,6 +155,7 @@ func (r *RLS) WithTeamProfileReadOnlyRepeatableTx(ctx context.Context, db *gorm.
 	if err := validateRLSTeam("profile", teamID); err != nil {
 		return err
 	}
+	ctx = withRLSScope(ctx, teamID)
 	return r.withReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		if err := setRLSContext(tx, profileRLSSettings(ctx, teamID, profileID)...); err != nil {
 			return err
@@ -182,6 +186,32 @@ func validateRLSTeam(mode, teamID string) error {
 		return fmt.Errorf("%w: mode=%s reason=missing_team", ErrInvalidRLSTeam, mode)
 	}
 	return nil
+}
+
+type rlsScopeKey struct{}
+
+// rlsScope is the team and authorized-space count of a team or profile
+// transaction, carried in its context for RLS denial diagnostics.
+type rlsScope struct {
+	teamID        string
+	allowedSpaces int
+}
+
+func withRLSScope(ctx context.Context, teamID string) context.Context {
+	allowed, _ := allowedSpaceSettings(ctx)
+	count := 0
+	if allowed != "" {
+		count = strings.Count(allowed, ",") + 1
+	}
+	return context.WithValue(ctx, rlsScopeKey{}, rlsScope{teamID: teamID, allowedSpaces: count})
+}
+
+func rlsScopeFromContext(ctx context.Context) (rlsScope, bool) {
+	if ctx == nil {
+		return rlsScope{}, false
+	}
+	scope, ok := ctx.Value(rlsScopeKey{}).(rlsScope)
+	return scope, ok
 }
 
 type rlsSetting struct {

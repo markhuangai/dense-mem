@@ -780,6 +780,13 @@
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
+      "id": "repository/TestTopicMaintenanceFailedCommunityFinalizationRacesEmbeddingCompletion",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicMaintenanceFailedCommunityFinalizationRacesEmbeddingCompletion$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
       "id": "repository/TestTopicMaintenanceWindowFastPathTakesNoStateLock",
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceWindowFastPathTakesNoStateLock$",
