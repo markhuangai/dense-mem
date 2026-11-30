@@ -301,7 +301,6 @@ func RunActiveServer(
 		SessionRepository:    sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
 		RememberPersistence:  knowledgeStore,
 		TraceStore:           traceStore,
-		MemoryPackReader:     traceStore,
 		Search:               searchRepo,
 		RecallSearch:         recallStore,
 		RecallFeedbackEvents: recallFeedbackEventRepo,
@@ -327,7 +326,6 @@ func RunActiveServer(
 	recallSvc := applications.Recall
 	lifecycleSvc := applications.Lifecycle
 	contextSvc := applications.Context
-	memoryPackSvc := applications.MemoryPack
 	recallFeedbackEventService := applications.RecallFeedback
 
 	toolRegistry, err := registry.BuildActive(registry.Dependencies{
@@ -336,12 +334,11 @@ func RunActiveServer(
 			RecallFeedbackConfig: appConfigService,
 			RecallFeedbackEvents: recallFeedbackEventService,
 		},
-		RememberBindings:   registry.RememberBindings{Service: rememberSvc},
-		SessionBindings:    registry.SessionBindings{Service: applications.Session},
-		RecallBindings:     registry.RecallBindings{Service: recallSvc},
-		LifecycleBindings:  registry.LifecycleBindings{Service: lifecycleSvc},
-		TraceBindings:      registry.TraceBindings{Service: contextSvc},
-		MemoryPackBindings: registry.MemoryPackBindings{Service: memoryPackSvc},
+		RememberBindings:  registry.RememberBindings{Service: rememberSvc},
+		SessionBindings:   registry.SessionBindings{Service: applications.Session},
+		RecallBindings:    registry.RecallBindings{Service: recallSvc},
+		LifecycleBindings: registry.LifecycleBindings{Service: lifecycleSvc},
+		TraceBindings:     registry.TraceBindings{Service: contextSvc},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to build active tool registry: %w", err)

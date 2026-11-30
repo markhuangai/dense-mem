@@ -545,7 +545,7 @@ func TestDatabaseCaseFragmentsPreserveInventoryAndWave6Partition(t *testing.T) {
 	if capabilities["operations"] < 1 || capabilities["repository"] < 1 {
 		t.Fatalf("baseline capabilities lost: %+v", capabilities)
 	}
-	for _, capability := range []string{"access", "operations", "remember", "search", "lifecycle", "memorypack"} {
+	for _, capability := range []string{"access", "operations", "remember", "search", "lifecycle"} {
 		path := filepath.Join(root, "scripts", "e2e-db-cases", capability+".json")
 		contents, err := os.ReadFile(path)
 		if err != nil {
@@ -558,7 +558,7 @@ func TestDatabaseCaseFragmentsPreserveInventoryAndWave6Partition(t *testing.T) {
 		if fragment.Capability != capability {
 			t.Fatalf("fragment %s declares capability %q", capability, fragment.Capability)
 		}
-		reserved := capability == "lifecycle" || capability == "memorypack"
+		reserved := capability == "lifecycle"
 		if !reserved && len(fragment.Cases) == 0 {
 			t.Fatalf("wave 6 fragment %s is unexpectedly empty", capability)
 		}

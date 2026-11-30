@@ -160,7 +160,7 @@ func TestActionableErrorHelpersExposeBoundedRecoveryActions(t *testing.T) {
 		require.Contains(t, actionableTimeoutRemediation(tool), "same idempotency key")
 		require.Contains(t, actionableTransientRemediation(tool), "same idempotency key")
 	}
-	for _, tool := range []string{ToolRecallMemory, ToolTraceMemory, ToolExportMemoryPack} {
+	for _, tool := range []string{ToolRecallMemory, ToolTraceMemory} {
 		require.True(t, actionableToolIsRead(tool), tool)
 		require.Contains(t, actionableTimeoutRemediation(tool), "read request")
 		require.Contains(t, actionableTransientRemediation(tool), "read request")

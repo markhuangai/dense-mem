@@ -213,7 +213,7 @@ func appendSDKApplicationRefs(attrs []slog.Attr, value any) []slog.Attr {
 }
 
 // NewSDKHTTPHandler creates a stateless official-SDK transport backed by the
-// request-scoped registry, authorization, and prompt catalog.
+// request-scoped registry and authorization,.
 func (s *Server) NewSDKHTTPHandler(jsonResponse bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if _, prepared := req.Context().Value(sdkEnvelopeContextKey{}).(*sdkEnvelope); !prepared {
@@ -458,9 +458,6 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 	capabilities := &sdkmcp.ServerCapabilities{
 		Tools: &sdkmcp.ToolCapabilities{},
 	}
-	if len(s.prompts.List()) > 0 {
-		capabilities.Prompts = &sdkmcp.PromptCapabilities{}
-	}
 	implementation := &sdkmcp.Implementation{
 		Name:        s.serverName(),
 		Version:     ServerVersion,
@@ -492,41 +489,6 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 			InputSchema:  inputSchema,
 			OutputSchema: tool.OutputSchema,
 		}, s.sdkToolHandler(tool.Name))
-	}
-
-	for _, prompt := range s.prompts.List() {
-		prompt := prompt
-		arguments := make([]*sdkmcp.PromptArgument, 0, len(prompt.Arguments))
-		for _, argument := range prompt.Arguments {
-			argument := argument
-			arguments = append(arguments, &sdkmcp.PromptArgument{
-				Name:        argument.Name,
-				Description: argument.Description,
-				Required:    argument.Required,
-			})
-		}
-		server.AddPrompt(&sdkmcp.Prompt{
-			Name:        prompt.Name,
-			Title:       prompt.Title,
-			Description: prompt.Description,
-			Arguments:   arguments,
-		}, func(ctx context.Context, req *sdkmcp.GetPromptRequest) (*sdkmcp.GetPromptResult, error) {
-			args := map[string]string{}
-			if req != nil && req.Params != nil {
-				args = req.Params.Arguments
-			}
-			_, rendered, err := s.prompts.Render(prompt.Name, args)
-			if err != nil {
-				return nil, &sdkjsonrpc.Error{Code: errCodeInvalidParams, Message: boundedRPCText(err.Error())}
-			}
-			return &sdkmcp.GetPromptResult{
-				Description: prompt.Description,
-				Messages: []*sdkmcp.PromptMessage{{
-					Role:    sdkmcp.Role("user"),
-					Content: &sdkmcp.TextContent{Text: rendered},
-				}},
-			}, nil
-		})
 	}
 	return server
 }

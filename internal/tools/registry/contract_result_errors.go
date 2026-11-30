@@ -15,7 +15,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	traceapp "github.com/markhuangai/dense-mem/internal/trace"
@@ -65,7 +64,7 @@ func ActionableErrorData(ctx context.Context, tool string, err error) map[string
 		code, reasonCode, message, retryable, nextAction, remediation = domain.ErrorProviderUnavailable, "request_timeout", "The "+tool+" operation exceeded its bounded deadline.", true, actionRetrySameRequest, actionableTimeoutRemediation(tool)
 	case errors.Is(err, ErrToolUnavailable):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorDegraded, "tool_unavailable", "The "+tool+" operation is not available on this server.", actionContactOperator, "Contact an operator to enable the required server capability, then retry."
-	case errors.Is(err, rememberapp.ErrRememberAuthContext), errors.Is(err, lifecycle.ErrLifecycleAuthContext), errors.Is(err, traceapp.ErrTraceAuthContext), errors.Is(err, memorypack.ErrMemoryPackAuthContext):
+	case errors.Is(err, rememberapp.ErrRememberAuthContext), errors.Is(err, lifecycle.ErrLifecycleAuthContext), errors.Is(err, traceapp.ErrTraceAuthContext):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorUnauthorizedScope, "authenticated_context_required", "Dense-Mem could not authorize the "+tool+" operation.", actionAuthorization, "Authenticate with a credential that has access to this tool and retry."
 	case errors.Is(err, tracecontract.ErrEvidenceNotFound), errors.Is(err, traceapp.ErrTraceEvidenceNotFound):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "reference_not_found", "The reference supplied to "+tool+" was not found or is no longer available.", actionRefreshState, "Refresh authorized state, then retry with a current reference."
@@ -258,7 +257,7 @@ func actionableToolRequiresIdempotency(tool string) bool {
 
 func actionableToolIsRead(tool string) bool {
 	switch strings.TrimSpace(tool) {
-	case ToolRecallMemory, ToolTraceMemory, ToolExportMemoryPack:
+	case ToolRecallMemory, ToolTraceMemory:
 		return true
 	default:
 		return false

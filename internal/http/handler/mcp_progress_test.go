@@ -209,7 +209,7 @@ func TestMCPHandlerProgressIsRequestLocalAcrossTools(t *testing.T) {
 		}()
 	}
 	workers.Wait()
-	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
+	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
 		response := progressHTTPCall(t, server.URL, "2025-11-25", "text/event-stream", "9007199254740993", name, "1")
 		frames := decodeProgressFrames(t, response.Body)
 		require.NoError(t, response.Body.Close())
@@ -264,7 +264,7 @@ func TestMCPHandlerRememberProgressUsesProtectedLeveledLogging(t *testing.T) {
 }
 
 func TestMCPHandlerToolProgressStalledReaderIsBounded(t *testing.T) {
-	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
+	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
 		t.Run(name, func(t *testing.T) {
 			done := make(chan struct{})
 			server := newProgressHTTPServer(t, nil, func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
@@ -351,7 +351,7 @@ func (progressFeedbackConfig) RecallFeedbackRuntimeConfig(context.Context) (doma
 func newProgressHTTPServer(t *testing.T, logger *observability.Logger, invoke registry.ToolInvoker, wrappers ...func(http.Handler) http.Handler) *progressHTTPServer {
 	t.Helper()
 	reg := registry.New()
-	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
+	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
 		require.NoError(t, reg.Register(registry.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Invoke: invoke,
 			Available: func(context.Context) bool { return true }}))
 	}

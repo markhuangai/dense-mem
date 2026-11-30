@@ -34,7 +34,7 @@ def wire_server():
                 outputSchema={"type": "object"},
             )
             for name in (
-                "remember", "ingest_session", "recall_memory", "trace_memory", "export_memory_pack"
+                "remember", "ingest_session", "recall_memory", "trace_memory"
             )
         ]
 

@@ -735,14 +735,9 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
   `, "historical-evidence-handles-fixture").trim().split(/\r?\n/);
   expect(JSON.stringify(fixture) === JSON.stringify([alias, alias, alias, mapping]), "historical fixtures must create every intended row");
 
-  const exportArgs = { name: label, evidence_ids: [canonical, alias] };
-  const pack = await mcpSuccessWithKey(owner.apiKey, "export_memory_pack", exportArgs);
-  const artifact = JSON.parse(pack.artifact_json);
-  expect(artifact.evidence.length === 1 && artifact.evidence[0].evidence_id === canonical, "authorized aliases must export one canonical Evidence item");
-  expect(artifact.evidence[0].occurrences.length === 2, "canonical export must retain both historical occurrences");
+  const aliasTrace = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias });
+  expect(aliasTrace.evidence.evidence_id === canonical && aliasTrace.occurrences.length === 2, "an authorized alias must resolve to one canonical Evidence item with both historical occurrences");
   for (const [name, actor] of [["B", peer], ["C", foreign]]) {
-    const deniedExport = await rawRPCWithKey(actor.apiKey, "tools/call", { name: "export_memory_pack", arguments: exportArgs });
-    expect(deniedExport.result?.isError === true && !JSON.stringify(deniedExport.result).includes(canonical), `${name} must not export another owner's canonical or alias IDs`);
     const correction = singleItemArguments(`historical-denied-${name}`, "", "private");
     correction.evidence[0].supersedes_evidence_ids = [historical];
     const denied = await rememberWithKey(actor.apiKey, correction);
@@ -755,15 +750,16 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
     const traced = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: evidenceID });
     expect(traced.lifecycle.some((event) => event.target_evidence_id === alias && event.action === "retract"), "Trace must retain the historical alias retraction");
   }
-  const retractedPack = JSON.parse((await mcpSuccessWithKey(owner.apiKey, "export_memory_pack", exportArgs)).artifact_json);
-  expect(retractedPack.evidence.length === 1 && retractedPack.evidence[0].lifecycle.some((event) => event.target_evidence_id === alias && event.action === "retract"), "canonical export must retain alias lifecycle history");
   const excluded = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias, include_transitions: false });
   expect(excluded.lifecycle.length === 0 && excluded.omissions.includes("lifecycle_excluded_by_request"), "transition exclusion must remain explicit for historical alias events");
   const boundedTrace = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias, max_events: 1 });
   expect(["occurrences", "source_revisions", "decisions", "lifecycle", "search_documents"].reduce((count, field) => count + boundedTrace[field].length, 0) <= 1 && boundedTrace.truncated, "alias history must honor the total event budget");
   for (const [name, actor] of [["B", peer], ["C", foreign]]) {
-    const deniedTrace = await rawRPCWithKey(actor.apiKey, "tools/call", { name: "trace_memory", arguments: { evidence_id: alias } });
-    expect(deniedTrace.result?.isError === true && !JSON.stringify(deniedTrace.result).includes(alias), `${name} must not read private alias lifecycle history`);
+    for (const evidenceID of [canonical, alias]) {
+      const deniedTrace = await rawRPCWithKey(actor.apiKey, "tools/call", { name: "trace_memory", arguments: { evidence_id: evidenceID } });
+      const serialized = JSON.stringify(deniedTrace.result);
+      expect(deniedTrace.result?.isError === true && !serialized.includes(canonical) && !serialized.includes(alias), `${name} must not read private canonical or alias lifecycle history`);
+    }
   }
   const correction = singleItemArguments("historical-owner-replacement", "", "private");
   correction.evidence[0].supersedes_evidence_ids = [historical];

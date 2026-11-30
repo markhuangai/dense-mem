@@ -21,6 +21,19 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
   if (negotiated.error || (version === "2026-07-28" ? !negotiated.result?.supportedVersions?.includes(version) : negotiated.result?.protocolVersion !== version)) {
     throw new Error(`live SDK protocol negotiation failed for ${version}`);
   }
+  if (version === "2025-11-25") {
+    const capabilities = negotiated.result?.capabilities ?? {};
+    if (!capabilities.tools || Object.hasOwn(capabilities, "prompts")) {
+      throw new Error("live SDK initialize must advertise tools and no prompts");
+    }
+  }
+}
+const retiredPrompt = await rpc("prompts/get", {
+  name: "export_memory_as_agent_skill",
+  arguments: { topic: "review workflows" },
+}, { "MCP-Protocol-Version": "2025-11-25" });
+if (retiredPrompt.error?.code !== -32602 || retiredPrompt.result) {
+  throw new Error("live SDK must reject the retired export_memory_as_agent_skill prompt");
 }
 const listed = await rpc("tools/list", {}, { "MCP-Protocol-Version": "2025-11-25" });
 if (listed.error || !listed.result?.tools?.some((tool) => tool.name === "remember")) {
@@ -57,6 +70,7 @@ console.log(JSON.stringify({
   protocol_2025: true,
   protocol_2026: true,
   bounded_errors: true,
+  prompts_retired: true,
 }, null, 2));
 
 async function rpc(method, params, headers = {}) {

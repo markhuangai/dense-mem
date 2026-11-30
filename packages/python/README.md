@@ -70,8 +70,7 @@ shared write.
 
 Inspect Evidence outcomes, search states, and explicit warnings. Recall preserves
 server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
-Trace takes an evidence_id. Export accepts 1–500 Evidence IDs and returns a
-versioned Evidence/provenance artifact with hashes and omission reporting.
+Trace takes an evidence_id.
 
 ## Exact private session ingestion
 

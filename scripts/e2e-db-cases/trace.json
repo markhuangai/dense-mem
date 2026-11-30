@@ -3,16 +3,16 @@
   "capability": "trace",
   "cases": [
     {
-      "id": "trace/TestEvidenceOnlyPostgresMemoryPackMaximumOmissionCardinality",
+      "id": "trace/TestEvidenceOnlyPostgresTraceDefaultEventBudgetReportsOmissions",
       "package": "./internal/trace/postgres",
-      "run": "^TestEvidenceOnlyPostgresMemoryPackMaximumOmissionCardinality$",
+      "run": "^TestEvidenceOnlyPostgresTraceDefaultEventBudgetReportsOmissions$",
       "phase": "precheck",
       "source": "internal/trace/postgres/evidence_only_integration_test.go"
     },
     {
-      "id": "trace/TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance",
+      "id": "trace/TestEvidenceOnlyPostgresTraceBudgetsAndCanonicalProvenance",
       "package": "./internal/trace/postgres",
-      "run": "^TestEvidenceOnlyPostgresTraceBudgetsAndMemoryPackCanonicalProvenance$",
+      "run": "^TestEvidenceOnlyPostgresTraceBudgetsAndCanonicalProvenance$",
       "phase": "precheck",
       "source": "internal/trace/postgres/evidence_only_integration_test.go"
     }
