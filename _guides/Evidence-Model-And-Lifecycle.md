@@ -20,7 +20,7 @@ flowchart TB
   Evidence --> History["Decisions + lifecycle"]
   Evidence --> Search["Search projection"]
   Evidence -. "Shared sources" .-> Topics["Derived Topics"]
-  Occurrence --> Provenance["Trace and export"]
+  Occurrence --> Provenance["Trace"]
   Revision --> Provenance
   History --> Provenance
 ```
@@ -84,4 +84,4 @@ Authorization rules live in [Request Lifecycle And Security]({{ '/Request-Lifecy
 | `known_at` | The requested system-knowledge time view. |
 | Trace | Authorized original occurrences, source revisions, decisions, lifecycle events, and search metadata. |
 
-Topic metadata remains current during temporal Evidence reads. Trace budgets can omit or truncate content/history explicitly; an incomplete trace is not a complete ledger. [Memory Packs]({{ '/Memory-Packs/' | relative_url }}) preserve exact authorized source material and report omissions.
+Topic metadata remains current during temporal Evidence reads. Trace budgets can omit or truncate content/history explicitly; an incomplete trace is not a complete ledger.

@@ -29,12 +29,6 @@
     "url": "/walkthroughs/corrections/",
     "lesson": "/learn/change-a-note/"
   },
-  "packs": {
-    "title": "Export a memory pack",
-    "description": "Package selected Evidence with exact provenance and an integrity hash.",
-    "url": "/walkthroughs/packs/",
-    "lesson": "/learn/share-a-source/"
-  },
   "feedback": {
     "title": "Record recall feedback",
     "description": "Follow an observed Recall outcome into the feedback record.",

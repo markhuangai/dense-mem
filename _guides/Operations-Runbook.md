@@ -243,7 +243,7 @@ Use a PostgreSQL backup/PITR policy matching durability requirements. For a logi
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > dense-mem.dump
 ```
 
-Protect the dump. Record database/server versions, schema, pgvector, active search contracts, WAL coverage, checksums, and protected configuration references. Memory packs and Redis are not full backups. Test restores in isolation.
+Protect the dump. Record database/server versions, schema, pgvector, active search contracts, WAL coverage, checksums, and protected configuration references. Redis is not a full backup. Test restores in isolation.
 
 ## Restore And Disaster Recovery
 

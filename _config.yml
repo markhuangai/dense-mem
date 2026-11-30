@@ -2,8 +2,8 @@ title: Dense-Mem
 url: https://markhuangai.github.io
 baseurl: /dense-mem
 source_repository: https://github.com/markhuangai/dense-mem
-source_revision: f786f02390fb3c04bbb720187ac4c295932c65ee
-lesson_source_revision: f786f02390fb3c04bbb720187ac4c295932c65ee
+source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
+lesson_source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 contract_version: dense-mem.v2.8.0
 markdown: kramdown
 kramdown:
