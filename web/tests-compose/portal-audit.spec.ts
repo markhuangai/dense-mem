@@ -157,12 +157,16 @@ test("pages IP bans and keeps the page when a page load fails", async ({ page, r
       for (const ip of ips) if (await page.getByRole("cell", { name: ip, exact: true }).count()) found.add(ip);
       const next = page.getByRole("button", { name: "Next", exact: true });
       if (await next.isDisabled()) break;
+      const shown = await range.textContent();
       await next.click();
-      await expect(range).not.toHaveText(`1-20 of ${total}`);
+      await expect(range).not.toHaveText(shown!);
     }
     expect([...found].sort()).toEqual([...ips].sort());
 
+    // Read the range only after the previous page has loaded.
+    const last = await range.textContent();
     await page.getByRole("button", { name: "Previous", exact: true }).click();
+    await expect(range).not.toHaveText(last!);
     const before = await range.textContent();
     await page.route("**/control/api/security/bans?**", (route) => route.request().method() === "GET"
       ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "INTERNAL_ERROR", message: "ban list unavailable" }) })
