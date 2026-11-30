@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "../ui/primitives/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/primitives/table";
@@ -13,19 +13,29 @@ export function ConnectedAppsPanel({ api }: { api: UserApi }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [revokingId, setRevokingId] = useState("");
+  const requestId = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setError("");
     setMessage("");
     try {
-      setGrants(await api.oauthGrants());
+      const next = await api.oauthGrants();
+      if (request === requestId.current) setGrants(next);
     } catch (err) {
-      setError(readError(err));
+      if (request === requestId.current) setError(readError(err));
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
   }, [api]);
+
+  // A list request started before a revocation finished may still hold the
+  // revoked row; it is ignored, and the local removal stays exact.
+  function invalidatePendingLoad() {
+    requestId.current += 1;
+    setLoading(false);
+  }
 
   useEffect(() => {
     void load();
@@ -45,10 +55,12 @@ export function ConnectedAppsPanel({ api }: { api: UserApi }) {
     setMessage("");
     try {
       await api.revokeOAuthGrant(grant.id);
+      invalidatePendingLoad();
       setGrants((current) => current?.filter((item) => item.id !== grant.id) ?? current);
       setMessage(`${grant.client_name} was revoked.`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
+        invalidatePendingLoad();
         setGrants((current) => current?.filter((item) => item.id !== grant.id) ?? current);
         setError("This connection was already revoked or has expired.");
       } else {

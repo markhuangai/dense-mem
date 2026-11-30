@@ -54,6 +54,7 @@ func TestRegisterClientRejectsUnsupportedMetadata(t *testing.T) {
 		{"too many redirect uris", `{"redirect_uris":[` + strings.Join(nineURIs, ",") + `]}`, "invalid_redirect_uri", "invalid_redirect_uri"},
 		{"javascript redirect", `{"redirect_uris":["javascript:alert(1)"]}`, "invalid_redirect_uri", "invalid_redirect_uri"},
 		{"non-loopback http", `{"redirect_uris":["http://attacker.example/cb"]}`, "invalid_redirect_uri", "invalid_redirect_uri"},
+		{"out-of-range port", `{"redirect_uris":["http://127.0.0.1:65536/callback"]}`, "invalid_redirect_uri", "invalid_redirect_uri"},
 		{"implicit grant", `{"redirect_uris":["https://a.example/cb"],"grant_types":["implicit"]}`, "invalid_client_metadata", "invalid_client_metadata"},
 		{"refresh only", `{"redirect_uris":["https://a.example/cb"],"grant_types":["refresh_token"]}`, "invalid_client_metadata", "invalid_client_metadata"},
 		{"token response", `{"redirect_uris":["https://a.example/cb"],"response_types":["token"]}`, "invalid_client_metadata", "invalid_client_metadata"},
@@ -76,6 +77,22 @@ func TestRegisterClientRejectsUnsupportedMetadata(t *testing.T) {
 			require.Equal(t, "WARN", record["level"])
 			require.Equal(t, correlationID, record["correlation_id"], "log-only diagnosis correlates by request")
 		})
+	}
+}
+
+func TestRegisterClientAlwaysRegistersBothGrantTypes(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	client, err := f.service.RegisterClient(t.Context(), []byte(`{"redirect_uris":["https://a.example/cb"],"grant_types":["authorization_code"]}`), "198.51.100.7")
+	require.NoError(t, err)
+	both := []string{oauthGrantAuthorizationCode, oauthGrantRefreshToken}
+	require.Equal(t, both, client.GrantTypes)
+	stored, err := f.store.GetClient(t.Context(), client.ClientID)
+	require.NoError(t, err)
+	require.Equal(t, both, stored.GrantTypes)
+
+	for _, grantTypes := range []string{`["implicit"]`, `["refresh_token"]`} {
+		_, err := f.service.RegisterClient(t.Context(), []byte(`{"redirect_uris":["https://a.example/cb"],"grant_types":`+grantTypes+`}`), "198.51.100.7")
+		requireProtocolError(t, err, "invalid_client_metadata", "invalid_client_metadata")
 	}
 }
 
@@ -103,6 +120,8 @@ func TestOAuthRedirectURIGrammar(t *testing.T) {
 		"https://claude.ai/api/mcp/auth_callback",
 		"https://app.example/cb?tenant=a",
 		"http://127.0.0.1:33418/callback",
+		"http://127.0.0.1:1/callback",
+		"http://127.0.0.1:65535/callback",
 		"http://[::1]:8080/cb",
 		"http://localhost/cb",
 		"cursor://anysphere.cursor-retrieval/oauth/callback",
@@ -134,6 +153,9 @@ func TestOAuthRedirectURIGrammar(t *testing.T) {
 		"x:/cb",
 		"myapp:",
 		"https:///no-host",
+		"http://127.0.0.1:0/callback",
+		"http://127.0.0.1:65536/callback",
+		"https://app.example:99999/cb",
 		"https://app.example/" + strings.Repeat("a", domain.OAuthMaxRedirectURILength),
 	}
 	for _, uri := range invalid {
@@ -142,8 +164,9 @@ func TestOAuthRedirectURIGrammar(t *testing.T) {
 }
 
 func TestOAuthRedirectURILoopbackMatchIgnoresOnlyThePort(t *testing.T) {
-	registered := []string{"http://127.0.0.1/callback", "https://app.example/cb", "http://[::1]/cb"}
-	for _, uri := range []string{"http://127.0.0.1/callback", "http://127.0.0.1:51234/callback", "http://[::1]:9000/cb", "https://app.example/cb"} {
+	// The last entry stands for a client registered before ports were range-checked.
+	registered := []string{"http://127.0.0.1/callback", "https://app.example/cb", "http://[::1]/cb", "http://127.0.0.1:65536/legacy"}
+	for _, uri := range []string{"http://127.0.0.1/callback", "http://127.0.0.1:51234/callback", "http://[::1]:9000/cb", "https://app.example/cb", "http://127.0.0.1:51234/legacy"} {
 		require.True(t, oauthRedirectURIRegistered(registered, uri), uri)
 	}
 	for _, uri := range []string{
@@ -153,6 +176,8 @@ func TestOAuthRedirectURILoopbackMatchIgnoresOnlyThePort(t *testing.T) {
 		"https://app.example:8443/cb",
 		"https://app.example/cb/extra",
 		"javascript:alert(1)",
+		"http://127.0.0.1:65536/callback",
+		"http://127.0.0.1:65536/legacy",
 	} {
 		require.False(t, oauthRedirectURIRegistered(registered, uri), uri)
 	}

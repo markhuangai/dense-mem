@@ -394,6 +394,9 @@ func (h *controlOAuthHandler) listGrants(c *echo.Context) error {
 		if err != nil {
 			return err
 		}
+		if parsed == uuid.Nil {
+			return httperr.New(httperr.INVALID_UUID, "invalid team ID format")
+		}
 		teamID = &parsed
 	}
 	limit, offset := controlPagination(c)

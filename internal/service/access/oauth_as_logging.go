@@ -142,7 +142,7 @@ func oauthGrantLogAttrs(grant *domain.OAuthGrant) []observability.LogAttr {
 	if grant == nil {
 		return []observability.LogAttr{observability.Bool("grant_found", false)}
 	}
-	return []observability.LogAttr{
+	attrs := []observability.LogAttr{
 		oauthUUIDAttr("grant_id", grant.ID),
 		observability.String("oauth_client_id", grant.ClientID),
 		oauthUUIDAttr("team_id", grant.Subject.TeamID),
@@ -151,6 +151,11 @@ func oauthGrantLogAttrs(grant *domain.OAuthGrant) []observability.LogAttr {
 		observability.String("resource", grant.Resource),
 		{Key: "scopes", Value: append([]string(nil), grant.Scopes...)},
 	}
+	if grant.Subject.SSOProviderID != nil {
+		// Same key and hash as SSO records, so the two join on the provider.
+		attrs = append(attrs, ssoUUIDLogAttr("provider_id", *grant.Subject.SSOProviderID))
+	}
+	return attrs
 }
 
 // oauthExpiryCapAttr records the SSO entitlement expiry that bounded issued

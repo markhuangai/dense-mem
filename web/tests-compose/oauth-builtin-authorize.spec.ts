@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 // Phase 3 of the mcp_oauth scenario: the real consent page for the built-in
 // MCP OAuth authorization server. tests/uat/oauth_mcp_e2e.mjs has already
@@ -22,7 +22,7 @@ const uniformDenial = "This sign-in cannot authorize the requested connection.";
 
 type Authorization = { clientID: string; verifier: string; state: string; resource: string; requestID: string };
 
-test("team key consent verifies the key and connects an alias without portal cookies", async ({ context, page, request }) => {
+test("team key consent verifies the key and connects an alias without portal cookies", async ({ browser, context, page, request }) => {
   test.setTimeout(60_000);
   const flow = await beginAuthorization(page, request, `${mcpPublicBaseURL}/mcp/c/pw-key-${randomBytes(4).toString("hex")}`);
   await expect(page.getByRole("heading", { name: "Authorize with a team key" })).toBeVisible();
@@ -37,9 +37,12 @@ test("team key consent verifies the key and connects an alias without portal coo
   await page.getByRole("button", { name: "Verify key", exact: true }).click();
   await expect(page.getByLabel("Access preview")).toContainText(firstTeamName);
   const code = await connectAndCaptureCode(page, flow);
-  await expectMCPConnection(request, flow, code);
-  const portalCookies = (await context.cookies(userURL)).filter((cookie) => /^dense_mem_(ui|sso)_/.test(cookie.name));
-  expect(portalCookies).toHaveLength(0);
+  const accessToken = await expectMCPConnection(request, flow, code);
+  // Mirror of the SSO test: this grant acts for the key's team, Team A.
+  await expectGrantTeam(request, accessToken, firstTeamID, secondTeamID);
+  // Every cookie in the context, whatever its path: portal cookies use Path=/ui.
+  expect(portalCookieNames(await context.cookies())).toEqual([]);
+  await expectCookieQueryCoversScopedPaths(browser);
 });
 
 test("concurrent authorizations in one browser keep independent bindings", async ({ context, request }) => {
@@ -72,13 +75,18 @@ test("SSO consent picks one entitled team without switching the portal team", as
   await expect(page.getByRole("radio")).toHaveCount(2);
   await page.getByRole("radio", { name: secondTeamName }).check();
   const code = await connectAndCaptureCode(page, flow);
-  await expectMCPConnection(request, flow, code);
+  const accessToken = await expectMCPConnection(request, flow, code);
+  await expectGrantTeam(request, accessToken, secondTeamID, firstTeamID);
 
   const session = await context.request.get(`${userURL}/ui/api/session`);
   expect(session.status()).toBe(200);
   expect((await session.json()).data?.team?.id).toBe(firstTeamID);
-  const sso = (await context.cookies(userURL)).find((cookie) => cookie.name === "dense_mem_sso_session");
-  expect(sso?.value === sessionToken).toBe(true);
+  const cookies = await context.cookies();
+  const ssoSessions = cookies.filter((cookie) => cookie.name === "dense_mem_sso_session");
+  // Counts and booleans only, so a failure never prints a cookie value.
+  expect(ssoSessions.length).toBe(1);
+  expect(ssoSessions[0].value === sessionToken).toBe(true);
+  expect(portalCookieNames(cookies).filter((name) => name.startsWith("dense_mem_ui_"))).toEqual([]);
 });
 
 test("locked team URLs show the uniform denial before any code is issued", async ({ context, page, request }) => {
@@ -189,7 +197,7 @@ async function connectAndCaptureCode(page: Page, flow: Authorization): Promise<s
   return code;
 }
 
-async function expectMCPConnection(request: APIRequestContext, flow: Authorization, code: string) {
+async function expectMCPConnection(request: APIRequestContext, flow: Authorization, code: string): Promise<string> {
   const exchanged = await request.post(`${userURL}/oauth/token`, {
     form: { grant_type: "authorization_code", code, code_verifier: flow.verifier, client_id: flow.clientID, redirect_uri: redirectURI, resource: flow.resource },
   });
@@ -204,6 +212,40 @@ async function expectMCPConnection(request: APIRequestContext, flow: Authorizati
   expect(listed.status()).toBe(200);
   const names = ((await listed.json()).result?.tools ?? []).map((tool: { name: string }) => tool.name);
   expect(names).toContain("remember");
+  return String(tokens.access_token);
+}
+
+// The bearer check compares a team URL's team with the grant team before the
+// resource, so another team answers 403 team_path_mismatch and the grant's own
+// team answers 401 resource_mismatch (the grant's resource is its alias).
+async function expectGrantTeam(request: APIRequestContext, accessToken: string, actsFor: string, other: string) {
+  const probe = async (teamID: string) => {
+    const response = await request.post(`${userURL}/teams/${teamID}/mcp`, {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    });
+    return [response.status(), (await response.json()).code];
+  };
+  expect(await probe(other), "another team's URL").toEqual([403, "FORBIDDEN"]);
+  expect(await probe(actsFor), "the grant team's URL").toEqual([401, "AUTH_INVALID"]);
+}
+
+function portalCookieNames(cookies: { name: string }[]): string[] {
+  return cookies.map((cookie) => cookie.name).filter((name) => /^dense_mem_(ui|sso)_/.test(name));
+}
+
+// Control for the cookie checks: a cookie below the origin root is missed by
+// cookies(userURL) and found by cookies(). A url ending in /ui/ gives a
+// deterministic Path=/ui/ without depending on single-label domain cookies.
+async function expectCookieQueryCoversScopedPaths(browser: Browser) {
+  const probe = await browser.newContext();
+  try {
+    await probe.addCookies([{ name: "dense_mem_ui_session", value: "planted-control", url: `${userURL}/ui/` }]);
+    expect(portalCookieNames(await probe.cookies(userURL))).toEqual([]);
+    expect(portalCookieNames(await probe.cookies())).toEqual(["dense_mem_ui_session"]);
+  } finally {
+    await probe.close();
+  }
 }
 
 async function addSSOCookies(context: BrowserContext) {

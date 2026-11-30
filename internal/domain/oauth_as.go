@@ -243,6 +243,9 @@ type OAuthPruneResult struct {
 	RefreshTokens int64
 	Grants        int64
 	Clients       int64
+	// ClientsRetainedForHistory counts clients old enough to prune that are
+	// kept only because a revoked or expired grant still references them.
+	ClientsRetainedForHistory int64
 }
 
 // Grant revocation reasons recorded in oauth_grants.revoked_reason.
@@ -271,4 +274,7 @@ var (
 	ErrOAuthGrantRevoked     = errors.New("oauth grant revoked")
 	ErrOAuthBrowserMismatch  = errors.New("oauth browser binding mismatch")
 	ErrOAuthClientLimitReach = errors.New("oauth dynamic client limit reached")
+	// ErrOAuthSSOProviderDisabled reports an SSO grant whose provider was
+	// disabled or retired before the grant could be inserted.
+	ErrOAuthSSOProviderDisabled = errors.New("oauth sso provider disabled")
 )

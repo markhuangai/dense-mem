@@ -55,6 +55,11 @@ type fakeOAuthASStore struct {
 	touched  []domain.OAuthGrantActivity
 	touchErr error
 	cimdUps  int
+	// redeemInsertErr fails the inserting redeem pass after validation, as a
+	// provider disabled between the live check and the grant insert does.
+	redeemInsertErr error
+	// pruneRetained is reported as ClientsRetainedForHistory by Prune.
+	pruneRetained int64
 }
 
 func newFakeOAuthASStore() *fakeOAuthASStore {
@@ -251,6 +256,9 @@ func (s *fakeOAuthASStore) RedeemAuthorizationCode(_ context.Context, codeHash s
 	}
 	if err := requireCompleteOAuthTokenIssue(issue, true); err != nil {
 		return nil, err
+	}
+	if s.redeemInsertErr != nil {
+		return nil, s.redeemInsertErr
 	}
 	grant := &domain.OAuthGrant{
 		ID:        issue.GrantID,
@@ -465,6 +473,7 @@ func (s *fakeOAuthASStore) Prune(_ context.Context, now time.Time) (domain.OAuth
 			result.Codes++
 		}
 	}
+	result.ClientsRetainedForHistory = s.pruneRetained
 	return result, nil
 }
 

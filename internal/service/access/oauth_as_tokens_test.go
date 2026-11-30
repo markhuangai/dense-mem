@@ -1,6 +1,7 @@
 package access
 
 import (
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -217,6 +218,25 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 	require.NoError(t, err, "repeating one resource value is not ambiguous")
 	require.Equal(t, "/base", start.BasePath)
 	require.Equal(t, f.clock.Now().Add(domain.OAuthAuthRequestTTL), start.ExpiresAt)
+}
+
+func TestBeginAuthorizationBasePathIsEscaped(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, want string
+	}{
+		{"root", "https://memory.example.test", ""},
+		{"ascii segment", "https://memory.example.test/base", "/base"},
+		{"escaped segment", "https://memory.example.test/caf%C3%A9", "/caf%C3%A9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthTestFixture(t)
+			f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: tc.base, PublicBaseURL: "https://memory.example.test"}}
+			f.registerClient()
+			start, err := f.service.BeginAuthorization(t.Context(), f.authorizeInput(""))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, start.BasePath)
+		})
+	}
 }
 
 func TestTokenExchangeEnforcesPKCEResourceRedirectAndRevokesOnCodeReplay(t *testing.T) {
@@ -563,6 +583,11 @@ func TestPortalGrantOwnershipOperatorRevocationAndStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Equal(t, grantB, grants[0].ID)
+	nilTeam := uuid.Nil
+	grants, total, err = f.service.ListGrants(t.Context(), &nilTeam, 0, 0)
+	require.NoError(t, err)
+	require.Zero(t, total, "the nil UUID filters to no team rather than every team")
+	require.Empty(t, grants)
 	require.NoError(t, f.service.RevokeGrantAsOperator(t.Context(), grantB, OAuthAuditActor{ClientIP: "203.0.113.10"}))
 	require.ErrorIs(t, f.service.RevokeGrantAsOperator(t.Context(), grantB, OAuthAuditActor{}), ErrOAuthGrantNotFound)
 
@@ -583,6 +608,47 @@ func TestPortalGrantOwnershipOperatorRevocationAndStatus(t *testing.T) {
 	result, err := f.service.Prune(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, result.AuthRequests)
+}
+
+func TestTokenExchangeRejectsSSOProviderDisabledDuringIssuance(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	f.registerClient()
+	pending := f.begin("")
+	redirectURL, err := f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{
+		Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &f.teamA,
+	}, "")
+	require.NoError(t, err)
+	code := f.codeFrom(redirectURL)
+
+	f.store.redeemInsertErr = domain.ErrOAuthSSOProviderDisabled
+	_, err = f.exchange(code)
+	protocolErr := requireProtocolError(t, err, "invalid_grant", "sso_provider_disabled")
+	require.Equal(t, http.StatusBadRequest, protocolErr.Status, "a disabled provider is final, not a retryable outage")
+	record := f.requireLog(oauthStageTokenExchange, "sso_provider_disabled")
+	require.Equal(t, "WARN", record["level"])
+	require.Equal(t, f.teamA.String(), record["team_id"])
+	require.Equal(t, f.clientID, record["oauth_client_id"])
+	require.Equal(t, ssoRedactedHash(f.providerID.String()), record["provider_id_hash"])
+	f.store.mu.Lock()
+	require.Nil(t, f.store.codes[HashSSOToken(code)].UsedAt, "the code is not consumed")
+	f.store.mu.Unlock()
+
+	f.store.redeemInsertErr = nil
+	tokens, err := f.exchange(code)
+	require.NoError(t, err)
+	require.NotEmpty(t, tokens.AccessToken)
+	f.requireNoSecretsLogged()
+}
+
+func TestPruneLogsClientsRetainedForHistory(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	f.store.pruneRetained = 3
+	result, err := f.service.Prune(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int64(3), result.ClientsRetainedForHistory)
+	record := f.requireLog(oauthStagePrune, "")
+	require.Equal(t, "DEBUG", record["level"], "retained clients alone are not a deletion")
+	require.EqualValues(t, 3, record["clients_retained_for_history"])
 }
 
 func TestBuiltinServiceRejectsRequestsOutsideBuiltinMode(t *testing.T) {

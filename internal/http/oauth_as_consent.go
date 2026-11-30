@@ -30,7 +30,7 @@ const (
 // require the dense_mem_oauth_browser cookie, reject cross-site fetches, and
 // never emit CORS headers.
 func (h *oauthASHandler) registerConsentRoutes(e *echo.Echo, limit, gate echo.MiddlewareFunc) {
-	middleware := []echo.MiddlewareFunc{oauthSecurityHeaders, h.rejectCrossSite, limit, gate}
+	middleware := []echo.MiddlewareFunc{oauthSecurityHeaders, gate, h.rejectCrossSite, limit}
 	e.GET("/oauth/requests/:requestId", h.loadConsent, middleware...)
 	e.GET("/oauth/requests/:requestId/sso", h.ssoConsent, middleware...)
 	e.POST("/oauth/requests/:requestId/preview-key", h.previewKey, middleware...)
