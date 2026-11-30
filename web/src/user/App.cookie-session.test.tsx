@@ -130,6 +130,32 @@ describe("UserPortalApp cookie sessions", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
+  it("opens a valid session while provider discovery is still pending", async () => {
+    routeFetch({
+      "GET /ui/api/sso/providers": () => new Promise<Response>(() => {}),
+      "GET /ui/api/session": () => jsonResponse({ data: baseSession }),
+    });
+
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+  });
+
+  it("shows API-key sign-in while provider discovery is still pending", async () => {
+    const providers = deferred();
+    routeFetch({
+      "GET /ui/api/sso/providers": () => providers.promise,
+      "GET /ui/api/session": signedOut,
+    });
+
+    render(<UserPortalApp />);
+    expect(await screen.findByLabelText(/api key/i)).toBeInTheDocument();
+    expect(screen.queryByText("Checking sign-in")).not.toBeInTheDocument();
+
+    providers.resolve(jsonResponse({ data: [{ id: "okta", name: "Okta" }] }));
+    expect(await screen.findByRole("button", { name: "Okta" })).toBeInTheDocument();
+  });
+
   it("shows the server's 403 message on the sign-in form without Retry", async () => {
     routeFetch({
       "GET /ui/api/sso/providers": () => jsonResponse({ data: [] }),

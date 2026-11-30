@@ -120,34 +120,48 @@ function UserAuth() {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   }, []);
 
+  // Provider discovery is optional, so it never delays the sign-in decision below.
+  useEffect(() => {
+    if (!signedOut) {
+      return;
+    }
+    let active = true;
+    new UserApi("").ssoProviders().then((providers) => {
+      if (!active) return;
+      setSSOProviders(providers);
+      setProvidersError("");
+    }, (reason: unknown) => {
+      if (!active) return;
+      setSSOProviders([]);
+      setProvidersError(isApiStatus(reason, 401, 404) ? "" : readError(reason));
+    });
+    return () => {
+      active = false;
+    };
+  }, [signedOut, probeVersion]);
+
   useEffect(() => {
     if (!signedOut || settledProbe === probeVersion) {
       return;
     }
     let active = true;
-    const api = new UserApi("");
-    void Promise.allSettled([api.session(), api.ssoProviders()]).then(([session, providers]) => {
+    new UserApi("").session().then((session) => {
       if (!active) return;
-      if (providers.status === "fulfilled") {
-        setSSOProviders(providers.value);
-        setProvidersError("");
-      } else {
-        setSSOProviders([]);
-        setProvidersError(isApiStatus(providers.reason, 401, 404) ? "" : readError(providers.reason));
-      }
-      if (session.status === "fulfilled") {
-        setInitialSession(session.value);
-        setAuthMode(sessionAuthMode(session.value, ""));
+      setInitialSession(session);
+      setAuthMode(sessionAuthMode(session, ""));
+      setAuthError("");
+      setSessionCheckFailed(false);
+      setSettledProbe(probeVersion);
+    }, (reason: unknown) => {
+      if (!active) return;
+      if (isApiStatus(reason, 401)) {
         setAuthError("");
         setSessionCheckFailed(false);
-      } else if (isApiStatus(session.reason, 401)) {
-        setAuthError("");
-        setSessionCheckFailed(false);
-      } else if (isApiStatus(session.reason, 403)) {
-        setAuthError(readError(session.reason));
+      } else if (isApiStatus(reason, 403)) {
+        setAuthError(readError(reason));
         setSessionCheckFailed(false);
       } else {
-        setAuthError(`Could not check your sign-in: ${readError(session.reason)}`);
+        setAuthError(`Could not check your sign-in: ${readError(reason)}`);
         setSessionCheckFailed(true);
       }
       setSettledProbe(probeVersion);
