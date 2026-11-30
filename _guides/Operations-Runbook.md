@@ -263,6 +263,19 @@ Use a new, isolated database with the source roles available. Run each `pg_resto
 
 If a stage fails, stop the rehearsal and use a fresh isolated database for the retry. After all stages succeed, verify the pre-cutover catalog and preserved history with the restricted runtime role.
 
+## PostgreSQL Statement Statistics
+
+The example Compose files preload `pg_stat_statements` ([Compose server tuning]({{ '/Configuration/#compose-server-tuning' | relative_url }})). Create the extension once as the database superuser; application migrations cannot, because restricted deployments migrate as a non-superuser and the extension is not trusted.
+
+```bash
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT calls, round(total_exec_time) AS total_ms, round(mean_exec_time::numeric, 2) AS mean_ms, rows, left(query, 120) AS query FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 20;"'
+```
+
+Compare a statement with the `sql_fingerprint` in `slow_postgres_query_summary` events ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). Reset the statistics with `SELECT pg_stat_statements_reset();` before measuring a change.
+
+Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-level security policies, replace two space helper functions, check Remember partitions once per item, and replace the private-hold deletion guard. Apply them as an offline upgrade under [ADR 0021](https://github.com/markhuangai/dense-mem/blob/a6a5ef67439cef691cea858f6f018c78c6d7ee93/adr/0021-relational-topics-and-offline-upgrades.md): stop all application services, verify quiescence and a restore-tested backup, then start the new image so it migrates before serving. Each migration checks the exact definitions it replaces and runs in one transaction, so a failed check rolls back and leaves the previous definitions in place. The policy rewrite also stops after a 5-second lock wait; with application services stopped it does not wait.
+
 ## Routine Maintenance And Shutdown
 
 Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backups, provider failures, search/organization convergence, diagnostic retention, and coordination health. More application replicas increase database/provider pressure.

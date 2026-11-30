@@ -104,6 +104,28 @@ docker compose -f examples/docker-compose.base.yml logs --no-color --no-log-pref
 
 Replay and operator revocations also write audit events. Interpretation and response steps are in [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 
+### PostgreSQL Load Diagnostics
+
+These events arrive with the pending application change listed in [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each survives the default INFO level.
+
+| Event | Where and level | Fields |
+| --- | --- | --- |
+| `slow postgres query` | Console WARN, one per statement over `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `sql`, `rows`, `duration_ms`, `sql_fingerprint`, correlation |
+| `slow_postgres_query_summary` | Operation log and console WARN, one per fingerprint per 60-second window (at most 256 fingerprints, then `untracked`) | `sql_fingerprint`, `sql` (bounded prefix), `sql_bytes`, `sql_truncated`, `count`, `total_duration_ms`, `max_duration_ms`, `window_start`, `window_seconds` |
+| `operation_log_persist_failed` / `operation_log_persist_recovered` | Console WARN / INFO, once per sink failure episode | `error`, `batch_size`, `retained_rows`, `queued`, `retry_after_ms` / `failure_duration_ms` |
+| `operation_log_events_dropped` | Console WARN, once per drop episode | `reason`, `dropped_events`, `dropped_total`, `queued` |
+| `operation_log_gap_recovered` | Operation log marker `operation log gap recovered`, mirrored to the console | `dropped_events` |
+| `operational_ledger_collection_failed` / `_recovered` | Console WARN / INFO on a change; a result, failure or success, answers scrapes for 15 seconds | `error`, `cached_until` |
+| `private_memory_erasure_table_purged`, `_hold_check`, `_lease_renewed` | Console and operation log INFO; content-free | `operation_id`, `attempt`, `fence`, `table`, `phase`, `rows`, `elapsed_ms`, `destination_count` |
+| `private_memory_erasure_lock_timeout`, `_renewal_failed`, `_claim_lost` | Console and operation log WARN | the fields above plus `error_code` |
+| `topic maintenance lock wait` | INFO from 1 second, WARN from 10 seconds | `lock` (`state`, `run`, `team`, `catalog`, `batch_fence`), `phase`, `wait_ms`, `run_id`, `batch_id`, `team_id`, `stage` |
+| `topic maintenance preparation` | INFO, one per turn | adds `admission` (`admitted`, `run_unavailable`, `team_locked`, `no_work`, `stale`) and `stage` |
+| `topic maintenance tick` | INFO, one per scheduler pass, also when no turn is claimed | `turns`, `admitted`, `blocked`, `duration_ms` |
+
+Sink health events never queue back into the failing sink, so read them from the server console. Reconstruct a Topic failure payload from its `topic_failure_payload` records: consecutive chunks are packed into records of at most 16 KiB, so join the bodies in `index` order up to `count` and compare the result with the unchanged `sha256` and `original_bytes`.
+
+A Recall failure caused by a cancelled request context is not persisted as an ERROR row; the operation-log service rejects the already-cancelled record and counts an `admission_canceled` gap. A PostgreSQL failure such as a SQLSTATE error is persisted as ERROR `postgres query`.
+
 ## Migration Observations
 
 Capture startup migration events with the console logger at INFO or more verbose. Before the operation-log sink attaches, they are console-only. See [logging configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}) for `LOG_LEVEL` and [PostgreSQL settings]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}) for migration deadlines.
