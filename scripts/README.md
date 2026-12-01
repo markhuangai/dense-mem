@@ -2,7 +2,7 @@
 
 Run commands from the repository root. Scripts own their executable behavior;
 this guide identifies entry points. The
-[Development And Testing](https://markhuangai.github.io/dense-mem/Development-And-Testing/)
+[Development And Testing](https://markhuang.ai/docs/dense-mem/guides/development-and-testing)
 page explains the test layers and review workflow.
 
 ## Focused local checks
@@ -61,7 +61,7 @@ Required final results include `Repository CI`, `CodeQL`, `CodeQL analysis`, and
 
 Fork contributors use their own Cloudflare credentials and the trusted preview
 receipt through the Contributor fork E2E request workflow. Follow its current
-inputs and [development guide](https://markhuangai.github.io/dense-mem/Development-And-Testing/#fork-pull-request-validation).
+inputs and [development guide](https://markhuang.ai/docs/dense-mem/guides/development-and-testing#h-fork-pull-request-validation).
 Never place credentials in inputs, PR comments, or committed files.
 
 ## Evaluation and migrations

@@ -25,9 +25,9 @@
 </p>
 
 <p align="center">
-  <a href="https://markhuangai.github.io/dense-mem/">交互式文档</a> ·
-  <a href="https://markhuangai.github.io/dense-mem/Quick-Start/">部署指南</a> ·
-  <a href="https://markhuangai.github.io/dense-mem/Architecture/">工作原理</a>
+  <a href="https://markhuang.ai/docs/dense-mem">交互式文档</a> ·
+  <a href="https://markhuang.ai/docs/dense-mem/guides/quick-start">部署指南</a> ·
+  <a href="https://markhuang.ai/docs/dense-mem/guides/architecture">工作原理</a>
 </p>
 
 Dense-Mem 是使用 Streamable HTTP 的独立 HTTP MCP 记忆服务器。AI 客户端决定
@@ -55,8 +55,8 @@ PostgreSQL 与 pgvector 是唯一持久权威。Redis 只负责协调：单节�
 - **追踪历史。** Recall 返回有效 Evidence，Trace 解释来源；更正和撤回保留历史链路。
 - **组织而不制造事实。** 派生主题帮助发现内容，Evidence 始终是规范记忆。
 
-[Using Dense-Mem](https://markhuangai.github.io/dense-mem/Using-Dense-Mem/)
-介绍记忆使用流程；[Architecture](https://markhuangai.github.io/dense-mem/Architecture/)
+[Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem)
+介绍记忆使用流程；[Architecture](https://markhuang.ai/docs/dense-mem/guides/architecture)
 解释系统设计。
 
 ## 快速开始
@@ -87,7 +87,7 @@ ${EDITOR:-vi} .env
 | `AI_VERIFIER_MODEL` | 用于评估 Evidence 的聊天模型 |
 
 示例提供 OpenAI embedding 默认配置。使用其他 provider 时，应一起调整 endpoint、
-模型和维度；详见 [Configuration](https://markhuangai.github.io/dense-mem/Configuration/)。
+模型和维度；详见 [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)。
 
 ```bash
 docker compose up -d
@@ -96,7 +96,7 @@ curl -fsS http://127.0.0.1:8080/ready
 ```
 
 启动过程先执行 migration，再进入就绪状态。后续启动仍应保留镜像版本；修改已有
-数据库前，请阅读 [Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/)。
+数据库前，请阅读 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)。
 
 ## 连接 AI 客户端
 
@@ -104,7 +104,7 @@ curl -fsS http://127.0.0.1:8080/ready
    创建团队，再创建该团队的第一个 credential。
 2. 打开用户门户 `http://127.0.0.1:8080/ui`。**Connect** 页面提供 MCP 连接信息；
    本地 MCP endpoint 是 `http://127.0.0.1:8080/mcp`。
-3. 按照 [MCP Clients](https://markhuangai.github.io/dense-mem/MCP-Clients/)
+3. 按照 [MCP Clients](https://markhuang.ai/docs/dense-mem/guides/mcp-clients)
    配置宿主客户端，再尝试 Remember、Recall 和 Trace 流程。设置
    `MCP_PUBLIC_BASE_URL` 后，Claude Desktop 等支持 OAuth 的宿主可通过浏览器登录，
    无需保存密钥；每个团队可使用一个 `/mcp/c/<name>` 连接。
@@ -117,8 +117,8 @@ curl -fsS http://127.0.0.1:8080/ready
 
 | 目标 | 指南 |
 | --- | --- |
-| 了解记忆工作原理 | [记忆流程演示](https://markhuangai.github.io/dense-mem/) · [Using Dense-Mem](https://markhuangai.github.io/dense-mem/Using-Dense-Mem/) |
-| 配置与运维 | [Configuration](https://markhuangai.github.io/dense-mem/Configuration/) · [Operations](https://markhuangai.github.io/dense-mem/Operations-Runbook/) |
+| 了解记忆工作原理 | [记忆流程演示](https://markhuang.ai/docs/dense-mem/learn/atlas) · [Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem) |
+| 配置与运维 | [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration) · [Operations](https://markhuang.ai/docs/dense-mem/guides/operations-runbook) |
 | 选择部署示例 | [Examples](examples/README.md) · [Grafana](examples/grafana/README.md) |
 | 集成客户端 | [Python / ADK / LangChain](packages/python/README.md) · [stdio MCP proxy](packages/mcp-proxy/README.md) |
 | 开发与测试 | [Scripts](scripts/README.md) · [Evaluation](tests/eval/README.md) · [ADRs](adr/) |
