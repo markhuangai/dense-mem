@@ -37,11 +37,15 @@ flowchart LR
 
 The source collector and ordered dashboard catalog define exact audience, scope, labels, and prerequisites. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor and Topic maintenance series have no team/profile labels.
 
-Embedding errors are counted for every error code; the control portal card and the dashboards no longer drop any code. The embedding families cover recall query embeddings and Topic embedding backfill. Remember, session intake, and search reconciliation embeddings are not counted yet ([#890](https://github.com/markhuangai/dense-mem/issues/890)).
+The embedding request and duration families count every attempted chunk or retry, including capacity waits, for Remember, session intake, search reconciliation, Recall, and Topic embedding backfill. The error family counts terminal failures and deadlines. Provider-attempt usage tracks dispatched HTTP calls separately.
+
+The embedding and operation-log behavior described here is introduced by [application revision 422d9567](https://github.com/markhuangai/dense-mem/commit/422d956707fc32569a7c9c71bf7d454baf9b1b68) and takes effect when a build containing that revision is deployed.
 
 A Topic maintenance batch stopped because maintenance was paused, disabled, outside its window, or shutting down counts as `interrupted`, not `failed`. Lock waits enter the histogram from one second, the same threshold as the `topic maintenance lock wait` event.
 
 ## Operation Logs And Protected Captures
+
+Correlation searches use an indexed exact lookup. If pending operation logs cannot be written but saved history remains readable, the Logs panel shows saved results and their exact saved total with a warning that recent events may be missing. Refresh after the writer recovers to clear the warning.
 
 One process logger supplies structured console output and the PostgreSQL operation-log sink. The sink is required for readiness; gaps and recovery remain visible. Startup/pre-attachment output is console-only and is not claimed as persisted history.
 
