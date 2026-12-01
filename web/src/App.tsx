@@ -146,11 +146,13 @@ function ControlApp() {
   }
 
   async function signOut() {
+    setAuthError("");
     if (authMode !== "none") {
       try {
         await new ControlApi().logoutControlSSO();
       } catch {
-        setAuthError("Control SSO sign-out could not be confirmed. Clear the browser session before signing in again.");
+        setAuthError("Sign-out could not be confirmed. Please retry.");
+        return;
       }
     }
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -207,10 +209,10 @@ function ControlApp() {
     );
   }
 
-  return <Portal api={api} theme={theme} themeMenu={themeMenu} onSignOut={() => void transition(signOut)} />;
+  return <Portal api={api} theme={theme} themeMenu={themeMenu} authError={authError} onSignOut={() => void transition(signOut)} />;
 }
 
-function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; onSignOut: () => void }) {
+function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate, transition } = usePortalNavigation();
   const sections: PortalTab[] = ["all-teams", "teams", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
@@ -302,7 +304,7 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
     workspacePicker={<WorkspacePicker options={teams} selectedID={selectedTeamId} loading={loadState === "loading" && !teams.length} onSelect={selectTeam} />}
     contextBar={<span className="current-team" aria-label="Current workspace">{selectedTeam?.name ?? "Service"}</span>}
     topbarActions={<>{themeMenu}<Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button><Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
-    detailLabel="Control details" error={error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
       {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}

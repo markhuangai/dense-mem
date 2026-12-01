@@ -83,7 +83,11 @@ func controlPortalMiddleware(token string, securitySvc settings.SecurityService,
 				}
 			}
 			if actor == "" {
-				if c.Request().Method != nethttp.MethodGet || c.Request().URL.Path != "/control/api/session" || len(authSecrets) != 0 {
+				probe := c.Request().Method == nethttp.MethodGet && c.Request().URL.Path == "/control/api/session"
+				explicit := strings.TrimSpace(c.Request().Header.Get("X-Control-Portal-Token")) != "" ||
+					strings.TrimSpace(c.Request().Header.Get(echo.HeaderAuthorization)) != "" ||
+					strings.TrimSpace(c.Request().Header.Get(accessservice.ControlCSRFHeaderName)) != ""
+				if !probe || explicit {
 					recordControlAuthFailure(c, securitySvc)
 				}
 				return httperr.New(httperr.AUTH_INVALID, "invalid control portal credentials")

@@ -340,23 +340,63 @@ func (s bannedControlSecurity) CheckBan(context.Context, string) (*domain.Securi
 func TestControlSessionProbeAndExchangeRespectSecurityBans(t *testing.T) {
 	const fixtureToken = "test-operator-token"
 	security := newControlSecuritySvc(time.Now())
-	identity := accessservice.NewControlIdentityService(newControlIdentityHTTPRepository(), nil, accessservice.ControlIdentityConfig{})
+	repo := &tokenSessionHTTPRepository{controlIdentityHTTPRepository: newControlIdentityHTTPRepository(), sessions: make(map[string]struct {
+		csrfHash string
+		expires  time.Time
+	})}
+	identity := accessservice.NewControlIdentityService(repo, nil, accessservice.ControlIdentityConfig{})
 	handler := &controlIdentityHandler{controlIdentity: identity, controlToken: fixtureToken, security: security}
 	server := echo.New()
 	server.HTTPErrorHandler = httperr.ErrorHandler
 	registerControlIdentityRoutes(server, handler)
 	api := server.Group("/control/api", controlPortalMiddleware(fixtureToken, security, identity))
 	api.GET("/session", func(c *echo.Context) error { return c.NoContent(nethttp.StatusNoContent) })
+	api.GET("/other", func(c *echo.Context) error { return c.NoContent(nethttp.StatusNoContent) })
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil))
 	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
 	require.Zero(t, security.authFailures)
+	previousSession, err := identity.CreateTokenSession(context.Background(), "previous-operator-token")
+	require.NoError(t, err)
+	stale := httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil)
+	stale.AddCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: previousSession.SessionToken})
+	for range 12 {
+		response = httptest.NewRecorder()
+		server.ServeHTTP(response, stale)
+		require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	}
+	require.Zero(t, security.authFailures)
+	explicit := httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil)
+	explicit.AddCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: previousSession.SessionToken})
+	explicit.Header.Set("X-Control-Portal-Token", "invalid")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, explicit)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Equal(t, 1, security.authFailures)
+	explicit = httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil)
+	explicit.Header.Set(accessservice.ControlCSRFHeaderName, "invalid")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, explicit)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Equal(t, 2, security.authFailures)
+	explicit = httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil)
+	explicit.Header.Set("Authorization", "Bearer invalid")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, explicit)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Equal(t, 3, security.authFailures)
+	other := httptest.NewRequest(nethttp.MethodGet, "/control/api/other", nil)
+	other.AddCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: previousSession.SessionToken})
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, other)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Equal(t, 4, security.authFailures)
 	request := httptest.NewRequest(nethttp.MethodPost, "/control/auth/session", nil)
 	request.Header.Set("X-Control-Portal-Token", "invalid")
 	response = httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
-	require.Equal(t, 1, security.authFailures)
+	require.Equal(t, 5, security.authFailures)
 
 	banned := echo.New()
 	banned.HTTPErrorHandler = httperr.ErrorHandler
@@ -367,7 +407,7 @@ func TestControlSessionProbeAndExchangeRespectSecurityBans(t *testing.T) {
 	response = httptest.NewRecorder()
 	banned.ServeHTTP(response, request)
 	require.Equal(t, nethttp.StatusForbidden, response.Code)
-	require.Equal(t, 1, security.authFailures)
+	require.Equal(t, 5, security.authFailures)
 }
 
 func TestControlIdentityHTTPHelpersMapSafeResponses(t *testing.T) {

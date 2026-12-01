@@ -44,7 +44,7 @@ func TestControlTokenSessionsEnforceRLSRotationAndLogout(t *testing.T) {
 	require.ErrorIs(t, second.AuthenticateTokenSession(ctx, session.SessionToken, "original-operator-token", "", false), accessservice.ErrControlSessionInvalid)
 	require.NoError(t, second.AuthenticateTokenSession(ctx, other.SessionToken, "original-operator-token", other.CSRFToken, true))
 	later := accessservice.NewControlIdentityService(NewControlIdentityRepository(app, rls), nil, accessservice.ControlIdentityConfig{
-		Now: func() time.Time { return session.ExpiresAt.Add(time.Second) },
+		Now: func() time.Time { return other.ExpiresAt.Add(time.Second) },
 	})
 	require.ErrorIs(t, later.AuthenticateTokenSession(ctx, other.SessionToken, "original-operator-token", "", false), accessservice.ErrControlSessionInvalid)
 }
