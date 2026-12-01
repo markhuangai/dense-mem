@@ -390,7 +390,10 @@ describe("SSOPanel OAuth connections", () => {
   });
 
   it("keeps the revocation notice when the follow-up reload fails", async () => {
-    let grants = [oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key")];
+    let grants = [
+      oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key"),
+      ...Array.from({ length: 51 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", `Key ${index}`)),
+    ];
     let failLoads = false;
     const routes = statefulGrantRoutes(() => grants, (id) => {
       grants = grants.filter((grant) => grant.id !== id);
@@ -403,11 +406,21 @@ describe("SSOPanel OAuth connections", () => {
     mockOAuthGrantFetch(routes);
     render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
     await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 52")).toBeVisible();
     await userEvent.click(await screen.findByRole("button", { name: "Revoke Claude Desktop for Default" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Grant listing failed");
     expect(screen.getByRole("status")).toHaveTextContent("Revoked Claude Desktop for Default.");
+    expect(screen.queryByRole("button", { name: "Revoke Claude Desktop for Default" })).not.toBeInTheDocument();
+    expect(screen.queryByText("52 active")).not.toBeInTheDocument();
+    expect(screen.queryByText("1–50 of 52")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    failLoads = false;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh OAuth connections" }));
+    expect(await screen.findByText("Client 0")).toBeVisible();
+    expect(screen.getByText("51 active")).toBeVisible();
+    expect(screen.getByText("1–50 of 51")).toBeVisible();
   });
 });
 

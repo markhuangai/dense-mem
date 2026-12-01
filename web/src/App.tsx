@@ -79,26 +79,22 @@ function readRememberLink(params = new URLSearchParams(window.location.search)):
 export function App() { return <PortalEnvironment><ControlApp /></PortalEnvironment>; }
 
 function ControlApp() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
-  const [draftToken, setDraftToken] = useState(token);
-  const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "token" : "none");
+  const [draftToken, setDraftToken] = useState("");
+  const [authMode, setAuthMode] = useState<AuthMode>("none");
   const [ssoProviders, setSSOProviders] = useState<ControlIdentityProvider[]>([]);
   const [authError, setAuthError] = useState("");
   // Without a stored token the SSO session probe decides; do not flash the form first.
-  const [probingSession, setProbingSession] = useState(() => !token);
+  const [probingSession, setProbingSession] = useState(true);
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const { transition } = usePortalNavigation();
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
 
   const api = useMemo(() => {
-    if (authMode === "token" && token) {
-      return new ControlApi(token);
-    }
-    if (authMode === "sso") {
+    if (authMode !== "none") {
       return new ControlApi();
     }
     return null;
-  }, [authMode, token]);
+  }, [authMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,22 +109,21 @@ function ControlApp() {
           setSSOProviders([]);
         }
       });
-    if (!token) {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       void new ControlApi().session()
-        .then(() => {
+        .then((session) => {
           if (!cancelled) {
-            setAuthMode("sso");
+            setAuthMode(session.auth_method === "sso" ? "sso" : "token");
           }
         })
         .catch(() => undefined)
         .finally(() => {
           if (!cancelled) setProbingSession(false);
         });
-    }
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, []);
 
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -137,20 +132,21 @@ function ControlApp() {
       setAuthError("Token is required.");
       return;
     }
-    const nextApi = new ControlApi(nextToken);
+    const nextApi = new ControlApi();
     try {
-      await nextApi.session();
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
-      setToken(nextToken);
+      await nextApi.createControlTokenSession(nextToken);
+      setDraftToken("");
       setAuthMode("token");
       setAuthError("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
+    } finally {
+      setDraftToken("");
     }
   }
 
   async function signOut() {
-    if (authMode === "sso") {
+    if (authMode !== "none") {
       try {
         await new ControlApi().logoutControlSSO();
       } catch {
@@ -158,7 +154,6 @@ function ControlApp() {
       }
     }
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken("");
     setDraftToken("");
     setAuthMode("none");
   }

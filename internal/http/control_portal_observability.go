@@ -67,11 +67,11 @@ func (h *controlDiagnosticsHandler) listOperationLogs(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return response.PaginatedOK(c, page.Items, response.Pagination{
-		Limit:  filter.Limit,
-		Offset: filter.Offset,
-		Total:  page.Total,
-	})
+	return c.JSON(nethttp.StatusOK, struct {
+		Data interface{} `json:"data"`
+		Pagination response.Pagination `json:"pagination"`
+		RecentEventsMayBeMissing bool `json:"recent_events_may_be_missing,omitempty"`
+	}{page.Items, response.Pagination{Limit: filter.Limit, Offset: filter.Offset, Total: page.Total}, page.RecentEventsMayBeMissing})
 }
 
 func (h *controlDiagnosticsHandler) listRecallFeedbackEvents(c *echo.Context) error {
@@ -112,6 +112,10 @@ func (h *controlDiagnosticsHandler) getRecallFeedbackEvent(c *echo.Context) erro
 }
 
 func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, error) {
+	allowPersisted, err := optionalControlBool(c.QueryParam("allow_persisted"), "allow_persisted")
+	if err != nil {
+		return domain.OperationLogFilter{}, err
+	}
 	limit, offset := controlPagination(c)
 	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -200,6 +204,7 @@ func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, err
 		return domain.OperationLogFilter{}, httperr.New(httperr.VALIDATION_ERROR, "from must be before or equal to to")
 	}
 	return domain.OperationLogFilter{
+		AllowPersisted: allowPersisted != nil && *allowPersisted,
 		Limit:          limit,
 		Offset:         offset,
 		Severity:       severity,

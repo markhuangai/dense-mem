@@ -201,9 +201,9 @@
       "name": "operation_logging",
       "isolation": "exclusive",
       "runtime": "production",
-      "helper_profiles": [],
+      "helper_profiles": ["playwright"],
       "timeout_minutes": 35,
-      "playwright": false
+      "playwright": true
     },
     {
       "name": "submission_terminal_errors",

@@ -171,7 +171,7 @@ func TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures(t *testi
 			FOR EACH ROW EXECUTE FUNCTION operation_log_ownership_fail();`).Error
 	}))
 	t.Cleanup(func() {
-		require.NoError(t, f.adminDB.Exec(`DROP TRIGGER operation_log_ownership_fail ON operation_logs; DROP FUNCTION operation_log_ownership_fail();`).Error)
+		require.NoError(t, f.adminDB.Exec(`DROP TRIGGER IF EXISTS operation_log_ownership_fail ON operation_logs; DROP FUNCTION IF EXISTS operation_log_ownership_fail();`).Error)
 	})
 	require.NoError(t, f.service.WriteLog(ctx, observability.LogRecord{Message: "failed flush", Timestamp: f.now}))
 	f.counters.reset()
@@ -184,6 +184,20 @@ func TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures(t *testi
 	require.Equal(t, 1, f.counters.transactions)
 	require.Equal(t, 1, f.counters.rollbacks)
 	require.ErrorIs(t, f.service.CheckReadiness(ctx), operationsapp.ErrOperationLogSinkUnavailable)
+	persisted, err := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
+	require.NoError(t, err)
+	require.True(t, persisted.RecentEventsMayBeMissing)
+	require.EqualValues(t, 2000, persisted.Total)
+	require.Len(t, persisted.Items, 100)
+	empty, err := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true, CorrelationID: "no-matches"})
+	require.NoError(t, err)
+	require.True(t, empty.RecentEventsMayBeMissing)
+	require.Zero(t, empty.Total)
+	require.NoError(t, f.adminDB.Exec(`DROP TRIGGER operation_log_ownership_fail ON operation_logs`).Error)
+	require.Eventually(t, func() bool {
+		page, readErr := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
+		return readErr == nil && !page.RecentEventsMayBeMissing && page.Total == 2001
+	}, 3*time.Second, 50*time.Millisecond)
 	evidence, err := json.Marshal(map[string]any{"flush_error": flushErr.Error(), "cancel_error": canceledErr.Error(), "unavailable_error": unavailableErr.Error(), "read_after_failed_flush": false, "typed_sink_unavailable": true})
 	require.NoError(t, err)
 	t.Logf("operation_log_failure_equivalence=%s", evidence)

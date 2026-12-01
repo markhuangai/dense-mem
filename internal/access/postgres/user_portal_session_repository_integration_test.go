@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,41 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
+
+func TestControlTokenSessionsEnforceRLSRotationAndLogout(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	team := createLedgerTeam(t, admin, rls, "control-token-session")
+	profile := createLedgerProfile(t, admin, rls, team, "control-token-owner")
+	first := accessservice.NewControlIdentityService(NewControlIdentityRepository(app, rls), nil, accessservice.ControlIdentityConfig{})
+	second := accessservice.NewControlIdentityService(NewControlIdentityRepository(app, rls), nil, accessservice.ControlIdentityConfig{})
+	session, err := first.CreateTokenSession(ctx, "original-operator-token")
+	require.NoError(t, err)
+	other, err := second.CreateTokenSession(ctx, "original-operator-token")
+	require.NoError(t, err)
+	require.NoError(t, second.AuthenticateTokenSession(ctx, session.SessionToken, "original-operator-token", session.CSRFToken, true))
+	require.ErrorIs(t, second.AuthenticateTokenSession(ctx, session.SessionToken, "rotated-operator-token", session.CSRFToken, true), accessservice.ErrControlSessionInvalid)
+	require.ErrorIs(t, second.AuthenticateTokenSession(ctx, session.SessionToken, "original-operator-token", "wrong-csrf", true), accessservice.ErrControlCSRFInvalid)
+	require.NoError(t, rls.WithTeamProfileTx(ctx, app, team, profile, func(tx *gorm.DB) error {
+		var visible int64
+		require.NoError(t, tx.Raw("SELECT count(*) FROM control_token_sessions").Scan(&visible).Error)
+		require.Zero(t, visible)
+		update := tx.Exec("UPDATE control_token_sessions SET csrf_hash = ?", strings.Repeat("a", 64))
+		require.NoError(t, update.Error)
+		require.Zero(t, update.RowsAffected)
+		return nil
+	}))
+	require.NoError(t, first.LogoutTokenSession(ctx, session.SessionToken, "original-operator-token"))
+	require.ErrorIs(t, second.AuthenticateTokenSession(ctx, session.SessionToken, "original-operator-token", "", false), accessservice.ErrControlSessionInvalid)
+	require.NoError(t, second.AuthenticateTokenSession(ctx, other.SessionToken, "original-operator-token", other.CSRFToken, true))
+	later := accessservice.NewControlIdentityService(NewControlIdentityRepository(app, rls), nil, accessservice.ControlIdentityConfig{
+		Now: func() time.Time { return session.ExpiresAt.Add(time.Second) },
+	})
+	require.ErrorIs(t, later.AuthenticateTokenSession(ctx, other.SessionToken, "original-operator-token", "", false), accessservice.ErrControlSessionInvalid)
+}
 
 func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)

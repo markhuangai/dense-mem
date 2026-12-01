@@ -323,6 +323,9 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
     setMessage("");
     try {
       await api.revokeOAuthGrant(grant.id);
+      requestId.current += 1;
+      setPage(null);
+      setLoading(true);
       setMessage(`Revoked ${grant.client_name} for ${grant.team_name}.`);
       setReload((value) => value + 1);
     } catch (err) {
@@ -345,7 +348,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
         title="OAuth connections"
         actions={(
           <div className="button-row">
-            <span className="form-meta">{total} active</span>
+            {page !== null && <span className="form-meta">{total} active</span>}
             <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => { clearNotices(); void load(); }}>
               <RefreshCw size={16} aria-hidden="true" />
             </Button>

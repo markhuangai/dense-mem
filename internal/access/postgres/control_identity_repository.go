@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,6 +24,34 @@ type controlIdentityRepository struct {
 
 func NewControlIdentityRepository(db *gorm.DB, rls storagepostgres.RLSHelper) *controlIdentityRepository {
 	return &controlIdentityRepository{db: db, rls: rls}
+}
+
+func (r *controlIdentityRepository) CreateControlTokenSession(ctx context.Context, sessionHash, csrfHash string, expires time.Time) error {
+	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM control_token_sessions WHERE expires_at <= now()").Error; err != nil {
+			return err
+		}
+		return tx.Exec("INSERT INTO control_token_sessions (session_hash, csrf_hash, expires_at) VALUES (?, ?, ?)", sessionHash, csrfHash, expires).Error
+	})
+}
+
+func (r *controlIdentityRepository) GetControlTokenSession(ctx context.Context, sessionHash string) (string, time.Time, error) {
+	var csrfHash string
+	var expires time.Time
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		err := tx.Raw("SELECT csrf_hash, expires_at FROM control_token_sessions WHERE session_hash = ? AND expires_at > now()", sessionHash).Row().Scan(&csrfHash, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return csrfHash, expires, err
+}
+
+func (r *controlIdentityRepository) DeleteControlTokenSession(ctx context.Context, sessionHash string) error {
+	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		return tx.Exec("DELETE FROM control_token_sessions WHERE session_hash = ?", sessionHash).Error
+	})
 }
 
 func (r *controlIdentityRepository) ListControlAdminGroups(ctx context.Context, providerID uuid.UUID) ([]*domain.ControlAdminGroup, error) {

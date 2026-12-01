@@ -209,7 +209,7 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 	}))
 	repo := NewOperationLogRepository(appDB, rls)
 	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{
-		{Timestamp: now, TeamID: &teamA, Severity: "ERROR", SeverityRank: 40, Message: "selected event",
+		{Timestamp: now, TeamID: &teamA, Severity: "ERROR", SeverityRank: 40, Message: "selected event", CorrelationID: "selected-correlation",
 			Attrs: map[string]any{"invocation_id": "selected-invocation", "reference_type": "topic_run", "reference_id": "selected-ref"}},
 		{Timestamp: now.Add(time.Second), TeamID: &teamA, Severity: "WARN", SeverityRank: 30, Message: "other event",
 			Attrs: map[string]any{"invocation_id": "selected-invocation"}},
@@ -217,6 +217,7 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 			Attrs: map[string]any{"invocation_id": "other-invocation"}},
 		{Timestamp: now.Add(3 * time.Second), TeamID: &teamB, Severity: "INFO", SeverityRank: 20, Message: "other event",
 			Attrs: map[string]any{"invocation_id": "selected-invocation", "reference_type": "other", "reference_id": "selected-ref"}},
+		{Timestamp: now, Severity: "INFO", SeverityRank: 20, Message: "tied event", CorrelationID: "selected-correlation"},
 	}))
 	adminSQL, err := adminDB.DB()
 	require.NoError(t, err)
@@ -231,10 +232,11 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 		total       int64
 		selective   []string
 	}{
-		{"unfiltered", "idx_operation_logs_timestamp", domain.OperationLogFilter{Limit: 10}, retainedRows + 4, nil},
+		{"unfiltered", "idx_operation_logs_timestamp", domain.OperationLogFilter{Limit: 10}, retainedRows + 5, nil},
 		{"team", "idx_operation_logs_team_timestamp", domain.OperationLogFilter{TeamID: &teamA}, 3, []string{"team_id ="}},
 		{"invocation", operationLogInvocationColumnIndex, domain.OperationLogFilter{TeamID: &teamA, InvocationID: "selected-invocation", From: &now}, 2, []string{"team_id =", "invocation_id ="}},
 		{"event", "operation_logs_event_timestamp_idx", domain.OperationLogFilter{Event: "selected event"}, 1, []string{"message"}},
+		{"correlation", "operation_logs_correlation_timestamp_idx", domain.OperationLogFilter{CorrelationID: "selected-correlation"}, 2, []string{"correlation_id ="}},
 		{"reference", "operation_logs_reference_columns_timestamp_idx", domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "selected-ref"}, 1, []string{"reference_type =", "reference_id ="}},
 		{"severity", "idx_operation_logs_severity_value_timestamp", domain.OperationLogFilter{Severity: "ERROR"}, 1, []string{"severity"}},
 	} {
@@ -267,6 +269,37 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 				}
 			}
 		})
+	}
+	longCorrelation := strings.Repeat("long-id-", 30)
+	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{{Timestamp: now, Severity: "INFO", Message: "long correlation", CorrelationID: longCorrelation}}))
+	longPage, err := repo.List(ctx, domain.OperationLogFilter{CorrelationID: longCorrelation})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, longPage.Total)
+	require.Equal(t, "long correlation", longPage.Items[0].Message)
+	emptyPage, err := repo.List(ctx, domain.OperationLogFilter{CorrelationID: "missing-correlation"})
+	require.NoError(t, err)
+	require.Zero(t, emptyPage.Total)
+	tiedFirst, err := repo.List(ctx, domain.OperationLogFilter{CorrelationID: "selected-correlation", Limit: 1})
+	require.NoError(t, err)
+	tiedSecond, err := repo.List(ctx, domain.OperationLogFilter{CorrelationID: "selected-correlation", Limit: 1, Offset: 1})
+	require.NoError(t, err)
+	require.Len(t, tiedFirst.Items, 1)
+	require.Len(t, tiedSecond.Items, 1)
+	require.Equal(t, tiedFirst.Items[0].Timestamp, tiedSecond.Items[0].Timestamp)
+	require.Greater(t, tiedFirst.Items[0].ID.String(), tiedSecond.Items[0].ID.String())
+	for _, filter := range []domain.OperationLogFilter{
+		{CorrelationID: longCorrelation},
+		{CorrelationID: "missing-correlation"},
+	} {
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			for _, count := range []bool{false, true} {
+				plan := explainOperationLogFilter(t, ctx, appSQL, filter, mode, count)
+				t.Logf("correlation length=%d mode=%s count=%t plan=%+v", len(filter.CorrelationID), mode, count, plan)
+				if filter.CorrelationID == "missing-correlation" {
+					require.Contains(t, plan.indexConditions["operation_logs_correlation_timestamp_idx"], "correlation_id =")
+				}
+			}
+		}
 	}
 }
 

@@ -142,6 +142,7 @@ run_playwright() {
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
     mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
+    operation_logging) specs=("tests-compose/operation-log-outage.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -228,7 +229,7 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
 fi
 
 case "$SCENARIO" in
-  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|full) run_playwright ;;
+  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|operation_logging|full) run_playwright ;;
 esac
 
 if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then

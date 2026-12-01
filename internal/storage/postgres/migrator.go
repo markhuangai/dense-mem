@@ -247,6 +247,14 @@ func newMigrationProviderWithFilesystem(
 	}
 	var excludedNames []string
 	var goMigrations []*goose.Migration
+	if _, ok := filesystem[operationLogCorrelationIndexFile]; ok {
+		excludedNames = append(excludedNames, operationLogCorrelationIndexFile)
+		goMigrations = append(goMigrations, goose.NewGoMigration(
+			operationLogCorrelationIndexVersion,
+			&goose.GoFunc{RunDB: operationLogCorrelationIndexUp, Mode: goose.TransactionDisabled},
+			&goose.GoFunc{RunDB: operationLogCorrelationIndexDown, Mode: goose.TransactionDisabled},
+		))
+	}
 	if _, ok := filesystem[operationLogInvocationIndexMigrationSQLName]; ok {
 		// This migration is registered as a no-transaction Go migration so it can reserve one
 		// connection and restore session settings even when concurrent DDL fails.

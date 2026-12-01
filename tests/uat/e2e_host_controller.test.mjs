@@ -1131,6 +1131,10 @@ test("image acquisition accepts only the bounded registry HTTP failure allowlist
   const end = controller.indexOf("\npull_images() {", start);
   assert.ok(start > 0 && end > start);
   const script = `${controller.slice(start, end)}\nprintf '%s\\n' "$1" | transient_image_pull_failure`;
+  const blobTimeout = `failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/markhuangai/dense-mem/blobs/sha256:${"a".repeat(64)}": net/http: timeout awaiting response headers`;
+  await run("bash", ["-c", script, "image-acquisition", blobTimeout]);
+  await assert.rejects(run("bash", ["-c", script, "image-acquisition", `${blobTimeout}\nError response from daemon: unauthorized: authentication required`]));
+  await assert.rejects(run("bash", ["-c", script, "image-acquisition", blobTimeout.replace("/blobs/", "/manifests/")]));
   for (const reason of ["500 Internal Server Error", "502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"]) {
     const failure = `unknown: failed to copy: httpReadSeeker: unexpected status from GET request to https://registry.example/v2/redis/blobs/sha256:123: ${reason}`;
     await run("bash", ["-c", script, "image-acquisition", failure]);
@@ -1163,6 +1167,39 @@ report_phase image_acquisition 2 1 2 densemem-ci-test
 printf '%s\\n' densemem-ci-test`]);
   assert.equal(stdout, "densemem-ci-test\n");
   assert.match(stderr, /^dense-mem CI phase: phase=image_acquisition project=densemem-ci-test status=1 elapsed_seconds=2 attempt=2\n$/);
+});
+
+test("blob response-header timeouts retry once and permanent failures do not retry", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-pull-timeout-"));
+  try {
+    const start = controller.indexOf("\nreport_phase() {") + 1;
+    const end = controller.indexOf("\nassert_no_host_ports() {", start);
+    const shell = `${controller.slice(start, end)}
+redact_diagnostics() { cat; }
+sleep() { :; }
+probe() {
+  printf '%s\\n' attempt >> "$1"
+  local count
+  count=$(wc -l < "$1")
+  if [[ "$2" == recover && "$count" == 2 ]]; then return 0; fi
+  printf '%s\\n' "$3" >&2
+  if [[ "$2" == mixed ]]; then printf '%s\\n' 'unauthorized: authentication required' >&2; fi
+  return 7
+}
+pull_images probe "$1" "$2" "$3"
+`;
+    const message = `failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/markhuangai/dense-mem/blobs/sha256:${"a".repeat(64)}": net/http: timeout awaiting response headers`;
+    for (const [mode, expectedAttempts, succeeds] of [["recover", 2, true], ["persistent", 2, false], ["mixed", 1, false]]) {
+      const receipt = join(fixture, mode);
+      await writeFile(receipt, "");
+      const execution = run("bash", ["-c", shell, "pull-test", receipt, mode, message]);
+      if (succeeds) await execution;
+      else await assert.rejects(execution, (error) => error.code === 7);
+      assert.equal((await readFile(receipt, "utf8")).trim().split("\n").length, expectedAttempts);
+    }
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
 });
 
 test("scenario runner executes Entra and diagnostics through the shared path", () => {

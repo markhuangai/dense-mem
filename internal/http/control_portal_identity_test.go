@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 )
 
@@ -130,16 +132,16 @@ func TestControlIdentityHTTPHandlersAndAdminGroupLifecycle(t *testing.T) {
 	require.Equal(t, nethttp.StatusFound, response.Code, response.Body.String())
 	require.Equal(t, "/", response.Header().Get(echo.HeaderLocation))
 	cookies := response.Result().Cookies()
-	require.Len(t, cookies, 2)
+	require.Len(t, cookies, 6)
 	var sessionToken string
 	var csrfToken string
 	for _, cookie := range cookies {
-		if cookie.Name == accessservice.ControlSessionCookieName {
+		if cookie.Name == accessservice.ControlSessionCookieName && cookie.Value != "" {
 			sessionToken = cookie.Value
 			require.True(t, cookie.Secure)
-			require.Equal(t, "/", cookie.Path)
+			require.Equal(t, "/control", cookie.Path)
 		}
-		if cookie.Name == accessservice.ControlCSRFCookieName {
+		if cookie.Name == accessservice.ControlCSRFCookieName && cookie.Value != "" {
 			csrfToken = cookie.Value
 			require.True(t, cookie.Secure)
 			require.Equal(t, "/", cookie.Path)
@@ -186,6 +188,186 @@ func TestControlIdentityHTTPHandlersAndAdminGroupLifecycle(t *testing.T) {
 	response = httptest.NewRecorder()
 	e.ServeHTTP(response, request)
 	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+}
+
+type tokenSessionHTTPRepository struct {
+	*controlIdentityHTTPRepository
+	sessions map[string]struct {
+		csrfHash string
+		expires  time.Time
+	}
+}
+
+func (r *tokenSessionHTTPRepository) CreateControlTokenSession(_ context.Context, hash, csrf string, expires time.Time) error {
+	r.sessions[hash] = struct {
+		csrfHash string
+		expires  time.Time
+	}{csrf, expires}
+	return nil
+}
+
+func (r *tokenSessionHTTPRepository) GetControlTokenSession(_ context.Context, hash string) (string, time.Time, error) {
+	session := r.sessions[hash]
+	return session.csrfHash, session.expires, nil
+}
+
+func (r *tokenSessionHTTPRepository) DeleteControlTokenSession(_ context.Context, hash string) error {
+	delete(r.sessions, hash)
+	return nil
+}
+
+func TestControlTokenSessionHTTPExchangeAndCSRF(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			repo := &tokenSessionHTTPRepository{controlIdentityHTTPRepository: newControlIdentityHTTPRepository(), sessions: make(map[string]struct {
+				csrfHash string
+				expires  time.Time
+			})}
+			identity := accessservice.NewControlIdentityService(repo, nil, accessservice.ControlIdentityConfig{})
+			handler := &controlIdentityHandler{controlIdentity: identity, controlToken: "operator-secret"}
+			server := echo.New()
+			server.HTTPErrorHandler = httperr.ErrorHandler
+			registerControlIdentityRoutes(server, handler)
+			api := server.Group("/control/api", controlPortalMiddleware("operator-secret", nil, identity))
+			api.POST("/change", func(c *echo.Context) error { return c.NoContent(nethttp.StatusNoContent) })
+			login := httptest.NewRequest(nethttp.MethodPost, "http://control.example/control/auth/session", nil)
+			login.Header.Set("Origin", scheme+"://control.example")
+			login.Header.Set("X-Control-Portal-Token", "operator-secret")
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, login)
+			require.Equal(t, nethttp.StatusNoContent, response.Code)
+			var session, csrf *nethttp.Cookie
+			for _, cookie := range response.Result().Cookies() {
+				if cookie.Name == accessservice.ControlSessionCookieName && cookie.Value != "" {
+					session = cookie
+				}
+				if cookie.Name == accessservice.ControlCSRFCookieName && cookie.Value != "" {
+					csrf = cookie
+				}
+			}
+			require.NotNil(t, session)
+			require.NotNil(t, csrf)
+			require.True(t, session.HttpOnly)
+			require.Equal(t, scheme == "https", session.Secure)
+			require.Equal(t, "/control", session.Path)
+			cookieOnly := httptest.NewRequest(nethttp.MethodPost, "/control/auth/session", nil)
+			cookieOnly.AddCookie(session)
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, cookieOnly)
+			require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+			change := httptest.NewRequest(nethttp.MethodPost, "/control/api/change", nil)
+			change.AddCookie(session)
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, change)
+			require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+			change = httptest.NewRequest(nethttp.MethodPost, "/control/api/change", nil)
+			change.AddCookie(session)
+			change.Header.Set(accessservice.ControlCSRFHeaderName, csrf.Value)
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, change)
+			require.Equal(t, nethttp.StatusNoContent, response.Code)
+			logout := httptest.NewRequest(nethttp.MethodPost, "/control/auth/logout", nil)
+			logout.Host = "control.example"
+			logout.Header.Set("Origin", scheme+"://control.example")
+			logout.AddCookie(session)
+			logout.AddCookie(csrf)
+			logout.Header.Set(accessservice.ControlCSRFHeaderName, csrf.Value)
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, logout)
+			require.Equal(t, nethttp.StatusNoContent, response.Code)
+			for _, cookie := range response.Result().Cookies() {
+				require.Equal(t, scheme == "https", cookie.Secure)
+			}
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, change)
+			require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+		})
+	}
+	request := httptest.NewRequest(nethttp.MethodPost, "https://control.example/control/auth/session", nil)
+	request.TLS = &tls.ConnectionState{}
+	secure, err := controlCookieSecure(request, nil)
+	require.NoError(t, err)
+	require.True(t, secure)
+	request = httptest.NewRequest(nethttp.MethodPost, "http://control.example/control/auth/session", nil)
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.Header.Set("Forwarded", "proto=https")
+	secure, err = controlCookieSecure(request, nil)
+	require.NoError(t, err)
+	require.False(t, secure)
+	identity := accessservice.NewControlIdentityService(nil, nil, accessservice.ControlIdentityConfig{
+		RuntimeConfig: controlIdentityHTTPRuntime{config: accessservice.SSORuntimeConfig{ControlPublicBaseURL: "https://control.example"}},
+	})
+	secure, err = controlCookieSecure(request, identity)
+	require.NoError(t, err)
+	require.True(t, secure)
+	request.Host = "other.example"
+	secure, err = controlCookieSecure(request, identity)
+	require.NoError(t, err)
+	require.False(t, secure)
+}
+
+func TestControlTokenCookieOriginValidation(t *testing.T) {
+	for _, test := range []struct {
+		origin string
+		secure bool
+		valid  bool
+	}{
+		{"http://control.example", false, true},
+		{"https://control.example", true, true},
+		{"https://attacker.example", false, false},
+		{"null", false, false},
+	} {
+		request := httptest.NewRequest(nethttp.MethodPost, "http://control.example/control/auth/session", nil)
+		request.Header.Set("Origin", test.origin)
+		secure, err := controlCookieSecure(request, nil)
+		if test.valid {
+			require.NoError(t, err, test.origin)
+			require.Equal(t, test.secure, secure, test.origin)
+		} else {
+			require.Error(t, err, test.origin)
+		}
+	}
+}
+
+type bannedControlSecurity struct {
+	*controlSecuritySvc
+}
+
+func (s bannedControlSecurity) CheckBan(context.Context, string) (*domain.SecurityIPBan, error) {
+	return &domain.SecurityIPBan{}, nil
+}
+
+func TestControlSessionProbeAndExchangeRespectSecurityBans(t *testing.T) {
+	const fixtureToken = "test-operator-token"
+	security := newControlSecuritySvc(time.Now())
+	identity := accessservice.NewControlIdentityService(newControlIdentityHTTPRepository(), nil, accessservice.ControlIdentityConfig{})
+	handler := &controlIdentityHandler{controlIdentity: identity, controlToken: fixtureToken, security: security}
+	server := echo.New()
+	server.HTTPErrorHandler = httperr.ErrorHandler
+	registerControlIdentityRoutes(server, handler)
+	api := server.Group("/control/api", controlPortalMiddleware(fixtureToken, security, identity))
+	api.GET("/session", func(c *echo.Context) error { return c.NoContent(nethttp.StatusNoContent) })
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, httptest.NewRequest(nethttp.MethodGet, "/control/api/session", nil))
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Zero(t, security.authFailures)
+	request := httptest.NewRequest(nethttp.MethodPost, "/control/auth/session", nil)
+	request.Header.Set("X-Control-Portal-Token", "invalid")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.Equal(t, 1, security.authFailures)
+
+	banned := echo.New()
+	banned.HTTPErrorHandler = httperr.ErrorHandler
+	banned.Use(httpmw.SecurityBanMiddleware(bannedControlSecurity{security}))
+	registerControlIdentityRoutes(banned, handler)
+	request = httptest.NewRequest(nethttp.MethodPost, "/control/auth/session", nil)
+	request.Header.Set("X-Control-Portal-Token", fixtureToken)
+	response = httptest.NewRecorder()
+	banned.ServeHTTP(response, request)
+	require.Equal(t, nethttp.StatusForbidden, response.Code)
+	require.Equal(t, 1, security.authFailures)
 }
 
 func TestControlIdentityHTTPHelpersMapSafeResponses(t *testing.T) {

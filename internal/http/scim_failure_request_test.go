@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v5"
 	cryptoutil "github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/settings"
@@ -122,4 +123,38 @@ func TestDirectorySCIMOAuthFailureRequestDiagnostics(t *testing.T) {
 			require.Len(t, snapshot.CredentialFingerprint, 64)
 		})
 	}
+}
+
+func TestControlExchangeFailureProtectsAuthenticationDiagnostics(t *testing.T) {
+	const token = "wrong-control-fixture"
+	const session = "presented-session-fixture"
+	const csrf = "presented-csrf-fixture"
+	repo := &securitySnapshotRepository{}
+	var output bytes.Buffer
+	logger := observability.NewWithHandler(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: observability.LevelTrace}))
+	security := settings.NewSecurityServiceWithDiagnostics(repo, nil, settings.SecurityDiagnosticsOptions{
+		Protector: observability.NewCredentialProtector("configured-fixture"),
+		Logger:    logger,
+	})
+	identity := accessservice.NewControlIdentityService(newControlIdentityHTTPRepository(), nil, accessservice.ControlIdentityConfig{})
+	handler := &controlIdentityHandler{controlIdentity: identity, controlToken: "configured-fixture", security: security}
+	server := echo.New()
+	server.HTTPErrorHandler = httperr.ErrorHandler
+	registerControlIdentityRoutes(server, handler)
+	request := httptest.NewRequest(nethttp.MethodPost, "/control/auth/session", strings.NewReader("diagnostic marker"))
+	request.RemoteAddr = "192.0.2.128:1234"
+	request.Header.Set("X-Control-Portal-Token", token)
+	request.AddCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: session})
+	request.Header.Set(accessservice.ControlCSRFHeaderName, csrf)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, nethttp.StatusUnauthorized, response.Code)
+	require.NotNil(t, repo.ban)
+	snapshot, err := json.Marshal(repo.ban.Metadata["last_request"])
+	require.NoError(t, err)
+	for _, secret := range []string{token, session, csrf, "configured-fixture"} {
+		require.NotContains(t, string(snapshot), secret)
+		require.NotContains(t, output.String(), secret)
+	}
+	require.Contains(t, output.String(), "security.auth_failure.request")
 }

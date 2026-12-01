@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	nethttp "net/http"
 	"strings"
 	"time"
@@ -66,7 +67,14 @@ func controlPortalMiddleware(token string, securitySvc settings.SecurityService,
 				if err == nil {
 					csrf := c.Request().Header.Get(accessservice.ControlCSRFHeaderName)
 					requireCSRF := c.Request().Method != nethttp.MethodGet && c.Request().Method != nethttp.MethodHead
-					if identity, authErr := identityService.AuthenticateSession(c.Request().Context(), cookie.Value, csrf, requireCSRF); authErr == nil {
+					if strings.HasPrefix(cookie.Value, "token.") {
+						authErr := identityService.AuthenticateTokenSession(c.Request().Context(), cookie.Value, token, csrf, requireCSRF)
+						if authErr == nil {
+							actor = "control_portal:token_session"
+						} else if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) && !errors.Is(authErr, accessservice.ErrControlCSRFInvalid) {
+							return httperr.New(httperr.SERVICE_UNAVAILABLE, "control session unavailable")
+						}
+					} else if identity, authErr := identityService.AuthenticateSession(c.Request().Context(), cookie.Value, csrf, requireCSRF); authErr == nil {
 						actor = "control_portal:sso"
 						if identity != nil && identity.ID != uuid.Nil {
 							actorIdentity = identity.ID.String()
@@ -75,7 +83,9 @@ func controlPortalMiddleware(token string, securitySvc settings.SecurityService,
 				}
 			}
 			if actor == "" {
-				recordControlAuthFailure(c, securitySvc)
+				if c.Request().Method != nethttp.MethodGet || c.Request().URL.Path != "/control/api/session" || len(authSecrets) != 0 {
+					recordControlAuthFailure(c, securitySvc)
+				}
 				return httperr.New(httperr.AUTH_INVALID, "invalid control portal credentials")
 			}
 			ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), authSecrets...)

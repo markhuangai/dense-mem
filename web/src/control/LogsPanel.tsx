@@ -56,6 +56,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
   const [query, setQuery] = useState<OperationLogQuery>({ limit: 100, offset: 0, sort: "timestamp", direction: "desc", ...initialQuery });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [recentEventsMayBeMissing, setRecentEventsMayBeMissing] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState("");
   const requestSeqRef = useRef(0);
   const freeTextFilterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -74,12 +75,13 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
     setLoading(true);
     setError("");
     try {
-      const page = await api.listOperationLogs(nextQuery);
+      const page = await api.listOperationLogs({ ...nextQuery, allow_persisted: true });
       if (requestSeq !== requestSeqRef.current) {
         return;
       }
       setLogs(page.data);
       setTotal(page.pagination.total);
+      setRecentEventsMayBeMissing(page.recent_events_may_be_missing === true);
       setQuery({ ...nextQuery, limit: page.pagination.limit, offset: page.pagination.offset });
     } catch (err) {
       if (requestSeq !== requestSeqRef.current) {
@@ -127,6 +129,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
         )}
       />
       {error && <div className="banner error" role="alert">{error}</div>}
+      {recentEventsMayBeMissing && <div className="banner warning" role="status">Recent events may be missing.</div>}
       <div className="filter-bar">
         <Label>
           Severity
