@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -702,7 +702,7 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   assert.equal(rehearsalCall.secrets, "inherit");
   assert.doesNotMatch(JSON.stringify(rehearsalCall), /PGVECTOR_STAGE_DSN|sync\.sh|go test/);
   assert.deepEqual(new Set(rehearsal["runs-on"]), new Set(["home-server", "bash", "non-root"]));
-  assert.equal(rehearsal["timeout-minutes"], 110);
+  assert.equal(rehearsal["timeout-minutes"], 130);
   assert.equal(rehearsal.environment, "staging-migration");
   assert.equal(String(actionStep(rehearsal, "actions/checkout").with["persist-credentials"]), "false");
   const execution = runStep(rehearsal, "go test -tags=staging_rehearsal");
@@ -711,7 +711,7 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   const script = jobScripts(rehearsal);
   assert.match(script, /"\$\{HOME\}\/dense-mem-stage\/sync\.sh"/);
   assert.match(script, /flock --wait 600 9/);
-  assert.match(script, /timeout --signal=TERM --kill-after=30s 40m/);
+  assert.match(script, /timeout --signal=TERM --kill-after=30s 60m "\$\{sync_script\}" --reuse\n/);
   assert.doesNotMatch(JSON.stringify(rehearsal), /\b(?:docker|testcontainers)\b/i);
   assert.match(script, /go test -tags=staging_rehearsal \.\/cmd\/internal\/migrationapp[\s\S]*-timeout=40m/);
   assert.ok(script.indexOf("timeout --signal=TERM") < script.indexOf("go test -tags=staging_rehearsal"));
@@ -720,6 +720,63 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   assert.match(prepare.if, /needs\.staging-migration-rehearsal\.result == 'success'/);
   for (const name of ["resolve-production-source", "publish-image", "promote-preview-image", "publish-demo-image"]) {
     assert.ok([workflowJob(releaseWorkflow, name).needs].flat().includes("prepare-prerelease"));
+  }
+});
+
+test("the staging copy becomes reusable only after its rehearsal passes", async () => {
+  const workflow = await readWorkflow("staging-migration-rehearsal.yml");
+  const step = runStep(workflowJob(workflow, "staging-migration-rehearsal"), "go test -tags=staging_rehearsal");
+  const directory = await mkdtemp(join(tmpdir(), "dense-mem-rehearsal-step-"));
+  try {
+    const home = join(directory, "home");
+    const stage = join(home, "dense-mem-stage");
+    const bin = join(directory, "bin");
+    const marker = join(stage, "rehearsal-pending");
+    const output = join(directory, "output");
+    await mkdir(stage, { recursive: true });
+    await mkdir(bin);
+    // The stand-in hands the copy over the way the host script does.
+    await writeFile(join(stage, "sync.sh"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" > "$HOME/sync-arguments"
+: > "$HOME/dense-mem-stage/rehearsal-pending"
+`);
+    await writeFile(join(bin, "go"), '#!/usr/bin/env bash\nexit "$STUB_REHEARSAL_STATUS"\n');
+    await writeFile(join(bin, "git"), `#!/usr/bin/env bash\nprintf '%s\\n' '${"a".repeat(40)}'\n`);
+    for (const file of [join(stage, "sync.sh"), join(bin, "go"), join(bin, "git")]) await chmod(file, 0o755);
+
+    const rehearse = async (status) => {
+      await writeFile(output, "");
+      try {
+        await execFileAsync("bash", ["-c", step.run], {
+          env: {
+            ...process.env,
+            DENSE_MEM_STAGE_POSTGRES_DSN: "postgres://stub",
+            GITHUB_OUTPUT: output,
+            GITHUB_REPOSITORY: "markhuangai/dense-mem",
+            GITHUB_RUN_ID: "1",
+            GITHUB_SERVER_URL: "https://github.com",
+            GITHUB_STEP_SUMMARY: join(directory, "summary"),
+            HOME: home,
+            PATH: `${bin}:${process.env.PATH}`,
+            STUB_REHEARSAL_STATUS: status,
+          },
+        });
+        return 0;
+      } catch (error) {
+        return error.code;
+      }
+    };
+
+    assert.equal(await rehearse("1"), 1);
+    assert.equal(await readFile(join(home, "sync-arguments"), "utf8"), "--reuse\n");
+    assert.equal(await readFile(marker, "utf8"), "", "a failed rehearsal must leave the copy marked for restore");
+    assert.equal(await readFile(output, "utf8"), "");
+
+    assert.equal(await rehearse("0"), 0);
+    await assert.rejects(readFile(marker), { code: "ENOENT" });
+    assert.equal(await readFile(output, "utf8"), `revision=${"a".repeat(40)}\n`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

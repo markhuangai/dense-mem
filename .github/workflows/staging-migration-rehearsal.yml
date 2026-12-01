@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
     runs-on: [home-server, bash, non-root]
-    timeout-minutes: 110
+    timeout-minutes: 130
     environment: staging-migration
     outputs:
       revision: ${{ steps.rehearsal.outputs.revision }}
@@ -47,7 +47,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Restore production copy and rehearse migrations
+      - name: Prepare production copy and rehearse migrations
         id: rehearsal
         shell: bash
         env:
@@ -74,19 +74,22 @@ jobs:
           fi
 
           {
-            echo "## Shared staging database refresh"
+            echo "## Shared staging database"
             echo "- Started (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-            echo "- Source: production copy. Staging-only Remember calls, attempts, and test records will be replaced."
+            echo "- Source: production copy. A recent copy that still matches production is reused; the job log records the decision."
+            echo "- Otherwise a restore replaces staging-only Remember calls, attempts, and test records."
             echo "- Workflow: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-          timeout --signal=TERM --kill-after=30s 40m "${sync_script}"
-          echo "- Restore completed (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
+          timeout --signal=TERM --kill-after=30s 60m "${sync_script}" --reuse
+          echo "- Production copy ready (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
           DENSE_MEM_STAGE_POSTGRES_DSN="${stage_postgres_dsn}" \
             go test -tags=staging_rehearsal ./cmd/internal/migrationapp \
             -run '^TestStagingMigrationRehearsal$' \
             -count=1 \
             -timeout=40m
+          # The host script restores before the next rehearsal while this marker remains.
+          rm -f -- "${HOME}/dense-mem-stage/rehearsal-pending"
           echo "- Migration rehearsal completed (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
           revision="$(git rev-parse HEAD)"
           echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
