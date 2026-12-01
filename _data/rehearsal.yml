@@ -3,6 +3,7 @@ note: &original |-
   We rehearse in Room 4.
   Bring headphones.
 room: "We rehearse in Room 4."
+room_span: "We rehearse in Room 4.\n"
 gear: "Bring headphones."
 question: &question "Where’s practice?"
 answer: "Room 4."

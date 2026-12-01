@@ -1,13 +1,14 @@
 """Export or check the MCP field reference against the pinned Go registry."""
 import argparse
 import difflib
-from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+
+import yaml
 
 SITE = Path(__file__).resolve().parents[1]
 EXPORT = r'''
@@ -34,7 +35,7 @@ func TestDocumentationContractExport(t *testing.T) {
 
 func TestDocumentationRequests(t *testing.T) {
     file := os.Getenv("DENSE_MEM_DOCUMENTATION_REQUESTS")
-    if file == "" { t.Skip("no rendered documentation supplied") }
+    if file == "" { t.Fatal("no documentation requests supplied") }
     raw, err := os.ReadFile(file)
     if err != nil { t.Fatal(err) }
     var requests []struct {
@@ -77,33 +78,34 @@ def fields(schema, prefix=""):
             yield from fields(variant, path + ".")
 
 
-class Requests(HTMLParser):
-    def __init__(self, rendered):
-        super().__init__()
-        self.examples = []
-        self.tool = None
-        self.body = []
-        self.feed(rendered)
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "code":
-            self.tool = dict(attrs).get("data-tool-request")
-            self.body = []
-
-    def handle_data(self, data):
-        if self.tool:
-            self.body.append(data)
-
-    def handle_endtag(self, tag):
-        if tag == "code" and self.tool:
-            self.examples.append({"tool": self.tool, "arguments": json.loads("".join(self.body))})
-            self.tool = None
+def check_source_contracts(snapshot):
+    tools = snapshot["tools"]
+    for lesson in sorted((SITE / "_lessons").glob("*.md")):
+        text = lesson.read_text()
+        parts = text.split("---", 2)
+        if len(parts) != 3 or parts[0].strip():
+            raise SystemExit(f"{lesson}: missing YAML frontmatter")
+        data = yaml.safe_load(parts[1])
+        for tool in data.get("tools", []):
+            if tool not in tools:
+                raise SystemExit(f"{lesson}: unknown tool {tool}")
+    fields_data = yaml.safe_load((SITE / "_data/lesson_fields.yml").read_text())
+    for name, field in fields_data.items():
+        if "contract" not in field:
+            continue
+        contract = field["contract"]
+        if not isinstance(contract, list) or len(contract) != 3:
+            raise SystemExit(f"{name}: expected tool, direction, and contract path")
+        tool, direction, path = contract
+        if tool not in tools or direction not in ("request", "result"):
+            raise SystemExit(f"{name}: unknown contract {contract}")
+        if path not in {entry["path"] for entry in tools[tool][direction]}:
+            raise SystemExit(f"{name}: unknown contract field {contract}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", type=Path, help="Checkout at the pinned lesson source revision")
-    parser.add_argument("--preview", type=Path, help="Also validate MCP requests from this rendered site")
     parser.add_argument("--write", action="store_true", help="Update the checked-in field reference")
     args = parser.parse_args()
     revision = re.search(r"^lesson_source_revision: ([0-9a-f]{40})$", (SITE / "_config.yml").read_text(), re.M)[1]
@@ -119,13 +121,14 @@ def main():
             str(app / "internal/tools/registry/docs_export_test.go"): str(tmp / "export_test.go"),
         }}))
         env = {**os.environ, "DENSE_MEM_CONTRACT_EXPORT": str(tmp / "schemas.json")}
-        if args.preview:
-            requests = [example for page in (args.preview / "learn").rglob("*.html")
-                        for example in Requests(page.read_text()).examples]
-            if not {"remember", "recall_memory", "trace_memory"}.issubset(example["tool"] for example in requests):
-                raise SystemExit("Core story MCP requests are missing from the build")
-            (tmp / "requests.json").write_text(json.dumps(requests))
-            env["DENSE_MEM_DOCUMENTATION_REQUESTS"] = str(tmp / "requests.json")
+        fixture = yaml.safe_load((SITE / "_data/rehearsal.yml").read_text())
+        requests = list(fixture["requests"].values())
+        if not {"remember", "recall_memory", "trace_memory"}.issubset(example["tool"] for example in requests):
+            raise SystemExit("Core story MCP requests are missing from the fixture")
+        if "save-private" not in fixture["requests"]:
+            raise SystemExit("Private-save MCP request is missing from the fixture")
+        (tmp / "requests.json").write_text(json.dumps(requests))
+        env["DENSE_MEM_DOCUMENTATION_REQUESTS"] = str(tmp / "requests.json")
         subprocess.run(["go", "test", "-count=1", "-overlay", str(tmp / "overlay.json"),
                         "-run", "^TestDocumentation(ContractExport|Requests)$", "./internal/tools/registry"],
                        cwd=app, env=env, check=True)
@@ -137,6 +140,7 @@ def main():
         "error": list(fields(api["error"])),
     }
     generated = json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n"
+    check_source_contracts(snapshot)
     if args.write:
         export.write_text(generated)
     elif export.read_text() != generated:

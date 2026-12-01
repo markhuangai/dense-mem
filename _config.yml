@@ -1,40 +1,5 @@
 title: Dense-Mem
-url: https://markhuangai.github.io
-baseurl: /dense-mem
 source_repository: https://github.com/markhuangai/dense-mem
 source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 lesson_source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 contract_version: dense-mem.v2.8.0
-markdown: kramdown
-kramdown:
-  input: GFM
-  hard_wrap: false
-collections:
-  steps:
-    output: false
-  guides:
-    output: true
-  lessons:
-    output: true
-    permalink: /learn/:name/
-defaults:
-  - scope:
-      path: ""
-      type: guides
-    values:
-      layout: guide
-  - scope:
-      path: ""
-      type: lessons
-    values:
-      layout: lesson
-exclude:
-  - README.md
-  - _preview
-  - package.json
-  - package-lock.json
-  - playwright.config.mjs
-  - node_modules
-  - tests
-  - test-results
-  - playwright-report

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Build and verify documentation
+    name: Verify documentation source
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -19,25 +19,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-python@v6
         with:
-          node-version: 24
-          cache: npm
-      - uses: actions/jekyll-build-pages@v1.0.13
-        with:
-          source: ./
-          destination: ./_preview/dense-mem
-      - run: python3 tests/check-site.py _preview/dense-mem
+          python-version: '3.12'
+      - run: python3 -m pip install -r tests/requirements.txt
+      - run: python3 tests/check-source.py
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
           cache: false
-      - name: Verify schemas and rendered MCP examples
+      - name: Verify schemas and MCP examples
         shell: bash
         run: |
           revision=$(awk '$1 == "lesson_source_revision:" { print $2 }' _config.yml)
           git worktree add --detach "$RUNNER_TEMP/dense-mem-application" "$revision"
-          python3 tests/contracts.py "$RUNNER_TEMP/dense-mem-application" --preview _preview/dense-mem
-      - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps chromium
-      - run: npm test
+          python3 tests/contracts.py "$RUNNER_TEMP/dense-mem-application"

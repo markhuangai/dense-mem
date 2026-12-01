@@ -32,7 +32,7 @@ Source implementation does not establish the state of a deployed image or databa
 | Root READMEs on main | Short overview, working quickstart and navigation. |
 | Directory READMEs on main | File-specific instructions for examples, scripts, packages, and test fixtures. |
 | gh-pages branch | Canonical source for guides, interactive steps, and examples. |
-| GitHub Pages | Published static site built from the branch root. |
+| markhuang.ai | Published documentation compiled from the structured source. |
 
 Follow the [repository documentation delivery policy](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-documentation) for companion PRs and separate worktrees.
 
@@ -40,15 +40,15 @@ Follow the [repository documentation delivery policy](https://github.com/markhua
 
 ```mermaid
 flowchart LR
-  Change[Guide change] --> Check[Build and check]
+  Change[Guide change] --> Check[Check source and contracts]
   Check --> Merge[Merge to gh-pages]
-  Merge --> Pages[Pages builds the merged commit]
-  Pages --> Verify[Verify the public routes]
+  Merge --> Sync[Content sync pulls the merged commit]
+  Sync --> Verify[Verify the public routes]
 ```
 
-Set the GitHub Pages publishing source to the root of `gh-pages`. After a site PR merges, check **Pages build and deployment** in GitHub Actions for the merged source commit. Open the affected Pages routes and step or heading links.
+After a site PR merges, wait for the 30-minute `content.markhuang.ai` sync or dispatch it when authorized. Compare `commitSha` in `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json` with the merged commit, then open the affected routes and step or heading links at `https://markhuang.ai/docs/dense-mem`.
 
-If the build or deployment fails, inspect the run for the failing step and source commit. Make the fix through a documentation PR, then verify the resulting deployment. The PR check verifies the candidate site and the Pages run identifies the published commit.
+If the sync fails, inspect the run and source commit. Make the fix through a documentation PR, then verify the resulting sync. The PR check verifies the candidate source; the sync receipt and public routes establish publication.
 
 ## Canonical Page Ownership
 
