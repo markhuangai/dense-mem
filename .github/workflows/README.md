@@ -41,8 +41,10 @@ Compare `commitSha` in
 `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json` with the merged
 `gh-pages` commit, then open the affected routes and deep links on the public
 site. A PR check proves a candidate source; the sync receipt and rendered site
-establish publication. For failures, inspect the sync run and source commit,
-fix the source through a documentation PR, and verify the resulting sync.
+establish publication. For failures, inspect the sync run and source commit.
+Fix source errors through a documentation PR; for service or authorization
+failures, contact the `content.markhuang.ai` service owner. Verify the resulting
+sync after the appropriate fix.
 Publish and verify new destinations before merging a PR that replaces links.
 GitHub Pages is retired; the repository owner disables it after cutover.
 
