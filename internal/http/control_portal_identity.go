@@ -164,10 +164,14 @@ func (h *controlIdentityHandler) logoutControlIdentity(c *echo.Context) error {
 		}
 		if strings.HasPrefix(sessionCookie.Value, "token.") {
 			if authErr := h.controlIdentity.AuthenticateTokenSession(c.Request().Context(), sessionCookie.Value, h.controlToken, csrfHeader, true); authErr != nil {
-				return controlIdentityHTTPError(authErr)
+				if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) {
+					return controlIdentityHTTPError(authErr)
+				}
 			}
 		} else if _, authErr := h.controlIdentity.AuthenticateSession(c.Request().Context(), sessionCookie.Value, csrfHeader, true); authErr != nil {
-			return controlIdentityHTTPError(authErr)
+			if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) && !errors.Is(authErr, accessservice.ErrControlAccessDenied) {
+				return controlIdentityHTTPError(authErr)
+			}
 		}
 	}
 

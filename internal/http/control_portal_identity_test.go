@@ -174,9 +174,16 @@ func TestControlIdentityHTTPHandlersAndAdminGroupLifecycle(t *testing.T) {
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), `"status":"retired"`)
 
+	repo.groups[0].Enabled = false
 	request = httptest.NewRequest(nethttp.MethodPost, "/control/auth/logout", nil)
 	request.AddCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: sessionToken})
 	request.AddCookie(&nethttp.Cookie{Name: accessservice.ControlCSRFCookieName, Value: csrfToken})
+	request.Header.Set(accessservice.ControlCSRFHeaderName, "wrong-csrf")
+	response = httptest.NewRecorder()
+	e.ServeHTTP(response, request)
+	require.Equal(t, nethttp.StatusForbidden, response.Code)
+	require.Empty(t, repo.deletedSession)
+	require.Empty(t, response.Result().Cookies())
 	request.Header.Set(accessservice.ControlCSRFHeaderName, csrfToken)
 	response = httptest.NewRecorder()
 	e.ServeHTTP(response, request)
@@ -278,6 +285,10 @@ func TestControlTokenSessionHTTPExchangeAndCSRF(t *testing.T) {
 			for _, cookie := range response.Result().Cookies() {
 				require.Equal(t, scheme == "https", cookie.Secure)
 			}
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, logout)
+			require.Equal(t, nethttp.StatusNoContent, response.Code)
+			requireControlIdentityCookiesCleared(t, response.Result().Cookies())
 			response = httptest.NewRecorder()
 			server.ServeHTTP(response, change)
 			require.Equal(t, nethttp.StatusUnauthorized, response.Code)
