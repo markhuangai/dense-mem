@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmationProvider } from "../ui/confirmation";
 import { UserApi, type UserSession } from "./api";
@@ -105,8 +105,8 @@ describe("TopicsPanel", () => {
     await userEvent.type(screen.getByLabelText("Source text or ID"), "selected");
     await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
     expect(await screen.findByText("Selected source")).toBeVisible();
-    resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" });
-    await waitFor(() => expect(screen.queryByText("Stale source")).not.toBeInTheDocument());
+    await act(async () => resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" }));
+    expect(screen.queryByText("Stale source")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Load more sources" }));
     expect(await screen.findByText("Selected second page")).toBeVisible();
     expect(requests).toHaveBeenLastCalledWith("evidence", "selected-next", "selected");
@@ -149,8 +149,8 @@ describe("TopicsPanel", () => {
     await userEvent.type(screen.getByLabelText("Source text or ID"), "selected");
     await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
     await waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
-    resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" });
-    await waitFor(() => expect(screen.queryByText("Stale source")).not.toBeInTheDocument());
+    await act(async () => resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" }));
+    expect(screen.queryByText("Stale source")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more sources" })).not.toBeInTheDocument();
     resolveInspection({ sources: [source], revision: 1, next_cursor: "selected-next" });
     expect(await screen.findByText("Selected source")).toBeVisible();

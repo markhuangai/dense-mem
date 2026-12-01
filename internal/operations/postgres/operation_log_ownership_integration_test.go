@@ -164,6 +164,9 @@ func TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures(t *testi
 	var unavailable *operationsapp.OperationLogServiceImpl
 	_, unavailableErr := unavailable.ListOperationLogs(ctx, domain.OperationLogFilter{})
 	require.EqualError(t, unavailableErr, "operation log service unavailable")
+	saved, err := f.repo.List(ctx, domain.OperationLogFilter{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2004, saved.Total)
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.adminDB, func(tx *gorm.DB) error {
 		return tx.Exec(`CREATE FUNCTION operation_log_ownership_fail() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN RAISE EXCEPTION 'operation log ownership sink failure'; END $$;
@@ -187,7 +190,7 @@ func TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures(t *testi
 	persisted, err := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
 	require.NoError(t, err)
 	require.True(t, persisted.RecentEventsMayBeMissing)
-	require.EqualValues(t, 2000, persisted.Total)
+	require.Equal(t, saved.Total, persisted.Total)
 	require.Len(t, persisted.Items, 100)
 	empty, err := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true, CorrelationID: "no-matches"})
 	require.NoError(t, err)
@@ -196,7 +199,7 @@ func TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures(t *testi
 	require.NoError(t, f.adminDB.Exec(`DROP TRIGGER operation_log_ownership_fail ON operation_logs`).Error)
 	require.Eventually(t, func() bool {
 		page, readErr := f.service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
-		return readErr == nil && !page.RecentEventsMayBeMissing && page.Total == 2001
+		return readErr == nil && !page.RecentEventsMayBeMissing && page.Total == saved.Total+1
 	}, 3*time.Second, 50*time.Millisecond)
 	evidence, err := json.Marshal(map[string]any{"flush_error": flushErr.Error(), "cancel_error": canceledErr.Error(), "unavailable_error": unavailableErr.Error(), "read_after_failed_flush": false, "typed_sink_unavailable": true})
 	require.NoError(t, err)
