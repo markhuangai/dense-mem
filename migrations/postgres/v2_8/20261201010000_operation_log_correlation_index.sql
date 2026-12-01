@@ -1,6 +1,8 @@
--- Build the derived index concurrently with a bounded lock wait and resume an interrupted build.
--- The existing forced RLS and log data are unchanged. Quiesce services and take a verified backup.
--- A down migration removes only the derived index; forward repair is required after writes reopen.
+-- Lock/rewrite impact: build the derived index concurrently with a bounded lock wait and no table rewrite.
+-- RLS impact: existing forced RLS policies and log data remain unchanged.
+-- Backfill: no row backfill; resume an interrupted index build through the application executor.
+-- Backward compatibility: quiesce services and take a verified backup before upgrading.
+-- Rollback: Down removes only the derived index; recover forward after writes reopen.
 
 -- +goose NO TRANSACTION
 -- +goose Up

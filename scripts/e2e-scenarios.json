@@ -201,6 +201,14 @@
       "name": "operation_logging",
       "isolation": "exclusive",
       "runtime": "production",
+      "helper_profiles": [],
+      "timeout_minutes": 35,
+      "playwright": false
+    },
+    {
+      "name": "operation_logging_browser",
+      "isolation": "exclusive",
+      "runtime": "production",
       "helper_profiles": ["playwright"],
       "timeout_minutes": 35,
       "playwright": true

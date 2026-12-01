@@ -1,6 +1,8 @@
--- New empty table; creation takes brief catalog locks and does not rewrite existing data.
--- Session records are noncanonical and limited to system transactions under forced RLS.
--- Restore the verified pre-upgrade backup before reopening writes, or recover forward.
+-- Lock/rewrite impact: creating the empty table takes brief catalog locks without rewriting existing data.
+-- RLS impact: session records are limited to system transactions under forced RLS.
+-- Backfill: none; sessions are created on sign-in.
+-- Backward compatibility: quiesce services and take a verified backup before upgrading.
+-- Rollback: restore the verified pre-upgrade backup before reopening writes, or recover forward.
 
 -- +goose Up
 -- +goose StatementBegin
