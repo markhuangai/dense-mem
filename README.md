@@ -22,6 +22,8 @@ covers companion PRs, worktrees, and publication.
 - Put reference guides in `_guides` and walkthrough steps in
   `_steps/<workflow>`. Keep heading and step anchors stable. Register
   walkthroughs in `_data/workflows.json` and keep their step references valid.
+  Define the 2D zoomable system overview canvas (zones, nodes, edges, field
+  handoffs, and branch overrides) in `_data/system_atlas.yml`.
   Store shared Atlas examples under `_data/examples` and lesson images in
   `assets/images`.
 - Cite the application revision the source describes, and distinguish source

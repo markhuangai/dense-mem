@@ -1,0 +1,915 @@
+# Self-contained canonical 2D system atlas for /docs/dense-mem (schemaVersion 2).
+# Compiled directly by content.markhuang.ai into flows/atlas.json without merging
+# legacy _steps/evidence or atlas_sequences files.
+
+workflow: evidence
+slug: atlas
+area: assistants
+title: "The life of a memory"
+summary: "Follow a note from the MCP remember() call through exact partitioning, atomic PostgreSQL commit, background Topic organization, hybrid Recall, and provenance Trace."
+relatedFlow:
+  slug: rehearsal
+  label: "Where’s band practice?"
+tools:
+  - remember
+  - recall_memory
+  - trace_memory
+
+guideRefs:
+  - { title: "Using Dense-Mem", slug: using-dense-mem }
+  - { title: "Request Lifecycle & Security", slug: request-lifecycle-and-security }
+  - { title: "Memory Write Pipeline", slug: write-pipeline }
+  - { title: "Data Model & Storage", slug: data-model-and-storage }
+  - { title: "Topics & Organization", slug: topics-and-organization }
+  - { title: "Recall Ranking", slug: recall-ranking }
+  - { title: "Technical Reference", slug: technical-reference, anchor: trace_memory }
+
+sourceRefs:
+  - "internal/remember/service/service.go:117"
+  - "internal/assessor/partition.go:17"
+  - "internal/knowledge/postgres/evidence_duplicate.go:50"
+  - "internal/assessor/assessor.go:184"
+  - "internal/knowledge/postgres/remember_commit.go:46"
+  - "internal/topics/maintenance.go:206"
+  - "internal/recall/retrieval.go:166"
+  - "internal/trace/service.go:33"
+
+nodes:
+  - id: send-the-note
+    label: "MCP · remember()"
+    sublabel: "Streamable HTTP"
+    detail: "Exact multi-line note, target_space, source label & idempotency key"
+    role: input
+    zoneId: intake
+    column: 0
+    row: 0
+  - id: check-admission
+    label: "Auth, Space & Replay"
+    sublabel: "Access gate"
+    detail: "Verifies grants, runs security scan, checks idempotency_key"
+    role: gate
+    zoneId: intake
+    column: 1
+    row: 0
+  - id: replay-guard
+    label: "Replay / Reject Gate"
+    sublabel: "Idempotency"
+    detail: "Matching key returns saved receipt; changed payload errors"
+    role: muted
+    zoneId: intake
+    column: 1
+    row: 1
+  - id: split-by-meaning
+    label: "Meaning Partitioner"
+    sublabel: "Exact spans"
+    detail: "Model selects server cut points → verbatim slices A + B"
+    role: processor
+    zoneId: assess
+    column: 2
+    row: 0
+  - id: find-duplicates
+    label: "Candidate Lookup"
+    sublabel: "Authorized scope"
+    detail: "Reads existing team_shared Evidence (E3 legal hold) for comparison"
+    role: processor
+    zoneId: assess
+    column: 3
+    row: 0
+  - id: validate-assessment
+    label: "Policy Validator"
+    sublabel: "Equivalence & conflict"
+    detail: "Checks schema, coverage, allowlisted IDs & conflict citations"
+    role: gate
+    zoneId: assess
+    column: 3
+    row: 1
+  - id: regeneration-gate
+    label: "Bounded Retry Gate"
+    sublabel: "Fail-closed"
+    detail: "Unknown boundary or invented ID retries or publishes 0 Evidence"
+    role: gate
+    zoneId: assess
+    column: 2
+    row: 1
+  - id: embed-prep
+    label: "Prepare Embeddings"
+    sublabel: "Outside TX"
+    detail: "Generates or reuses search vectors before opening the DB transaction"
+    role: processor
+    zoneId: storage
+    column: 4
+    row: 0
+  - id: commit-evidence
+    label: "ACID Transaction"
+    sublabel: "PostgreSQL fenced"
+    detail: "Rechecks authority & commits all storage families atomically"
+    role: store
+    zoneId: storage
+    column: 5
+    row: 0
+  - id: pg-canonical
+    label: "Evidence & Lineage"
+    sublabel: "ingests · occurrences"
+    detail: "Exact source text, SHA-256 hash & Unicode span_start..span_end"
+    role: store
+    zoneId: storage
+    column: 5
+    row: 1
+  - id: pg-search
+    label: "Search & Receipt"
+    sublabel: "pgvector · receipt"
+    detail: "Search documents, HNSW vectors & replayable terminal receipt"
+    role: store
+    zoneId: storage
+    column: 4
+    row: 1
+  - id: discover-shared-evidence
+    label: "Maintenance Worker"
+    sublabel: "team_shared only"
+    detail: "Periodic scheduler revisits shared generation; skips private space"
+    role: processor
+    zoneId: organize
+    column: 5
+    row: 2
+  - id: choose-topic
+    label: "Topic Assignment"
+    sublabel: "Direct topics"
+    detail: "Assigns Snapshot retention & Support hours from catalog shortlist"
+    role: processor
+    zoneId: organize
+    column: 5
+    row: 3
+  - id: compare-meaning
+    label: "Equivalence Check"
+    sublabel: "Pairwise meaning"
+    detail: "Keeps E1 routine duration and E3 legal-hold exception distinct"
+    role: gate
+    zoneId: organize
+    column: 4
+    row: 3
+  - id: publish-memberships
+    label: "Topic Catalog"
+    sublabel: "Revision-fenced"
+    detail: "Publishes direct memberships under Operations community parent"
+    role: store
+    zoneId: organize
+    column: 4
+    row: 2
+  - id: ask-a-question
+    label: "MCP · recall_memory()"
+    sublabel: "Allowed spaces"
+    detail: "Resolves caller spaces and embeds the query once when available"
+    role: input
+    zoneId: recall
+    column: 0
+    row: 2
+  - id: find-candidates
+    label: "Lexical + Vector"
+    sublabel: "Full-text + pgvector"
+    detail: "PostgreSQL full-text and HNSW cosine candidates run in parallel"
+    role: processor
+    zoneId: recall
+    column: 1
+    row: 2
+  - id: combine-ranks
+    label: "Rank Fusion (RRF)"
+    sublabel: "1 / (60 + rank)"
+    detail: "Combines lexical and vector ranks; E1 leads, E3 follows"
+    role: processor
+    zoneId: recall
+    column: 2
+    row: 2
+  - id: return-evidence
+    label: "Hydrate & Hint"
+    sublabel: "Eligibility check"
+    detail: "Re-verifies visibility & lifecycle; returns E1 + related topic hint"
+    role: output
+    zoneId: recall
+    column: 3
+    row: 2
+  - id: follow-topic
+    label: "Topic Follow-Up"
+    sublabel: "known_evidence_ids"
+    detail: "Direct-membership filter excluding E1 uncovers exception E3"
+    role: processor
+    zoneId: recall
+    column: 3
+    row: 3
+  - id: trace-source
+    label: "MCP · trace_memory()"
+    sublabel: "Provenance read"
+    detail: "Follows E1 occurrence to submitted item and exact character offsets"
+    role: gate
+    zoneId: recall
+    column: 2
+    row: 3
+  - id: provenance-span
+    label: "Exact Source Span"
+    sublabel: "SHA-256 · 0..45"
+    detail: "Matches verbatim slice back to the original submitted bytes"
+    role: store
+    zoneId: recall
+    column: 1
+    row: 3
+  - id: answer-with-evidence
+    label: "Grounded Answer"
+    sublabel: "Cites E1 + E3"
+    detail: "Host cites routine rule E1 and legal-hold exception E3"
+    role: output
+    zoneId: recall
+    column: 0
+    row: 3
+
+edges:
+  - { id: send-the-note--check-admission, from: send-the-note, to: check-admission, label: "remember()" }
+  - { id: check-admission--replay-guard, from: check-admission, to: replay-guard, style: branch, label: "replay / reject" }
+  - { id: check-admission--split-by-meaning, from: check-admission, to: split-by-meaning, label: "admitted" }
+  - { id: split-by-meaning--find-duplicates, from: split-by-meaning, to: find-duplicates, label: "slices A, B" }
+  - { id: split-by-meaning--regeneration-gate, from: split-by-meaning, to: regeneration-gate, style: branch, label: "unknown cut" }
+  - { id: find-duplicates--validate-assessment, from: find-duplicates, to: validate-assessment, label: "candidates (E3)" }
+  - { id: validate-assessment--regeneration-gate, from: validate-assessment, to: regeneration-gate, style: branch, label: "invalid ref" }
+  - { id: validate-assessment--embed-prep, from: validate-assessment, to: embed-prep, label: "validated" }
+  - { id: embed-prep--commit-evidence, from: embed-prep, to: commit-evidence, label: "vectors ready" }
+  - { id: commit-evidence--pg-canonical, from: commit-evidence, to: pg-canonical, label: "ACID write" }
+  - { id: commit-evidence--pg-search, from: commit-evidence, to: pg-search, style: branch, label: "search + receipt" }
+  - { id: pg-canonical--discover-shared-evidence, from: pg-canonical, to: discover-shared-evidence, label: "shared gen" }
+  - { id: pg-search--find-candidates, from: pg-search, to: find-candidates, style: trace, label: "index read" }
+  - { id: discover-shared-evidence--choose-topic, from: discover-shared-evidence, to: choose-topic, label: "E1, E2, E3" }
+  - { id: choose-topic--compare-meaning, from: choose-topic, to: compare-meaning, label: "shortlist" }
+  - { id: compare-meaning--publish-memberships, from: compare-meaning, to: publish-memberships, label: "distinct pair" }
+  - { id: publish-memberships--return-evidence, from: publish-memberships, to: return-evidence, style: branch, label: "topic hint" }
+  - { id: publish-memberships--follow-topic, from: publish-memberships, to: follow-topic, style: branch, label: "direct members" }
+  - { id: ask-a-question--find-candidates, from: ask-a-question, to: find-candidates, label: "recall_memory()" }
+  - { id: find-candidates--combine-ranks, from: find-candidates, to: combine-ranks, label: "text + vector" }
+  - { id: combine-ranks--return-evidence, from: combine-ranks, to: return-evidence, label: "RRF rank" }
+  - { id: return-evidence--follow-topic, from: return-evidence, to: follow-topic, label: "hint + known E1" }
+  - { id: follow-topic--trace-source, from: follow-topic, to: trace-source, label: "E3 exception" }
+  - { id: trace-source--provenance-span, from: trace-source, to: provenance-span, label: "trace_memory()" }
+  - { id: provenance-span--answer-with-evidence, from: provenance-span, to: answer-with-evidence, label: "verified span" }
+  - { id: provenance-span--send-the-note, from: provenance-span, to: send-the-note, style: trace, label: "source lineage" }
+
+zones:
+  - id: intake
+    title: "MCP Intake & Gate"
+    subtitle: "Authenticated remember() admission, space grants & idempotency"
+    role: input
+    nodeIds: [send-the-note, check-admission, replay-guard]
+    stepIds: [send-the-note, check-admission]
+    relatedFlowSlugs: [rehearsal, who-can-see-it, a-lost-reply, save-a-chat]
+    guideRefs:
+      - { title: "Using Dense-Mem", slug: using-dense-mem }
+      - { title: "Request Lifecycle & Security", slug: request-lifecycle-and-security }
+  - id: assess
+    title: "Split & AI Assessment"
+    subtitle: "Exact boundary cuts, candidate lookup & fail-closed validation"
+    role: processor
+    nodeIds: [split-by-meaning, find-duplicates, validate-assessment, regeneration-gate]
+    stepIds: [split-by-meaning, find-duplicates, validate-assessment]
+    relatedFlowSlugs: [how-a-save-works, change-a-note, control-conflicts]
+    guideRefs:
+      - { title: "Memory Write Pipeline", slug: write-pipeline }
+      - { title: "Evidence Model & Lifecycle", slug: evidence-model-and-lifecycle }
+  - id: storage
+    title: "Atomic PostgreSQL Commit"
+    subtitle: "Vectors outside TX, then one fenced commit for Evidence, search & receipt"
+    role: store
+    nodeIds: [embed-prep, commit-evidence, pg-canonical, pg-search]
+    stepIds: [commit-evidence]
+    relatedFlowSlugs: [how-a-save-works, upgrade-a-database, repair-search]
+    guideRefs:
+      - { title: "Data Model & Storage", slug: data-model-and-storage }
+      - { title: "PostgreSQL Cluster-Safe Schema", slug: postgresql-cluster-safe-schema }
+  - id: organize
+    title: "Background Topic Organization"
+    subtitle: "Async shared-space topic assignment, equivalence & revision-fenced catalog"
+    role: processor
+    nodeIds: [discover-shared-evidence, choose-topic, compare-meaning, publish-memberships]
+    stepIds: [discover-shared-evidence, choose-topic, compare-meaning, publish-memberships]
+    relatedFlowSlugs: [rehearsal-topic, portal-topics]
+    guideRefs:
+      - { title: "Topics & Organization", slug: topics-and-organization }
+  - id: recall
+    title: "Hybrid Recall & Provenance Trace"
+    subtitle: "Parallel full-text + pgvector RRF, topic follow-up & exact span verification"
+    role: output
+    nodeIds:
+      - ask-a-question
+      - find-candidates
+      - combine-ranks
+      - return-evidence
+      - follow-topic
+      - trace-source
+      - provenance-span
+      - answer-with-evidence
+    stepIds:
+      - ask-a-question
+      - find-candidates
+      - combine-ranks
+      - return-evidence
+      - follow-topic
+      - trace-source
+      - answer-with-evidence
+    relatedFlowSlugs: [how-search-works, rehearsal, give-feedback]
+    guideRefs:
+      - { title: "Recall Ranking", slug: recall-ranking }
+      - { title: "Vector Search & Ranking", slug: vector-search-and-ranking }
+
+steps:
+  - id: send-the-note
+    title: "Send the original note"
+    narrative: "An engineer asks an assistant to remember an operations handoff for the Atlas team. The assistant sends both lines together in one remember call with a source label, team_shared destination, and fresh idempotency key."
+    mechanics: "One item contains two independent statements and the line break between them. For private chats, ingest_session follows the same exact-span pipeline in the caller's private space."
+    badges: ["tool: remember", "target_space: team_shared", "key: {{ site.data.examples.atlas.subject.requestKey }}"]
+    activeNodes: [send-the-note]
+    activeEdges: []
+    packets:
+      - id: p-remember
+        label: "remember(2 lines)"
+        role: input
+        at: { nodeId: send-the-note }
+        fieldIds: [f-content, f-space, f-key]
+    fields:
+      - id: f-content
+        path: "evidence[0].content"
+        type: string
+        from: send-the-note
+        to: check-admission
+        value: "{{ site.data.examples.atlas.subject.content }}"
+        use: "Submitted verbatim so the server can validate cuts and preserve exact provenance."
+        contractAnchor: remember
+        contractLabel: "remember · evidence[].content"
+      - id: f-space
+        path: "target_space"
+        type: enum
+        from: send-the-note
+        to: check-admission
+        value: "team_shared"
+        use: "Selects the team-shared destination rather than the caller's private space."
+        contractAnchor: remember
+        contractLabel: "remember · target_space"
+      - id: f-key
+        path: "idempotency_key"
+        type: string
+        from: send-the-note
+        to: check-admission
+        value: "{{ site.data.examples.atlas.subject.requestKey }}"
+        use: "Retained by the host so retries recover the committed receipt without duplicating memory."
+        contractAnchor: remember
+        contractLabel: "remember · idempotency_key"
+
+  - id: check-admission
+    title: "Check who can write and replay"
+    narrative: "Dense-Mem resolves the team_shared destination from the caller's authenticated grants, validates the input, runs the security scan, and checks whether this operation key already finished."
+    mechanics: "New keys continue to partitioning. If a reply is lost after commit, resending the exact request and key returns the retained receipt; mutating the payload under the same key fails."
+    badges: ["space: team_shared", "replay: new", "scan: pass"]
+    activeNodes: [send-the-note, check-admission, replay-guard]
+    activeEdges: [send-the-note--check-admission]
+    packets:
+      - id: p-admit
+        label: "grants + key check"
+        role: gate
+        at: { edgeId: send-the-note--check-admission, progress: 0.55 }
+        fieldIds: [f-admit-space, f-admit-key]
+    fields:
+      - id: f-admit-space
+        path: "target_space"
+        type: enum
+        from: check-admission
+        to: split-by-meaning
+        value: "team_shared"
+        use: "Bound to the caller's authenticated team write grant before any model call runs."
+        contractAnchor: remember
+        contractLabel: "remember · target_space"
+      - id: f-admit-key
+        path: "idempotency_key"
+        type: string
+        from: check-admission
+        to: replay-guard
+        value: "{{ site.data.examples.atlas.subject.requestKey }}"
+        use: "Checked for a matching terminal receipt; new keys continue to intake."
+        contractAnchor: remember
+        contractLabel: "remember · idempotency_key"
+
+  - id: split-by-meaning
+    title: "Split the note by meaning"
+    narrative: "{{ site.data.examples.atlas.topics.retention.name }} and desk hours make sense independently. The server enumerates allowed cut points, the partitioning model picks the boundary, and the server slices the original text itself."
+    mechanics: "Span A includes the newline at the end of line 1 (offsets 0..45 in Unicode code points, exclusive end). Span A and Span B reconstruct the exact submitted text."
+    badges: ["span A: 0..45", "slices: 2", "exact UTF-8"]
+    activeNodes: [check-admission, split-by-meaning]
+    activeEdges: [check-admission--split-by-meaning]
+    packets:
+      - id: p-cut
+        label: "cut boundary"
+        role: processor
+        at: { edgeId: check-admission--split-by-meaning, progress: 0.55 }
+        fieldIds: [f-span-start, f-span-end]
+      - id: p-slices
+        label: "span A + span B"
+        role: processor
+        at: { nodeId: split-by-meaning }
+        splitFromId: p-cut
+        fieldIds: [f-span-start, f-span-end]
+    fields:
+      - id: f-span-start
+        path: "evidence[0].span_start"
+        type: integer
+        from: split-by-meaning
+        to: find-duplicates
+        value: "0"
+        use: "Zero-based Unicode code-point start of slice A inside the original note."
+        contractAnchor: remember
+        contractLabel: "remember · span_start"
+      - id: f-span-end
+        path: "evidence[0].span_end"
+        type: integer
+        from: split-by-meaning
+        to: find-duplicates
+        value: "45"
+        use: "Exclusive end offset including the newline so slice A + B reconstruct the exact source."
+        contractAnchor: remember
+        contractLabel: "remember · span_end"
+
+  - id: find-duplicates
+    title: "Look for existing Evidence"
+    narrative: "Atlas already holds E3 about legal holds in team_shared memory. Dense-Mem checks exact matches and authorized semantic candidates to compare against each proposed slice."
+    mechanics: "E3 describes an expiry exception while slice A states ordinary duration; both are distinct, useful passages."
+    badges: ["candidate: E3", "scope: authorized"]
+    activeNodes: [split-by-meaning, find-duplicates]
+    activeEdges: [split-by-meaning--find-duplicates]
+    packets:
+      - id: p-candidates
+        label: "candidate E3 (legal hold)"
+        role: processor
+        at: { edgeId: split-by-meaning--find-duplicates, progress: 0.55 }
+        fieldIds: [f-candidate]
+    fields:
+      - id: f-candidate
+        path: "candidate.evidence_id"
+        type: UUID
+        from: find-duplicates
+        to: validate-assessment
+        value: "{{ site.data.examples.atlas.evidence.E3.id }}"
+        use: "Authorized shared comparison candidate: {{ site.data.examples.atlas.subject.exception }}"
+
+  - id: validate-assessment
+    title: "Validate the whole assessment"
+    narrative: "The assessor proposes equivalence and conflict decisions for slices A and B against the supplied candidates. Deterministic server policy validates the entire structured response."
+    mechanics: "Every required decision, allowlisted candidate ID, and quoted span is verified. Any invented reference or missing decision fails the whole response for bounded retry."
+    badges: ["A → new E1", "B → new E2", "conflicts: 0"]
+    activeNodes: [find-duplicates, validate-assessment]
+    activeEdges: [find-duplicates--validate-assessment]
+    packets:
+      - id: p-validate
+        label: "allowlist & schema OK"
+        role: gate
+        at: { edgeId: find-duplicates--validate-assessment, progress: 0.55 }
+        fieldIds: [f-decision]
+    fields:
+      - id: f-decision
+        path: "assessment.outcome"
+        type: string
+        from: validate-assessment
+        to: embed-prep
+        value: "accept_distinct(A→E1, B→E2)"
+        use: "Server validates all required decisions and allowlisted IDs before preparing search vectors."
+
+  - id: commit-evidence
+    title: "Commit Evidence, memberships, and search data"
+    narrative: "Dense-Mem prepares search embeddings outside the transaction, then executes one fenced PostgreSQL transaction saving canonical Evidence, occurrences, search documents, vectors, and the terminal replay receipt."
+    mechanics: "A becomes E1 and B becomes E2. Once committed, Recall finds both immediately and retries return the saved receipt; any failure rolls back completely with zero visible rows."
+    badges: ["ACID commit", "E1 + E2 live", "receipt saved"]
+    activeNodes: [validate-assessment, embed-prep, commit-evidence, pg-canonical, pg-search]
+    activeEdges:
+      - validate-assessment--embed-prep
+      - embed-prep--commit-evidence
+      - commit-evidence--pg-canonical
+      - commit-evidence--pg-search
+    packets:
+      - id: p-vectors
+        label: "embeddings prepared"
+        role: processor
+        at: { edgeId: embed-prep--commit-evidence, progress: 0.5 }
+        fieldIds: [f-search-doc]
+      - id: p-canonical
+        label: "ingests + occurrences"
+        role: store
+        at: { edgeId: commit-evidence--pg-canonical, progress: 0.55 }
+        splitFromId: p-vectors
+        fieldIds: [f-submitted, f-occurrence]
+      - id: p-search
+        label: "pgvector + receipt"
+        role: store
+        at: { edgeId: commit-evidence--pg-search, progress: 0.55 }
+        splitFromId: p-vectors
+        fieldIds: [f-search-doc, f-e1, f-e2]
+    fields:
+      - id: f-submitted
+        path: "knowledge_ingests.id"
+        type: UUID
+        from: commit-evidence
+        to: pg-canonical
+        value: "{{ site.data.examples.atlas.rows.submittedItem }}"
+        use: "Stores the verbatim submitted item and UTF-8 SHA-256 hash."
+      - id: f-occurrence
+        path: "evidence_occurrences.id"
+        type: UUID
+        from: commit-evidence
+        to: pg-canonical
+        value: "{{ site.data.examples.atlas.rows.occurrence }}"
+        use: "Links accepted Evidence E1 to its exact source item and character span."
+      - id: f-search-doc
+        path: "search_documents.id"
+        type: UUID
+        from: commit-evidence
+        to: pg-search
+        value: "{{ site.data.examples.atlas.rows.searchDocument }}"
+        use: "Committed in the same transaction so Recall can find E1 and E2 immediately."
+      - id: f-e1
+        path: "evidence[0].evidence_id"
+        type: UUID
+        from: commit-evidence
+        to: pg-search
+        value: "{{ site.data.examples.atlas.evidence.E1.id }}"
+        use: "Published Evidence ID for routine snapshot retention."
+        contractAnchor: remember
+        contractLabel: "remember · evidence_id"
+      - id: f-e2
+        path: "evidence[1].evidence_id"
+        type: UUID
+        from: commit-evidence
+        to: pg-search
+        value: "{{ site.data.examples.atlas.evidence.E2.id }}"
+        use: "Published Evidence ID for support desk hours."
+        contractAnchor: remember
+        contractLabel: "remember · evidence_id"
+
+  - id: discover-shared-evidence
+    title: "Pick up eligible shared Evidence"
+    narrative: "A periodic maintenance worker revisits eligible Evidence in the current shared generation to keep Topics and equivalence groups up to date while private memory remains isolated."
+    mechanics: "The worker processes bounded pages and records progress. Ordinary Recall never blocks waiting for background organization."
+    badges: ["async worker", "team_shared only"]
+    activeNodes: [pg-canonical, discover-shared-evidence]
+    activeEdges: [pg-canonical--discover-shared-evidence]
+    packets:
+      - id: p-worker
+        label: "shared generation page"
+        role: processor
+        at: { edgeId: pg-canonical--discover-shared-evidence, progress: 0.55 }
+        fieldIds: [f-worker-scope]
+    fields:
+      - id: f-worker-scope
+        path: "maintenance.space_kind"
+        type: enum
+        from: pg-canonical
+        to: discover-shared-evidence
+        value: "team_shared"
+        use: "Background organization processes only eligible shared Evidence; private memory stays isolated."
+
+  - id: choose-topic
+    title: "Assign Topics to each passage"
+    narrative: "For each passage, the assignment assessor receives exact text and a shortlist of existing Topics including {{ site.data.examples.atlas.topics.retention.name }} and {{ site.data.examples.atlas.topics.hours.name }}."
+    mechanics: "Direct assignments link E1 and E3 to Snapshot retention and E2 to Support hours without rewriting canonical Evidence."
+    badges:
+      - "topic: {{ site.data.examples.atlas.topics.retention.name }}"
+      - "topic: {{ site.data.examples.atlas.topics.hours.name }}"
+    activeNodes: [discover-shared-evidence, choose-topic]
+    activeEdges: [discover-shared-evidence--choose-topic]
+    packets:
+      - id: p-topic
+        label: "{{ site.data.examples.atlas.topics.retention.name }} · {{ site.data.examples.atlas.topics.hours.name }}"
+        role: processor
+        at: { edgeId: discover-shared-evidence--choose-topic, progress: 0.55 }
+        fieldIds: [f-topic-id]
+    fields:
+      - id: f-topic-id
+        path: "topic.id"
+        type: UUID
+        from: choose-topic
+        to: compare-meaning
+        value: "{{ site.data.examples.atlas.topics.retention.id }}"
+        use: "Matches E1 and E3 to {{ site.data.examples.atlas.topics.retention.name }}, and E2 to {{ site.data.examples.atlas.topics.hours.name }}."
+
+  - id: compare-meaning
+    title: "Check whether meanings are equivalent"
+    narrative: "The worker assesses Evidence equivalence separately from Topic membership. E1 states routine snapshot duration while E3 states what suspends expiry, so both stay distinct."
+    mechanics: "When two passages truly carry the same meaning in compatible contexts, an equivalence group lets Recall collapse duplicates while retaining alternate IDs."
+    badges: ["pair: E1 vs E3", "result: distinct"]
+    activeNodes: [choose-topic, compare-meaning]
+    activeEdges: [choose-topic--compare-meaning]
+    packets:
+      - id: p-equiv
+        label: "E1 ≠ E3 (distinct)"
+        role: gate
+        at: { edgeId: choose-topic--compare-meaning, progress: 0.55 }
+        fieldIds: [f-equiv]
+    fields:
+      - id: f-equiv
+        path: "equivalence.decision"
+        type: enum
+        from: choose-topic
+        to: compare-meaning
+        value: "distinct"
+        use: "E1 gives ordinary duration while E3 states the legal-hold exception; both remain independent."
+
+  - id: publish-memberships
+    title: "Publish the direct memberships"
+    narrative: "Dense-Mem rechecks source and Topic revisions before publishing. {{ site.data.examples.atlas.topics.retention.name }} now points directly to E1 and E3, and {{ site.data.examples.atlas.topics.hours.name }} points to E2 under {{ site.data.examples.atlas.topics.operations.name }}."
+    mechanics: "Operations is a catalog parent for browsing only; explicit Topic filters always match direct memberships."
+    badges: ["parent: {{ site.data.examples.atlas.topics.operations.name }}", "members: E1, E3"]
+    activeNodes: [compare-meaning, publish-memberships]
+    activeEdges: [compare-meaning--publish-memberships]
+    packets:
+      - id: p-pub
+        label: "direct memberships"
+        role: store
+        at: { edgeId: compare-meaning--publish-memberships, progress: 0.55 }
+        fieldIds: [f-pub]
+    fields:
+      - id: f-pub
+        path: "topics.snapshot_retention.members"
+        type: "UUID[]"
+        from: compare-meaning
+        to: publish-memberships
+        value: '["{{ site.data.examples.atlas.evidence.E1.id }}","{{ site.data.examples.atlas.evidence.E3.id }}"]'
+        use: "Revision-fenced publication under {{ site.data.examples.atlas.topics.operations.name }} → {{ site.data.examples.atlas.topics.retention.name }}."
+
+  - id: ask-a-question
+    title: "Turn a question into a recall request"
+    narrative: "A teammate asks how long Atlas keeps routine backups. The assistant calls recall_memory with “{{ site.data.examples.atlas.subject.query }}”, asking for 1 Evidence result plus up to 2 related-topic hints."
+    mechanics: "Recall resolves the caller's authorized private and shared spaces and embeds the query once across branches."
+    badges:
+      - "query: {{ site.data.examples.atlas.subject.query }}"
+      - "limit: {{ site.data.examples.atlas.recall.limit }}"
+      - "topic_limit: {{ site.data.examples.atlas.recall.topic_limit }}"
+    activeNodes: [ask-a-question]
+    activeEdges: []
+    packets:
+      - id: p-query
+        label: 'recall("{{ site.data.examples.atlas.subject.query }}")'
+        role: input
+        at: { nodeId: ask-a-question }
+        fieldIds: [f-query, f-limit]
+    fields:
+      - id: f-query
+        path: "query"
+        type: string
+        from: ask-a-question
+        to: find-candidates
+        value: "{{ site.data.examples.atlas.subject.query }}"
+        use: "Embedded once and checked across the caller's authorized private and shared spaces."
+        contractAnchor: recall_memory
+        contractLabel: "recall_memory · query"
+      - id: f-limit
+        path: "limit"
+        type: integer
+        from: ask-a-question
+        to: find-candidates
+        value: "{{ site.data.examples.atlas.recall.limit }}"
+        use: "First pass asks for the single strongest Evidence passage plus up to two topic hints."
+        contractAnchor: recall_memory
+        contractLabel: "recall_memory · limit"
+
+  - id: find-candidates
+    title: "Search by words and by meaning"
+    narrative: "PostgreSQL full-text search finds E1 on exact terms while pgvector cosine similarity ranks E1 first, E3 (legal hold) second, and E2 third inside the caller's authorized space."
+    mechanics: "Visibility and eligibility filters are enforced in storage before candidate IDs leave the adapter."
+    badges:
+      - "text: {{ site.data.examples.atlas.exemplars.text_order }}"
+      - "vector: {{ site.data.examples.atlas.exemplars.vector_order }}"
+    activeNodes: [ask-a-question, pg-search, find-candidates]
+    activeEdges: [ask-a-question--find-candidates, pg-search--find-candidates]
+    packets:
+      - id: p-arms
+        label: "BM25 + pgvector HNSW"
+        role: processor
+        at: { edgeId: ask-a-question--find-candidates, progress: 0.55 }
+        fieldIds: [f-text-arm, f-vec-arm]
+    fields:
+      - id: f-text-arm
+        path: "candidates.full_text"
+        type: "string[]"
+        from: pg-search
+        to: find-candidates
+        value: "{{ site.data.examples.atlas.exemplars.text_order }}"
+        use: "Lexical full-text match finds E1 directly on query terms."
+      - id: f-vec-arm
+        path: "candidates.vector"
+        type: "string[]"
+        from: pg-search
+        to: find-candidates
+        value: "{{ site.data.examples.atlas.exemplars.vector_order }}"
+        use: "pgvector cosine search surfaces semantically related E3 (legal hold) as rank 2."
+
+  - id: combine-ranks
+    title: "Combine the ranked lists"
+    narrative: "Reciprocal rank fusion sums 1 ÷ (60 + rank) from each search channel. E1 ranks first in both lists (1/61 + 1/61), while E3 enters from the vector list (1/62)."
+    mechanics: "Fusion scores measure retrieval support within the shared space; optional typed reranking can further order the authorized shortlist."
+    badges: ["E1: 1/61 + 1/61", "E3: 1/62"]
+    activeNodes: [find-candidates, combine-ranks]
+    activeEdges: [find-candidates--combine-ranks]
+    packets:
+      - id: p-rrf
+        label: "RRF fused order"
+        role: processor
+        at: { edgeId: find-candidates--combine-ranks, progress: 0.55 }
+        fieldIds: [f-rrf]
+    fields:
+      - id: f-rrf
+        path: "ranking.rrf_top"
+        type: string
+        from: find-candidates
+        to: combine-ranks
+        value: "E1 (0.0328) > E3 (0.0161) > E2 (0.0159)"
+        use: "Reciprocal rank fusion sums 1 / (60 + rank) across channels inside the authorized space."
+
+  - id: return-evidence
+    title: "Return the passage and a topic hint"
+    narrative: "Recall hydrates canonical records, re-verifies visibility and lifecycle, and returns E1's exact passage alongside a related_topics hint showing Snapshot retention has 2 eligible direct members."
+    mechanics: "The topic hint tells the caller there is 1 more unseen direct member in Snapshot retention without bloating the initial limit."
+    badges: ["returned: E1", "hint: {{ site.data.examples.atlas.topics.retention.name }}"]
+    activeNodes: [combine-ranks, publish-memberships, return-evidence]
+    activeEdges: [combine-ranks--return-evidence, publish-memberships--return-evidence]
+    packets:
+      - id: p-hydrate
+        label: "E1 + related_topics"
+        role: output
+        at: { edgeId: combine-ranks--return-evidence, progress: 0.55 }
+        fieldIds: [f-returned-id, f-hint]
+    fields:
+      - id: f-returned-id
+        path: "results[0].evidence_id"
+        type: UUID
+        from: return-evidence
+        to: follow-topic
+        value: "{{ site.data.examples.atlas.evidence.E1.id }}"
+        use: "Hydrated after rechecking visibility and lifecycle; carries exact passage text."
+        contractAnchor: recall_memory
+        contractLabel: "recall_memory · evidence_id"
+      - id: f-hint
+        path: "related_topics[0].id"
+        type: UUID
+        from: publish-memberships
+        to: return-evidence
+        value: "{{ site.data.examples.atlas.topics.retention.id }}"
+        use: "Signals that {{ site.data.examples.atlas.topics.retention.name }} has 2 eligible direct members (1 still unseen)."
+        contractAnchor: recall_memory
+        contractLabel: "recall_memory · related_topics"
+
+  - id: follow-topic
+    title: "Follow the topic to the exception"
+    narrative: "The assistant follows {{ site.data.examples.atlas.topics.retention.name }} in a second recall_memory call with known_evidence_ids = [E1], surfacing the remaining direct member E3 (the legal-hold exception)."
+    mechanics: "Direct-membership filtering never silently broadens into general search; missing or inaccessible topics return topic_unavailable."
+    badges: ["exclude: [E1]", "discovered: E3"]
+    activeNodes: [return-evidence, publish-memberships, follow-topic]
+    activeEdges: [return-evidence--follow-topic, publish-memberships--follow-topic]
+    packets:
+      - id: p-follow
+        label: "filter topic → E3"
+        role: processor
+        at: { edgeId: return-evidence--follow-topic, progress: 0.55 }
+        fieldIds: [f-known, f-exception]
+    fields:
+      - id: f-known
+        path: "known_evidence_ids"
+        type: "UUID[]"
+        from: return-evidence
+        to: follow-topic
+        value: '["{{ site.data.examples.atlas.evidence.E1.id }}"]'
+        use: "Excludes already-seen E1 so the direct-membership topic filter surfaces remaining members."
+        contractAnchor: recall_memory
+        contractLabel: "recall_memory · known_evidence_ids"
+      - id: f-exception
+        path: "results[0].context"
+        type: string
+        from: follow-topic
+        to: trace-source
+        value: "{{ site.data.examples.atlas.subject.exception }}"
+        use: "Uncovers the legal-hold exception directly assigned to {{ site.data.examples.atlas.topics.retention.name }}."
+
+  - id: trace-source
+    title: "Trace E1 back to the original line"
+    narrative: "The assistant passes E1's ID to trace_memory. Its occurrence points straight back to the operations handoff item, UTF-8 SHA-256 hash, and exclusive character offsets 0..45."
+    mechanics: "Trace enforces authorization on every lookup and exposes exact partition lineage, lifecycle history, and bounds."
+    badges: ["tool: trace_memory", "span: 0..45"]
+    activeNodes: [follow-topic, trace-source, provenance-span, send-the-note]
+    activeEdges: [follow-topic--trace-source, trace-source--provenance-span, provenance-span--send-the-note]
+    packets:
+      - id: p-trace
+        label: "trace_memory(E1)"
+        role: gate
+        at: { edgeId: trace-source--provenance-span, progress: 0.55 }
+        fieldIds: [f-trace-id, f-trace-source]
+      - id: p-lineage
+        label: "exact source span"
+        role: store
+        at: { edgeId: provenance-span--send-the-note, progress: 0.5 }
+        splitFromId: p-trace
+        fieldIds: [f-trace-source]
+    fields:
+      - id: f-trace-id
+        path: "evidence_id"
+        type: UUID
+        from: trace-source
+        to: provenance-span
+        value: "{{ site.data.examples.atlas.evidence.E1.id }}"
+        use: "Authorized provenance lookup returning occurrence, source item, and span offsets."
+        contractAnchor: trace_memory
+        contractLabel: "trace_memory · evidence_id"
+      - id: f-trace-source
+        path: "occurrences[0].partition.source_item_id"
+        type: UUID
+        from: provenance-span
+        to: send-the-note
+        value: "{{ site.data.examples.atlas.rows.submittedItem }}"
+        use: "Pinpoints offsets 0..45 and SHA-256 inside the original submitted item."
+        contractAnchor: trace_memory
+        contractLabel: "trace_memory · source_item_id"
+
+  - id: answer-with-evidence
+    title: "Answer with the rule and its exception"
+    narrative: "The assistant answers the teammate in one sentence citing E1 for the 30-day retention rule and E3 for the legal-hold exception, with full provenance back to the original source."
+    mechanics: "The host owns reply wording. The answer itself never becomes memory unless someone explicitly submits it through remember or ingest_session."
+    badges: ["cited: E1 + E3", "provenance verified"]
+    activeNodes: [provenance-span, answer-with-evidence]
+    activeEdges: [provenance-span--answer-with-evidence]
+    packets:
+      - id: p-answer
+        label: "30 days unless legal hold"
+        role: output
+        at: { edgeId: provenance-span--answer-with-evidence, progress: 0.55 }
+        fieldIds: [f-cited]
+    fields:
+      - id: f-cited
+        path: "cited_evidence_ids"
+        type: "UUID[]"
+        from: provenance-span
+        to: answer-with-evidence
+        value: '["{{ site.data.examples.atlas.evidence.E1.id }}","{{ site.data.examples.atlas.evidence.E3.id }}"]'
+        use: "Final assistant answer combines routine retention (E1) and its legal-hold exception (E3)."
+
+variants:
+  - id: unknown-boundary
+    label: "Partition failure: Unknown boundary"
+    steps:
+      split-by-meaning:
+        narrative: "The partitioning model returns a cut ID that was not in the server's supplied boundary list. Server validation rejects the entire response and requests a complete regeneration."
+        mechanics: "If validation fails past the bounded retry limit, Remember fails cleanly and publishes zero new Evidence."
+        activeNodes: [split-by-meaning, regeneration-gate]
+        activeEdges: [split-by-meaning--regeneration-gate]
+        blockedNodes: [regeneration-gate]
+        badges: ["cut: rejected", "published: 0"]
+        packets:
+          - id: p-bad-cut
+            label: "unknown boundary → retry"
+            role: gate
+            blocked: true
+            at: { edgeId: split-by-meaning--regeneration-gate, progress: 0.55 }
+
+  - id: invented-candidate
+    label: "Assessment failure: Invented candidate ID"
+    steps:
+      validate-assessment:
+        narrative: "The assessor references a candidate Evidence ID that the server never supplied in the authorized comparison list. Policy validation rejects the complete assessment."
+        mechanics: "Bounded regeneration retries once; persistent failure leaves existing legal-hold Evidence untouched and publishes zero new Evidence."
+        activeNodes: [validate-assessment, regeneration-gate]
+        activeEdges: [validate-assessment--regeneration-gate]
+        blockedNodes: [regeneration-gate]
+        badges: ["ref: out of allowlist", "published: 0"]
+        packets:
+          - id: p-bad-ref
+            label: "invented ID → rejected"
+            role: gate
+            blocked: true
+            at: { edgeId: validate-assessment--regeneration-gate, progress: 0.55 }
+
+  - id: commit-rollback
+    label: "Storage failure: Roll back before commit"
+    steps:
+      commit-evidence:
+        narrative: "An authority recheck or database write fails inside the fenced PostgreSQL transaction. The entire semantic transaction rolls back atomically."
+        mechanics: "Zero canonical fragments, search documents, or replay receipts become visible to readers; the caller receives an actionable error."
+        activeNodes: [embed-prep, commit-evidence]
+        activeEdges: [embed-prep--commit-evidence]
+        blockedNodes: [pg-canonical, pg-search]
+        badges: ["TX rolled back", "visible rows: 0"]
+        packets:
+          - id: p-rollback
+            label: "rollback · 0 rows visible"
+            role: gate
+            blocked: true
+            at: { nodeId: commit-evidence }
+
+  - id: vector-unavailable
+    label: "Recall degradation: Vector unavailable"
+    steps:
+      find-candidates:
+        narrative: "The query embedding provider is unavailable. Recall falls back to PostgreSQL full-text lexical search and explicitly reports vector degradation in search_states and degradations."
+        mechanics: "E1 still surfaces by exact wording, while callers are warned that vector-only semantic matches like E3 may be missing."
+        activeNodes: [ask-a-question, pg-search, find-candidates]
+        activeEdges: [ask-a-question--find-candidates, pg-search--find-candidates]
+        badges: ["mode: lexical-only", "degradation: vector"]
+        packets:
+          - id: p-lexical
+            label: "lexical fallback (degraded)"
+            role: gate
+            at: { edgeId: ask-a-question--find-candidates, progress: 0.55 }

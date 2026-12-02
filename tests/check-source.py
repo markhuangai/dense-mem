@@ -89,6 +89,151 @@ def check_frame(frame, context, fields, fixtures):
             fail(context, f"flow note references unknown tile {name}")
 
 
+def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, contracts, config):
+    context = "_data/system_atlas.yml"
+    valid_roles = {"input", "gate", "processor", "store", "output", "muted"}
+    valid_edge_styles = {"solid", "branch", "trace"}
+    workflow_name = atlas.get("workflow")
+    if workflow_name not in workflows:
+        fail(context, f"unknown workflow {workflow_name}")
+        return
+    if not SLUG.fullmatch(str(atlas.get("slug", ""))):
+        fail(context, f"invalid slug {atlas.get('slug')}")
+    if atlas.get("area") not in area_ids:
+        fail(context, f"unknown area {atlas.get('area')}")
+    for required_text in ("title", "summary"):
+        if not isinstance(atlas.get(required_text), str) or not atlas[required_text].strip():
+            fail(context, f"missing {required_text}")
+    related = atlas.get("relatedFlow")
+    if related and related.get("slug") not in flow_slugs:
+        fail(context, f"unknown relatedFlow {related.get('slug')}")
+    tool_names = set(contracts.get("tools", {}))
+    for tool in atlas.get("tools", []):
+        if tool not in tool_names:
+            fail(context, f"unknown tool {tool}")
+    for ref in atlas.get("guideRefs", []):
+        if ref.get("slug") not in guide_slugs:
+            fail(context, f"unknown guideRef {ref.get('slug')}")
+    for ref in atlas.get("sourceRefs", []):
+        ref_path, separator, line = str(ref).rpartition(":")
+        if not separator or not line.isdigit():
+            fail(context, f"invalid sourceRef {ref}")
+        else:
+            check_blob(config["source_revision"], ref_path, "L" + line, context)
+    zones = atlas.get("zones", [])
+    if not zones:
+        fail(context, "missing zones")
+    zone_ids = set()
+    for zone in zones:
+        zone_id = zone.get("id", "")
+        if not SLUG.fullmatch(str(zone_id)) or zone_id in zone_ids:
+            fail(context, f"invalid or duplicate zone id {zone_id}")
+        zone_ids.add(zone_id)
+    node_ids = set()
+    for node in atlas.get("nodes", []):
+        node_id = node.get("id", "")
+        if not node_id or node_id in node_ids:
+            fail(context, f"invalid or duplicate node id {node_id}")
+        node_ids.add(node_id)
+        if node.get("role") not in valid_roles:
+            fail(context, f"invalid role for node {node_id}")
+        if node.get("zoneId") and node["zoneId"] not in zone_ids:
+            fail(context, f"node {node_id} references unknown zone {node['zoneId']}")
+        if not isinstance(node.get("column"), int) or node["column"] < 0:
+            fail(context, f"invalid column for node {node_id}")
+        if "row" in node and (not isinstance(node["row"], int) or node["row"] < 0):
+            fail(context, f"invalid row for node {node_id}")
+    edge_ids = set()
+    for edge in atlas.get("edges", []):
+        edge_id = edge.get("id", "")
+        if not edge_id or edge_id in edge_ids:
+            fail(context, f"invalid or duplicate edge id {edge_id}")
+        edge_ids.add(edge_id)
+        if edge.get("from") not in node_ids or edge.get("to") not in node_ids:
+            fail(context, f"edge {edge_id} references unknown node")
+        if edge.get("style") and edge["style"] not in valid_edge_styles:
+            fail(context, f"edge {edge_id} has invalid style {edge['style']}")
+    steps = atlas.get("steps", [])
+    if not isinstance(steps, list) or not steps:
+        fail(context, "steps must be a non-empty list")
+        return
+    step_ids = set()
+    for step in steps:
+        step_id = step.get("id", "")
+        if not SLUG.fullmatch(str(step_id)) or step_id in step_ids:
+            fail(context, f"invalid or duplicate step id {step_id}")
+        step_ids.add(step_id)
+        for key in ("title", "narrative", "mechanics"):
+            if not isinstance(step.get(key), str) or not step[key].strip():
+                fail(f"{context}#steps.{step_id}", f"missing {key}")
+    for zone in zones:
+        zone_id = zone.get("id", "")
+        if not zone.get("nodeIds"):
+            fail(context, f"zone {zone_id} has no nodeIds")
+        for node_id in zone.get("nodeIds", []):
+            if node_id not in node_ids:
+                fail(context, f"zone {zone_id} references unknown node {node_id}")
+        if not zone.get("stepIds"):
+            fail(context, f"zone {zone_id} has no stepIds")
+        for step_id in zone.get("stepIds", []):
+            if step_id not in step_ids:
+                fail(context, f"zone {zone_id} references unknown step {step_id}")
+        for slug in zone.get("relatedFlowSlugs", []):
+            if slug not in flow_slugs:
+                fail(context, f"zone {zone_id} references unknown flow {slug}")
+        for ref in zone.get("guideRefs", []):
+            if ref.get("slug") not in guide_slugs:
+                fail(context, f"zone {zone_id} references unknown guide {ref.get('slug')}")
+
+    def check_step_body(body, label):
+        for node_id in body.get("activeNodes", []) + body.get("blockedNodes", []):
+            if node_id not in node_ids:
+                fail(label, f"unknown node {node_id}")
+        for edge_id in body.get("activeEdges", []):
+            if edge_id not in edge_ids:
+                fail(label, f"unknown edge {edge_id}")
+        field_ids = set()
+        for field in body.get("fields", []):
+            field_ids.add(field.get("id"))
+            if field.get("contractAnchor") and field["contractAnchor"] not in tool_names:
+                fail(label, f"unknown contractAnchor {field['contractAnchor']}")
+        packet_ids = set()
+        for packet in body.get("packets", []):
+            packet_id = packet.get("id", "")
+            if not packet_id or packet_id in packet_ids:
+                fail(label, f"duplicate packet id {packet_id}")
+            packet_ids.add(packet_id)
+            if packet.get("role") not in valid_roles:
+                fail(label, f"invalid packet role {packet_id}")
+            at = packet.get("at", {})
+            if "nodeId" in at and at["nodeId"] not in node_ids:
+                fail(label, f"packet {packet_id} references unknown node {at['nodeId']}")
+            if "edgeId" in at and at["edgeId"] not in edge_ids:
+                fail(label, f"packet {packet_id} references unknown edge {at['edgeId']}")
+            if "nodeId" not in at and "edgeId" not in at:
+                fail(label, f"packet {packet_id} missing location")
+            for field_id in packet.get("fieldIds", []):
+                if field_id not in field_ids:
+                    fail(label, f"packet {packet_id} references unknown field {field_id}")
+        for packet in body.get("packets", []):
+            if packet.get("splitFromId") and packet["splitFromId"] not in packet_ids:
+                fail(label, f"packet {packet.get('id')} references unknown parent {packet['splitFromId']}")
+
+    for step in steps:
+        check_step_body(step, f"{context}#steps.{step.get('id')}")
+    variant_ids = set()
+    for variant in atlas.get("variants", []):
+        vid = variant.get("id", "")
+        if not SLUG.fullmatch(str(vid)) or vid in variant_ids:
+            fail(context, f"invalid or duplicate variant id {vid}")
+        variant_ids.add(vid)
+        for step_id, override in variant.get("steps", {}).items():
+            if step_id not in step_ids:
+                fail(f"{context}#variants.{vid}", f"unknown step {step_id}")
+            else:
+                check_step_body(override, f"{context}#variants.{vid}.{step_id}")
+
+
 def main():
     config = load(ROOT / "_config.yml")
     expected = {"title", "source_repository", "source_revision", "lesson_source_revision", "contract_version"}
@@ -167,6 +312,7 @@ def main():
             target = urlsplit(source[1])
             check_blob(revision, target.path, target.fragment, path)
 
+    workflow_anchors = {}
     for name, workflow in workflows.items():
         route = urlsplit(workflow["url"]).path.strip("/").split("/")
         slug = route[-1]
@@ -203,6 +349,7 @@ def main():
                     fail(path, f"invalid source reference {ref}")
                 else:
                     check_blob(data.get("source_revision", config["source_revision"]), ref_path, "L" + line, path)
+        workflow_anchors[name] = anchors
 
     for slug, lesson in lessons.items():
         related = lesson.get("related_lesson")
@@ -218,8 +365,12 @@ def main():
     for group in navigation:
         for link in group["links"]:
             check_guide(link["url"], "_data/navigation.json", guides, workflows)
+    contracts = load(ROOT / "_data/contracts.json")
+    check_system_atlas(
+        load(ROOT / "_data/system_atlas.yml"), workflows, area_ids, flow_slugs, guide_slugs, contracts, config
+    )
     coverage = {item for lesson in lessons.values() for item in lesson.get("covers", [])}
-    required = set(load(ROOT / "_data/contracts.json")["tools"]) | set("""
+    required = set(contracts["tools"]) | set("""
         ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:connected-apps ui:topics
         control:all-teams control:overview control:credentials control:remember-attempts
         control:evidence-conflicts control:settings control:search control:recall-feedback control:logs
