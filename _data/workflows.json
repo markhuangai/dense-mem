@@ -85,7 +85,7 @@
   },
   "docs": {
     "title": "Deliver a documentation change",
-    "description": "Trace a guide edit from its source file to the corresponding Pages deployment.",
+    "description": "Trace a guide edit from its source file to the published documentation.",
     "url": "/walkthroughs/docs/",
     "lesson": "/learn/verify-a-change/"
   },

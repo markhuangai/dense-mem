@@ -524,11 +524,11 @@ eval-result:
   use: "This example divides cases whose expected support appeared in the first five results by the total scored cases. Read it with the immutable inputs and completion record."
   value: 0.8
 pages-revision:
-  path: "Pages source commit"
+  path: "Documentation source commit"
   type: "Git commit"
   from: "Merged documentation source"
-  to: "GitHub Pages build and deployment"
-  use: "Check the published Pages run against the merged documentation commit, then open the affected routes and deep links."
+  to: "Documentation sync receipt"
+  use: "Compare the sync receipt commitSha with the merged documentation commit, then open the affected routes and deep links."
   value: "1e981ce24c3b46b09a78104ce3368893de28d382"
 timezone:
   path: "APP_TIMEZONE"
