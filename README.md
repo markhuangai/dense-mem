@@ -25,9 +25,9 @@
 </p>
 
 <p align="center">
-  <a href="https://markhuangai.github.io/dense-mem/">Interactive documentation</a> ·
-  <a href="https://markhuangai.github.io/dense-mem/Quick-Start/">Setup guide</a> ·
-  <a href="https://markhuangai.github.io/dense-mem/Architecture/">How it works</a>
+  <a href="https://markhuang.ai/docs/dense-mem">Interactive documentation</a> ·
+  <a href="https://markhuang.ai/docs/dense-mem/guides/quick-start">Setup guide</a> ·
+  <a href="https://markhuang.ai/docs/dense-mem/guides/architecture">How it works</a>
 </p>
 
 Dense-Mem is a standalone HTTP MCP memory server using Streamable HTTP. AI
@@ -58,9 +58,9 @@ isolated team and try disposable memory before self-hosting.
 - **Organize without inventing facts.** Derived topics help discovery while
   Evidence remains canonical memory.
 
-See [Using Dense-Mem](https://markhuangai.github.io/dense-mem/Using-Dense-Mem/)
+See [Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem)
 for the memory workflow and
-[Architecture](https://markhuangai.github.io/dense-mem/Architecture/) for the
+[Architecture](https://markhuang.ai/docs/dense-mem/guides/architecture) for the
 system design.
 
 ## Quickstart
@@ -93,7 +93,7 @@ Set these values in `.env`:
 
 The example supplies OpenAI embedding defaults. For other providers, change the
 endpoint, model, and dimensions together; see
-[Configuration](https://markhuangai.github.io/dense-mem/Configuration/).
+[Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration).
 
 ```bash
 docker compose up -d
@@ -103,7 +103,7 @@ curl -fsS http://127.0.0.1:8080/ready
 
 Startup applies migrations before readiness. Keep the image pin for later
 starts; consult the
-[Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/)
+[Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)
 before changing an existing database.
 
 ## Connect your AI client
@@ -113,7 +113,7 @@ before changing an existing database.
 2. Open the user portal at `http://127.0.0.1:8080/ui`. Its **Connect** page shows
    the MCP connection details. The local MCP endpoint is `http://127.0.0.1:8080/mcp`.
 3. Configure your host using the
-   [MCP client guide](https://markhuangai.github.io/dense-mem/MCP-Clients/),
+   [MCP client guide](https://markhuang.ai/docs/dense-mem/guides/mcp-clients),
    then try a Remember, Recall, and Trace workflow. When `MCP_PUBLIC_BASE_URL`
    is set, OAuth-capable hosts such as Claude Desktop can sign in through the
    browser instead of storing a key; use `/mcp/c/<name>` for one connection per team.
@@ -126,8 +126,8 @@ stay within your infrastructure. External memory automation uses `/mcp`.
 
 | Goal | Guide |
 | --- | --- |
-| Learn how memory works | [Evidence walkthrough](https://markhuangai.github.io/dense-mem/) · [Using Dense-Mem](https://markhuangai.github.io/dense-mem/Using-Dense-Mem/) |
-| Configure and operate a server | [Configuration](https://markhuangai.github.io/dense-mem/Configuration/) · [Operations](https://markhuangai.github.io/dense-mem/Operations-Runbook/) |
+| Learn how memory works | [Evidence walkthrough](https://markhuang.ai/docs/dense-mem/learn/atlas) · [Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem) |
+| Configure and operate a server | [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration) · [Operations](https://markhuang.ai/docs/dense-mem/guides/operations-runbook) |
 | Choose deployment examples | [Examples](examples/README.md) · [Grafana](examples/grafana/README.md) |
 | Integrate a client | [Python / ADK / LangChain](packages/python/README.md) · [stdio MCP proxy](packages/mcp-proxy/README.md) |
 | Develop and test | [Scripts](scripts/README.md) · [Evaluation](tests/eval/README.md) · [ADRs](adr/) |

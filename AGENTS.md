@@ -22,7 +22,7 @@
   guides with the feature. Keep one canonical explanation per subject, stable
   links, and a clear distinction between source and deployment availability.
 - Follow the [documentation delivery policy](.github/workflows/README.md#publish-documentation)
-  for separate worktrees, site checks, and publication through GitHub Pages.
+  for separate worktrees, source checks, and documentation publication.
 - Inspect current code, interfaces, migrations, callers, and tests before
   changing behavior. Distinguish transitional implementation from the target
   architecture instead of assuming either one fully describes the other.
