@@ -1,6 +1,9 @@
 package registry
 
-import "github.com/markhuangai/dense-mem/internal/domain"
+import (
+	"github.com/markhuangai/dense-mem/internal/domain"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+)
 
 func contractInput(required []string, properties map[string]any) map[string]any {
 	requireNonEmptyStrings(required, properties)
@@ -28,7 +31,7 @@ func evidenceArraySchema() map[string]any {
 	return map[string]any{
 		"type":     "array",
 		"minItems": 1,
-		"maxItems": 20,
+		"maxItems": knowledge.MaxRememberSubmittedItems,
 		"items": map[string]any{
 			"type":     "object",
 			"required": []string{"content"},

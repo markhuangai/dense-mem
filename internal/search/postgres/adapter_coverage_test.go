@@ -137,9 +137,9 @@ func TestSearchAdapterPureValidationAndHelpers(t *testing.T) {
 	assert.False(t, validSearchSourceKind("value"))
 	assert.Equal(t, 1, defaultProjectionFormat("evidence"))
 	assert.Equal(t, "[1,-2,0.5]", mustVectorLiteral(t, []float32{1, -2, .5}))
-	_, err := vectorLiteral([]float32{float32(math.NaN())})
+	_, err := storagepostgres.VectorLiteral([]float32{float32(math.NaN())})
 	assert.Error(t, err)
-	_, err = vectorLiteral([]float32{float32(math.Inf(1))})
+	_, err = storagepostgres.VectorLiteral([]float32{float32(math.Inf(1))})
 	assert.Error(t, err)
 
 	spec := deriveSearchGenerationSpec(contractID, searchmaintenance.EnsureActiveSearchContractInput{Provider: "openai", Model: "model", Dimensions: 2})
@@ -165,7 +165,7 @@ func TestSearchAdapterPureValidationAndHelpers(t *testing.T) {
 
 func mustVectorLiteral(t *testing.T, values []float32) string {
 	t.Helper()
-	value, err := vectorLiteral(values)
+	value, err := storagepostgres.VectorLiteral(values)
 	require.NoError(t, err)
 	return value
 }

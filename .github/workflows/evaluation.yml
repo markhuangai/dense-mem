@@ -143,6 +143,36 @@ jobs:
           printf 'Candidate %s\n' "${CANDIDATE}"
           measure .
           go test -run '^$' -bench '^BenchmarkRunnerCapture$' -benchmem -count=3 -timeout=5m ./internal/evalharness
+      - name: Compare exact Session excerpt selection allocations
+        env:
+          BASE: ${{ inputs.benchmark_base }}
+          CANDIDATE: ${{ inputs.source_revision }}
+        run: |
+          set -euo pipefail
+          [[ "$(git -C benchmark-base rev-parse HEAD)" == "${BASE}" && "$(git rev-parse HEAD)" == "${CANDIDATE}" ]]
+          fixture=internal/session/contract/excerpt_selection_benchmark_test.go
+          if [[ -f "benchmark-base/$fixture" ]]; then
+            printf 'The base already includes the Session selection allocation change.\n'
+            exit 0
+          fi
+          cp -- "$fixture" "benchmark-base/$fixture"
+          measure_session() {
+            go -C "$1" test -run '^TestSelectedExcerptsPreserve100DisjointUnicodeSpans$' \
+              -bench '^BenchmarkSelectedExcerpts100DisjointUnicode$' -benchmem -count=3 -timeout=5m ./internal/session/contract
+          }
+          median_bytes() {
+            awk '/^BenchmarkSelectedExcerpts100DisjointUnicode-/ {
+              for (field = 2; field <= NF; field++) if ($field == "B/op") print $(field - 1)
+            }' "$1" | sort -n | awk 'NR == 2 { median = $1 } END { if (NR != 3) exit 1; print median }'
+          }
+          printf 'Base %s\n' "$BASE"
+          measure_session benchmark-base | tee "$RUNNER_TEMP/session-benchmark-base.txt"
+          printf 'Candidate %s\n' "$CANDIDATE"
+          measure_session . | tee "$RUNNER_TEMP/session-benchmark-candidate.txt"
+          base_bytes="$(median_bytes "$RUNNER_TEMP/session-benchmark-base.txt")"
+          candidate_bytes="$(median_bytes "$RUNNER_TEMP/session-benchmark-candidate.txt")"
+          printf 'Session selection median bytes/op: base=%s candidate=%s\n' "$base_bytes" "$candidate_bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          (( candidate_bytes < base_bytes ))
 
   datasets:
     name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off', matrix.dataset) }}

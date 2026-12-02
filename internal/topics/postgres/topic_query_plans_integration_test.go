@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -428,6 +429,41 @@ func TestTopicAssignmentCandidateQueryPlansAndReuse(t *testing.T) {
 	require.Equal(t, []string{semantic.ID}, []string(*(heads[1].args[3].(*pq.StringArray))))
 	require.Equal(t, []string{forced.ID}, []string(*(heads[2].args[3].(*pq.StringArray))))
 	require.Empty(t, recorder.matching("names &&"))
+	require.Empty(t, recorder.matching("::real[])::vector::text"))
+
+	t.Run("inline vector matches prior PostgreSQL conversion", func(t *testing.T) {
+		require.NoError(t, store.withScope(t.Context(), f.team, true, func(tx *gorm.DB, fence scope) error {
+			supplied := input
+			supplied.Embedding = []float32{1, float32(math.Copysign(0, -1)), 1e-32}
+			recorder.statements = nil
+			var oldLiteral string
+			require.NoError(t, tx.Raw(`SELECT (?::real[])::vector::text`, pq.Array(supplied.Embedding)).Row().Scan(&oldLiteral))
+			oldTopics, oldStats, err := store.assignmentCandidatesWithVector(tx, fence, supplied, []string{forced.ID}, active.ID, oldLiteral)
+			require.NoError(t, err)
+			oldCount := len(recorder.statements)
+			recorder.one(t, "::real[])::vector::text")
+
+			recorder.statements = nil
+			newTopics, newStats, err := store.assignmentCandidates(tx, fence, supplied, []string{forced.ID})
+			require.NoError(t, err)
+			require.Equal(t, oldTopics, newTopics)
+			require.Equal(t, oldStats, newStats)
+			require.Len(t, recorder.statements, oldCount-1)
+			newLiteral, err := assignmentEvidenceVector(tx, fence, supplied, active)
+			require.NoError(t, err)
+			var equal bool
+			require.NoError(t, tx.Raw(`SELECT (?::vector) = (?::vector)`, oldLiteral, newLiteral).Row().Scan(&equal))
+			require.True(t, equal, "the new literal must reconstruct the same pgvector values")
+
+			supplied.Embedding = []float32{1, float32(math.Inf(1)), 0}
+			_, err = assignmentEvidenceVector(tx, fence, supplied, active)
+			require.ErrorContains(t, err, "non-finite value at index 1")
+			supplied.Embedding = []float32{1, 0}
+			_, err = assignmentEvidenceVector(tx, fence, supplied, active)
+			require.ErrorContains(t, err, "has 2 dimensions, expected 3")
+			return nil
+		}))
+	})
 
 	for _, mode := range topicPlanCacheModes {
 		t.Run(mode, func(t *testing.T) {
@@ -473,6 +509,22 @@ func TestTopicAssignmentCandidateQueryPlansAndReuse(t *testing.T) {
 			}))
 		})
 	}
+
+	t.Run("stale supplied generation uses the scoped stored vector", func(t *testing.T) {
+		seedOrganizationVectors(t, f, []topic.SourceHandle{target})
+		stale := input
+		stale.SearchIndexGenerationID = uuid.NewString()
+		stale.Embedding = []float32{float32(math.Inf(1))}
+		recorder.statements = nil
+		fallback, err := store.ReadAssignmentCandidates(f.actor(0, "manager"), topicAssignmentScope(f), stale)
+		require.NoError(t, err)
+		require.False(t, fallback.VectorUnavailable)
+		recorder.one(t, "SELECT document.embedding::text")
+		require.Empty(t, recorder.matching("::real[])::vector::text"))
+		stale.Text = "different source content"
+		_, err = store.ReadAssignmentCandidates(f.actor(0, "manager"), topicAssignmentScope(f), stale)
+		require.ErrorIs(t, err, assignment.ErrStale)
+	})
 }
 
 func TestTopicReadSourcesBatchIsolation(t *testing.T) {

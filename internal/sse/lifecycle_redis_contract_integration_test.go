@@ -154,9 +154,9 @@ func (redisContractHeartbeat) Run(ctx context.Context, _ sse.SSEWriter) { <-ctx.
 
 type redisContractWriter struct{}
 
-func (*redisContractWriter) WriteEvent(string, any) error { return nil }
-func (*redisContractWriter) WriteComment(string) error    { return nil }
-func (*redisContractWriter) Close() error                 { return nil }
+func (*redisContractWriter) WriteTimeout() error       { return nil }
+func (*redisContractWriter) WriteComment(string) error { return nil }
+func (*redisContractWriter) Close() error              { return nil }
 
 func openRedisContractClient(t *testing.T) *redis.RedisClient {
 	t.Helper()

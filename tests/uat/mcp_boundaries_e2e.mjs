@@ -2,6 +2,9 @@
 
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { captureSemanticAssessmentWindow, structuredLogRecords } from "./topic_assessment_diagnostics.mjs";
 
 const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
 const controlURL = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");
@@ -40,6 +43,7 @@ for (const hidden of [feedbackTool, ...dreamTools, ...activeEvalTools, ...remove
 
 await assertNotificationIsNotCounted();
 await assertSSELookupRejection();
+if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") await assertGETStreamLifecycle();
 await assertConcurrentToolCalls();
 await assertUsageMetricDeltas();
 await assertTransportLogOutcomes();
@@ -129,6 +133,73 @@ async function assertSSELookupRejection() {
   }
 }
 
+async function assertGETStreamLifecycle() {
+  const open = () => fetch(`${userURL}/mcp`, {
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const ready = ": dense-mem MCP stream ready";
+  const heartbeat = ": keepalive";
+  const terminal = 'event: done\ndata: {"reason":"max_duration_exceeded"}';
+  const first = await open();
+  assert.equal(first.status, 200, "authenticated GET must open a stream");
+  assert.match(first.headers.get("content-type"), /^text\/event-stream/);
+  const firstReader = first.body.getReader();
+  try {
+    const readFrame = streamFrames(firstReader);
+    assert.equal(await readFrame(), ready);
+    const saturated = await open();
+    await saturated.body?.cancel();
+    assert.equal(saturated.status, 429, "the open stream must occupy the sole slot");
+  } finally {
+    await firstReader.cancel();
+  }
+
+  const releasedBy = Date.now() + 2_000;
+  let replacement = await open();
+  while (replacement.status === 429 && Date.now() < releasedBy) {
+    await replacement.body?.cancel();
+    await delay(50);
+    replacement = await open();
+  }
+  assert.equal(replacement.status, 200, "disconnect must release the slot before stream timeout");
+  const replacementReader = replacement.body.getReader();
+  try {
+    const readFrame = streamFrames(replacementReader);
+    assert.equal(await readFrame(), ready);
+    assert.equal(await readFrame(), heartbeat);
+    let frame;
+    do {
+      frame = await readFrame();
+    } while (frame === heartbeat);
+    assert.equal(frame, terminal);
+    assert.equal(await readFrame(), undefined, "the single timeout frame must be followed by EOF");
+  } finally {
+    await replacementReader.cancel();
+  }
+}
+
+function streamFrames(reader) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return async () => {
+    for (;;) {
+      const delimiter = buffer.indexOf("\n\n");
+      if (delimiter >= 0) {
+        const frame = buffer.slice(0, delimiter);
+        buffer = buffer.slice(delimiter + 2);
+        return frame;
+      }
+      const { value, done } = await reader.read();
+      if (done) {
+        assert.equal(buffer + decoder.decode(), "", "stream ended mid-frame");
+        return undefined;
+      }
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+}
+
 async function assertConcurrentToolCalls() {
   const results = await Promise.all(Array.from({ length: 4 }, () => rpc("tools/call", {
     name: "recall_memory",
@@ -170,16 +241,37 @@ async function assertTransportLogOutcomes() {
   const marker = `transport-pre-admission-${randomUUID()}`;
   const unmatchedMarker = `transport-unmatched-${randomUUID()}`;
   const lookupCorrelationID = randomUUID();
+  const rejectionCorrelationID = randomUUID();
   const markerFrom = new Date().toISOString();
   await mcpSuccess("recall_memory", { query: `transport-success-${randomUUID()}`, limit: 1 });
   await fetch(`${userURL}/unmatched/${unmatchedMarker}`, { method: "GET" });
-  await rpc("tools/call", { name: "remember", arguments: { unexpected: marker } });
+  const rejected = await rpc("tools/call", { name: "remember", arguments: { unexpected: marker } }, {
+    "X-Correlation-ID": rejectionCorrelationID,
+  });
+  assert.equal(rejected.error?.code, -32602);
   await assertToolNotFound("missing-transport-failure-tool", {}, {
     Accept: "application/json, text/event-stream",
     "X-Correlation-ID": lookupCorrelationID,
   });
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_transport_cancellation") {
     await assertCancelledTransportOutcome(markerFrom);
+  }
+  if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") {
+    const window = captureSemanticAssessmentWindow({
+      project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
+      composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+      since: markerFrom,
+      directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/mcp-validation`,
+    });
+    const record = structuredLogRecords(window).find((row) => row.msg === "mcp_tool_input_rejected"
+      && row.correlation_id === rejectionCorrelationID);
+    assert.equal(record?.level, "WARN", "the console log must identify the rejected MCP input");
+    assert.equal(record.team_id, teamID);
+    assert(record.profile_id, "the console log must identify the authenticated profile");
+    assert.equal(record.tool, "remember");
+    assert.equal(record.reason_code, "contract_validation_failed");
+    assert(!window.includes(marker), "console retained rejected input");
+    assert(!window.includes(apiKey), "console exposed the authenticated credential");
   }
   let rows = [];
   for (let attempt = 0; attempt < 20; attempt += 1) {
