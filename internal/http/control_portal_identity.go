@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	nethttp "net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
@@ -24,7 +26,55 @@ func registerControlIdentityRoutes(e *echo.Echo, h *controlIdentityHandler) {
 	auth.GET("/providers", h.controlIdentityProviders)
 	auth.GET("/start/:providerId", h.startControlIdentityLogin)
 	auth.GET("/callback", h.completeControlIdentityLogin)
+	auth.POST("/session", h.createControlTokenSession)
 	auth.POST("/logout", h.logoutControlIdentity)
+}
+
+func controlCookieSecure(req *nethttp.Request, identity *accessservice.ControlIdentityService) (bool, error) {
+	origin := strings.TrimSpace(req.Header.Get("Origin"))
+	if origin == "" {
+		if req.TLS != nil {
+			return true, nil
+		}
+		if identity == nil {
+			return false, nil
+		}
+		baseURL, err := identity.ControlPublicBaseURL(req.Context())
+		if err != nil {
+			return false, err
+		}
+		parsed, err := url.Parse(baseURL)
+		return err == nil && parsed.Scheme == "https" && strings.EqualFold(parsed.Host, req.Host), nil
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		!strings.EqualFold(parsed.Host, req.Host) || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		(req.TLS != nil && parsed.Scheme != "https") {
+		return false, httperr.New(httperr.FORBIDDEN, "invalid control session origin")
+	}
+	return req.TLS != nil || parsed.Scheme == "https", nil
+}
+
+func (h *controlIdentityHandler) createControlTokenSession(c *echo.Context) error {
+	ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), controlPortalPresentedSecrets(c.Request())...)
+	c.SetRequest(c.Request().WithContext(ctx))
+	secure, err := controlCookieSecure(c.Request(), h.controlIdentity)
+	if err != nil {
+		return err
+	}
+	if !controlTokenMatches(c.Request(), h.controlToken) {
+		recordControlAuthFailure(c, h.security)
+		return httperr.New(httperr.AUTH_INVALID, "invalid control portal credentials")
+	}
+	result, err := h.controlIdentity.CreateTokenSession(ctx, h.controlToken)
+	if err != nil {
+		return httperr.New(httperr.SERVICE_UNAVAILABLE, "control session unavailable")
+	}
+	clearControlIdentityCookies(c, secure)
+	maxAge := max(int(time.Until(result.ExpiresAt).Seconds()), 1)
+	c.SetCookie(&nethttp.Cookie{Name: accessservice.ControlSessionCookieName, Value: result.SessionToken, Path: "/control", MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: nethttp.SameSiteLaxMode})
+	c.SetCookie(&nethttp.Cookie{Name: accessservice.ControlCSRFCookieName, Value: result.CSRFToken, Path: "/", MaxAge: maxAge, Secure: secure, SameSite: nethttp.SameSiteLaxMode})
+	return c.NoContent(nethttp.StatusNoContent)
 }
 
 func (h *controlIdentityHandler) controlIdentityProviders(c *echo.Context) error {
@@ -74,10 +124,11 @@ func (h *controlIdentityHandler) completeControlIdentityLogin(c *echo.Context) e
 		maxAge = 1
 	}
 	secure := h.controlIdentity.CookieSecure(c.Request().Context())
+	clearControlIdentityCookies(c, secure)
 	nethttp.SetCookie(c.Response(), &nethttp.Cookie{
 		Name:     accessservice.ControlSessionCookieName,
 		Value:    result.SessionToken,
-		Path:     "/",
+		Path:     "/control",
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   secure,
@@ -96,7 +147,12 @@ func (h *controlIdentityHandler) completeControlIdentityLogin(c *echo.Context) e
 }
 
 func (h *controlIdentityHandler) logoutControlIdentity(c *echo.Context) error {
-	secure := h.controlIdentity.CookieSecure(c.Request().Context())
+	ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), controlPortalPresentedSecrets(c.Request())...)
+	c.SetRequest(c.Request().WithContext(ctx))
+	secure, err := controlCookieSecure(c.Request(), h.controlIdentity)
+	if err != nil {
+		return err
+	}
 
 	var sessionCookie *nethttp.Cookie
 	if cookie, err := c.Cookie(accessservice.ControlSessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
@@ -106,14 +162,26 @@ func (h *controlIdentityHandler) logoutControlIdentity(c *echo.Context) error {
 		if csrfErr != nil || strings.TrimSpace(csrfCookie.Value) == "" || csrfHeader == "" || subtle.ConstantTimeCompare([]byte(csrfHeader), []byte(csrfCookie.Value)) != 1 {
 			return controlIdentityHTTPError(accessservice.ErrControlCSRFInvalid)
 		}
-		if _, authErr := h.controlIdentity.AuthenticateSession(c.Request().Context(), sessionCookie.Value, csrfHeader, true); authErr != nil {
-			return controlIdentityHTTPError(authErr)
+		if strings.HasPrefix(sessionCookie.Value, "token.") {
+			if authErr := h.controlIdentity.AuthenticateTokenSession(c.Request().Context(), sessionCookie.Value, h.controlToken, csrfHeader, true); authErr != nil {
+				if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) {
+					return controlIdentityHTTPError(authErr)
+				}
+			}
+		} else if _, authErr := h.controlIdentity.AuthenticateSession(c.Request().Context(), sessionCookie.Value, csrfHeader, true); authErr != nil {
+			if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) && !errors.Is(authErr, accessservice.ErrControlAccessDenied) {
+				return controlIdentityHTTPError(authErr)
+			}
 		}
 	}
 
 	var logoutErr error
 	if sessionCookie != nil {
-		logoutErr = h.controlIdentity.Logout(c.Request().Context(), sessionCookie.Value)
+		if strings.HasPrefix(sessionCookie.Value, "token.") {
+			logoutErr = h.controlIdentity.LogoutTokenSession(c.Request().Context(), sessionCookie.Value, h.controlToken)
+		} else {
+			logoutErr = h.controlIdentity.Logout(c.Request().Context(), sessionCookie.Value)
+		}
 	}
 	if logoutErr != nil {
 		return controlIdentityHTTPError(logoutErr)

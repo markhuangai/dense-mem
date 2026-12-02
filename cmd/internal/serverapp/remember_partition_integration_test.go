@@ -510,9 +510,16 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		}
 		current := definition()
 		migrator := storagepostgres.NewMigratorWithDB(sqlDB)
-		// 20261129020003 sits above the partition migration and rolls back first.
-		require.NoError(t, migrator.RunDown(t.Context()))
-		require.NoError(t, migrator.RunDown(t.Context()))
+		const partitionValidationVersion int64 = 20261129020002
+		var version int64
+		for range 20 {
+			require.NoError(t, sqlDB.QueryRowContext(t.Context(), "SELECT COALESCE(max(version_id),0) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied").Scan(&version))
+			if version < partitionValidationVersion {
+				break
+			}
+			require.NoError(t, migrator.RunDown(t.Context()))
+		}
+		require.Less(t, version, partitionValidationVersion)
 		require.NotEqual(t, current, definition(), "down must restore the previous validator")
 		require.NoError(t, migrator.RunUp(t.Context()))
 		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")

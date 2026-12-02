@@ -79,26 +79,22 @@ function readRememberLink(params = new URLSearchParams(window.location.search)):
 export function App() { return <PortalEnvironment><ControlApp /></PortalEnvironment>; }
 
 function ControlApp() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
-  const [draftToken, setDraftToken] = useState(token);
-  const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "token" : "none");
+  const [draftToken, setDraftToken] = useState("");
+  const [authMode, setAuthMode] = useState<AuthMode>("none");
   const [ssoProviders, setSSOProviders] = useState<ControlIdentityProvider[]>([]);
   const [authError, setAuthError] = useState("");
   // Without a stored token the SSO session probe decides; do not flash the form first.
-  const [probingSession, setProbingSession] = useState(() => !token);
+  const [probingSession, setProbingSession] = useState(true);
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const { transition } = usePortalNavigation();
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
 
   const api = useMemo(() => {
-    if (authMode === "token" && token) {
-      return new ControlApi(token);
-    }
-    if (authMode === "sso") {
+    if (authMode !== "none") {
       return new ControlApi();
     }
     return null;
-  }, [authMode, token]);
+  }, [authMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,22 +109,21 @@ function ControlApp() {
           setSSOProviders([]);
         }
       });
-    if (!token) {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       void new ControlApi().session()
-        .then(() => {
+        .then((session) => {
           if (!cancelled) {
-            setAuthMode("sso");
+            setAuthMode(session.auth_method === "sso" ? "sso" : "token");
           }
         })
         .catch(() => undefined)
         .finally(() => {
           if (!cancelled) setProbingSession(false);
         });
-    }
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, []);
 
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -137,28 +132,30 @@ function ControlApp() {
       setAuthError("Token is required.");
       return;
     }
-    const nextApi = new ControlApi(nextToken);
+    const nextApi = new ControlApi();
     try {
-      await nextApi.session();
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
-      setToken(nextToken);
+      await nextApi.createControlTokenSession(nextToken);
+      setDraftToken("");
       setAuthMode("token");
       setAuthError("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
+    } finally {
+      setDraftToken("");
     }
   }
 
   async function signOut() {
-    if (authMode === "sso") {
+    setAuthError("");
+    if (authMode !== "none") {
       try {
         await new ControlApi().logoutControlSSO();
       } catch {
-        setAuthError("Control SSO sign-out could not be confirmed. Clear the browser session before signing in again.");
+        setAuthError("Sign-out could not be confirmed. Please retry.");
+        return;
       }
     }
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken("");
     setDraftToken("");
     setAuthMode("none");
   }
@@ -212,10 +209,10 @@ function ControlApp() {
     );
   }
 
-  return <Portal api={api} theme={theme} themeMenu={themeMenu} onSignOut={() => void transition(signOut)} />;
+  return <Portal api={api} theme={theme} themeMenu={themeMenu} authError={authError} onSignOut={() => void transition(signOut)} />;
 }
 
-function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; onSignOut: () => void }) {
+function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate, transition } = usePortalNavigation();
   const sections: PortalTab[] = ["all-teams", "teams", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
@@ -307,7 +304,7 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
     workspacePicker={<WorkspacePicker options={teams} selectedID={selectedTeamId} loading={loadState === "loading" && !teams.length} onSelect={selectTeam} />}
     contextBar={<span className="current-team" aria-label="Current workspace">{selectedTeam?.name ?? "Service"}</span>}
     topbarActions={<>{themeMenu}<Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button><Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
-    detailLabel="Control details" error={error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
       {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}

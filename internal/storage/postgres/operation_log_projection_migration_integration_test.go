@@ -110,6 +110,29 @@ func TestOperationLogProjectionMigrationResumesWithForcedRLS(t *testing.T) {
 	require.True(t, synchronized)
 }
 
+func TestOperationLogCorrelationIndexRecoversAndRetainsHistory(t *testing.T) {
+	ctx := context.Background()
+	admin, runtime := openOperationLogProjectionMigrationDBs(t, ctx)
+	require.NoError(t, runtimeMigrationUpTo(ctx, admin, 20261129020003))
+	_, err := admin.ExecContext(ctx, `INSERT INTO operation_logs
+		(severity,severity_rank,message,correlation_id)
+		VALUES ('INFO',20,'retained short','short')`)
+	require.NoError(t, err)
+	createCanceledRelationshipTelemetryIndex(t, ctx, admin, "operation_logs_correlation_timestamp_idx", "operation_logs", "correlation_id, timestamp DESC, id DESC")
+	require.NoError(t, runtimeMigrationUpTo(ctx, admin, operationLogCorrelationIndexVersion))
+	require.True(t, indexIsValid(t, ctx, admin, "operation_logs_correlation_timestamp_idx"))
+	_, err = admin.ExecContext(ctx, `INSERT INTO operation_logs (severity,severity_rank,message,correlation_id)
+		SELECT 'INFO',20,'retained oversized',string_agg(md5(number::text),'')
+		FROM generate_series(1,200) AS number`)
+	require.NoError(t, err)
+	var preserved int
+	require.NoError(t, admin.QueryRowContext(ctx, "SELECT count(*) FROM operation_logs WHERE message IN ('retained short','retained oversized')").Scan(&preserved))
+	require.Equal(t, 2, preserved)
+	var visible int
+	require.NoError(t, runtime.QueryRowContext(ctx, "SELECT count(*) FROM operation_logs").Scan(&visible))
+	require.Zero(t, visible)
+}
+
 func openOperationLogProjectionMigrationDBs(t *testing.T, ctx context.Context) (*sql.DB, *sql.DB) {
 	t.Helper()
 	dsn, cleanup := skipIfNoPostgres(t, ctx)

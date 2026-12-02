@@ -210,6 +210,9 @@ func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
 	if teamID := uuidPtrValue(filter.TeamID); teamID != nil {
 		predicates = append(predicates, "team_id = "+bind(teamID)+"::uuid")
 	}
+	if len(filter.CorrelationID) >= 1 && len(filter.CorrelationID) <= 128 {
+		predicates = append(predicates, "octet_length(correlation_id) BETWEEN 1 AND 128")
+	}
 	equal("correlation_id", filter.CorrelationID)
 	equal("invocation_id", filter.InvocationID)
 	equal("attrs ->> 'request_hash'", filter.RequestHash)

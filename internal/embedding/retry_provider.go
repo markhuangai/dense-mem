@@ -32,6 +32,24 @@ type RetryEmbeddingOptions struct {
 	MaxDelay   time.Duration
 }
 
+type embeddingMetricsSuppressionKey struct{}
+
+func embeddingMetricsSuppressed(ctx context.Context) bool {
+	suppressed, _ := ctx.Value(embeddingMetricsSuppressionKey{}).(bool)
+	return suppressed
+}
+
+func recordRetryTerminal(ctx context.Context, metrics observability.DiscoverabilityMetrics, model string, err error) {
+	if err == nil || errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	code := classifyEmbeddingError(err)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		code = "timeout"
+	}
+	observability.RecordEmbeddingError(ctx, metrics, model, code)
+}
+
 // Compile-time assertion that RetryEmbeddingProvider implements EmbeddingProviderInterface.
 var _ embeddingcontract.EmbeddingProviderInterface = (*RetryEmbeddingProvider)(nil)
 
@@ -89,13 +107,14 @@ func (p *RetryEmbeddingProvider) SetMetrics(m observability.DiscoverabilityMetri
 }
 
 // Embed returns the embedding for a single text with retry logic.
-func (p *RetryEmbeddingProvider) Embed(ctx context.Context, text string) ([]float32, string, error) {
+func (p *RetryEmbeddingProvider) Embed(ctx context.Context, text string) (vector []float32, modelName string, resultErr error) {
 	var lastErr error
 	configuredModel := p.inner.ModelName()
+	defer func() { recordRetryTerminal(ctx, p.metrics, configuredModel, resultErr) }()
 
 	for attempt := 0; attempt <= p.maxRetries; attempt++ {
 		attemptStart := time.Now()
-		vec, model, err := p.inner.Embed(ctx, text)
+		vec, model, err := p.inner.Embed(context.WithValue(ctx, embeddingMetricsSuppressionKey{}, true), text)
 		dur := float64(time.Since(attemptStart).Milliseconds())
 
 		if err == nil {
@@ -131,15 +150,14 @@ func (p *RetryEmbeddingProvider) Embed(ctx context.Context, text string) ([]floa
 	}
 
 	// Final failure — increment error counter by classified code.
-	observability.RecordEmbeddingError(ctx, p.metrics, configuredModel, classifyEmbeddingError(lastErr))
-
 	// Sanitize the error before returning
 	return nil, "", embeddingcontract.SanitizeError(lastErr, p.apiKey)
 }
 
 // EmbedBatch returns embeddings for multiple texts with retry logic.
-func (p *RetryEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string) ([][]float32, string, error) {
+func (p *RetryEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string) (result [][]float32, resultModel string, resultErr error) {
 	configuredModel := p.inner.ModelName()
+	defer func() { recordRetryTerminal(ctx, p.metrics, configuredModel, resultErr) }()
 	retries := 0
 	embed := func(ctx context.Context, chunk []string) ([][]float32, string, error) {
 		for {
@@ -147,7 +165,7 @@ func (p *RetryEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string)
 				return nil, "", err
 			}
 			started := time.Now()
-			vectors, model, err := p.inner.EmbedBatch(ctx, chunk)
+			vectors, model, err := p.inner.EmbedBatch(context.WithValue(ctx, embeddingMetricsSuppressionKey{}, true), chunk)
 			duration := float64(time.Since(started).Milliseconds())
 			observability.RecordEmbeddingLatency(ctx, p.metrics, configuredModel, duration, classifyEmbeddingError(err))
 			if err == nil {
@@ -160,7 +178,6 @@ func (p *RetryEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string)
 				return nil, "", p.retryContextError(ctx, err)
 			}
 			if !p.shouldRetry(err) || retries >= p.maxRetries {
-				observability.RecordEmbeddingError(ctx, p.metrics, configuredModel, classifyEmbeddingError(err))
 				return nil, "", embeddingcontract.SanitizeError(err, p.apiKey)
 			}
 			delay := p.retryDelay(retries, err)

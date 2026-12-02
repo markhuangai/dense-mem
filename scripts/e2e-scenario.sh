@@ -142,6 +142,7 @@ run_playwright() {
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
     mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
+    operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -205,7 +206,7 @@ case "$SCENARIO" in
   mcp_sdk_transport) run_node_case tests/uat/mcp_sdk_transport_e2e.mjs ;;
   security_runtime) run_node_case tests/uat/security_runtime_e2e.mjs ;;
   infrastructure_credentials) run_node_case tests/uat/infrastructure_credentials_e2e.mjs ;;
-  operation_logging) run_node_case tests/uat/operation_logging_e2e.mjs ;;
+  operation_logging|operation_logging_browser) run_node_case tests/uat/operation_logging_e2e.mjs ;;
   enterprise_exports) run_node_case tests/uat/enterprise_exports_e2e.mjs ;;
   submission_terminal_errors) run_node_case tests/uat/submission_terminal_errors_e2e.mjs ;;
   security_intake) run_node_case tests/uat/security_intake_mcp_e2e.mjs ;;
@@ -228,7 +229,7 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
 fi
 
 case "$SCENARIO" in
-  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|full) run_playwright ;;
+  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|operation_logging_browser|full) run_playwright ;;
 esac
 
 if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then

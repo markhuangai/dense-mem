@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -124,7 +125,23 @@ const nonJSONProviderErrorMessage = "provider returned a non-JSON error response
 
 // EmbedBatch returns embeddings for multiple texts in the same order as inputs.
 func (p *OpenAIEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string) (vectors [][]float32, model string, err error) {
-	return p.embedBatch(ctx, texts, p.embedChunk)
+	defer func() {
+		if !embeddingMetricsSuppressed(ctx) && err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+			code := classifyEmbeddingError(err)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				code = "timeout"
+			}
+			observability.RecordEmbeddingError(ctx, p.metrics, p.model, code)
+		}
+	}()
+	return p.embedBatch(ctx, texts, func(chunkCtx context.Context, chunk []string) ([][]float32, string, error) {
+		started := time.Now()
+		result, resultModel, chunkErr := p.embedChunk(chunkCtx, chunk)
+		if !embeddingMetricsSuppressed(chunkCtx) {
+			observability.RecordEmbeddingLatency(chunkCtx, p.metrics, p.model, float64(time.Since(started).Milliseconds()), classifyEmbeddingError(chunkErr))
+		}
+		return result, resultModel, chunkErr
+	})
 }
 
 func (p *OpenAIEmbeddingProvider) embedBatch(ctx context.Context, texts []string, embed func(context.Context, []string) ([][]float32, string, error)) ([][]float32, string, error) {

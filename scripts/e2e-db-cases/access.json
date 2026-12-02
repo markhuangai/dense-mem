@@ -283,6 +283,13 @@
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
+      "id": "repository/TestControlTokenSessionsEnforceRLSRotationAndLogout",
+      "package": "./internal/access/postgres",
+      "run": "^TestControlTokenSessionsEnforceRLSRotationAndLogout$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/user_portal_session_repository_integration_test.go"
+    },
+    {
       "id": "repository/TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle",
       "package": "./internal/access/postgres",
       "run": "^TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle$",

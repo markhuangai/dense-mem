@@ -127,7 +127,7 @@ func NewControlPortalServerWithServices(
 		e.GET("/metrics", echo.WrapHandler(telemetry.ScrapeHandler), httpmw.TelemetryScrapeTokenMiddleware(telemetry.ScrapeToken))
 	}
 
-	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger}
+	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger, controlToken: cfg.GetControlPortalToken(), security: securitySvc}
 	diagnostics := &controlDiagnosticsHandler{auditExport: telemetry.AuditExport, diagnostics: telemetry.Diagnostics,
 		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, telemetry: telemetry.Reader, operationLogs: telemetry.Logs,
 		recallFeedback: telemetry.RecallFeedback, convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,

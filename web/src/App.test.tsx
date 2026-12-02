@@ -26,6 +26,59 @@ describe("App", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("invalid token");
   });
 
+  it("discards the legacy token and exchanges a new token for a session", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/control/api/session") return jsonResponse({ message: "signed out" }, 401);
+      if (path === "/control/auth/session" || path === "/control/auth/logout") return new Response(null, { status: 204 });
+      return fallback(input, init);
+    });
+    sessionStorage.setItem("denseMem.controlToken", "legacy-token");
+    document.cookie = ["dense_mem_control_csrf", "csrf-fixture"].join("=") + "; path=/";
+    render(<App />);
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(sessionStorage.getItem("denseMem.controlToken")).toBeNull();
+    await userEvent.type(screen.getByLabelText(/control token/i), "new-token");
+    await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
+    await screen.findByRole("button", { name: "Sign out" });
+    expect(fetchMock).toHaveBeenCalledWith("/control/auth/session", expect.objectContaining({
+      method: "POST", credentials: "include",
+      headers: expect.objectContaining({ "X-Control-Portal-Token": "new-token" }),
+    }));
+    expect(sessionStorage.getItem("denseMem.controlToken")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith("/control/auth/logout", expect.objectContaining({
+      method: "POST", credentials: "include",
+      headers: expect.objectContaining({ "X-Dense-Mem-Control-CSRF": "csrf-fixture" }),
+    }));
+    document.cookie = "dense_mem_control_csrf=; Max-Age=0; path=/";
+  });
+
+  it("keeps the portal open and allows sign-out to be retried after a failure", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    let logoutCalls = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/control/auth/logout") {
+        logoutCalls += 1;
+        return logoutCalls === 1 ? jsonResponse({ message: "unavailable" }, 503) : new Response(null, { status: 204 });
+      }
+      return fallback(input, init);
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out could not be confirmed. Please retry.");
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeVisible();
+    expect(screen.queryByLabelText(/control token/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(logoutCalls).toBe(2);
+  });
+
   it("shows team validation states", async () => {
     mockPortalFetch({ teams: [profileA], keys: [] });
     sessionStorage.setItem("denseMem.controlToken", "secret");

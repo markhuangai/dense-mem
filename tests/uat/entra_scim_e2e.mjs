@@ -439,7 +439,7 @@ function cookieFromResponse(response, name) {
     ? response.headers.getSetCookie()
     : [response.headers.get("set-cookie") ?? ""];
   const prefix = `${name}=`;
-  const cookie = values.find((value) => value.startsWith(prefix));
+  const cookie = values.find((value) => value.startsWith(prefix) && cookieValue(value.split(";")[0]) !== "");
   if (!cookie) {
     throw new Error(`${name} was not set after OIDC callback`);
   }
