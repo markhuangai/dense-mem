@@ -46,7 +46,6 @@ var (
 )
 
 const (
-	maxRememberEvidenceItems = 20
 	maxRememberEvidenceRunes = knowledge.MaxRememberItemRunes
 )
 
@@ -136,8 +135,8 @@ func (s *service) Remember(ctx context.Context, req RememberRequest) (*RememberR
 	if len(req.Evidence) == 0 {
 		return nil, errors.New("remember: evidence is required")
 	}
-	if len(req.Evidence) > maxRememberEvidenceItems {
-		return nil, fmt.Errorf("remember: evidence must contain at most %d entries", maxRememberEvidenceItems)
+	if len(req.Evidence) > knowledge.MaxRememberSubmittedItems {
+		return nil, fmt.Errorf("remember: evidence must contain at most %d entries", knowledge.MaxRememberSubmittedItems)
 	}
 	for index, evidence := range req.Evidence {
 		if !utf8.ValidString(evidence.Content) || len([]rune(evidence.Content)) == 0 || len([]rune(evidence.Content)) > maxRememberEvidenceRunes {

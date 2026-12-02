@@ -145,10 +145,6 @@ func validateSessionEvidence(evidence []knowledgecontract.EvidenceInput, submiss
 			return session.ErrInvalidInput
 		}
 		event := submission.Intake.Request.Events[index]
-		runes := []rune(event.Text)
-		if start < 0 || end <= start || end > len(runes) || item.Content != string(runes[start:end]) {
-			return session.ErrInvalidInput
-		}
 		request := submission.Intake.Request
 		if provenance["event_id"] != event.EventID || provenance["session_id"] != request.SessionID ||
 			provenance["framework"] != request.Framework || provenance["app_name"] != request.AppName || provenance["user_id"] != request.UserID {

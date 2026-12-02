@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/correlation"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 )
 
 func TestValidateContractInputIssuesAggregatesRememberProblems(t *testing.T) {
@@ -204,12 +205,40 @@ func TestContractValidationErrorsDoNotEchoSubmittedIdentifiers(t *testing.T) {
 func TestValidateContractInputIssuesBoundsOversizedTraversal(t *testing.T) {
 	remember, err := requireTool(toolMap(t), ToolRemember)
 	require.NoError(t, err)
-	evidence := make([]any, maxRememberEvidenceItems+1000)
+	evidence := make([]any, knowledge.MaxRememberSubmittedItems+1000)
 	for index := range evidence {
 		evidence[index] = map[string]any{"content": "evidence"}
 	}
 	result := ValidateContractInputIssues(remember, map[string]any{"evidence": evidence}, []string{"read", "write"})
 	require.Contains(t, issueMessages(result), "evidence exceeds maximum item count of 20")
+}
+
+func TestRememberRegisteredEvidenceShapeAndItemLimit(t *testing.T) {
+	remember, err := requireTool(toolMap(t), ToolRemember)
+	require.NoError(t, err)
+	itemSchema := schemaProperties(remember.InputSchema)["evidence"]["items"].(map[string]any)
+	require.Equal(t, knowledge.MaxRememberSubmittedItems, schemaProperties(remember.InputSchema)["evidence"]["maxItems"])
+	evidence := make([]any, knowledge.MaxRememberSubmittedItems)
+	for index := range evidence {
+		evidence[index] = map[string]any{"content": "evidence"}
+	}
+	args := map[string]any{"target_space": "team_shared", "idempotency_key": "key", "evidence": evidence}
+	scopes := []string{"read", "write"}
+	require.Empty(t, ValidateContractInputIssues(remember, args, scopes).Issues)
+
+	args["evidence"] = append(evidence, map[string]any{"content": "extra"})
+	require.Contains(t, ValidateContractInputIssues(remember, args, scopes).Issues, ContractValidationIssue{
+		Path: "/evidence", Code: "too_many_items", Message: "evidence exceeds maximum item count of 20",
+	})
+
+	itemSchema["properties"].(map[string]any)["fixture"] = map[string]any{"type": "string"}
+	itemSchema["required"] = []string{"content", "fixture"}
+	args["evidence"] = []any{map[string]any{"content": "evidence"}}
+	require.Contains(t, ValidateContractInputIssues(remember, args, scopes).Issues, ContractValidationIssue{
+		Path: "/evidence/0/fixture", Code: "required", Message: "evidence.fixture is required",
+	})
+	args["evidence"] = []any{map[string]any{"content": "evidence", "fixture": "value"}}
+	require.Empty(t, ValidateContractInputIssues(remember, args, scopes).Issues)
 }
 
 func TestEvidenceOnlyCatalogValidationRejectsMalformedEvidence(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 )
 
 const MaxRememberItemRunes = 16384
+const MaxRememberSubmittedItems = 20
 const MaxRememberPartitions = 100
 const RememberPartitionPolicyVersion = "remember.semantic-partition.v1"
 
@@ -44,7 +45,7 @@ func ValidateRememberPartitions(items []RememberSubmittedItem, evidence []Eviden
 		}
 		return nil
 	}
-	if len(items) > 20 || len(evidence) > MaxRememberPartitions {
+	if len(items) > MaxRememberSubmittedItems || len(evidence) > MaxRememberPartitions {
 		return fmt.Errorf("partition count exceeds server bound")
 	}
 	starts, counts := make([]int, len(items)), make([]int, len(items))

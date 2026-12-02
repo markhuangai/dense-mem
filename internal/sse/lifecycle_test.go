@@ -14,41 +14,26 @@ import (
 
 // mockSSEWriter implements SSEWriter for testing.
 type mockSSEWriter struct {
-	events   []mockEvent
+	timeouts int
 	comments []string
 	closed   bool
 	mu       sync.Mutex
 }
 
-type mockEvent struct {
-	eventType string
-	payload   any
-}
-
-func TestSSEEventGetters(t *testing.T) {
-	event := &SSEEvent{Type: EventTypeTextDelta, Data: []byte(`{"delta":"hello"}`)}
-
-	assert.Equal(t, EventTypeTextDelta, event.GetType())
-	assert.JSONEq(t, `{"delta":"hello"}`, string(event.GetData()))
-}
-
 func newMockSSEWriter() *mockSSEWriter {
 	return &mockSSEWriter{
-		events:   make([]mockEvent, 0),
 		comments: make([]string, 0),
 	}
 }
 
-func (m *mockSSEWriter) WriteEvent(eventType string, payload any) error {
+func (m *mockSSEWriter) WriteTimeout() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return ErrStreamClosed
 	}
-	m.events = append(m.events, mockEvent{eventType: eventType, payload: payload})
-	if eventType == EventTypeDone || eventType == EventTypeError {
-		m.closed = true
-	}
+	m.timeouts++
+	m.closed = true
 	return nil
 }
 
@@ -62,29 +47,16 @@ func (m *mockSSEWriter) WriteComment(text string) error {
 	return nil
 }
 
-func (m *mockSSEWriter) Close() error {
+func (m *mockSSEWriter) Timeouts() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.closed = true
-	return nil
-}
-
-func (m *mockSSEWriter) GetEvents() []mockEvent {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]mockEvent{}, m.events...)
+	return m.timeouts
 }
 
 func (m *mockSSEWriter) GetComments() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string{}, m.comments...)
-}
-
-func (m *mockSSEWriter) IsClosed() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.closed
 }
 
 // mockConcurrencyLimiter implements ConcurrencyLimiter for testing.
@@ -227,14 +199,7 @@ func TestMaxDurationTermination(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStreamTerminated)
 
 	// Check that done event was sent
-	events := writer.GetEvents()
-	assert.Len(t, events, 1, "expected exactly 1 event (done)")
-	if len(events) > 0 {
-		assert.Equal(t, EventTypeDone, events[0].eventType)
-		if payload, ok := events[0].payload.(map[string]any); ok {
-			assert.Equal(t, "max_duration_exceeded", payload["reason"])
-		}
-	}
+	assert.Equal(t, 1, writer.Timeouts(), "expected exactly 1 event (done)")
 
 	// Verify concurrency was released after cancellation was requested.
 	assert.Equal(t, int64(0), limiter.GetCount())
@@ -522,20 +487,6 @@ func TestSSEWriterWriteComment(t *testing.T) {
 	comments := flusher.GetComments()
 	assert.Len(t, comments, 1)
 	assert.Equal(t, "keepalive", comments[0])
-}
-
-// TestSSEWriterWriteCommentAfterClose tests that WriteComment fails after stream is closed.
-func TestSSEWriterWriteCommentAfterClose(t *testing.T) {
-	flusher := newMockSSEWriter()
-	writer := flusher // mockSSEWriter implements SSEWriter
-
-	// Close the stream
-	err := writer.Close()
-	require.NoError(t, err)
-
-	// Try to write a comment
-	err = writer.WriteComment("keepalive")
-	assert.ErrorIs(t, err, ErrStreamClosed)
 }
 
 // Integration test with real HTTP response writer

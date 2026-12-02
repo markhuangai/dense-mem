@@ -12,6 +12,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 type searchPhysicalIndexState struct {
@@ -277,7 +278,7 @@ func (r *Store) SearchExactVector(ctx context.Context, input searchcontract.Exac
 	if contract.DistanceMetric != string(domain.VectorDistanceCosine) {
 		return nil, fmt.Errorf("%w: exact vector search supports %s distance only", ErrSearchContractMismatch, domain.VectorDistanceCosine)
 	}
-	vectorLiteral, err := vectorLiteral(input.QueryEmbedding)
+	vectorLiteral, err := storagepostgres.VectorLiteral(input.QueryEmbedding)
 	if err != nil {
 		return nil, err
 	}

@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 func normalizeUpsertSearchDocumentInput(input UpsertSearchDocumentInput) UpsertSearchDocumentInput {
@@ -96,19 +94,4 @@ func marshalSearchJSON(value map[string]any) ([]byte, error) {
 		return nil, fmt.Errorf("marshal metadata: %w", err)
 	}
 	return encoded, nil
-}
-
-func vectorLiteral(values []float32) (string, error) {
-	if len(values) == 0 {
-		return "", errors.New("embedding is required")
-	}
-	parts := make([]string, len(values))
-	for i, value := range values {
-		f := float64(value)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return "", fmt.Errorf("embedding contains non-finite value at index %d", i)
-		}
-		parts[i] = strconv.FormatFloat(f, 'g', -1, 32)
-	}
-	return "[" + strings.Join(parts, ",") + "]", nil
 }

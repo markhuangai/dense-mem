@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
@@ -212,9 +213,7 @@ func assignmentEvidenceVector(tx *gorm.DB, fence scope, input assignment.Slice, 
 		if len(input.Embedding) != active.Dimensions {
 			return "", fmt.Errorf("topic assignment embedding has %d dimensions, expected %d", len(input.Embedding), active.Dimensions)
 		}
-		var vector string
-		err := tx.Raw(`SELECT (?::real[])::vector::text`, pq.Array(input.Embedding)).Row().Scan(&vector)
-		return vector, err
+		return storagepostgres.VectorLiteral(input.Embedding)
 	}
 	id := input.CanonicalEvidenceID
 	if id == "" {

@@ -138,9 +138,8 @@ func validateSDKProtocolHeader(value string) error {
 
 type discardSSEWriter struct{}
 
-func (discardSSEWriter) WriteEvent(string, any) error { return nil }
-func (discardSSEWriter) WriteComment(string) error    { return nil }
-func (discardSSEWriter) Close() error                 { return nil }
+func (discardSSEWriter) WriteTimeout() error       { return nil }
+func (discardSSEWriter) WriteComment(string) error { return nil }
 
 func acceptsSDKResponse(value string) bool {
 	if strings.TrimSpace(value) == "" {
