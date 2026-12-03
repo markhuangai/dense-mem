@@ -171,8 +171,10 @@ async def remember(token, space, *, fault=None, attempted=None):
             timing = await captured_remember_timing(before)
             if attempted is not None:
                 attempted.append((error.result, timing))
-            log_remember_attempt(request_hash, attempt, started, "retry" if retry else "failed",
-                                 error.result, timing, "WARN" if retry else "ERROR")
+            log_remember_attempt(
+                request_hash, attempt, started, "retry" if retry else "failed",
+                error.result, timing, "WARN" if retry else "ERROR",
+            )
             if not retry:
                 raise
             await asyncio.sleep(0.5)
@@ -180,7 +182,9 @@ async def remember(token, space, *, fault=None, attempted=None):
             timing = await captured_remember_timing(before)
             if attempted is not None:
                 attempted.append((result, timing))
-            log_remember_attempt(request_hash, attempt, started, "completed", result, timing, "INFO")
+            log_remember_attempt(
+                request_hash, attempt, started, "completed", result, timing, "INFO"
+            )
             assert result["processing_state"] == "completed" and result["space_kind"] == space
             assert all(item["disposition"] == "stored" for item in result["evidence"])
             return result["evidence"][0]["evidence_id"]
@@ -192,40 +196,59 @@ async def captured_remember_timing(before):
         return {"state": "unavailable"}
     events = [event for event in timing["events"] if before < event["sequence"] <= after]
     if after - before > len(events) and not timing["dropped"]:
-        # The server can return its deadline receipt just before the fixture observes the connection close.
+        # The deadline receipt can arrive just before the fixture observes the connection close.
         await asyncio.sleep(0.05)
         final_count, final_timing = await remember_attempt_timing()
         if final_count is not None and final_timing is not None:
-            events = [event for event in final_timing["events"] if before < event["sequence"] <= after]
+            events = [
+                event for event in final_timing["events"] if before < event["sequence"] <= after
+            ]
             timing = final_timing
     missing = after - before - len(events)
-    return {"state": "partial" if missing else "captured", "calls": after - before,
-            "missing": missing, "ring_dropped": timing["dropped"], "events": events}
+    return {
+        "state": "partial" if missing else "captured",
+        "calls": after - before,
+        "missing": missing,
+        "ring_dropped": timing["dropped"],
+        "events": events,
+    }
 
 
 async def setup_embedding_controls(oauth_token):
     recovered = []
-    evidence_id = await remember(oauth_token, "private", fault="embedding-once-timeout", attempted=recovered)
+    evidence_id = await remember(
+        oauth_token, "private", fault="embedding-once-timeout", attempted=recovered
+    )
     assert len(recovered) == 2
     (failure, stalled), (success, forwarded) = recovered
     assert failure["processing_state"] == "failed" and success["processing_state"] == "completed"
     assert success["evidence"][0]["evidence_id"] == evidence_id
     assert stalled["state"] == "captured"
-    assert any(event["phase"] == "fixture_delay" and event["client_closed"] for event in stalled["events"])
+    assert any(
+        event["phase"] == "fixture_delay" and event["client_closed"] for event in stalled["events"]
+    )
     assert forwarded["state"] == "captured"
-    assert any(event["event"] == "upstream_completed" and event["status"] == 200 for event in forwarded["events"])
+    assert any(
+        event["event"] == "upstream_completed" and event["status"] == 200
+        for event in forwarded["events"]
+    )
 
     exhausted = []
-    await rejected(remember(oauth_token, "private", fault="embedding-timeout", attempted=exhausted),
-                   DenseMemTimeoutError)
-    assert len(exhausted) == 2 and all(receipt["processing_state"] == "failed" for receipt, _ in exhausted)
+    await rejected(
+        remember(oauth_token, "private", fault="embedding-timeout", attempted=exhausted),
+        DenseMemTimeoutError,
+    )
+    assert len(exhausted) == 2
+    assert all(receipt["processing_state"] == "failed" for receipt, _ in exhausted)
     assert all(timing["state"] == "captured" and any(
         event["phase"] == "fixture_delay" and event["client_closed"] for event in timing["events"]
     ) for _, timing in exhausted)
 
     cancelled = []
     before = (await provider_health())["embedding_calls"]
-    pending = asyncio.create_task(remember(oauth_token, "private", fault="embedding-timeout", attempted=cancelled))
+    pending = asyncio.create_task(
+        remember(oauth_token, "private", fault="embedding-timeout", attempted=cancelled)
+    )
     await wait_for_embedding(before)
     pending.cancel()
     await rejected(pending, DenseMemCancelledError)
@@ -238,7 +261,10 @@ def verify_recovered_timeout_logs(server_logs, correlation_id):
         if correlation_id not in line or "remember_phase_completed" not in line:
             continue
         entry = json.loads(line[line.index("{"):])
-        if entry.get("correlation_id") == correlation_id and entry.get("phase") == "duplicate_embedding":
+        if (
+            entry.get("correlation_id") == correlation_id
+            and entry.get("phase") == "duplicate_embedding"
+        ):
             assert entry["outcome"] == "cancelled"
             assert entry["team_id"] == TEAM and entry["owner_profile_id"]
             fields = ("level", "msg", "team_id", "owner_profile_id", "attempt_id",
@@ -247,7 +273,7 @@ def verify_recovered_timeout_logs(server_logs, correlation_id):
             assert all(secret not in projected for secret in SECRETS)
             print(projected, flush=True)
             return
-    raise AssertionError("protected server console did not capture the controlled duplicate-embedding timeout")
+    raise AssertionError("server console omitted the controlled duplicate-embedding timeout")
 
 
 def semantic_snapshot():
