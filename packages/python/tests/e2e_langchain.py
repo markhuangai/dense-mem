@@ -197,15 +197,19 @@ async def captured_remember_timing(before):
     if after == before:
         return {"state": "unavailable", "reason": "no_fixture_calls", "calls": 0}
     events = [event for event in timing["events"] if before < event["sequence"] <= after]
-    if after - before > len(events) and not timing["dropped"]:
-        # The deadline receipt can arrive just before the fixture observes the connection close.
-        await asyncio.sleep(0.05)
-        final_count, final_timing = await remember_attempt_timing()
-        if final_count is not None and final_timing is not None:
-            events = [
-                event for event in final_timing["events"] if before < event["sequence"] <= after
-            ]
-            timing = final_timing
+    # The deadline receipt can arrive before the fixture observes the connection close.
+    try:
+        async with asyncio.timeout(2):
+            while len(events) < after - before:
+                await asyncio.sleep(0.05)
+                _, updated = await remember_attempt_timing()
+                if updated is not None:
+                    timing = updated
+                    events = [
+                        event for event in timing["events"] if before < event["sequence"] <= after
+                    ]
+    except TimeoutError:
+        pass
     missing = after - before - len(events)
     return {
         "state": "partial" if missing else "captured",

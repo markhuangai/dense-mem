@@ -88,7 +88,7 @@ test("embedding fixture does not expose upstream error bodies or credentials", a
 });
 
 for (const phase of ["upstream_headers", "upstream_body"]) {
-  test(`embedding timing locates a disconnect while waiting for ${phase}`, async () => {
+  test(`embedding timing locates a disconnect while waiting for ${phase}`, { timeout: 2000 }, async () => {
     const reachedUpstream = Promise.withResolvers();
     const server = createServer((_req, res) => {
       if (phase === "upstream_body") {
@@ -102,12 +102,9 @@ for (const phase of ["upstream_headers", "upstream_body"]) {
     const restore = configure(`http://127.0.0.1:${server.address().port}/v1`);
     try {
       const response = new EventEmitter();
-      const pending = forwardEmbedding(request(["private fixture input"]), response);
-      await reachedUpstream.promise;
-      if (phase === "upstream_body") {
-        // Wait for fetch to observe the actual HTTP headers before disconnecting.
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
+      const upstreamBody = Promise.withResolvers();
+      const pending = forwardEmbedding(request(["private fixture input"]), response, upstreamBody.resolve);
+      await (phase === "upstream_body" ? upstreamBody.promise : reachedUpstream.promise);
       response.emit("close");
       const result = await pending;
       assert.equal(result.status, 502);

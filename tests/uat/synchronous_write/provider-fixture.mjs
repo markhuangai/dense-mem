@@ -74,7 +74,17 @@ const server = createServer(async (request, response) => {
     return;
   }
   let body = "";
-  for await (const chunk of request) body += chunk;
+  try {
+    for await (const chunk of request) body += chunk;
+  } catch (error) {
+    if (error.code !== "ECONNRESET" || request.complete) throw error;
+    if (isEmbedding) {
+      const elapsedMS = performance.now() - receivedAt;
+      recordTiming(embeddingTiming, "request_body_closed", { sequence, ingress_ms: elapsedMS,
+        elapsed_ms: elapsedMS, client_closed: true, phase: "request_body", outcome: "client_closed" });
+    }
+    return;
+  }
   let payload = {};
   try {
     payload = body ? JSON.parse(body) : {};

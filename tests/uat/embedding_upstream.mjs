@@ -4,7 +4,7 @@ const required = (name) => {
   return value;
 };
 
-export async function forwardEmbedding(payload, response) {
+export async function forwardEmbedding(payload, response, onUpstreamBody) {
   let baseURL, apiKey, model, dimensions, maxBatchItems;
   try {
     baseURL = required("DENSE_MEM_E2E_EMBEDDING_BASE_URL").replace(/\/$/, "");
@@ -44,6 +44,7 @@ export async function forwardEmbedding(payload, response) {
       return { status: upstream.status, body: { error: { message: `embedding upstream returned status ${upstream.status}` } }, timing };
     }
     timing.phase = "upstream_body";
+    onUpstreamBody?.();
     const body = await upstream.json();
     timing.body_ms = performance.now() - started - timing.headers_ms;
     timing.phase = "complete";

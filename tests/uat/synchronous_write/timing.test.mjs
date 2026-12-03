@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 
@@ -16,7 +16,7 @@ async function fixture(t) {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), signal,
   });
   const health = async () => (await fetch(url + "/health")).json();
-  return { post, health };
+  return { url, post, health };
 }
 
 function request(id) {
@@ -143,6 +143,29 @@ test("embedding timing retains real upstream failure status without upstream con
   assert.equal(event.item_count, 1);
   assert.ok(event.elapsed_ms >= 0);
   assert.doesNotMatch(JSON.stringify(event), /synthetic-upstream-secret|Atlas uses/);
+});
+
+test("an interrupted embedding upload records the ingress close and leaves the fixture available", async (t) => {
+  const upstreamRequests = await embeddingUpstream(t);
+  const { url, post, health } = await fixture(t);
+  const before = (await health()).embedding_calls;
+  const upload = httpRequest(url + "/v1/embeddings", {
+    method: "POST", headers: { "content-type": "application/json", "content-length": 50 },
+  });
+  t.after(() => upload.destroy());
+  const disconnected = new Promise((resolve) => upload.once("error", resolve));
+  upload.write("{");
+  await until(health, (state) => state.embedding_calls > before);
+  upload.destroy();
+  assert.equal((await disconnected).code, "ECONNRESET");
+  const isThisCall = (entry) => entry.sequence === before + 1;
+  const state = await until(health, (value) => value.embedding_timing.events.some(isThisCall));
+  const event = state.embedding_timing.events.find(isThisCall);
+  assert.equal(event.phase, "request_body");
+  assert.equal(event.outcome, "client_closed");
+  assert.equal(upstreamRequests.length, 0);
+  assert.equal((await post("/v1/embeddings", request("follow-up"))).status, 200);
+  assert.equal(upstreamRequests.length, 1);
 });
 
 test("a stalled embedding fixture records the caller close before forwarding", async (t) => {
