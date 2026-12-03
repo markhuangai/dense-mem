@@ -55,14 +55,15 @@ test("Control Portal configures Entra claims-only login and employees see their 
   const { data: provider } = await providerResponse.json();
 
   await page.getByRole("tab", { name: "Mappings", exact: true }).click();
-  await page.getByLabel("Team", { exact: true }).selectOption(teamID);
-  await page.getByLabel("Group ID").fill(mappedGroup);
-  await page.getByLabel("Role", { exact: true }).selectOption("manager");
+  const mappings = page.getByRole("tabpanel", { name: "Mappings", exact: true });
+  await mappings.getByLabel("Team", { exact: true }).selectOption(teamID);
+  await mappings.getByLabel("Group ID", { exact: true }).fill(mappedGroup);
+  await mappings.getByLabel("Role", { exact: true }).selectOption("manager");
   const mappingSaved = page.waitForResponse((response) =>
     new URL(response.url()).pathname === `/control/api/sso/providers/${provider.id}/mappings` && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await mappings.getByRole("button", { name: "Add", exact: true }).click();
   expect((await mappingSaved).status()).toBe(201);
-  await expect(page.getByText(mappedGroup, { exact: true })).toBeVisible();
+  await expect(mappings.getByText(mappedGroup, { exact: true })).toBeVisible();
 
   const attempts = [
     { account: "mapped", reason: "", status: 302 },
