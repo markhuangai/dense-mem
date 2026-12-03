@@ -148,16 +148,21 @@ func seedRecallPlannerDocuments(t *testing.T, f *recallOntologyFixture, scope re
 		})
 		require.NoError(t, err)
 	}
-	inserted := f.admin.Exec(`INSERT INTO search_documents(team_id, search_document_id, owner_profile_id, source_kind, source_id, source_version,
+	require.NoError(t, f.rls.WithTeamProfileTx(ctx, f.app, scope.team, scope.owner, func(tx *gorm.DB) error {
+		inserted := tx.Exec(`INSERT INTO search_documents(team_id, search_document_id, owner_profile_id, source_kind, source_id, source_version,
 		embedding_contract_id, embedding_dimensions, document_text, document_hash, space_id, space_generation, search_state, embedding)
 		SELECT f.team_id, f.fragment_id, f.owner_profile_id, 'evidence', f.fragment_id, 1,
 		   ?::uuid, ?, f.content, f.content_hash, f.space_id, f.space_generation, 'current',
 		   ('[1,' || (1 + source.ordinal/1000.0)::text || repeat(',0', ?::int - 2) || ']')::vector
 		FROM unnest(?::uuid[]) WITH ORDINALITY AS source(id, ordinal)
 		JOIN evidence_fragments AS f ON f.fragment_id=source.id WHERE f.team_id=?::uuid`,
-		contract.EmbeddingContractID, contract.EmbeddingDimensions, contract.EmbeddingDimensions, pq.Array(ids), scope.team)
-	require.NoError(t, inserted.Error)
-	require.EqualValues(t, count, inserted.RowsAffected)
+			contract.EmbeddingContractID, contract.EmbeddingDimensions, contract.EmbeddingDimensions, pq.Array(ids), scope.team)
+		if inserted.Error != nil {
+			return inserted.Error
+		}
+		require.EqualValues(t, count, inserted.RowsAffected)
+		return nil
+	}))
 	return ids
 }
 
