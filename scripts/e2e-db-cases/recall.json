@@ -3,6 +3,13 @@
   "capability": "recall",
   "cases": [
     {
+      "id": "repository/TestRecallPG18AccessPaths",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallPG18AccessPaths$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/pg18_access_paths_integration_test.go"
+    },
+    {
       "id": "repository/TestRecallEquivalenceMaintenanceFailureRetryAndCoverage",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEquivalenceMaintenanceFailureRetryAndCoverage$",

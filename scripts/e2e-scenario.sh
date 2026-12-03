@@ -142,7 +142,7 @@ run_playwright() {
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
     oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
-    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
+    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
     operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
@@ -228,6 +228,10 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
   DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME="$(parse_json_root_field second_team_name < "$result_file")" || fail "OAuth scenario did not produce the Playwright team name handoff"
   DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID="$(parse_json_root_field third_team_id < "$result_file")" || fail "OAuth scenario did not produce the Playwright locked-team handoff"
   export DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID
+  if [[ "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then
+    DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID="$(parse_json_root_field topic_sources_team_id < "$result_file")" || fail "Topic Sources team handoff is missing"
+    export DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID
+  fi
 fi
 
 case "$SCENARIO" in
