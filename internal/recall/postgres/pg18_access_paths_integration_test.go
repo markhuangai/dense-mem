@@ -13,6 +13,7 @@ import (
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	recallservice "github.com/markhuangai/dense-mem/internal/recall"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -100,27 +101,23 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 		}
 	}
 
-	require.NoError(t, f.rls.WithTeamTx(allowed(private, shared), f.app, f.team, func(tx *gorm.DB) error {
-		input := RecallEvidenceInput{TeamID: f.team, SpaceID: privateScope.space, SpaceKind: string(domain.MemorySpacePrivate), Query: "rareplanner"}
-		hits, err := searchRecallFullText(allowed(private, shared), tx, input, contract, 10)
+	service := recallservice.NewRecallService(recallservice.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true})
+	for _, owner := range []struct {
+		credential *domain.Credential
+		privateID  string
+	}{{reader, ""}, {private, privateIDs[0]}} {
+		recalled, err := service.Recall(allowed(owner.credential, shared), recallservice.RecallRequest{Query: "rareplanner", Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, privateIDs, recallPlanSourceIDs(hits))
-		hydrated, err := hydrateRecallEvidence(allowed(private, shared), tx, input, contract, append(slices.Clone(privateIDs), live[0], old[0], large[0]))
-		require.NoError(t, err)
-		require.Len(t, hydrated, 1)
-		require.Contains(t, hydrated, privateIDs[0])
-		return nil
-	}))
-	require.NoError(t, f.rls.WithTeamTx(allowed(reader, shared), f.app, f.team, func(tx *gorm.DB) error {
-		input := RecallEvidenceInput{TeamID: f.team, SpaceID: privateScope.space, SpaceKind: string(domain.MemorySpacePrivate), Query: "rareplanner"}
-		hits, err := searchRecallFullText(allowed(reader, shared), tx, input, contract, 10)
-		require.NoError(t, err)
-		require.Empty(t, hits)
-		hydrated, err := hydrateRecallEvidence(allowed(reader, shared), tx, input, contract, privateIDs)
-		require.NoError(t, err)
-		require.Empty(t, hydrated)
-		return nil
-	}))
+		result := make(map[string]string, len(recalled.Results))
+		for _, item := range recalled.Results {
+			result[item.EvidenceID] = item.SpaceKind
+		}
+		expected := map[string]string{live[0]: string(domain.MemorySpaceTeamShared)}
+		if owner.privateID != "" {
+			expected[owner.privateID] = string(domain.MemorySpacePrivate)
+		}
+		require.Equal(t, expected, result)
+	}
 }
 
 func seedRecallPlannerDocuments(t *testing.T, f *recallOntologyFixture, scope recallPlanScope, ctx context.Context, contract *ActiveSearchContract, count, prefix int) []string {

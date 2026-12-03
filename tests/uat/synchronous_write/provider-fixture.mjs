@@ -51,7 +51,24 @@ function sendJSON(response, status, payload) {
   response.end(body);
 }
 
+function waitForFixtureDelay(response, duration) {
+  if (response.destroyed) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(false), duration);
+    const closed = () => finish(true);
+    function finish(disconnected) {
+      clearTimeout(timer);
+      response.off("close", closed);
+      resolve(disconnected);
+    }
+    response.once("close", closed);
+  });
+}
+
 const server = createServer(async (request, response) => {
+  const receivedAt = performance.now();
+  const isEmbedding = request.url?.endsWith("/embeddings");
+  const sequence = isEmbedding ? ++embeddingCalls : 0;
   if (request.method === "GET" && request.url === "/health") {
     sendJSON(response, 200, { status: "ok", fault, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
     return;
@@ -105,7 +122,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  const route = request.url?.endsWith("/embeddings") ? "embedding" : request.url?.endsWith("/chat/completions") ? "assessment" : "other";
+  const route = isEmbedding ? "embedding" : request.url?.endsWith("/chat/completions") ? "assessment" : "other";
   const requestFault = fixtureFault(payload, route) || fault;
   const routeFault = faultForRoute(requestFault, route);
   if (route === "assessment" && chatRequests.length < 2048) {
@@ -119,15 +136,20 @@ const server = createServer(async (request, response) => {
     });
   }
   let embeddingFaultCall = 0;
-  if (route === "embedding") embeddingCalls += 1;
-  if (route === "embedding") {
+  if (isEmbedding) {
     const embeddingFaultKey = routeFault === "embedding-once-timeout" ? JSON.stringify(payload.input) : routeFault || "none";
     embeddingFaultCall = (embeddingCallsByFault.get(embeddingFaultKey) || 0) + 1;
     embeddingCallsByFault.set(embeddingFaultKey, embeddingFaultCall);
   }
+  const admittedAt = performance.now();
   if ((routeFault === "embedding-once-timeout" && embeddingFaultCall === 1) || routeFault === "timeout" || routeFault === "assessment-timeout" || routeFault === "partition-security-timeout" || routeFault === "embedding-timeout" || routeFault === "embedding-only-timeout" || (routeFault === "embedding-cancel" && embeddingFaultCall === 1) || (routeFault === "embedding-session-cancel" && embeddingFaultCall === 1)) {
-    await new Promise((resolve) => setTimeout(resolve, timeoutDelayMs));
-    if (response.destroyed) return;
+    const closed = await waitForFixtureDelay(response, timeoutDelayMs);
+    if (closed) {
+      if (isEmbedding) recordTiming(embeddingTiming, "fixture_delay", { sequence, fault: routeFault, call: embeddingFaultCall,
+        item_count: payload.input?.length, ingress_ms: admittedAt - receivedAt, fixture_ms: performance.now() - admittedAt,
+        elapsed_ms: performance.now() - receivedAt, client_closed: true, phase: "fixture_delay", outcome: "client_closed" });
+      return;
+    }
   }
   if (routeFault === "unavailable" || routeFault === "assessment-unavailable" || routeFault === "embedding-unavailable") {
     response.destroy();
@@ -146,7 +168,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (request.url?.endsWith("/embeddings")) {
+  if (isEmbedding) {
     const inputs = Array.isArray(payload.input) ? payload.input : [payload.input || ""];
     if (inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
       const embedding = Array.from({ length: payload.dimensions }, (_, index) => Number(index === 0));
@@ -184,7 +206,8 @@ const server = createServer(async (request, response) => {
     }
     const embeddingStarted = performance.now();
     const upstream = await forwardEmbedding(payload, response);
-    const timing = recordTiming(embeddingTiming, "upstream_completed", { fault: routeFault, call: embeddingFaultCall, item_count: inputs.length,
+    const timing = recordTiming(embeddingTiming, "upstream_completed", { sequence, fault: routeFault, call: embeddingFaultCall, item_count: inputs.length,
+      ingress_ms: admittedAt - receivedAt, fixture_ms: embeddingStarted - admittedAt, upstream: upstream.timing,
       elapsed_ms: performance.now() - embeddingStarted, status: upstream.status, client_closed: response.destroyed });
     if (upstream.status !== 200 || response.destroyed) process.stdout.write(JSON.stringify({ type: "fixture_embedding_timing", ...timing }) + "\n");
     if (upstream.status !== 200) {

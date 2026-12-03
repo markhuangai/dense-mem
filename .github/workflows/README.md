@@ -37,14 +37,29 @@ wait for that sync or, when authorized, run:
 gh workflow run sync-docs.yml --repo markhuangai/content.markhuang.ai -f project=dense-mem
 ```
 
-Compare `commitSha` in
-`https://cdn.markhuang.ai/docs/dense-mem/sync-state.json` with the merged
-`gh-pages` commit, then open the affected routes and deep links on the public
-site. A PR check proves a candidate source; the sync receipt and rendered site
-establish publication. For failures, inspect the sync run and source commit.
-Fix source errors through a documentation PR; for service or authorization
-failures, contact the `content.markhuang.ai` service owner. Verify the resulting
-sync after the appropriate fix.
+1. Read `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json`. Verify that
+   `repo` is `markhuangai/dense-mem`, `branch` is `gh-pages`, and `commitSha`
+   is a full commit SHA. Fetch `origin/gh-pages` and verify that the receipt SHA
+   resolves to a commit in that branch's history.
+2. Record the site's merge SHA and the receipt SHA. If they match, verify
+   exact-commit publication. If they differ, run
+   `git merge-base --is-ancestor "$merged_sha" "$published_sha"` with those
+   full SHAs. Exit 0 means the receipt names a descendant. Inspect the changes
+   from the merge through that descendant in the affected source paths to
+   determine what it still includes. If ancestry fails or either SHA is
+   unresolved, report publication as unverified and inspect the sync.
+3. Open the affected routes, heading links and walkthrough steps on the live
+   site. Check the expected content and anchors. Read the receipt again and
+   repeat the comparison and live checks if its SHA changed. Record **exact
+   commit published** or **content verified at descendant `<SHA>`** when those
+   checks pass. If the descendant and the live site show a later edit or
+   revert that removed the expected change, record **superseded at `<SHA>`**
+   and identify the affected content. Report incomplete or mismatched evidence
+   as **unverified** with the failing checks.
+
+For failures, inspect the sync run and source commit. Fix source errors
+through a documentation PR. Contact the `content.markhuang.ai` service owner
+for service or authorization failures. Verify the resulting sync.
 Publish and verify new destinations before merging a PR that replaces links.
 GitHub Pages is retired; the repository owner disables it after cutover.
 

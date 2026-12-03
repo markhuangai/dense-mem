@@ -60,6 +60,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
   useEffect(() => {
     let active = true;
+    setSourceBusy(false);
     Promise.all([api.topicRecords(), api.topicStatus(), api.topicDrafts(), api.topicPublications()])
       .then(([catalog, status, saved, history]) => {
         if (!active) return;
