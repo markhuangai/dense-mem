@@ -27,7 +27,7 @@ type recallPlanScope struct {
 }
 
 func TestRecallPG18AccessPaths(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallOntologyFixtureWithoutSearchContract(t)
 	pgplan.Environment(t, f.admin)
 	const dimensions = 1024
 	result, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(t.Context(),
