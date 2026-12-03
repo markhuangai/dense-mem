@@ -576,6 +576,7 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
+let discoveryStage = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
   const dedicated = [
@@ -633,8 +634,12 @@ if (shardCount >= 6) {
   }
   const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort().join(",");
   if (shardCount === 7) {
+    const discoveryCapabilities = ["access", "privacy"];
+    discoveryStage = discoveryCapabilities.filter((name) => records.some((record) => record.capability === name));
     for (const [index, id] of [coalescing, measurement].entries()) {
-      caseSelections.push([id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`).join("|"));
+      const stages = [id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`);
+      if (id === measurement && discoveryStage.length > 0) stages.push(discoveryStage.join(","));
+      caseSelections.push(stages.join("|"));
     }
     caseSelections.push(`cases:${dedicated.sort().join(",")}`, `cases:${remaining}`);
   } else {
@@ -663,6 +668,7 @@ function measuredSetup(packageCounts) {
 }
 
 for (const record of records) {
+  if (discoveryStage.includes(record.capability)) continue;
   let selected = null;
   for (let index = 0; index < groups.length; index += 1) {
     const projected = new Map(groups[index].packageCounts);
