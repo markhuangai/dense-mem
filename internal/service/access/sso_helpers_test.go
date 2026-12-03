@@ -29,7 +29,6 @@ func TestSSOTokenAndRedirectHelpers(t *testing.T) {
 	randomToken, err := secureRandomToken(16)
 	require.NoError(t, err)
 	assert.NotEmpty(t, randomToken)
-	assert.NotEmpty(t, pkceChallenge("verifier"))
 
 	assert.Equal(t, "/ui", safeRedirectPath(""))
 	assert.Equal(t, "/ui", safeRedirectPath("https://evil.example"))
@@ -400,7 +399,7 @@ func TestSSOSetupErrorMessage(t *testing.T) {
 	}{
 		{SSOSetupGroupsMissing, "sso setup failed: no groups found in configured claims"},
 		{SSOSetupGroupLookupFailed, "sso setup failed: group lookup failed"},
-		{SSOSetupMappingMissing, "sso setup failed: no mapping matched the user groups"},
+		{SSOSetupMappingMissing, "No mapping matched your groups. Ask your administrator to check your identity-provider group assignment and Dense-Mem team mapping."},
 		{SSOSetupEntitlementEmpty, "sso setup failed: no enabled team entitlement matched"},
 		{SSOSetupErrorCode("unknown"), "sso setup failed"},
 	} {

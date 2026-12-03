@@ -1207,7 +1207,9 @@ test("scenario runner executes Entra and diagnostics through the shared path", (
   assert.match(scenario, /log "running \$\{script\}"/);
   assert.match(scenario, /log "running Playwright specs: \$\{specs\[\*\]\}"/);
   assert.match(scenario, /Entra OIDC mock/);
-  assert.match(scenario, /tests\/uat\/entra_scim_e2e\.mjs/);
+  assert.match(scenario, /oauth_provider_compatibility\) specs=\("tests-compose\/entra-employee-sign-in\.spec\.ts"\)/);
+  const entraCase = scenario.match(/run_node_case tests\/uat\/oauth_provider_compatibility_e2e\.mjs([\s\S]*?)\s+;;/)?.[1];
+  assert.match(entraCase ?? "", /DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright\s+run_node_case tests\/uat\/entra_scim_e2e\.mjs/);
   assert.match(scenario, /synchronous_write_telemetry_disabled/);
   assert.match(scenario, /synchronous_write\) specs=\("tests-compose\/remember-attempts\.spec\.ts"\)/);
   assert.match(scenario, /DENSE_MEM_E2E_DIAGNOSTICS_FIXTURE_FILE/);

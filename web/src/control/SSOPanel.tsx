@@ -22,7 +22,7 @@ import {
   SSOProviderInput,
   Team,
 } from "../api";
-import { FieldRow, LoadingState, SectionHeading } from "../ui/components";
+import { FieldRow, LoadingState, SectionHeading, writeClipboardText } from "../ui/components";
 import { DirectoryAutomationPanel } from "./DirectoryAutomationPanel";
 import { formatDate, membershipGrantLabel, membershipRoleLabel, readError, shortId } from "./utils";
 
@@ -240,6 +240,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
             </TableBody>
           </Table>
         </div>
+        {providerDraft.kind === "azure_ad" && <EntraSetup api={api} />}
         <SSOProviderForm key={selectedProviderId || "new"} draft={providerDraft} busy={loading} onChange={setProviderDraft} onSubmit={saveProvider} />
       </section></TabsContent>
 
@@ -247,6 +248,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
         <SectionHeading title="Group mappings" meta={mappings.length} />
         {selectedProvider ? (
           <>
+            {selectedProvider.kind === "azure_ad" && <p className="form-meta">Enter the Entra security group’s Object ID. Choose the team and role the group should receive, then add the enabled mapping.</p>}
             <SSOMappingForm teams={teams} draft={mappingDraft} busy={loading} onChange={setMappingDraft} onSubmit={saveMapping} />
             <SSOMappingTable mappings={mappings} onDelete={(mappingId) => void deleteMapping(mappingId)} />
           </>
@@ -263,6 +265,44 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
       <TabsContent value="oauth"><OAuthConnectionsPanel api={api} teams={teams} /></TabsContent>
     </Tabs>
   );
+}
+
+function EntraSetup({ api }: { api: ControlApi }) {
+  const [setup, setSetup] = useState<{ callback: string; portal: string } | null>(null);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const callbackInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void api.getSSOConfig().then((config) => {
+      if (!active) return;
+      const baseURL = config.items.find(({ key }) => key === "SSO_PUBLIC_BASE_URL")?.effective_value ?? "";
+      setSetup({ callback: config.user_portal_callback_url ?? "", portal: baseURL.replace(/\/$/, "") + "/ui" });
+    }).catch((err: unknown) => {
+      if (active) setError(readError(err));
+    });
+    return () => { active = false; };
+  }, [api]);
+
+  return <fieldset className="setting-group">
+    <legend>Set up Microsoft Entra sign-in</legend>
+    <ol>
+      <li>In the Microsoft Entra admin center, open <strong>App registrations</strong> and create a single-tenant app. Under <strong>Authentication</strong>, add a <strong>Web</strong> redirect URI.</li>
+      <li>Fill in the directory (tenant) ID and application (client) ID. Use <code>https://login.microsoftonline.com/&lt;tenant-id&gt;/v2.0</code> as the issuer. Create a client secret and set its value in the server environment. Enter the environment variable name in <strong>Client secret env</strong>.</li>
+      <li>Under <strong>Token configuration</strong>, add a <strong>Security groups</strong> claim to the ID token using group Object IDs. Keep <code>groups</code> in <strong>Group claims</strong>. Save the provider and add an enabled mapping under <strong>Mappings</strong>.</li>
+      <li>Open the {setup?.callback ? <a href={setup.portal} target="_blank" rel="noreferrer">User Portal</a> : "User Portal"} in a separate session. Sign in with a test employee and check the current team and role. Directory provisioning is optional for this setup.</li>
+    </ol>
+    {error && <p role="status">Could not load the callback URL. {error}</p>}
+    {!setup && !error && <p role="status">Loading the callback URL…</p>}
+    {setup && !setup.callback && <p>Set <strong>Public base URL</strong> in <strong>Settings → SSO runtime</strong> to see the redirect URI.</p>}
+    {setup?.callback && <FieldRow label="User Portal callback URL" htmlFor="entra-callback-url">
+      <Input id="entra-callback-url" ref={callbackInput} readOnly value={setup.callback} onFocus={(event) => event.currentTarget.select()} />
+      <Button variant="outline" type="button" onClick={async () => setCopied(await writeClipboardText(setup.callback, callbackInput.current))}>
+        {copied ? "Copied" : "Copy callback URL"}
+      </Button>
+    </FieldRow>}
+  </fieldset>;
 }
 
 function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {

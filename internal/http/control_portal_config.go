@@ -220,8 +220,9 @@ type controlGeneralConfigResponse struct {
 }
 
 type controlSSOConfigResponse struct {
-	UpdateTime string                         `json:"update_time"`
-	Items      []controlSSOConfigItemResponse `json:"items"`
+	UpdateTime            string                         `json:"update_time"`
+	Items                 []controlSSOConfigItemResponse `json:"items"`
+	UserPortalCallbackURL string                         `json:"user_portal_callback_url"`
 }
 
 type controlOperationLogConfigResponse struct {
@@ -283,19 +284,22 @@ func toControlSSOConfig(settings *domain.SSOConfigSettings) controlSSOConfigResp
 	if settings == nil {
 		return controlSSOConfigResponse{Items: []controlSSOConfigItemResponse{}}
 	}
-	items := make([]controlSSOConfigItemResponse, 0, len(settings.Items))
+	response := controlSSOConfigResponse{
+		UpdateTime: settings.UpdateTime,
+		Items:      make([]controlSSOConfigItemResponse, 0, len(settings.Items)),
+	}
 	for _, item := range settings.Items {
-		items = append(items, controlSSOConfigItemResponse{
+		if item.Key == domain.AppConfigSSOPublicBaseURL {
+			response.UserPortalCallbackURL = userPortalSSOCallbackURL(item.EffectiveValue)
+		}
+		response.Items = append(response.Items, controlSSOConfigItemResponse{
 			Key:            item.Key,
 			Value:          item.Value,
 			EffectiveValue: item.EffectiveValue,
 			UpdatedAt:      item.UpdatedAt.Format(time.RFC3339),
 		})
 	}
-	return controlSSOConfigResponse{
-		UpdateTime: settings.UpdateTime,
-		Items:      items,
-	}
+	return response
 }
 
 func toControlOperationLogConfig(settings *domain.OperationLogConfigSettings) controlOperationLogConfigResponse {

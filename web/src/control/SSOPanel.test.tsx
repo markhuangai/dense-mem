@@ -25,6 +25,26 @@ beforeEach(() => {
 });
 
 describe("SSOPanel", () => {
+  it.each(["", "https://employees.example.test/ui/api/sso/callback"])("shows the Entra callback or the setting to fix (%s)", async (callback) => {
+    const api = {
+      getSSOConfig: vi.fn(async () => ({
+        user_portal_callback_url: callback,
+        items: [{ key: "SSO_PUBLIC_BASE_URL", effective_value: callback ? "https://employees.example.test" : "" }],
+      })),
+      listSSOProviders: vi.fn(async () => []),
+    } as unknown as ControlApi;
+    render(<PortalEnvironment><SSOPanel api={api} teams={[team]} /></PortalEnvironment>);
+    if (!callback) {
+      expect(await screen.findByText("Settings → SSO runtime")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "User Portal" })).not.toBeInTheDocument();
+      return;
+    }
+    expect(await screen.findByLabelText("User Portal callback URL")).toHaveValue(callback);
+    expect(screen.getByRole("link", { name: "User Portal" })).toHaveAttribute("href", "https://employees.example.test/ui");
+    await userEvent.click(screen.getByRole("button", { name: "Copy callback URL" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(callback);
+  });
+
   it.each([false, true])("keeps a non-first team mapping clean after selection or save (save=%s)", async (save) => {
     const api = await renderMappingWorkspace();
     await userEvent.click(screen.getByRole("tab", { name: "Mappings" }));
@@ -131,7 +151,8 @@ describe("SSOPanel", () => {
 			},
 		};
 		const api = {
-			listSSOProviders: vi.fn(async () => [oauthProvider]),
+			getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [oauthProvider]),
 			listSSOGroupMappings: vi.fn(async () => []),
 			updateSSOProvider: vi.fn(async (_providerId, input) => ({ ...oauthProvider, ...input })),
 			getDirectoryConnector: vi.fn(async () => { throw new ApiError(404, "not found"); }),
@@ -163,7 +184,8 @@ describe("SSOPanel", () => {
 
 	it("keeps OAuth scope mapping inputs mounted while editing and removing rows", async () => {
 		const api = {
-			listSSOProviders: vi.fn(async () => [providerA]),
+			getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [providerA]),
 			listSSOGroupMappings: vi.fn(async () => []),
 			getDirectoryConnector: vi.fn(async () => { throw new ApiError(404, "not found"); }),
 			listControlAdminGroups: vi.fn(async () => []),
@@ -188,7 +210,8 @@ describe("SSOPanel", () => {
 	it("ignores stale mapping responses after switching providers", async () => {
     const providerAMappings = deferred<SSOGroupMapping[]>();
     const api = {
-      listSSOProviders: vi.fn(async () => [providerA, providerB]),
+      getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [providerA, providerB]),
       listSSOGroupMappings: vi.fn((providerId: string) => {
         if (providerId === providerA.id) {
           return providerAMappings.promise;
@@ -486,6 +509,7 @@ function oauthGrant(id: string, clientName: string, grantTeam: Team, authSource:
 
 async function renderMappingWorkspace() {
   const api = {
+    getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
     listSSOProviders: vi.fn(async () => [providerA, providerB]),
     listSSOGroupMappings: vi.fn(async () => []),
     createSSOGroupMapping: vi.fn(async () => ({ ...ssoMapping(providerA, "saved-group"), team_id: secondTeam.id })),

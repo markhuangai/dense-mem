@@ -1,0 +1,176 @@
+import { spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+import { expectPageContained, navigate } from "../tests-support/portal";
+
+const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
+const controlURL = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");
+const entraURL = requiredEnv("DENSE_MEM_ENTRA_MOCK_URL").replace(/\/$/, "");
+const controlToken = requiredEnv("DENSE_MEM_CONTROL_TOKEN");
+const teamID = requiredEnv("DENSE_MEM_E2E_TEAM_ID");
+const teamName = requiredEnv("DENSE_MEM_E2E_TEAM_NAME");
+const callbackURL = `${userURL}/ui/api/sso/callback`;
+const sessionCookies = ["dense_mem_sso_session", "dense_mem_sso_csrf"];
+const mappedGroup = "11111111-2222-4333-8444-555555555555";
+const fixtureSecret = "entra-claims-fixture-secret";
+
+const fixtureCert = new X509Certificate(readFileSync(requiredEnv("NODE_EXTRA_CA_CERTS")));
+const fixtureSPKI = createHash("sha256").update(fixtureCert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
+test.use({
+  launchOptions: { args: [`--ignore-certificate-errors-spki-list=${fixtureSPKI}`] },
+  trace: "off",
+});
+
+test("Control Portal configures Entra claims-only login and employees see their access", async ({ browser, browserName, page, request }, testInfo) => {
+  expect(browserName).toBe("chromium");
+  expect(controlURL).not.toBe(userURL);
+  const providerName = `Entra employee sign-in ${testInfo.project.name}`;
+  const configResponse = await request.patch(`${controlURL}/control/api/config/sso`, {
+    headers: { Authorization: `Bearer ${controlToken}` },
+    data: { items: [{ key: "SSO_PUBLIC_BASE_URL", value: userURL }, { key: "SSO_COOKIE_SECURE", value: "false" }] },
+  });
+  expect(configResponse.status()).toBe(200);
+
+  await page.goto(controlURL);
+  await page.getByLabel("Control token").fill(controlToken);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await navigate(page, "Identity & access");
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await expect(page.getByLabel("User Portal callback URL")).toHaveValue(callbackURL);
+  await expect(page.getByRole("link", { name: "User Portal", exact: true })).toHaveAttribute("href", `${userURL}/ui`);
+  await expect(page.getByText("Token configuration", { exact: true })).toBeVisible();
+  await expectPageContained(page);
+  await page.getByLabel("Name", { exact: true }).fill(providerName);
+  await page.getByLabel("Kind", { exact: true }).selectOption("azure_ad");
+  await page.getByLabel("Issuer URL").fill(entraURL);
+  await page.getByLabel("Tenant ID").fill("entra-tenant-1");
+  await page.getByLabel("Client ID").fill("dense-mem-compose-entra-claims");
+  await page.getByLabel("Client secret env").fill("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET");
+  const providerSaved = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/control/api/sso/providers" && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Save provider" }).click();
+  const providerResponse = await providerSaved;
+  expect(providerResponse.status()).toBe(201);
+  const { data: provider } = await providerResponse.json();
+
+  await page.getByRole("tab", { name: "Mappings", exact: true }).click();
+  const mappings = page.getByRole("tabpanel", { name: "Mappings", exact: true });
+  await mappings.getByLabel("Team", { exact: true }).selectOption(teamID);
+  await mappings.getByLabel("Group ID", { exact: true }).fill(mappedGroup);
+  await mappings.getByLabel("Role", { exact: true }).selectOption("manager");
+  const mappingSaved = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/control/api/sso/providers/${provider.id}/mappings` && response.request().method() === "POST");
+  await mappings.getByRole("button", { name: "Add", exact: true }).click();
+  expect((await mappingSaved).status()).toBe(201);
+  await expect(mappings.getByText(mappedGroup, { exact: true })).toBeVisible();
+
+  const attempts = [
+    { account: "mapped", reason: "", status: 302 },
+    { account: "unmapped", reason: "mapping_missing", status: 403 },
+    { account: "wrong-tenant", reason: "tenant_mismatch", status: 403 },
+  ];
+  const observed = [];
+  const knownSecrets = [controlToken, fixtureSecret, "entra-mock-access-token"];
+  for (const { account, reason, status } of attempts) {
+    const employee = await browser.newContext();
+    try {
+      await employee.addCookies([{ name: "entra_fixture_account", value: account, url: entraURL, secure: true, sameSite: "Lax" }]);
+      const employeePage = await employee.newPage();
+      await employeePage.goto(`${userURL}/ui`);
+      const authorization = employeePage.waitForRequest((req) => req.url().startsWith(`${entraURL}/authorize?`));
+      const callback = employeePage.waitForResponse((response) => response.url().startsWith(`${callbackURL}?`));
+      await employeePage.getByRole("button", { name: providerName, exact: true }).click();
+      const authorizeURL = new URL((await authorization).url());
+      expect(authorizeURL.searchParams.get("redirect_uri")).toBe(callbackURL);
+      expect(authorizeURL.searchParams.get("code_challenge_method")).toBe("S256");
+      const callbackResponse = await callback;
+      expect(callbackResponse.status()).toBe(status);
+      const correlation = (await callbackResponse.allHeaders())["x-correlation-id"];
+      expect(correlation).toMatch(/^[0-9a-f-]{36}$/);
+      const callbackParams = new URL(callbackResponse.url()).searchParams;
+      for (const name of ["code", "state"]) {
+        const value = callbackParams.get(name);
+        if (!value) throw new Error(`Entra callback is missing ${name}`);
+        knownSecrets.push(value);
+      }
+      observed.push({ correlation, reason });
+
+      const sessionResponse = await employee.request.get(`${userURL}/ui/api/session`);
+      const cookies = (await employee.cookies(userURL)).filter(({ name }) => sessionCookies.includes(name));
+      if (!reason) {
+        expect(sessionResponse.status()).toBe(200);
+        const { data: session } = await sessionResponse.json();
+        expect(session.team.id).toBe(teamID);
+        expect(session.membership.role).toBe("manager");
+        await expect(employeePage.getByLabel("Current workspace")).toHaveText(teamName);
+        await expect(employeePage.getByText(/· Manager/)).toBeVisible();
+        await expectPageContained(employeePage);
+        expect(cookies.map(({ name }) => name).sort()).toEqual([...sessionCookies].sort());
+        knownSecrets.push(...cookies.map(({ value }) => value));
+      } else {
+        expect(sessionResponse.status()).toBe(401);
+        expect(cookies.map(({ name }) => name)).toEqual([]);
+        await expect(employeePage.locator("body")).toHaveText(reason === "mapping_missing"
+          ? /Ask your administrator to check your identity-provider group assignment and Dense-Mem team mapping/
+          : /^sso access denied$/);
+      }
+    } finally {
+      await employee.close();
+    }
+  }
+
+  const logs = serverLogs();
+  for (const secret of knownSecrets) {
+    if (logs.includes(secret)) throw new Error("An employee login credential reached server logs");
+  }
+  const events = logs.split("\n").flatMap((line) => {
+    try {
+      const record = JSON.parse(line);
+      return record.msg === "sso_login_outcome" ? [record] : [];
+    } catch {
+      return [];
+    }
+  });
+  for (const { correlation, reason } of observed) {
+    const matching = events.filter((event) => event.correlation_id === correlation);
+    expect(matching).toHaveLength(1);
+    const [event] = matching;
+    expect(event.provider_id).toBe(provider.id);
+    expect(event.elapsed_ms).toBeGreaterThanOrEqual(0);
+    if (!reason) {
+      expect(event).toMatchObject({
+        outcome: "session_created", selected_team_id: teamID, role: "manager",
+        entitlement_source: "claims", group_count: 1, mapping_count: 1,
+      });
+    } else {
+      expect(event).toMatchObject({ outcome: "denied", reason });
+      expect(event).not.toHaveProperty("selected_team_id");
+      if (reason === "mapping_missing") {
+        expect(event).toMatchObject({ entitlement_source: "claims", group_count: 1, mapping_count: 0 });
+      }
+    }
+    console.log(JSON.stringify({
+      event: "entra_employee_login_verified", correlation_id: correlation,
+      outcome: event.outcome, reason: event.reason, provider_id: event.provider_id,
+      selected_team_id: event.selected_team_id, role: event.role,
+      elapsed_ms: event.elapsed_ms, entitlement_source: event.entitlement_source,
+      group_count: event.group_count, mapping_count: event.mapping_count,
+    }));
+  }
+});
+
+function serverLogs() {
+  const result = spawnSync("docker", [
+    "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+    "logs", "--no-color", "--no-log-prefix", "server",
+  ], { encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error("Could not collect production server stdout");
+  return result.stdout;
+}
+
+function requiredEnv(name: string) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+}

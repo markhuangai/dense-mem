@@ -141,6 +141,7 @@ run_playwright() {
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
+    oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
     mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
     operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
   esac
@@ -179,9 +180,10 @@ case "$SCENARIO" in
   mcp_boundaries|mcp_transport_cancellation) run_node_case tests/uat/mcp_boundaries_e2e.mjs ;;
   oauth_provider_compatibility)
     run_node_case tests/uat/oauth_provider_compatibility_e2e.mjs
-    if [[ -n "${DENSE_MEM_ENTRA_MOCK_URL:-}" ]]; then
-      run_node_case tests/uat/entra_scim_e2e.mjs
-    fi
+    : "${DENSE_MEM_ENTRA_MOCK_URL:?Entra OIDC fixture is required}"
+    # Run the Entra browser flow here so it precedes SCIM activation.
+    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+    run_node_case tests/uat/entra_scim_e2e.mjs
     ;;
   mcp_oauth)
     # Raw OAuth secrets for the post-Playwright scan stay in a private file,

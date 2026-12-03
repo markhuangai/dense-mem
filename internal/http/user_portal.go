@@ -382,7 +382,7 @@ func (h *userPortalHandler) completeSSO(c *echo.Context) error {
 	}
 	result, err := h.sso.CompleteLogin(c.Request().Context(), c.QueryParam("state"), c.QueryParam("code"), callbackURL)
 	if err != nil {
-		return userPortalSSOError(err)
+		return userPortalSSOCallbackError(c, err)
 	}
 	cookieSecure := h.sso.CookieSecure(c.Request().Context())
 	setSSOCookie(c, accessservice.SSOSessionCookieName, result.SessionToken, true, result.Session.ExpiresAt, cookieSecure)
@@ -925,8 +925,8 @@ func (h *userPortalHandler) ssoCallbackURL(ctx context.Context) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if baseURL != "" {
-		return baseURL + "/ui/api/sso/callback", nil
+	if callback := userPortalSSOCallbackURL(baseURL); callback != "" {
+		return callback, nil
 	}
 	return "", httperr.New(httperr.SERVICE_UNAVAILABLE, "sso public base url is not configured")
 }

@@ -348,11 +348,7 @@ func (s *SSOService) BeginLogin(ctx context.Context, providerID uuid.UUID, callb
 		s.debugSSOProviderFailure("sso begin login nonce generation failed", err, provider)
 		return nil, err
 	}
-	pkceVerifier, err := secureRandomToken(48)
-	if err != nil {
-		s.debugSSOProviderFailure("sso begin login pkce generation failed", err, provider)
-		return nil, err
-	}
+	pkceVerifier := oauth2.GenerateVerifier()
 	state := domain.SSOOAuthState{
 		StateHash:    HashSSOToken(stateToken),
 		ProviderID:   provider.ID,
@@ -370,16 +366,22 @@ func (s *SSOService) BeginLogin(ctx context.Context, providerID uuid.UUID, callb
 	authURL := oauthConfig.AuthCodeURL(
 		stateToken,
 		oidc.Nonce(nonce),
-		oauth2.SetAuthURLParam("code_challenge", pkceChallenge(pkceVerifier)),
-		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+		oauth2.S256ChallengeOption(pkceVerifier),
 	)
 	return &SSOLoginStart{AuthURL: authURL}, nil
 }
 
-func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callbackURL string) (*SSOLoginResult, error) {
+func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callbackURL string) (result *SSOLoginResult, loginErr error) {
 	if s == nil {
 		return nil, ErrSSOProviderDisabled
 	}
+	started := time.Now()
+	var providerID uuid.UUID
+	var groupCount, mappingCount int
+	var source, providerFailure string
+	defer func() {
+		s.logSSOLoginOutcome(ctx, started, providerID, source, groupCount, mappingCount, result, loginErr, providerFailure)
+	}()
 	if s.repo == nil {
 		s.debugSSOFailure("sso complete login repository missing", ErrSSOProviderDisabled, observability.Bool("state_present", strings.TrimSpace(stateToken) != ""), observability.Bool("code_present", strings.TrimSpace(code) != ""))
 		return nil, ErrSSOProviderDisabled
@@ -399,7 +401,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		return nil, ErrSSOSessionInvalid
 	}
 
-	provider, err := s.repo.GetProvider(ctx, state.ProviderID)
+	providerID = state.ProviderID
+	provider, err := s.repo.GetProvider(ctx, providerID)
 	if err != nil {
 		s.debugSSOFailure("sso complete login provider lookup failed", err, ssoUUIDLogAttr("provider_id", state.ProviderID))
 		return nil, err
@@ -416,11 +419,10 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		s.debugSSOProviderFailure("sso complete login oidc config failed", err, provider, ssoHashLogAttr("callback_url", callbackURL))
 		return nil, err
 	}
-	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.SetAuthURLParam("code_verifier", state.PKCEVerifier))
+	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.VerifierOption(state.PKCEVerifier))
 	if err != nil {
-		wrapped := fmt.Errorf("sso token exchange failed: %w", err)
-		s.debugSSOProviderFailure("sso complete login token exchange failed", wrapped, provider, observability.Bool("code_present", strings.TrimSpace(code) != ""), ssoHashLogAttr("callback_url", callbackURL))
-		return nil, wrapped
+		providerFailure = ssoTokenExchangeFailure(err)
+		return nil, fmt.Errorf("sso token exchange failed: %w", err)
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || strings.TrimSpace(rawIDToken) == "" {
@@ -430,9 +432,12 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	}
 	idToken, err := oidcProvider.Verifier(&oidc.Config{ClientID: provider.ClientID}).Verify(providerCtx, rawIDToken)
 	if err != nil {
-		wrapped := fmt.Errorf("sso id_token verification failed: %w", err)
-		s.debugSSOProviderFailure("sso complete login id token verification failed", wrapped, provider)
-		return nil, wrapped
+		providerFailure = "id_token_verification_failed"
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			providerFailure = "id_token_expired"
+		}
+		return nil, fmt.Errorf("sso id_token verification failed: %w", err)
 	}
 
 	claims, err := readOIDCClaims(providerCtx, oidcProvider, token, idToken, *provider)
@@ -448,18 +453,18 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	if claims.Subject == "" {
 		claims.Subject = idToken.Subject
 	}
+	groupCount = len(claims.Groups)
 	s.debugSSOLoginClaims("sso login oidc claims read", *provider, claims)
 	directoryAuthority, err := s.repo.DirectoryAuthorityActive(ctx, provider.ID)
 	if err != nil {
 		s.debugSSOLoginFailure("sso login directory authority lookup failed", err, *provider, claims)
 		return nil, err
 	}
-	var (
-		entitlements []domain.SSOGroupMapping
-		groupSource  string
-	)
-	if !directoryAuthority {
-		groupSource = ssoEntitlementSourceClaims
+	var entitlements []domain.SSOGroupMapping
+	if directoryAuthority {
+		source = "directory"
+	} else {
+		source = ssoEntitlementSourceClaims
 		if len(claims.Groups) == 0 {
 			s.debugSSOLoginClaims("sso login groups missing from oidc claims", *provider, claims, observability.Bool("groups_endpoint_configured", strings.TrimSpace(provider.GroupsEndpoint) != ""))
 			claims.Groups, err = s.resolveGroups(providerCtx, runtime, *provider, claims.Subject, token.AccessToken)
@@ -471,7 +476,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 				return nil, NewSSOSetupError(SSOSetupGroupLookupFailed, ErrSSOAccessDenied)
 			}
 			claims.Groups = dedupeStrings(claims.Groups)
-			groupSource = ssoEntitlementSourceEndpoint
+			groupCount = len(claims.Groups)
+			source = ssoEntitlementSourceEndpoint
 			s.debugSSOLoginClaims("sso login groups resolved from endpoint", *provider, claims)
 		}
 
@@ -480,7 +486,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			s.debugSSOLoginFailure("sso login mapping lookup failed", err, *provider, claims)
 			return nil, err
 		}
-		s.debugSSOLoginClaims("sso login mapping lookup complete", *provider, claims, observability.Int("mapping_count", len(mappings)))
+		mappingCount = len(mappings)
+		s.debugSSOLoginClaims("sso login mapping lookup complete", *provider, claims, observability.Int("mapping_count", mappingCount))
 		entitlements, err = s.entitlementsFromMappings(provider.ID, claims.Subject, mappings)
 		if err != nil {
 			s.debugSSOLoginFailure("sso login entitlement denied", err, *provider, claims, observability.Int("mapping_count", len(mappings)))
@@ -543,8 +550,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			}
 			return nil, NewSSOSetupError(SSOSetupEntitlementEmpty, ErrSSOAccessDenied)
 		}
-		cacheTTL := ssoActiveEntitlementCacheTTL(runtime, groupSource)
-		cacheMessage := ssoEntitlementCacheMessage(groupSource)
+		cacheTTL := ssoActiveEntitlementCacheTTL(runtime, source)
+		cacheMessage := ssoEntitlementCacheMessage(source)
 		if err := s.storeEntitlementCacheWithTTL(ctx, cacheTTL, provider.ID, claims.Subject, claims.Groups, "active", cacheMessage); err != nil {
 			s.debugSSOLoginFailure("sso login entitlement cache store failed", err, *provider, claims)
 			return nil, err
