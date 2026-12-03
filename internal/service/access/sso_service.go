@@ -378,9 +378,9 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	started := time.Now()
 	var providerID uuid.UUID
 	var groupCount, mappingCount int
-	var source string
+	var source, providerFailure string
 	defer func() {
-		s.logSSOLoginOutcome(ctx, started, providerID, source, groupCount, mappingCount, result, loginErr)
+		s.logSSOLoginOutcome(ctx, started, providerID, source, groupCount, mappingCount, result, loginErr, providerFailure)
 	}()
 	if s.repo == nil {
 		s.debugSSOFailure("sso complete login repository missing", ErrSSOProviderDisabled, observability.Bool("state_present", strings.TrimSpace(stateToken) != ""), observability.Bool("code_present", strings.TrimSpace(code) != ""))
@@ -421,9 +421,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	}
 	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.VerifierOption(state.PKCEVerifier))
 	if err != nil {
-		wrapped := fmt.Errorf("sso token exchange failed: %w", err)
-		s.debugSSOProviderFailure("sso complete login token exchange failed", nil, provider, observability.Bool("code_present", strings.TrimSpace(code) != ""), ssoHashLogAttr("callback_url", callbackURL))
-		return nil, wrapped
+		providerFailure = ssoTokenExchangeFailure(err)
+		return nil, fmt.Errorf("sso token exchange failed: %w", err)
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || strings.TrimSpace(rawIDToken) == "" {
@@ -433,9 +432,12 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	}
 	idToken, err := oidcProvider.Verifier(&oidc.Config{ClientID: provider.ClientID}).Verify(providerCtx, rawIDToken)
 	if err != nil {
-		wrapped := fmt.Errorf("sso id_token verification failed: %w", err)
-		s.debugSSOProviderFailure("sso complete login id token verification failed", nil, provider)
-		return nil, wrapped
+		providerFailure = "id_token_verification_failed"
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			providerFailure = "id_token_expired"
+		}
+		return nil, fmt.Errorf("sso id_token verification failed: %w", err)
 	}
 
 	claims, err := readOIDCClaims(providerCtx, oidcProvider, token, idToken, *provider)

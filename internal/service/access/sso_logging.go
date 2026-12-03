@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/oauth2"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
-func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, providerID uuid.UUID, source string, groups, mappings int, result *SSOLoginResult, err error) {
+func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, providerID uuid.UUID, source string, groups, mappings int, result *SSOLoginResult, err error, providerFailure string) {
 	logger, ok := s.logger.(observability.ContextLogProvider)
 	if !ok {
 		return
@@ -53,12 +54,30 @@ func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, 
 	case errors.Is(err, ErrSSOProviderDisabled):
 		reason = "provider_disabled"
 	}
-	fields := append(attrs, observability.String("reason", reason))
 	if reason == "login_failed" {
-		logger.ErrorContext(ctx, "sso_login_outcome", nil, append(fields, observability.String("outcome", "failed"))...)
+		if providerFailure != "" {
+			reason = providerFailure
+		}
+		logger.ErrorContext(ctx, "sso_login_outcome", nil, append(attrs,
+			observability.String("reason", reason), observability.String("outcome", "failed"))...)
 		return
 	}
-	logger.InfoContext(ctx, "sso_login_outcome", append(fields, observability.String("outcome", "denied"))...)
+	logger.InfoContext(ctx, "sso_login_outcome", append(attrs,
+		observability.String("reason", reason), observability.String("outcome", "denied"))...)
+}
+
+func ssoTokenExchangeFailure(err error) string {
+	var rejected *oauth2.RetrieveError
+	if errors.As(err, &rejected) {
+		switch rejected.ErrorCode {
+		case "invalid_client", "unauthorized_client", "invalid_grant":
+			return "token_exchange_" + rejected.ErrorCode
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "token_exchange_timeout"
+	}
+	return "token_exchange_failed"
 }
 
 func (s *SSOService) debugSSOLoginClaims(message string, provider domain.SSOProvider, claims oidcLoginClaims, attrs ...observability.LogAttr) {

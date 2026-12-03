@@ -95,7 +95,7 @@ func userPortalSSOCallbackURL(baseURL string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
-		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(baseURL, "#") {
 		return ""
 	}
 	return baseURL + "/ui/api/sso/callback"

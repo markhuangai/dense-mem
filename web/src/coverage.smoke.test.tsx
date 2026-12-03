@@ -354,6 +354,7 @@ describe("coverage contracts", () => {
   it("covers SSO provider and group mapping CRUD controls", async () => {
     const mapping = { id: "mapping-1", provider_id: provider.id, team_id: team.id, team_name: team.name, group_id: "group-1", group_name: "Group", scopes: ["read"], role: "member", enabled: false, origin: "manual", retired_at: null, created_at: "", updated_at: "" };
     const api = {
+      getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
       listSSOProviders: vi.fn(async () => [provider]), listSSOGroupMappings: vi.fn(async () => [mapping]),
       createSSOProvider: vi.fn(async (input) => ({ ...provider, ...input })), updateSSOProvider: vi.fn(async (_id, input) => ({ ...provider, ...input })), deleteSSOProvider: vi.fn(async () => ({ status: "ok" })),
       createSSOGroupMapping: vi.fn(async () => mapping), deleteSSOGroupMapping: vi.fn(async () => ({ status: "ok" })),
@@ -385,6 +386,7 @@ describe("coverage contracts", () => {
 
   it("covers SSO load and save failures with provider form defaults", async () => {
     const api = {
+      getSSOConfig: vi.fn(async () => { throw new Error("SSO config unavailable"); }),
       listSSOProviders: vi.fn(async () => [provider]),
       listSSOGroupMappings: vi.fn(async () => { throw new Error("mapping load failed"); }),
       createSSOProvider: vi.fn(async () => { throw new Error("provider save failed"); }),
@@ -398,6 +400,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "New" }));
     await user.selectOptions(screen.getByLabelText("Kind"), "azure_ad");
     expect(screen.getByLabelText("Stable identity claim")).toHaveValue("oid");
+    expect(await screen.findByText(/Could not load the callback URL/)).toHaveTextContent("SSO config unavailable");
     await user.click(screen.getByLabelText("Enabled"));
     await user.click(screen.getByRole("button", { name: "Save provider" }));
     expect(await screen.findByText("provider save failed")).toBeInTheDocument();

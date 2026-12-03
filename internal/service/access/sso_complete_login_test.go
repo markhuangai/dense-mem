@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -16,6 +17,7 @@ import (
 
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 func TestSSOCompleteLoginCreatesSession(t *testing.T) {
@@ -45,8 +47,21 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 			require.NoError(t, r.ParseForm())
 			assert.Equal(t, "authorization_code", r.Form.Get("grant_type"))
 			code := r.Form.Get("code")
-			assert.Contains(t, []string{"auth-code", "wrong-tenant-code"}, code)
+			assert.Contains(t, []string{"auth-code", "wrong-tenant-code", "rejected-client-code", "expired-token-code"}, code)
 			assert.Equal(t, "pkce-verifier", r.Form.Get("code_verifier"))
+			if code == "rejected-client-code" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]string{
+					"error":             "invalid_client",
+					"error_description": "fixture-provider-sensitive-response",
+				}))
+				return
+			}
+			expiry := now.Add(time.Hour)
+			if code == "expired-token-code" {
+				expiry = now.Add(-time.Minute)
+			}
 			tenantID := "tenant-id"
 			if code == "wrong-tenant-code" {
 				tenantID = "other-tenant"
@@ -57,7 +72,7 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 				"oid":    "subject-123",
 				"tid":    tenantID,
 				"aud":    "client-id",
-				"exp":    now.Add(time.Hour).Unix(),
+				"exp":    expiry.Unix(),
 				"iat":    now.Add(-time.Minute).Unix(),
 				"nonce":  "nonce-123",
 				"email":  "ada@example.com",
@@ -124,8 +139,10 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 		},
 		upsertProfileErrors: map[uuid.UUID]error{archivedTeamID: accesscontract.ErrTeamInactive},
 	}
+	var logs bytes.Buffer
 	svc := NewSSOService(repo, SSOConfig{
 		HTTPClient:   oidcServer.Client(),
+		Logger:       observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector(), &logs),
 		SessionTTL:   time.Hour,
 		Now:          func() time.Time { return now },
 		CookieSecure: true,
@@ -166,6 +183,31 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 		require.Nil(t, repo.createdSession)
 		require.Zero(t, repo.mappingLookupCalls)
 	})
+
+	for _, tc := range []struct{ code, reason string }{
+		{"rejected-client-code", "token_exchange_invalid_client"},
+		{"expired-token-code", "id_token_expired"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			logs.Reset()
+			repo.consumableState = &domain.SSOOAuthState{
+				StateHash:    HashSSOToken("failure-state"),
+				ProviderID:   providerID,
+				PKCEVerifier: "pkce-verifier",
+				Nonce:        "nonce-123",
+				ExpiresAt:    now.Add(time.Minute),
+			}
+			result, err := svc.CompleteLogin(ctx, "failure-state", tc.code, "https://app.example.com/ui/api/sso/callback")
+			require.Error(t, err)
+			require.Nil(t, result)
+			require.Nil(t, repo.createdSession)
+			require.Contains(t, logs.String(), `"msg":"sso_login_outcome"`)
+			require.Contains(t, logs.String(), `"reason":"`+tc.reason+`"`)
+			require.Contains(t, logs.String(), `"outcome":"failed"`)
+			require.NotContains(t, logs.String(), "fixture-provider-sensitive-response")
+			require.NotContains(t, logs.String(), tc.code)
+		})
+	}
 }
 
 func TestSSOCompleteLoginUsesDurableDirectoryProfilesWhenDirectoryAuthorityIsActive(t *testing.T) {

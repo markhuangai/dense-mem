@@ -320,6 +320,11 @@ func TestControlPortalSSOConfigFlows(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"user_portal_callback_url":"https://employee.example.test/ui/api/sso/callback"`)
 
+	appConfig.settings.Items[0].EffectiveValue = "https://employee.example.test#"
+	rec = do(http.MethodGet, "/control/api/config/sso", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"user_portal_callback_url":""`)
+
 	rec = do(http.MethodPatch, "/control/api/config/sso", `{"items":[{"key":"SSO_PUBLIC_BASE_URL","value":"https://portal.example.com"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "https://portal.example.com", appConfig.values[domain.AppConfigSSOPublicBaseURL])

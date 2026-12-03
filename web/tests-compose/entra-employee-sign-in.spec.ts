@@ -105,6 +105,7 @@ test("Control Portal configures Entra claims-only login and employees see their 
         expect(session.membership.role).toBe("manager");
         await expect(employeePage.getByLabel("Current workspace")).toHaveText(teamName);
         await expect(employeePage.getByText(/· Manager/)).toBeVisible();
+        await expectPageContained(employeePage);
         expect(cookies.map(({ name }) => name).sort()).toEqual([...sessionCookies].sort());
         knownSecrets.push(...cookies.map(({ value }) => value));
       } else {
