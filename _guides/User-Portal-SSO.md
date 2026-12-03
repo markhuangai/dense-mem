@@ -107,6 +107,44 @@ Group mappings connect provider group values to Dense-Mem teams:
 | Role | Dense-Mem membership role, either member or manager. Manager role grants the `/ui` Team tab for that team. |
 | Enabled | Turn off to disable a mapping without deleting it. |
 
+## Microsoft Entra employee sign-in with group claims
+
+These Control Portal instructions apply to builds that include [the Entra setup change](https://github.com/markhuangai/dense-mem/commit/57f0c783fea324357cf354f28ca50ccff71a9386).
+
+In the Control Portal, open **Identity & access → Providers** and select
+**Azure AD** for Microsoft Entra. The provider form shows the exact **User
+Portal callback URL** for this deployment. If it is missing, set the public
+User Portal address in **Settings → SSO runtime → Public base URL** (`SSO_PUBLIC_BASE_URL`).
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open
+   **App registrations → New registration**. Choose **Accounts in this
+   organizational directory only**. Under **Authentication**, add a **Web**
+   platform and paste the callback URL into **Redirect URIs**.
+2. Copy the **Directory (tenant) ID** and **Application (client) ID** into the
+   matching Dense-Mem fields. Set the issuer to
+   `https://login.microsoftonline.com/<tenant-id>/v2.0`, and keep `oid` as
+   the identity claim. Under **Certificates & secrets**, create a client
+   secret and put its value in the Dense-Mem server environment. Enter the
+   variable name in **Client secret env**.
+3. Under **Token configuration → Add groups claim**, choose **Security groups**
+   and include group **Object IDs** in the ID token. Keep `groups` in Dense-Mem’s
+   **Group claims** field. Leave **Groups endpoint** and **Groups scopes** empty
+   for this setup. Save and enable the provider.
+4. Open **Mappings**, enter the Object ID of an Entra security group, and choose
+   the Dense-Mem team, role, and permissions for its members. Add the enabled
+   mapping. Assign the test employee to the security group in Entra.
+5. Open the **User Portal** link in a separate browser session, use the Entra
+   sign-in button, and check the team name and membership role shown in the
+   portal. An employee whose groups do not match a mapping gets instructions
+   to ask an administrator to check their group and team mapping. Sign-in from
+   a different tenant is denied.
+
+Directory provisioning can stay inactive for this flow. Configure MCP token
+issuance separately if clients need OAuth access. Entra can omit the group
+list from a JWT for users with more than 200 groups. See Microsoft’s guidance
+for [redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+and [group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims).
+
 ## Microsoft Entra ID / Azure AD SCIM Directory Automation
 
 One Dense-Mem deployment is one organization boundary. An Entra provider can
@@ -240,9 +278,10 @@ Examples:
 | Application roles | `roles` |
 | ZITADEL project roles | `urn:zitadel:iam:org:project:<project_id>:roles, urn:zitadel:iam:org:project:roles` |
 
-Use `LOG_LEVEL=debug` during setup and read `id_token_claim_names`,
-`userinfo_claim_names`, and `groups` in the SSO callback logs to confirm the
-right claim names and emitted values.
+Use the callback’s `X-Correlation-ID` to find `sso_login_outcome` in the
+server logs. For a claims-based login, the event includes the group and mapping
+counts and the selected team and role or the denial reason. Debug claim
+details include counts and hashed claim names and group values.
 
 ## Example: ZITADEL Cloud With Project Roles
 
@@ -317,32 +356,24 @@ Create a Dense-Mem group mapping whose `Group` value is the ZITADEL role key:
 | Role | `Manager` |
 | Enabled | On |
 
-With debug logging enabled, a successful claim read should show the ZITADEL role
-claim names and a group value matching the role key:
-
-```json
-{
-  "configured_group_claims": [
-    "urn:zitadel:iam:org:project:<project_id>:roles",
-    "urn:zitadel:iam:org:project:roles"
-  ],
-  "groups": ["dense-mem-admin"],
-  "groups_from_userinfo": true
-}
-```
+A successful ZITADEL login records the selected team and role in
+`sso_login_outcome`. When checking a mapping, compare the configured role key
+with the claim at the identity provider.
 
 ## SSO Troubleshooting
 
-Set `LOG_LEVEL=debug` while setting up SSO. The callback response now returns a
-safe setup hint, and the server log has provider and claim details.
+Match the browser callback’s `X-Correlation-ID` to the server’s
+`sso_login_outcome` event. For `mapping_missing`, check the employee’s group
+assignment and the enabled mapping. For `tenant_mismatch`, check the tenant ID
+on the provider and which Entra tenant issued the sign-in.
 
 | Browser message | What to check |
 | --- | --- |
 | `sso setup failed: no groups found in configured claims` | `Group claims` does not match the token or UserInfo claim names, or the provider is not emitting the expected group or role claims. |
 | `sso setup failed: group lookup failed` | The groups endpoint, delegated scopes, or client credentials are wrong. |
-| `sso setup failed: no mapping matched the user groups` | The Dense-Mem mapping `Group` value does not exactly match the emitted role or group value. |
+| `No mapping matched your groups.` | The Dense-Mem mapping `Group` value does not exactly match the emitted role or group value. |
 | `sso setup failed: no enabled team entitlement matched` | A mapping exists, but it is disabled or does not grant an enabled team entitlement. |
-| `sso access denied` | The provider is disabled, the session is invalid, or entitlement validation failed after setup. |
+| `sso access denied` | Check the provider’s enabled status, configured tenant, and the denial reason in the server log. |
 
 For claim-based setups, the usual fix is:
 
