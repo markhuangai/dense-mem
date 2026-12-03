@@ -159,6 +159,44 @@ describe("TopicsPanel", () => {
     expect(requests).toHaveBeenLastCalledWith("evidence", "selected-next", "selected");
   });
 
+  it.each(["resolve", "reject"])("restores pagination when the API changes and the stale request can %s", async (settlement) => {
+    install();
+    const firstAPI = new UserApi("key", "api_key");
+    const nextAPI = new UserApi("", "sso");
+    type SourcePage = Awaited<ReturnType<UserApi["topicSources"]>>;
+    let resolveOld!: (value: SourcePage) => void;
+    let rejectOld!: (error: Error) => void;
+    const pending = new Promise<SourcePage>((resolve, reject) => { resolveOld = resolve; rejectOld = reject; });
+    const source = (id: string, text: string) => ({ kind: "evidence" as const, id, version: 1, text, truncated: false });
+    vi.spyOn(firstAPI, "topicSources")
+      .mockResolvedValueOnce({ sources: [source("previous", "Previous page")], revision: 1, next_cursor: "previous-next" })
+      .mockReturnValueOnce(pending);
+    const nextRequests = vi.spyOn(nextAPI, "topicSources")
+      .mockResolvedValueOnce({ sources: [source("new", "New inspection")], revision: 1, next_cursor: "new-next" })
+      .mockResolvedValueOnce({ sources: [source("second", "New second page")], revision: 1 });
+    const view = render(<TopicsPanel api={firstAPI} session={session} />);
+    await selectTab("Sources");
+    await screen.findByText("Previous page");
+    const loadMore = screen.getByRole("button", { name: "Load more sources" });
+    await userEvent.click(loadMore);
+    expect(loadMore).toBeDisabled();
+    view.rerender(<TopicsPanel api={nextAPI} session={session} />);
+    expect(loadMore).toBeEnabled();
+
+    await userEvent.type(screen.getByLabelText("Source text or ID"), "new");
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    await screen.findByText("New inspection");
+    await act(async () => {
+      if (settlement === "resolve") resolveOld({ sources: [source("stale", "Stale row")], revision: 1, next_cursor: "stale-next" });
+      else rejectOld(new Error("Stale request failed"));
+    });
+    expect(screen.queryByText("Stale row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(loadMore);
+    expect(await screen.findByText("New second page")).toBeVisible();
+    expect(nextRequests.mock.calls).toEqual([["evidence", "", "new"], ["evidence", "new-next", "new"]]);
+  });
+
   it("reuses the operation key when a Save response is lost", async () => {
     const keys: unknown[] = [];
     install([], (url, body) => {

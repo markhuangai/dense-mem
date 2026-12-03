@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 
@@ -48,6 +48,8 @@ test("embedding fixture forwards real HTTP response and provider usage", async (
   try {
     const forwarded = await forwardEmbedding(request(["first", "second"]), new EventEmitter());
     assert.equal(forwarded.status, 200);
+    assert.equal(forwarded.timing.phase, "complete");
+    assert.ok(forwarded.timing.headers_ms >= 0 && forwarded.timing.body_ms >= 0);
     assert.deepEqual(forwarded.body.data.map((item) => item.embedding), [[0.25], [0.5]]);
     assert.deepEqual(forwarded.body.usage, { prompt_tokens: 7, total_tokens: 7 });
     assert.equal(received.authorization, "Bearer private-fixture-token");
@@ -78,9 +80,42 @@ test("embedding fixture does not expose upstream error bodies or credentials", a
   try {
     const result = await forwardEmbedding(request(["one"]), new EventEmitter());
     assert.equal(result.status, 429);
-    assert.doesNotMatch(JSON.stringify(result.body), /private-fixture-token/);
+    assert.doesNotMatch(JSON.stringify(result), /private-fixture-token/);
   } finally {
     restore();
     server.close();
   }
 });
+
+for (const phase of ["upstream_headers", "upstream_body"]) {
+  test(`embedding timing locates a disconnect while waiting for ${phase}`, { timeout: 2000 }, async () => {
+    const reachedUpstream = Promise.withResolvers();
+    const server = createServer((_req, res) => {
+      if (phase === "upstream_body") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"data":');
+      }
+      reachedUpstream.resolve();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const restore = configure(`http://127.0.0.1:${server.address().port}/v1`);
+    try {
+      const response = new EventEmitter();
+      const upstreamBody = Promise.withResolvers();
+      const pending = forwardEmbedding(request(["private fixture input"]), response, upstreamBody.resolve);
+      await (phase === "upstream_body" ? upstreamBody.promise : reachedUpstream.promise);
+      response.emit("close");
+      const result = await pending;
+      assert.equal(result.status, 502);
+      assert.equal(result.timing.phase, phase);
+      assert.equal(result.timing.outcome, "client_closed");
+      assert.ok(result.timing.client_close_ms >= 0);
+      assert.doesNotMatch(JSON.stringify(result), /private-fixture-token|private fixture input/);
+    } finally {
+      restore();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+}

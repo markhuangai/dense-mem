@@ -42,6 +42,13 @@ type recallOntologyFixture struct {
 
 func newRecallOntologyFixture(t testing.TB) *recallOntologyFixture {
 	t.Helper()
+	fixture := newRecallOntologyFixtureWithoutSearchContract(t)
+	insertSearchTestContract(t, fixture.admin, fixture.rls, "ontology recall", 3, "exact", "")
+	return fixture
+}
+
+func newRecallOntologyFixtureWithoutSearchContract(t testing.TB) *recallOntologyFixture {
+	t.Helper()
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	t.Cleanup(cleanup)
 	f := &recallOntologyFixture{admin: admin, app: app, rls: rls}
@@ -56,7 +63,6 @@ func newRecallOntologyFixture(t testing.TB) *recallOntologyFixture {
 	require.NoError(t, rls.WithSystemTx(context.Background(), admin, func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT id::text,generation FROM memory_spaces WHERE team_id=?::uuid AND kind='team_shared'`, f.team).Row().Scan(&f.space, &f.generation)
 	}))
-	insertSearchTestContract(t, admin, rls, "ontology recall", 3, "exact", "")
 	f.search = newSearchFixtureStore(app, rls)
 	f.knowledge = knowledgepostgres.NewStore(app, rls)
 	f.topicStore = topicspostgres.NewStore(app, rls)

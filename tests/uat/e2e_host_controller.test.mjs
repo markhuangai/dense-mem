@@ -1845,14 +1845,18 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   if (shardCount === 7) {
     assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
     assert.equal(selections[0].split("|").length, 2);
-    assert.equal(selections[1].split("|").length, 2);
+    assert.equal(selections[1].split("|").length, 3);
+    assert.equal(selections[1].split("|")[2], "access,privacy");
   }
   assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
   const inventory = [];
+  const discoveryStageIDs = [];
   const directory = join(root, "scripts/e2e-db-cases");
   for (const file of await readdir(directory)) {
     const fragment = JSON.parse(await readFile(join(directory, file), "utf8"));
-    inventory.push(...fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id));
+    const caseIDs = fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id);
+    inventory.push(...caseIDs);
+    if (["access", "privacy"].includes(fragment.capability)) discoveryStageIDs.push(...caseIDs);
   }
   const actual = [];
   const counts = [];
@@ -1864,6 +1868,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       const ids = selected.stdout.trim().split(/\r?\n/);
       count += ids.length;
       assert.ok(ids.length > 0);
+      if (stage === "access,privacy") assert.deepEqual(ids.toSorted(), discoveryStageIDs.toSorted());
       if (stage === selections[shardCount === 6 ? 0 : 2]) assert.deepEqual(ids, dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
@@ -1880,7 +1885,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   assert.equal(new Set(actual).size, actual.length);
   assert.deepEqual(actual.sort(), inventory.sort());
   assert.equal(counts[0], shardCount === 6 ? 11 : 7);
-  assert.equal(counts[1], shardCount === 6 ? 2 : 9);
+  assert.equal(counts[1], shardCount === 6 ? 2 : 9 + discoveryStageIDs.length);
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
   await assert.rejects(run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1" 4`, "bad-shards", root]), /three, six, or seven shards/);
 });

@@ -239,6 +239,7 @@ def assert_no_credentials_in_logs():
         )
         == "0"
     )
+    return response.stdout
 
 
 def write_result(receipt):

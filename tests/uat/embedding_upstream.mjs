@@ -4,7 +4,7 @@ const required = (name) => {
   return value;
 };
 
-export async function forwardEmbedding(payload, response) {
+export async function forwardEmbedding(payload, response, onUpstreamBody) {
   let baseURL, apiKey, model, dimensions, maxBatchItems;
   try {
     baseURL = required("DENSE_MEM_E2E_EMBEDDING_BASE_URL").replace(/\/$/, "");
@@ -25,7 +25,12 @@ export async function forwardEmbedding(payload, response) {
   }
 
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  const started = performance.now();
+  const timing = { phase: "upstream_headers" };
+  const abort = () => {
+    timing.client_close_ms = performance.now() - started;
+    controller.abort();
+  };
   response.once("close", abort);
   try {
     const upstream = await fetch(`${baseURL}/embeddings`, {
@@ -34,13 +39,21 @@ export async function forwardEmbedding(payload, response) {
       body: JSON.stringify({ model, input }),
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
     });
+    timing.headers_ms = performance.now() - started;
     if (!upstream.ok) {
-      return { status: upstream.status, body: { error: { message: `embedding upstream returned status ${upstream.status}` } } };
+      return { status: upstream.status, body: { error: { message: `embedding upstream returned status ${upstream.status}` } }, timing };
     }
-    return { status: 200, body: await upstream.json() };
+    timing.phase = "upstream_body";
+    onUpstreamBody?.();
+    const body = await upstream.json();
+    timing.body_ms = performance.now() - started - timing.headers_ms;
+    timing.phase = "complete";
+    return { status: 200, body, timing };
   } catch {
-    return { status: 502, body: { error: { message: "embedding upstream unavailable" } } };
+    timing.outcome = controller.signal.aborted ? "client_closed" : "upstream_unavailable";
+    return { status: 502, body: { error: { message: "embedding upstream unavailable" } }, timing };
   } finally {
+    timing.elapsed_ms = performance.now() - started;
     response.off("close", abort);
   }
 }
