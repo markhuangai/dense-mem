@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	ControlSessionCookieName = "dense_mem_control_session"
-	ControlCSRFCookieName    = "dense_mem_control_csrf"
-	ControlCSRFHeaderName    = "X-Dense-Mem-Control-CSRF"
+	ControlSessionCookieName  = "dense_mem_control_session"
+	ControlCSRFCookieName     = "dense_mem_control_csrf"
+	ControlCSRFHeaderName     = "X-Dense-Mem-Control-CSRF"
 	controlTokenSessionPrefix = "token."
 )
 
@@ -228,8 +228,7 @@ func (s *ControlIdentityService) BeginLogin(ctx context.Context, providerID uuid
 	return &ControlLoginStart{AuthURL: oauthConfig.AuthCodeURL(
 		stateToken,
 		oidc.Nonce(nonce),
-		oauth2.SetAuthURLParam("code_challenge", pkceChallenge(pkceVerifier)),
-		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+		oauth2.S256ChallengeOption(pkceVerifier),
 	)}, nil
 }
 
@@ -264,7 +263,7 @@ func (s *ControlIdentityService) CompleteLogin(ctx context.Context, stateToken, 
 	if err != nil {
 		return nil, err
 	}
-	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.SetAuthURLParam("code_verifier", state.PKCEVerifier))
+	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.VerifierOption(state.PKCEVerifier))
 	if err != nil {
 		return nil, ErrControlAccessDenied
 	}

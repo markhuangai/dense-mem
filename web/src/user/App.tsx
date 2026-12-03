@@ -443,7 +443,10 @@ function UserPortal({
       navItems={navItems}
       commandItems={canSwitchTeams && !switchingTeam ? ssoTeamOptions.filter(({ team }) => team.id !== session?.team.id).map(({ team }) => ({ id: `team-${team.id}`, label: team.name, group: "Team", onSelect: () => selectTeam(team.id) })) : []}
       workspacePicker={session && <WorkspacePicker options={authMode === "sso" ? ssoTeamOptions.map((item) => item.team) : [session.team]} selectedID={session.team.id} disabled={!canSwitchTeams} loading={switchingTeam} onSelect={selectTeam} />}
-      contextBar={<span className="current-team" aria-label="Current workspace">{session?.team.name ?? "Knowledge"}</span>}
+      contextBar={<div>
+        <span className="current-team" aria-label="Current workspace">{session?.team.name ?? "Knowledge"}</span>
+        {authMode === "sso" && session && <span className="form-meta"> · {credentialRoleLabel(session.membership.role)}</span>}
+      </div>}
       detailLabel="Knowledge details"
       error={error || (session && requestedTab && !allowedTabs.includes(requestedTab as UserTab) ? "This section is unavailable for your current access." : "")}
     >

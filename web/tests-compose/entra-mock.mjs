@@ -1,4 +1,4 @@
-import { createSign, generateKeyPairSync } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 
@@ -9,6 +9,13 @@ const { privateKey: signingKey, publicKey } = generateKeyPairSync("rsa", { modul
 const jwk = publicKey.export({ format: "jwk" });
 const codes = new Map();
 let codeSequence = 0;
+
+const mappedGroup = "11111111-2222-4333-8444-555555555555";
+const accounts = {
+  mapped: { oid: "entra-mapped", name: "Mapped Employee", tid: "entra-tenant-1", groups: [mappedGroup] },
+  unmapped: { oid: "entra-unmapped", name: "Unmapped Employee", tid: "entra-tenant-1", groups: ["22222222-3333-4444-8555-666666666666"] },
+  "wrong-tenant": { oid: "entra-wrong-tenant", name: "Wrong Tenant Employee", tid: "entra-tenant-2", groups: [mappedGroup] },
+};
 
 createServer({ cert: certificate, key: privateKey }, (request, response) => {
   const url = new URL(request.url ?? "/", issuer);
@@ -31,13 +38,17 @@ createServer({ cert: certificate, key: privateKey }, (request, response) => {
     const redirectURI = url.searchParams.get("redirect_uri");
     const state = url.searchParams.get("state");
     const clientID = url.searchParams.get("client_id");
-    if (!redirectURI || !state || !clientID) {
+    const challenge = url.searchParams.get("code_challenge");
+    if (!redirectURI || !state || !clientID || !challenge || url.searchParams.get("code_challenge_method") !== "S256") {
       return sendJSON(response, 400, { error: "invalid_request" });
     }
+    const account = (request.headers.cookie ?? "").match(/(?:^|; *)entra_fixture_account=(mapped|unmapped|wrong-tenant)(?:;|$)/)?.[1];
     const code = `entra-mock-code-${++codeSequence}`;
     codes.set(code, {
       clientID,
+      challenge,
       nonce: url.searchParams.get("nonce") ?? "",
+      account: accounts[account],
     });
     const callback = new URL(redirectURI);
     callback.searchParams.set("code", code);
@@ -47,17 +58,22 @@ createServer({ cert: certificate, key: privateKey }, (request, response) => {
   }
   if (request.method === "POST" && url.pathname === "/token") {
     return readBody(request).then((body) => {
-      const code = new URLSearchParams(body).get("code") ?? "";
+      const params = new URLSearchParams(body);
+      const code = params.get("code") ?? "";
       const issued = codes.get(code);
       if (!issued) {
         return sendJSON(response, 400, { error: "invalid_grant" });
       }
       codes.delete(code);
+      const verifier = params.get("code_verifier") ?? "";
+      if (createHash("sha256").update(verifier).digest("base64url") !== issued.challenge) {
+        return sendJSON(response, 400, { error: "invalid_grant" });
+      }
       return sendJSON(response, 200, {
         access_token: "entra-mock-access-token",
         token_type: "Bearer",
         expires_in: 3600,
-        id_token: signedIDToken(issued.clientID, issued.nonce),
+        id_token: signedIDToken(issued.clientID, issued.nonce, issued.account),
       });
     }).catch(() => sendJSON(response, 400, { error: "invalid_request" }));
   }
@@ -67,11 +83,11 @@ createServer({ cert: certificate, key: privateKey }, (request, response) => {
   return sendJSON(response, 404, { error: "not_found" });
 }).listen(9443, "0.0.0.0");
 
-function signedIDToken(clientID, nonce) {
+function signedIDToken(clientID, nonce, account) {
   const now = Math.floor(Date.now() / 1000);
   const header = base64URL(JSON.stringify({ alg: "RS256", kid: "entra-mock-key", typ: "JWT" }));
   const payload = base64URL(JSON.stringify({
-    ...identityClaims(nonce),
+    ...identityClaims(nonce, account),
     iss: issuer,
     aud: clientID,
     iat: now,
@@ -84,7 +100,11 @@ function signedIDToken(clientID, nonce) {
   return `${input}.${signer.sign(signingKey).toString("base64url")}`;
 }
 
-function identityClaims(nonce) {
+function identityClaims(nonce, account) {
+  if (account) {
+    const email = `${account.oid}@example.test`;
+    return { ...account, sub: account.oid, email, preferred_username: email, nonce };
+  }
   return {
     sub: "entra-user-1",
     oid: "entra-user-1",

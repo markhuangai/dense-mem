@@ -247,6 +247,9 @@ if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", 
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
 }
+if (scenario === "oauth_provider_compatibility") {
+  serverEnvironment.set("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", "entra-claims-fixture-secret");
+}
 if (scenario === "full") {
   for (const [key, value] of Object.entries({
     AI_API_URL: "http://synchronous-write-provider:8787/v1",

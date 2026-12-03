@@ -347,6 +347,7 @@ export type SSOConfigItem = {
 
 export type SSOConfig = {
   update_time: string;
+  user_portal_callback_url?: string;
   items: SSOConfigItem[];
 };
 

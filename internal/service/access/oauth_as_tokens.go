@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/oauth2"
 
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -172,7 +173,7 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 		return nil, s.rejectToken(ctx, stage, req, nil, resourceErr)
 	}
 
-	verifierChallenge := pkceChallenge(req.CodeVerifier)
+	verifierChallenge := oauth2.S256ChallengeFromVerifier(req.CodeVerifier)
 	checkCode := func(code domain.OAuthAuthorizationCode) error {
 		switch {
 		case code.ClientID != req.ClientID:

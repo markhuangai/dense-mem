@@ -44,11 +44,18 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 		case "/token":
 			require.NoError(t, r.ParseForm())
 			assert.Equal(t, "authorization_code", r.Form.Get("grant_type"))
-			assert.Equal(t, "auth-code", r.Form.Get("code"))
+			code := r.Form.Get("code")
+			assert.Contains(t, []string{"auth-code", "wrong-tenant-code"}, code)
 			assert.Equal(t, "pkce-verifier", r.Form.Get("code_verifier"))
+			tenantID := "tenant-id"
+			if code == "wrong-tenant-code" {
+				tenantID = "other-tenant"
+			}
 			idToken := signedOIDCToken(t, privateKey, "test-key", map[string]any{
 				"iss":    oidcServer.URL,
 				"sub":    "subject-123",
+				"oid":    "subject-123",
+				"tid":    tenantID,
 				"aud":    "client-id",
 				"exp":    now.Add(time.Hour).Unix(),
 				"iat":    now.Add(-time.Minute).Unix(),
@@ -79,8 +86,9 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 			providerID: {
 				ID:        providerID,
 				Name:      "Enterprise",
-				Kind:      domain.SSOProviderKindGenericOIDC,
+				Kind:      domain.SSOProviderKindAzureAD,
 				IssuerURL: oidcServer.URL,
+				TenantID:  "tenant-id",
 				ClientID:  "client-id",
 				Scopes:    []string{"openid", "profile", "email"},
 				Enabled:   true,
@@ -139,6 +147,25 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 	assert.Equal(t, "source=claims", repo.savedCache.Error)
 	require.NotNil(t, repo.createdSession)
 	assert.Equal(t, now.Add(time.Hour), repo.createdSession.ExpiresAt)
+	require.Equal(t, 1, repo.mappingLookupCalls)
+
+	t.Run("wrong tenant with matching group", func(t *testing.T) {
+		repo.createdSession = nil
+		repo.mappingLookupCalls = 0
+		repo.consumableState = &domain.SSOOAuthState{
+			StateHash:    HashSSOToken("wrong-tenant-state"),
+			ProviderID:   providerID,
+			PKCEVerifier: "pkce-verifier",
+			Nonce:        "nonce-123",
+			ExpiresAt:    now.Add(time.Minute),
+		}
+		denied, err := svc.CompleteLogin(ctx, "wrong-tenant-state", "wrong-tenant-code", "https://app.example.com/ui/api/sso/callback")
+		require.ErrorIs(t, err, ErrSSOAccessDenied)
+		require.ErrorIs(t, err, errSSOTenantMismatch)
+		require.Nil(t, denied)
+		require.Nil(t, repo.createdSession)
+		require.Zero(t, repo.mappingLookupCalls)
+	})
 }
 
 func TestSSOCompleteLoginUsesDurableDirectoryProfilesWhenDirectoryAuthorityIsActive(t *testing.T) {
@@ -290,6 +317,10 @@ func TestSSOCompleteLoginUsesDurableDirectoryProfilesWhenDirectoryAuthorityIsAct
 		RedirectPath: "/ui/knowledge",
 		ExpiresAt:    now.Add(time.Minute),
 	}
-	_, err = svc.CompleteLogin(ctx, "wrong-tenant-state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
-	require.ErrorContains(t, err, "tenant")
+	repo.createdSession = nil
+	denied, err := svc.CompleteLogin(ctx, "wrong-tenant-state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
+	require.ErrorIs(t, err, ErrSSOAccessDenied)
+	require.ErrorIs(t, err, errSSOTenantMismatch)
+	require.Nil(t, denied)
+	require.Nil(t, repo.createdSession)
 }

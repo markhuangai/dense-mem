@@ -1,8 +1,10 @@
 package access
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
@@ -11,6 +13,53 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
+
+func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, providerID uuid.UUID, source string, groups, mappings int, result *SSOLoginResult, err error) {
+	logger, ok := s.logger.(observability.ContextLogProvider)
+	if !ok {
+		return
+	}
+	attrs := []observability.LogAttr{
+		observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())),
+	}
+	if providerID != uuid.Nil {
+		attrs = append(attrs, observability.String("provider_id", providerID.String()))
+	}
+	if source != "" {
+		attrs = append(attrs, observability.String("entitlement_source", source), observability.Int("group_count", groups))
+		if source != "directory" {
+			attrs = append(attrs, observability.Int("mapping_count", mappings))
+		}
+	}
+	if result != nil {
+		selected := result.Session.Selected
+		logger.InfoContext(ctx, "sso_login_outcome", append(attrs,
+			observability.String("outcome", "session_created"),
+			observability.String("selected_team_id", selected.Team.ID.String()),
+			observability.String("selected_membership_id", selected.Membership.ID.String()),
+			observability.String("role", selected.Membership.Role),
+		)...)
+		return
+	}
+	var setupErr *SSOSetupError
+	reason := "login_failed"
+	switch {
+	case errors.As(err, &setupErr):
+		reason = string(setupErr.Code)
+	case errors.Is(err, errSSOTenantMismatch):
+		reason = "tenant_mismatch"
+	case errors.Is(err, ErrSSOSessionInvalid):
+		reason = "invalid_state"
+	case errors.Is(err, ErrSSOProviderDisabled):
+		reason = "provider_disabled"
+	}
+	fields := append(attrs, observability.String("reason", reason))
+	if reason == "login_failed" {
+		logger.ErrorContext(ctx, "sso_login_outcome", nil, append(fields, observability.String("outcome", "failed"))...)
+		return
+	}
+	logger.InfoContext(ctx, "sso_login_outcome", append(fields, observability.String("outcome", "denied"))...)
+}
 
 func (s *SSOService) debugSSOLoginClaims(message string, provider domain.SSOProvider, claims oidcLoginClaims, attrs ...observability.LogAttr) {
 	if s == nil || s.logger == nil {

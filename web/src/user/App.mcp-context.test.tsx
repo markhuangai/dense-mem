@@ -46,6 +46,13 @@ beforeEach(() => {
 });
 
 describe("UserPortalApp MCP context", () => {
+  it("shows the signed-in employee’s actual role beside the team", async () => {
+    mockUserSession({ ...baseSession, credential: null, membership: { ...baseSession.membership, role: "manager" } });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    expect(screen.getByText(/· Manager/)).toBeVisible();
+  });
+
   it("shows and copies the configured team-scoped MCP URL", async () => {
     mockUserSession(baseSession);
 
