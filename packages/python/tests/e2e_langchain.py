@@ -193,7 +193,9 @@ async def remember(token, space, *, fault=None, attempted=None):
 async def captured_remember_timing(before):
     after, timing = await remember_attempt_timing()
     if before is None or after is None or timing is None:
-        return {"state": "unavailable"}
+        return {"state": "unavailable", "reason": "health_read_failed"}
+    if after == before:
+        return {"state": "unavailable", "reason": "no_fixture_calls", "calls": 0}
     events = [event for event in timing["events"] if before < event["sequence"] <= after]
     if after - before > len(events) and not timing["dropped"]:
         # The deadline receipt can arrive just before the fixture observes the connection close.
@@ -253,6 +255,16 @@ async def setup_embedding_controls(oauth_token):
     pending.cancel()
     await rejected(pending, DenseMemCancelledError)
     assert cancelled == [(None, {"state": "interrupted"})]
+    # The SDK can return before the server closes the admitted provider call.
+    async with asyncio.timeout(15):
+        while True:
+            timing = (await provider_health())["embedding_timing"]
+            if any(
+                event["sequence"] == before + 1 and event.get("client_closed")
+                for event in timing["events"]
+            ):
+                break
+            await asyncio.sleep(0.1)
     return failure["correlation_id"]
 
 
@@ -484,9 +496,11 @@ async def main():
         batches[0][0].metadata["densemem"]["recall_id"]
         != batches[1][0].metadata["densemem"]["recall_id"]
     )
-    await faults(token_a, team_c, {private_a, shared_a})
     assert semantic_snapshot() == baseline, "retrieval changed canonical knowledge"
     correlation_id = await setup_embedding_controls(oauth_token)
+    baseline = semantic_snapshot()
+    await faults(token_a, team_c, {private_a, shared_a})
+    assert semantic_snapshot() == baseline, "retrieval faults changed canonical knowledge"
     verify_recovered_timeout_logs(assert_no_credentials_in_logs(), correlation_id)
     receipt = {
         "status": "ok",
