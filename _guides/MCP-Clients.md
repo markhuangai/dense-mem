@@ -67,6 +67,55 @@ Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-
 
 The CLI commands were checked against the help output of Claude Code 2.1.331 and Codex 0.172.0; connector menus and OAuth handling are host behavior. A host configured with a static `Authorization` header keeps using that key and does not start browser sign-in. The examples below use the static-header form, which remains supported.
 
+## OpenClaw: Two Trusted Agents
+
+For OpenClaw `2026.12.2`, merge this fragment into your existing configuration for two mutually trusted agents, `research` and `clinic`. Supply the scoped team URL copied from Dense-Mem **Connect** as `DENSE_MEM_MCP_URL`, and two separately created API credentials through the gateway's private environment. Do not reuse one credential under two aliases: that reuses the same Dense-Mem private space.
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "researchmem": {
+        "transport": "streamable-http",
+        "url": "${DENSE_MEM_MCP_URL}",
+        "headers": { "Authorization": "Bearer ${DENSE_MEM_RESEARCH_API_KEY}" },
+        "requestTimeoutMs": 240000
+      },
+      "clinicmem": {
+        "transport": "streamable-http",
+        "url": "${DENSE_MEM_MCP_URL}",
+        "headers": { "Authorization": "Bearer ${DENSE_MEM_CLINIC_API_KEY}" },
+        "requestTimeoutMs": 240000
+      }
+    }
+  },
+  "agents": {
+    "ownership": "explicit",
+    "entries": {
+      "research": { "tools": { "deny": ["clinicmem__*"] } },
+      "clinic": { "tools": { "deny": ["researchmem__*"] } }
+    }
+  }
+}
+```
+
+Append these denials to any existing agent deny lists. The fragment adds no allowlist and preserves unrelated tool exposure; earlier global, provider, sandbox, and session restrictions still apply. OpenClaw names tools `<server>__<tool>`, so `research` may use `researchmem__recall_memory` while its sibling namespace is denied. No plugin or memory-slot replacement is needed.
+
+To opt another agent out of these Dense-Mem connections, add `"tools": { "deny": ["researchmem__*", "clinicmem__*"] }` to that agent's `agents.entries.<id>` entry. An entry without these restrictions inherits its normal tool policies and may see both globally configured aliases. Adding an agent does not automatically exclude either connection. The roster sets `agents.ownership` to `explicit`; select the intended agent through an explicit binding or agent target rather than relying on the first entry.
+
+These rules control host tool exposure. Dense-Mem authenticates each call with that connection's credential; aliases, agent names, and `user_id` do not establish server ownership. For private writes, explicitly set `target_space` to `private`. Separate credentials have separate private spaces, while authorized same-team shared Evidence intentionally remains readable. A gateway process and its operators remain one trust boundary; use isolated deployments for untrusted agents and separate Dense-Mem teams where team-shared memory must also be separated.
+
+With the gateway stopped, check each saved connection:
+
+```bash
+openclaw mcp doctor researchmem --probe
+openclaw mcp doctor clinicmem --probe
+```
+
+These commands validate configuration and connect/list server capabilities; they do not prove agent-level policy or Dense-Mem isolation. In explicitly selected `research` and `clinic` sessions, verify each agent can call its own alias and cannot call the sibling alias; verify an opted-out agent cannot call either. Inspect terminal outcomes rather than treating discovery or progress as a completed write. This host check does not establish server-side RLS enforcement.
+
+The version-specific sources are OpenClaw [transport configuration](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/cli/mcp/transports.md), [agent entries](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/gateway/config-agents/entries-and-multi-agent.md), and [tool policy](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/tools/multi-agent-sandbox-tools.md). Dense-Mem's accepted [credential/private-space contract](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/adr/0011-explicit-memory-destinations.md) and [authenticated MCP resources](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/adr/0024-builtin-mcp-oauth-authorization-server.md) govern server identity. Check your installed host and deployed Dense-Mem revision; these source references do not establish deployed availability.
+
 ## Claude Code
 
 The installed Claude CLI exposes the HTTP transport/header form:
