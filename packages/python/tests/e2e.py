@@ -103,7 +103,21 @@ async def main():
     assert result["processing_state"] == "completed" and evidence_ids(result)
     request = example("remember").make_request(str(uuid4()))
     original = copy.deepcopy(request)
-    retained = await client.remember(request)
+    progress_count = 0
+    last_progress = -1.0
+    returned = False
+    progress_ordered = True
+
+    def display_progress(progress, total, message):
+        nonlocal progress_count, last_progress, progress_ordered
+        progress_ordered = progress_ordered and not returned and progress > last_progress
+        progress_count += 1
+        last_progress = progress
+
+    retained = await client.remember(request, progress_callback=display_progress)
+    returned = True
+    assert progress_ordered and progress_count > 0
+    assert retained["processing_state"] == "completed"
     assert request == original
     assert await raw_call("remember", request, token_a) == retained
     changed = copy.deepcopy(request)
@@ -242,6 +256,7 @@ async def main():
         "semantic_owner_aliases_preserved": True,
         "private_isolation_actors": 3,
         "terminal_results": True,
+        "per_tool_progress_before_receipt": True,
         "unchanged_replay": True,
         "unfinished_session_recovery": True,
         "exact_provenance": True,
