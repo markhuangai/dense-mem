@@ -45,6 +45,8 @@ Retain the image pin for later starts. The [deployment examples guide](https://g
 
 Set the private `.env` values for `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY`, and `AI_VERIFIER_MODEL`. The example supplies embedding endpoint/model/dimensions; change applicable values together for another provider. [Configuration]({{ '/Configuration/' | relative_url }}) owns defaults and bounds.
 
+For both model roles on a host-run Ollama instance, use [Local Ollama For A First Memory]({{ '/Configuration/#local-ollama-for-a-first-memory' | relative_url }}) before starting.
+
 ```bash
 docker compose up -d
 docker compose ps
