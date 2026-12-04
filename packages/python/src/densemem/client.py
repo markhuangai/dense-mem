@@ -25,8 +25,14 @@ from .errors import (
     DenseMemTimeoutError,
     DenseMemTransportError,
 )
-from .requests import RecallRequest, RememberRequest, SessionRequest, TraceRequest
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .requests import (
+    RecallRequest,
+    RememberRequest,
+    RetractEvidenceRequest,
+    SessionRequest,
+    TraceRequest,
+)
+from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
 
 _operation_token: ContextVar[str] = ContextVar("densemem_operation_token", default="")
 
@@ -107,6 +113,12 @@ class DenseMemClient:
 
     async def trace_memory(self, request: TraceRequest) -> TraceResult:
         return cast(TraceResult, await self._execute("trace_memory", cast(dict[str, Any], request)))
+
+    async def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return cast(
+            RetractEvidenceResult,
+            await self._execute("retract_evidence", cast(dict[str, Any], request)),
+        )
 
     async def _execute(self, method: str, request: dict[str, Any] | None = None) -> Any:
         payload = copy.deepcopy(request)
@@ -308,3 +320,6 @@ class SyncDenseMemClient:
 
     def trace_memory(self, request: TraceRequest) -> TraceResult:
         return self._run(lambda: self._async.trace_memory(request))
+
+    def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return self._run(lambda: self._async.retract_evidence(request))

@@ -12,11 +12,12 @@ from .requests import (
     Evidence,
     RecallRequest,
     RememberRequest,
+    RetractEvidenceRequest,
     SessionEvent,
     SessionRequest,
     TraceRequest,
 )
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
 
 __all__ = [
     "DenseMemAuthenticationError",
@@ -32,6 +33,8 @@ __all__ = [
     "RecallResult",
     "RememberRequest",
     "RememberResult",
+    "RetractEvidenceRequest",
+    "RetractEvidenceResult",
     "SessionEvent",
     "SessionRequest",
     "SessionResult",

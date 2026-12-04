@@ -30,6 +30,7 @@ from densemem import (
     DenseMemOperationError,
     DenseMemProtocolError,
     DenseMemTimeoutError,
+    RetractEvidenceRequest,
     SyncDenseMemClient,
 )
 
@@ -231,6 +232,7 @@ async def main():
     assert await asyncio.to_thread(
         sync.remember, request := example("remember").make_request(str(uuid4()))
     ) == await client.remember(request)
+    await retract_owned_evidence(client, sync, evidence_ids(result), token_b, token_c)
     assert_no_credentials_in_logs()
     receipt = {
         "status": "ok",
@@ -248,9 +250,60 @@ async def main():
         "cancellation_and_timeout": True,
         "credential_redaction": True,
         "fidelity": True,
+        "owner_scoped_evidence_retraction": True,
+        "retraction_replay_and_recall_exclusion": True,
+        "correlated_retraction_failure_diagnostic": True,
     }
     write_result(receipt)
     print(json.dumps(receipt))
+
+
+async def retract_owned_evidence(client, sync, ids, token_b, token_c):
+    assert ids
+    query = {"query": "Dense-Mem durable memory PostgreSQL", "limit": 50, "topic_limit": 0}
+
+    def recalled_ids(result):
+        return {evidence_id for item in result["results"]
+                for evidence_id in [item["evidence_id"], *item["equivalent_evidence_ids"]]}
+
+    assert set(ids) <= recalled_ids(await client.recall_memory(query))
+    request: RetractEvidenceRequest = {
+        "evidence_ids": ids,
+        "reason": "Disposable Python integration evidence has completed its consumers.",
+        "idempotency_key": str(uuid4()),
+    }
+    for foreign in (token_b, token_c):
+        other = DenseMemClient(USER_URL + "/mcp", token=foreign)
+        denied = await rejected(other.retract_evidence(request), DenseMemOperationError)
+        assert denied.code == "invalid_input" and denied.reason_code == "reference_not_found"
+        assert denied.correlation_id and not denied.retryable
+    original = copy.deepcopy(request)
+    result = await client.retract_evidence(request)
+    assert request == original
+    assert result["processing_state"] == "completed" and result["decision_id"]
+    assert set(result["retracted_evidence_ids"]) == set(ids)
+    assert await asyncio.to_thread(sync.retract_evidence, request) == result
+    assert not set(ids) & recalled_ids(await client.recall_memory(query))
+    traced = await client.trace_memory({"evidence_id": ids[0]})
+    assert traced["occurrences"] and traced["lifecycle"]
+    changed = copy.deepcopy(request)
+    changed["reason"] = "A distinct retraction reason with the same retained key."
+    conflict = await rejected(client.retract_evidence(changed), DenseMemOperationError)
+    assert conflict.code == "conflict" and conflict.reason_code == "idempotency_conflict"
+    assert conflict.correlation_id and not conflict.retryable
+    failure_message = conflict.result["message"]
+    assert failure_message == "evidence lifecycle conflict" and len(failure_message) <= 512
+    for _ in range(20):
+        logged = sql(
+            "SELECT count(*) FROM operation_logs WHERE message='mcp: tool invocation failed' "
+            "AND attrs->>'tool'='retract_evidence' AND correlation_id="
+            + literal(conflict.correlation_id)
+            + " AND attrs->>'error'=" + literal(failure_message)
+        )
+        if int(logged) > 0:
+            return
+        await asyncio.sleep(0.25)
+    raise AssertionError("correlated retraction failure diagnostic missing")
 
 
 async def wait_for_embedding(before):
