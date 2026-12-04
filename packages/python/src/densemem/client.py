@@ -114,12 +114,6 @@ class DenseMemClient:
     async def trace_memory(self, request: TraceRequest) -> TraceResult:
         return cast(TraceResult, await self._execute("trace_memory", cast(dict[str, Any], request)))
 
-    async def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
-        return cast(
-            RetractEvidenceResult,
-            await self._execute("retract_evidence", cast(dict[str, Any], request)),
-        )
-
     async def _execute(self, method: str, request: dict[str, Any] | None = None) -> Any:
         payload = copy.deepcopy(request)
         token = ""
@@ -203,6 +197,12 @@ class DenseMemClient:
                 "Token provider did not return a valid bearer credential"
             )
         return token
+
+    async def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return cast(
+            RetractEvidenceResult,
+            await self._execute("retract_evidence", cast(dict[str, Any], request)),
+        )
 
 
 def _valid_token(token: str) -> bool:
@@ -295,6 +295,9 @@ class SyncDenseMemClient:
             endpoint, token=token, token_provider=token_provider, timeout=timeout
         )
 
+    def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return self._run(lambda: self._async.retract_evidence(request))
+
     @staticmethod
     def _run(operation: Callable[[], Coroutine[Any, Any, T]]) -> T:
         try:
@@ -320,6 +323,3 @@ class SyncDenseMemClient:
 
     def trace_memory(self, request: TraceRequest) -> TraceResult:
         return self._run(lambda: self._async.trace_memory(request))
-
-    def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
-        return self._run(lambda: self._async.retract_evidence(request))
