@@ -79,6 +79,48 @@ Set `DENSE_MEM_TEAM_ID` to the full UUID shown in `/ui`. Run
 `claude mcp add --help` on the installed version before scripting the command
 across machines.
 
+## OpenCode V2
+
+For OpenCode `v2.4.4`, merge this native MCP configuration into your project's `opencode.jsonc`. To use it across projects, put it in `~/.config/opencode/opencode.jsonc` instead. A project entry with the same server name replaces the entire global server object, so retain all connection fields when overriding it. No plugin is required.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "densemem": {
+        "type": "remote",
+        "url": "{env:DENSE_MEM_MCP_URL}",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:DENSE_MEM_API_KEY}"
+        }
+      }
+    }
+  }
+}
+```
+
+Supply `DENSE_MEM_MCP_URL` as the team-scoped URL copied from **Connect**, and make `DENSE_MEM_API_KEY` available privately to the OpenCode process. Keep the literal `{env:NAME}` references in JSON; `$NAME` is not substituted there. An unset variable becomes an empty string. `oauth: false` selects this static bearer setup. The default execution timeout already accommodates Dense-Mem's bounded calls.
+
+Run from the configured project:
+
+```bash
+opencode mcp list
+```
+
+A successful connection is listed as:
+
+```text
+✓ densemem  connected
+```
+
+On a fresh project, if the first command prints `No MCP servers configured`, rerun it once after startup; if that persists, check the project directory and configuration location.
+
+For `failed: ...`, check the effective project/global entry, URL, environment, and credential access privately; do not treat a listed but failed server as connected or share raw diagnostics containing secrets. Use `/mcps` to inspect/reconnect the server after correcting configuration. Connection status does not establish a completed memory operation; continue with [Verify The Connection](#verify-the-connection).
+
+This syntax follows the version-pinned OpenCode [MCP guide](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/services/site/src/docs/content/mcp-servers.mdx), [configuration locations](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/services/site/src/docs/content/config.mdx), and [status command](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/packages/cli/src/commands/handlers/mcp/list.ts). Dense-Mem's [Streamable HTTP implementation](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/mcp/sdk_server.go) is the server contract; verify your installed host and deployed image rather than inferring availability from source.
+
 ## Codex
 
 Codex uses config.toml for Streamable HTTP MCP servers:
