@@ -55,6 +55,23 @@ result = await client.remember(request)
 
 Inspect Evidence dispositions, processing/search state, errors, and warnings. Trace takes an `evidence_id`; recall preserves server order, equivalent IDs, Evidence conflicts, topic hints, and degradations. The full protocol and lifecycle rules live in [Technical Reference]({{ '/Technical-Reference/' | relative_url }}) and [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
 
+### Per-Call Progress
+
+To display progress for the request above, replace the terminal-only call with:
+
+```python
+def display_progress(progress: float, total: float | None, message: str | None) -> None:
+    print(progress, total, message)
+
+result = await client.remember(request, progress_callback=display_progress)
+```
+
+The keyword-only `progress_callback` is supported by `remember`, `ingest_session`, `recall_memory`, and `trace_memory` on both async and sync clients. It receives a progress number, optional total, and optional message. Observers may be short regular functions or return an awaitable. They must return promptly within the existing operation deadline; synchronous work blocks the event loop. Omitting the callback preserves terminal-only behavior.
+
+Progress is nonterminal: a displayed stage can precede a later tool failure and does not confirm a write. Only the final response establishes the outcome. An ordinary observer exception disables that observer for the call and emits one content-free warning containing the operation name; the terminal receipt remains authoritative. Caller cancellation still interrupts the operation.
+
+This API is implemented in [application source commit `602b0a0`](https://github.com/markhuangai/dense-mem/blob/602b0a02f96e5f8349e319fabccb4bc22f0b6681/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
+
 ## Exact Private Session Ingestion
 
 ```python
