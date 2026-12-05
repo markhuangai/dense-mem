@@ -21,7 +21,7 @@ from google.adk.sessions import Session
 from google.genai import types
 from pydantic import Field
 
-from .client import DenseMemClient
+from .client import CloudflareAccess, DenseMemClient
 from .errors import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
@@ -68,6 +68,7 @@ class DenseMemMemoryService(BaseMemoryService):
         token: str | None = None,
         bound_user_id: str | None = None,
         credential_provider: CredentialProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
         max_concurrency: int = 4,
     ) -> None:
@@ -86,12 +87,19 @@ class DenseMemMemoryService(BaseMemoryService):
             raise ValueError("max_concurrency must be a positive integer")
         if max_concurrency <= 0:
             raise ValueError("max_concurrency must be a positive integer")
+        if cloudflare_access is not None and not isinstance(cloudflare_access, CloudflareAccess):
+            raise ValueError("cloudflare_access must be CloudflareAccess or None")
+        self._cloudflare_access = cloudflare_access
         self._endpoint = endpoint
         self._timeout = timeout
         self._bound_user_id = bound_user_id
         self._provider = credential_provider
         self._static_client = (
-            DenseMemClient(endpoint, token=token, timeout=timeout) if token is not None else None
+            DenseMemClient(
+                endpoint, token=token, cloudflare_access=cloudflare_access, timeout=timeout
+            )
+            if token is not None
+            else None
         )
         self._available_slots = max_concurrency
         self._slot_waiters: deque[Future[None]] = deque()
@@ -132,6 +140,7 @@ class DenseMemMemoryService(BaseMemoryService):
             self._endpoint,
             token_provider=partial(self._provider, app_name, user_id),
             timeout=self._timeout,
+            cloudflare_access=self._cloudflare_access,
         )
 
     def _check_user(self, app_name: str, user_id: str) -> None:

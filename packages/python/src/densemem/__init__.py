@@ -1,4 +1,4 @@
-from .client import DenseMemClient, SyncDenseMemClient, TokenProvider
+from .client import CloudflareAccess, DenseMemClient, SyncDenseMemClient, TokenProvider
 from .errors import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
@@ -19,6 +19,7 @@ from .requests import (
 from .results import RecallResult, RememberResult, SessionResult, TraceResult
 
 __all__ = [
+    "CloudflareAccess",
     "DenseMemAuthenticationError",
     "DenseMemCancelledError",
     "DenseMemClient",

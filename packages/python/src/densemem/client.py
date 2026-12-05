@@ -3,9 +3,11 @@ import copy
 import json
 import logging
 import math
+import re
 import traceback
 from collections.abc import Callable, Coroutine
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -26,20 +28,82 @@ from .errors import (
     DenseMemTransportError,
 )
 from .requests import RecallRequest, RememberRequest, SessionRequest, TraceRequest
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .results import (
+    EvidenceResult,
+    PublicError,
+    RecallEvidence,
+    RecallResult,
+    RelatedTopic,
+    RememberResult,
+    SessionEventResult,
+    SessionResult,
+    TraceResult,
+)
 
-_operation_token: ContextVar[str] = ContextVar("densemem_operation_token", default="")
+
+@dataclass(frozen=True, kw_only=True)
+class CloudflareAccess:
+    """Static Cloudflare Access Service Auth credentials, separate from Dense-Mem auth."""
+
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        for value in (self.client_id, self.client_secret):
+            if not isinstance(value, str) or not re.fullmatch(
+                r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", value
+            ):
+                raise ValueError("Cloudflare Access credentials must be nonempty HTTP tokens")
+
+
+_operation_credentials: ContextVar[tuple[str, ...]] = ContextVar(
+    "densemem_operation_credentials", default=()
+)
+
+
+def _redact_text(text: str, credentials: tuple[str, ...]) -> str:
+    for credential in sorted(credentials, key=len, reverse=True):
+        text = text.replace(credential, "[REDACTED]")
+    return text
+
+
+_PROTOCOL_FIELD_NAMES: frozenset[str] = frozenset({
+    name
+    for result in (
+        PublicError, EvidenceResult, RememberResult, SessionEventResult, SessionResult,
+        RecallEvidence, RelatedTopic, RecallResult, TraceResult,
+    )
+    for name in result.__annotations__
+})
+
+
+def _redact_fields(value: Any, credentials: tuple[str, ...]) -> Any:
+    if not credentials:
+        return value
+    if isinstance(value, str):
+        return _redact_text(value, credentials)
+    if isinstance(value, dict):
+        # Preserve protocol names; omit tainted dynamic names to avoid redaction collisions.
+        return {
+            key: _redact_fields(item, credentials)
+            for key, item in value.items()
+            if key in _PROTOCOL_FIELD_NAMES
+            or not any(credential in key for credential in credentials)
+        }
+    if isinstance(value, list):
+        return [_redact_fields(item, credentials) for item in value]
+    return value
 
 
 class _CredentialFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        token = _operation_token.get()
-        if token:
-            record.msg = record.getMessage().replace(token, "[REDACTED]")
+        credentials = _operation_credentials.get()
+        if credentials:
+            record.msg = _redact_text(record.getMessage(), credentials)
             record.args = ()
             if record.exc_info and record.exc_info[1] is not None:
-                record.exc_text = "".join(traceback.format_exception(record.exc_info[1])).replace(
-                    token, "[REDACTED]"
+                record.exc_text = _redact_text(
+                    "".join(traceback.format_exception(record.exc_info[1])), credentials
                 )
                 record.exc_info = None
         return True
@@ -59,6 +123,7 @@ class DenseMemClient:
         *,
         token: str | None = None,
         token_provider: TokenProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
     ) -> None:
         url = urlsplit(endpoint)
@@ -81,6 +146,9 @@ class DenseMemClient:
             raise ValueError("token_provider must be an async callable")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
+        if cloudflare_access is not None and not isinstance(cloudflare_access, CloudflareAccess):
+            raise ValueError("cloudflare_access must be CloudflareAccess or None")
+        self._cloudflare_access = cloudflare_access
         self.endpoint = endpoint
         self.timeout = timeout
         self._token = token
@@ -111,7 +179,10 @@ class DenseMemClient:
     async def _execute(self, method: str, request: dict[str, Any] | None = None) -> Any:
         payload = copy.deepcopy(request)
         token = ""
-        token_context = _operation_token.set("")
+        access = self._cloudflare_access
+        credentials = (access.client_id, access.client_secret) if access is not None else ()
+        failure_credentials: tuple[str, ...] = ()
+        credential_context = _operation_credentials.set(credentials)
         response_error: httpx.HTTPStatusError | None = None
 
         async def inspect_response(response: httpx.Response) -> None:
@@ -127,9 +198,15 @@ class DenseMemClient:
         try:
             async with asyncio.timeout(self.timeout):
                 token = await self._credential()
-                _operation_token.set(token)
+                credentials = (*credentials, token)
+                failure_credentials = credentials if access is not None else ()
+                _operation_credentials.set(credentials)
+                headers = {"Authorization": f"Bearer {token}"}
+                if access is not None:
+                    headers["CF-Access-Client-Id"] = access.client_id
+                    headers["CF-Access-Client-Secret"] = access.client_secret
                 async with httpx.AsyncClient(
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers=headers,
                     timeout=httpx.Timeout(self.timeout, connect=min(10.0, self.timeout)),
                     follow_redirects=False,
                     event_hooks={"response": [inspect_response]},
@@ -153,16 +230,19 @@ class DenseMemClient:
                                     errors[0] if isinstance(errors, list) and errors else result
                                 )
                                 code = fields.get("code") if isinstance(fields, dict) else None
+                                result = _redact_fields(result, failure_credentials)
                                 if code == "request_cancelled":
                                     raise DenseMemCancelledError(
-                                        _public_message(result, token), result=result
+                                        _public_message(result, credentials), result=result
                                     )
                                 error_type = (
                                     DenseMemTimeoutError
                                     if code == "request_timeout"
                                     else DenseMemOperationError
                                 )
-                                raise error_type(_public_message(result, token), result=result)
+                                raise error_type(
+                                    _public_message(result, credentials), result=result
+                                )
                             return result
         except DenseMemCancelledError:
             raise
@@ -171,12 +251,12 @@ class DenseMemClient:
                 "Dense-Mem operation cancelled; receipt is unknown"
             ) from None
         except Exception as exc:
-            error = _translate_error(exc, token)
+            error = _translate_error(exc, credentials, failure_credentials)
             if response_error is not None and error.result is None:
-                error = _translate_error(response_error, token)
+                error = _translate_error(response_error, credentials, failure_credentials)
             raise error from None
         finally:
-            _operation_token.reset(token_context)
+            _operation_credentials.reset(credential_context)
 
     async def _credential(self) -> str:
         if self._token is not None:
@@ -197,13 +277,13 @@ def _valid_token(token: str) -> bool:
     return isinstance(token, str) and bool(token) and "\r" not in token and "\n" not in token
 
 
-def _public_message(result: dict[str, Any], token: str) -> str:
+def _public_message(result: dict[str, Any], credentials: tuple[str, ...]) -> str:
     errors = result.get("errors")
     fields = errors[0] if isinstance(errors, list) and errors else result
     message = fields.get("message") if isinstance(fields, dict) else None
     if not isinstance(message, str):
         return "Dense-Mem operation failed"
-    return (message.replace(token, "[REDACTED]") if token else message)[:512]
+    return _redact_text(message, credentials)[:512]
 
 
 async def _inspect_response(response: httpx.Response) -> None:
@@ -236,9 +316,11 @@ async def _inspect_response(response: httpx.Response) -> None:
     response.raise_for_status()
 
 
-def _translate_error(exc: Exception, token: str) -> DenseMemError:
+def _translate_error(
+    exc: Exception, credentials: tuple[str, ...], failure_credentials: tuple[str, ...]
+) -> DenseMemError:
     if isinstance(exc, ExceptionGroup):
-        return _translate_error(exc.exceptions[0], token)
+        return _translate_error(exc.exceptions[0], credentials, failure_credentials)
     if isinstance(exc, DenseMemError):
         return exc
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
@@ -246,9 +328,11 @@ def _translate_error(exc: Exception, token: str) -> DenseMemError:
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         cls = DenseMemAuthenticationError if status in (401, 403) else DenseMemTransportError
-        fields = exc.response.extensions.get("densemem_error") or None
+        fields = _redact_fields(
+            exc.response.extensions.get("densemem_error"), failure_credentials
+        ) or None
         return cls(
-            _public_message(fields, token)
+            _public_message(fields, credentials)
             if fields
             else f"Dense-Mem HTTP request failed ({status})",
             status_code=status,
@@ -257,10 +341,14 @@ def _translate_error(exc: Exception, token: str) -> DenseMemError:
     if isinstance(exc, httpx.TransportError):
         return DenseMemTransportError("Dense-Mem transport failed; receipt is unknown")
     if isinstance(exc, McpError):
-        result = exc.error.data if isinstance(exc.error.data, dict) else None
+        result = (
+            _redact_fields(exc.error.data, failure_credentials)
+            if isinstance(exc.error.data, dict)
+            else None
+        )
         protocol_cls = DenseMemTimeoutError if exc.error.code == 408 else DenseMemProtocolError
         return protocol_cls(
-            _public_message(result, token) if result else "Dense-Mem MCP request failed",
+            _public_message(result, credentials) if result else "Dense-Mem MCP request failed",
             result=result,
             rpc_code=exc.error.code,
         )
@@ -277,10 +365,15 @@ class SyncDenseMemClient:
         *,
         token: str | None = None,
         token_provider: TokenProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
     ) -> None:
         self._async = DenseMemClient(
-            endpoint, token=token, token_provider=token_provider, timeout=timeout
+            endpoint,
+            token=token,
+            token_provider=token_provider,
+            cloudflare_access=cloudflare_access,
+            timeout=timeout,
         )
 
     @staticmethod

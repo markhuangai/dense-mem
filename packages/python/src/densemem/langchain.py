@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from pydantic import ConfigDict, Field, PrivateAttr
 
-from .client import DenseMemClient, SyncDenseMemClient, TokenProvider
+from .client import CloudflareAccess, DenseMemClient, SyncDenseMemClient, TokenProvider
 from .errors import DenseMemOperationError, DenseMemProtocolError
 from .requests import RecallRequest
 from .results import RecallEvidence, RecallResult
@@ -53,13 +53,18 @@ class DenseMemRetriever(BaseRetriever):
         *,
         token: str | None = None,
         token_provider: TokenProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
         k: int = 10,
         recall_options: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         client = DenseMemClient(
-            endpoint, token=token, token_provider=token_provider, timeout=timeout
+            endpoint,
+            token=token,
+            token_provider=token_provider,
+            cloudflare_access=cloudflare_access,
+            timeout=timeout,
         )
         fields: dict[str, Any] = {
             **kwargs,

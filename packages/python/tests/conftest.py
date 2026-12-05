@@ -3,7 +3,7 @@ import json
 import socket
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import pytest
 import uvicorn
@@ -15,10 +15,12 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount
 
 
-@pytest.fixture
-def wire_server():
+@contextmanager
+def _wire_server(*, stateless=True):
     state = {
         "requests": [],
+        "headers": [],
+        "http_methods": [],
         "calls": [],
         "called": threading.Event(),
         "result": {"processing_state": "completed"},
@@ -57,10 +59,23 @@ def wire_server():
             isError=state.get("is_error", False),
         )
 
-    manager = StreamableHTTPSessionManager(server, json_response=True, stateless=True)
+    manager = StreamableHTTPSessionManager(server, json_response=True, stateless=stateless)
 
     class Endpoint:
         async def __call__(self, scope, receive, send):
+            headers = dict(scope["headers"])
+            state["headers"].append(headers)
+            state["http_methods"].append(scope["method"])
+            access = state.get("access")
+            if access and (
+                headers.get(b"cf-access-client-id") != access[0].encode()
+                or headers.get(b"cf-access-client-secret") != access[1].encode()
+                or headers.get(b"authorization") not in state["bearers"]
+            ):
+                await JSONResponse(state.get("http_error", {"message": "Access denied"}), 403)(
+                    scope, receive, send
+                )
+                return
             if state.get("status"):
                 await JSONResponse(
                     state.get("http_error", {"error": "unauthorized"}),
@@ -124,3 +139,21 @@ def wire_server():
     http.should_exit = True
     thread.join(timeout=5)
     assert not thread.is_alive(), "official SDK test server did not stop"
+
+
+@pytest.fixture
+def wire_server():
+    with _wire_server() as server:
+        yield server
+
+
+@pytest.fixture
+def second_wire_server():
+    with _wire_server() as server:
+        yield server
+
+
+@pytest.fixture
+def stateful_wire_server():
+    with _wire_server(stateless=False) as server:
+        yield server

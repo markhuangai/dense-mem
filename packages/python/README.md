@@ -27,6 +27,32 @@ it does not acquire or refresh OAuth credentials. Use an authenticated team URL
 or /mcp. Credentials belong only in the bearer header, never the URL. Configure
 transport trust through the environment's certificate store when using a private CA.
 
+For a Cloudflare Access Service Auth endpoint, source checkouts also accept one
+static edge credential pair. Load all three credentials from operator-provided
+values; Cloudflare checks the pair and Dense-Mem checks the separate bearer:
+
+~~~python
+import os
+from densemem import CloudflareAccess, DenseMemClient
+
+client = DenseMemClient(
+    "https://memory.example.com/teams/TEAM_UUID/mcp",
+    token=os.environ["DENSEMEM_API_KEY"],
+    cloudflare_access=CloudflareAccess(
+        client_id=os.environ["CF_ACCESS_CLIENT_ID"],
+        client_secret=os.environ["CF_ACCESS_CLIENT_SECRET"],
+    ),
+)
+tools = await client.list_tools()
+~~~
+
+The same keyword is supported by SyncDenseMemClient, DenseMemMemoryService and
+DenseMemRetriever, including their caller-owned token providers. The pair sends
+only CF-Access-Client-Id and CF-Access-Client-Secret; it cannot override the bearer
+or MCP headers. Credentials are not forwarded to another origin. Replacing the
+static Access service token requires constructing a new client. This source
+feature does not imply that a package containing it has been published.
+
 Each call owns its SDK session, initialization and transport cleanup. The default
 190-second total deadline allows the server's bounded 180-second write processing.
 A shorter positive finite timeout is supported through the timeout constructor
