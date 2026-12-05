@@ -34,6 +34,21 @@ Supply an API key or configured customer-IdP OAuth access token in the bearer he
 
 OAuth-aware hosts can use the RFC 9728 resource metadata and `401` challenge link. Those require configured `MCP_PUBLIC_BASE_URL`; the portal's explicitly labeled browser-origin fallback is only a manual connection aid. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
+### Check The Server Build
+
+After authenticating, inspect the server identity in your host's protocol response:
+
+| MCP protocol | Compiled build identifier |
+| --- | --- |
+| `2025-11-25` | `initialize` response: `result.serverInfo.version` |
+| `2026-07-28` | `server/discover` response: `result._meta["io.modelcontextprotocol/serverInfo"].version` |
+
+This identifier uses the same bounded build-version resolver as operator diagnostics. A directly built image records its compiled build label; development/PR images can report `run-*` or `test-<PR>`. Without a valid explicit stamp, the resolver uses a valid Go module version, then `development`.
+
+Promotion preserves the executable: RC, stable, `latest`, and demo aliases can differ from its compiled identifier. A promoted preview can still report `test-<PR>` even after its OCI version label changes. For support, record the reported version and deployed image digest or source revision; two pushes to one PR can share the same compiled identifier.
+
+The build identifier, separately maintained release label, Dense-Mem tool contract version, and negotiated MCP protocol revision serve different purposes. Use authenticated `tools/list` for the current schemas and available tools; version strings do not establish feature or scope access. This behavior is documented at the [implementation revision](https://github.com/markhuangai/dense-mem/blob/ee8d1333ca4cc6a4f07bd4b1ad224e8ada4c20d4/internal/mcp/sdk_server.go); source availability does not establish deployment availability.
+
 ## Browser Sign-In
 
 Release v2.9.2 introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
@@ -298,6 +313,7 @@ Server progress emission requires no extra model inference. A host that only upd
 | Check | Expected behavior |
 | --- | --- |
 | Initialize and discover | Host negotiates protocol and reads the authenticated catalog. |
+| Server build | Read the protocol-specific version above; retain the image digest or revision when distinguishing deployments. |
 | Remember schema | Exact Evidence, explicit destination, retained key; retired graph fields absent. |
 | Mutation outcome | Complete terminal receipt or typed failure, without required polling. |
 | Recall | Eligible Evidence, current topic hints, conflicts, and explicit degradations. |
