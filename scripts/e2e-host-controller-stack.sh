@@ -233,6 +233,9 @@ if (scenario === "ontology_organization") {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("AI_VERIFIER_MAX_CONCURRENCY", "12");
 }
+if (scenario === "mcp_transport_cancellation") {
+  serverEnvironment.set("SSE_HEARTBEAT_SECONDS", "1");
+}
 if (scenario === "mcp_boundaries") {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("SSE_HEARTBEAT_SECONDS", "1");
