@@ -1,5 +1,5 @@
 {
-  "revision": "4376b27fa6c2d650645df0caff3fe1b63d7c02b6",
+  "revision": "b968f1aa9459da77d4eb6bad83112ccd0318ddd8",
   "tools": {
     "ingest_session": {
       "request": [
@@ -354,6 +354,113 @@
           "constraints": {
             "maxItems": 20,
             "uniqueItems": true
+          }
+        }
+      ]
+    },
+    "list_evidence": {
+      "request": [
+        {
+          "path": "cursor",
+          "type": "uuid",
+          "required": false,
+          "purpose": "Canonical lowercase nonzero UUID boundary from next_cursor. It grants no access or snapshot.",
+          "constraints": {
+            "maxLength": 128,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        {
+          "path": "page_size",
+          "type": "integer",
+          "required": false,
+          "purpose": "",
+          "constraints": {
+            "default": 20,
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        {
+          "path": "space",
+          "type": "string",
+          "required": true,
+          "purpose": "",
+          "constraints": {
+            "enum": [
+              "private",
+              "team_shared"
+            ],
+            "minLength": 1
+          }
+        }
+      ],
+      "result": [
+        {
+          "path": "evidence",
+          "type": "array",
+          "required": true,
+          "purpose": "",
+          "constraints": {
+            "maxItems": 50
+          }
+        },
+        {
+          "path": "evidence[].created_at",
+          "type": "date-time",
+          "required": true,
+          "purpose": "",
+          "constraints": {
+            "minLength": 1
+          }
+        },
+        {
+          "path": "evidence[].evidence_id",
+          "type": "uuid",
+          "required": true,
+          "purpose": "Canonical Evidence ID.",
+          "constraints": {
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        {
+          "path": "evidence[].preview",
+          "type": "string",
+          "required": true,
+          "purpose": "Exact first up to 256 Unicode code points. Trace provides exact text and provenance within requested budgets.",
+          "constraints": {
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        {
+          "path": "evidence[].preview_truncated",
+          "type": "boolean",
+          "required": true,
+          "purpose": "",
+          "constraints": {}
+        },
+        {
+          "path": "next_cursor",
+          "type": "uuid",
+          "required": false,
+          "purpose": "Present only if another eligible row exists. Pass as cursor with the same space.",
+          "constraints": {
+            "maxLength": 128
+          }
+        },
+        {
+          "path": "space",
+          "type": "string",
+          "required": true,
+          "purpose": "",
+          "constraints": {
+            "enum": [
+              "private",
+              "team_shared"
+            ],
+            "minLength": 1
           }
         }
       ]
