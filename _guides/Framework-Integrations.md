@@ -143,9 +143,26 @@ The adapter does not cache credentials or own OAuth refresh. Different external 
 
 ## LangChain Core 1.5.4
 
+The LangChain extra supports **`langchain-core>=1.5.4,<2`**. Install a verified wheel built from the linked source revision or a release containing it. Older wheels can still require exactly Core 1.5.4. See the [package metadata and adapter source](https://github.com/markhuangai/dense-mem/tree/195243df2bb3d5d412ba7db8a61bab0e8f46efdf/packages/python).
+
+For an existing LangChain 1.x application, install the source-matched wheel extra together with the full `langchain` distribution. The following clean-environment example resolves current LangChain `>=1.5.2,<2` and its compatible Core version together.
+
+```bash
+python3 -m venv .venv-langchain
+. .venv-langchain/bin/activate
+python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[langchain]' 'langchain>=1.5.2,<2'
+python -m pip check
+```
+
+In an existing environment, use the same co-install command with the application's other dependency constraints. A conflicting application pin still needs to be reconciled; do not bypass dependency resolution with `--no-deps`.
+
+For the retriever and Core interfaces alone, install the extra without the full LangChain distribution.
+
 ```bash
 python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[langchain]'
 ```
+
+The adapter checks the installed Core version against the requirement in the installed Dense-Mem package metadata. Keep the wheel and source revision matched when diagnosing an import error.
 
 ```python
 from densemem.langchain import DenseMemRetriever
@@ -173,4 +190,4 @@ Required failures remain typed errors; malformed mapping produces no partial doc
 
 ## Build And Validation
 
-Framework extras pin `google-adk==2.14.1` and `langchain-core==1.5.4`, with `opentelemetry-api>=1.45.2` required by the ADK extra; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).
+The ADK extra pins `google-adk==2.14.1` and requires `opentelemetry-api>=1.45.2`. The LangChain extra uses the Core range documented above and requires `packaging>=23.2`; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).
