@@ -9,6 +9,7 @@ node --test \
   tests/uat/e2e_host_controller.test.mjs \
   tests/uat/e2e_scenario_registry.test.mjs \
   tests/uat/embedding_upstream.test.mjs \
+  tests/uat/provider_key_files.test.mjs \
   tests/uat/fork_attestation_crypto.test.mjs \
   tests/uat/fork_e2e_policy.test.mjs \
   tests/uat/fork_e2e_workspace.test.mjs \
