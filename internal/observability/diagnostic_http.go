@@ -31,7 +31,7 @@ func ExchangeScopeFromContext(ctx context.Context) ExchangeScope {
 }
 
 // DiagnosticHTTPClient preserves transport behavior and only observes bodies
-// already admitted by the caller; headers never enter payload diagnostics.
+// already admitted by the caller and a protected provider response request ID.
 func DiagnosticHTTPClient(client *http.Client, logger *slog.Logger, protector DiagnosticProtector) *http.Client {
 	if client == nil {
 		client = &http.Client{}
@@ -94,18 +94,34 @@ func (t *diagnosticTransport) RoundTrip(request *http.Request) (*http.Response, 
 		return response, err
 	}
 	attrs = append(attrs, slog.Int("status_code", response.StatusCode))
+	providerRequestID := ""
+	if values := response.Header.Values("X-Request-Id"); len(values) == 1 && modelprovider.ValidProviderRequestID(values[0]) {
+		providerRequestID = values[0]
+	}
 	if response.Body == nil {
 		attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		t.log(ctx, "request", body, state, attrs)
-		t.log(ctx, "response", nil, "no_response", attrs)
+		t.logResponse(ctx, providerRequestID, nil, "no_response", attrs)
 		return response, nil
 	}
 	response.Body = &diagnosticResponseBody{ReadCloser: response.Body, expected: response.ContentLength, done: func(observed []byte, responseState string) {
 		attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		t.log(ctx, "request", body, state, attrs)
-		t.log(ctx, "response", observed, responseState, attrs)
+		t.logResponse(ctx, providerRequestID, observed, responseState, attrs)
 	}}
 	return response, nil
+}
+
+func (t *diagnosticTransport) logResponse(ctx context.Context, providerRequestID string, body []byte, state string, attrs []slog.Attr) {
+	var eventAttrs []slog.Attr
+	if providerRequestID != "" {
+		protected, reason := ProtectDiagnosticText(ctx, t.protector, []byte(providerRequestID), 128)
+		if reason == CredentialProtectionAvailable && string(protected) == providerRequestID {
+			eventAttrs = append(eventAttrs, slog.String("provider_request_id", providerRequestID))
+		}
+	}
+	attrs = append(append([]slog.Attr{}, attrs...), slog.String("direction", "response"), slog.String("transport_capture_state", state))
+	logDiagnosticBody(ctx, t.logger, t.protector, "ai_exchange_payload", body, modelprovider.MaxProviderDiagnosticBodyBytes, eventAttrs, attrs...)
 }
 
 func (t *diagnosticTransport) log(ctx context.Context, direction string, body []byte, state string, attrs []slog.Attr) {
