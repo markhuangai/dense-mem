@@ -47,6 +47,7 @@ if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") await assertGETStre
 await assertConcurrentToolCalls();
 await assertUsageMetricDeltas();
 await assertTransportLogOutcomes();
+if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") await assertFixedWindowRetryAfter();
 
 await updateRecallFeedback(true);
 names = await listedToolNames();
@@ -73,6 +74,7 @@ for (const path of ["/config/dreaming", "/config/community-detection"]) {
 
 console.log(JSON.stringify({
   status: "ok",
+  fixed_window_retry_after: process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries",
   production_eval_tools_absent: true,
   removed_tools_absent: true,
   recall_feedback_gate: true,
@@ -81,6 +83,67 @@ console.log(JSON.stringify({
   dream_routes_retired: true,
   legacy_controls_retired: true,
 }, null, 2));
+
+async function assertFixedWindowRetryAfter() {
+  const team = (await controlJSON("/teams", {
+    method: "POST", body: JSON.stringify({ name: `retry-after-${randomUUID()}` }),
+  })).data;
+  assert(team?.id, "retry hint probe needs its own team");
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const credential = (await controlJSON(`/teams/${team.id}/credentials`, {
+        method: "POST", body: JSON.stringify({ name: `Retry hint ${attempt}`, scopes: ["read"], rate_limit: 1 }),
+      })).data;
+      assert(credential?.api_key, "limited credential was not issued");
+      const request = (correlationID) => fetch(`${userURL}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${credential.api_key}`, Accept: "application/json", "Content-Type": "application/json", "X-Correlation-ID": correlationID },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method: "tools/list", params: {} }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      // Observe within one second so the previous floor cannot pass via a clock crossing.
+      await delay((1200 - Date.now() % 1000) % 1000);
+      const markerFrom = new Date().toISOString();
+      const started = Date.now();
+      const allowed = await request(randomUUID());
+      const allowedBody = await allowed.json();
+      assert.equal(allowed.status, 200);
+      assert(allowedBody.result?.tools, "allowed discovery must return tools");
+      assert.equal(allowed.headers.get("retry-after"), null);
+      const correlationID = randomUUID();
+      const denied = await request(correlationID);
+      const deniedBody = await denied.json();
+      const finished = Date.now();
+      if (Math.floor(started / 1000) !== Math.floor(finished / 1000)) continue;
+      assert.equal(denied.status, 429);
+      assert.equal(deniedBody.code, "RATE_LIMITED");
+      const date = Date.parse(denied.headers.get("date"));
+      const reset = Number(denied.headers.get("x-ratelimit-reset"));
+      const retry = denied.headers.get("retry-after");
+      assert.match(retry ?? "", /^\d+$/);
+      assert.equal(denied.headers.get("x-ratelimit-limit"), "1");
+      assert.equal(denied.headers.get("x-ratelimit-remaining"), "0");
+      if (date !== Math.floor(started / 1000) * 1000) continue;
+      assert.equal(Number(retry), reset - date / 1000, "retry hint must round up to the reset second");
+      assert(Number(retry) > 0 && Number(retry) <= 60);
+      const window = captureSemanticAssessmentWindow({
+        project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
+        composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+        since: markerFrom,
+        directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/retry-after-${attempt}`,
+      });
+      const record = structuredLogRecords(window).find((row) => row.msg === "http_request" && row.correlation_id === correlationID);
+      assert.equal(record?.route, "/mcp", "operator console must identify the rejected route");
+      assert.equal(record.status, 429);
+      assert(!window.includes(credential.api_key), "operator console exposed the limited credential");
+      return;
+    }
+    throw new Error("retry hint probe could not obtain a same-second observation in three attempts");
+  } finally {
+    const deleted = await controlJSON(`/teams/${team.id}`, { method: "DELETE" });
+    assert.equal(deleted.data?.status, "deleted", "owned retry-hint team must be removed");
+  }
+}
 
 async function listedToolNames() {
   const response = await rpc("tools/list", {});
