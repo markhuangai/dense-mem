@@ -84,9 +84,21 @@ comment includes the numeric table and links to the run and aggregate artifact.
 ## Change Gate And Artifacts
 
 Quality, ranking, placement, semantic assessment or review, embeddings, search
-documents, migration placement, and performance changes require the
-deterministic 1k comparison unless the linked issue records explicit
-maintainer approval of a waiver and replacement verification.
+documents, migration placement, and performance changes require remote live
+evaluation results for the applicable final-head PR image. The linked issue may
+record an explicit maintainer-approved waiver and replacement verification
+before implementation. See the [repository validation policy at revision `aa22286e`](https://github.com/markhuangai/dense-mem/blob/aa22286eb7fb5f0423947cd5756b47b1f12a4015/AGENTS.md#release-and-evaluation-rules).
+
+After successful full production-image E2E for the current head, dispatch
+`production-image-e2e.yml` on your validated current own-PR branch. Set
+`pr_number` and `evaluation=live`, then select the applicable public datasets.
+The workflow uses that head's validated image. The remote deterministic fixture
+checks the evaluation machinery and does not satisfy this live gate. This route
+is implemented at application revision `ecb645f65f46`. See the [workflow](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/.github/workflows/production-image-e2e.yml) and [evaluation guide](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/tests/eval/README.md#run-an-evaluation).
+
+For comparisons, keep dataset locks, seed digests, authenticated scope, model
+configuration, answer policies, and scoring inputs matched. Read the numeric
+reports and incomplete-result reasons described above.
 
 Keep generated seeds, downloaded corpora, databases, and protected captures in
 ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/tests/eval/baseline.json)

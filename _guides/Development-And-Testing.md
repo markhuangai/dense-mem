@@ -41,7 +41,7 @@ The repository script `./scripts/ci-check.sh` lists the expanded Python, browser
 | Domain validation and deterministic policy | Real logic at its owning boundary. |
 | RLS, SQL constraints, migrations, transactions, locks, idempotency, pgvector, concurrency | Real PostgreSQL/service integration tests. |
 | New/changed supported public behavior | Positive and distinct adverse production-entry cases. |
-| Retrieval quality, placement, ranking, assessment, embeddings, search documents, or performance | Applicable deterministic comparison under [Evaluation]({{ '/Evaluation/' | relative_url }}). |
+| Retrieval quality, placement, ranking, assessment, embeddings, search documents, or performance | Applicable [remote live evaluation gate]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 | Documentation-only changes | Source/example/link/diagram validation; no new runtime E2E scenario solely for prose. |
 
 Tagged `*_integration_test.go` files have registrations under `scripts/e2e-db-cases/`. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL shard; mocked method calls do not prove database guarantees.
