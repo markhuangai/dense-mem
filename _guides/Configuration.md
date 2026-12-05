@@ -23,6 +23,49 @@ flowchart LR
 
 Compose forwards a selected set of environment variables. Use a deployment override for additional startup variables. Runtime keys are not automatically environment overrides. Examples can explicitly choose values different from application defaults.
 
+### Model Provider Outbound Proxy
+
+Ordinary direct deployments need no change. When model-provider requests must use an outbound proxy, add this explicit `docker-compose.proxy.yml` beside your release-matched `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    environment:
+      HTTPS_PROXY: http://egress-proxy.example.com:3128
+      NO_PROXY: localhost,127.0.0.1,::1,postgres,redis
+```
+
+This uses `server` for base and expert Compose. For the demo manifest, replace `server` with `demo` in both the override and the command below. Replace the reserved proxy hostname with your approved, container-reachable proxy. Adding an extra variable only to the shell or Compose interpolation `.env` does not ensure the shipped manifest forwards it into the application container; the override explicitly supplies it. Docker-level proxy defaults may also exist independently.
+
+Keep `AI_API_URL`, `AI_VERIFIER_API_URL`, and, when enabled, `AI_DECISION_API_URL` pointed at their **provider endpoints**, not at the proxy. Go selects `HTTPS_PROXY` for an `https://` destination and `HTTP_PROXY` for an `http://` destination; the example's `http://` proxy URL can tunnel HTTPS using CONNECT. Add `HTTP_PROXY` under the same `environment` mapping if HTTP provider URLs must also use the proxy.
+
+`NO_PROXY` lists direct destinations. Preserve deployment-specific exceptions and add a directly reachable provider hostname such as `models.example.com` only when that provider must bypass the proxy. Go also bypasses `localhost` and loopback IP destinations automatically. These defaults are process-wide for Go HTTP clients using the default transport; they do not provide per-model proxy isolation or configure other runtimes.
+
+Recreate the affected application service after changing its environment, using the same deployment inputs and override files as usual:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d --force-recreate server
+```
+
+```mermaid
+flowchart LR
+  Server["Dense-Mem application"] --> Route{"Destination matches NO_PROXY?"}
+  Route -->|No, HTTPS| Proxy["Outbound proxy: CONNECT provider:443"]
+  Proxy --> Provider["Provider endpoint with TLS"]
+  Route -->|Yes| Direct["Direct provider endpoint"]
+```
+
+Verify two explicit provider destinations with your network operator, without recording request payloads or credentials:
+
+| Route | Required observation |
+| --- | --- |
+| Proxied HTTPS provider | A completed model operation **and** the intended `provider-host:port` CONNECT target in the approved proxy's connection records. Operation success alone does not prove the route. |
+| Provider intentionally excluded by `NO_PROXY` | A completed operation at the intended origin and no matching connection at the proxy during that operation. |
+
+A proxy refusal must remain a provider failure; it must not be treated as a successful direct route. Keep normal TLS verification enabled. Proxy routing does not replace certificate trust; install your approved CA in the container's trust store when the proxy inspects TLS.
+
+This recipe describes application revision `ecb645f65f46`: [base](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml), [expert](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml), and [demo](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.demo.yml) manifests; the default HTTP clients in [embedding](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Both application Dockerfiles select that Go version. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
+
 ## Required Startup Settings
 
 | Setting | Requirement |
