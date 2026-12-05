@@ -28,13 +28,23 @@ Compose forwards a selected set of environment variables. Use a deployment overr
 | Setting | Requirement |
 | --- | --- |
 | `POSTGRES_DSN` or PostgreSQL components | Writable single-primary database. |
-| `AI_API_URL`, `AI_API_KEY` | Embedding endpoint and credential. |
+| `AI_API_URL`, `AI_API_KEY` or `AI_API_KEY_FILE` | Embedding endpoint and direct or mounted-file credential. |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Explicit model and positive compatible dimensions. |
 | `AI_VERIFIER_MODEL` | Explicit assessment model. |
 | `CONTROL_PORTAL_TOKEN` | Control access in the bundled setup. |
 
 Use the environment example from the same release as your image. The
-[application source example at revision `f786f023`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/examples/.env.example) shows the updated settings. Keep credentials private.
+[application source example at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/.env.example) shows the updated settings. Keep credentials private.
+
+### Mounted Provider Credentials
+
+`AI_API_KEY_FILE`, `AI_VERIFIER_API_KEY_FILE`, and `AI_DECISION_API_KEY_FILE` are alternatives to their corresponding direct variables. Each process reads each applicable file once at startup; direct-only configurations retain their existing behavior. The [implementation at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/internal/config/credential_file.go) establishes source support, not availability in an older release or deployed image. Use an image containing that revision and matching Compose files before choosing file-only credentials.
+
+1. Follow the [worked Compose secret override at that revision](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/README.md#provider-and-local-model-setup). Supply your own host credential file, mount it as the named secret, and set the corresponding `_FILE` variable to its container path. The example targets `server` in base/expert; use `demo` for demo. Grant the non-root `densemem` user read access through the host file's ownership and permissions; file-backed Compose secrets use bind mounts.
+2. Leave the corresponding direct variable empty. Store one nonempty credential of at most 8192 bytes, optionally followed by one LF or CRLF. Surrounding whitespace, embedded line breaks, NUL, and other HTTP-invalid control bytes are rejected. Mounted/projected symlinks must resolve to a readable regular file.
+3. Render the override using the example's `config --quiet` command, then start the service. After rotating the host file, follow that example's service-scoped recreation command with the same environment, image pin, and Compose files: `server` for base/expert, `demo` for demo. Atomic replacement can leave an existing single-file bind mount referencing the old inode; starting a new process inside that container may still read the old credential until the application service is recreated and remounts the source.
+
+Both sources set, unavailable/nonregular files, and malformed contents fail startup without fallback. Errors identify the variable and corrective action: choose one source, mount a readable regular file, or correct the single credential line. They omit the raw credential and file path. Role-specific requirements and inheritance are listed below; a disabled Decision provider ignores `AI_DECISION_API_KEY_FILE`.
 
 ## Listeners
 
@@ -83,7 +93,8 @@ Startup requires a writable primary and rejects unsupported replica/distributed 
 
 | Variable | Application default | Meaning |
 | --- | --- | --- |
-| `AI_API_URL`, `AI_API_KEY` | Required | OpenAI-compatible embedding endpoint/key. |
+| `AI_API_URL` | Required | OpenAI-compatible embedding endpoint. |
+| `AI_API_KEY` or `AI_API_KEY_FILE` | Required | Direct credential or [mounted credential file](#mounted-provider-credentials). |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Required | Model and response dimensions. |
 | `AI_API_EMBEDDING_TIMEOUT_SECONDS` | `30` | Provider ceiling within operation deadline. |
 | `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
@@ -150,8 +161,8 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 
 | Variable | Application default | Meaning |
 | --- | --- | --- |
-| `AI_VERIFIER_API_URL` | Embedding base URL | Assessment endpoint; explicitly separate URLs do not inherit the embedding key. |
-| `AI_VERIFIER_API_KEY` | Embedding key when using its endpoint | Assessment credential. |
+| `AI_VERIFIER_API_URL` | Embedding base URL when unset | An explicitly set URL requires an explicitly supplied verifier credential, even when its text equals `AI_API_URL`. |
+| `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE` | Embedding key only when verifier URL and both verifier credential sources are unset | Direct assessment credential or [mounted file](#mounted-provider-credentials). Either source can override the key while inheriting the embedding URL. |
 | `AI_VERIFIER_MODEL` | Required | Assessment model. |
 | `AI_REMEMBER_MODEL` | Verifier model | Optional Remember/session model override. |
 | `AI_VERIFIER_DISABLE_TEMPERATURE` | `false` | Omit the temperature argument. |
@@ -171,7 +182,8 @@ These startup settings are independent; enabled decision providers never inherit
 | Variable | Default or requirement |
 | --- | --- |
 | `AI_DECISION_PROVIDER` | `disabled`; supported enabled values are `openai` and `typesafe`. |
-| `AI_DECISION_API_URL`, `AI_DECISION_API_KEY`, `AI_DECISION_MODEL` | Required when enabled. |
+| `AI_DECISION_API_URL`, `AI_DECISION_MODEL` | Required when enabled. |
+| `AI_DECISION_API_KEY` or `AI_DECISION_API_KEY_FILE` | Independent direct credential or [mounted file](#mounted-provider-credentials), required when enabled. The file is not opened when disabled. |
 | `AI_DECISION_MAX_INPUT_TOKENS` | Explicit positive per-request limit when enabled. |
 | `AI_DECISION_MAX_QUESTION_INPUT_TOKENS` | Explicit positive limit; OpenAI defaults it to the configured input limit. Cannot exceed request limit. |
 | `AI_DECISION_TIMEOUT_SECONDS` | `10`; maximum 86400. |
