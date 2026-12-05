@@ -36,6 +36,37 @@ The base Compose file includes the Linux host-gateway mapping. See
 [Public HTTPS And Redis](https://markhuang.ai/docs/dense-mem/guides/public-https-and-redis)
 before adding public ingress or multiple instances.
 
+## Structured gateway credentials
+
+On revisions that support `AI_VERIFIER_HEADERS_FILE`, set an explicit
+`AI_VERIFIER_API_URL` and `AI_VERIFIER_API_KEY`, then set
+`AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers`. The file is a JSON
+object such as `{"Helicone-Auth":"Bearer synthetic-example"}`; supply your own
+private credential file outside the repository. It is read once at startup,
+limited to 16 headers and 8192 bytes, and never applies to embeddings or typed
+decisions. Authorization and transport, proxy, cookie, forwarding, and route
+override headers are reserved. Operators own the meaning of custom credential
+names at their gateway. Configured gateway credentials disable redirects.
+
+Add a private Compose override for the base or expert example (replace the
+source path):
+
+```yaml
+services:
+  server:
+    secrets:
+      - verifier_headers
+secrets:
+  verifier_headers:
+    file: /absolute/private/verifier-headers.json
+```
+
+For the demo example, replace the service key `server` with `demo`. Include the
+override after the corresponding example using `-f`. Compose mounts the
+secret read-only at `/run/secrets/verifier_headers`; unconfigured users need no
+mount. Use matching application and example revisions; released images predating
+this setting do not support it.
+
 ## Telemetry and Grafana
 
 Configure application settings, then generate private telemetry credentials:
