@@ -97,6 +97,53 @@ An application batch preserves ordered results across upstream chunks. A failed 
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
 
+## Local Ollama For A First Memory
+
+Use this with the fresh [base Compose quickstart]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}), Docker Compose, and [Ollama installed on the Docker host](https://docs.ollama.com/quickstart). Allow enough host memory for both an embedding model and a chat model. The chat endpoint must support OpenAI-compatible `/chat/completions` with `response_format` of type `json_schema` and strict structured output; plain text or JSON mode alone is insufficient. See Ollama's [OpenAI compatibility](https://docs.ollama.com/openai) and [structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
+
+Install the two model roles on that host. These are example selections, not a current Dense-Mem quality recommendation:
+
+```bash
+ollama pull nomic-embed-text
+ollama pull llama3.2
+```
+
+Replace the corresponding entries in the quickstart's private `.env` with:
+
+```dotenv
+AI_API_URL=http://host.docker.internal:11434/v1
+AI_API_KEY=ollama
+AI_API_EMBEDDING_MODEL=nomic-embed-text
+AI_API_EMBEDDING_DIMENSIONS=768
+AI_VERIFIER_API_URL=
+AI_VERIFIER_API_KEY=
+AI_VERIFIER_MODEL=llama3.2
+AI_REMEMBER_MODEL=
+```
+
+`AI_VERIFIER_MODEL` must be the exact installed chat-model tag; change it if you pulled another model. [`nomic-embed-text`](https://ollama.com/library/nomic-embed-text) uses 768 dimensions in this example. Dense-Mem requires a nonempty compatibility key; local Ollama ignores the example `ollama` value. It is not access control for the Ollama listener.
+
+Empty verifier URL and key reuse the embedding endpoint and key, so both roles use the same Ollama instance. Empty `AI_REMEMBER_MODEL` uses the verifier model for Remember. Remove previous remote-provider overrides for these entries from `.env`, exported shell variables, and Compose overrides; exported variables can take precedence over `.env`. Keep the quickstart's database password, control token, and image pin.
+
+The URL is from inside the server container: `localhost` there means the container itself. Docker Desktop provides `host.docker.internal`. The base Compose file also supplies `host-gateway` for native Linux, but that alias alone cannot reach Ollama bound only to host loopback. On native Linux, configure Ollama's `OLLAMA_HOST` to a specific private Docker bridge host address reachable from the server network, and use that address in `AI_API_URL` if the alias resolves elsewhere. Restrict access to that private network with the host firewall. Keep the listener private; do not bind it to all network interfaces. See [Ollama's bind-address guidance](https://docs.ollama.com/faq#how-do-i-configure-ollama-server).
+
+```mermaid
+flowchart LR
+  Server["Dense-Mem container"] --> Embedding["Ollama /v1/embeddings"]
+  Server --> Chat["Ollama /v1/chat/completions"]
+  Embedding --> Evidence["Remember outcome"]
+  Chat --> Evidence
+```
+
+Start the stack using the quickstart, then complete [Create A Credential And Connect]({{ '/Quick-Start/#3-create-a-credential-and-connect' | relative_url }}) and [Discover And Test Memory]({{ '/Quick-Start/#4-discover-and-test-memory' | relative_url }}). Inspect the terminal Remember outcome, recall the note, and trace its Evidence ID. Health/readiness or an Ollama model listing alone does not prove a successful memory write. Historical local-model results under the retired graph contract do not establish quality for this Evidence workflow.
+
+| Symptom | Bounded check and correction |
+| --- | --- |
+| Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `AI_API_EMBEDDING_DIMENSIONS`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
+| Provider connection refused or timeout | Check the container-visible URL includes `/v1`, host alias resolution, Ollama's listening address, and private firewall reachability. A successful request from the host's loopback does not establish container access. Use the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}) to distinguish transport failures from model/schema rejection. |
+
+This setup describes [base Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml), [configuration loading](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go) at application revision `ecb645f65f46`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
+
 ## Search Index Construction
 
 Bootstrap derives strategy from dimensions and persists compatible embedding/index/projection identities. Current construction uses HNSW `m=16`, `ef_construction=64`, query bootstrap `ef_search=40`, and a 200-candidate bound; execution can raise query search breadth for that bound. These are server-owned parameters, not a public ranking mode.
