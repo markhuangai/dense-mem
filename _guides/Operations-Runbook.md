@@ -241,17 +241,40 @@ Diagnostic fields and reason codes are in [Telemetry]({{ '/Telemetry/#mcp-oauth-
 
 ## Backup
 
-Use a PostgreSQL backup/PITR policy matching durability requirements. For a logical backup of the bundled stack:
+Use a PostgreSQL backup/PITR policy matching durability requirements. For a custom-format logical backup of the bundled base Compose stack, run this from the directory containing its Compose file and private `.env`. It uses `pg_dump` from the running `postgres` container, with that container's database/user settings:
 
 ```bash
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > dense-mem.dump
+(
+  set -eu
+  umask 077
+  backup_dir=$(mktemp -d ./dense-mem-backup.XXXXXXXX)
+  if docker compose exec -T postgres sh -c \
+    'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
+    > "$backup_dir/dense-mem.dump.partial"; then
+    mv "$backup_dir/dense-mem.dump.partial" "$backup_dir/dense-mem.dump"
+    printf '%s\n' "$backup_dir/dense-mem.dump"
+  else
+    dump_status=$?
+    printf '%s\n' "Backup failed; incomplete output remains in $backup_dir" >&2
+    exit "$dump_status"
+  fi
+)
 ```
 
-Protect the dump. Record database/server versions, schema, pgvector, active search contracts, WAL coverage, checksums, and protected configuration references. Redis is not a full backup. Test restores in isolation.
+Each invocation creates a fresh private directory; it cannot truncate an earlier archive. Only a successful dump is renamed to `dense-mem.dump` and printed as complete. A failure returns nonzero and leaves only `.partial` output, if any. Treat that output as incomplete. A successful dump is only the start of isolated restore verification.
+
+Protect and retain verified archives outside the database host according to policy. Record database/server versions, schema, pgvector, active search contracts, checksums, and protected configuration references. Record WAL coverage separately when using physical recovery. A single-database dump does not include cluster roles; retain the required role definitions securely. Redis is not a full backup. See PostgreSQL 18's [`pg_dump` procedure](https://www.postgresql.org/docs/18/app-pgdump.html).
 
 ## Restore And Disaster Recovery
 
-1. Restore the selected PostgreSQL backup and WAL into an isolated environment.
+Choose the recovery path that matches the backup:
+
+| Backup | Isolated recovery path |
+| --- | --- |
+| Custom-format logical archive from `pg_dump -Fc` | Use [`pg_restore`](https://www.postgresql.org/docs/18/app-pgrestore.html) into an empty, compatible database with required source roles and extension packages available, including pgvector. Preserve ownership and grants. For a pre-cutover archive, follow the [staged restore below](#pre-cutover-custom-format-restore). A logical archive is not a physical base backup for WAL replay. |
+| Physical base backup and continuous WAL archive | Restore the matching physical base backup and replay its continuous WAL archive using PostgreSQL 18's [continuous archiving and PITR procedure](https://www.postgresql.org/docs/18/continuous-archiving.html). This requires the matching physical recovery inputs; the logical dump above does not provide them. |
+
+1. Restore the selected backup into an isolated environment using its matching recovery path; keep application writers stopped.
 2. Restore compatible protected configuration; verify schema, pgvector, ownership, RLS, and search contracts.
 3. Check canonical counts, representative traces, private isolation, and current/temporal recall.
 4. Verify derived reconciliation and worker lease recovery.
