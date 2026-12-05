@@ -34,6 +34,17 @@ Supply an API key or configured customer-IdP OAuth access token in the bearer he
 
 OAuth-aware hosts can use the RFC 9728 resource metadata and `401` challenge link. Those require configured `MCP_PUBLIC_BASE_URL`; the portal's explicitly labeled browser-origin fallback is only a manual connection aid. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
+For desktop or stdio-only hosts with an already mounted raw API key, use the Node stdio bridge from source revision [`091d22d66c5e`](https://github.com/markhuangai/dense-mem/tree/091d22d66c5e753bf69aecb27299e6aed15562da). Published npm `0.1.0` lacks file-backed keys. From that source repository root:
+
+```bash
+npm ci --prefix packages/mcp-proxy
+DENSE_MEM_MCP_URL="https://memory.example.com/teams/<team-id>/mcp" \
+DENSE_MEM_API_KEY_FILE=/run/secrets/dense_mem_api_key \
+node packages/mcp-proxy/bin/dense-mem-mcp-proxy.js
+```
+
+Replace the example URL with your actual scoped endpoint from **Connect**, and the file path with a readable mounted file in the bridge host. Configure the host to launch that checkout entrypoint with these environment settings. Store only the key’s path in host configuration; keep its contents out of environment variables and command arguments. The bridge reads the key once at startup; restart it after replacing or rotating the secret. An invalid file stops startup before any request. See the [pinned package README](https://github.com/markhuangai/dense-mem/blob/091d22d66c5e753bf69aecb27299e6aed15562da/packages/mcp-proxy/README.md#mounted-api-key-source-checkout) for file format and credential precedence, and [implementation #965](https://github.com/markhuangai/dense-mem/pull/965). Source availability does not establish an installed package or deployed server revision.
+
 ## Browser Sign-In
 
 Release v2.9.2 introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
