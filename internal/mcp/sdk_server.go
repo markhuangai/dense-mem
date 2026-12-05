@@ -15,6 +15,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -460,7 +461,7 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 	}
 	implementation := &sdkmcp.Implementation{
 		Name:        s.serverName(),
-		Version:     ServerVersion,
+		Version:     operations.RuntimeBuildVersion(),
 		Description: s.serverDescription(),
 	}
 	if s.team.Name != "" {

@@ -23,6 +23,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpmiddleware "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
@@ -43,41 +44,72 @@ func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *
 	server := NewServerWithScopes(reg, "profile-a", []string{"read"}, logger)
 	handler := server.NewSDKHTTPHandler(true)
 
-	for _, version := range []string{"2025-11-25", "2026-07-28"} {
-		t.Run(version, func(t *testing.T) {
-			method := "initialize"
-			params := `{"protocolVersion":"` + version + `"}`
-			if version == "2026-07-28" {
-				method = "server/discover"
-				params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
-			}
-			body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
-			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("Accept", "application/json, text/event-stream")
-			request.Header.Set("MCP-Protocol-Version", version)
-			if version == "2026-07-28" {
-				request.Header.Set("Mcp-Method", "server/discover")
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			require.Equal(t, http.StatusOK, response.Code)
-			var envelope struct {
-				Result struct {
-					ProtocolVersion   string   `json:"protocolVersion"`
-					SupportedVersions []string `json:"supportedVersions"`
-				} `json:"result"`
-				Error any `json:"error"`
-			}
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
-			require.Nil(t, envelope.Error)
-			if version == "2026-07-28" {
-				require.Contains(t, envelope.Result.SupportedVersions, version)
-			} else {
-				require.Equal(t, version, envelope.Result.ProtocolVersion)
-			}
-		})
+	originalBuildVersion := operations.BuildVersion
+	t.Cleanup(func() { operations.BuildVersion = originalBuildVersion })
+	for _, build := range []struct {
+		stamp, want string
+		team        TeamContext
+	}{
+		{originalBuildVersion, operations.RuntimeBuildVersion(), TeamContext{}},
+		{"v2.8.1-rc.2", "v2.8.1-rc.2", TeamContext{Name: "Research", Description: "Shared research"}},
+		{"invalid\nversion", "development", TeamContext{}},
+	} {
+		operations.BuildVersion = build.stamp
+		identityServer := NewServerWithScopesAndTeamContext(reg, "profile-a", []string{"read"}, build.team, logger)
+		for _, version := range []string{"2025-11-25", "2026-07-28"} {
+			t.Run(version, func(t *testing.T) {
+				method := "initialize"
+				params := `{"protocolVersion":"` + version + `"}`
+				if version == "2026-07-28" {
+					method = "server/discover"
+					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
+				}
+				body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+				request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Accept", "application/json, text/event-stream")
+				request.Header.Set("MCP-Protocol-Version", version)
+				if version == "2026-07-28" {
+					request.Header.Set("Mcp-Method", "server/discover")
+				}
+				response := httptest.NewRecorder()
+				identityServer.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+				require.Equal(t, http.StatusOK, response.Code)
+				var envelope struct {
+					Result struct {
+						ProtocolVersion   string                     `json:"protocolVersion"`
+						SupportedVersions []string                   `json:"supportedVersions"`
+						ServerInfo        *sdkmcp.Implementation     `json:"serverInfo"`
+						Meta              map[string]json.RawMessage `json:"_meta"`
+					} `json:"result"`
+					Error any `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
+				require.Nil(t, envelope.Error)
+				identity := envelope.Result.ServerInfo
+				if version == "2026-07-28" {
+					require.NoError(t, json.Unmarshal(envelope.Result.Meta["io.modelcontextprotocol/serverInfo"], &identity))
+				}
+				require.NotNil(t, identity)
+				require.Equal(t, build.want, identity.Version)
+				require.Equal(t, identityServer.serverName(), identity.Name)
+				require.Equal(t, identityServer.serverDescription(), identity.Description)
+				if build.team.Name == "" {
+					require.Empty(t, identity.Title)
+				} else {
+					require.Equal(t, build.team.Name, identity.Title)
+				}
+
+				if version == "2026-07-28" {
+					require.Contains(t, envelope.Result.SupportedVersions, version)
+				} else {
+					require.Equal(t, version, envelope.Result.ProtocolVersion)
+				}
+			})
+		}
+
 	}
+	operations.BuildVersion = originalBuildVersion
 
 	discoverRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
 	discoverRequest.Header.Set("Content-Type", "application/json")
