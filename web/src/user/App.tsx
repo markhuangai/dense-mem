@@ -618,7 +618,7 @@ function CredentialPanel({
   }
 
   async function revoke() {
-    if (!personalCredential || !await confirm({ title: "Revoke API key?", description: "Revoke " + personalCredential.name + "? This key will stop working.", confirmLabel: "Revoke key", destructive: true })) {
+    if (!personalCredential || !await confirm({ title: "Revoke API key?", description: "Revoke " + personalCredential.name + "? This key will stop working immediately. This also queues permanent erasure of only this key’s private memory, subject to legal holds.", confirmLabel: "Revoke key and erase memory", destructive: true })) {
       return;
     }
     setBusy(true);
