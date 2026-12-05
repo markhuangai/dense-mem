@@ -26,6 +26,8 @@ Examples below are tool argument/result objects except where explicitly shown as
 
 Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}). Released v2.9.2 also lists `export_memory_pack`, which the reviewed source removes; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
+On deployments with this support, authenticated `tools/list` marks `trace_memory` with `annotations.readOnlyHint=true`. This advisory hint describes Trace as read-only. Each host decides consent under its own trust policy. The server still checks scopes, tool visibility, and Evidence access. Check your deployed revision against the [descriptor implementation](https://github.com/markhuangai/dense-mem/blob/988b601f6f06f86dca1e4ea338d0ef460690c4d6/internal/mcp/sdk_server.go).
+
 ## Common Rules
 
 | Rule | Contract |
