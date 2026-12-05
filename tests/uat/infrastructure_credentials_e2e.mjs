@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { proveComposeStopGrace } from "./compose_stop_grace.mjs";
+
+proveComposeStopGrace();
 
 const project = requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT");
 const composeFile = requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE");
@@ -28,6 +31,7 @@ console.log(JSON.stringify({
   docker_socket_mount_absent: true,
   redis_healthcheck_authenticated: true,
   exec_entrypoint_configured: true,
+  example_stop_grace_verified: true,
 }, null, 2));
 
 function requiredEnv(name) { const value = process.env[name]; if (!value) throw new Error(`${name} is required`); return value; }
