@@ -104,6 +104,70 @@ processing limits.
 The version-sensitive source is the
 [official Codex MCP documentation](https://developers.openai.com/codex/mcp).
 
+## Node.js With The Official TypeScript SDK
+
+Use Node.js 20 or newer in a separate directory. This example uses the official SDK's pinned 1.x API. Install it, save the module below as `recall.mjs`, then run it:
+
+```bash
+npm install --save-exact @modelcontextprotocol/sdk@1.32.2
+node recall.mjs
+```
+
+Before running, supply `DENSE_MEM_MCP_URL` (the team URL from **Connect**) and `DENSE_MEM_API_KEY` through your private process environment or secret manager. Keep the key out of URLs, source files, and shell history.
+
+```javascript
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const client = new Client({ name: "dense-mem-recall-example", version: "1.0.0" });
+const options = { timeout: 240_000, maxTotalTimeout: 240_000 };
+let stage = "configuration";
+try {
+  const endpoint = process.env.DENSE_MEM_MCP_URL;
+  const key = process.env.DENSE_MEM_API_KEY;
+  if (!endpoint || !key) throw new Error();
+  const url = new URL(endpoint);
+  if (url.username || url.password || url.search || url.hash) throw new Error();
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: `Bearer ${key}` } },
+  });
+  stage = "connection";
+  await client.connect(transport, options);
+  stage = "discovery";
+  const catalog = await client.listTools({}, options);
+  const recall = catalog.tools.find((tool) => tool.name === "recall_memory");
+  if (!recall?.outputSchema) throw new Error();
+  stage = "recall";
+  const reply = await client.callTool({
+    name: "recall_memory",
+    arguments: { query: "Which database does this project use?", limit: 3 },
+  }, undefined, options);
+  stage = "result validation";
+  const data = reply.structuredContent;
+  if (reply.isError || !data) throw new Error();
+  if (data.degradations.some((item) => item.required_failure)) throw new Error();
+  console.log(`Recall returned ${data.results.length} result(s).`);
+  if (data.degradations.length) {
+    const optional = data.degradations.filter((item) => item.optional).length;
+    console.warn(`Recall degraded: ${data.degradations.length} limitation(s), ${optional} optional; results may be incomplete.`);
+  }
+} catch {
+  console.error(`Recall failed during ${stage}; check configuration, access, and server diagnostics privately.`);
+  process.exitCode = 1;
+} finally {
+  try {
+    await client.close();
+  } catch {
+    console.error("MCP client cleanup failed.");
+    process.exitCode = 1;
+  }
+}
+```
+
+After discovery, the SDK validates structured results against the advertised output schema. This example makes one read-only call and prints counts rather than memory, credentials, or raw errors. Empty results with degradation are incomplete information, not proof that no memory exists. The client does not retry or write memory. The 240-second request ceiling includes transport headroom and does not extend server processing limits.
+
+The example follows the exported [MCP output schema](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract_schemas.go) and [Recall adapter](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract_outputs.go) at application revision `ecb645f65f46`. Verify discovery against your deployed image; source contracts do not establish availability in an older release.
+
 ## Remember Progress
 
 A supporting host can display changing status while `remember` remains pending. See the [processing sequence]({{ '/Write-Pipeline/#atomic-commit-and-deadlines' | relative_url }}) and [protocol examples]({{ '/Technical-Reference/#optional-progress' | relative_url }}).
