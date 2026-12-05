@@ -14,11 +14,13 @@ const (
 	ToolIngestSession               = "ingest_session"
 	ToolRetractEvidence             = "retract_evidence"
 	ToolRecallMemory                = "recall_memory"
+	ToolListEvidence                = "list_evidence"
 	ToolTraceMemory                 = "trace_memory"
 	ToolSubmitRecallSessionFeedback = "submit_recall_session_feedback"
 )
 
 var contractToolNames = []string{
+	ToolListEvidence,
 	ToolRemember,
 	ToolIngestSession,
 	ToolRetractEvidence,
@@ -31,6 +33,7 @@ var contractToolNames = []string{
 // tools are metadata only until the memory feature gate wires real invokers.
 func ContractTools() []Tool {
 	return []Tool{
+		contractTool(ToolListEvidence, contractToolDescription(ToolListEvidence), []string{"read"}, inventoryInputSchema(), inventoryOutputSchema()),
 		contractTool(
 			ToolRemember,
 			contractToolDescription(ToolRemember),
@@ -144,6 +147,8 @@ func ValidateContractInput(tool Tool, args map[string]any, scopes []string) erro
 		return err
 	}
 	switch tool.Name {
+	case ToolListEvidence:
+		return validateInventoryInput(args)
 	case ToolRemember:
 		return validateRemember(args)
 	case ToolRecallMemory:
