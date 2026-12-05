@@ -1,5 +1,5 @@
 ---
-source_revision: 0b877c093f764b939721dda01abbcf8d32c4a309
+source_revision: b968f1aa9459da77d4eb6bad83112ccd0318ddd8
 slug: "rehearsal"
 area: "assistants"
 order: 1
