@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
 
 func loadExports(cfg *Config) error {
@@ -71,6 +73,10 @@ func (cfg *Config) ValidateExports() error {
 }
 
 func readExportHeaders(path, field string) (map[string]string, error) {
+	return readHTTPHeaders(path, field, false)
+}
+
+func readHTTPHeaders(path, field string, strictJSON bool) (map[string]string, error) {
 	headers := make(map[string]string)
 	if path == "" {
 		return headers, nil
@@ -87,12 +93,28 @@ func readExportHeaders(path, field string) (map[string]string, error) {
 	if err != nil || len(raw) > 8192 {
 		return invalid()
 	}
+	if strictJSON {
+		if err := jsonstrict.RejectDuplicateFields(raw); err != nil {
+			return invalid()
+		}
+	}
+	var values map[string]*string
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if err := decoder.Decode(&headers); err != nil || headers == nil || len(headers) > 16 {
+	if err := decoder.Decode(&values); err != nil || values == nil || len(values) > 16 {
 		return invalid()
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return invalid()
+	}
+	for name, value := range values {
+		if value == nil {
+			if strictJSON {
+				return invalid()
+			}
+			headers[name] = ""
+		} else {
+			headers[name] = *value
+		}
 	}
 	canonical := make(map[string]string, len(headers))
 	for key, value := range headers {

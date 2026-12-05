@@ -45,6 +45,7 @@ func clearEnv() {
 		"AI_API_EMBEDDING_MAX_BATCH_ITEMS",
 		// Knowledge-pipeline knobs
 		"AI_VERIFIER_API_URL",
+		"AI_VERIFIER_HEADERS_FILE",
 		"AI_VERIFIER_API_KEY",
 		"AI_VERIFIER_MODEL",
 		"AI_REMEMBER_MODEL",
