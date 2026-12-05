@@ -45,7 +45,10 @@ python3 -m venv "$OUTPUT/client"
 WHEEL="$(find "$OUTPUT/artifacts/dist" -name '*.whl' -print -quit)"
 case "${1:-python_client}" in
   google_adk_memory) "$OUTPUT/client/bin/python" -m pip install "${WHEEL}[adk]" ;;
-  langchain_retriever) "$OUTPUT/client/bin/python" -m pip install "${WHEEL}[langchain]" ;;
+  langchain_retriever)
+    "$OUTPUT/client/bin/python" -m pip install "${WHEEL}[langchain]" 'langchain>=1.5.2,<2'
+    "$OUTPUT/client/bin/python" -m pip check
+    ;;
   python_client) "$OUTPUT/client/bin/python" -m pip install "$WHEEL" ;;
   *) printf 'Unknown Python E2E scenario\n' >&2; exit 2 ;;
 esac
