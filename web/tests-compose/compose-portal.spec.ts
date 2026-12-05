@@ -463,6 +463,16 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   expect(new URL(page.url()).searchParams.get("team_id")).toBeTruthy();
   const rename = page.getByLabel(`Credential name ${manager.credential.name}`, { exact: true });
   await rename.fill("Keep unfinished Control rename");
+  if (test.info().project.name === "chromium") {
+    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
+    await filter.fill(`  ${manager.credential.name.toUpperCase()}  `);
+    await expect(rename).toBeVisible();
+    await expect(page.getByLabel(`Credential name ${member.credential.name}`, { exact: true })).toBeHidden();
+    await filter.fill("no matching credential inventory marker");
+    await expect(page.getByText("No matching credentials", { exact: true })).toBeVisible();
+    await filter.clear();
+    await expect(rename).toHaveValue("Keep unfinished Control rename");
+  }
   const rotate = page.getByRole("button", { name: `Regenerate API key for credential ${member.credential.name}`, exact: true });
   await rotate.click();
   await confirmAction(page, "Cancel");
@@ -472,6 +482,12 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await confirmAction(page, "Regenerate API key");
   await reloaded;
   await expect(rename).toHaveValue("Keep unfinished Control rename");
+  if (test.info().project.name === "chromium") {
+    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
+    await filter.fill("no matching credential inventory marker");
+    await expect(page.getByLabel("Generated API key", { exact: true })).toBeVisible();
+    await filter.clear();
+  }
   await rename.fill(manager.credential.name);
   await navigate(page, "Settings");
   await page.getByRole("tab", { name: "General", exact: true }).focus();
@@ -505,10 +521,26 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await navigate(page, "Team");
   const memberName = page.getByLabel(`Credential name ${member.credential.name}`, { exact: true });
   await memberName.fill("Keep unfinished Knowledge rename");
+  if (test.info().project.name === "chromium") {
+    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
+    await filter.fill(`  ${member.credential.name.toUpperCase()}  `);
+    await expect(memberName).toBeVisible();
+    await expect(page.getByLabel(`Credential name ${manager.credential.name}`, { exact: true })).toBeHidden();
+    await filter.fill("no matching credential inventory marker");
+    await expect(page.getByText("No matching credentials", { exact: true })).toBeVisible();
+    await filter.clear();
+    await expect(memberName).toHaveValue("Keep unfinished Knowledge rename");
+    await filter.fill(member.credential.name);
+  }
   const refreshed = page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === "/ui/api/team/credentials");
   await page.getByRole("button", { name: "Refresh credentials", exact: true }).click();
   await refreshed;
   await expect(memberName).toHaveValue("Keep unfinished Knowledge rename");
+  if (test.info().project.name === "chromium") {
+    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
+    await expect(filter).toHaveValue(member.credential.name);
+    await filter.clear();
+  }
   await expectPageContained(page);
 });
 
