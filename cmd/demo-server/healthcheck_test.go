@@ -51,6 +51,8 @@ func TestHealthcheckExecutable(t *testing.T) {
 
 	var requests atomic.Int32
 	var status atomic.Int32
+	var delay atomic.Int64
+	var stalled atomic.Bool
 	status.Store(http.StatusOK)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -60,6 +62,19 @@ func TestHealthcheckExecutable(t *testing.T) {
 		if r.URL.Path != "/health" {
 			t.Errorf("unexpected healthcheck path: %s", r.URL.Path)
 		}
+		if stalled.Load() {
+			<-r.Context().Done()
+			return
+		}
+		if wait := time.Duration(delay.Load()); wait > 0 {
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.Header().Set("Location", "/redirected")
 		w.WriteHeader(int(status.Load()))
 	}))
@@ -68,7 +83,7 @@ func TestHealthcheckExecutable(t *testing.T) {
 	require.NoError(t, err)
 	probe := func(address string, succeeds bool) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, binary, argv[1:]...)
 		command.Env = []string{"HTTP_ADDR=" + address, "HTTP_PROXY=" + server.URL, "http_proxy=" + server.URL}
@@ -100,6 +115,15 @@ func TestHealthcheckExecutable(t *testing.T) {
 		probe(":"+port, false)
 	}
 	require.EqualValues(t, 6, requests.Load(), "redirects must not be followed")
+	status.Store(http.StatusOK)
+	delay.Store(int64(4 * time.Second))
+	probe(":"+port, true)
+	delay.Store(0)
+	stalled.Store(true)
+	started := time.Now()
+	probe(":"+port, false)
+	require.GreaterOrEqual(t, time.Since(started), 5*time.Second, "a stalled response must use the full client timeout")
+	require.EqualValues(t, 8, requests.Load())
 	server.Close()
 	probe(":"+port, false)
 }
