@@ -33,6 +33,12 @@ type Tool struct {
 	Visibility     string
 	Invoke         ToolInvoker
 	Available      func(context.Context) bool
+	readOnly       bool
+}
+
+// ReadOnlyHint reports the canonical binding's advisory discovery metadata.
+func (t Tool) ReadOnlyHint() bool {
+	return t.readOnly
 }
 
 // Registry holds a set of Tools and answers register/list/get queries.
@@ -53,6 +59,10 @@ var _ Registry = (*inMemoryRegistry)(nil)
 
 // New returns an empty in-memory Registry.
 func New() Registry {
+	return newRegistry()
+}
+
+func newRegistry() *inMemoryRegistry {
 	return &inMemoryRegistry{
 		tools: make(map[string]Tool),
 	}
@@ -61,6 +71,12 @@ func New() Registry {
 // Register stores the tool. Returns an error when a tool with the same Name is
 // already registered or when the Name is empty.
 func (r *inMemoryRegistry) Register(tool Tool) error {
+	// Custom registration cannot retain trust from a copied canonical binding.
+	tool.readOnly = false
+	return r.register(tool)
+}
+
+func (r *inMemoryRegistry) register(tool Tool) error {
 	if tool.Name == "" {
 		return fmt.Errorf("registry: tool name must not be empty")
 	}
