@@ -88,7 +88,7 @@ Set these values in `.env`:
 | --- | --- |
 | `POSTGRES_PASSWORD` | Password for the local PostgreSQL instance |
 | `CONTROL_PORTAL_TOKEN` | Private control-portal access token |
-| `AI_API_KEY` | Model-provider credential |
+| `AI_API_KEY` or `AI_API_KEY_FILE` | Model-provider credential or mounted credential file |
 | `AI_VERIFIER_MODEL` | Chat model used to assess Evidence |
 
 The example supplies OpenAI embedding defaults. For other providers, change the
