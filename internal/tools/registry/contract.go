@@ -20,20 +20,19 @@ const (
 )
 
 var contractToolNames = []string{
-	ToolListEvidence,
 	ToolRemember,
 	ToolIngestSession,
 	ToolRetractEvidence,
 	ToolRecallMemory,
 	ToolTraceMemory,
 	ToolSubmitRecallSessionFeedback,
+	ToolListEvidence,
 }
 
 // ContractTools returns the frozen contract tool contract catalog. The returned
 // tools are metadata only until the memory feature gate wires real invokers.
 func ContractTools() []Tool {
 	return []Tool{
-		contractTool(ToolListEvidence, contractToolDescription(ToolListEvidence), []string{"read"}, inventoryInputSchema(), inventoryOutputSchema()),
 		contractTool(
 			ToolRemember,
 			contractToolDescription(ToolRemember),
@@ -70,6 +69,7 @@ func ContractTools() []Tool {
 			recallFeedbackInputSchema(),
 			recallFeedbackOutputSchema(),
 		),
+		contractTool(ToolListEvidence, contractToolDescription(ToolListEvidence), []string{"read"}, inventoryInputSchema(), inventoryOutputSchema()),
 	}
 }
 
