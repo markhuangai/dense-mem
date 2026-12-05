@@ -67,6 +67,55 @@ Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-
 
 The CLI commands were checked against the help output of Claude Code 2.1.331 and Codex 0.172.0; connector menus and OAuth handling are host behavior. A host configured with a static `Authorization` header keeps using that key and does not start browser sign-in. The examples below use the static-header form, which remains supported.
 
+## OpenClaw: Two Trusted Agents
+
+For OpenClaw `2026.12.2`, merge this fragment into your existing configuration for two mutually trusted agents, `research` and `clinic`. Supply the scoped team URL copied from Dense-Mem **Connect** as `DENSE_MEM_MCP_URL`, and two separately created API credentials through the gateway's private environment. Do not reuse one credential under two aliases: that reuses the same Dense-Mem private space.
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "researchmem": {
+        "transport": "streamable-http",
+        "url": "${DENSE_MEM_MCP_URL}",
+        "headers": { "Authorization": "Bearer ${DENSE_MEM_RESEARCH_API_KEY}" },
+        "requestTimeoutMs": 240000
+      },
+      "clinicmem": {
+        "transport": "streamable-http",
+        "url": "${DENSE_MEM_MCP_URL}",
+        "headers": { "Authorization": "Bearer ${DENSE_MEM_CLINIC_API_KEY}" },
+        "requestTimeoutMs": 240000
+      }
+    }
+  },
+  "agents": {
+    "ownership": "explicit",
+    "entries": {
+      "research": { "tools": { "deny": ["clinicmem__*"] } },
+      "clinic": { "tools": { "deny": ["researchmem__*"] } }
+    }
+  }
+}
+```
+
+Append these denials to any existing agent deny lists. The fragment adds no allowlist and preserves unrelated tool exposure; earlier global, provider, sandbox, and session restrictions still apply. OpenClaw names tools `<server>__<tool>`, so `research` may use `researchmem__recall_memory` while its sibling namespace is denied. No plugin or memory-slot replacement is needed.
+
+To opt another agent out of these Dense-Mem connections, add `"tools": { "deny": ["researchmem__*", "clinicmem__*"] }` to that agent's `agents.entries.<id>` entry. An entry without these restrictions inherits its normal tool policies and may see both globally configured aliases. Adding an agent does not automatically exclude either connection. The roster sets `agents.ownership` to `explicit`; select the intended agent through an explicit binding or agent target rather than relying on the first entry.
+
+These rules control host tool exposure. Dense-Mem authenticates each call with that connection's credential; aliases, agent names, and `user_id` do not establish server ownership. For private writes, explicitly set `target_space` to `private`. Separate credentials have separate private spaces, while authorized same-team shared Evidence intentionally remains readable. A gateway process and its operators remain one trust boundary; use isolated deployments for untrusted agents and separate Dense-Mem teams where team-shared memory must also be separated.
+
+With the gateway stopped, check each saved connection:
+
+```bash
+openclaw mcp doctor researchmem --probe
+openclaw mcp doctor clinicmem --probe
+```
+
+These commands validate configuration and connect/list server capabilities; they do not prove agent-level policy or Dense-Mem isolation. In explicitly selected `research` and `clinic` sessions, verify each agent can call its own alias and cannot call the sibling alias; verify an opted-out agent cannot call either. Inspect terminal outcomes rather than treating discovery or progress as a completed write. This host check does not establish server-side RLS enforcement.
+
+The version-specific sources are OpenClaw [transport configuration](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/cli/mcp/transports.md), [agent entries](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/gateway/config-agents/entries-and-multi-agent.md), and [tool policy](https://github.com/openclaw/openclaw/blob/8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7/docs/tools/multi-agent-sandbox-tools.md). Dense-Mem's accepted [credential/private-space contract](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/adr/0011-explicit-memory-destinations.md) and [authenticated MCP resources](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/adr/0024-builtin-mcp-oauth-authorization-server.md) govern server identity. Check your installed host and deployed Dense-Mem revision; these source references do not establish deployed availability.
+
 ## Claude Code
 
 The installed Claude CLI exposes the HTTP transport/header form:
@@ -78,6 +127,48 @@ claude mcp add --transport http dense-mem   "http://127.0.0.1:8080/teams/$DENSE_
 Set `DENSE_MEM_TEAM_ID` to the full UUID shown in `/ui`. Run
 `claude mcp add --help` on the installed version before scripting the command
 across machines.
+
+## OpenCode V2
+
+For OpenCode `v2.4.4`, merge this native MCP configuration into your project's `opencode.jsonc`. To use it across projects, put it in `~/.config/opencode/opencode.jsonc` instead. A project entry with the same server name replaces the entire global server object, so retain all connection fields when overriding it. No plugin is required.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "densemem": {
+        "type": "remote",
+        "url": "{env:DENSE_MEM_MCP_URL}",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:DENSE_MEM_API_KEY}"
+        }
+      }
+    }
+  }
+}
+```
+
+Supply `DENSE_MEM_MCP_URL` as the team-scoped URL copied from **Connect**, and make `DENSE_MEM_API_KEY` available privately to the OpenCode process. Keep the literal `{env:NAME}` references in JSON; `$NAME` is not substituted there. An unset variable becomes an empty string. `oauth: false` selects this static bearer setup. The default execution timeout already accommodates Dense-Mem's bounded calls.
+
+Run from the configured project:
+
+```bash
+opencode mcp list
+```
+
+A successful connection is listed as:
+
+```text
+✓ densemem  connected
+```
+
+On a fresh project, if the first command prints `No MCP servers configured`, rerun it once after startup; if that persists, check the project directory and configuration location.
+
+For `failed: ...`, check the effective project/global entry, URL, environment, and credential access privately; do not treat a listed but failed server as connected or share raw diagnostics containing secrets. Use `/mcps` to inspect/reconnect the server after correcting configuration. Connection status does not establish a completed memory operation; continue with [Verify The Connection](#verify-the-connection).
+
+This syntax follows the version-pinned OpenCode [MCP guide](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/services/site/src/docs/content/mcp-servers.mdx), [configuration locations](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/services/site/src/docs/content/config.mdx), and [status command](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/packages/cli/src/commands/handlers/mcp/list.ts). Dense-Mem's [Streamable HTTP implementation](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/mcp/sdk_server.go) is the server contract; verify your installed host and deployed image rather than inferring availability from source.
 
 ## Codex
 
@@ -103,6 +194,70 @@ processing limits.
 
 The version-sensitive source is the
 [official Codex MCP documentation](https://developers.openai.com/codex/mcp).
+
+## Node.js With The Official TypeScript SDK
+
+Use Node.js 20 or newer in a separate directory. This example uses the official SDK's pinned 1.x API. Install it, save the module below as `recall.mjs`, then run it:
+
+```bash
+npm install --save-exact @modelcontextprotocol/sdk@1.32.2
+node recall.mjs
+```
+
+Before running, supply `DENSE_MEM_MCP_URL` (the team URL from **Connect**) and `DENSE_MEM_API_KEY` through your private process environment or secret manager. Keep the key out of URLs, source files, and shell history.
+
+```javascript
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const client = new Client({ name: "dense-mem-recall-example", version: "1.0.0" });
+const options = { timeout: 240_000, maxTotalTimeout: 240_000 };
+let stage = "configuration";
+try {
+  const endpoint = process.env.DENSE_MEM_MCP_URL;
+  const key = process.env.DENSE_MEM_API_KEY;
+  if (!endpoint || !key) throw new Error();
+  const url = new URL(endpoint);
+  if (url.username || url.password || url.search || url.hash) throw new Error();
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: `Bearer ${key}` } },
+  });
+  stage = "connection";
+  await client.connect(transport, options);
+  stage = "discovery";
+  const catalog = await client.listTools({}, options);
+  const recall = catalog.tools.find((tool) => tool.name === "recall_memory");
+  if (!recall?.outputSchema) throw new Error();
+  stage = "recall";
+  const reply = await client.callTool({
+    name: "recall_memory",
+    arguments: { query: "Which database does this project use?", limit: 3 },
+  }, undefined, options);
+  stage = "result validation";
+  const data = reply.structuredContent;
+  if (reply.isError || !data) throw new Error();
+  if (data.degradations.some((item) => item.required_failure)) throw new Error();
+  console.log(`Recall returned ${data.results.length} result(s).`);
+  if (data.degradations.length) {
+    const optional = data.degradations.filter((item) => item.optional).length;
+    console.warn(`Recall degraded: ${data.degradations.length} limitation(s), ${optional} optional; results may be incomplete.`);
+  }
+} catch {
+  console.error(`Recall failed during ${stage}; check configuration, access, and server diagnostics privately.`);
+  process.exitCode = 1;
+} finally {
+  try {
+    await client.close();
+  } catch {
+    console.error("MCP client cleanup failed.");
+    process.exitCode = 1;
+  }
+}
+```
+
+After discovery, the SDK validates structured results against the advertised output schema. This example makes one read-only call and prints counts rather than memory, credentials, or raw errors. Empty results with degradation are incomplete information, not proof that no memory exists. The client does not retry or write memory. The 240-second request ceiling includes transport headroom and does not extend server processing limits.
+
+The example follows the exported [MCP output schema](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract_schemas.go) and [Recall adapter](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract_outputs.go) at application revision `ecb645f65f46`. Verify discovery against your deployed image; source contracts do not establish availability in an older release.
 
 ## Remember Progress
 
