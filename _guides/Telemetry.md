@@ -85,6 +85,21 @@ Remember progress uses the process logger and configured level policy. [MCP Clie
 
 Collect the complete server console operation window, including `remember_request_payload` and `ai_exchange_payload` at DEBUG. Reconstruct protected chunks by exchange/direction and verify counts/hashes. Required provider bodies are console-only and remain available with optional telemetry disabled; the control log summary alone cannot prove complete capture. Use existing phase, processing-failure and invocation events for cause, retry eligibility, canonical attempt, request hash and final outcome. Initial security rejection remains content-free.
 
+Assessment and embedding HTTP response records can include `provider_request_id` in builds containing [application revision 1df2bd29](https://github.com/markhuangai/dense-mem/blob/1df2bd292c9ab5848266a436eae945d1fd5fb83f/internal/observability/diagnostic_http.go). This optional field comes from one safe `X-Request-Id` response header, bounded to 128 ASCII bytes. Missing, ambiguous, unsafe, or credential-bearing values are omitted. Capture uses the existing DEBUG console events at DEBUG or TRACE, including with optional telemetry disabled.
+
+For provider support, set `LOCAL_ID` to the trusted Dense-Mem `invocation_id` or `exchange_id` for the failed call. Select its failed HTTP responses from the retained JSONL server console window:
+
+~~~bash
+jq -c --arg id "$LOCAL_ID" '
+  select(.msg == "ai_exchange_payload" and .direction == "response"
+    and (.status_code // 0) >= 400
+    and (.invocation_id == $id or .exchange_id == $id))
+  | {invocation_id, exchange_id, status_code, provider_request_id}
+' server-console.jsonl
+~~~
+
+Give provider support the `provider_request_id` when present. Dense-Mem's `invocation_id` and `exchange_id` identify the local call and HTTP exchange. A `null` provider ID in this selection means the field was absent from the log record. The selection prints correlation fields, HTTP status, and the upstream ID only.
+
 ### MCP OAuth Diagnostics
 
 Release v2.9.2 introduces these records; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each built-in OAuth step logs `correlation_id`, `stage`, and `reason_code`, with `team_id`, `grant_id`, and `oauth_client_id` when known. INFO is enough to identify every failure; DEBUG and TRACE add timings and decision details. Logs never contain raw team keys, codes, verifiers, `dmoa_`/`dmor_` tokens, client secrets, or browser cookies.
