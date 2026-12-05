@@ -81,3 +81,17 @@ Feature PRs target `main`. Link an affected documentation PR targeting
 `gh-pages`, or explain why the site needs no update. Update file-specific
 instructions in their owning directory guide. See the
 [documentation delivery policy](../.github/workflows/README.md#publish-documentation).
+
+### Native-width embedding transport regression
+
+The registered `synchronous_write_telemetry_disabled` production scenario also
+sets `AI_API_EMBEDDING_OMIT_DIMENSIONS=true`. Its existing provider fixture rejects
+any received `dimensions` member and forwards successful requests to the configured
+real embedding upstream. The discovered `embedding_native_dimensions` case proves
+MCP Remember, usable Recall with a successful query embedding observed by input
+hash, and wrong-width rejection with zero canonical publication. It also checks
+the protected operator attempt retains the omitted field, HTTP status, and actual
+rejected response width. The ordinary `synchronous_write` scenario retains explicit dimensions.
+Both `scripts/e2e.sh synchronous_write_telemetry_disabled` and the Development E2E
+workflow's `synchronous_write_telemetry_disabled` selection run this case through
+the host controller. Hosted receipts must identify the source and image digest.

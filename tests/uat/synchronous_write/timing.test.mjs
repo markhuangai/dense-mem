@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -141,6 +142,8 @@ test("embedding timing retains real upstream failure status without upstream con
   const event = state.embedding_timing.events.at(-1);
   assert.equal(event.status, 429);
   assert.equal(event.item_count, 1);
+  assert.equal(event.dimensions_present, true);
+  assert.equal(event.input_sha256, createHash("sha256").update(JSON.stringify(["Atlas uses PostgreSQL."])).digest("hex"));
   assert.ok(event.elapsed_ms >= 0);
   assert.doesNotMatch(JSON.stringify(event), /synthetic-upstream-secret|Atlas uses/);
 });
