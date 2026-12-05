@@ -1,11 +1,12 @@
 ---
+source_revision: 0b877c093f764b939721dda01abbcf8d32c4a309
 slug: "rehearsal"
 area: "assistants"
 order: 1
 title: "Where’s band practice?"
 summary: "A saved message helps a bandmate answer a question and check the source."
 references: [["Using Dense-Mem", "/Using-Dense-Mem/"], ["Trace contract", "/Technical-Reference/#trace_memory"]]
-covers: ["remember", "recall_memory", "trace_memory"]
+covers: ["remember", "recall_memory", "list_evidence", "trace_memory"]
 frames:
   - id: save
     title: "Save the note"
@@ -48,6 +49,21 @@ frames:
       room: "“Practice” and “rehearse” describe the same activity. Dense-Mem can find related wording by meaning."
     fields: ["question", "selected-quote", "recall-id"]
     diagram: "compare"
+  - id: browse
+    title: "Browse the band’s saved notes"
+    behavior: "Sam asks what is currently saved for the band, without a search question."
+    mechanics: "When authenticated discovery lists list_evidence, the assistant selects team_shared and pages through exact short previews in UUID order, passing next_cursor as cursor until next_cursor is absent. Each page checks current access and membership again."
+    story:
+      - ["question", "Sam asks", "What notes are saved for the band?", ""]
+      - ["room", "Current saved passage", "$room", "result"]
+      - ["gear", "Current saved passage", "$gear", "result"]
+    flow:
+      - ["space", "list_evidence · space", "team_shared", "gate"]
+      - ["room", "Bounded exact preview", "$room", "result"]
+      - ["gear", "Bounded exact preview", "$gear", "result"]
+    flow_notes:
+      room: "A returned Evidence ID can be traced for full text and provenance. Browsing returns current entries, without search ranking or a snapshot across pages."
+    fields: ["browse-shared"]
   - id: show-source
     title: "Show the original"
     behavior: "Sam checks the answer against Maya’s original note."
@@ -59,8 +75,8 @@ frames:
       - ["room", "Returned passage", "$room", ""]
       - ["note", "Original message · source span", "$note", "highlight"]
     fields: ["trace-id", "source-item", "end-offset"]
-sources: [["Exact split and offsets", "internal/knowledge/contract/partition.go#L45"], ["Tool input schemas", "internal/tools/registry/contract_schemas.go#L18"]]
-tools: ["remember", "recall_memory", "trace_memory"]
+sources: [["Current Evidence browsing", "internal/recall/README.md#L9"], ["Exact split and offsets", "internal/knowledge/contract/partition.go#L45"], ["Tool input schemas", "internal/tools/registry/contract_schemas.go#L18"]]
+tools: ["remember", "recall_memory", "list_evidence", "trace_memory"]
 variant:
   id: private
   label: "Try saving privately"
@@ -93,6 +109,18 @@ variant:
         - ["question", "Sam’s search", "Only Sam’s permitted spaces", "gate"]
         - ["reply", "From this note", "No result", "result"]
       fields: ["question", "destination-private"]
+    browse:
+      behavior: "Maya browses the notes saved just for her. Sam cannot browse Maya’s private collection."
+      mechanics: "The assistant selects private. Authentication resolves Maya’s own space; the cursor grants no access. The same continuation and fresh authorization rules apply."
+      story:
+        - ["question", "Maya asks", "What notes have I saved?", ""]
+        - ["room", "Maya’s current saved passage", "$room", "result"]
+        - ["gear", "Maya’s current saved passage", "$gear", "result"]
+      flow:
+        - ["space", "list_evidence · space", "private", "gate"]
+        - ["room", "Bounded exact preview", "$room", "result"]
+        - ["gear", "Bounded exact preview", "$gear", "result"]
+      fields: ["browse-private"]
     show-source:
       behavior: "Maya can still find the exact note from her own account."
       mechanics: "Maya can retrieve and trace the private passage through an authorized request in her own space."
