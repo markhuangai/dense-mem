@@ -405,10 +405,7 @@ func RunActiveServer(
 
 	// Reserve every listener before starting application work. A bind failure
 	// leaves no worker running and closes any listener already reserved.
-	httpAddr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
-	if httpAddr == "" {
-		httpAddr = config.DefaultHTTPAddr
-	}
+	httpAddr := PublicHTTPAddress()
 	if err := processCtx.Err(); err != nil {
 		return err
 	}
@@ -650,6 +647,13 @@ func RunActiveServer(
 	}
 	workerCancel()
 	return runErr
+}
+
+func PublicHTTPAddress() string {
+	if addr := strings.TrimSpace(os.Getenv("HTTP_ADDR")); addr != "" {
+		return addr
+	}
+	return config.DefaultHTTPAddr
 }
 
 func closeOptionalListener(listener net.Listener) error {
