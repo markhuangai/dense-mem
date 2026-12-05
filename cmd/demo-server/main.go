@@ -21,6 +21,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := checkHealth(); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	processCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serverapp.RunFromEnvironment(processCtx, demoRuntimeOptions()); err != nil {
