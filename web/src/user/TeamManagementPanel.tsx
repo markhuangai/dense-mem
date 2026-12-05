@@ -11,7 +11,11 @@ import { isAbortError } from "../http";
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { CredentialPermissionCheckboxes, normalizeCredentialScopes } from "../credentialPermissions";
 
-export function TeamManagementPanel({
+export function TeamManagementPanel(props: Parameters<typeof TeamManagementInventory>[0]) {
+  return <TeamManagementInventory key={props.session.team.id} {...props} />;
+}
+
+function TeamManagementInventory({
   api,
   session,
   onTeamUpdated,
@@ -28,7 +32,10 @@ export function TeamManagementPanel({
   const [teamName, setTeamName] = useState(session.team.name);
   const [teamDescription, setTeamDescription] = useState(session.team.description ?? "");
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [nameFilter, setNameFilter] = useState("");
+  const nameQuery = nameFilter.trim().toLowerCase();
+  const matchingIDs = new Set(credentials.filter((credential) => credential.name.toLowerCase().includes(nameQuery)).map((credential) => credential.id));
   const [createdCredential, setCreatedCredential] = useState<CreatedCredential | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -221,10 +228,15 @@ export function TeamManagementPanel({
             await loadCredentials();
           }}
         />
+        <FieldRow label="Filter credential names" htmlFor="credential-name-filter">
+          <Input id="credential-name-filter" type="search" value={nameFilter} onChange={(event) => setNameFilter(event.target.value)} />
+        </FieldRow>
+        {total !== null && nameQuery && <p>{matchingIDs.size} of {total} credentials shown</p>}
         {loading && <LoadingState label="Loading credentials" />}
-        <div className="min-w-0" aria-busy={loading} inert={loading} hidden={loading && credentials.length === 0}>
+        <div className="min-w-0" aria-busy={loading} inert={loading} hidden={total === null}>
           <ManagedCredentialTable
             credentials={credentials}
+            matchingIDs={matchingIDs}
             savingCredentialId={savingCredentialId}
             savingScopesCredentialId={savingScopesCredentialId}
             rotatingCredentialId={rotatingCredentialId}
@@ -310,6 +322,7 @@ function ManagedCredentialCreateForm({
 
 function ManagedCredentialTable({
   credentials,
+  matchingIDs,
   savingCredentialId,
   savingScopesCredentialId,
   rotatingCredentialId,
@@ -319,6 +332,7 @@ function ManagedCredentialTable({
   onRotate,
   onDelete,
 }: {
+  matchingIDs: Set<string>;
   credentials: UserCredential[];
   savingCredentialId: string;
   savingScopesCredentialId: string;
@@ -334,41 +348,46 @@ function ManagedCredentialTable({
   }
 
   return (
-    <div className="table-wrap">
-      <Table className="data-table key-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Key</TableHead>
-            <TableHead>Permission</TableHead>
-            <TableHead>Role</TableHead>
-            <TableHead>Last used</TableHead>
-            <TableHead className="actions-cell">Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {credentials.map((credential) => (
-            <ManagedCredentialRow
-              key={credential.id}
-              credential={credential}
-              saving={savingCredentialId === credential.id}
-              savingScopes={savingScopesCredentialId === credential.id}
-              rotating={rotatingCredentialId === credential.id}
-              deleting={deletingCredentialId === credential.id}
-              onRename={onRename}
-              onScopesChange={onScopesChange}
-              onRotate={onRotate}
-              onDelete={onDelete}
-            />
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+    <>
+      {matchingIDs.size === 0 && <div className="table-placeholder">No matching credentials</div>}
+      <div className="table-wrap" hidden={matchingIDs.size === 0}>
+        <Table className="data-table key-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Key</TableHead>
+              <TableHead>Permission</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead className="actions-cell">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {credentials.map((credential) => (
+              <ManagedCredentialRow
+                key={credential.id}
+                credential={credential}
+                hidden={!matchingIDs.has(credential.id)}
+                saving={savingCredentialId === credential.id}
+                savingScopes={savingScopesCredentialId === credential.id}
+                rotating={rotatingCredentialId === credential.id}
+                deleting={deletingCredentialId === credential.id}
+                onRename={onRename}
+                onScopesChange={onScopesChange}
+                onRotate={onRotate}
+                onDelete={onDelete}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </>
   );
 }
 
 function ManagedCredentialRow({
   credential,
+  hidden,
   saving,
   savingScopes,
   rotating,
@@ -378,6 +397,7 @@ function ManagedCredentialRow({
   onRotate,
   onDelete,
 }: {
+  hidden: boolean;
   credential: UserCredential;
   saving: boolean;
   savingScopes: boolean;
@@ -400,7 +420,7 @@ function ManagedCredentialRow({
   }, [credential.id, credential.name]);
 
   return (
-    <TableRow>
+    <TableRow hidden={hidden} inert={hidden}>
       <TableCell>
         <div className="credential-name-cell">
           <Input
