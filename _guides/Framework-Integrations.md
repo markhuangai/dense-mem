@@ -26,6 +26,39 @@ tools = await client.list_tools()
 
 `endpoint` is the authenticated team MCP URL copied from the portal. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
 
+The pinned [Python source](https://github.com/markhuangai/dense-mem/blob/53029344dc7d2a8c7d4e6f6d55e729d8a51428e1/packages/python/README.md) supports Cloudflare Access Service Auth. Use this revision until your installed release includes `CloudflareAccess`. Publishing this guide does not publish a containing wheel.
+
+```bash
+python -m pip install 'densemem @ git+https://github.com/markhuangai/dense-mem.git@53029344dc7d2a8c7d4e6f6d55e729d8a51428e1#subdirectory=packages/python'
+```
+
+Set the endpoint and three credentials through operator-provided environment values, then run this discovery example as a Python script:
+
+```python
+import asyncio
+import os
+
+from densemem import CloudflareAccess, DenseMemClient
+
+
+async def main():
+    client = DenseMemClient(
+        os.environ["DENSEMEM_ENDPOINT"],
+        token=os.environ["DENSEMEM_API_KEY"],
+        cloudflare_access=CloudflareAccess(
+            client_id=os.environ["CF_ACCESS_CLIENT_ID"],
+            client_secret=os.environ["CF_ACCESS_CLIENT_SECRET"],
+        ),
+    )
+    tools = await client.list_tools()
+    print(len(tools.tools))
+
+
+asyncio.run(main())
+```
+
+Cloudflare validates `CF-Access-Client-Id` and `CF-Access-Client-Secret` at the edge. The Dense-Mem bearer selects the authenticated caller and private space. Keep distinct caller credentials through the existing `token` or per-user provider. The same `cloudflare_access` keyword works with `SyncDenseMemClient`, `DenseMemMemoryService`, and `DenseMemRetriever`, including their credential providers. After replacing the static Access service token, construct a new client or adapter with the new pair.
+
 | Interface | Behavior |
 | --- | --- |
 | `DenseMemClient` | Async initialize, list_tools, remember, ingest_session, recall_memory, and trace_memory. |
