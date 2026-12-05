@@ -238,6 +238,12 @@ Configure the model's full request context, including response headroom. Topic-v
 | `SSE_HEARTBEAT_SECONDS`, `SSE_MAX_DURATION_SECONDS` | `30`, `300`. |
 | `SSE_MAX_CONCURRENT_STREAMS` | `10`. |
 
+During an authenticated MCP POST event stream, a quiet tool call sends an SSE comment (`:` followed by a blank line) at the positive `SSE_HEARTBEAT_SECONDS` interval, even without a progress token. The comment keeps the connection active without reporting a processing stage or acknowledging success. Read the single terminal result or error for the outcome.
+
+Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `SSE_MAX_DURATION_SECONDS` and proxy overall request limits still apply.
+
+Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/config/config.go#L490-L491), [production composition](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/cmd/internal/serverapp/transport_composition.go#L94-L105), [POST transport](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/sse/lifecycle.go#L156-L179) at application revision `f2e5e26a9992`.
+
 Multiple instances require shared coordination. Redis failure cannot silently switch a distributed deployment to independent process counters. Deployment procedures are in [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}).
 
 ## Runtime SSO, OAuth, And Private Memory
