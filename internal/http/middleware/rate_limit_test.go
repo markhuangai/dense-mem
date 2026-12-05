@@ -6,7 +6,9 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -253,4 +255,54 @@ func TestRateLimitMiddleware_EdgeBranches(t *testing.T) {
 		assert.Equal(t, "0", rec.Header().Get("Retry-After"))
 		assert.Equal(t, 100, limiter.lastLimit)
 	})
+}
+
+func TestRateLimitMiddlewareRetryAfterRounding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		want    string
+	}{
+		{"fractional", 49200 * time.Millisecond, "11"},
+		{"subsecond", 59800 * time.Millisecond, "1"},
+		{"exact", 50 * time.Second, "10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(tc.elapsed)
+				e := echo.New()
+				e.HTTPErrorHandler = httperr.ErrorHandler
+				e.Use(RateLimitMiddleware(accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()), &testRateLimitConfig{rateLimitPerMinute: 1}, nil))
+				e.POST("/mcp", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
+				e.POST("/other", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
+				e.POST("/busy", func(c *echo.Context) error { return httperr.New(httperr.RATE_LIMITED, "independent concurrency limit") })
+				principal := &Principal{OwnerID: uuid.New(), CredentialID: testUUIDPtr(uuid.New())}
+				for i := 0; i < 2; i++ {
+					req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+					req = req.WithContext(SetPrincipalForTest(req.Context(), principal))
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, req)
+					assert.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
+					assert.Equal(t, "0", rec.Header().Get("X-RateLimit-Remaining"))
+					assert.Equal(t, strconv.FormatInt(time.Now().Truncate(time.Minute).Add(time.Minute).Unix(), 10), rec.Header().Get("X-RateLimit-Reset"))
+					if i == 0 {
+						assert.Equal(t, http.StatusOK, rec.Code)
+						assert.Empty(t, rec.Header().Get("Retry-After"))
+					} else {
+						assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+						assert.Equal(t, tc.want, rec.Header().Get("Retry-After"))
+						assert.Contains(t, rec.Body.String(), "RATE_LIMITED")
+					}
+				}
+				for path, status := range map[string]int{"/other": http.StatusOK, "/busy": http.StatusTooManyRequests} {
+					req := httptest.NewRequest(http.MethodPost, path, nil)
+					req = req.WithContext(SetPrincipalForTest(req.Context(), principal))
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, req)
+					assert.Equal(t, status, rec.Code)
+					assert.Empty(t, rec.Header().Get("Retry-After"))
+				}
+			})
+		})
+	}
 }
