@@ -32,8 +32,8 @@ page owns setting meanings and bounds, including optional typed decisions.
 For mounted credentials, use the matching `AI_API_KEY_FILE`,
 `AI_VERIFIER_API_KEY_FILE`, or `AI_DECISION_API_KEY_FILE` instead of its direct
 value. Each file holds one nonempty credential, up to 8192 bytes, with an
-optional final LF or CRLF and no surrounding whitespace. Restart the process
-after rotating a file. An explicit verifier URL needs its own credential;
+optional final LF or CRLF and no surrounding whitespace. Each process reads
+the file once at startup. An explicit verifier URL needs its own credential;
 decisions never inherit another role's key. Disabled decisions ignore their file.
 
 Copy this override to `examples/docker-compose.provider-secret.yml` and replace
@@ -62,7 +62,19 @@ docker compose --env-file .env -f examples/docker-compose.base.yml \
   -f examples/docker-compose.provider-secret.yml up -d
 ```
 
-Use `server` for base/expert and `demo` for demo. Add separately named secrets
+After rotating the host credential file, recreate only the application service
+with the same environment, image pin, and Compose files. Atomic file replacement
+can leave an existing single-file mount attached to the old inode, so starting
+a new process inside that container may still read the old credential. For base:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml up -d --force-recreate --no-deps server
+```
+
+For expert, replace the base file with `examples/docker-compose.expert.yml` and
+keep `server`. For demo, use `examples/docker-compose.demo.yml` and change both
+the override service and the command target to `demo`. Add separately named secrets
 for an explicit verifier or enabled decisions. Conflicting sources or malformed
 files fail startup with the variable name and corrective action.
 

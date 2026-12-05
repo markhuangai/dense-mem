@@ -83,7 +83,7 @@ ${EDITOR:-vi} .env
 | --- | --- |
 | `POSTGRES_PASSWORD` | 本地 PostgreSQL 的密码 |
 | `CONTROL_PORTAL_TOKEN` | 私有控制门户的访问令牌 |
-| `AI_API_KEY` 或 `AI_API_KEY_FILE` | 模型 provider 的凭据或已挂载的凭据文件 |
+| `AI_API_KEY` | 模型 provider 的凭据 |
 | `AI_VERIFIER_MODEL` | 用于评估 Evidence 的聊天模型 |
 
 示例提供 OpenAI embedding 默认配置。使用其他 provider 时，应一起调整 endpoint、

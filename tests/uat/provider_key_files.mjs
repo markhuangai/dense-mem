@@ -74,8 +74,7 @@ export async function verifyProviderKeyFiles(project, sourceID) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     assert(ready, "file-only production server must become ready");
-    const logs = docker(["logs", child]);
-    for (const key of keys) assert(!logs.includes(key), "startup must protect resolved file credentials");
+    assertProviderStartupOutputProtected(["logs", child], keys);
 
     const badPath = "/unmounted/synthetic-private-path";
     const badKey = "synthetic-conflicting-private-key";
@@ -87,7 +86,7 @@ export async function verifyProviderKeyFiles(project, sourceID) {
     assert.match(negative, /^[a-f0-9]{64}$/);
     const rejected = spawnSync("docker", ["start", "--attach", negative],
     { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 });
-    assert.equal(rejected.error, undefined, "negative startup must terminate within the bound");
+    assert(!rejected.error, "negative startup must terminate within the bound");
     const rejectedState = JSON.parse(docker(["inspect", "--format", "{{json .State}}", negative]));
     assert.equal(rejectedState.Running, false);
     assert.notEqual(rejectedState.ExitCode, 0, "conflicting sources must fail startup");
@@ -112,8 +111,17 @@ export async function verifyProviderKeyFiles(project, sourceID) {
   }
 }
 
+export function assertProviderStartupOutputProtected(args, keys, command = "docker") {
+  const logs = providerKeyFileCommand(command, args, true);
+  for (const key of keys) assert(!logs.includes(key), "startup must protect resolved file credentials");
+}
+
+export function providerKeyFileCommand(command, args, includeStderr = false) {
+  const result = spawnSync(command, args, { encoding: "utf8", timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  assert(!result.error && result.status === 0, "provider credential test container operation failed");
+  return includeStderr ? `${result.stdout}\n${result.stderr}` : result.stdout;
+}
+
 function docker(args) {
-  const result = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
-  assert.equal(result.status, 0, "provider credential test container operation failed");
-  return result.stdout;
+  return providerKeyFileCommand("docker", args);
 }
