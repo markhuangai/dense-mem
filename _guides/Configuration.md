@@ -89,6 +89,23 @@ Startup requires a writable primary and rejects unsupported replica/distributed 
 | `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
 | `AI_API_EMBEDDING_MAX_BATCH_ITEMS` | `256` | Texts per upstream HTTP request. |
 
+**Azure OpenAI v1 embeddings (fresh installation).** Provision a `text-embedding-3-small` deployment in Azure first. In your private deployment `.env`, replace these obvious placeholders with your resource, its deployment name, and its securely supplied static resource API key:
+
+```dotenv
+AI_API_URL=https://YOUR-RESOURCE.openai.azure.com/openai/v1
+AI_API_KEY=REPLACE_WITH_YOUR_AZURE_RESOURCE_API_KEY
+AI_API_EMBEDDING_MODEL=YOUR_EMBEDDING_DEPLOYMENT_NAME
+AI_API_EMBEDDING_DIMENSIONS=1536
+```
+
+The deployment name may differ from `text-embedding-3-small`. Dense-Mem appends `/embeddings` and sends `Authorization: Bearer`, the deployment name as `model`, an `input` array, and `dimensions`. Use the v1 base above, without `/embeddings`, `/deployments/...`, or a dated `api-version` query. Microsoft's [v1 API lifecycle](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) and [embeddings REST reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings) document this API-key path; explicit dimensions require `text-embedding-3` or later models. This example does not provide Entra token refresh.
+
+Keep assessment on a separately configured supported provider: explicitly set both `AI_VERIFIER_API_URL` and `AI_VERIFIER_API_KEY`, plus its `AI_VERIFIER_MODEL`, rather than inheriting the Azure embedding URL/key. Retain any `AI_REMEMBER_MODEL` for that assessment provider and independent Decision settings; see [Assessor](#assessor) and [Typed Decision Providers](#typed-decision-providers). This recipe covers embeddings only: Azure's [structured-output restrictions](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs) exclude bounds such as `maxItems` used by current assessment schemas.
+
+For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
+
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go) at source revision `ecb645f65f46`; it does not establish deployed availability or live Azure validation.
+
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
