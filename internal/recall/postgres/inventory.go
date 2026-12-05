@@ -50,7 +50,7 @@ func inventoryStatement(input recallcontract.InventoryInput) (string, []any) {
 	filter, args := recallEvidenceEligibility(RecallEvidenceInput{
 		TeamID: input.TeamID.String(), SpaceID: input.Space.ID.String(), SpaceKind: string(input.Space.Kind),
 	}, "fragment", false)
-	parameters := []any{recallcontract.InventoryPreviewRunes, recallcontract.InventoryPreviewRunes, input.TeamID, input.Space.Generation}
+	parameters := []any{recallcontract.InventoryPreviewRunes, recallcontract.InventoryPreviewRunes, input.TeamID, input.Space.Generation, input.Space.ID}
 	parameters = append(parameters, args...)
 	if input.Request.Cursor != "" {
 		filter += " AND fragment.fragment_id > ?::uuid"
@@ -61,5 +61,6 @@ func inventoryStatement(input recallcontract.InventoryInput) (string, []any) {
 		left(fragment.content, ?), char_length(fragment.content) > ?
 		FROM evidence_fragments AS fragment
 		WHERE fragment.team_id = ?::uuid AND fragment.space_generation = ?
+		AND (SELECT dense_mem_space_allowed(?::uuid))
 		` + filter + ` ORDER BY fragment.fragment_id ASC LIMIT ?`, parameters
 }

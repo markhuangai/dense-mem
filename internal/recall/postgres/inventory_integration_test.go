@@ -131,12 +131,20 @@ func TestInventoryPagesCanonicalFragmentsWithoutSearchProjection(t *testing.T) {
 			return err
 		}
 		require.False(t, privileged)
+		var forcedRLS bool
+		if err := tx.Raw(`SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+			WHERE oid = 'public.evidence_fragments'::regclass`).Row().Scan(&forcedRLS); err != nil {
+			return err
+		}
+		require.True(t, forcedRLS)
 		var validIndex bool
-		if err := tx.Raw(`SELECT indisvalid FROM pg_index
-			WHERE indexrelid = 'ontology_evidence_seek_idx'::regclass`).Row().Scan(&validIndex); err != nil {
+		var indexDefinition string
+		if err := tx.Raw(`SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+			WHERE indexrelid = 'public.topic_evidence_seek_idx'::regclass`).Row().Scan(&validIndex, &indexDefinition); err != nil {
 			return err
 		}
 		require.True(t, validIndex)
+		require.Contains(t, indexDefinition, "ON public.evidence_fragments USING btree (team_id, space_id, space_generation, fragment_id)")
 		if err := tx.Exec("SET LOCAL enable_seqscan = off").Error; err != nil {
 			return err
 		}
@@ -157,7 +165,7 @@ func TestInventoryPagesCanonicalFragmentsWithoutSearchProjection(t *testing.T) {
 			plan.WriteString(line)
 			plan.WriteByte('\n')
 		}
-		require.Contains(t, plan.String(), "ontology_evidence_seek_idx")
+		require.Contains(t, plan.String(), "topic_evidence_seek_idx")
 		t.Log("inventory application-role indexed access:", plan.String())
 		return rows.Err()
 	}))
@@ -225,14 +233,28 @@ func TestInventoryReauthorizesPrivateSharedAndForeignSpaces(t *testing.T) {
 			require.Equal(t, privateIDs[i], entry.EvidenceID)
 		}
 	}
-	a, b := credentials[0], credentials[1]
-	forged, err := NewStore(app, rls, nil, nil).ListEvidence(inventoryCredentialContext(ctx, a, []string{"read"}), recallcontract.InventoryInput{
-		TeamID:  team,
-		Space:   domain.MemorySpaceAccess{ID: b.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: b.MemorySpaceGeneration},
-		Request: recallcontract.InventoryRequest{Space: "private"},
-	})
-	require.NoError(t, err)
-	require.Empty(t, forged.Evidence, "RLS must reject a same-team foreign private scope")
+	a, b, c := credentials[0], credentials[1], credentials[2]
+	for _, input := range []recallcontract.InventoryInput{
+		{
+			TeamID:  team,
+			Space:   domain.MemorySpaceAccess{ID: b.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: b.MemorySpaceGeneration},
+			Request: recallcontract.InventoryRequest{Space: "private"},
+		},
+		{
+			TeamID:  team,
+			Space:   domain.MemorySpaceAccess{ID: c.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: c.MemorySpaceGeneration},
+			Request: recallcontract.InventoryRequest{Space: "private"},
+		},
+		{
+			TeamID:  foreign,
+			Space:   domain.MemorySpaceAccess{ID: c.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: c.MemorySpaceGeneration},
+			Request: recallcontract.InventoryRequest{Space: "private"},
+		},
+	} {
+		forged, err := NewStore(app, rls, nil, nil).ListEvidence(inventoryCredentialContext(ctx, a, []string{"read"}), input)
+		require.NoError(t, err)
+		require.Empty(t, forged.Evidence, "inventory query must reject an ungranted private scope")
+	}
 	privateActor, ok := requestctx.ActorFromContext(inventoryCredentialContext(ctx, a, []string{"read"}))
 	require.True(t, ok)
 	privateActor.AllowedSpaces = []domain.MemorySpaceAccess{{
