@@ -71,6 +71,10 @@ Rotation replaces key material in place, preserving identity and private-space o
 
 Team managers use `/ui/api/team/credentials` and its per-credential routes. A current API-key credential can rotate through `POST /ui/api/credential/rotate`. Control administration uses `/control/api/teams/{teamId}/credentials` and per-credential routes.
 
+Team managers can open **Team** in the user portal; control administrators can open a team's **Credentials** view. Enter part of a stored display name in **Filter credential names**, such as `production billing` to find `Production Billing Worker`. Matching trims surrounding spaces, ignores case, and finds the literal text within stored names in the authorized team. Clear the field to show all entries again.
+
+These instructions describe [source revision `0904d84`](https://github.com/markhuangai/dense-mem/tree/0904d849aac174f672eb8dfd8843ce62dad930a2/web/src). Check that your release or deployed build includes the change.
+
 ## SSO-Owned Credentials
 
 SSO members use **My credentials**; managers use **Team**. Operations address a selected stable credential ID, not an arbitrary newest key.
