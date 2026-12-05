@@ -16,6 +16,11 @@ const DiagnosticMaxBytes = 1 << 20
 
 var BuildVersion = "development"
 
+var (
+	buildVersionPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$`)
+	moduleVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$`)
+)
+
 type DiagnosticPresence struct {
 	Telemetry         bool `json:"telemetry"`
 	OTLP              bool `json:"otlp"`
@@ -68,12 +73,13 @@ func NewDiagnosticService(presence DiagnosticPresence, checks []DiagnosticCheck,
 	return &DiagnosticService{presence: presence, checks: append([]DiagnosticCheck(nil), checks...), usage: usage, exporters: exporters, authority: authority}
 }
 
-func diagnosticBuildVersion() string {
-	if regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$`).MatchString(BuildVersion) && BuildVersion != "development" {
+// RuntimeBuildVersion returns the bounded identity of the compiled binary.
+func RuntimeBuildVersion() string {
+	if buildVersionPattern.MatchString(BuildVersion) && BuildVersion != "development" {
 		return BuildVersion
 	}
 	info, ok := debug.ReadBuildInfo()
-	if ok && regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$`).MatchString(info.Main.Version) {
+	if ok && moduleVersionPattern.MatchString(info.Main.Version) {
 		return info.Main.Version
 	}
 	return "development"
@@ -86,7 +92,7 @@ func (s *DiagnosticService) Bundle(ctx context.Context) ([]byte, error) {
 	callerCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	bundle := DiagnosticBundle{Version: 1, GeneratedAt: time.Now().UTC(), BuildVersion: diagnosticBuildVersion(), ConfigPresence: s.presence, Dependencies: make([]DiagnosticDependency, 0), SchemaStatus: "unavailable", AuthorityStatus: "unavailable", Unavailable: make([]string, 0)}
+	bundle := DiagnosticBundle{Version: 1, GeneratedAt: time.Now().UTC(), BuildVersion: RuntimeBuildVersion(), ConfigPresence: s.presence, Dependencies: make([]DiagnosticDependency, 0), SchemaStatus: "unavailable", AuthorityStatus: "unavailable", Unavailable: make([]string, 0)}
 	if CheckActiveAuthority(s.authority) == nil {
 		bundle.AuthorityStatus = "active"
 	} else {
