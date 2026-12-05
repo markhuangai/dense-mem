@@ -40,6 +40,7 @@ func clearEnv() {
 		"AI_API_KEY",
 		"AI_API_EMBEDDING_MODEL",
 		"AI_API_EMBEDDING_DIMENSIONS",
+		"AI_API_EMBEDDING_OMIT_DIMENSIONS",
 		"AI_API_EMBEDDING_TIMEOUT_SECONDS",
 		"AI_API_EMBEDDING_MAX_CONCURRENCY",
 		"AI_API_EMBEDDING_MAX_BATCH_ITEMS",
@@ -913,5 +914,59 @@ func TestAppTimezoneUsesDefaultAndConfiguredValue(t *testing.T) {
 	configured := Config{AppTimezone: "UTC"}
 	if got := configured.GetAppTimezone(); got != "UTC" {
 		t.Fatalf("GetAppTimezone configured=%q", got)
+	}
+}
+
+func TestLoadEmbeddingOmitDimensions(t *testing.T) {
+	for _, value := range []string{"", "false", "true", "invalid", strings.Repeat("x", 1024)} {
+		t.Run(value, func(t *testing.T) {
+			clearEnv()
+			t.Cleanup(clearEnv)
+			setRequiredEnv()
+			setRequiredEmbeddingEnv()
+			setRequiredModelEnv()
+			t.Setenv("AI_API_EMBEDDING_OMIT_DIMENSIONS", value)
+			cfg, err := Load()
+			if value != "" && value != "false" && value != "true" {
+				validation, ok := err.(*ValidationError)
+				if !ok || validation.Field != "AI_API_EMBEDDING_OMIT_DIMENSIONS" || validation.Message != "must be a boolean" {
+					t.Fatalf("expected bounded boolean validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := AIEmbeddingOmitDimensions(&cfg); got != (value == "true") {
+				t.Fatalf("omit dimensions = %v", got)
+			}
+			if cfg.AIEmbeddingDimensions != 1536 || cfg.EmbeddingDimensions != 1536 {
+				t.Fatal("wire option changed configured dimensions")
+			}
+		})
+	}
+}
+
+func TestLoadEmbeddingOmissionStillRequiresDimensions(t *testing.T) {
+	clearEnv()
+	t.Cleanup(clearEnv)
+	setRequiredEnv()
+	setRequiredEmbeddingEnv()
+	setRequiredModelEnv()
+	t.Setenv("AI_API_EMBEDDING_OMIT_DIMENSIONS", "true")
+	t.Setenv("AI_API_EMBEDDING_DIMENSIONS", "")
+	_, err := Load()
+	validation, ok := err.(*ValidationError)
+	if !ok || validation.Field != "AI_API_EMBEDDING_DIMENSIONS" {
+		t.Fatalf("expected required dimensions error, got %v", err)
+	}
+}
+
+type legacyEmbeddingConfig struct{ ConfigProvider }
+
+func TestEmbeddingOmissionDefaultsForLegacyConfigProvider(t *testing.T) {
+	cfg := &Config{AIEmbeddingOmitDimensions: true}
+	if AIEmbeddingOmitDimensions(legacyEmbeddingConfig{cfg}) || AIEmbeddingOmitDimensions(nil) {
+		t.Fatal("legacy and absent config providers must preserve explicit dimensions")
 	}
 }
