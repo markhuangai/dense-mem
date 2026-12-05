@@ -2,8 +2,12 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
@@ -12,6 +16,7 @@ import (
 func clearEnv() {
 	envVars := []string{
 		"POSTGRES_DSN",
+		"POSTGRES_DSN_FILE",
 		"POSTGRES_HOST",
 		"POSTGRES_PORT",
 		"POSTGRES_USER",
@@ -331,6 +336,8 @@ func TestLoadValidation_MissingPostgresDSN(t *testing.T) {
 func TestLoadWithPostgresDSNUsesOperatorResolvedDSN(t *testing.T) {
 	clearEnv()
 	t.Cleanup(clearEnv)
+	t.Setenv("POSTGRES_DSN", "invalid-direct-secret")
+	t.Setenv("POSTGRES_DSN_FILE", filepath.Join(t.TempDir(), "missing-secret"))
 
 	const resolvedDSN = "postgres://operator:resolved@localhost:5432/dense_mem?sslmode=disable"
 	cfg, err := LoadWithPostgresDSN(resolvedDSN)
@@ -340,6 +347,187 @@ func TestLoadWithPostgresDSNUsesOperatorResolvedDSN(t *testing.T) {
 	if cfg.PostgresDSN != resolvedDSN {
 		t.Fatalf("PostgresDSN = %q, want resolved operator DSN", cfg.PostgresDSN)
 	}
+}
+
+func TestLoadPostgresDSNFile(t *testing.T) {
+	const uri = "postgresql://user:p%40ss%20word%2F%3F@localhost/db?sslmode=disable"
+	const keyword = "host=localhost user=user password=' significant secret ' dbname=db sslmode=disable "
+	for _, test := range []struct {
+		name     string
+		raw      string
+		want     string
+		password string
+	}{
+		{"single line", uri, uri, "p@ss word/?"},
+		{"LF", uri + "\n", uri, "p@ss word/?"},
+		{"CRLF", uri + "\r\n", uri, "p@ss word/?"},
+		{"keyword spaces", keyword, keyword, " significant secret "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearEnv()
+			t.Cleanup(clearEnv)
+			dir := t.TempDir()
+			t.Setenv("PGPASSFILE", filepath.Join(dir, "unused-passfile"))
+			t.Setenv("PGSERVICEFILE", filepath.Join(dir, "unused-servicefile"))
+			t.Setenv("PGSERVICE", "")
+			path := filepath.Join(dir, "dsn")
+			require.NoError(t, os.WriteFile(path, []byte(test.raw), 0400))
+			t.Setenv("POSTGRES_DSN_FILE", path)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, test.want, cfg.PostgresDSN)
+			parsed, err := pgconn.ParseConfig(cfg.PostgresDSN)
+			require.NoError(t, err)
+			require.Equal(t, test.password, parsed.Password)
+			secrets, err := cfg.OperationalSecrets()
+			require.NoError(t, err)
+			require.Contains(t, secrets, test.want)
+			require.Contains(t, secrets, test.password)
+			protected := observability.NewCredentialProtector(secrets...).Snapshot(test.password, 8192)
+			require.Equal(t, observability.CredentialProtectionAvailable, protected.UnavailableReason)
+			require.NotContains(t, protected.Value, test.password)
+			if test.want == uri {
+				protected = observability.NewCredentialProtector(secrets...).Snapshot(test.want, 8192)
+				require.Equal(t, observability.CredentialProtectionAvailable, protected.UnavailableReason)
+				require.NotContains(t, protected.Value, "p%40ss%20word%2F%3F")
+			}
+		})
+	}
+}
+
+func TestLoadPostgresDSNFileRejectsAuthoritativeInput(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		raw       string
+		missing   bool
+		directory bool
+	}{
+		{name: "missing", missing: true},
+		{name: "unreadable directory", directory: true},
+		{name: "empty"},
+		{name: "blank", raw: " \t\r\n"},
+		{name: "invalid", raw: "postgres://user:private%zz@localhost/db"},
+		{name: "invalid keyword", raw: "password='private"},
+		{name: "NUL", raw: "host=localhost password=private\x00"},
+		{name: "embedded LF", raw: "host=localhost\npassword=private"},
+		{name: "embedded CR", raw: "host=localhost\rpassword=private"},
+		{name: "extra newline", raw: "host=localhost\n\n"},
+		{name: "lone CR", raw: "host=localhost\r"},
+		{name: "oversized", raw: "host=localhost password=private " + strings.Repeat(" ", observability.MaxCredentialSecretBytes)},
+		{name: "one byte oversized", raw: "host=localhost password=private" + strings.Repeat(" ", observability.MaxCredentialSecretBytes+1-len("host=localhost password=private"))},
+		{name: "one byte oversized LF", raw: "host=localhost password=private" + strings.Repeat(" ", observability.MaxCredentialSecretBytes+1-len("host=localhost password=private")) + "\n"},
+		{name: "one byte oversized CRLF", raw: "host=localhost password=private" + strings.Repeat(" ", observability.MaxCredentialSecretBytes+1-len("host=localhost password=private")) + "\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearEnv()
+			t.Cleanup(clearEnv)
+			dir := t.TempDir()
+			t.Setenv("PGPASSFILE", filepath.Join(dir, "unused-passfile"))
+			t.Setenv("PGSERVICEFILE", filepath.Join(dir, "unused-servicefile"))
+			t.Setenv("PGSERVICE", "")
+			path := filepath.Join(dir, "private-path")
+			if test.directory {
+				path = dir
+			} else if !test.missing {
+				require.NoError(t, os.WriteFile(path, []byte(test.raw), 0600))
+			}
+			t.Setenv("POSTGRES_DSN_FILE", path)
+			t.Setenv("POSTGRES_HOST", "localhost")
+			t.Setenv("POSTGRES_USER", "component-user")
+			t.Setenv("POSTGRES_PASSWORD", "component-password")
+			t.Setenv("POSTGRES_DB", "component-db")
+			cfg, err := Load()
+			var validation *ValidationError
+			require.ErrorAs(t, err, &validation)
+			require.Equal(t, "POSTGRES_DSN_FILE", validation.Field)
+			if strings.Contains(test.name, "oversized") {
+				require.Contains(t, validation.Message, "connection string exceeds")
+			}
+			require.Empty(t, cfg.PostgresDSN)
+			require.NotContains(t, err.Error(), path)
+			require.NotContains(t, err.Error(), "private")
+		})
+	}
+}
+
+func TestLoadPostgresDSNFileRawCeiling(t *testing.T) {
+	for _, terminator := range []string{"", "\n", "\r\n"} {
+		t.Run(terminator, func(t *testing.T) {
+			clearEnv()
+			t.Cleanup(clearEnv)
+			dir := t.TempDir()
+			t.Setenv("PGPASSFILE", filepath.Join(dir, "unused-passfile"))
+			t.Setenv("PGSERVICEFILE", filepath.Join(dir, "unused-servicefile"))
+			t.Setenv("PGSERVICE", "")
+			const prefix = "host=localhost password=synthetic sslmode=disable"
+			dsn := prefix + strings.Repeat(" ", observability.MaxCredentialSecretBytes-len(prefix))
+			path := filepath.Join(dir, "dsn")
+			require.NoError(t, os.WriteFile(path, []byte(dsn+terminator), 0600))
+			t.Setenv("POSTGRES_DSN_FILE", path)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, dsn, cfg.PostgresDSN)
+			secrets, err := cfg.OperationalSecrets()
+			require.NoError(t, err)
+			require.Contains(t, secrets, dsn)
+			require.Contains(t, secrets, "synthetic")
+			protector := observability.NewCredentialProtector(secrets...)
+			ordinary := protector.Snapshot("ordinary diagnostic", 8192)
+			require.Equal(t, observability.CredentialProtectionAvailable, ordinary.UnavailableReason)
+			require.Equal(t, "ordinary diagnostic", ordinary.Value)
+			protected := protector.Snapshot("synthetic", 8192)
+			require.Equal(t, observability.CredentialProtectionAvailable, protected.UnavailableReason)
+			require.Equal(t, observability.CredentialProtectionRedacted, protected.Value)
+		})
+	}
+}
+
+func TestLoadPostgresDSNFileConflict(t *testing.T) {
+	clearEnv()
+	t.Cleanup(clearEnv)
+	t.Setenv("POSTGRES_DSN", "postgres://user:private@localhost/db")
+	t.Setenv("POSTGRES_DSN_FILE", filepath.Join(t.TempDir(), "missing-private"))
+	_, err := Load()
+	var validation *ValidationError
+	require.ErrorAs(t, err, &validation)
+	require.Equal(t, "POSTGRES_DSN_FILE", validation.Field)
+	require.Equal(t, "cannot be combined with POSTGRES_DSN", validation.Message)
+	require.NotContains(t, err.Error(), "private")
+}
+
+func TestLoadPostgresDSNFileSymlink(t *testing.T) {
+	clearEnv()
+	t.Cleanup(clearEnv)
+	dir := t.TempDir()
+	t.Setenv("PGPASSFILE", filepath.Join(dir, "unused-passfile"))
+	t.Setenv("PGSERVICEFILE", filepath.Join(dir, "unused-servicefile"))
+	t.Setenv("PGSERVICE", "")
+	const dsn = "postgres://user:synthetic@localhost/db?sslmode=disable"
+	target := filepath.Join(dir, "mounted-secret")
+	require.NoError(t, os.WriteFile(target, []byte(dsn), 0400))
+	link := filepath.Join(dir, "dsn")
+	require.NoError(t, os.Symlink(target, link))
+	t.Setenv("POSTGRES_DSN_FILE", link)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, dsn, cfg.PostgresDSN)
+}
+
+func TestLoadPostgresDSNFilePermissionDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file read permissions")
+	}
+	clearEnv()
+	t.Cleanup(clearEnv)
+	path := filepath.Join(t.TempDir(), "private-path")
+	require.NoError(t, os.WriteFile(path, []byte("host=localhost password=private"), 0000))
+	t.Setenv("POSTGRES_DSN_FILE", path)
+	_, err := Load()
+	var validation *ValidationError
+	require.ErrorAs(t, err, &validation)
+	require.Equal(t, "POSTGRES_DSN_FILE", validation.Field)
+	require.Equal(t, "connection file is unavailable", validation.Message)
+	require.NotContains(t, err.Error(), "private")
 }
 
 func TestLoadBuildsEscapedPostgresDSNFromComponents(t *testing.T) {
