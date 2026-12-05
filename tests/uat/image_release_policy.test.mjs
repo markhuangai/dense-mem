@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -23,6 +24,54 @@ const {
 } = policy;
 const execFileAsync = promisify(execFile);
 const ociImageScript = fileURLToPath(new URL("../../.github/scripts/oci-image.sh", import.meta.url));
+
+test("demo healthcheck follows HTTP_ADDR and rejects an unavailable custom listener", { timeout: 15000 }, async (t) => {
+  const { stdout: version } = await execFileAsync("wget", ["--version"], { timeout: 2000 });
+  assert.match(version, /GNU Wget/, "the controlled forward proxy requires GNU wget");
+  const dockerfile = await readFile(new URL("../../Dockerfile.demo", import.meta.url), "utf8");
+  const command = dockerfile.match(/^HEALTHCHECK[^\n]*\\\n\s+CMD (.+)$/m)?.[1];
+  assert.ok(command, "demo image must ship a shell healthcheck");
+
+  const requests = [];
+  // Never forward: every response comes from this fixture, including failures.
+  const proxy = createServer((request, response) => {
+    requests.push(request.url);
+    response.writeHead(["http://127.0.0.1:8080/health", "http://127.0.0.1:18081/health"].includes(request.url) ? 200 : 503);
+    response.end();
+  });
+  proxy.requestTimeout = 2000;
+  proxy.headersTimeout = 2000;
+  t.after(() => new Promise((resolve, reject) => {
+    proxy.close((error) => error ? reject(error) : resolve());
+    proxy.closeAllConnections();
+  }));
+  await new Promise((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  const directory = await mkdtemp(join(tmpdir(), "dense-mem-demo-healthcheck-"));
+  t.after(() => rm(directory, { recursive: true }));
+  const env = {
+    PATH: process.env.PATH,
+    WGETRC: join(directory, "wgetrc"),
+    http_proxy: `http://127.0.0.1:${proxy.address().port}`,
+    no_proxy: "",
+  };
+  await writeFile(env.WGETRC, `use_proxy = on\nhttp_proxy = ${env.http_proxy}\nno_proxy =\ntimeout = 1\ntries = 1\n`);
+  const probe = (extraEnv = {}) => execFileAsync("sh", ["-c", command], {
+    env: { ...env, ...extraEnv }, timeout: 2000, maxBuffer: 4096,
+  });
+  await probe();
+  await probe({ HTTP_ADDR: ":18081" });
+  await probe({ HTTP_ADDR: "0.0.0.0:18081" });
+  await assert.rejects(probe({ HTTP_ADDR: ":18083" }), { code: 1, killed: false });
+  assert.deepEqual(requests, [
+    "http://127.0.0.1:8080/health",
+    "http://127.0.0.1:18081/health",
+    "http://127.0.0.1:18081/health",
+    "http://127.0.0.1:18083/health",
+  ]);
+});
 
 const baseEvent = {
   action: "synchronize",
