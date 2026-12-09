@@ -280,6 +280,72 @@ Typed client failures propagate through `ainvoke`. The printed service responses
 
 The API behavior is verified in the [pinned core client source](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/src/densemem/client.py). Per-invocation client routing alone does not prove server isolation: the [real-server Python E2E](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/tests/e2e.py) checks private ownership, replay and foreign-profile rejection against PostgreSQL ([successful job](https://github.com/markhuangai/dense-mem/actions/runs/47459097631/job/145485370125)). These are source and validation references, not a claim that this revision is released or deployed.
 
+## Pydantic AI 2.79.0 With Native MCP
+
+Connect an existing Pydantic AI agent directly to Dense-Mem with `MCPToolset`. This recipe uses Python 3.11+ and does not need the `densemem` Python package. Start in a separate virtual environment: this native client stack resolves MCP SDK 2.x, while `densemem` supports SDK 1.x.
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install 'pydantic-ai-slim[mcp]==2.79.0' 'fastmcp-slim[client]==4.2.5'
+```
+
+Set `DENSEMEM_MCP_URL` to the full MCP endpoint copied from your portal and `DENSEMEM_API_KEY` to a current key with only the `read` scope, using your existing secret manager or shell environment. Keep the key out of URLs, prompts, tool arguments, logs, and committed files. The server uses that credential to select identity and visible tools. The `read` scope also permits private-memory writes: it does not mean read-only access. This example does not add per-user scoping.
+
+Save this as `densemem_native.py`. Discovery runs without a language model or provider account and prints only visible tool names:
+
+```python
+import asyncio
+import os
+
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from pydantic_ai.mcp import MCPToolset
+
+
+def memory_toolset():
+    transport = StreamableHttpTransport(
+        os.environ["DENSEMEM_MCP_URL"],
+        headers={"Authorization": f"Bearer {os.environ['DENSEMEM_API_KEY']}"},
+    )
+    return MCPToolset(Client(transport))
+
+
+async def main():
+    async with memory_toolset() as memory:
+        for tool in await memory.list_tools():
+            print(tool.name)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```bash
+python densemem_native.py
+```
+
+The explicit transport preserves Streamable HTTP even when your configured URL contains `/sse/` or ends in `/mcp/c/sse`; FastMCP URL inference can otherwise choose legacy SSE. The transport supplies the bearer header on HTTP operations, and the context manager closes the connection. This static-key recipe does not acquire or refresh OAuth tokens.
+
+Attach the same toolset configuration to your existing model in your agent application:
+
+```python
+from pydantic_ai import Agent
+from densemem_native import memory_toolset
+
+async def answer(existing_model, question):
+    memory = memory_toolset().filtered(
+        lambda ctx, tool: tool.name in {"recall_memory", "trace_memory"}
+    )
+    agent = Agent(existing_model, toolsets=[memory])
+    async with agent:
+        return await agent.run(question)
+```
+
+Choose a model allowed to receive the requested memory. The agent decides when to call visible tools, such as `recall_memory` or `trace_memory`; attaching a toolset does not automatically ingest conversations or add memory middleware. The application filter selects only recall and trace tools for this agent; it is not authorization. Server scope and ownership checks remain authoritative. Discovery above prints the full server-visible catalog, including any private-memory write tools permitted by the credential. Refresh discovery when the endpoint or deployed feature set changes.
+
+This recipe targets [Pydantic AI source at `2f7048fc`](https://github.com/pydantic/pydantic-ai/blob/2f7048fc121d9965c97bf2717263ece1a8cbddd7/pydantic_ai_slim/pydantic_ai/mcp.py) and [Dense-Mem source at `ecb645f6`](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract.go). Package and source availability do not establish what is deployed at your configured endpoint; authenticated discovery is the authority for its available tools.
+
 ## Build And Validation
 
 Framework extras pin `google-adk==2.14.1` and `langchain-core==1.5.4`, with `opentelemetry-api>=1.45.2` required by the ADK extra; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).
