@@ -173,6 +173,113 @@ documents = await retriever.ainvoke("Which database does this project use?")
 
 Required failures remain typed errors; malformed mapping produces no partial documents. The adapter adds no reranking, deduplication, semantic writes, trace calls, or automatic retries. Sync invocation rejects an active event loop. Standard LangChain callbacks/tags/metadata and batch operations remain available; caller-configured callbacks receive ordinary query/document data.
 
+## LangGraph 1.2.25: Explicit Private Memory
+
+Use the core client directly; no Dense-Mem framework extra or separate chatbot model is required by this graph. Install a verified core wheel built from application source [`ecb645f`](https://github.com/markhuangai/dense-mem/tree/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python), alongside the pinned LangGraph release:
+
+```bash
+python -m pip install /path/to/source-matched/densemem-VERSION-py3-none-any.whl 'langgraph==1.2.25'
+```
+
+Save this as `private_memory_graph.py`. The trusted host supplies `DENSEMEM_ENDPOINT`, `DENSEMEM_TOKEN`, and a previously retained `DENSEMEM_OPERATION_KEY` through its environment. Before the initial call, retain the original text and key together with the fixed request fields shown below; this example uses fixed original Evidence. Run with `python private_memory_graph.py`.
+
+```python
+import asyncio
+import json
+import os
+from dataclasses import dataclass
+from typing import Literal, NotRequired, TypedDict
+
+from densemem import (
+    DenseMemClient, RecallResult, RememberRequest, RememberResult,
+)
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+
+
+@dataclass(frozen=True)
+class Context:
+    client: DenseMemClient
+
+
+class State(TypedDict):
+    operation: Literal["write", "read"]
+    original_text: NotRequired[str]
+    operation_key: NotRequired[str]
+    query: NotRequired[str]
+    result: NotRequired[RememberResult | RecallResult]
+
+
+async def memory(state: State, runtime: Runtime[Context]) -> dict:
+    client = runtime.context.client
+    if state["operation"] == "write":
+        request: RememberRequest = {
+            "target_space": "private",
+            "idempotency_key": state["operation_key"],
+            "evidence": [{
+                "content": state["original_text"],
+                "source_type": "manual",
+                "source": "LangGraph example",
+            }],
+        }
+        result = await client.remember(request)
+    elif state["operation"] == "read":
+        result = await client.recall_memory({"query": state["query"], "limit": 5})
+    else:
+        raise ValueError("operation must be write or read")
+    return {"result": result}
+
+
+builder = StateGraph(State, context_schema=Context)
+builder.add_node("memory", memory)
+builder.add_edge(START, "memory")
+builder.add_edge("memory", END)
+graph = builder.compile()
+
+
+async def main() -> None:
+    client = DenseMemClient(
+        os.environ["DENSEMEM_ENDPOINT"], token=os.environ["DENSEMEM_TOKEN"]
+    )
+    context = Context(client=client)
+    original_input: State = {
+        "operation": "write",
+        "original_text": "Ari prefers Python for prototypes.",
+        "operation_key": os.environ["DENSEMEM_OPERATION_KEY"],
+    }
+    written = await graph.ainvoke(original_input, context=context)
+    print(json.dumps(written["result"], ensure_ascii=False))
+    recalled = await graph.ainvoke(
+        {"operation": "read", "query": "Ari prototypes"},
+        context=context,
+    )
+    print(json.dumps(recalled["result"], ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Each invocation makes one operation and terminates at `END`. The write submits only the original text, unchanged; the read calls Recall only. Recall may also include authorized team-shared Evidence; a private write does not make Recall a private-only search.
+
+```mermaid
+flowchart LR
+  Host[Trusted host selects client] --> Run[Invoke with run context]
+  Run --> Operation{Explicit operation}
+  Operation -->|write original Evidence| Remember[Remember private]
+  Operation -->|read query| Recall[Recall]
+  Remember --> End[Return service result and END]
+  Recall --> End
+```
+
+For multiple users, the authenticated host selects each user's credential-bound `DenseMemClient` and passes a fresh `Context(client=selected_client)` to the same `graph.ainvoke`. Never select credentials from graph input, a user string, `thread_id`, or a checkpoint. Using one credential for multiple users pools their private memory. Credentials stay outside graph state and printed results; keep run context out of logs and tracing exports.
+
+Graph execution state and any checkpoints track a computation; Dense-Mem Evidence is durable server memory. Do not submit recalled context, node output, or a checkpoint as new Evidence. After a timeout, disconnect, or unknown outcome, preserve the same credential, original text, key, and fixed request fields; follow [Failures And Unknown Outcomes](#failures-and-unknown-outcomes). A changed original submission needs a new key.
+
+Typed client failures propagate through `ainvoke`. The printed service responses retain Remember dispositions, warnings and search state, and Recall `degradations`, conflicts and suggested actions; inspect these before treating the operation as successful.
+
+The API behavior is verified in the [pinned core client source](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/src/densemem/client.py). Per-invocation client routing alone does not prove server isolation: the [real-server Python E2E](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/tests/e2e.py) checks private ownership, replay and foreign-profile rejection against PostgreSQL ([successful job](https://github.com/markhuangai/dense-mem/actions/runs/47459097631/job/145485370125)). These are source and validation references, not a claim that this revision is released or deployed.
+
 ## Build And Validation
 
 Framework extras pin `google-adk==2.14.1` and `langchain-core==1.5.4`, with `opentelemetry-api>=1.45.2` required by the ADK extra; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).
