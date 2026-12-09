@@ -81,3 +81,11 @@ Feature PRs target `main`. Link an affected documentation PR targeting
 `gh-pages`, or explain why the site needs no update. Update file-specific
 instructions in their owning directory guide. See the
 [documentation delivery policy](../.github/workflows/README.md#publish-documentation).
+
+## Evidence inventory regressions
+
+The [Recall PostgreSQL catalog](e2e-db-cases/recall.json) registers the current
+Evidence inventory cases. They prove pagination and canonical visibility through
+real PostgreSQL without a provider. The production `space_aware_recall`
+scenario checks the public MCP inventory contract. The [Recall guide](../internal/recall/README.md)
+owns input, output and continuation semantics.

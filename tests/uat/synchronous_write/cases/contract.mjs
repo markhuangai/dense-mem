@@ -9,7 +9,7 @@ export async function run({ rpc, expect }) {
   await enableTargetFeatureGates();
   const tools = (await rpc("tools/list", {})).tools || [];
   const names = tools.map((tool) => tool.name);
-  expect(names.length === TERMINAL_TOOLS.length && TERMINAL_TOOLS.every((name) => names.includes(name)), "Evidence-only memory must expose exactly six Evidence tools");
+  expect(names.length === TERMINAL_TOOLS.length && TERMINAL_TOOLS.every((name) => names.includes(name)), `Evidence-only memory must expose exactly ${TERMINAL_TOOLS.length} Evidence tools`);
   for (const name of ["correct_relationship", "get_submission_status", "list_dreams", "get_dream", "resolve_dream_feedback", "export_memory_pack"]) {
     expect(!names.includes(name), `${name} must be absent from the catalog`);
     const raw = await rpcRaw(name, {});
