@@ -126,6 +126,24 @@ An application batch preserves ordered results across upstream chunks. A failed 
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
 
+For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed. See the [base Compose server](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L56).
+
+```yaml
+services:
+  server:
+    volumes:
+      - type: bind
+        source: ./certs/model-provider-ca.pem
+        target: /etc/ssl/certs/dense-mem-model-provider-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Keep the existing provider URL and credential settings. Use an `https://` endpoint whose server certificate matches its hostname. This single-file mount preserves the image's default public roots. The Alpine production image includes CA certificates, and the provider HTTP transport uses Go's default transport. See the [runtime image](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/Dockerfile#L47-L83) and [HTTP transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/observability/diagnostic_http.go#L33-L46).
+
+Trust applies to Go clients using that server process's roots and is not limited to one provider or hostname. Recreate the server container after changing the certificate or mount. For an unknown issuer, check the CA file, PEM content, and readability. For a hostname mismatch, check the endpoint hostname and server certificate. Go loads additional certificate files from `/etc/ssl/certs` alongside the system bundle. See [Go's Linux root paths](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root_linux.go) and [root loading](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root.go#L137).
+
 ## Local Ollama For A First Memory
 
 Use this with the fresh [base Compose quickstart]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}), Docker Compose, and [Ollama installed on the Docker host](https://docs.ollama.com/quickstart). Allow enough host memory for both an embedding model and a chat model. The chat endpoint must support OpenAI-compatible `/chat/completions` with `response_format` of type `json_schema` and strict structured output; plain text or JSON mode alone is insufficient. See Ollama's [OpenAI compatibility](https://docs.ollama.com/openai) and [structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
