@@ -23,6 +23,49 @@ flowchart LR
 
 Compose forwards a selected set of environment variables. Use a deployment override for additional startup variables. Runtime keys are not automatically environment overrides. Examples can explicitly choose values different from application defaults.
 
+### Model Provider Outbound Proxy
+
+Ordinary direct deployments need no change. When model-provider requests must use an outbound proxy, add this explicit `docker-compose.proxy.yml` beside your release-matched `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    environment:
+      HTTPS_PROXY: http://egress-proxy.example.com:3128
+      NO_PROXY: localhost,127.0.0.1,::1,postgres,redis
+```
+
+This uses `server` for base and expert Compose. For the demo manifest, replace `server` with `demo` in both the override and the command below. Replace the reserved proxy hostname with your approved, container-reachable proxy. Adding an extra variable only to the shell or Compose interpolation `.env` does not ensure the shipped manifest forwards it into the application container; the override explicitly supplies it. Docker-level proxy defaults may also exist independently.
+
+Keep `AI_API_URL`, `AI_VERIFIER_API_URL`, and, when enabled, `AI_DECISION_API_URL` pointed at their **provider endpoints**, not at the proxy. Go selects `HTTPS_PROXY` for an `https://` destination and `HTTP_PROXY` for an `http://` destination; the example's `http://` proxy URL can tunnel HTTPS using CONNECT. Add `HTTP_PROXY` under the same `environment` mapping if HTTP provider URLs must also use the proxy.
+
+`NO_PROXY` lists direct destinations. Preserve deployment-specific exceptions and add a directly reachable provider hostname such as `models.example.com` only when that provider must bypass the proxy. Go also bypasses `localhost` and loopback IP destinations automatically. These defaults are process-wide for Go HTTP clients using the default transport; they do not provide per-model proxy isolation or configure other runtimes.
+
+Recreate the affected application service after changing its environment, using the same deployment inputs and override files as usual:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d --force-recreate server
+```
+
+```mermaid
+flowchart LR
+  Server["Dense-Mem application"] --> Route{"Destination matches NO_PROXY?"}
+  Route -->|No, HTTPS| Proxy["Outbound proxy: CONNECT provider:443"]
+  Proxy --> Provider["Provider endpoint with TLS"]
+  Route -->|Yes| Direct["Direct provider endpoint"]
+```
+
+Verify two explicit provider destinations with your network operator, without recording request payloads or credentials:
+
+| Route | Required observation |
+| --- | --- |
+| Proxied HTTPS provider | A completed model operation **and** the intended `provider-host:port` CONNECT target in the approved proxy's connection records. Operation success alone does not prove the route. |
+| Provider intentionally excluded by `NO_PROXY` | A completed operation at the intended origin and no matching connection at the proxy during that operation. |
+
+A proxy refusal must remain a provider failure; it must not be treated as a successful direct route. Keep normal TLS verification enabled. Proxy routing does not replace certificate trust; install your approved CA in the container's trust store when the proxy inspects TLS.
+
+This recipe describes application revision `ecb645f65f46`: [base](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml), [expert](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml), and [demo](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.demo.yml) manifests; the default HTTP clients in [embedding](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Both application Dockerfiles select that Go version. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
+
 ## Required Startup Settings
 
 | Setting | Requirement |
@@ -60,7 +103,23 @@ Use the environment example from the same release as your image. The
 | `POSTGRES_MIGRATION_TIMEOUT_SECONDS` | `0` | No overall migration deadline; positive values are limited to 86400 seconds. Shutdown still cancels. |
 | `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `200` | Positive slow-query threshold. Each slower statement logs a console WARN `slow postgres query` with its `sql_fingerprint`; the operation log persists one `slow_postgres_query_summary` per fingerprint per 60-second window ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). |
 
+Configure `POSTGRES_DSN` or the connection components with the provider's direct writable-primary endpoint, or a session-pooling endpoint that retains the same PostgreSQL backend for the full client connection. Transaction and statement pooling cannot supply these session semantics. PgBouncer's [pool-mode definition](https://github.com/pgbouncer/pgbouncer/blob/b7b67a18a6efdff8c9be81ec25cfce8c4d1ace48/doc/config.md#pool_mode) explains when each mode releases the backend; this requirement is not certification of every session-pooling deployment.
+
+Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/knowledge/postgres/remember_attempt_lock.go) holds a session advisory lock on a dedicated `sql.Conn` across transactions; [migrations](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/storage/postgres/migrator.go) and [search bootstrap](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/search/postgres/bootstrap.go) also use session locks. A separate direct migration connection alone does not make a transaction-pooled runtime safe, and successful startup does not prove backend affinity. External transaction multiplexing differs from Go's connection pool: the `POSTGRES_MAX_*` settings above do not restore backend affinity through an intermediary. These requirements describe application source `ecb645f65f46`; verify the deployed revision.
+
 Base Compose keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
+
+Use this example for a direct connection to an external writable PostgreSQL primary requiring TLS.
+
+```dotenv
+POSTGRES_DSN=postgres://example_user:example_password@db.example.com:5432/densemem?sslmode=verify-full&sslrootcert=/etc/dense-mem/certs/provider-ca.pem
+```
+
+Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
+
+A full `POSTGRES_DSN` takes precedence. `POSTGRES_SSLMODE` applies when Dense-Mem builds the URI from component variables. See [configuration loading at revision `ecb645f65f46`](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go#L459-L468).
+
+Supply the DSN to the application process and mount the CA bundle at its readable `sslrootcert` path. Bundled Compose services set `POSTGRES_HOST: postgres` and `POSTGRES_SSLMODE: disable`. They do not forward `POSTGRES_DSN` from the host-side `.env`. See [base Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L63-L68) and [expert Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml#L118-L123).
 
 ### Compose Server Tuning
 
@@ -89,9 +148,44 @@ Startup requires a writable primary and rejects unsupported replica/distributed 
 | `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
 | `AI_API_EMBEDDING_MAX_BATCH_ITEMS` | `256` | Texts per upstream HTTP request. |
 
+**Azure OpenAI v1 embeddings (fresh installation).** Provision a `text-embedding-3-small` deployment in Azure first. In your private deployment `.env`, replace these obvious placeholders with your resource, its deployment name, and its securely supplied static resource API key:
+
+```dotenv
+AI_API_URL=https://YOUR-RESOURCE.openai.azure.com/openai/v1
+AI_API_KEY=REPLACE_WITH_YOUR_AZURE_RESOURCE_API_KEY
+AI_API_EMBEDDING_MODEL=YOUR_EMBEDDING_DEPLOYMENT_NAME
+AI_API_EMBEDDING_DIMENSIONS=1536
+```
+
+The deployment name may differ from `text-embedding-3-small`. Dense-Mem appends `/embeddings` and sends `Authorization: Bearer`, the deployment name as `model`, an `input` array, and `dimensions`. Use the v1 base above, without `/embeddings`, `/deployments/...`, or a dated `api-version` query. Microsoft's [v1 API lifecycle](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) and [embeddings REST reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings) document this API-key path; explicit dimensions require `text-embedding-3` or later models. This example does not provide Entra token refresh.
+
+Keep assessment on a separately configured supported provider: explicitly set both `AI_VERIFIER_API_URL` and `AI_VERIFIER_API_KEY`, plus its `AI_VERIFIER_MODEL`, rather than inheriting the Azure embedding URL/key. Retain any `AI_REMEMBER_MODEL` for that assessment provider and independent Decision settings; see [Assessor](#assessor) and [Typed Decision Providers](#typed-decision-providers). This recipe covers embeddings only: Azure's [structured-output restrictions](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs) exclude bounds such as `maxItems` used by current assessment schemas.
+
+For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
+
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go) at source revision `ecb645f65f46`; it does not establish deployed availability or live Azure validation.
+
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
+
+For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed. See the [base Compose server](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L56).
+
+```yaml
+services:
+  server:
+    volumes:
+      - type: bind
+        source: ./certs/model-provider-ca.pem
+        target: /etc/ssl/certs/dense-mem-model-provider-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Keep the existing provider URL and credential settings. Use an `https://` endpoint whose server certificate matches its hostname. This single-file mount preserves the image's default public roots. The Alpine production image includes CA certificates, and the provider HTTP transport uses Go's default transport. See the [runtime image](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/Dockerfile#L47-L83) and [HTTP transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/observability/diagnostic_http.go#L33-L46).
+
+Trust applies to Go clients using that server process's roots and is not limited to one provider or hostname. Recreate the server container after changing the certificate or mount. For an unknown issuer, check the CA file, PEM content, and readability. For a hostname mismatch, check the endpoint hostname and server certificate. Go loads additional certificate files from `/etc/ssl/certs` alongside the system bundle. See [Go's Linux root paths](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root_linux.go) and [root loading](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root.go#L137).
 
 ## Local Ollama For A First Memory
 
