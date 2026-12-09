@@ -7,13 +7,15 @@ workflows: ["client","session"]
 
 # Framework Integrations
 
-The Python package provides a typed MCP core client, a Google ADK memory service, and a read-only LangChain retriever. Use a verified wheel built from the matching release source. Python 3.11–3.14 and MCP SDK `>=1.30.0,<2` are supported.
+The Python package provides a typed MCP core client, a Google ADK memory service, and a read-only LangChain retriever. Python 3.11–3.14 and MCP SDK `>=1.30.0,<2` are supported. Install the published core client from the official [densemem PyPI project](https://pypi.org/project/densemem/):
 
 ```bash
-python -m pip install /path/to/densemem-VERSION-py3-none-any.whl
+python -m pip install densemem
 ```
 
-The core installs neither framework. Add `[adk]` or `[langchain]` to the wheel installation for the corresponding integration.
+The core installs neither framework. Use the `adk` or `langchain` extra shown below for the corresponding integration. To select a specific published client version, use an exact pin such as `python -m pip install 'densemem==2.9.3'` ([v2.9.3 source](https://github.com/markhuangai/dense-mem/tree/49e87f4e7cf9077dad34ce3dd2ae4294e2f27153/packages/python)).
+
+For an unpublished revision, build and verify its wheel using the [development checks]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}), then run `python -m pip install /path/to/densemem-VERSION-py3-none-any.whl`.
 
 ## Authentication And Operations
 
@@ -102,7 +104,7 @@ A disconnect/cancellation can lose delivery after commit. With MCP SDK 1.30's pr
 ## Google ADK 2.14.1
 
 ```bash
-python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[adk]'
+python -m pip install 'densemem[adk]'
 ```
 
 ```python
@@ -144,7 +146,7 @@ The adapter does not cache credentials or own OAuth refresh. Different external 
 ## LangChain Core 1.5.4
 
 ```bash
-python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[langchain]'
+python -m pip install 'densemem[langchain]'
 ```
 
 ```python
