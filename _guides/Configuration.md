@@ -66,6 +66,18 @@ Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/bl
 
 Base Compose keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
 
+Use this example for a direct connection to an external writable PostgreSQL primary requiring TLS.
+
+```dotenv
+POSTGRES_DSN=postgres://example_user:example_password@db.example.com:5432/densemem?sslmode=verify-full&sslrootcert=/etc/dense-mem/certs/provider-ca.pem
+```
+
+Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
+
+A full `POSTGRES_DSN` takes precedence. `POSTGRES_SSLMODE` applies when Dense-Mem builds the URI from component variables. See [configuration loading at revision `ecb645f65f46`](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go#L459-L468).
+
+Supply the DSN to the application process and mount the CA bundle at its readable `sslrootcert` path. Bundled Compose services set `POSTGRES_HOST: postgres` and `POSTGRES_SSLMODE: disable`. They do not forward `POSTGRES_DSN` from the host-side `.env`. See [base Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L63-L68) and [expert Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml#L118-L123).
+
 ### Compose Server Tuning
 
 The example Compose files pass these PostgreSQL server settings to the `postgres` service. The defaults suit a small host; the starting values in `examples/.env.example` suit a dedicated host with about 8 GB of RAM. A changed value applies only after the `postgres` container is recreated.
