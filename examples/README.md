@@ -140,7 +140,10 @@ Remembered-key cookies use `/lab/ui`; shared SSO cookies use `/lab`. Their
 names have a deterministic mount suffix, and the OAuth browser binding retains
 its narrower `/lab/oauth/requests/<request-id>` path. Changing the mount starts
 a separate browser session. Legacy root cookies and root session-storage keys
-are ignored by the prefixed portal. Scoped logout clears and revokes only the
-current mount's session, so an old root cookie cannot sign that portal back in;
-root deployments and other mounts retain their own sessions. Sign out from the
-old portal before retiring it if those sessions should also be revoked.
+are ignored by the prefixed portal. Scoped logout expires the current mount's
+browser cookies and attempts best-effort server-side SSO session revocation.
+The `signed_out` response carries the cookie-expiry headers even if server-side
+session deletion fails. An old root cookie cannot sign that portal back in;
+root deployments and other mounts
+retain their own sessions. Sign out from the old portal before retiring it to
+clear its browser cookies and attempt revocation of its SSO session.

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 func aliasTarget(alias string) domain.OAuthResourceTarget {
@@ -398,6 +400,42 @@ func TestBearerScopesIntersectLiveCredentialScopes(t *testing.T) {
 	require.Equal(t, []string{CredentialScopeRead}, actor.Membership.Grants)
 	require.Equal(t, []string{CredentialScopeRead}, actor.Credential.Scopes)
 	require.Equal(t, []string{CredentialScopeRead}, actor.Credential.EffectiveMemoryGrants)
+}
+
+func TestSSOConsentPortalFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		runtime      ssoRuntimeConfigStub
+	}{
+		{"runtime source", "sso_runtime_config_unavailable", ssoRuntimeConfigStub{err: errors.New("runtime backend failed: portal-runtime-secret")}},
+		{"base mismatch", "sso_portal_base_mismatch", ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test/other", MCPPublicBaseURL: oauthTestBase}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthTestFixture(t)
+			f.registerClient()
+			pending := f.begin(f.resource(domain.OAuthResourceAlias, nil, "team-a"))
+			f.service.sso = NewSSOService(f.ssoRepo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: tc.runtime})
+			f.service.logger = observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector("portal-runtime-secret"), f.logs)
+			f.logs.Reset()
+
+			_, optionsErr := f.service.SSOConsentOptions(t.Context(), pending.requestID, pending.binding, pending.csrf, f.ssoSession)
+			_, approvalErr := f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{
+				Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &f.teamA,
+			}, "")
+			for _, err := range []error{optionsErr, approvalErr} {
+				require.ErrorIs(t, err, ErrOAuthASUnavailable)
+				require.Equal(t, ErrOAuthASUnavailable.Error(), err.Error())
+				require.Equal(t, tc.reason, OAuthErrorReasonCode(err))
+			}
+			f.requireLog(oauthStageConsentAuth, tc.reason)
+			if tc.runtime.err != nil {
+				require.Contains(t, f.logs.String(), "runtime backend failed: [REDACTED]")
+				require.NotContains(t, f.logs.String(), "sso_portal_base_mismatch")
+			}
+			require.NotContains(t, f.logs.String(), "portal-runtime-secret")
+			f.requireNoSecretsLogged()
+		})
+	}
 }
 
 func TestSSOConsentPicksOneTeamWithoutSwitchingTheSession(t *testing.T) {

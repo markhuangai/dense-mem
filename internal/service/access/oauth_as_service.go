@@ -1484,7 +1484,12 @@ func (s *OAuthASService) Prune(ctx context.Context) (domain.OAuthPruneResult, er
 func (s *OAuthASService) validateSSOPortal(ctx context.Context) error {
 	if s.sso != nil {
 		if err := s.sso.ValidateOAuthSSOPortal(ctx); err != nil {
-			return oauthReason(ErrOAuthASUnavailable, "sso_portal_base_mismatch")
+			if errors.Is(err, ErrSSOPortalBaseMismatch) {
+				return oauthReason(ErrOAuthASUnavailable, "sso_portal_base_mismatch")
+			}
+			s.log(ctx, slog.LevelWarn, "oauth sso portal runtime config failed", oauthStageConsentAuth,
+				oauthReasonAttr("sso_runtime_config_unavailable"), observability.String("error", err.Error()))
+			return oauthReason(ErrOAuthASUnavailable, "sso_runtime_config_unavailable")
 		}
 	}
 	return nil
