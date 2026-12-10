@@ -11,6 +11,16 @@
 | Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. It asks the host `sync.sh` to reuse a recent copy that still matches production's migration version and to restore otherwise. |
 | Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
 
+## Coverage retries
+
+Coverage uploads remain immutable and attempt-scoped. The successful coverage
+matrix gates the merge job, which downloads separate same-run artifact directories
+and selects the newest numeric producer attempt for each part. A partial or
+merge-only rerun can retain an earlier successful producer. The selected profiles
+must match the checked-out source, run, and producer attempt; core's nested
+PostgreSQL support must match core. A corrupt newest artifact fails without
+falling back. The log records each selection before checksum and threshold checks.
+
 ## Publish documentation
 
 The [documentation site](https://markhuang.ai/docs/dense-mem) uses the
