@@ -107,7 +107,14 @@ services:
     await docker("build", "--quiet", "--build-arg", `REVISION=${source}`, "--build-arg", `VARIANT=${variant}`, "--build-arg", `HEALTHY=${healthy}`, "--build-arg", `SLOW_STOP=${slowStop}`, "--tag", name, directory);
     await docker("push", name);
   }
-  const deploy = (tag, source = revision) => execute("bash", [helper, directory, tag, source], { env: env(), maxBuffer: 4 * 1024 * 1024 });
+  const previewName = `${repository}-preview:test-42`;
+  ownedTags.push(previewName);
+  await docker("tag", `${repository}:good`, previewName);
+  await docker("push", previewName);
+  const deploy = (tag, source = revision, extraEnv = {}) => execute("bash", [helper, directory, tag, source], {
+    env: { ...env(), ...extraEnv },
+    maxBuffer: 4 * 1024 * 1024,
+  });
   const serverID = () => compose("ps", "--all", "--quiet", "server");
   const running = async (id) => docker("inspect", "--format", "{{.State.Running}}", id);
   await compose("up", "-d", "keeper");
@@ -131,6 +138,55 @@ services:
       assert.equal(await running(keeper), "true");
     });
   }
+  await t.test("unparametrized compose fails closed for test-<PR> without restarting server", async () => {
+    await assert.rejects(
+      deploy("test-42"),
+      /Compose did not switch to .*?-preview for preview tag test-42; configure DENSE_MEM_IMAGE_REPOSITORY/,
+    );
+    assert.equal(await serverID(), stoppedServer);
+    assert.equal(await running(stoppedServer), "false");
+    assert.equal(await running(keeper), "true");
+  });
+  await t.test("parametrized compose deploys test-<PR> from -preview and release tags from the base repository", async () => {
+    const parametrizedCompose = join(directory, "compose-parametrized.yaml");
+    const prePreviewCompose = join(directory, "compose-prepreview.yaml");
+    await writeFile(parametrizedCompose, `name: ${project}
+services:
+  server:
+    image: \${DENSE_MEM_IMAGE_REPOSITORY:-${repository}}:\${DENSE_MEM_IMAGE:?image required}
+  keeper:
+    image: ${repository}:good
+`);
+    await writeFile(prePreviewCompose, `name: ${project}
+services:
+  server:
+    image: ${repository}-preview:\${DENSE_MEM_IMAGE:?image required}
+  keeper:
+    image: ${repository}:good
+`);
+    await assert.rejects(
+      deploy("test-42", revision, { COMPOSE_FILE: prePreviewCompose }),
+      /must not already target -preview/,
+    );
+    await deploy("test-42", revision, { COMPOSE_FILE: parametrizedCompose });
+    const previewServer = await serverID();
+    assert.equal(await running(previewServer), "true");
+    assert.match(
+      await docker("inspect", "--format", "{{.Config.Image}}", previewServer),
+      new RegExp(`^${repository.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-preview:test-42@sha256:[0-9a-f]{64}$`),
+    );
+    assert.equal(await docker("inspect", "--format", '{{index .Config.Labels "org.opencontainers.image.revision"}}', previewServer), revision);
+    await compose("stop", "--timeout", "3", "server");
+
+    await deploy("good", revision, { COMPOSE_FILE: parametrizedCompose });
+    const releaseServer = await serverID();
+    assert.equal(await running(releaseServer), "true");
+    assert.match(
+      await docker("inspect", "--format", "{{.Config.Image}}", releaseServer),
+      new RegExp(`^${repository.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:good@sha256:[0-9a-f]{64}$`),
+    );
+    await compose("stop", "--timeout", "3", "server");
+  });
   await t.test("a moved tag cannot substitute a different revision", async () => {
     const moving = `${repository}:moving`;
     ownedTags.push(moving);

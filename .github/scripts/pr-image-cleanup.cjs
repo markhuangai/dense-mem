@@ -1,21 +1,26 @@
 "use strict";
 
 const fs = require("node:fs");
-const { execFileSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 const { setTimeout: delay } = require("node:timers/promises");
-const { compareContainsMain, selectMergedPull } = require("./image-release-policy.cjs");
+const {
+  compareContainsMain,
+  previewImageName,
+  productionImageName,
+  selectMergedPull,
+} = require("./image-release-policy.cjs");
+const {
+  PREVIEW_LABELS,
+  RegistryClient,
+  TEST_TAG_PATTERN,
+  isAttestationOrEmpty,
+  labelsPreviewPr,
+  mapWithConcurrency,
+  testPrFromTag,
+} = require("./oci-registry-client.cjs");
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
-const TEST_TAG_PATTERN = /^test-([1-9][0-9]*)$/;
 const PRERELEASE_TAG_PATTERN = /^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$/;
-const PREVIEW_LABELS = Object.freeze([
-  "io.dense-mem.preview.pr",
-  "io.dense-mem.preview.head",
-  "io.dense-mem.preview.main",
-  "io.dense-mem.preview.run-id",
-  "io.dense-mem.preview.run-attempt",
-]);
 const RELEASE_WORKFLOW = ".github/workflows/release-rc.yml";
 const CONFIRMED_NO_RELEASE_STEP = "Record confirmed no-release decision";
 const DEFAULT_BATCH_LIMIT = 200;
@@ -26,9 +31,11 @@ const DEFAULT_PREVIEW_QUIESCE_MAX_WAIT_MILLISECONDS = 90 * 60 * 1_000;
 const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
 const PREVIEW_PUBLICATION_JOB_NAMES = Object.freeze(["Build untrusted preview", "Publish trusted preview"]);
 
-function testPrFromTag(tag) {
-  const match = TEST_TAG_PATTERN.exec(tag || "");
-  return match ? Number(match[1]) : null;
+function createLogger(sink = (line) => console.error(line)) {
+  return (level, event, fields = {}) => {
+    if (typeof sink !== "function") return;
+    sink(`[pr-image-cleanup] ${JSON.stringify({ level, event, ...fields })}`);
+  };
 }
 
 function isTestTag(tag) {
@@ -44,16 +51,6 @@ function selectedTestTags(tags, eligiblePrs, targetPr) {
     }
   }
   return selected;
-}
-
-function labelsPreviewPr(labels) {
-  const value = labels?.["io.dense-mem.preview.pr"];
-  const pr = testPrFromTag(`test-${value}`);
-  if (pr === null) return null;
-  for (const label of PREVIEW_LABELS) {
-    if (typeof labels[label] !== "string" || labels[label].trim() === "") return null;
-  }
-  return pr;
 }
 
 function normalizeVersion(version) {
@@ -165,10 +162,98 @@ function cleanupEligibility({ pull, release, releasedImage = false, supersedingP
 }
 
 function hasReleasedImage(versions, mergeCommitSha) {
-  return versions.some((version) =>
+  return (versions || []).some((version) =>
     version.imageRevision === mergeCommitSha &&
     (version.tags || []).some((tag) => PRERELEASE_TAG_PATTERN.test(tag)),
   );
+}
+
+function matchingReleasedImageTag(versions, mergeCommitSha) {
+  for (const version of versions || []) {
+    if (version.imageRevision !== mergeCommitSha) continue;
+    const tag = (version.tags || []).find((candidate) => PRERELEASE_TAG_PATTERN.test(candidate));
+    if (tag) return tag;
+  }
+  return null;
+}
+
+async function checkReleasedImage({
+  api,
+  releaseRegistry,
+  versions = [],
+  mergeCommitSha,
+  inventoryIsReleasePackage = false,
+}) {
+  if (!COMMIT_SHA.test(mergeCommitSha || "")) {
+    return { releasedImage: false, releasedImageTag: null };
+  }
+  if (inventoryIsReleasePackage) {
+    const inventoryTag = matchingReleasedImageTag(versions, mergeCommitSha);
+    if (inventoryTag) {
+      return { releasedImage: true, releasedImageTag: inventoryTag };
+    }
+  }
+  if (!releaseRegistry || typeof api?.tags !== "function") {
+    return { releasedImage: false, releasedImageTag: null };
+  }
+  const tags = await api.tags();
+  const candidates = (tags || []).filter((tag) =>
+    PRERELEASE_TAG_PATTERN.test(tag?.name || "") && tag?.commit?.sha === mergeCommitSha,
+  );
+  for (const candidate of candidates) {
+    let digest;
+    try {
+      digest = await releaseRegistry.head(`${releaseRegistry.image}:${candidate.name}`);
+    } catch (error) {
+      if (error.status === 404) continue;
+      throw error;
+    }
+    let manifest;
+    try {
+      manifest = await releaseRegistry.manifest(`${releaseRegistry.image}@${digest}`);
+    } catch (error) {
+      if (error.status === 404) continue;
+      throw error;
+    }
+    if (Array.isArray(manifest?.manifests) && manifest.manifests.length > 0) {
+      const candidateChildren = manifest.manifests.filter((child) =>
+        child?.digest && !isAttestationOrEmpty(null, child),
+      );
+      if (candidateChildren.length === 0) continue;
+      let missing = false;
+      const childResults = await mapWithConcurrency(candidateChildren, 4, async (child) => {
+        try {
+          const childManifest = await releaseRegistry.manifest(`${releaseRegistry.image}@${child.digest}`);
+          if (isAttestationOrEmpty(childManifest, child)) return { ignored: true };
+          const labels = await releaseRegistry.labels(`${releaseRegistry.image}@${child.digest}`, undefined, { descriptor: child });
+          return { ignored: false, revision: labels?.["org.opencontainers.image.revision"] || null };
+        } catch (error) {
+          if (error.status === 404) {
+            missing = true;
+            return null;
+          }
+          throw error;
+        }
+      });
+      if (missing) continue;
+      const platformResults = childResults.filter((entry) => entry && !entry.ignored);
+      if (platformResults.length > 0 && platformResults.every((entry) => entry.revision === mergeCommitSha)) {
+        return { releasedImage: true, releasedImageTag: candidate.name };
+      }
+      continue;
+    }
+    let labels;
+    try {
+      labels = await releaseRegistry.labels(`${releaseRegistry.image}@${digest}`);
+    } catch (error) {
+      if (error.status === 404) continue;
+      throw error;
+    }
+    if (labels?.["org.opencontainers.image.revision"] === mergeCommitSha) {
+      return { releasedImage: true, releasedImageTag: candidate.name };
+    }
+  }
+  return { releasedImage: false, releasedImageTag: null };
 }
 
 function reachableFrom(versions, roots) {
@@ -198,6 +283,58 @@ function postOrder(versions, rootDigest) {
     ordered.push(digest);
   };
   visit(rootDigest);
+  return ordered;
+}
+
+function sortDeletesParentsFirst(normalized, deleteActions) {
+  if (deleteActions.length <= 1) return [...deleteActions];
+  const byDigest = new Map(normalized.map((version) => [version.digest, version]));
+  const actionByDigest = new Map(deleteActions.map((action) => [action.digest, action]));
+  const inDegree = new Map(deleteActions.map((action) => [action.digest, 0]));
+  const childrenInSet = new Map(deleteActions.map((action) => [action.digest, []]));
+
+  for (const action of deleteActions) {
+    const version = byDigest.get(action.digest);
+    for (const childDigest of version?.children || []) {
+      if (childDigest === action.digest || !actionByDigest.has(childDigest)) continue;
+      childrenInSet.get(action.digest).push(childDigest);
+      inDegree.set(childDigest, inDegree.get(childDigest) + 1);
+    }
+  }
+
+  const compareReady = (leftDigest, rightDigest) => {
+    const leftHasChildren = childrenInSet.get(leftDigest).length > 0 ? 1 : 0;
+    const rightHasChildren = childrenInSet.get(rightDigest).length > 0 ? 1 : 0;
+    if (leftHasChildren !== rightHasChildren) return rightHasChildren - leftHasChildren;
+    const leftTagged = (byDigest.get(leftDigest)?.tags?.length || 0) > 0 ? 1 : 0;
+    const rightTagged = (byDigest.get(rightDigest)?.tags?.length || 0) > 0 ? 1 : 0;
+    if (leftTagged !== rightTagged) return rightTagged - leftTagged;
+    return actionByDigest.get(leftDigest).versionId - actionByDigest.get(rightDigest).versionId;
+  };
+
+  const ready = [...inDegree.entries()]
+    .filter(([, degree]) => degree === 0)
+    .map(([digest]) => digest)
+    .sort(compareReady);
+  const ordered = [];
+  const emitted = new Set();
+
+  while (ready.length > 0) {
+    const digest = ready.shift();
+    if (emitted.has(digest)) continue;
+    emitted.add(digest);
+    ordered.push(actionByDigest.get(digest));
+    for (const childDigest of childrenInSet.get(digest)) {
+      const remaining = inDegree.get(childDigest) - 1;
+      inDegree.set(childDigest, remaining);
+      if (remaining === 0) ready.push(childDigest);
+    }
+    ready.sort(compareReady);
+  }
+
+  for (const action of deleteActions) {
+    if (!emitted.has(action.digest)) ordered.push(action);
+  }
   return ordered;
 }
 
@@ -277,7 +414,13 @@ function deletionCost(versions, actions) {
   }, 0);
 }
 
-function buildDeletionPlan({ versions, eligiblePrs = new Set(), targetPr = null, maxActions = DEFAULT_BATCH_LIMIT }) {
+function buildDeletionPlan({
+  versions,
+  eligiblePrs = new Set(),
+  targetPr = null,
+  maxActions = DEFAULT_BATCH_LIMIT,
+  retainFinalVersion = false,
+}) {
   const normalized = versions.map(normalizeVersion);
   const byDigest = new Map(normalized.map((version) => [version.digest, version]));
   const selectedByDigest = new Map();
@@ -358,16 +501,36 @@ function buildDeletionPlan({ versions, eligiblePrs = new Set(), targetPr = null,
       uniqueActions.push(action);
     }
   }
-  const cost = deletionCost(normalized, uniqueActions);
+
+  const detachActions = uniqueActions.filter(({ type }) => type === "detach");
+  const deleteActions = sortDeletesParentsFirst(
+    normalized,
+    uniqueActions.filter(({ type }) => type === "delete"),
+  );
+
+  let retainedFinalVersion = null;
+  if (retainFinalVersion && blocked.length === 0 && detachActions.length === 0 &&
+      deleteActions.length === normalized.length && deleteActions.length >= 1) {
+    const held = deleteActions.pop();
+    retainedFinalVersion = {
+      versionId: held.versionId,
+      digest: held.digest,
+      reason: "final package version retained",
+    };
+  }
+
+  const orderedActions = [...detachActions, ...deleteActions];
+  const cost = deletionCost(normalized, orderedActions);
   if (cost > maxActions) {
     return {
       actions: [],
       blocked: [{ reason: `deletion set contains ${cost} versions; batch limit is ${maxActions}` }],
       protectedDigests: [...protectedDigests],
       cost,
+      retainedFinalVersion: null,
     };
   }
-  return { actions: uniqueActions, blocked, protectedDigests: [...protectedDigests], cost };
+  return { actions: orderedActions, blocked, protectedDigests: [...protectedDigests], cost, retainedFinalVersion };
 }
 
 function aggregateBatch({ plans, maxActions = DEFAULT_BATCH_LIMIT }) {
@@ -382,6 +545,7 @@ function planSignature(plan) {
   return JSON.stringify({
     actions: [...(plan.actions || [])].map(({ type, versionId, digest, tags }) => ({ type, versionId, digest, tags })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
     blocked: [...(plan.blocked || [])].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    retainedFinalVersion: plan.retainedFinalVersion || null,
   });
 }
 
@@ -391,27 +555,16 @@ function assertPlanUnchanged(expected, actual) {
   }
 }
 
-async function mapWithConcurrency(values, concurrency, mapper) {
-  const results = new Array(values.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < values.length) {
-      const index = next;
-      next += 1;
-      results[index] = await mapper(values[index], index);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, values.length) }, worker));
-  return results;
-}
-
 class GitHubApi {
-  constructor({ apiUrl, token, repository, requestTimeoutMilliseconds = 30_000 }) {
+  constructor({ apiUrl, token, repository, requestTimeoutMilliseconds = 30_000, logger = null }) {
     this.apiUrl = apiUrl.replace(/\/$/, "");
     this.token = token;
     this.repository = repository;
     this.releaseRunsPromise = null;
+    this.tagsPromise = null;
     this.requestTimeoutMilliseconds = requestTimeoutMilliseconds;
+    this.logger = logger;
+    this.diagnostics = { requests: 0, retries: 0, rateLimitErrors: 0 };
   }
 
   async request(path, options = {}) {
@@ -422,6 +575,7 @@ class GitHubApi {
       "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "TIMEOUT",
     ]);
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      this.diagnostics.requests += 1;
       const timeout = AbortSignal.timeout(this.requestTimeoutMilliseconds);
       const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
       let retryAfter = null;
@@ -439,6 +593,7 @@ class GitHubApi {
         });
         if (!response.ok) {
           responseStatus = response.status;
+          if (response.status === 429) this.diagnostics.rateLimitErrors += 1;
           const header = response.headers.get("retry-after");
           if (header !== null) {
             retryAfter = /^\d+(\.\d+)?$/.test(header)
@@ -465,13 +620,30 @@ class GitHubApi {
         error.transport_code = transport;
         error.attempts = attempt;
         const transient = status ? [429, 500, 502, 503, 504].includes(status) : transientCodes.has(transport);
-        if (retryAfter > 30_000) {
+        if (retryAfter !== null && retryAfter > 30_000) {
           error.message += "; Retry-After exceeds the 30-second retry limit";
           throw error;
         }
         if (!transient || options.signal?.aborted || attempt === attempts) throw error;
         const milliseconds = Math.max(1_000 * attempt, retryAfter || 0);
-        console.error(`${error.message}; retrying in ${milliseconds}ms`);
+        this.diagnostics.retries += 1;
+        if (typeof this.logger === "function") {
+          this.logger("WARN", "retry", {
+            component: "github_api",
+            operation: "api_request",
+            method,
+            target: path.split("?")[0],
+            status: status ?? null,
+            ociErrorCode: null,
+            transportCode: transport,
+            attempt,
+            maxAttempts: attempts,
+            retryAfterMs: retryAfter,
+            backoffMs: milliseconds,
+          });
+        } else {
+          console.error(`${error.message}; retrying in ${milliseconds}ms`);
+        }
         try {
           await delay(milliseconds, undefined, { signal: options.signal });
         } catch {
@@ -521,6 +693,13 @@ class GitHubApi {
     return this.paged(`/orgs/${this.repository.split("/")[0]}/packages/container/${encodeURIComponent(packageName)}/versions`);
   }
 
+  tags() {
+    if (!this.tagsPromise) {
+      this.tagsPromise = this.paged(`/repos/${this.repository}/tags`);
+    }
+    return this.tagsPromise;
+  }
+
   releaseRuns() {
     if (!this.releaseRunsPromise) {
       this.releaseRunsPromise = this.paged(`/repos/${this.repository}/actions/workflows/release-rc.yml/runs?branch=main&event=workflow_run`);
@@ -558,95 +737,6 @@ class GitHubApi {
 
   async associatedPulls(commit) {
     return this.paged(`/repos/${this.repository}/commits/${commit}/pulls`);
-  }
-}
-
-class RegistryClient {
-  constructor({ image, binary = process.env.REGCTL_BIN || "regctl" }) {
-    this.image = image;
-    this.binary = binary;
-    this.manifestCache = new Map();
-    this.inspectCache = new Map();
-  }
-
-  run(args) {
-    return execFileSync(this.binary, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  }
-
-  manifest(ref) {
-    if (!this.manifestCache.has(ref)) {
-      const body = this.run(["manifest", "get", ref, "--format", "raw-body"]);
-      this.manifestCache.set(ref, JSON.parse(body));
-    }
-    return this.manifestCache.get(ref);
-  }
-
-  labels(ref, platform) {
-    const key = `${ref}|${platform || ""}`;
-    if (!this.inspectCache.has(key)) {
-      const args = ["image", "inspect", ref];
-      if (platform) args.push("--platform", platform);
-      args.push("--format", "{{json .}}");
-      this.inspectCache.set(key, JSON.parse(this.run(args))?.config?.Labels || {});
-    }
-    return this.inspectCache.get(key);
-  }
-
-  head(ref) {
-    return this.run(["manifest", "head", ref]);
-  }
-
-  detachTag(digest, tag, suffix) {
-    const target = `${this.image}:${tag}`;
-    const source = `${this.image}@${digest}`;
-    const previewPr = testPrFromTag(tag);
-    if (previewPr === null) throw new Error(`cannot detach a non-preview tag: ${tag}`);
-    const labels = [
-      "--label", `io.dense-mem.preview.pr=${previewPr}`,
-      "--label", `io.dense-mem.preview.head=cleanup-${suffix}`,
-      "--label", `io.dense-mem.preview.main=cleanup-${suffix}`,
-      "--label", `io.dense-mem.preview.run-id=${suffix}`,
-      "--label", "io.dense-mem.preview.run-attempt=1",
-      "--label", `org.opencontainers.image.version=cleanup-${suffix}`,
-    ];
-    this.run(["image", "mod", source, "--create", target, ...labels]);
-    const newDigest = this.head(target);
-    if (!/^sha256:[0-9a-f]{64}$/.test(newDigest) || newDigest === digest) {
-      throw new Error(`detaching ${target} did not create a new manifest`);
-    }
-    return newDigest;
-  }
-
-  scanVersions(versions, roots = versions) {
-    const byDigest = new Map(versions.map((version) => [version.digest, version]));
-    const visited = new Set();
-    const scan = (digest, platform) => {
-      if (visited.has(digest)) return;
-      const version = byDigest.get(digest);
-      if (!version) return;
-      visited.add(digest);
-      const body = this.manifest(`${this.image}@${digest}`);
-      version.children = [...new Set((body.manifests || []).map((child) => child.digest).filter(Boolean))];
-      if (version.children.length > 0) {
-        for (const child of body.manifests || []) {
-          const childPlatform = child.platform && child.platform.os && child.platform.architecture
-            ? `${child.platform.os}/${child.platform.architecture}`
-            : platform;
-          scan(child.digest, childPlatform);
-        }
-        const childVersions = version.children.map((child) => byDigest.get(child)).filter(Boolean);
-        const previewOwners = [...new Set(childVersions.map((child) => child.previewPr).filter((value) => value !== null && value !== undefined))];
-        const revisions = [...new Set(childVersions.map((child) => child.imageRevision).filter(Boolean))];
-        if (previewOwners.length === 1) version.previewPr = version.previewPr ?? previewOwners[0];
-        if (revisions.length === 1) version.imageRevision = version.imageRevision ?? revisions[0];
-        return;
-      }
-      const labels = this.labels(`${this.image}@${digest}`, platform);
-      version.previewPr = version.previewPr ?? labelsPreviewPr(labels);
-      version.imageRevision = version.imageRevision ?? labels["org.opencontainers.image.revision"] ?? null;
-    };
-    for (const version of roots) scan(version.digest);
-    return versions;
   }
 }
 
@@ -729,9 +819,10 @@ async function waitForPreviewQuiescence(api, pullNumbers, {
   now = () => performance.now(),
 } = {}) {
   const numbers = [...new Set(pullNumbers.filter((number) => Number.isSafeInteger(number) && number > 0))];
-  if (numbers.length === 0) return;
+  if (numbers.length === 0) return { polls: 0, waited: false };
   const deadline = now() + maxWaitMilliseconds;
-  let delay = Math.min(pollMilliseconds, maxPollMilliseconds);
+  let waitDelay = Math.min(pollMilliseconds, maxPollMilliseconds);
+  let waited = false;
   for (let attempt = 0; ; attempt += 1) {
     if (now() >= deadline) {
       throw new Error(`preview publication is still active for pull requests: ${numbers.join(", ")}`);
@@ -755,7 +846,7 @@ async function waitForPreviewQuiescence(api, pullNumbers, {
       if (now() >= deadline) {
         throw new Error(`preview publication is still active for pull requests: ${numbers.join(", ")}`);
       }
-      return;
+      return { polls: attempt + 1, waited };
     }
     if (maxPolls !== null && attempt + 1 >= maxPolls) {
       throw new Error(`preview publication is still active for pull requests: ${numbers.join(", ")}`);
@@ -764,8 +855,9 @@ async function waitForPreviewQuiescence(api, pullNumbers, {
     if (remaining <= 0) {
       throw new Error(`preview publication is still active for pull requests: ${numbers.join(", ")}`);
     }
-    await sleep(Math.min(delay, remaining));
-    delay = Math.min(delay * 2, maxPollMilliseconds);
+    waited = true;
+    await sleep(Math.min(waitDelay, remaining));
+    waitDelay = Math.min(waitDelay * 2, maxPollMilliseconds);
   }
 }
 
@@ -778,6 +870,18 @@ function eventPayload() {
 function isManualRequest(environment) {
   return environment.GITHUB_EVENT_NAME === "workflow_dispatch" ||
     (environment.GITHUB_EVENT_NAME === "workflow_run" && environment.CLEANUP_MANUAL_SWEEP === "true");
+}
+
+function resolvePackageMode(environment = process.env) {
+  const raw = environment.CLEANUP_PACKAGE_MODE ?? "";
+  if (raw === "") return "preview";
+  if (raw !== "preview" && raw !== "legacy") {
+    throw new Error("CLEANUP_PACKAGE_MODE must be preview or legacy");
+  }
+  if (raw === "legacy" && !isManualRequest(environment)) {
+    throw new Error("legacy package cleanup requires a manual cleanup request");
+  }
+  return raw;
 }
 
 async function inventoryTargets(api, versions, mergedClose = null) {
@@ -837,6 +941,39 @@ async function resolveTargets(api, event, versions, environment = process.env) {
   return inventoryTargets(api, versions);
 }
 
+async function tryResolveSingleTargetBeforeInventory(api, event, environment) {
+  const eventName = environment.GITHUB_EVENT_NAME;
+  const manual = isManualRequest(environment);
+  if (environment.CLEANUP_PR_NUMBER) {
+    return {
+      isSingleTarget: true,
+      scoped: !manual && eventName !== "schedule",
+      targets: await resolveTargets(api, event, [], environment),
+    };
+  }
+  if (eventName === "workflow_run" && !manual) {
+    return {
+      isSingleTarget: true,
+      scoped: true,
+      targets: await resolveTargets(api, event, [], environment),
+    };
+  }
+  if (eventName === "pull_request_target") {
+    const number = event.pull_request?.number;
+    const pull = await pullForNumber(api, number);
+    if (isMainMerge(pull, api.repository) && await mainContainsMerge(api, pull)) {
+      return { isSingleTarget: false, mergedPull: pull };
+    }
+    const release = await releaseForPull(api, pull);
+    return {
+      isSingleTarget: true,
+      scoped: true,
+      targets: [{ number, pull, release, supersedingPull: null }],
+    };
+  }
+  return { isSingleTarget: false, mergedPull: null };
+}
+
 function runSummary(run) {
   return { id: run.id, attempt: run.run_attempt, status: run.status, conclusion: run.conclusion };
 }
@@ -871,10 +1008,19 @@ async function blockingActivity(api, target) {
   }
 }
 
-async function readVersions(api, registry, packageName) {
-  const versions = (await api.versions(packageName)).map(normalizeVersion);
-  registry.scanVersions(versions);
-  return versions;
+async function readVersions(api, registry, packageName, { skipProtectedConfig = false, allowInitialNotFound = false } = {}) {
+  let rawVersions;
+  try {
+    rawVersions = await api.versions(packageName);
+  } catch (error) {
+    if (allowInitialNotFound && error.status === 404) {
+      return { packageAbsent: true, versions: [] };
+    }
+    throw error;
+  }
+  const versions = rawVersions.map(normalizeVersion);
+  await registry.scanVersions(versions, versions, { skipProtectedConfig });
+  return { packageAbsent: false, versions };
 }
 
 async function refreshTarget(api, target) {
@@ -900,23 +1046,41 @@ async function deleteVersion(api, packageName, action, completed) {
   try {
     await api.deleteVersion(packageName, action.versionId);
     completed.push(action);
+    return null;
   } catch (error) {
-    if (error.status !== 404) throw error;
-    completed.push({ ...action, alreadyDeleted: true });
+    if (error.status === 404) {
+      completed.push({ ...action, alreadyDeleted: true });
+      return null;
+    }
+    if (error.status === 400) {
+      const liveVersions = (await api.versions(packageName)).map(normalizeVersion);
+      if (liveVersions.length === 1 && liveVersions[0].id === action.versionId) {
+        return {
+          retainedFinalVersion: {
+            versionId: action.versionId,
+            digest: action.digest,
+            reason: "final package version retained",
+          },
+          trigger: "delete_400_verified",
+          remainingPackageVersions: liveVersions.length,
+        };
+      }
+    }
+    throw error;
   }
 }
 
-async function executePlan({ api, registry, packageName, versions, result }) {
+async function executePlan({ api, registry, packageName, versions, result, skipProtectedConfig = false }) {
   for (const action of result.actions.filter(({ type }) => type === "detach")) {
     const version = versions.find(({ id }) => id === action.versionId);
     const retainedTags = version.tags.filter((tag) => !action.tags.includes(tag));
     const detachedLimit = reachableFrom(versions, [action.digest]).size;
     for (const tag of action.tags) {
-      if (registry.head(`${registry.image}:${tag}`) !== action.digest) {
+      if (await registry.head(`${registry.image}:${tag}`) !== action.digest) {
         throw new Error(`cleanup tag ${tag} changed before detaching`);
       }
-      const detachedDigest = registry.detachTag(action.digest, tag, `${result.pr}-${Date.now()}`);
-      const refreshed = await readVersions(api, registry, packageName);
+      const detachedDigest = await registry.detachTag(action.digest, tag, `${result.pr}-${Date.now()}`);
+      const { versions: refreshed } = await readVersions(api, registry, packageName, { skipProtectedConfig });
       const detachedPlan = buildDetachedDeletionPlan({ versions: refreshed, detachedDigest, selectedTags: [tag] });
       if (detachedPlan.blocked.length > 0) {
         throw new Error(`detached manifest graph is unsafe to delete: ${JSON.stringify(detachedPlan.blocked)}`);
@@ -925,56 +1089,283 @@ async function executePlan({ api, registry, packageName, versions, result }) {
         throw new Error(`detached manifest graph for ${tag} contains ${detachedPlan.cost} versions; reserved ${detachedLimit}`);
       }
       for (const generated of detachedPlan.actions) {
-        await deleteVersion(api, packageName, { ...generated, type: "detach", tag, generated: true }, result.completed);
+        const raceRetained = await deleteVersion(
+          api,
+          packageName,
+          { ...generated, type: "detach", tag, generated: true },
+          result.completed,
+        );
+        if (raceRetained) {
+          for (const retainedTag of retainedTags) {
+            if (await registry.head(`${registry.image}:${retainedTag}`) !== action.digest) {
+              throw new Error(`retained tag ${retainedTag} no longer points to ${action.digest} after detaching`);
+            }
+          }
+          return raceRetained;
+        }
       }
     }
     for (const tag of retainedTags) {
-      if (registry.head(`${registry.image}:${tag}`) !== action.digest) {
+      if (await registry.head(`${registry.image}:${tag}`) !== action.digest) {
         throw new Error(`retained tag ${tag} no longer points to ${action.digest} after detaching`);
       }
     }
   }
   for (const action of result.actions.filter(({ type }) => type === "delete")) {
-    await deleteVersion(api, packageName, action, result.completed);
+    const raceRetained = await deleteVersion(api, packageName, action, result.completed);
+    if (raceRetained) return raceRetained;
   }
+  return null;
 }
 
-async function cleanupImages({ api, registry, packageName, event, environment = process.env, summaries = [] }) {
+async function evaluateEligibility({
+  api,
+  releaseRegistry,
+  target,
+  versions,
+  allowLegacy,
+  inventoryIsReleasePackage = false,
+}) {
+  const preliminary = cleanupEligibility({ ...target, allowLegacy, releasedImage: false });
+  if (preliminary.eligible || !target.pull?.merged_at) {
+    return { eligibility: preliminary, releasedImage: false, releasedImageTag: null };
+  }
+  const checked = await checkReleasedImage({
+    api,
+    releaseRegistry,
+    versions,
+    mergeCommitSha: target.pull.merge_commit_sha,
+    inventoryIsReleasePackage,
+  });
+  return {
+    eligibility: cleanupEligibility({ ...target, allowLegacy, releasedImage: checked.releasedImage }),
+    releasedImage: checked.releasedImage,
+    releasedImageTag: checked.releasedImageTag,
+  };
+}
+
+async function cleanupImages({
+  api,
+  registry,
+  releaseRegistry = null,
+  packageName,
+  packageMode = null,
+  event = {},
+  environment = process.env,
+  summaries = [],
+  logger = null,
+  state = null,
+}) {
+  const emit = typeof logger === "function" ? logger : () => {};
+  const resolvedMode = packageMode || resolvePackageMode(environment);
   const dryRun = environment.CLEANUP_DRY_RUN === "true";
   const manual = isManualRequest(environment);
   const allowLegacy = manual && environment.CLEANUP_ALLOW_LEGACY === "true" && Boolean(environment.CLEANUP_PR_NUMBER);
   const maxActions = Number(environment.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT);
   if (!Number.isSafeInteger(maxActions) || maxActions < 1) throw new Error("CLEANUP_BATCH_LIMIT must be a positive integer");
+  const skipProtectedConfig = resolvedMode === "legacy";
+  const effectiveReleaseRegistry = releaseRegistry || (resolvedMode === "legacy" ? registry : null);
 
-  let versions = await readVersions(api, registry, packageName);
-  const targets = await resolveTargets(api, event, versions, environment);
-  const scoped = targets.length === 1 && environment.GITHUB_EVENT_NAME !== "schedule" && !manual;
-  if (!dryRun && scoped && targets[0].pull?.state === "closed") {
-    await waitForPreviewQuiescence(api, [targets[0].number]);
-    versions = await readVersions(api, registry, packageName);
+  const timingsMs = { total: 0, initialInventory: 0, resolveTargets: 0, quiescenceWait: 0, execution: 0 };
+  const finalVersionRetentions = [];
+  const runStarted = performance.now();
+  const recordState = (patch) => {
+    if (state && typeof state === "object") Object.assign(state, patch);
+  };
+  recordState({
+    packageMode: resolvedMode,
+    targetPackage: packageName,
+    packageAbsent: false,
+    timingsMs,
+    finalVersionRetentions,
+    currentPhase: "resolve_targets",
+  });
+
+  const recordRetention = ({ pr, retainedFinalVersion, trigger, remainingPackageVersions }) => {
+    finalVersionRetentions.push({
+      pr,
+      versionId: retainedFinalVersion.versionId,
+      digest: retainedFinalVersion.digest,
+      trigger,
+    });
+    emit("INFO", "final_version_retained", {
+      package: packageName,
+      pr,
+      versionId: retainedFinalVersion.versionId,
+      digest: retainedFinalVersion.digest,
+      remainingPackageVersions,
+      trigger,
+    });
+  };
+
+  let versions = [];
+  let targets = [];
+  let scoped = false;
+
+  const resolveStarted = performance.now();
+  const preResolved = await tryResolveSingleTargetBeforeInventory(api, event, environment);
+  if (preResolved.isSingleTarget) {
+    targets = preResolved.targets;
+    scoped = preResolved.scoped;
+    timingsMs.resolveTargets = Math.round(performance.now() - resolveStarted);
+    emit("INFO", "phase_complete", {
+      phase: "resolve_targets",
+      durationMs: timingsMs.resolveTargets,
+      versionsCount: 0,
+      packageAbsent: false,
+      targetCount: targets.length,
+      polls: 0,
+      waited: false,
+    });
+    if (targets.length === 0) {
+      timingsMs.total = Math.round(performance.now() - runStarted);
+      return summaries;
+    }
+    const single = targets[0];
+    const initialEval = await evaluateEligibility({
+      api,
+      releaseRegistry: effectiveReleaseRegistry,
+      target: single,
+      versions: [],
+      allowLegacy,
+      inventoryIsReleasePackage: resolvedMode === "legacy",
+    });
+    if (!initialEval.eligibility.eligible) {
+      const result = {
+        ...targetSummary(single),
+        status: single.pull ? "retained" : "skipped",
+        reason: single.pull ? initialEval.eligibility.reason : "pull request not found",
+      };
+      summaries.push(result);
+      timingsMs.total = Math.round(performance.now() - runStarted);
+      return summaries;
+    }
+    if (!dryRun && scoped && single.pull?.state === "closed") {
+      recordState({ currentPhase: "quiescence_wait" });
+      const quiesceStarted = performance.now();
+      const quiescence = await waitForPreviewQuiescence(api, [single.number]);
+      timingsMs.quiescenceWait = Math.round(performance.now() - quiesceStarted);
+      emit("INFO", "phase_complete", {
+        phase: "quiescence_wait",
+        durationMs: timingsMs.quiescenceWait,
+        versionsCount: 0,
+        packageAbsent: false,
+        targetCount: 1,
+        polls: quiescence.polls,
+        waited: quiescence.waited,
+      });
+    }
+    recordState({ currentPhase: "initial_inventory" });
+    const invStarted = performance.now();
+    const read = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: true });
+    timingsMs.initialInventory = Math.round(performance.now() - invStarted);
+    emit("INFO", "phase_complete", {
+      phase: "initial_inventory",
+      durationMs: timingsMs.initialInventory,
+      versionsCount: read.versions.length,
+      packageAbsent: read.packageAbsent,
+      targetCount: targets.length,
+      polls: 0,
+      waited: false,
+    });
+    if (read.packageAbsent) {
+      recordState({ packageAbsent: true });
+      timingsMs.total = Math.round(performance.now() - runStarted);
+      return summaries;
+    }
+    versions = read.versions;
+  } else {
+    recordState({ currentPhase: "initial_inventory" });
+    const invStarted = performance.now();
+    const read = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: true });
+    timingsMs.initialInventory = Math.round(performance.now() - invStarted);
+    emit("INFO", "phase_complete", {
+      phase: "initial_inventory",
+      durationMs: timingsMs.initialInventory,
+      versionsCount: read.versions.length,
+      packageAbsent: read.packageAbsent,
+      targetCount: 0,
+      polls: 0,
+      waited: false,
+    });
+    if (read.packageAbsent) {
+      recordState({ packageAbsent: true });
+      timingsMs.total = Math.round(performance.now() - runStarted);
+      return summaries;
+    }
+    versions = read.versions;
+    recordState({ currentPhase: "resolve_targets" });
+    const targetsStarted = performance.now();
+    targets = await inventoryTargets(api, versions, preResolved.mergedPull);
+    timingsMs.resolveTargets = Math.round(performance.now() - targetsStarted);
+    emit("INFO", "phase_complete", {
+      phase: "resolve_targets",
+      durationMs: timingsMs.resolveTargets,
+      versionsCount: versions.length,
+      packageAbsent: false,
+      targetCount: targets.length,
+      polls: 0,
+      waited: false,
+    });
+    scoped = targets.length === 1 && environment.GITHUB_EVENT_NAME !== "schedule" && !manual;
+    if (!dryRun && scoped && targets[0].pull?.state === "closed") {
+      recordState({ currentPhase: "quiescence_wait" });
+      const quiesceStarted = performance.now();
+      const quiescence = await waitForPreviewQuiescence(api, [targets[0].number]);
+      timingsMs.quiescenceWait = Math.round(performance.now() - quiesceStarted);
+      emit("INFO", "phase_complete", {
+        phase: "quiescence_wait",
+        durationMs: timingsMs.quiescenceWait,
+        versionsCount: versions.length,
+        packageAbsent: false,
+        targetCount: 1,
+        polls: quiescence.polls,
+        waited: quiescence.waited,
+      });
+      ({ versions } = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: false }));
+    }
   }
 
-  const eligibilityInput = (target, inventory) => ({
-    ...target,
-    allowLegacy,
-    releasedImage: Boolean(target.pull?.merged_at && hasReleasedImage(inventory, target.pull.merge_commit_sha)),
-  });
-  const prepared = targets.map((target) => {
-    const eligibility = cleanupEligibility(eligibilityInput(target, versions));
-    const plan = eligibility.eligible ? buildDeletionPlan({ versions, targetPr: target.number, maxActions }) : null;
-    return { target, eligibility, plan };
-  });
+  recordState({ currentPhase: "target_execution" });
+  const execStarted = performance.now();
+
+  const prepared = [];
+  for (const target of targets) {
+    const evaluated = await evaluateEligibility({
+      api,
+      releaseRegistry: effectiveReleaseRegistry,
+      target,
+      versions,
+      allowLegacy,
+      inventoryIsReleasePackage: resolvedMode === "legacy",
+    });
+    const plan = evaluated.eligibility.eligible
+      ? buildDeletionPlan({ versions, targetPr: target.number, maxActions, retainFinalVersion: true })
+      : null;
+    prepared.push({
+      target,
+      eligibility: evaluated.eligibility,
+      releasedImageTag: evaluated.releasedImageTag,
+      plan,
+    });
+  }
   const batch = manual ? aggregateBatch({ plans: prepared.map(({ plan }) => plan), maxActions }) : null;
 
   let remaining = maxActions;
-  for (const { target, eligibility, plan } of prepared) {
-    const result = { ...targetSummary(target), status: "retained", reason: eligibility.reason };
+  for (const { target, eligibility, releasedImageTag, plan } of prepared) {
+    const result = {
+      ...targetSummary(target),
+      ...(releasedImageTag ? { releasedImageTag } : {}),
+      status: "retained",
+      reason: eligibility.reason,
+    };
     summaries.push(result);
     if (!target.pull) {
       Object.assign(result, { status: "skipped", reason: "pull request not found" });
     }
     if (!plan) continue;
     Object.assign(result, { actions: plan.actions, blocked: plan.blocked });
+    if (plan.retainedFinalVersion) result.retainedFinalVersion = plan.retainedFinalVersion;
     if (plan.blocked.length > 0) {
       Object.assign(result, { status: "blocked", reason: plan.blocked[0].reason });
       continue;
@@ -984,7 +1375,22 @@ async function cleanupImages({ api, registry, packageName, event, environment = 
       continue;
     }
     if (!plan.actions.length) {
-      Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+      if (plan.retainedFinalVersion) {
+        Object.assign(result, {
+          status: "retained",
+          reason: "final package version retained",
+          retainedFinalVersion: plan.retainedFinalVersion,
+          completed: [],
+        });
+        recordRetention({
+          pr: target.number,
+          retainedFinalVersion: plan.retainedFinalVersion,
+          trigger: "proactive_plan",
+          remainingPackageVersions: versions.length,
+        });
+      } else {
+        Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+      }
       continue;
     }
 
@@ -993,14 +1399,31 @@ async function cleanupImages({ api, registry, packageName, event, environment = 
       let currentVersions = versions;
       let currentPlan = plan;
       if (!dryRun && plan.cost <= remaining) {
-        currentVersions = await readVersions(api, registry, packageName);
+        ({ versions: currentVersions } = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: false }));
         currentTarget = await refreshTarget(api, target);
-        const currentEligibility = validateCleanupState(eligibilityInput(currentTarget, currentVersions));
-        currentPlan = buildDeletionPlan({ versions: currentVersions, targetPr: target.number, maxActions });
+        const refreshedEval = await evaluateEligibility({
+          api,
+          releaseRegistry: effectiveReleaseRegistry,
+          target: currentTarget,
+          versions: currentVersions,
+          allowLegacy,
+          inventoryIsReleasePackage: resolvedMode === "legacy",
+        });
+        const currentEligibility = validateCleanupState({
+          ...currentTarget,
+          allowLegacy,
+          releasedImage: refreshedEval.releasedImage,
+        });
+        currentPlan = buildDeletionPlan({ versions: currentVersions, targetPr: target.number, maxActions, retainFinalVersion: true });
         if (scoped) assertPlanUnchanged(plan, currentPlan);
         Object.assign(result, targetSummary(currentTarget), {
-          reason: currentEligibility.reason, actions: currentPlan.actions, blocked: currentPlan.blocked,
+          ...(refreshedEval.releasedImageTag ? { releasedImageTag: refreshedEval.releasedImageTag } : {}),
+          reason: currentEligibility.reason,
+          actions: currentPlan.actions,
+          blocked: currentPlan.blocked,
         });
+        if (currentPlan.retainedFinalVersion) result.retainedFinalVersion = currentPlan.retainedFinalVersion;
+        else delete result.retainedFinalVersion;
       }
       if (currentPlan.blocked.length > 0) {
         Object.assign(result, { status: "blocked", reason: currentPlan.blocked[0].reason });
@@ -1013,6 +1436,25 @@ async function cleanupImages({ api, registry, packageName, event, environment = 
         });
         continue;
       }
+      if (!currentPlan.actions.length) {
+        if (currentPlan.retainedFinalVersion) {
+          Object.assign(result, {
+            status: "retained",
+            reason: "final package version retained",
+            retainedFinalVersion: currentPlan.retainedFinalVersion,
+            completed: [],
+          });
+          recordRetention({
+            pr: target.number,
+            retainedFinalVersion: currentPlan.retainedFinalVersion,
+            trigger: "proactive_plan",
+            remainingPackageVersions: currentVersions.length,
+          });
+        } else {
+          Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+        }
+        continue;
+      }
       const activity = currentPlan.actions.length > 0 ? await blockingActivity(api, currentTarget) : null;
       if (activity) {
         Object.assign(result, { status: "deferred", ...activity });
@@ -1020,15 +1462,49 @@ async function cleanupImages({ api, registry, packageName, event, environment = 
       }
       if (!dryRun) {
         result.completed = [];
-        await executePlan({ api, registry, packageName, versions: currentVersions, result });
+        const raceRetained = await executePlan({
+          api,
+          registry,
+          packageName,
+          versions: currentVersions,
+          result,
+          skipProtectedConfig,
+        });
+        const retained = raceRetained?.retainedFinalVersion || currentPlan.retainedFinalVersion || null;
+        if (retained) {
+          result.retainedFinalVersion = retained;
+          result.status = result.completed.length > 0 ? "partially_cleaned" : "retained";
+          result.reason = "final package version retained";
+          recordRetention({
+            pr: target.number,
+            retainedFinalVersion: retained,
+            trigger: raceRetained ? raceRetained.trigger : "proactive_plan",
+            remainingPackageVersions: raceRetained ? raceRetained.remainingPackageVersions : 1,
+          });
+        } else {
+          result.status = "cleaned";
+        }
+      } else {
+        result.status = "dry_run";
       }
       remaining -= currentPlan.cost;
-      result.status = dryRun ? "dry_run" : "cleaned";
     } catch (error) {
       Object.assign(result, { status: "failed", error: error.message });
       throw error;
     }
   }
+
+  timingsMs.execution = Math.round(performance.now() - execStarted);
+  timingsMs.total = Math.round(performance.now() - runStarted);
+  emit("INFO", "phase_complete", {
+    phase: "target_execution",
+    durationMs: timingsMs.execution,
+    versionsCount: versions.length,
+    packageAbsent: false,
+    targetCount: targets.length,
+    polls: 0,
+    waited: false,
+  });
   return summaries;
 }
 
@@ -1043,20 +1519,86 @@ function outputSummary(summary) {
 async function main() {
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
-  const packageName = repository?.split("/")[1]?.toLowerCase();
-  if (!repository || !token || !packageName) throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN, and a repository package are required");
-  const api = new GitHubApi({ apiUrl: process.env.GITHUB_API_URL || "https://api.github.com", token, repository });
-  const registry = new RegistryClient({ image: `ghcr.io/${repository.toLowerCase()}` });
+  const releasePackageName = repository?.split("/")[1]?.toLowerCase();
+  if (!repository || !token || !releasePackageName) {
+    throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN, and a repository package are required");
+  }
+  const logger = createLogger();
+  const packageMode = resolvePackageMode(process.env);
+  const targetPackageName = packageMode === "legacy" ? releasePackageName : `${releasePackageName}-preview`;
+  const targetImage = packageMode === "legacy" ? productionImageName(repository) : previewImageName(repository);
+  const releaseImage = productionImageName(repository);
+  const username = process.env.GITHUB_ACTOR || "";
+  const api = new GitHubApi({ apiUrl: process.env.GITHUB_API_URL || "https://api.github.com", token, repository, logger });
+  const registry = new RegistryClient({ image: targetImage, username, token, logger });
+  const releaseRegistry = packageMode === "legacy"
+    ? registry
+    : new RegistryClient({ image: releaseImage, username, token, logger });
   const summaries = [];
+  const state = {
+    packageMode,
+    targetPackage: targetPackageName,
+    releasePackage: releasePackageName,
+    packageAbsent: false,
+    timingsMs: { total: 0, initialInventory: 0, resolveTargets: 0, quiescenceWait: 0, execution: 0 },
+    finalVersionRetentions: [],
+    currentPhase: "run_start",
+  };
+  logger("INFO", "run_start", {
+    eventName: process.env.GITHUB_EVENT_NAME || "",
+    runId: process.env.GITHUB_RUN_ID || "",
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT || "",
+    packageMode,
+    targetPackage: targetPackageName,
+    releasePackage: releasePackageName,
+    dryRun: process.env.CLEANUP_DRY_RUN === "true",
+    batchLimit: Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT),
+    targetPr: process.env.CLEANUP_PR_NUMBER ? Number(process.env.CLEANUP_PR_NUMBER) : null,
+  });
   try {
-    await cleanupImages({ api, registry, packageName, event: eventPayload(), summaries });
+    await cleanupImages({
+      api,
+      registry,
+      releaseRegistry,
+      packageName: targetPackageName,
+      packageMode,
+      event: eventPayload(),
+      summaries,
+      logger,
+      state,
+    });
+  } catch (error) {
+    logger("ERROR", "run_failed", {
+      message: error.message,
+      phase: state.currentPhase,
+      status: error.status ?? null,
+      transportCode: error.transport_code ?? null,
+      ociErrorCode: error.oci_error_code ?? null,
+    });
+    throw error;
   } finally {
+    const ociDiagnostics = { ...registry.diagnostics };
+    if (releaseRegistry !== registry) {
+      for (const [key, value] of Object.entries(releaseRegistry.diagnostics)) {
+        ociDiagnostics[key] = (ociDiagnostics[key] || 0) + value;
+      }
+    }
     outputSummary({
       event: process.env.GITHUB_EVENT_NAME,
       runId: process.env.GITHUB_RUN_ID,
       runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       dryRun: process.env.CLEANUP_DRY_RUN === "true",
       batchLimit: Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT),
+      packageMode: state.packageMode,
+      targetPackage: state.targetPackage,
+      releasePackage: state.releasePackage,
+      packageAbsent: state.packageAbsent,
+      timingsMs: state.timingsMs,
+      diagnostics: {
+        githubApi: { ...api.diagnostics },
+        ociRegistry: ociDiagnostics,
+        finalVersionRetentions: state.finalVersionRetentions,
+      },
       summaries,
     });
   }
@@ -1077,8 +1619,10 @@ module.exports = {
   buildDetachedDeletionPlan,
   aggregateBatch,
   assertPlanUnchanged,
+  checkReleasedImage,
   cleanupEligibility,
   cleanupImages,
+  createLogger,
   GitHubApi,
   hasReleasedImage,
   isTestTag,
@@ -1089,10 +1633,10 @@ module.exports = {
   releaseForPull,
   releaseOutcome,
   releaseTargetSha,
+  resolvePackageMode,
   resolveTargets,
   selectedTestTags,
   testPrFromTag,
   validateCleanupState,
   waitForPreviewQuiescence,
-  RegistryClient,
 };
