@@ -280,3 +280,27 @@ func issueMessages(result ContractValidationResult) []string {
 	}
 	return messages
 }
+
+func TestRecallMetadataFilterContract(t *testing.T) {
+	tool, err := requireTool(toolMap(t), ToolRecallMemory)
+	require.NoError(t, err)
+	valid := map[string]any{"query": "needle", "metadata_filter": map[string]any{"π.dot/[]": "  Café 🧭  ", "": ""}}
+	require.NoError(t, ValidateContractInput(tool, valid, []string{"read"}))
+	require.Empty(t, ValidateContractInputIssues(tool, valid, []string{"read"}).Issues)
+	oversized := map[string]any{}
+	for index := range 51 {
+		oversized[strings.Repeat("x", index)] = "value"
+	}
+	invalid := []any{nil, []any{}, map[string]any{}, map[string]any{"x": nil}, map[string]any{"x": 1}, map[string]any{"x": true}, map[string]any{"x": map[string]any{"nested": "x"}}, map[string]any{"x": strings.Repeat("a", 16384)}, oversized}
+	for _, key := range []string{"contract_authority", "contract_source_group", "supersedes_evidence_ids", "conflict_resolution_deletion_only"} {
+		invalid = append(invalid, map[string]any{key: "value"})
+	}
+	for _, filter := range invalid {
+		args := map[string]any{"query": "needle", "metadata_filter": filter}
+		require.Error(t, ValidateContractInput(tool, args, []string{"read"}))
+		require.NotEmpty(t, ValidateContractInputIssues(tool, args, []string{"read"}).Issues)
+	}
+	filterOnly := map[string]any{"metadata_filter": map[string]any{"project": "Atlas"}}
+	require.Error(t, ValidateContractInput(tool, filterOnly, []string{"read"}))
+	require.NotEmpty(t, ValidateContractInputIssues(tool, filterOnly, []string{"read"}).Issues)
+}

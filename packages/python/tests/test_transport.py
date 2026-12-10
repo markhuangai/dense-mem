@@ -367,3 +367,49 @@ async def test_evidence_only_retired_contract_preserves_original_outcome(wire_se
     assert raised.value.result == result
     assert raised.value.submission_id == "original-submission"
     assert len(state["calls"]) == 1
+
+
+async def test_recall_metadata_request_typing_and_wire_payload_without_network(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from typing import get_type_hints
+
+    import densemem.client as transport
+    from densemem import RecallRequest
+
+    assert get_type_hints(RecallRequest)["metadata_filter"] == dict[str, str]
+    calls = []
+    response = {"results": [], "related_topics": [], "topics_truncated": False}
+
+    @asynccontextmanager
+    async def streams(*args, **kwargs):
+        yield (None, None, None)
+
+    class Session:
+        def __init__(self, *args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def call_tool(self, method, payload):
+            calls.append((method, copy.deepcopy(payload)))
+            return SimpleNamespace(structuredContent=response, isError=False)
+
+    monkeypatch.setattr(transport, "streamable_http_client", streams)
+    monkeypatch.setattr(transport, "ClientSession", Session)
+    request: RecallRequest = {
+        "query": "needle",
+        "metadata_filter": {"π.dot/[]": "  Café 🧭  ", "": ""},
+    }
+    original = copy.deepcopy(request)
+    client = DenseMemClient("https://memory.invalid/mcp", token="synthetic-token")
+    assert await client.recall_memory(request) == response
+    assert calls == [("recall_memory", original)]
+    assert request == original

@@ -67,7 +67,18 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 	}
 	privateScope := recallPlanScope{f.team, private.OwnerID.String(), private.MemorySpaceID.String(), private.MemorySpaceGeneration}
 	privateIDs := seedRecallPlannerDocuments(t, f, privateScope, allowed(private, shared), contract, 1, 4)
-	require.NoError(t, f.admin.Exec("VACUUM ANALYZE search_documents,evidence_fragments,memory_spaces").Error)
+	for _, index := range []struct{ expression, operator string }{
+		{"embedding::halfvec(1024)", "halfvec_cosine_ops"},
+		{"binary_quantize(embedding)::bit(1024)", "bit_hamming_ops"},
+	} {
+		name := pq.QuoteIdentifier("metadata_planner_" + uuid.NewString())
+		contractID, err := recallEmbeddingContractLiteral(contract.EmbeddingContractID)
+		require.NoError(t, err)
+		require.NoError(t, f.admin.Exec(fmt.Sprintf(`CREATE INDEX %s ON search_documents USING hnsw ((%s) %s)
+		WHERE embedding_contract_id=%s::uuid AND embedding_dimensions=1024 AND search_state='current' AND embedding IS NOT NULL`, name, index.expression, index.operator, contractID)).Error)
+		t.Cleanup(func() { require.NoError(t, f.admin.Exec("DROP INDEX "+name).Error) })
+	}
+	require.NoError(t, f.admin.Exec("VACUUM ANALYZE search_documents,evidence_fragments,evidence_occurrences,memory_spaces").Error)
 	pgplan.LogRelationSize(t, f.admin, "search_documents")
 
 	scopes := []struct {
@@ -137,7 +148,7 @@ func seedRecallPlannerDocuments(t *testing.T, f *recallOntologyFixture, scope re
 		id := fmt.Sprintf("20000000-0000-400%d-8000-%012d", prefix, index+1)
 		ids[index] = id
 		items[index] = knowledge.EvidenceInput{FragmentID: id, Content: fmt.Sprintf("%s cohort %d document %04d", term, prefix, index),
-			ForceInsert: true, SourceType: "document"}
+			ForceInsert: true, SourceType: "document", Metadata: map[string]any{"planner_selection": fmt.Sprint(index)}}
 	}
 	for batch := range slices.Chunk(items, 64) {
 		_, err := f.knowledge.CreateIngestForTest(ctx, knowledge.CreateIngestInput{
@@ -217,6 +228,63 @@ func measureRecallPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgplan.Recor
 	for _, id := range annIDs {
 		require.Contains(t, hydrated, id)
 	}
+	for _, strategy := range []string{string(domain.VectorIndexVectorHNSW), string(domain.VectorIndexHalfvecHNSW), string(domain.VectorIndexBinaryHNSW)} {
+		filteredContract := *contract
+		filteredContract.IndexStrategy = strategy
+		for _, selection := range []string{"0", fmt.Sprint(len(eligible) - 1), fmt.Sprint(len(eligible) - 8), "absent"} {
+			filtered := input
+			filtered.MetadataFilter = map[string]string{"planner_selection": selection}
+			recorder.Statements = nil
+			exact, err := searchRecallVector(ctx, tx, filtered, &exactContract, limit)
+			require.NoError(t, err)
+			pgplan.Log(t, "recall_metadata_exact_"+selection, pgplan.Explain(t, tx, recorder.One(t, "search_documents.embedding <=>"), 1)[0])
+			recorder.Statements = nil
+			ann, err := searchRecallVector(ctx, tx, filtered, &filteredContract, limit)
+			require.NoError(t, err)
+			var iterativeScan string
+			require.NoError(t, tx.Raw("SELECT current_setting('hnsw.iterative_scan')").Scan(&iterativeScan).Error)
+			require.Equal(t, "off", iterativeScan)
+			filteredANNStmt := recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
+			require.NoError(t, tx.Exec("SET LOCAL hnsw.iterative_scan = relaxed_order").Error)
+			pgplan.Log(t, "recall_metadata_ann_"+strategy+"_"+selection, pgplan.Explain(t, tx, filteredANNStmt, 1)[0])
+			require.NoError(t, tx.Exec("SET LOCAL enable_sort = off").Error)
+			pgplan.Log(t, "recall_metadata_ann_sort_off_"+strategy+"_"+selection, pgplan.Explain(t, tx, filteredANNStmt, 1)[0])
+			require.NoError(t, tx.Exec("SET LOCAL hnsw.iterative_scan = off").Error)
+			require.NoError(t, tx.Exec("SET LOCAL enable_sort = on").Error)
+			require.Equal(t, recallPlanSourceIDs(exact), recallPlanSourceIDs(ann))
+			if selection == "absent" {
+				require.Empty(t, ann)
+			} else {
+				var index int
+				_, err := fmt.Sscan(selection, &index)
+				require.NoError(t, err)
+				require.Equal(t, []string{eligible[index]}, recallPlanSourceIDs(ann))
+			}
+			filtered.Query = "commonplanner"
+			recorder.Statements = nil
+			lexical, err := searchRecallFullText(ctx, tx, filtered, contract, limit)
+			require.NoError(t, err)
+			if selection == fmt.Sprint(len(eligible)-1) {
+				require.Empty(t, lexical)
+			} else {
+				require.Equal(t, recallPlanSourceIDs(exact), recallPlanSourceIDs(lexical))
+			}
+			pgplan.Log(t, "recall_metadata_lexical_"+selection, pgplan.Explain(t, tx, recorder.One(t, "search_documents.search_tsv @@"), 1)[0])
+		}
+		// Force an exhausted iterative budget while keeping a match beyond the initial neighbor pool.
+		bounded := input
+		bounded.MetadataFilter = map[string]string{"planner_selection": fmt.Sprint(len(eligible) - 1)}
+		require.NoError(t, tx.Exec("SET LOCAL enable_sort = off").Error)
+		require.NoError(t, tx.Exec("SET LOCAL hnsw.max_scan_tuples = 1").Error)
+		recorder.Statements = nil
+		completed, err := searchRecallVector(ctx, tx, bounded, &filteredContract, limit)
+		require.NoError(t, err)
+		require.Equal(t, []string{eligible[len(eligible)-1]}, recallPlanSourceIDs(completed))
+		recorder.One(t, "ORDER BY search_documents.embedding <=>")
+		require.NoError(t, tx.Exec("SET LOCAL hnsw.max_scan_tuples = DEFAULT").Error)
+		require.NoError(t, tx.Exec("SET LOCAL enable_sort = on").Error)
+	}
+
 	require.NoError(t, tx.Exec("SET LOCAL enable_sort = off").Error)
 	pgplan.Log(t, "recall_ann_sort_off", pgplan.Explain(t, tx, annStmt, 1)[0])
 }
