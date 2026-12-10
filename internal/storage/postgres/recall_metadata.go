@@ -13,8 +13,32 @@ func RecallMetadataPredicate(fragmentAlias string, filter map[string]string, kno
 	}
 	// A map of strings has no unsupported JSON values or cycles, so encoding cannot fail.
 	encoded, _ := json.Marshal(filter)
+	// Materialized IDs and the lateral lookup keep RLS occurrence scans out of the per-fragment join.
 	return fmt.Sprintf(` AND EXISTS (
- SELECT 1 FROM evidence_occurrences AS metadata_occurrence
+ WITH metadata_candidate_ids AS MATERIALIZED (
+   SELECT candidate_occurrence.occurrence_id
+   FROM evidence_occurrences AS candidate_occurrence
+   WHERE candidate_occurrence.team_id=%[1]s.team_id
+     AND candidate_occurrence.canonical_fragment_id=%[1]s.fragment_id
+     AND candidate_occurrence.space_id=%[1]s.space_id
+     AND candidate_occurrence.space_generation=%[1]s.space_generation
+   UNION
+   SELECT %[1]s.fragment_id
+   UNION
+   SELECT candidate_alias.alias_fragment_id
+   FROM evidence_exact_aliases AS candidate_alias
+   WHERE candidate_alias.team_id=%[1]s.team_id
+     AND candidate_alias.canonical_fragment_id=%[1]s.fragment_id
+     AND candidate_alias.space_id=%[1]s.space_id
+     AND candidate_alias.space_generation=%[1]s.space_generation
+ )
+ SELECT 1 FROM metadata_candidate_ids
+ CROSS JOIN LATERAL (
+   SELECT candidate_occurrence.* FROM evidence_occurrences AS candidate_occurrence
+   WHERE candidate_occurrence.team_id=%[1]s.team_id
+     AND candidate_occurrence.occurrence_id=metadata_candidate_ids.occurrence_id
+   OFFSET 0
+ ) AS metadata_occurrence
  LEFT JOIN evidence_exact_aliases AS metadata_alias
    ON metadata_alias.team_id=metadata_occurrence.team_id
   AND metadata_alias.alias_fragment_id=metadata_occurrence.occurrence_id
@@ -24,7 +48,6 @@ func RecallMetadataPredicate(fragmentAlias string, filter map[string]string, kno
  WHERE metadata_occurrence.team_id=%[1]s.team_id
    AND metadata_occurrence.space_id=%[1]s.space_id
    AND metadata_occurrence.space_generation=%[1]s.space_generation
-   AND (metadata_occurrence.canonical_fragment_id=%[1]s.fragment_id OR metadata_occurrence.occurrence_id=%[1]s.fragment_id OR metadata_alias.canonical_fragment_id=%[1]s.fragment_id)
    AND CASE WHEN metadata_alias.created_at>COALESCE(metadata_input.known_at,'infinity'::timestamptz)
        THEN metadata_alias.alias_fragment_id
        ELSE COALESCE(metadata_alias.canonical_fragment_id,metadata_occurrence.canonical_fragment_id) END=%[1]s.fragment_id
