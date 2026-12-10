@@ -62,7 +62,9 @@ test("Control Portal configures Entra claims-only login and employees see their 
   const mappingSaved = page.waitForResponse((response) =>
     new URL(response.url()).pathname === `/control/api/sso/providers/${provider.id}/mappings` && response.request().method() === "POST");
   await mappings.getByRole("button", { name: "Add", exact: true }).click();
-  expect((await mappingSaved).status()).toBe(201);
+  const mappingResponse = await mappingSaved;
+  expect(mappingResponse.status()).toBe(201);
+  const { data: mapping } = await mappingResponse.json();
   await expect(mappings.getByText(mappedGroup, { exact: true })).toBeVisible();
 
   const attempts = [
@@ -115,6 +117,69 @@ test("Control Portal configures Entra claims-only login and employees see their 
           ? /Ask your administrator to check your identity-provider group assignment and Dense-Mem team mapping/
           : /^sso access denied$/);
       }
+    } finally {
+      await employee.close();
+    }
+  }
+
+  if (testInfo.project.name === "chromium") {
+    const updatedMapping = await request.patch(`${controlURL}/control/api/sso/providers/${provider.id}/mappings/${mapping.id}`, {
+      headers: { Authorization: `Bearer ${controlToken}` },
+      data: { team_id: teamID, group_id: mappedGroup, role: "member", scopes: ["read", "write"], enabled: true },
+    });
+    expect(updatedMapping.status()).toBe(200);
+    const employee = await browser.newContext();
+    try {
+      await employee.addCookies([{ name: "entra_fixture_account", value: "mapped", url: entraURL, secure: true, sameSite: "Lax" }]);
+      const employeePage = await employee.newPage();
+      await employeePage.goto(`${userURL}/ui`);
+      const callback = employeePage.waitForResponse((response) => response.url().startsWith(`${callbackURL}?`));
+      await employeePage.getByRole("button", { name: providerName, exact: true }).click();
+      const callbackResponse = await callback;
+      expect(callbackResponse.status()).toBe(302);
+      const callbackParams = new URL(callbackResponse.url()).searchParams;
+      for (const name of ["code", "state"]) {
+        const value = callbackParams.get(name);
+        if (!value) throw new Error(`Entra member callback is missing ${name}`);
+        knownSecrets.push(value);
+      }
+      const sessionResponse = await employee.request.get(`${userURL}/ui/api/session`);
+      expect(sessionResponse.status()).toBe(200);
+      const { data: session } = await sessionResponse.json();
+      expect(session.team.id).toBe(teamID);
+      expect(session.membership.role).toBe("member");
+      expect(session.membership.grants).toEqual(expect.arrayContaining(["read", "write"]));
+      const cookies = (await employee.cookies(userURL)).filter(({ name }) => sessionCookies.includes(name));
+      expect(cookies.map(({ name }) => name).sort()).toEqual([...sessionCookies].sort());
+      knownSecrets.push(...cookies.map(({ value }) => value));
+      const credentialName = `Revocation disclosure ${Date.now()}`;
+      await navigate(employeePage, "My credentials");
+      await employeePage.getByLabel("Credential name", { exact: true }).fill(credentialName);
+      const createdResponse = employeePage.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/ui/api/sso/credentials" && response.request().method() === "POST");
+      await employeePage.getByRole("button", { name: "Create API key", exact: true }).click();
+      const response = await createdResponse;
+      expect(response.status()).toBe(201);
+      const { data: created } = await response.json();
+      knownSecrets.push(created.api_key);
+      await employeePage.getByRole("button", { name: "Dismiss API key", exact: true }).click();
+      const deletes: string[] = [];
+      employeePage.on("request", (req) => {
+        if (req.method() === "DELETE" && new URL(req.url()).pathname === `/ui/api/sso/credentials/${created.credential.id}`) deletes.push(req.method());
+      });
+      await employeePage.getByRole("button", { name: "Revoke key", exact: true }).click();
+      const dialog = employeePage.getByRole("alertdialog", { name: "Revoke API key?" });
+      await expect(dialog).toContainText(`Revoke ${credentialName}? This key will stop working immediately.`);
+      await expect(dialog).toContainText("This also queues permanent erasure of only this key’s private memory, subject to legal holds.");
+      await expect(dialog.getByRole("button", { name: "Revoke key and erase memory", exact: true })).toBeVisible();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      const afterCancel = await employee.request.get(`${userURL}/ui/api/session`);
+      expect(afterCancel.status()).toBe(200);
+      const { data: activeSession } = await afterCancel.json();
+      expect(activeSession.personal_credentials.some((credential: { id: string; name: string }) =>
+        credential.id === created.credential.id && credential.name === credentialName)).toBe(true);
+      expect(deletes).toEqual([]);
     } finally {
       await employee.close();
     }
