@@ -383,6 +383,30 @@ func (m *Migrator) RunUp(ctx context.Context) error {
 	return nil
 }
 
+// HasPending reports whether any runtime startup migrations remain unapplied.
+// It stays read-only on fresh databases where goose_db_version does not exist yet.
+func (m *Migrator) HasPending(ctx context.Context) (bool, error) {
+	if m == nil || m.db == nil {
+		return false, fmt.Errorf("migration provider: database is required")
+	}
+	provider, err := newRuntimeMigrationProvider(m.dir, m.db, false)
+	if err != nil {
+		return false, err
+	}
+	var versionTableExists bool
+	if err := m.db.QueryRowContext(ctx, `SELECT to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&versionTableExists); err != nil {
+		return false, fmt.Errorf("failed to check migration version table: %w", err)
+	}
+	if !versionTableExists {
+		return true, nil
+	}
+	hasPending, err := provider.HasPending(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check pending migrations: %w", err)
+	}
+	return hasPending, nil
+}
+
 func (m *Migrator) RunUpThroughEvidenceOnly(ctx context.Context) error {
 	return m.RunUpTo(ctx, evidenceOnlyMigrationVersion)
 }

@@ -686,6 +686,7 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   ]);
   const classifier = workflowJob(releaseWorkflow, "classify-release");
   const rehearsalCall = workflowJob(releaseWorkflow, "staging-migration-rehearsal");
+  const authorize = workflowJob(rehearsalWorkflow, "authorize");
   const rehearsal = workflowJob(rehearsalWorkflow, "staging-migration-rehearsal");
   const prepare = workflowJob(releaseWorkflow, "prepare-prerelease");
   assert.equal(pushWorkflow.on.push["paths-ignore"], undefined);
@@ -694,24 +695,40 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   assert.equal(Number(checkout.with["fetch-depth"]), 0);
   assert.equal(String(checkout.with["persist-credentials"]), "false");
   assert.equal(checkout.with.ref, "${{ github.event.workflow_run.head_sha }}");
-  assert.match(jobScripts(classifier), /prerelease-version\.sh should-release "\$\{HEAD_SHA\}"/);
+  const classifierScript = jobScripts(classifier);
+  assert.match(classifierScript, /prerelease-version\.sh should-release "\$\{HEAD_SHA\}"/);
+  assert.match(classifierScript, /\+refs\/heads\/main:refs\/remotes\/origin\/main/);
+  assert.match(classifierScript, /is_latest_main=\$\{is_latest_main\}/);
+  assert.equal(classifier.outputs.is_latest_main, "${{ steps.policy.outputs.is_latest_main }}");
   assert.deepEqual([rehearsalCall.needs].flat(), ["classify-release"]);
   assert.match(rehearsalCall.if, /needs\.classify-release\.outputs\.should_release == 'true'/);
+  assert.match(rehearsalCall.if, /needs\.classify-release\.outputs\.is_latest_main == 'true'/);
   assert.equal(rehearsalCall.uses, "./.github/workflows/staging-migration-rehearsal.yml");
   assert.equal(rehearsalCall.with.revision, "${{ github.event.workflow_run.head_sha }}");
-  assert.equal(rehearsalCall.secrets, "inherit");
-  assert.doesNotMatch(JSON.stringify(rehearsalCall), /PGVECTOR_STAGE_DSN|sync\.sh|go test/);
+  assert.equal(rehearsalCall.secrets, undefined);
+  assert.doesNotMatch(JSON.stringify(rehearsalCall), /PGVECTOR_STAGE_DSN|sync\.sh|rehearsal-db\.sh|go test/);
+  assert.equal(authorize["runs-on"], "ubuntu-latest");
+  assert.equal(authorize["timeout-minutes"], 5);
+  assert.deepEqual(authorize.permissions, { contents: "read" });
+  assert.deepEqual([rehearsal.needs].flat(), ["authorize"]);
   assert.deepEqual(new Set(rehearsal["runs-on"]), new Set(["home-server", "bash", "non-root"]));
-  assert.equal(rehearsal["timeout-minutes"], 130);
+  assert.equal(rehearsal["timeout-minutes"], 95);
   assert.equal(rehearsal.environment, "staging-migration");
-  assert.equal(String(actionStep(rehearsal, "actions/checkout").with["persist-credentials"]), "false");
+  const rehearsalCheckout = actionStep(rehearsal, "actions/checkout");
+  assert.equal(String(rehearsalCheckout.with["persist-credentials"]), "false");
+  assert.equal(rehearsalCheckout["timeout-minutes"], 2);
+  const rehearsalGo = actionStep(rehearsal, "actions/setup-go");
+  assert.equal(rehearsalGo.with.cache, false);
+  assert.equal(rehearsalGo["timeout-minutes"], 5);
   const execution = runStep(rehearsal, "go test -tags=staging_rehearsal");
-  assert.equal(execution.env.DENSE_MEM_STAGE_POSTGRES_DSN, "${{ secrets.PGVECTOR_STAGE_DSN }}");
-  assert.doesNotMatch(JSON.stringify(rehearsal), /DENSE_MEM_STAGE_POSTGRES_HOST|DENSE_MEM_STAGE_POSTGRES_PORT/);
+  assert.equal(execution.env.EXPECTED_REVISION, "${{ needs.authorize.outputs.revision }}");
+  assert.equal(execution.env.DENSE_MEM_STAGE_POSTGRES_DSN, undefined);
+  assert.doesNotMatch(JSON.stringify(rehearsal), /PGVECTOR_STAGE_DSN|DENSE_MEM_STAGE_POSTGRES_HOST|DENSE_MEM_STAGE_POSTGRES_PORT/);
   const script = jobScripts(rehearsal);
-  assert.match(script, /"\$\{HOME\}\/dense-mem-stage\/sync\.sh"/);
-  assert.match(script, /flock --wait 600 9/);
-  assert.match(script, /timeout --signal=TERM --kill-after=30s 60m "\$\{sync_script\}" --reuse\n/);
+  assert.match(script, /"\$\{HOME\}\/dense-mem-stage\/rehearsal-db\.sh"/);
+  assert.doesNotMatch(script, /sync\.sh|flock|rehearsal-pending/);
+  assert.match(script, /checked_out_revision="\$\(git rev-parse HEAD\)"/);
+  assert.match(script, /timeout --signal=TERM --kill-after=60s 85m "\$\{rehearsal_script\}" -- \\/);
   assert.doesNotMatch(JSON.stringify(rehearsal), /\b(?:docker|testcontainers)\b/i);
   assert.match(script, /go test -tags=staging_rehearsal \.\/cmd\/internal\/migrationapp[\s\S]*-timeout=40m/);
   assert.ok(script.indexOf("timeout --signal=TERM") < script.indexOf("go test -tags=staging_rehearsal"));
@@ -723,34 +740,36 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   }
 });
 
-test("the staging copy becomes reusable only after its rehearsal passes", async () => {
+test("ephemeral rehearsal step delegates to rehearsal-db.sh and emits revision only on success", async () => {
   const workflow = await readWorkflow("staging-migration-rehearsal.yml");
   const step = runStep(workflowJob(workflow, "staging-migration-rehearsal"), "go test -tags=staging_rehearsal");
   const directory = await mkdtemp(join(tmpdir(), "dense-mem-rehearsal-step-"));
+  const expectedSha = "a".repeat(40);
   try {
     const home = join(directory, "home");
     const stage = join(home, "dense-mem-stage");
     const bin = join(directory, "bin");
-    const marker = join(stage, "rehearsal-pending");
     const output = join(directory, "output");
+    const recordedArgs = join(home, "rehearsal-arguments");
     await mkdir(stage, { recursive: true });
     await mkdir(bin);
-    // The stand-in hands the copy over the way the host script does.
-    await writeFile(join(stage, "sync.sh"), `#!/usr/bin/env bash
-printf '%s\\n' "$*" > "$HOME/sync-arguments"
-: > "$HOME/dense-mem-stage/rehearsal-pending"
+    await writeFile(join(stage, "rehearsal-db.sh"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" > "$HOME/rehearsal-arguments"
+exit "$STUB_REHEARSAL_STATUS"
 `);
-    await writeFile(join(bin, "go"), '#!/usr/bin/env bash\nexit "$STUB_REHEARSAL_STATUS"\n');
-    await writeFile(join(bin, "git"), `#!/usr/bin/env bash\nprintf '%s\\n' '${"a".repeat(40)}'\n`);
-    for (const file of [join(stage, "sync.sh"), join(bin, "go"), join(bin, "git")]) await chmod(file, 0o755);
+    await writeFile(join(bin, "git"), `#!/usr/bin/env bash
+printf '%s\\n' "\${STUB_GIT_HEAD:-${expectedSha}}"
+`);
+    for (const file of [join(stage, "rehearsal-db.sh"), join(bin, "git")]) await chmod(file, 0o755);
 
-    const rehearse = async (status) => {
+    const rehearse = async (status, extraEnv = {}) => {
       await writeFile(output, "");
+      await rm(recordedArgs, { force: true });
       try {
         await execFileAsync("bash", ["-c", step.run], {
           env: {
             ...process.env,
-            DENSE_MEM_STAGE_POSTGRES_DSN: "postgres://stub",
+            EXPECTED_REVISION: expectedSha,
             GITHUB_OUTPUT: output,
             GITHUB_REPOSITORY: "markhuangai/dense-mem",
             GITHUB_RUN_ID: "1",
@@ -759,6 +778,7 @@ printf '%s\\n' "$*" > "$HOME/sync-arguments"
             HOME: home,
             PATH: `${bin}:${process.env.PATH}`,
             STUB_REHEARSAL_STATUS: status,
+            ...extraEnv,
           },
         });
         return 0;
@@ -767,16 +787,167 @@ printf '%s\\n' "$*" > "$HOME/sync-arguments"
       }
     };
 
+    assert.equal(await rehearse("0", { EXPECTED_REVISION: "not-a-sha" }), 1);
+    await assert.rejects(readFile(recordedArgs), { code: "ENOENT" });
+    assert.equal(await readFile(output, "utf8"), "");
+
+    assert.equal(await rehearse("0", { STUB_GIT_HEAD: "b".repeat(40) }), 1);
+    await assert.rejects(readFile(recordedArgs), { code: "ENOENT" });
+    assert.equal(await readFile(output, "utf8"), "");
+
     assert.equal(await rehearse("1"), 1);
-    assert.equal(await readFile(join(home, "sync-arguments"), "utf8"), "--reuse\n");
-    assert.equal(await readFile(marker, "utf8"), "", "a failed rehearsal must leave the copy marked for restore");
+    assert.equal(
+      await readFile(recordedArgs, "utf8"),
+      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
+    );
     assert.equal(await readFile(output, "utf8"), "");
 
     assert.equal(await rehearse("0"), 0);
-    await assert.rejects(readFile(marker), { code: "ENOENT" });
-    assert.equal(await readFile(output, "utf8"), `revision=${"a".repeat(40)}\n`);
+    assert.equal(
+      await readFile(recordedArgs, "utf8"),
+      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
+    );
+    assert.equal(await readFile(output, "utf8"), `revision=${expectedSha}\n`);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("staging migration rehearsal authorize job enforces actor, ref, event, and same-repository commit checks", async () => {
+  const workflow = await readWorkflow("staging-migration-rehearsal.yml");
+  const authorize = workflowJob(workflow, "authorize");
+  const script = actionStep(authorize, "actions/github-script").with.script;
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const runAuthorize = new AsyncFunction("github", "context", "core", "process", script);
+
+  const mainSha = "1".repeat(40);
+  const ancestorSha = "2".repeat(40);
+  const branchSha = "3".repeat(40);
+  const lightTagSha = "4".repeat(40);
+  const annotatedTagObjSha = "5".repeat(40);
+  const annotatedTagCommitSha = "6".repeat(40);
+  const forkSha = "7".repeat(40);
+
+  const notFound = () => Object.assign(new Error("Not Found"), { status: 404 });
+
+  const createGithubMock = () => ({
+    rest: {
+      repos: {
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          if (basehead === `main...${mainSha}`) return { data: { status: "identical" } };
+          if (basehead === `main...${ancestorSha}`) return { data: { status: "behind" } };
+          if (basehead === `main...${branchSha}`) return { data: { status: "ahead" } };
+          if (basehead === `main...${forkSha}`) return { data: { status: "ahead" } };
+          throw notFound();
+        },
+        listBranchesForHeadCommit: async ({ commit_sha }) => {
+          if (commit_sha === branchSha) return { data: [{ name: "feat/migration" }] };
+          if (commit_sha === forkSha) return { data: [] };
+          return { data: [] };
+        },
+      },
+      git: {
+        getRef: async ({ ref }) => {
+          if (ref === "heads/feat/migration") {
+            return { data: { ref: "refs/heads/feat/migration", object: { type: "commit", sha: branchSha } } };
+          }
+          if (ref === "heads/prefix") {
+            return {
+              data: [
+                { ref: "refs/heads/prefix-1", object: { type: "commit", sha: branchSha } },
+                { ref: "refs/heads/prefix-2", object: { type: "commit", sha: ancestorSha } },
+              ],
+            };
+          }
+          if (ref === "tags/v2.9.0") {
+            return { data: { ref: "refs/tags/v2.9.0", object: { type: "commit", sha: lightTagSha } } };
+          }
+          if (ref === "tags/v2.9.1-annotated") {
+            return { data: { ref: "refs/tags/v2.9.1-annotated", object: { type: "tag", sha: annotatedTagObjSha } } };
+          }
+          throw notFound();
+        },
+        getTag: async ({ tag_sha }) => {
+          if (tag_sha === annotatedTagObjSha) {
+            return { data: { object: { type: "commit", sha: annotatedTagCommitSha } } };
+          }
+          throw notFound();
+        },
+      },
+    },
+  });
+
+  const invoke = async ({
+    eventName = "workflow_dispatch",
+    workflowName = "Staging migration rehearsal",
+    actor = "Z-M-Huang",
+    triggeringActor = "Z-M-Huang",
+    dispatchRef = "refs/heads/main",
+    requested = "",
+    sha = mainSha,
+  } = {}) => {
+    const outputs = {};
+    const errors = [];
+    const infos = [];
+    let failed = null;
+    const core = {
+      setOutput: (k, v) => { outputs[k] = v; },
+      setFailed: (msg) => { failed = msg; },
+      error: (msg) => { errors.push(msg); },
+      info: (msg) => { infos.push(msg); },
+    };
+    await runAuthorize(
+      createGithubMock(),
+      { eventName, workflow: workflowName, actor, sha, repo: { owner: "markhuangai", repo: "dense-mem" } },
+      core,
+      {
+        env: {
+          DISPATCH_REF: dispatchRef,
+          REQUESTED_REVISION: requested,
+          TRIGGERING_ACTOR: triggeringActor,
+        },
+      },
+    );
+    return { outputs, errors, infos, failed };
+  };
+
+  for (const [label, params, expectedReason] of [
+    ["non-owner actor", { actor: "contributor" }, /Only Z-M-Huang/],
+    ["non-owner triggering_actor", { triggeringActor: "contributor" }, /Only Z-M-Huang/],
+    ["non-main dispatch ref", { dispatchRef: "refs/heads/feat/migration" }, /refs\/heads\/main/],
+    ["pull request ref", { requested: "refs/pull/42/head" }, /disallowed reference syntax/],
+    ["range metacharacter", { requested: "main..HEAD" }, /disallowed reference syntax/],
+    ["tilde metacharacter", { requested: "main~1" }, /disallowed reference syntax/],
+    ["caret metacharacter", { requested: "main^" }, /disallowed reference syntax/],
+    ["whitespace in revision", { requested: "feat/migration --upload-pack=x" }, /disallowed reference syntax/],
+    ["control character in revision", { requested: "main\n" }, /disallowed reference syntax/],
+    ["prefix array from getRef", { requested: "prefix" }, /did not resolve/],
+    ["fork-only SHA ahead of main", { requested: forkSha }, /not proven to belong to this repository/],
+    ["unexpected event", { eventName: "pull_request", requested: mainSha }, /Unsupported workflow event/],
+    ["unexpected workflow_run caller", { eventName: "workflow_run", workflowName: "Other workflow", requested: mainSha }, /Unsupported workflow event/],
+    ["release-rc non-40-hex revision", { eventName: "workflow_run", workflowName: "Release prerelease", actor: "dependabot[bot]", triggeringActor: "dependabot[bot]", requested: "main" }, /40-character commit SHA/],
+    ["release-rc fork SHA", { eventName: "workflow_run", workflowName: "Release prerelease", actor: "contributor", triggeringActor: "contributor", requested: forkSha }, /not proven to belong to this repository/],
+  ]) {
+    const res = await invoke(params);
+    assert.equal(res.outputs.revision, undefined, `${label} must not emit revision`);
+    assert.match(res.failed ?? "", expectedReason, `${label} must fail closed`);
+    assert.match(res.errors[0] ?? "", /event=.*workflow=.*actor=.*ref=.*revision_class=.*result=rejected reason=/, `${label} must log structured rejection`);
+  }
+
+  for (const [label, params, expectedSha] of [
+    ["default empty dispatch resolves main SHA", { requested: "" }, mainSha],
+    ["short branch resolves exact commit", { requested: "feat/migration" }, branchSha],
+    ["full refs/heads/ branch resolves exact commit", { requested: "refs/heads/feat/migration" }, branchSha],
+    ["lightweight tag resolves exact commit", { requested: "v2.9.0" }, lightTagSha],
+    ["annotated tag peels to commit", { requested: "refs/tags/v2.9.1-annotated" }, annotatedTagCommitSha],
+    ["main ancestor SHA accepted", { requested: ancestorSha }, ancestorSha],
+    ["same-repo branch head SHA accepted", { requested: branchSha }, branchSha],
+    ["release-rc workflow_run accepts non-owner actor with same-repo SHA", { eventName: "workflow_run", workflowName: "Release prerelease", actor: "contributor", triggeringActor: "contributor", dispatchRef: "refs/heads/main", requested: ancestorSha }, ancestorSha],
+  ]) {
+    const res = await invoke(params);
+    assert.equal(res.failed, null, `${label} must succeed: ${res.failed}`);
+    assert.equal(res.outputs.revision, expectedSha, `${label} resolved SHA`);
+    assert.match(res.infos[0] ?? "", /result=authorized/, `${label} must log structured authorization`);
   }
 });
 
@@ -786,13 +957,15 @@ test("staging migration rehearsal supports manual and reusable execution", async
   for (const event of ["workflow_dispatch", "workflow_call"]) {
     assert.ok(Object.hasOwn(workflow.on, event));
   }
+  assert.equal(workflow.on.workflow_dispatch.inputs.revision.required, false);
+  assert.equal(workflow.on.workflow_dispatch.inputs.revision.type, "string");
   assert.equal(workflow.on.workflow_call.inputs.revision.required, true);
   assert.equal(workflow.on.workflow_call.inputs.revision.type, "string");
   assert.doesNotMatch(JSON.stringify(workflow), /prepare-prerelease|publish-image/);
   for (const scope of [workflow, ...Object.values(workflow.jobs)]) {
     assert.notEqual(scope.permissions?.contents, "write");
   }
-  assert.equal(actionStep(rehearsal, "actions/checkout").with.ref, "${{ inputs.revision || github.sha }}");
+  assert.equal(actionStep(rehearsal, "actions/checkout").with.ref, "${{ needs.authorize.outputs.revision }}");
 });
 
 function assertStagingPolicy(workflow) {

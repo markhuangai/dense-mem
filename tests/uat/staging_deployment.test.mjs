@@ -49,6 +49,8 @@ test("prerelease publication leaves staging startup manual and preserves rehears
   assert.equal(evaluateQueue("Staging migration rehearsal"), "release-version-tags");
   assert.equal(evaluateQueue("Release prerelease"), "staging-rehearsal-42");
   assert.equal(evaluateQueue("Deploy staging"), "staging-rehearsal-42");
+  const rehearsalJob = job(rehearsal, "staging-migration-rehearsal");
+  assert.match(rehearsalJob, /\n    needs: authorize\n/);
   assert.match(rehearsal, /value: \$\{\{ jobs\.staging-migration-rehearsal\.outputs\.revision \}\}/);
   assert.ok(rehearsal.indexOf('echo "revision=${revision}"') > rehearsal.indexOf("-timeout=40m"));
 });

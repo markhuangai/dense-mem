@@ -1048,6 +1048,7 @@ test("the release workflow only confirms an intentional no-release result", asyn
   assert.equal(noRelease.steps[0].name, "Record confirmed no-release decision");
   for (const [should_release, result, should_publish, tag, expected] of [
     ["false", "skipped", "", "", true],
+    ["true", "skipped", "", "", false],
     ["true", "success", "false", "v2.9.1", true],
     ["true", "success", "false", "", false],
     ["true", "failure", "false", "", false],
