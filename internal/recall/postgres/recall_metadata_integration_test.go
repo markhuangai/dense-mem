@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	recallservice "github.com/markhuangai/dense-mem/internal/recall"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
@@ -135,8 +136,13 @@ func TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit(t *testing.T) {
 	f.publication(t, records...)
 	contract, err := f.search.GetActiveSearchContract(f.actor(2, "member"))
 	require.NoError(t, err)
-	name := "Metadatafilter topic"
+	name := definition.Definition.Key
 	input := RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, Query: name, Limit: 1, OrganizationEnabled: true, MetadataFilter: map[string]string{"batch": "yes"}}
+	unfiltered := input
+	unfiltered.MetadataFilter = nil
+	bounded, err := f.search.recall.ReadEvidenceCandidates(f.actor(2, "member"), unfiltered, contract, 1)
+	require.NoError(t, err)
+	require.Equal(t, "ontology_bound_exceeded", bounded.OrganizationDegradation)
 	batch, err := f.search.recall.ReadEvidenceCandidates(f.actor(2, "member"), input, contract, 1)
 	require.NoError(t, err)
 	require.Empty(t, batch.OrganizationDegradation)
@@ -187,9 +193,23 @@ func TestRecallMetadataOccurrenceIsolationAndObservation(t *testing.T) {
 	owned, err := f.search.recall.HydrateEvidence(privateCtx, privateInput, contract, []string{admitted.Evidence[0].FragmentID})
 	require.NoError(t, err)
 	require.Len(t, owned, 1)
-	hidden, err := f.search.recall.HydrateEvidence(reader, privateInput, contract, []string{admitted.Evidence[0].FragmentID})
-	require.NoError(t, err)
-	require.Empty(t, hidden)
+	service := recallservice.NewRecallService(recallservice.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true})
+	request := recallservice.RecallRequest{Query: input.Query, Limit: input.Limit, MetadataFilter: input.MetadataFilter}
+	for owner := range f.credentials {
+		credential := f.credentials[owner]
+		actor, ok := requestctx.ActorFromContext(f.actor(owner, "member"))
+		require.True(t, ok)
+		actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: credential.MemorySpaceGeneration})
+		recalled, err := service.Recall(requestctx.WithActor(t.Context(), actor), request)
+		require.NoError(t, err)
+		if owner == 0 {
+			require.Len(t, recalled.Results, 1)
+			require.Equal(t, admitted.Evidence[0].FragmentID, recalled.Results[0].EvidenceID)
+			require.Equal(t, "private", recalled.Results[0].SpaceKind)
+		} else {
+			require.Empty(t, recalled.Results, "other owners cannot select A's private branch")
+		}
+	}
 	require.Empty(t, hydrate(input), "another private occurrence must not qualify the shared root")
 	foreignTeam := createLedgerTeam(t, f.admin, f.rls, "metadatafilter foreign team")
 	foreignOwner := createLedgerProfile(t, f.admin, f.rls, foreignTeam, "metadatafilter foreign owner")
