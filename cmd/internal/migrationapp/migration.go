@@ -41,8 +41,30 @@ func RunUp(parent context.Context, db *gorm.DB, timeout time.Duration, logger in
 		ctx = postgres.WithTopicMaintenanceCleanupObserver(ctx, func(summary postgres.TopicMaintenanceCleanupSummary) {
 			reportTopicMaintenanceCleanup(ctx, logger, summary)
 		})
+		ctx = postgres.WithOperationLogPartitionMigrationObserver(ctx, func(summary postgres.OperationLogPartitionMigrationSummary) {
+			reportOperationLogPartitionMigration(ctx, logger, summary)
+		})
 		return migrateFeatureStorage(ctx, migrator, logger)
 	})
+}
+
+func reportOperationLogPartitionMigration(ctx context.Context, logger infoLogger, s postgres.OperationLogPartitionMigrationSummary) {
+	event := "operation_log_partition_migration_" + s.Phase
+	attrs := []any{
+		"event", event, "state", s.State, "cutoff_ts", s.Cutoff, "max_bytes", s.MaxBytes,
+		"legacy_bytes", s.LegacyBytes, "retained_bytes", s.RetainedBytes, "reclaimed_bytes", s.ReclaimedBytes,
+		"copied_rows", s.CopiedRows, "partitions_created", s.PartitionsCreated, "duration_ms", s.Elapsed.Milliseconds(),
+		"budget_omitted_rows", s.BudgetOmitted, "age_omitted_rows", s.RetentionOmitted,
+		"overage_bytes", max(0, s.RetainedBytes-s.MaxBytes),
+	}
+	if progress := postgres.MigrationProgressFromContext(ctx); progress != nil {
+		attrs = append(attrs, "migration_execution_id", progress.Snapshot().ExecutionID)
+	}
+	if s.Err != nil {
+		logError(context.WithoutCancel(ctx), logger, event, append(attrs, "error", s.Err, "recovery_action", "verify_backup_and_quiescence_then_resume")...)
+		return
+	}
+	logInfo(ctx, logger, event, attrs...)
 }
 
 func RunMigrationControlRetirement(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {

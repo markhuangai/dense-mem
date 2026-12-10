@@ -15,6 +15,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
 )
 
 type operationLogRepoStub struct {
@@ -22,6 +23,8 @@ type operationLogRepoStub struct {
 	filters         []domain.OperationLogFilter
 	prunedAt        *time.Time
 	appendErr       error
+	probeErr        error
+	probeCalls      int
 	listErr         error
 	pruneErr        error
 	appendCalls     int
@@ -38,14 +41,9 @@ type ambiguousGapRepo struct {
 	failFirstAppend bool
 }
 
-type operationLogProbeRepo struct {
-	operationLogRepoStub
-	pingCalls int
-}
-
-func (r *operationLogProbeRepo) ProbeOperationLogSink(context.Context) error {
-	r.pingCalls++
-	return nil
+func (s *operationLogRepoStub) ProbeOperationLogSink(context.Context) error {
+	s.probeCalls++
+	return s.probeErr
 }
 
 func (s *operationLogRepoStub) AppendBatch(ctx context.Context, logs []domain.OperationLog) error {
@@ -366,23 +364,30 @@ func TestOperationLogServiceReadinessRecoversAfterPersistenceFailure(t *testing.
 	repo.appendErr = nil
 	time.Sleep(operationLogRetryInterval)
 	require.NoError(t, svc.CheckReadiness(context.Background()))
-	require.Len(t, repo.appended, 2)
+	require.Len(t, repo.appended, 1)
 	assert.NotEqual(t, uuid.Nil, repo.appended[0].ID)
-	assert.Equal(t, "operation log sink readiness probe", repo.appended[1].Message)
-	repo.appendErr = errors.New("sink outage")
+	assert.Equal(t, 1, repo.probeCalls)
+	repo.probeErr = errors.New("sink outage")
 	require.ErrorIs(t, svc.CheckReadiness(context.Background()), ErrOperationLogSinkUnavailable)
-	repo.appendErr = nil
+	repo.probeErr = nil
 	time.Sleep(operationLogRetryInterval)
 	require.NoError(t, svc.CheckReadiness(context.Background()))
 }
 
 func TestOperationLogServiceReadinessProbeUsesDirectPingWhenInfoIsFiltered(t *testing.T) {
-	repo := &operationLogProbeRepo{}
-	svc := NewOperationLogService(repo, nil)
-	svc.SetMinimumLevel(slog.LevelError)
-	require.NoError(t, svc.CheckReadiness(context.Background()))
-	assert.Equal(t, 1, repo.pingCalls)
-	assert.Empty(t, repo.appended)
+	for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo, slog.LevelError} {
+		t.Run(level.String(), func(t *testing.T) {
+			repo := &operationLogRepoStub{probeErr: errors.New("rejected insert")}
+			svc := NewOperationLogService(repo, nil)
+			svc.SetMinimumLevel(level)
+			require.ErrorIs(t, svc.CheckReadiness(t.Context()), ErrOperationLogSinkUnavailable)
+			repo.probeErr = nil
+			time.Sleep(operationLogRetryInterval)
+			require.NoError(t, svc.CheckReadiness(t.Context()))
+			assert.Equal(t, 2, repo.probeCalls)
+			assert.Empty(t, repo.appended)
+		})
+	}
 }
 
 func TestOperationLogServicePersistsGapRecoveryMarker(t *testing.T) {
@@ -642,4 +647,103 @@ func TestOperationLogServiceSinkEventsStayOnProtectedConsole(t *testing.T) {
 		messages = append(messages, fields["msg"].(string))
 	}
 	require.Equal(t, []string{"operation_log_persist_failed", "operation_log_persist_recovered"}, messages)
+}
+
+type budgetRepositoryFixture struct {
+	operationLogRepoStub
+	usage                 operationscontract.OperationLogStorageUsage
+	measures, maintenance int
+	pending               bool
+}
+
+func (r *budgetRepositoryFixture) MeasureOperationLogStorage(context.Context) (operationscontract.OperationLogStorageUsage, error) {
+	r.measures++
+	return r.usage, nil
+}
+
+func (r *budgetRepositoryFixture) MaintainOperationLogPartitions(context.Context, int, int64) (operationscontract.OperationLogPartitionMaintenanceResult, error) {
+	r.maintenance++
+	return operationscontract.OperationLogPartitionMaintenanceResult{
+		OperationLogStorageUsage: r.usage, LockAcquired: true, RetentionPending: r.pending,
+	}, nil
+}
+
+func TestOperationLogBudgetChecksSharedFlushAndRecoversWithHysteresis(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelError, observability.LevelFatal} {
+		t.Run(level.String(), func(t *testing.T) {
+			ctx := t.Context()
+			const limit = int64(domain.DefaultOperationLogMaxMiB) << 20
+			repo := &budgetRepositoryFixture{}
+			svc := NewOperationLogService(repo, nil)
+			svc.SetMinimumLevel(level)
+			var console strings.Builder
+			root := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &console)
+			svc.SetPruneLogger(root.ContextSlog())
+			svc.MaintainAtStartup(ctx)
+			require.Equal(t, 1, repo.maintenance)
+			repo.usage.TotalBytes = limit
+			for batch := 0; batch < operationLogBudgetBatches; batch++ {
+				require.NoError(t, svc.WriteLog(ctx, observability.LogRecord{Message: "burst"}))
+				_, err := svc.ListOperationLogs(ctx, domain.OperationLogFilter{})
+				require.NoError(t, err)
+				if batch < operationLogBudgetBatches-1 {
+					require.Zero(t, repo.measures)
+				}
+			}
+			require.Equal(t, 1, repo.measures)
+			require.Equal(t, 2, repo.maintenance)
+			require.ErrorIs(t, svc.WriteLog(ctx, observability.LogRecord{Message: "shed"}), ErrOperationLogStorageBudget)
+			require.NoError(t, svc.CheckReadiness(ctx))
+			require.Len(t, repo.appended, operationLogBudgetBatches+1)
+			first := repo.appended[operationLogBudgetBatches]
+			require.Equal(t, "operation_log_storage_budget_exceeded", first.Message)
+
+			repo.usage.TotalBytes = limit * 96 / 100
+			svc.budgetChecked = time.Now().Add(-operationLogBudgetInterval)
+			page, err := svc.ListOperationLogs(ctx, domain.OperationLogFilter{})
+			require.NoError(t, err)
+			require.True(t, page.RecentEventsMayBeMissing)
+			require.Len(t, repo.appended, operationLogBudgetBatches+1)
+			repo.usage.TotalBytes = limit * 95 / 100
+			svc.budgetChecked = time.Now().Add(-operationLogBudgetInterval)
+			page, err = svc.ListOperationLogs(ctx, domain.OperationLogFilter{})
+			require.NoError(t, err)
+			require.False(t, page.RecentEventsMayBeMissing)
+			require.Len(t, repo.appended, operationLogBudgetBatches+2)
+			recovery := repo.appended[operationLogBudgetBatches+1]
+			require.Equal(t, "operation_log_gap_recovered", recovery.Message)
+			require.EqualValues(t, 1, recovery.Attrs["dropped_events"])
+			require.Equal(t, first.Severity, recovery.Severity)
+			require.Equal(t, 1, strings.Count(console.String(), `"msg":"operation_log_storage_budget_exceeded"`))
+			require.Equal(t, 1, strings.Count(console.String(), `"msg":"operation_log_gap_recovered"`))
+			if level == observability.LevelFatal {
+				require.Equal(t, "FATAL", recovery.Severity)
+			} else {
+				require.Equal(t, "ERROR", recovery.Severity)
+			}
+		})
+	}
+}
+
+func TestOperationLogBudgetRefreshesPartitionsAtUTCRollover(t *testing.T) {
+	ctx := t.Context()
+	repo := &budgetRepositoryFixture{pending: true}
+	svc := NewOperationLogService(repo, nil)
+	svc.budgetChecked = time.Now().UTC().Truncate(24 * time.Hour).Add(-operationLogBudgetInterval)
+	require.NoError(t, svc.Flush(ctx))
+	require.Equal(t, 1, repo.measures)
+	require.Equal(t, 1, repo.maintenance)
+	require.True(t, svc.retentionPending)
+	repo.pending = false
+	svc.budgetChecked = time.Now().Add(-operationLogBudgetInterval)
+	require.NoError(t, svc.Flush(ctx))
+	require.Equal(t, 2, repo.maintenance)
+	require.False(t, svc.retentionPending)
+}
+
+func TestOperationLogBudgetRejectsUnavailableThreshold(t *testing.T) {
+	repo := &budgetRepositoryFixture{}
+	svc := NewOperationLogService(repo, operationLogRetentionStub{cfg: domain.OperationLogRuntimeConfig{RetentionDays: 30}})
+	require.ErrorContains(t, svc.Prune(t.Context()), "storage threshold must be positive")
+	require.Zero(t, repo.maintenance)
 }

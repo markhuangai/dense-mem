@@ -148,6 +148,22 @@ func TestSettingsControlPortalPositiveAndDurableAudit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "UTC", reloaded.Timezone)
 
+	defer func() {
+		_, err := appService.UpdateOperationLogSettings(context.Background(),
+			map[string]string{domain.AppConfigOperationLogMaxMiB: "1024"}, "control", "", "settings-e2e-restore")
+		require.NoError(t, err)
+	}()
+	logs := controlRequest(e, http.MethodPatch, "/control/api/config/operation-logs", "settings-token",
+		`{"items":[{"key":"OPERATION_LOG_MAX_MIB","value":"256"}]}`)
+	require.Equal(t, http.StatusOK, logs.Code)
+	require.Contains(t, logs.Body.String(), `"max_mib":256`)
+	logs = controlRequest(e, http.MethodPatch, "/control/api/config/operation-logs", "settings-token",
+		`{"items":[{"key":"OPERATION_LOG_MAX_MIB","value":"15"}]}`)
+	require.Equal(t, http.StatusUnprocessableEntity, logs.Code)
+	logConfig, err := settings.NewAppConfigService(settingspostgres.NewAppConfigRepository(db, storagepostgres.NewRLS()), nil).OperationLogRuntimeConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 256, logConfig.MaxMiB)
+
 	var auditCount int64
 	db.Raw("SELECT count(*) FROM audit_log WHERE operation = $1 AND entity_id = $2", "APP_CONFIG_UPDATE", "general").Scan(&auditCount)
 	require.GreaterOrEqual(t, auditCount, int64(1))

@@ -1,8 +1,15 @@
 package migrationapp
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+
 	"context"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
 	"testing"
@@ -227,4 +234,22 @@ func waitForMessage(t *testing.T, logger *recordingLogger, message string) {
 			t.Fatalf("timed out waiting for log message %q", message)
 		}
 	}
+}
+
+func TestOperationLogPartitionObserverReportsReclaimedStorage(t *testing.T) {
+	var output bytes.Buffer
+	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &output)
+	ctx, progress := postgres.ObserveMigration(t.Context(), nil)
+	defer progress.Close()
+	reportOperationLogPartitionMigration(ctx, logger.ContextSlog(), postgres.OperationLogPartitionMigrationSummary{
+		Phase: "completed", State: "populated", LegacyBytes: 3000, RetainedBytes: 2000, ReclaimedBytes: 3000, MaxBytes: 1500,
+		BudgetOmitted: true, CopiedRows: 5,
+	})
+	var record map[string]any
+	require.NoError(t, json.Unmarshal(output.Bytes(), &record))
+	require.Equal(t, "operation_log_partition_migration_completed", record["event"])
+	require.Equal(t, progress.Snapshot().ExecutionID, record["migration_execution_id"])
+	require.EqualValues(t, 3000, record["reclaimed_bytes"])
+	require.EqualValues(t, 500, record["overage_bytes"])
+	require.Equal(t, true, record["budget_omitted_rows"])
 }
