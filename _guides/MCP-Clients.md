@@ -221,6 +221,18 @@ node recall.mjs
 
 Before running, supply `DENSE_MEM_MCP_URL` (the team URL from **Connect**) and `DENSE_MEM_API_KEY` through your private process environment or secret manager. Keep the key out of URLs, source files, and shell history.
 
+If your HTTPS Dense-Mem endpoint requires an authorized HTTP forward proxy, run this same module with Node.js 24.x (checked on 24.22.3), enabling native environment-proxy support at process startup:
+
+```bash
+HTTPS_PROXY=http://proxy.example.com:8080 \
+NODE_USE_ENV_PROXY=1 \
+node recall.mjs
+```
+
+Replace the reserved proxy address with your operator-provided address. Keep `DENSE_MEM_MCP_URL` and the bearer credential in the private environment as above; do not put credentials in the proxy URL. This invocation uses the existing SDK transport and native fetch without another package. The `NODE_USE_ENV_PROXY` switch was introduced in Node.js 24.0.0; the SDK's Node.js 20 minimum does not establish support for this proxy setup.
+
+Optionally supply `NO_PROXY=localhost,127.0.0.1` for destinations that should connect directly. Check inherited proxy variables and bypass exceptions before running; an exception matching your Dense-Mem hostname bypasses the proxy. Confirm the route with your operator's proxy records: a successful Recall alone does not prove it used the proxy. See Node.js 24.22.3's [startup switch](https://nodejs.org/download/release/v24.22.3/docs/api/cli.html#node_use_env_proxy1) and [proxy configuration](https://nodejs.org/download/release/v24.22.3/docs/api/http.html#built-in-proxy-support).
+
 ```javascript
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
