@@ -49,6 +49,12 @@ Correlation searches use an indexed exact lookup. If pending operation logs cann
 
 One process logger supplies structured console output and the PostgreSQL operation-log sink. The sink is required for readiness; gaps and recovery remain visible. Startup/pre-attachment output is console-only and is not claimed as persisted history.
 
+With operation-log maintenance enabled by the deployed build, routine PostgreSQL queries and routine MCP lifecycle and progress events go to the console at DEBUG. Query errors, slow-query summaries, and progress delivery warnings continue to reach the database at eligible levels. Protected Topic failure chunks and manifests remain available at DEBUG on the private console during a database logging gap.
+
+PostgreSQL checks the size of operation-log partitions, including indexes and TOAST, every minute or 50 committed batches. Maintenance drops expired UTC days, prunes rows at the rolling cutoff, and reclaims the oldest completed days if storage exceeds the threshold. A burst can cross the threshold between checks. The measurement excludes WAL and temporary migration storage. If pruning cannot bring usage below the threshold, database logging pauses while console logs continue. The Logs panel reports the gap. Readiness continues to verify that a probe insert can run and roll back.
+
+Use `operation_log_storage_budget_exceeded` to check measured bytes against the effective threshold. Raise `OPERATION_LOG_MAX_MIB` if the current log volume needs more storage. Database logging resumes once measured usage is at or below 95% of the threshold and reports the dropped event count in `operation_log_gap_recovered`. [Application change](https://github.com/markhuangai/dense-mem/issues/980)
+
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB

@@ -419,7 +419,16 @@ Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative
 | `TELEMETRY_QUERY_TIMEOUT_SECONDS` | `5`. |
 | `TELEMETRY_SCRAPE_TOKEN` | Required when telemetry is enabled. |
 
-`fatal` records severity without exiting. `OPERATION_LOG_RETENTION_DAYS` is a runtime key, default 30, range 1–365. Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
+`fatal` records severity without exiting. Edit these runtime settings under **Settings → Operation Logs**.
+
+| Runtime key | Default | Range |
+| --- | --- | --- |
+| `OPERATION_LOG_RETENTION_DAYS` | 30 days | 1–365 |
+| `OPERATION_LOG_MAX_MIB` | 1,024 MiB | 16–1,048,576 |
+
+The storage threshold is available in builds containing the operation-log maintenance change. [Application revision a529aa2b](https://github.com/markhuangai/dense-mem/commit/a529aa2b78943edbb33031e43c71a58147b13020)
+
+Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
 
 ## Enterprise Exports
 
