@@ -1,9 +1,20 @@
 import { readSharedRegressions, readWorkflow, sharedRegressionsCommand, workflowJob } from "./workflow_helpers.mjs";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import policy from "../../.github/scripts/pr-image-cleanup.cjs";
+import { RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
 import "./github_cleanup_api.test.mjs";
+
+const execFileAsync = promisify(execFile);
+const cleanupScriptPath = fileURLToPath(new URL("../../.github/scripts/pr-image-cleanup.cjs", import.meta.url));
 
 const digest = (character) => {
   const seed = character.charCodeAt(0).toString(16);
@@ -441,9 +452,7 @@ test("detached cleanup blocks retained tags and plan drift", () => {
   assert.throws(() => policy.assertPlanUnchanged(before, changed), /cleanup plan changed before deletion/);
 });
 
-test("registry scanning records OCI children and propagates preview ownership", () => {
-  const root = digest("x");
-  const child = digest("y");
+test("registry scanning records OCI children and propagates preview ownership", async () => {
   const labels = {
     "io.dense-mem.preview.pr": "42",
     "io.dense-mem.preview.head": "a".repeat(40),
@@ -452,21 +461,43 @@ test("registry scanning records OCI children and propagates preview ownership", 
     "io.dense-mem.preview.run-attempt": "1",
     "org.opencontainers.image.revision": "c".repeat(40),
   };
-  const registry = new policy.RegistryClient({ image: "ghcr.io/example/image" });
-  registry.run = (args) => {
-    if (args[0] === "manifest") {
-      return args[2].endsWith(root)
-        ? JSON.stringify({ manifests: [{ digest: child, platform: { os: "linux", architecture: "amd64" } }] })
-        : JSON.stringify({ config: { digest: digest("z") } });
-    }
-    if (args[0] === "image") return JSON.stringify({ config: { Labels: labels } });
-    throw new Error(`unexpected registry command: ${args.join(" ")}`);
-  };
+  const sha = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const configBytes = Buffer.from(JSON.stringify({ config: { Labels: labels } }), "utf8");
+  const configDigest = sha(configBytes);
+  const childBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 2,
+    mediaType: "application/vnd.oci.image.manifest.v1+json",
+    config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: configDigest, size: configBytes.length },
+    layers: [],
+  }), "utf8");
+  const child = sha(childBytes);
+  const rootBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 2,
+    mediaType: "application/vnd.oci.image.index.v1+json",
+    manifests: [{ digest: child, mediaType: "application/vnd.oci.image.manifest.v1+json", platform: { os: "linux", architecture: "amd64" } }],
+  }), "utf8");
+  const root = sha(rootBytes);
+
+  const registry = new RegistryClient({
+    image: "ghcr.io/example/image",
+    fetchImpl: async (url) => {
+      if (url.endsWith(`/manifests/${root}`)) {
+        return new Response(rootBytes, { status: 200, headers: { "Docker-Content-Digest": root } });
+      }
+      if (url.endsWith(`/manifests/${child}`)) {
+        return new Response(childBytes, { status: 200, headers: { "Docker-Content-Digest": child } });
+      }
+      if (url.endsWith(`/blobs/${configDigest}`)) {
+        return new Response(configBytes, { status: 200 });
+      }
+      throw new Error(`unexpected registry URL: ${url}`);
+    },
+  });
   const versions = [
     { id: 61, digest: root, tags: ["test-42"] },
     { id: 62, digest: child, tags: [] },
   ];
-  registry.scanVersions(versions);
+  await registry.scanVersions(versions);
   assert.deepEqual(versions[0].children, [child]);
   assert.equal(versions[1].previewPr, 42);
   assert.equal(versions[0].previewPr, 42);
@@ -514,17 +545,22 @@ test("release target resolution skips failed reruns in favor of a complete recei
   assert.equal(receipt.run.id, successfulNoRelease.id);
 });
 
-test("detached manifests retain synthetic preview ownership for retry discovery", () => {
-  const registry = new policy.RegistryClient({ image: "ghcr.io/example/image" });
+test("detached manifests retain synthetic preview ownership for retry discovery", async () => {
   const source = digest("a");
   const detached = digest("b");
   const calls = [];
-  registry.run = (args) => {
+  const registry = new RegistryClient({
+    image: "ghcr.io/example/image",
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.method, "HEAD");
+      return new Response(null, { status: 200, headers: { "Docker-Content-Digest": detached } });
+    },
+  });
+  registry.runRegctl = async (args) => {
     calls.push(args);
-    if (args[0] === "manifest" && args[1] === "head") return detached;
     return "";
   };
-  assert.equal(registry.detachTag(source, "test-42", "42-123"), detached);
+  assert.equal(await registry.detachTag(source, "test-42", "42-123"), detached);
   const mod = calls.find((args) => args[0] === "image");
   assert.deepEqual(mod.slice(-12), [
     "--label", "io.dense-mem.preview.pr=42",
@@ -535,14 +571,17 @@ test("detached manifests retain synthetic preview ownership for retry discovery"
     "--label", "org.opencontainers.image.version=cleanup-42-123",
   ]);
 
-  assert.throws(
-    () => registry.detachTag(source, "latest", "42-124"),
+  await assert.rejects(
+    registry.detachTag(source, "latest", "42-124"),
     /cannot detach a non-preview tag/,
   );
-  const unchanged = new policy.RegistryClient({ image: "ghcr.io/example/image" });
-  unchanged.run = (args) => args[0] === "manifest" && args[1] === "head" ? source : "";
-  assert.throws(
-    () => unchanged.detachTag(source, "test-42", "42-125"),
+  const unchanged = new RegistryClient({
+    image: "ghcr.io/example/image",
+    fetchImpl: async () => new Response(null, { status: 200, headers: { "Docker-Content-Digest": source } }),
+  });
+  unchanged.runRegctl = async () => "";
+  await assert.rejects(
+    unchanged.detachTag(source, "test-42", "42-125"),
     /did not create a new manifest/,
   );
 });
@@ -829,13 +868,29 @@ test("batch limits fail closed", () => {
   });
 });
 
-function cleanupFixture({ pulls, history, versions, runs = [], jobs = [] }) {
+function cleanupFixture({
+  pulls,
+  history,
+  versions,
+  runs = [],
+  jobs = [],
+  tags = [],
+  packageName = "dense-mem-preview",
+  packageMode = "preview",
+  releaseRegistry = null,
+  registry = { scanVersions() {} },
+}) {
   const deleted = [];
   let inventoryReads = 0;
+  let tagsReads = 0;
   const api = {
     repository,
     pull: async (number) => pulls.find((pull) => pull.number === number),
     releaseRuns: async () => runs,
+    tags: async () => {
+      tagsReads += 1;
+      return tags;
+    },
     jobs: async () => jobs,
     versions: async () => {
       inventoryReads += 1;
@@ -858,7 +913,7 @@ function cleanupFixture({ pulls, history, versions, runs = [], jobs = [] }) {
     previewRuns: async () => [],
     activeReleaseRuns: async () => [],
     deleteVersion: async (name, id) => {
-      assert.equal(name, "dense-mem");
+      assert.equal(name, packageName);
       assert.ok(versions.some((version) => version.id === id) && !deleted.includes(id));
       deleted.push(id);
     },
@@ -867,9 +922,16 @@ function cleanupFixture({ pulls, history, versions, runs = [], jobs = [] }) {
     api,
     deleted,
     inventoryReads: () => inventoryReads,
-    run: (eventName, event = {}, environment = {}) => policy.cleanupImages({
-      api, registry: { scanVersions() {} }, packageName: "dense-mem", event,
+    tagsReads: () => tagsReads,
+    run: (eventName, event = {}, environment = {}, options = {}) => policy.cleanupImages({
+      api,
+      registry,
+      releaseRegistry,
+      packageName,
+      packageMode,
+      event,
       environment: { GITHUB_EVENT_NAME: eventName, ...environment },
+      ...options,
     }),
   };
 }
@@ -911,7 +973,10 @@ test("the next merged PR retires an older failed preview while keeping its own r
 });
 
 test("schedule walks past a direct push and requires a newer merged PR even for an old no-release receipt", async () => {
-  const versions = [{ id: 87, digest: digest("a"), tags: ["test-857"] }];
+  const versions = [
+    { id: 87, digest: digest("a"), tags: ["test-857"] },
+    { id: 99, digest: digest("z"), tags: ["v2.8.1"] },
+  ];
   const laterSha = "d52267c82c199438068ee0df2dc976b4036e5834";
   const laterPull = mergedPull(861, laterSha, "2026-11-28T20:00:48Z");
   const history = [interveningPush, nextFailedMerge];
@@ -950,6 +1015,7 @@ test("fresh activity delays deletion even after an older PR qualifies", async ()
   for (const consumer of ["publisher", "release", "unknown"]) {
     const fixture = rehearsalFailures([nextFailedMerge, rehearsalFailureMerge], [
       { id: 85, digest: digest("a"), tags: ["test-855"] },
+      { id: 99, digest: digest("z"), tags: ["v2.8.1"] },
     ]);
     const activeAttempt = { id: 42, run_attempt: 2, status: "queued", conclusion: null };
     if (consumer === "publisher") {
@@ -1088,6 +1154,10 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(workflow, /bash \.ci-workflow\/\.github\/scripts\/install-regctl\.sh/);
   assert.match(workflow, /CLEANUP_BATCH_LIMIT: "200"/);
   assert.match(workflow, /CLEANUP_ALLOW_LEGACY/);
+  assert.match(workflow, /CLEANUP_PACKAGE_MODE/);
+  assert.match(workflow, /actions\/setup-node@v7/);
+  assert.match(workflow, /node-version: 24/);
+  assert.match(workflow, /package-manager-cache: false/);
   assert.match(workflow, /timeout-minutes: 100/);
   assert.match(workflow, /triggering_actor/);
   assert.match(workflow, /github\.triggering_actor/);
@@ -1097,5 +1167,466 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(release, /needs\.prepare-prerelease\.outputs\.should_publish == 'false'/);
   assert.ok(ci.includes(sharedRegressionsCommand));
   assert.ok((await readSharedRegressions()).includes("tests/uat/pr_image_cleanup.test.mjs"));
+  assert.ok((await readSharedRegressions()).includes("tests/uat/oci_registry_client.test.mjs"));
   assert.match(ci, /node --test tests\/uat\/pr_image_cleanup_registry\.test\.mjs/);
+
+  const parsedRequest = await readWorkflow("pr-image-cleanup-request.yml");
+  const pkgInput = parsedRequest.on.workflow_dispatch.inputs.package;
+  assert.equal(pkgInput.type, "choice");
+  assert.equal(pkgInput.default, "preview");
+  assert.equal(pkgInput.required, true);
+  assert.deepEqual(pkgInput.options, ["preview", "legacy"]);
+});
+
+test("package mode defaults to preview and restricts legacy cleanup to manual requests", () => {
+  assert.equal(policy.resolvePackageMode({ GITHUB_EVENT_NAME: "schedule" }), "preview");
+  assert.equal(policy.resolvePackageMode({ GITHUB_EVENT_NAME: "schedule", CLEANUP_PACKAGE_MODE: "preview" }), "preview");
+  assert.equal(
+    policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_run", CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" }),
+    "legacy",
+  );
+  assert.equal(
+    policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_dispatch", CLEANUP_PACKAGE_MODE: "legacy" }),
+    "legacy",
+  );
+  for (const env of [
+    { GITHUB_EVENT_NAME: "schedule", CLEANUP_PACKAGE_MODE: "legacy" },
+    { GITHUB_EVENT_NAME: "pull_request_target", CLEANUP_PACKAGE_MODE: "legacy" },
+    { GITHUB_EVENT_NAME: "workflow_run", CLEANUP_PACKAGE_MODE: "legacy" },
+  ]) {
+    assert.throws(() => policy.resolvePackageMode(env), /legacy package cleanup requires a manual cleanup request/);
+  }
+  for (const invalid of ["invalid", "all", "false"]) {
+    assert.throws(
+      () => policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_dispatch", CLEANUP_PACKAGE_MODE: invalid }),
+      /CLEANUP_PACKAGE_MODE must be preview or legacy/,
+    );
+  }
+});
+
+test("Resolve manual cleanup request step parses package strictly and rejects non-string JSON values", async (t) => {
+  const workflow = await readWorkflow("pr-image-cleanup.yml");
+  const cleanup = workflowJob(workflow, "cleanup");
+  const step = cleanup.steps.find((candidate) => candidate.name === "Resolve manual cleanup request");
+  const dir = await mkdtemp(join(tmpdir(), "dense-mem-cleanup-req-parse-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const requestDir = join(dir, "request");
+  await mkdir(requestDir, { recursive: true });
+  const requestFile = join(requestDir, "request.json");
+
+  const runParse = async (payload) => {
+    await writeFile(requestFile, JSON.stringify(payload));
+    const output = join(dir, "output");
+    await writeFile(output, "");
+    await execFileAsync("bash", ["-euo", "pipefail", "-c", step.run], {
+      env: { ...process.env, RUNNER_TEMP: dir, REQUEST_FILE: requestFile, GITHUB_OUTPUT: output },
+    });
+    return Object.fromEntries(
+      (await readFile(output, "utf8")).trim().split("\n").filter(Boolean).map((line) => line.split("=")),
+    );
+  };
+
+  const missingPackage = await runParse({ dry_run: true, pr_number: "", allow_legacy: false });
+  assert.equal(missingPackage.package, "preview");
+  const legacyPackage = await runParse({ dry_run: true, pr_number: "", allow_legacy: false, package: "legacy" });
+  assert.equal(legacyPackage.package, "legacy");
+  for (const bad of [false, null, 123, "dense-mem", "invalid"]) {
+    await assert.rejects(
+      runParse({ dry_run: true, pr_number: "", allow_legacy: false, package: bad }),
+      (error) => error.code !== 0 && /manual cleanup request has an invalid package value/.test(`${error.stdout}${error.stderr}`),
+    );
+  }
+});
+
+test("initial 404 package absence exits cleanly while mid-run refresh 404 fails closed", async () => {
+  const notFound = Object.assign(new Error("not found"), { status: 404 });
+  const closedUnmerged = { number: 42, state: "closed", merged_at: null };
+  for (const [eventName, event] of [
+    ["schedule", {}],
+    ["pull_request_target", { pull_request: { number: 42 } }],
+  ]) {
+    const state = {};
+    const fixture = cleanupFixture({ pulls: [closedUnmerged], history: [], versions: [] });
+    fixture.api.versions = async () => { throw notFound; };
+    const result = await fixture.run(eventName, event, {}, { state });
+    assert.deepEqual(result, []);
+    assert.equal(state.packageAbsent, true);
+  }
+
+  // Mid-run pre-delete refresh 404 must fail closed rather than silently succeeding.
+  let reads = 0;
+  const midRun = cleanupFixture({
+    pulls: [closedUnmerged],
+    history: [],
+    versions: [
+      { id: 1, digest: digest("a"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("b"), tags: ["v2.8.1"], children: [] },
+    ],
+  });
+  const baseVersions = midRun.api.versions;
+  midRun.api.versions = async () => {
+    reads += 1;
+    if (reads >= 2) throw notFound;
+    return baseVersions();
+  };
+  await assert.rejects(midRun.run("schedule"), (error) => error.status === 404);
+});
+
+test("topological delete ordering and proactive final-version leaf retention preserve package integrity", async () => {
+  const indexDigest = digest("a");
+  const amd64Digest = digest("b");
+  const arm64Digest = digest("c");
+  // Deliberately supply children BEFORE the parent index to prove topological sort.
+  const multiArchVersions = [
+    { id: 12, digest: arm64Digest, tags: [], previewPr: 42, children: [] },
+    { id: 11, digest: amd64Digest, tags: [], previewPr: 42, children: [] },
+    { id: 10, digest: indexDigest, tags: ["test-42"], children: [amd64Digest, arm64Digest] },
+  ];
+  const plan = policy.buildDeletionPlan({
+    versions: multiArchVersions,
+    targetPr: 42,
+    retainFinalVersion: true,
+  });
+  assert.deepEqual(plan.actions.map(({ versionId }) => versionId), [10, 11], "must delete parent index before child leaf");
+  assert.equal(plan.cost, 2);
+  assert.deepEqual(plan.retainedFinalVersion, {
+    versionId: 12,
+    digest: arm64Digest,
+    reason: "final package version retained",
+  });
+
+  // planSignature detects retainedFinalVersion drift.
+  const withoutRetention = policy.buildDeletionPlan({ versions: multiArchVersions, targetPr: 42, retainFinalVersion: false });
+  assert.throws(() => policy.assertPlanUnchanged(plan, withoutRetention), /cleanup plan changed before deletion/);
+
+  // Full cleanupImages lifecycle across 3 sweeps: partially_cleaned -> retained (including dryRun) -> cleaned after PR 43 pushes.
+  const closedPull = { number: 42, state: "closed", merged_at: null };
+  const openPull = { number: 43, state: "open", merged_at: null };
+  const versions = multiArchVersions.map((v) => ({ ...v }));
+  const logs = [];
+  const state1 = {};
+  const fixture = cleanupFixture({ pulls: [closedPull, openPull], history: [], versions });
+  const logger = policy.createLogger((line) => logs.push(line));
+
+  const [first] = await fixture.run("schedule", {}, {}, { logger, state: state1 });
+  assert.equal(first.status, "partially_cleaned");
+  assert.equal(first.reason, "final package version retained");
+  assert.deepEqual(fixture.deleted, [10, 11]);
+  assert.deepEqual(first.retainedFinalVersion, { versionId: 12, digest: arm64Digest, reason: "final package version retained" });
+  assert.equal(state1.finalVersionRetentions.length, 1);
+  assert.equal(state1.finalVersionRetentions[0].trigger, "proactive_plan");
+
+  // Second sweep (both real and dryRun) reports retained with zero deletes.
+  for (const dryRun of ["false", "true"]) {
+    const [again] = await fixture.run("schedule", {}, { CLEANUP_DRY_RUN: dryRun }, { logger });
+    assert.equal(again.status, "retained");
+    assert.equal(again.reason, "final package version retained");
+    assert.equal(again.retainedFinalVersion.versionId, 12);
+    assert.deepEqual(fixture.deleted, [10, 11]);
+  }
+
+  // Once a newer PR pushes a preview, PR 42's retained leaf is deleted cleanly.
+  versions.push({ id: 20, digest: digest("d"), tags: ["test-43"], children: [] });
+  const [cleanedOld, retainedNew] = await fixture.run("schedule", {}, {}, { logger });
+  assert.equal(cleanedOld.pr, 42);
+  assert.equal(cleanedOld.status, "cleaned");
+  assert.equal(retainedNew.pr, 43);
+  assert.equal(retainedNew.status, "retained");
+  assert.deepEqual(fixture.deleted, [10, 11, 12]);
+
+  // Degenerate single flat manifest is also retained rather than hitting HTTP 400.
+  const flatFixture = cleanupFixture({
+    pulls: [closedPull],
+    history: [],
+    versions: [{ id: 30, digest: digest("e"), tags: ["test-42"], children: [] }],
+  });
+  const [flatResult] = await flatFixture.run("schedule");
+  assert.equal(flatResult.status, "retained");
+  assert.equal(flatResult.reason, "final package version retained");
+  assert.deepEqual(flatFixture.deleted, []);
+
+  // Structured stderr diagnostics reconstruct the lifecycle without leaking secrets.
+  assert.ok(logs.some((line) => line.startsWith("[pr-image-cleanup] ") && line.includes('"event":"final_version_retained"')));
+  assert.ok(logs.some((line) => line.startsWith("[pr-image-cleanup] ") && line.includes('"event":"phase_complete"')));
+});
+
+test("delete HTTP 400 retains only when live inventory proves the version is the sole remaining version", async () => {
+  const closedPull = { number: 42, state: "closed", merged_at: null };
+  const badRequest = Object.assign(new Error("cannot delete last version"), { status: 400 });
+
+  // Verified single-version race 400: sibling vanishes concurrently before DELETE.
+  const versions = [
+    { id: 1, digest: digest("a"), tags: ["test-42"], children: [] },
+    { id: 2, digest: digest("b"), tags: ["test-43"], children: [] },
+  ];
+  const raceFixture = cleanupFixture({
+    pulls: [closedPull, { number: 43, state: "open", merged_at: null }],
+    history: [],
+    versions,
+  });
+  raceFixture.api.deleteVersion = async () => {
+    versions.splice(1, 1); // Concurrent deletion leaves only version 1.
+    throw badRequest;
+  };
+  const state = {};
+  const [raceResult] = await raceFixture.run("schedule", {}, {}, { state });
+  assert.equal(raceResult.status, "retained");
+  assert.equal(raceResult.reason, "final package version retained");
+  assert.equal(raceResult.retainedFinalVersion.versionId, 1);
+  assert.equal(state.finalVersionRetentions[0].trigger, "delete_400_verified");
+
+  // Unrelated HTTP 400 when multiple versions remain must be rethrown.
+  const unrelatedFixture = cleanupFixture({
+    pulls: [closedPull, { number: 43, state: "open", merged_at: null }],
+    history: [],
+    versions: [
+      { id: 1, digest: digest("a"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("b"), tags: ["test-43"], children: [] },
+    ],
+  });
+  unrelatedFixture.api.deleteVersion = async () => { throw badRequest; };
+  await assert.rejects(unrelatedFixture.run("schedule"), (error) => error.status === 400);
+});
+
+test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips when already eligible", async () => {
+  const mergeSha = "a".repeat(40);
+  const indexDigest = digest("i");
+  const amd64Digest = digest("m");
+  const arm64Digest = digest("n");
+  const attDigest = digest("o");
+  const emptyManifestAttDigest = digest("r");
+
+  const makeReleaseRegistry = ({ armRevision = mergeSha, missing = false } = {}) => ({
+    image: "ghcr.io/markhuangai/dense-mem",
+    head: async () => {
+      if (missing) throw Object.assign(new Error("not found"), { status: 404 });
+      return indexDigest;
+    },
+    manifest: async () => ({
+      manifests: [
+        { digest: amd64Digest, platform: { os: "linux", architecture: "amd64" } },
+        { digest: arm64Digest, platform: { os: "linux", architecture: "arm64" } },
+        { digest: attDigest, annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
+        // Child whose empty/attestation marker is declared inside the child manifest rather than the index descriptor.
+        { digest: emptyManifestAttDigest, platform: { os: "linux", architecture: "amd64" } },
+      ],
+    }),
+    labels: async (ref) => {
+      if (ref.endsWith(amd64Digest)) return { "org.opencontainers.image.revision": mergeSha };
+      if (ref.endsWith(arm64Digest)) return { "org.opencontainers.image.revision": armRevision };
+      if (ref.endsWith(emptyManifestAttDigest)) return {};
+      throw new Error("descriptor-level attestation child must not be inspected");
+    },
+  });
+
+  // Preview mode: failed release run, lazy O(1) check against dense-mem releaseRegistry passes.
+  const pull = mergedPull(42, mergeSha);
+  const previewFixture = cleanupFixture({
+    pulls: [pull],
+    history: [mergeSha],
+    versions: [
+      { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("q"), tags: ["test-99"], children: [] },
+    ],
+    runs: [releaseRun(mergeSha, { conclusion: "failure" })],
+    tags: [{ name: "v2.9.0-rc.1", commit: { sha: mergeSha } }],
+    releaseRegistry: makeReleaseRegistry(),
+  });
+  const [previewResult] = await previewFixture.run("schedule");
+  assert.equal(previewResult.status, "cleaned");
+  assert.equal(previewResult.releasedImageTag, "v2.9.0-rc.1");
+  assert.ok(previewFixture.tagsReads() >= 1);
+
+  // Legacy mode: releaseRegistry defaults to registry (dense-mem), works even when skipProtectedConfig skipped release labels.
+  const legacyFixture = cleanupFixture({
+    pulls: [pull],
+    history: [mergeSha],
+    versions: [
+      { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
+      { id: 2, digest: indexDigest, tags: ["v2.9.0-rc.1"], imageRevision: null, children: [] },
+    ],
+    runs: [releaseRun(mergeSha, { conclusion: "failure" })],
+    tags: [{ name: "v2.9.0-rc.1", commit: { sha: mergeSha } }],
+    packageName: "dense-mem",
+    packageMode: "legacy",
+    registry: { ...makeReleaseRegistry(), scanVersions() {} },
+  });
+  const [legacyResult] = await legacyFixture.run("workflow_run", {}, { CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" });
+  assert.equal(legacyResult.status, "cleaned");
+  assert.equal(legacyResult.releasedImageTag, "v2.9.0-rc.1");
+
+  // Mismatched platform revision or 404 retains the preview.
+  for (const opts of [{ armRevision: "b".repeat(40) }, { missing: true }]) {
+    const mismatch = cleanupFixture({
+      pulls: [pull],
+      history: [mergeSha],
+      versions: [
+        { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
+        { id: 2, digest: digest("q"), tags: ["test-99"], children: [] },
+      ],
+      runs: [releaseRun(mergeSha, { conclusion: "failure" })],
+      tags: [{ name: "v2.9.0-rc.1", commit: { sha: mergeSha } }],
+      releaseRegistry: makeReleaseRegistry(opts),
+    });
+    const [retained] = await mismatch.run("schedule");
+    assert.equal(retained.status, "retained");
+    assert.deepEqual(mismatch.deleted, []);
+  }
+
+  // Already-eligible PR (successful release outcome) never queries api.tags().
+  const alreadyEligible = cleanupFixture({
+    pulls: [pull],
+    history: [mergeSha],
+    versions: [
+      { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("q"), tags: ["v2.8.1"], children: [] },
+    ],
+    runs: [releaseRun(mergeSha)],
+    jobs: [
+      { name: "Classify release changes", conclusion: "success" },
+      { name: "Promote preview image", conclusion: "success" },
+    ],
+    tags: [{ name: "v2.9.0-rc.1", commit: { sha: mergeSha } }],
+    releaseRegistry: makeReleaseRegistry(),
+  });
+  const [fast] = await alreadyEligible.run("schedule");
+  assert.equal(fast.status, "cleaned");
+  assert.equal(alreadyEligible.tagsReads(), 0, "checkReleasedImage must remain lazy when already eligible");
+});
+
+test("single-target triggers exit early with zero OCI reads when ineligible and quiesce before inventory when eligible", async () => {
+  const mergeSha = "e".repeat(40);
+  const failedRun = releaseRun(mergeSha, { conclusion: "failure" });
+  const merged = mergedPull(42, mergeSha);
+  let scanCalls = 0;
+  const ineligible = cleanupFixture({
+    pulls: [merged],
+    history: [mergeSha],
+    versions: [{ id: 1, digest: digest("a"), tags: ["test-42"], children: [] }],
+    runs: [failedRun],
+    registry: { scanVersions() { scanCalls += 1; } },
+  });
+  const [retained] = await ineligible.run("workflow_run", { workflow_run: failedRun });
+  assert.equal(retained.status, "retained");
+  assert.equal(ineligible.inventoryReads(), 0, "ineligible single-target run must not read package versions");
+  assert.equal(scanCalls, 0, "ineligible single-target run must not scan OCI manifests");
+
+  // Eligible unmerged pull_request_target runs quiescence BEFORE initial readVersions.
+  const order = [];
+  const closedUnmerged = { number: 42, state: "closed", merged_at: null };
+  const scopedFixture = cleanupFixture({
+    pulls: [closedUnmerged],
+    history: [],
+    versions: [
+      { id: 1, digest: digest("a"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("b"), tags: ["v2.8.1"], children: [] },
+    ],
+  });
+  const origPreviewRuns = scopedFixture.api.previewRuns;
+  const origVersions = scopedFixture.api.versions;
+  scopedFixture.api.previewRuns = async () => { order.push("quiesce"); return origPreviewRuns(); };
+  scopedFixture.api.versions = async () => { order.push("versions"); return origVersions(); };
+  const [cleaned] = await scopedFixture.run("pull_request_target", { pull_request: { number: 42 } });
+  assert.equal(cleaned.status, "cleaned");
+  assert.equal(order[0], "quiesce", "quiescence must precede initial inventory read for scoped single-target triggers");
+  assert.equal(order[1], "versions");
+});
+
+test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, and failure without leaking secrets", async (t) => {
+  const tokenCanary = "ghs_CLEANUP_CLI_SECRET_CANARY_987654";
+  const bodyCanary = "SENSITIVE_UPSTREAM_RESPONSE_BODY_CANARY";
+  const dir = await mkdtemp(join(tmpdir(), "dense-mem-cleanup-cli-diag-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const eventPath = join(dir, "event.json");
+  const summaryPath = join(dir, "step-summary.md");
+  await writeFile(eventPath, "{}");
+
+  let mode = "absent_after_retry";
+  let versionRequests = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname.includes("/packages/container/dense-mem-preview/versions")) {
+      versionRequests += 1;
+      if (mode === "absent_after_retry") {
+        if (versionRequests === 1) {
+          res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "0" });
+          res.end(bodyCanary);
+          return;
+        }
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: bodyCanary }));
+        return;
+      }
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: bodyCanary }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const baseEnv = {
+    ...process.env,
+    GITHUB_REPOSITORY: repository,
+    GITHUB_TOKEN: tokenCanary,
+    GITHUB_ACTOR: "Z-M-Huang",
+    GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+    GITHUB_EVENT_NAME: "schedule",
+    GITHUB_EVENT_PATH: eventPath,
+    GITHUB_RUN_ID: "9001",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_STEP_SUMMARY: summaryPath,
+    CLEANUP_DRY_RUN: "false",
+    CLEANUP_BATCH_LIMIT: "200",
+  };
+
+  // 1. Transient 503 retry followed by initial 404 package absence exits 0 with full structured diagnostics.
+  await writeFile(summaryPath, "");
+  const ok = await execFileAsync(process.execPath, [cleanupScriptPath], { env: baseEnv });
+  const okStderrLines = ok.stderr.trim().split("\n").filter((line) => line.startsWith("[pr-image-cleanup] "));
+  const okEvents = okStderrLines.map((line) => JSON.parse(line.slice("[pr-image-cleanup] ".length)));
+  assert.ok(okEvents.some((e) => e.event === "run_start" && e.packageMode === "preview" && e.targetPackage === "dense-mem-preview"));
+  assert.ok(okEvents.some((e) => e.event === "retry" && e.component === "github_api" && e.status === 503));
+  assert.ok(okEvents.some((e) => e.event === "phase_complete" && e.phase === "initial_inventory" && e.packageAbsent === true));
+  const okSummary = JSON.parse(ok.stdout);
+  assert.equal(okSummary.packageMode, "preview");
+  assert.equal(okSummary.targetPackage, "dense-mem-preview");
+  assert.equal(okSummary.releasePackage, "dense-mem");
+  assert.equal(okSummary.packageAbsent, true);
+  assert.equal(okSummary.diagnostics.githubApi.retries, 1);
+  assert.equal(typeof okSummary.timingsMs.total, "number");
+  assert.equal(typeof okSummary.diagnostics.ociRegistry.tokenExchanges, "number");
+  assert.deepEqual(okSummary.diagnostics.finalVersionRetentions, []);
+  const okCombined = `${ok.stdout}\n${ok.stderr}\n${await readFile(summaryPath, "utf8")}`;
+  assert.doesNotMatch(okCombined, new RegExp(tokenCanary));
+  assert.doesNotMatch(okCombined, new RegExp(bodyCanary));
+  assert.doesNotMatch(okCombined, /Bearer\s+|Basic\s+/);
+
+  // 2. Non-retryable 403 emits run_failed + outputs summary and leaks neither token nor raw body.
+  mode = "forbidden";
+  versionRequests = 0;
+  await writeFile(summaryPath, "");
+  let failure;
+  try {
+    await execFileAsync(process.execPath, [cleanupScriptPath], { env: baseEnv });
+    assert.fail("expected non-zero exit on 403");
+  } catch (error) {
+    failure = error;
+  }
+  assert.notEqual(failure.code, 0);
+  const failEvents = failure.stderr.trim().split("\n")
+    .filter((line) => line.startsWith("[pr-image-cleanup] "))
+    .map((line) => JSON.parse(line.slice("[pr-image-cleanup] ".length)));
+  assert.ok(failEvents.some((e) => e.event === "run_failed" && e.status === 403 && e.phase === "initial_inventory"));
+  const failSummary = JSON.parse(failure.stdout);
+  assert.equal(failSummary.packageMode, "preview");
+  const failCombined = `${failure.stdout}\n${failure.stderr}\n${await readFile(summaryPath, "utf8")}`;
+  assert.doesNotMatch(failCombined, new RegExp(tokenCanary));
+  assert.doesNotMatch(failCombined, new RegExp(bodyCanary));
+  assert.doesNotMatch(failCombined, /Bearer\s+|Basic\s+/);
 });

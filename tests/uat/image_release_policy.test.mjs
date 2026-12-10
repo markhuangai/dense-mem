@@ -15,7 +15,10 @@ const {
   decideLabelApproval,
   decidePreviewEvent,
   decideRcPreview,
+  isPreviewTag,
   parseSuccessfulPolicyStatus,
+  previewImageName,
+  productionImageName,
   resolvePreviewAttempt,
   selectMergedPull,
   validatePinnedProductionImageReference,
@@ -86,16 +89,48 @@ test("deploy-test-image approval is one-shot and admin-only", () => {
   }
 });
 
-test("production image reference validation rejects malformed inputs directly", () => {
+test("production image reference validation accepts production and preview repositories strictly", () => {
+  const digest = `sha256:${"a".repeat(64)}`;
+  assert.equal(productionImageName("markhuangai/dense-mem"), "ghcr.io/markhuangai/dense-mem");
+  assert.equal(previewImageName("markhuangai/dense-mem"), "ghcr.io/markhuangai/dense-mem-preview");
+  assert.equal(isPreviewTag("test-42"), true);
+  assert.equal(isPreviewTag("test-0"), false);
+  assert.equal(isPreviewTag("v2.8.1"), false);
+  assert.deepEqual(
+    validateProductionImageReference("ghcr.io/markhuangai/dense-mem:v2.8.1", "markhuangai/dense-mem"),
+    {
+      valid: true,
+      repository: "ghcr.io/markhuangai/dense-mem",
+      reference: "ghcr.io/markhuangai/dense-mem:v2.8.1",
+    },
+  );
+  for (const image of [
+    "ghcr.io/markhuangai/dense-mem-preview:test-42",
+    `ghcr.io/markhuangai/dense-mem-preview:test-42@${digest}`,
+    `ghcr.io/markhuangai/dense-mem-preview@${digest}`,
+  ]) {
+    assert.deepEqual(
+      validateProductionImageReference(image, "markhuangai/dense-mem"),
+      { valid: true, repository: "ghcr.io/markhuangai/dense-mem-preview", reference: image },
+    );
+  }
   for (const [image, reason] of [
     ["", "the image reference is empty or contains whitespace"],
     ["ghcr.io/other/project:v2.6.1", "the image is outside the Dense-Mem GHCR repository"],
+    ["ghcr.io/markhuangai/dense-mem-e2e:run-1-1", "the image is outside the Dense-Mem GHCR repository"],
+    ["ghcr.io/markhuangai/dense-mem-eval-postgres:hotpotqa-latest", "the image is outside the Dense-Mem GHCR repository"],
     ["ghcr.io/markhuangai/dense-mem:bad tag", "the image tag is invalid"],
+    ["ghcr.io/markhuangai/dense-mem-preview:latest", "the image tag is invalid"],
+    ["ghcr.io/markhuangai/dense-mem-preview:v2.8.1", "the image tag is invalid"],
+    ["ghcr.io/markhuangai/dense-mem-preview:test-0", "the image tag is invalid"],
+    ["ghcr.io/markhuangai/dense-mem-preview:test-42-extra", "the image tag is invalid"],
     ["ghcr.io/markhuangai/dense-mem@sha256:not-a-digest", "the image digest is invalid"],
+    ["ghcr.io/markhuangai/dense-mem-preview@sha256:not-a-digest", "the image digest is invalid"],
   ]) {
     assert.deepEqual(
       validateProductionImageReference(image, "markhuangai/dense-mem"),
       { valid: false, reason },
+      `expected ${image} to fail with ${reason}`,
     );
   }
 });
@@ -104,10 +139,21 @@ test("production E2E image handoff requires a digest-pinned reference", () => {
   const digest = `sha256:${"a".repeat(64)}`;
   assert.deepEqual(
     validatePinnedProductionImageReference(
-      "ghcr.io/markhuangai/dense-mem:test-42",
+      "ghcr.io/markhuangai/dense-mem-preview:test-42",
       "markhuangai/dense-mem",
     ),
     { valid: false, reason: "the E2E image must be pinned by digest" },
+  );
+  assert.deepEqual(
+    validatePinnedProductionImageReference(
+      `ghcr.io/markhuangai/dense-mem-preview:test-42@${digest}`,
+      "markhuangai/dense-mem",
+    ),
+    {
+      valid: true,
+      repository: "ghcr.io/markhuangai/dense-mem-preview",
+      reference: `ghcr.io/markhuangai/dense-mem-preview:test-42@${digest}`,
+    },
   );
   assert.deepEqual(
     validatePinnedProductionImageReference(
@@ -187,7 +233,7 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
     "bash scripts/test-evaluation.sh", "node --test tests/eval/scripts/seed_publication_registry.test.mjs",
   ]) runStep(quality, command);
   assert.ok(local.split("\n").includes(sharedRegressionsCommand));
-  for (const suite of ["coverage_policy", "image_release_policy", "prerelease_version", "go_vulnerability_scan_policy",
+  for (const suite of ["coverage_policy", "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
     "pr_validation_policy", "npm_vulnerability_scan_policy", "decision_providers/deployment", "topic_semantic_diagnostics"]) {
     assert.ok(regressions.includes("tests/uat/" + suite + ".test.mjs"), suite);
   }
@@ -423,11 +469,23 @@ test("PR preview workflow gates owner/admin and one-shot approval before digest 
   assert.match(scripts, /removeLabel/);
   assert.match(JSON.stringify(workflow), /Production image E2E/);
   assert.match(scripts, /digest="\$\(\.github\/scripts\/oci-image\.sh publish-preview/);
+  const build = jobScripts(workflowJob(workflow, "build"));
+  assert.match(build, /name=dense-mem-preview:test-\$\{PR_NUMBER\}/);
   const publish = jobScripts(workflowJob(workflow, "publish"));
+  assert.match(publish, /image="ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}-preview:test-\$\{PR_NUMBER\}"/);
   assert.match(publish, /pull\.state !== "open"/);
   assert.match(publish, /pull\.base\.ref !== "main"/);
   assert.match(publish, /pull\.head\.sha !== process\.env\.EXPECTED_HEAD/);
   assert.match(scripts, /printf 'image=%s@%s\\n'/);
+
+  const release = await readWorkflow("release-rc.yml");
+  const resolveSource = jobScripts(workflowJob(release, "resolve-production-source"));
+  const promotePreview = jobScripts(workflowJob(release, "promote-preview-image"));
+  assert.match(resolveSource, /ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}-preview:test-\$\{PREVIEW_PR\}/);
+  assert.match(promotePreview, /preview_image="ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}-preview"/);
+  assert.match(promotePreview, /release_image="ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}"/);
+  assert.match(promotePreview, /source_ref="\$\{preview_image\}:test-\$\{PREVIEW_PR\}"/);
+  assert.match(promotePreview, /target_ref="\$\{release_image\}:\$\{RC_TAG\}"/);
   const productionE2E = workflowJob(workflow, "production-e2e");
   assert.equal(productionE2E.with.image, "${{ needs.publish.outputs.image }}");
   assert.equal(productionE2E.with.test_repository, undefined);
@@ -630,7 +688,7 @@ exit 2
   try {
     const validateArgs = [
       "validate-preview",
-      "ghcr.io/markhuangai/dense-mem:test-42",
+      "ghcr.io/markhuangai/dense-mem-preview:test-42",
       "42",
       headRevision,
       mainRevision,
@@ -647,7 +705,7 @@ exit 2
     const publishArgs = [
       "publish-preview",
       join(directory, "layout"),
-      "ghcr.io/markhuangai/dense-mem:test-42",
+      "ghcr.io/markhuangai/dense-mem-preview:test-42",
       "42",
       headRevision,
       mainRevision,
