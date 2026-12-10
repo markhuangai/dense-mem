@@ -26,7 +26,8 @@ type LifecycleBindings struct {
 }
 
 type RecallBindings struct {
-	Service recall.RecallService
+	Inventory recallcontract.InventoryService
+	Service   recall.RecallService
 }
 
 type TraceBindings struct {
