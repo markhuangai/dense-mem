@@ -119,6 +119,7 @@ func AIVerifierMaxConcurrency(cfg ConfigProvider) int {
 // Config holds all configuration for the application.
 // All fields are populated from environment variables with sensible defaults.
 type Config struct {
+	UserPortalBasePath              string
 	Decision                        DecisionProviderConfig
 	SessionIngestEnabled            bool
 	RecallExpansionEnabled          bool
@@ -303,6 +304,9 @@ func (e *ValidationError) Error() string {
 // server process. This is intentionally stricter than Load() so auxiliary
 // binaries such as migrations can still reuse the shared loader.
 func (c *Config) ValidateServerStartup() error {
+	if err := validateUserPortalBasePath(c.UserPortalBasePath); err != nil {
+		return err
+	}
 	required := []struct {
 		field string
 		value string
@@ -446,6 +450,13 @@ func LoadWithPostgresDSN(postgresDSN string) (Config, error) {
 
 func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	cfg := Config{}
+	cfg.UserPortalBasePath = os.Getenv("USER_PORTAL_BASE_PATH")
+	if cfg.UserPortalBasePath == "/" {
+		cfg.UserPortalBasePath = ""
+	}
+	if err := validateUserPortalBasePath(cfg.UserPortalBasePath); err != nil {
+		return cfg, err
+	}
 	var err error
 	if err := rejectObsoleteAssessorConfig(); err != nil {
 		return cfg, err
@@ -834,4 +845,27 @@ func supportedAIVerifierTokenizer(value string) bool {
 	default:
 		return false
 	}
+}
+
+func validateUserPortalBasePath(value string) error {
+	if value == "" || value == "/" {
+		return nil
+	}
+	invalid := func() error {
+		return &ValidationError{Field: "USER_PORTAL_BASE_PATH", Message: "must be empty, /, or an absolute path of unreserved segments without a trailing slash, empty segment, or dot segment"}
+	}
+	if len(value) > 1024 || !strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") {
+		return invalid()
+	}
+	for _, segment := range strings.Split(value[1:], "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return invalid()
+		}
+		for _, ch := range segment {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("._~-", ch)) {
+				return invalid()
+			}
+		}
+	}
+	return nil
 }

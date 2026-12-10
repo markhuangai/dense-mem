@@ -1,3 +1,4 @@
+import { portalBasePath } from "./api";
 import { Button } from "../ui/primitives/button";
 import { Label } from "../ui/primitives/label";
 import { Input } from "../ui/primitives/input";
@@ -98,7 +99,7 @@ function OAuthAuthorizeRoute({ basePath }: { basePath: string }) {
 }
 
 function UserAuth() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
+  const [token, setToken] = useState(() => portalBasePath() ? "" : sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
   const [draftToken, setDraftToken] = useState(token);
   const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "api_key" : "none");
   const [initialSession, setInitialSession] = useState<UserSession | null>(null);
@@ -117,7 +118,7 @@ function UserAuth() {
   const probing = signedOut && settledProbe !== probeVersion;
 
   useEffect(() => {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (!portalBasePath()) sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   }, []);
 
   // Provider discovery is optional, so it never delays the sign-in decision below.
@@ -198,7 +199,7 @@ function UserAuth() {
         await new UserApi("", "api_key_session").logoutPortalSession().catch(() => undefined);
         throw error;
       }
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      if (!portalBasePath()) sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       setToken("");
       setDraftToken("");
       setInitialSession(cookieSession);
@@ -222,7 +223,7 @@ function UserAuth() {
       setAuthError(readError(error));
       throw error;
     }
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (!portalBasePath()) sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken("");
     setDraftToken("");
     setRememberSession(false);
@@ -495,7 +496,7 @@ function UserContextBar({ session }: { session: UserSession }) {
   const [copied, setCopied] = useState(false);
   const copyFallbackRef = useRef<HTMLInputElement>(null);
   const configuredBase = session.mcp_public_base_url.trim().replace(/\/+$/, "");
-  const browserBase = window.location.origin.replace(/\/+$/, "");
+  const browserBase = `${window.location.origin}${portalBasePath()}`.replace(/\/+$/, "");
   const mcpURL = (configuredBase || browserBase) + "/teams/" + session.team.id + "/mcp";
   useEffect(() => { setCopied(false); }, [mcpURL]);
   useEffect(() => {

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	pathpkg "path"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +35,7 @@ const (
 
 var (
 	ErrSSOAccessDenied            = errors.New("sso access denied")
+	ErrSSOPortalBaseMismatch      = errors.New("user portal public base mismatch")
 	ErrSSOSessionInvalid          = errors.New("sso session invalid")
 	ErrSSOCSRFInvalid             = errors.New("sso csrf invalid")
 	ErrSSOProviderDisabled        = errors.New("sso provider disabled")
@@ -61,6 +64,7 @@ type SSORuntimeConfig struct {
 }
 
 type SSOConfig struct {
+	UserPortalBasePath  string
 	PublicBaseURL       string
 	EntitlementCacheTTL time.Duration
 	SessionTTL          time.Duration
@@ -75,6 +79,7 @@ type SSOConfig struct {
 }
 
 type SSOService struct {
+	userPortalBasePath  string
 	repo                SSOStore
 	defaultRuntime      SSORuntimeConfig
 	runtimeConfigSource SSORuntimeConfigProvider
@@ -120,6 +125,7 @@ func NewSSOService(repo SSOStore, cfg SSOConfig) *SSOService {
 	}
 	return &SSOService{
 		repo:                repo,
+		userPortalBasePath:  strings.TrimSuffix(cfg.UserPortalBasePath, "/"),
 		defaultRuntime:      defaultRuntime,
 		runtimeConfigSource: cfg.RuntimeConfig,
 		httpClient:          httpClient,
@@ -315,6 +321,9 @@ func (s *SSOService) BeginLogin(ctx context.Context, providerID uuid.UUID, callb
 		s.debugSSOFailure("sso begin login runtime config failed", err, ssoUUIDLogAttr("provider_id", providerID))
 		return nil, err
 	}
+	if err := s.validatePortalBases(ctx, runtime, s.isPortalOAuthRedirect(redirectPath)); err != nil {
+		return nil, err
+	}
 	provider, err := s.repo.GetProvider(ctx, providerID)
 	if err != nil {
 		s.debugSSOFailure("sso begin login provider lookup failed", err, ssoUUIDLogAttr("provider_id", providerID))
@@ -354,7 +363,7 @@ func (s *SSOService) BeginLogin(ctx context.Context, providerID uuid.UUID, callb
 		ProviderID:   provider.ID,
 		PKCEVerifier: pkceVerifier,
 		Nonce:        nonce,
-		RedirectPath: safeRedirectPath(redirectPath),
+		RedirectPath: s.portalRedirectPath(redirectPath),
 		ExpiresAt:    s.now().Add(runtime.StateTTL),
 		CreatedAt:    s.now(),
 	}
@@ -399,6 +408,10 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	if state == nil {
 		s.debugSSOFailure("sso complete login state missing", ErrSSOSessionInvalid, observability.Bool("state_present", strings.TrimSpace(stateToken) != ""), observability.Bool("code_present", strings.TrimSpace(code) != ""))
 		return nil, ErrSSOSessionInvalid
+	}
+
+	if err := s.validatePortalBases(ctx, runtime, s.isPortalOAuthRedirect(state.RedirectPath)); err != nil {
+		return nil, err
 	}
 
 	providerID = state.ProviderID
@@ -604,7 +617,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	return &SSOLoginResult{
 		SessionToken: sessionToken,
 		CSRFToken:    csrfToken,
-		RedirectPath: safeRedirectPath(state.RedirectPath),
+		RedirectPath: s.portalRedirectPath(state.RedirectPath),
 		Session:      info,
 	}, nil
 }
@@ -975,4 +988,95 @@ func (s *SSOService) resolveGroups(ctx context.Context, runtime SSORuntimeConfig
 		return s.groupResolver.ResolveGroups(ctx, provider, subject, accessToken)
 	}
 	return (&HTTPSSOGroupResolver{HTTPClient: boundedSSOHTTPClient(s.httpClient, runtime.HTTPTimeout)}).ResolveGroups(ctx, provider, subject, accessToken)
+}
+
+func (s *SSOService) portalRedirectPath(raw string) string {
+	path := safeRedirectPath(raw)
+	if s.userPortalBasePath == "" {
+		return path
+	}
+	base := s.userPortalBasePath + "/ui"
+	parsed, err := url.Parse(path)
+	if err == nil && parsed.RawPath == "" && (parsed.Path == base || strings.HasPrefix(parsed.Path, base+"/")) && pathpkg.Clean(parsed.Path) == strings.TrimSuffix(parsed.Path, "/") {
+		return path
+	}
+	return base
+}
+
+func (s *SSOService) validatePortalBases(ctx context.Context, cfg SSORuntimeConfig, oauth bool) error {
+	if s.userPortalBasePath == "" {
+		return nil
+	}
+	if !s.portalPublicBaseMatches(cfg.PublicBaseURL) {
+		err := fmt.Errorf("%w: SSO_PUBLIC_BASE_URL must use USER_PORTAL_BASE_PATH; configure the shared public SSO base before signing in", ErrSSOPortalBaseMismatch)
+		s.warnPortalBaseMismatch(ctx, "user portal public base mismatch", err)
+		return err
+	}
+	if oauth {
+		authority := s.ResolveOAuthAuthority(ctx)
+		if authority.Mode != domain.OAuthAuthorityBuiltin || !oauthPublicBasesMatch(authority.BaseURL, cfg.PublicBaseURL) {
+			err := fmt.Errorf("%w: SSO_PUBLIC_BASE_URL and active built-in MCP_PUBLIC_BASE_URL must match for SSO-assisted OAuth under USER_PORTAL_BASE_PATH", ErrSSOPortalBaseMismatch)
+			s.warnPortalBaseMismatch(ctx, "user portal oauth base mismatch", err)
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateOAuthSSOPortal checks the shared mount only for SSO-assisted consent.
+func (s *SSOService) ValidateOAuthSSOPortal(ctx context.Context) error {
+	cfg, err := s.runtimeConfig(ctx)
+	if err != nil {
+		return err
+	}
+	return s.validatePortalBases(ctx, cfg, true)
+}
+
+func (s *SSOService) ListOAuthSSOProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
+	providers, err := s.ListEnabledProviders(ctx)
+	if err != nil || len(providers) == 0 {
+		return providers, err
+	}
+	if err := s.ValidateOAuthSSOPortal(ctx); err != nil {
+		return []*domain.SSOProvider{}, nil
+	}
+	return providers, nil
+}
+
+func (s *SSOService) ValidateUserPortalSSO(ctx context.Context) error {
+	cfg, err := s.runtimeConfig(ctx)
+	if err != nil {
+		return err
+	}
+	return s.validatePortalBases(ctx, cfg, false)
+}
+
+func (s *SSOService) isPortalOAuthRedirect(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.RawPath != "" || !strings.HasPrefix(parsed.Path, "/") {
+		return false
+	}
+	path := strings.TrimSuffix(parsed.Path, "/")
+	return pathpkg.Clean(path) == path && strings.HasSuffix(path, "/ui/oauth/authorize")
+}
+
+func oauthPublicBasesMatch(left, right string) bool {
+	if !oauthOriginsMatch(left, right) {
+		return false
+	}
+	a, errA := url.Parse(strings.TrimSpace(left))
+	b, errB := url.Parse(strings.TrimSpace(right))
+	return errA == nil && errB == nil && strings.TrimRight(a.Path, "/") == strings.TrimRight(b.Path, "/")
+}
+
+func (s *SSOService) OAuthSSOBasesMatch(left, right string) bool {
+	if s.userPortalBasePath == "" {
+		return oauthOriginsMatch(left, right)
+	}
+	return s.portalPublicBaseMatches(left) && s.portalPublicBaseMatches(right) && oauthPublicBasesMatch(left, right)
+}
+
+func (s *SSOService) portalPublicBaseMatches(raw string) bool {
+	base, err := url.Parse(raw)
+	return err == nil && base.Host != "" && base.User == nil && base.RawPath == "" && base.RawQuery == "" && !base.ForceQuery && base.Fragment == "" && (strings.EqualFold(base.Scheme, "https") || strings.EqualFold(base.Scheme, "http")) && base.Path == s.userPortalBasePath
 }

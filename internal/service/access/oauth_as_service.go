@@ -240,6 +240,7 @@ type OAuthASAuthorityResolver interface {
 // OAuthASSSOAuthority is the SSO policy (SSOService) used for SSO consent and
 // for live revalidation of SSO-backed grants and SSO-owned team keys.
 type OAuthASSSOAuthority interface {
+	ValidateOAuthSSOPortal(context.Context) error
 	CurrentSession(ctx context.Context, sessionToken string) (*SSOSessionInfo, error)
 	AuthenticateSession(ctx context.Context, sessionToken, csrfToken string, requireCSRF bool) (*domain.AuthenticatedActor, error)
 	ValidateMembership(ctx context.Context, membership *domain.Membership) (*domain.Membership, error)
@@ -946,6 +947,9 @@ func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserB
 // verifySSOSession loads the signed-in SSO identity without changing the
 // portal session's selected team.
 func (s *OAuthASService) verifySSOSession(ctx context.Context, sessionToken string) (*SSOSessionInfo, error) {
+	if err := s.validateSSOPortal(ctx); err != nil {
+		return nil, err
+	}
 	if s.sso == nil || strings.TrimSpace(sessionToken) == "" {
 		return nil, oauthReason(ErrOAuthSSOSessionRequired, "sso_session_invalid")
 	}
@@ -1027,6 +1031,9 @@ func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, brows
 // ssoApprovalMembership proves the SSO session with its CSRF token and
 // revalidates the chosen team's membership. It never switches the session team.
 func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, request *domain.OAuthAuthRequest, approval OAuthApproval) (*domain.Membership, error) {
+	if err := s.validateSSOPortal(ctx); err != nil {
+		return nil, err
+	}
 	if approval.TeamID == nil || *approval.TeamID == uuid.Nil {
 		return nil, oauthReason(ErrOAuthRequestInvalid, "team_required")
 	}
@@ -1414,7 +1421,7 @@ func (s *OAuthASService) Status(ctx context.Context) (OAuthASStatus, error) {
 		ReasonCode:       authority.ReasonCode,
 		MCPPublicBaseURL: authority.BaseURL,
 		SSOPublicBaseURL: ssoBase,
-		OriginsMatch:     oauthOriginsMatch(authority.BaseURL, ssoBase),
+		OriginsMatch:     s.oauthSSOBasesMatch(authority.BaseURL, ssoBase),
 		ActiveGrantCount: count,
 	}, nil
 }
@@ -1472,4 +1479,20 @@ func (s *OAuthASService) Prune(ctx context.Context) (domain.OAuthPruneResult, er
 		observability.LogAttr{Key: "clients_retained_for_history", Value: result.ClientsRetainedForHistory},
 		oauthDurationAttr(started))
 	return result, nil
+}
+
+func (s *OAuthASService) validateSSOPortal(ctx context.Context) error {
+	if s.sso != nil {
+		if err := s.sso.ValidateOAuthSSOPortal(ctx); err != nil {
+			return oauthReason(ErrOAuthASUnavailable, "sso_portal_base_mismatch")
+		}
+	}
+	return nil
+}
+
+func (s *OAuthASService) oauthSSOBasesMatch(left, right string) bool {
+	if owner, ok := s.authority.(interface{ OAuthSSOBasesMatch(string, string) bool }); ok {
+		return owner.OAuthSSOBasesMatch(left, right)
+	}
+	return oauthOriginsMatch(left, right)
 }

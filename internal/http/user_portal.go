@@ -30,6 +30,7 @@ import (
 
 // UserPortalDeps holds the dependencies for the user portal.
 type UserPortalDeps struct {
+	UserPortalBasePath       string
 	TopicManagement          *topics.ManagementService
 	CredentialRepo           accessservice.CredentialStore
 	TeamSvc                  handler.TeamServiceInterface
@@ -63,6 +64,7 @@ type UserPortalOAuthGrantService interface {
 }
 
 type userPortalHandler struct {
+	basePath    string
 	teams       handler.TeamServiceInterface
 	credentials handler.CredentialServiceInterface
 	recall      *handler.RecallHandler
@@ -275,7 +277,7 @@ func (h *userPortalHandler) currentSSOSession(c *echo.Context) (userPortalSessio
 		return userPortalSessionResponse{}, httperr.New(httperr.AUTH_MISSING, "authentication required")
 	}
 	ctx := c.Request().Context()
-	token, err := ssoSessionTokenFromRequest(c)
+	token, err := ssoSessionTokenFromRequest(c, h.cookies().SSOSessionName)
 	if err != nil {
 		return userPortalSessionResponse{}, err
 	}
@@ -385,24 +387,24 @@ func (h *userPortalHandler) completeSSO(c *echo.Context) error {
 		return userPortalSSOCallbackError(c, err)
 	}
 	cookieSecure := h.sso.CookieSecure(c.Request().Context())
-	setSSOCookie(c, accessservice.SSOSessionCookieName, result.SessionToken, true, result.Session.ExpiresAt, cookieSecure)
-	setSSOCookie(c, accessservice.SSOCSRFCookieName, result.CSRFToken, false, result.Session.ExpiresAt, cookieSecure)
-	clearUserPortalCookie(c, accessservice.UserPortalSessionCookieName, true, cookieSecure)
-	clearUserPortalCookie(c, accessservice.UserPortalCSRFCookieName, false, cookieSecure)
+	setSSOCookie(c, h.cookies().SSOSessionName, result.SessionToken, true, result.Session.ExpiresAt, cookieSecure, h.cookies().SSOPath)
+	setSSOCookie(c, h.cookies().SSOCSRFName, result.CSRFToken, false, result.Session.ExpiresAt, cookieSecure, h.cookies().SSOPath)
+	clearUserPortalCookie(c, h.cookies().SessionName, true, cookieSecure, h.cookies().SessionPath)
+	clearUserPortalCookie(c, h.cookies().CSRFName, false, cookieSecure, h.cookies().SessionPath)
 	return c.Redirect(nethttp.StatusFound, result.RedirectPath)
 }
 
 func (h *userPortalHandler) logoutSSO(c *echo.Context) error {
-	if cookie, err := c.Request().Cookie(accessservice.SSOSessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
-		if err := validateSSOLogoutCSRF(c); err != nil {
+	if cookie, err := c.Request().Cookie(h.cookies().SSOSessionName); err == nil && strings.TrimSpace(cookie.Value) != "" {
+		if err := validateSSOLogoutCSRF(c, h.cookies().SSOCSRFName); err != nil {
 			return err
 		}
 		if h.sso != nil {
 			_ = h.sso.Logout(c.Request().Context(), cookie.Value)
 		}
 	}
-	clearSSOCookie(c, accessservice.SSOSessionCookieName)
-	clearSSOCookie(c, accessservice.SSOCSRFCookieName)
+	clearSSOCookie(c, h.cookies().SSOSessionName, h.portalCookieSecure(c.Request().Context()), h.cookies().SSOPath)
+	clearSSOCookie(c, h.cookies().SSOCSRFName, h.portalCookieSecure(c.Request().Context()), h.cookies().SSOPath)
 	return c.JSON(nethttp.StatusOK, map[string]any{"data": map[string]string{"status": "signed_out"}})
 }
 
@@ -417,7 +419,7 @@ func (h *userPortalHandler) switchSSOTeam(c *echo.Context) error {
 	if principal.AuthMethod != "sso_session" {
 		return httperr.New(httperr.FORBIDDEN, "sso session required")
 	}
-	token, err := ssoSessionTokenFromRequest(c)
+	token, err := ssoSessionTokenFromRequest(c, h.cookies().SSOSessionName)
 	if err != nil {
 		return err
 	}
@@ -575,7 +577,7 @@ func (h *userPortalHandler) ssoRequestSession(c *echo.Context) (*accessservice.S
 	if principal.AuthMethod != "sso_session" {
 		return nil, nil, httperr.New(httperr.FORBIDDEN, "sso session required")
 	}
-	token, err := ssoSessionTokenFromRequest(c)
+	token, err := ssoSessionTokenFromRequest(c, h.cookies().SSOSessionName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -708,9 +710,9 @@ func nextSSOOwnedCredentialName(base string, existing []*domain.Credential) stri
 	}
 }
 
-func validateSSOLogoutCSRF(c *echo.Context) error {
+func validateSSOLogoutCSRF(c *echo.Context, names ...string) error {
 	headerToken := strings.TrimSpace(c.Request().Header.Get(accessservice.SSOCSRFHeaderName))
-	cookie, err := c.Request().Cookie(accessservice.SSOCSRFCookieName)
+	cookie, err := c.Request().Cookie(portalCookiePath(accessservice.SSOCSRFCookieName, names))
 	if err != nil || headerToken == "" || strings.TrimSpace(cookie.Value) == "" {
 		return httperr.New(httperr.FORBIDDEN, "invalid sso csrf token")
 	}
@@ -921,12 +923,19 @@ func (h *userPortalHandler) ssoCallbackURL(ctx context.Context) (string, error) 
 	if h.sso == nil {
 		return "", httperr.New(httperr.SERVICE_UNAVAILABLE, "sso is not configured")
 	}
+	if err := h.sso.ValidateUserPortalSSO(ctx); err != nil {
+		return "", userPortalSSOError(err)
+	}
 	baseURL, err := h.sso.PublicBaseURL(ctx)
 	if err != nil {
-		return "", err
+		return "", userPortalSSOError(err)
 	}
 	if callback := userPortalSSOCallbackURL(baseURL); callback != "" {
 		return callback, nil
 	}
 	return "", httperr.New(httperr.SERVICE_UNAVAILABLE, "sso public base url is not configured")
+}
+
+func (h *userPortalHandler) cookies() accessservice.UserPortalCookiePolicy {
+	return accessservice.NewUserPortalCookiePolicy(h.basePath)
 }

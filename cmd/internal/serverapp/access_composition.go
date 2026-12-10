@@ -9,6 +9,7 @@ import (
 )
 
 type accessApplicationDependencies struct {
+	UserPortalBasePath    string
 	TeamRepo              accessservice.TeamStore
 	CredentialRepo        accessservice.CredentialStore
 	ActiveCredentialRepo  accessservice.ActiveCredentialRepository
@@ -81,8 +82,9 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 	teamService := accessservice.NewTeamServiceWithLogger(deps.TeamRepo, deps.Audit, deps.StatePurger, rootLogger)
 	credentialService := accessservice.NewCredentialServiceWithLogger(deps.CredentialRepo, teamService, deps.Audit, deps.SessionInvalidator, rootLogger)
 	ssoService := accessservice.NewSSOService(deps.SSORepo, accessservice.SSOConfig{
-		RuntimeConfig: deps.RuntimeConfig,
-		Logger:        deps.Logger,
+		RuntimeConfig:      deps.RuntimeConfig,
+		UserPortalBasePath: deps.UserPortalBasePath,
+		Logger:             deps.Logger,
 	})
 	var oauthAS *accessservice.OAuthASService
 	var oauthGrantActivity *accessservice.OAuthGrantActivityWriter

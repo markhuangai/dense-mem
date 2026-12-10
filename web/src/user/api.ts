@@ -139,8 +139,8 @@ type Envelope<T> = {
   data: T;
 };
 
-const PORTAL_SESSION_CSRF = { cookieName: "dense_mem_ui_csrf", headerName: "X-Dense-Mem-CSRF" };
-const SSO_SESSION_CSRF = { cookieName: "dense_mem_sso_csrf", headerName: "X-Dense-Mem-CSRF" };
+function portalSessionCSRF() { return { cookieName: document.querySelector<HTMLMetaElement>('meta[name="dense-mem-portal-csrf"]')?.content ?? "dense_mem_ui_csrf", headerName: "X-Dense-Mem-CSRF" }; }
+function ssoSessionCSRF() { return { cookieName: document.querySelector<HTMLMetaElement>('meta[name="dense-mem-sso-csrf"]')?.content ?? "dense_mem_sso_csrf", headerName: "X-Dense-Mem-CSRF" }; }
 
 export type OAuthGrant = {
   id: string;
@@ -223,7 +223,7 @@ export function oauthAuthorizeBasePath(pathname: string): string | null {
 
 export function oauthSSOStartUrl(basePath: string, providerId: string, requestId: string): string {
   const returnPath = `${basePath}${OAUTH_AUTHORIZE_PATH}?request=${encodeURIComponent(requestId)}`;
-  return `/ui/api/sso/start/${encodeURIComponent(providerId)}?redirect=${encodeURIComponent(returnPath)}`;
+  return `${portalPath(`/ui/api/sso/start/${encodeURIComponent(providerId)}`)}?redirect=${encodeURIComponent(returnPath)}`;
 }
 
 // OAuthConsentApi calls the browser-bound consent endpoints for one
@@ -278,7 +278,7 @@ export class OAuthConsentApi {
       credentials: "same-origin",
       cache: "no-store",
       headers: this.csrfToken ? { [OAUTH_CSRF_HEADER]: this.csrfToken } : undefined,
-      csrf: ssoCSRF ? SSO_SESSION_CSRF : undefined,
+      csrf: ssoCSRF ? ssoSessionCSRF() : undefined,
     });
   }
 }
@@ -325,7 +325,7 @@ export class UserApi {
   }
 
   ssoStartUrl(providerId: string): string {
-    return `/ui/api/sso/start/${encodeURIComponent(providerId)}`;
+    return portalPath(`/ui/api/sso/start/${encodeURIComponent(providerId)}`);
   }
 
   async switchSSOTeam(teamId: string): Promise<UserSession> {
@@ -430,7 +430,7 @@ export class UserApi {
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = options.method ?? "GET";
     try {
-      return await requestJson<T>(path, {
+      return await requestJson<T>(portalPath(path), {
         method,
         token: this.token || undefined,
         credentials: this.token ? "same-origin" : "include",
@@ -438,7 +438,7 @@ export class UserApi {
         headers: options.headers,
         cache: options.cache,
         signal: options.signal,
-        csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
+        csrf: this.token ? undefined : this.authMode === "api_key_session" ? portalSessionCSRF() : ssoSessionCSRF(),
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
@@ -460,4 +460,21 @@ function isRecallPayload(value: unknown): value is RecallPayload {
   return typeof payload.recall_id === "string" && Array.isArray(payload.results)
     && Array.isArray(payload.related_topics) && typeof payload.topics_truncated === "boolean"
     && Array.isArray(payload.conflicts) && Array.isArray(payload.degradations);
+}
+
+export function portalBasePath(): string {
+  const value = document.querySelector<HTMLMetaElement>('meta[name="dense-mem-portal-base"]')?.content ?? "";
+  if (value === "/") return "";
+  if (value.length > 1024 || (value !== "" && !/^(?:\/[A-Za-z0-9_~.-]+)+$/.test(value)) || value.split("/").some((segment) => segment === "." || segment === "..")) {
+    throw new Error("Invalid portal base path");
+  }
+  return value;
+}
+
+export function portalPath(path: string): string {
+  if (!path.startsWith("/") || path.startsWith("//") || /[\\\r\n]/.test(path)) throw new Error("Invalid portal path");
+  const parsed = new URL(path, "https://portal.invalid");
+  if (parsed.origin !== "https://portal.invalid" || parsed.pathname !== path.split(/[?#]/, 1)[0]) throw new Error("Invalid portal path");
+  const base = portalBasePath();
+  return base === "" || parsed.pathname === `${base}/ui` || parsed.pathname.startsWith(`${base}/ui/`) ? path : `${base}${path}`;
 }

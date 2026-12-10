@@ -2,6 +2,7 @@ package http
 
 import (
 	"errors"
+	"html"
 	"mime"
 	"net/http"
 	"net/url"
@@ -58,19 +59,19 @@ func publicIPRateLimitMiddleware(subjectNamespace string, svc accessservice.Rate
 	}
 }
 
-func ssoSessionTokenFromRequest(c *echo.Context) (string, error) {
-	cookie, err := c.Request().Cookie(accessservice.SSOSessionCookieName)
+func ssoSessionTokenFromRequest(c *echo.Context, names ...string) (string, error) {
+	cookie, err := c.Request().Cookie(portalCookiePath(accessservice.SSOSessionCookieName, names))
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return "", httperr.New(httperr.AUTH_MISSING, "authentication required")
 	}
 	return cookie.Value, nil
 }
 
-func setSSOCookie(c *echo.Context, name, value string, httpOnly bool, expires time.Time, secure bool) {
+func setSSOCookie(c *echo.Context, name, value string, httpOnly bool, expires time.Time, secure bool, paths ...string) {
 	c.SetCookie(&http.Cookie{
 		Name:     name,
 		Value:    value,
-		Path:     "/",
+		Path:     portalCookiePath("/", paths),
 		Expires:  expires,
 		MaxAge:   int(time.Until(expires).Seconds()),
 		HttpOnly: httpOnly,
@@ -79,14 +80,15 @@ func setSSOCookie(c *echo.Context, name, value string, httpOnly bool, expires ti
 	})
 }
 
-func clearSSOCookie(c *echo.Context, name string) {
+func clearSSOCookie(c *echo.Context, name string, secure bool, paths ...string) {
 	c.SetCookie(&http.Cookie{
 		Name:     name,
 		Value:    "",
-		Path:     "/",
+		Path:     portalCookiePath("/", paths),
 		Expires:  time.Unix(0, 0).UTC(),
 		MaxAge:   -1,
-		HttpOnly: name == accessservice.SSOSessionCookieName,
+		HttpOnly: accessservice.IsUserPortalSessionCookieName(name),
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -131,6 +133,8 @@ func userPortalSSOError(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, accessservice.ErrSSOPortalBaseMismatch):
+		return httperr.New(httperr.SERVICE_UNAVAILABLE, "SSO public base does not match the configured portal mount; ask an administrator to align the public base settings")
 	case errors.Is(err, accessservice.ErrSSOSessionInvalid):
 		return httperr.New(httperr.AUTH_INVALID, "invalid sso session")
 	case errors.Is(err, accessservice.ErrSSOCSRFInvalid):
@@ -142,7 +146,7 @@ func userPortalSSOError(err error) error {
 	}
 }
 
-func registerUserPortalStatic(e *echo.Echo, staticDir string) {
+func registerUserPortalStatic(e *echo.Echo, staticDir string, paths ...string) {
 	if strings.TrimSpace(staticDir) == "" {
 		return
 	}
@@ -151,11 +155,16 @@ func registerUserPortalStatic(e *echo.Echo, staticDir string) {
 		return
 	}
 
-	indexFS := os.DirFS(staticDir)
-	indexFile := filepath.Base(indexPath)
+	basePath := strings.TrimSuffix(portalCookiePath("", paths), "/")
+	cookies := accessservice.NewUserPortalCookiePolicy(basePath)
 	serveIndex := func(c *echo.Context) error {
 		setPortalDocumentHeaders(c.Response().Header())
-		return c.FileFS(indexFile, indexFS)
+		document, err := os.ReadFile(indexPath)
+		if err != nil {
+			return err
+		}
+		base := `<base href="` + html.EscapeString(basePath+"/ui/") + `"><meta name="dense-mem-portal-base" content="` + html.EscapeString(basePath) + `"><meta name="dense-mem-portal-csrf" content="` + html.EscapeString(cookies.CSRFName) + `"><meta name="dense-mem-sso-csrf" content="` + html.EscapeString(cookies.SSOCSRFName) + `">`
+		return c.HTML(http.StatusOK, strings.Replace(string(document), "<head>", "<head>"+base, 1))
 	}
 	e.GET("/ui", serveIndex)
 	e.GET("/ui/", serveIndex)
@@ -198,4 +207,11 @@ func userPortalIndexPath(staticDir string) string {
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func portalCookiePath(fallback string, paths []string) string {
+	if len(paths) > 0 {
+		return paths[0]
+	}
+	return fallback
 }

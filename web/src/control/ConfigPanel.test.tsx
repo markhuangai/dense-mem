@@ -19,7 +19,7 @@ const activeStatus: OAuthStatus = {
   active_grant_count: 3,
 };
 
-const ORIGIN_WARNING = /use different origins/;
+const ORIGIN_WARNING = /incompatible with each other or the configured portal path/;
 
 function mockConfigFetch(statuses: Array<() => Response>) {
   let config = ssoConfig;
@@ -103,4 +103,10 @@ describe("SSO runtime OAuth status", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("MCP OAuth status unavailable: Status backend failed");
     expect(screen.getByRole("button", { name: "Save config" })).toBeEnabled();
   });
+});
+
+it("warns when equal public bases do not match the configured portal mount", async () => {
+  mockConfigFetch([() => jsonResponse({ data: { ...activeStatus, mcp_public_base_url: "https://memory.example.test/other", sso_public_base_url: "https://memory.example.test/other", origins_match: false } })]);
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
+  expect(await screen.findByText(ORIGIN_WARNING)).toBeInTheDocument();
 });

@@ -44,7 +44,7 @@ function manualVendorChunks(id: string) {
 }
 
 export default defineConfig({
-  base: "/ui/",
+  base: "./",
   plugins: [serveUserPortalAtUi(), react(), tailwindcss()],
   build: {
     outDir: "user-dist",

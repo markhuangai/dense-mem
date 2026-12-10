@@ -231,7 +231,7 @@ function OAuthStatusSummary({ status, error }: { status: OAuthStatus | null; err
       {mode.detail && <p className="form-meta">{mode.detail}</p>}
       {!status.origins_match && (
         <div className="banner warning">
-          The MCP and SSO public base URLs use different origins. The MCP authorization page cannot use the SSO session, so SSO users cannot approve MCP connections there. Team keys still work.
+          The MCP and SSO public base URLs are incompatible with each other or the configured portal path. The MCP authorization page cannot use the SSO session, so SSO users cannot approve MCP connections there. Team keys still work.
         </div>
       )}
     </div>

@@ -47,6 +47,8 @@ func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, 
 	switch {
 	case errors.As(err, &setupErr):
 		reason = string(setupErr.Code)
+	case errors.Is(err, ErrSSOPortalBaseMismatch):
+		reason = "portal_base_mismatch"
 	case errors.Is(err, errSSOTenantMismatch):
 		reason = "tenant_mismatch"
 	case errors.Is(err, ErrSSOSessionInvalid):
@@ -268,4 +270,16 @@ func ssoRedactedHash(value string) string {
 	}
 	sum := sha256.Sum256([]byte(trimmed))
 	return hex.EncodeToString(sum[:8])
+}
+
+func (s *SSOService) warnPortalBaseMismatch(ctx context.Context, message string, err error) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	attrs := []observability.LogAttr{observability.String("reason", "portal_base_mismatch"), observability.String("settings", "USER_PORTAL_BASE_PATH, SSO_PUBLIC_BASE_URL, MCP_PUBLIC_BASE_URL"), observability.String("corrective_action", err.Error())}
+	if logger, ok := s.logger.(observability.ContextLogProvider); ok {
+		logger.WarnContext(ctx, message, attrs...)
+		return
+	}
+	s.logger.Warn(message, attrs...)
 }

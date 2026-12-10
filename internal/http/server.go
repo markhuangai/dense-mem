@@ -15,7 +15,6 @@ import (
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	httperr "github.com/markhuangai/dense-mem/internal/httperr"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/tools"
 )
 
@@ -167,7 +166,7 @@ func isAnonymousUserSessionProbe(c *echo.Context, v middleware.RequestLoggerValu
 		return false
 	}
 	for _, cookie := range c.Request().Cookies() {
-		if (cookie.Name == accessservice.SSOSessionCookieName || cookie.Name == accessservice.UserPortalSessionCookieName) && strings.TrimSpace(cookie.Value) != "" {
+		if httpmw.IsActiveUserPortalSessionCookie(c, cookie.Name) && strings.TrimSpace(cookie.Value) != "" {
 			return false
 		}
 	}

@@ -283,7 +283,7 @@ run_scenario() {
   if [[ -n "$grafana_password" ]]; then
     docker_args+=(-e "DENSE_MEM_E2E_GRAFANA_ADMIN_PASSWORD=${grafana_password}")
   fi
-  if [[ "$scenario" == "oauth_provider_compatibility" ]]; then
+  if [[ "$scenario" == "oauth_provider_compatibility" || "$scenario" == "user_portal_prefix" ]]; then
     docker_args+=(-e "DENSE_MEM_ENTRA_MOCK_URL=https://entra-mock:9443")
   fi
   if has_helper "$helpers" verifier || has_helper "$helpers" synchronous_write; then

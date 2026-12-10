@@ -140,12 +140,13 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
 	if deps.oauthAS != nil {
 		densehttp.RegisterOAuthAuthorizationServerRoutes(e, densehttp.OAuthASRouteDeps{
-			Service:      deps.oauthAS,
-			Browser:      deps.ssoService,
-			Security:     deps.securityService,
-			RateLimitSvc: deps.backend.rateLimitService,
-			Config:       &deps.cfg,
-			Logger:       deps.logger,
+			UserPortalBasePath: deps.cfg.UserPortalBasePath,
+			Service:            deps.oauthAS,
+			Browser:            deps.ssoService,
+			Security:           deps.securityService,
+			RateLimitSvc:       deps.backend.rateLimitService,
+			Config:             &deps.cfg,
+			Logger:             deps.logger,
 		})
 	}
 	if err := densehttp.RegisterDirectorySCIM(e, deps.directoryIdentity, densehttp.DirectorySCIMConfig{
@@ -205,6 +206,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	})
 
 	userPortalDeps := densehttp.UserPortalDeps{
+		UserPortalBasePath:       deps.cfg.UserPortalBasePath,
 		TopicManagement:          deps.topicManagement,
 		CredentialRepo:           deps.credentialRepo,
 		TeamSvc:                  deps.teamService,

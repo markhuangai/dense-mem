@@ -136,7 +136,7 @@ type fakeOAuthBrowser struct {
 
 func (f fakeOAuthBrowser) CookieSecure(context.Context) bool { return f.secure }
 
-func (f fakeOAuthBrowser) ListEnabledProviders(context.Context) ([]*domain.SSOProvider, error) {
+func (f fakeOAuthBrowser) ListOAuthSSOProviders(context.Context) ([]*domain.SSOProvider, error) {
 	return f.providers, f.providersErr
 }
 
