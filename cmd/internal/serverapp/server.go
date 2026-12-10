@@ -25,6 +25,7 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
+	"github.com/markhuangai/dense-mem/internal/recall"
 	recallpostgres "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -337,7 +338,7 @@ func RunActiveServer(
 		},
 		RememberBindings:  registry.RememberBindings{Service: rememberSvc},
 		SessionBindings:   registry.SessionBindings{Service: applications.Session},
-		RecallBindings:    registry.RecallBindings{Service: recallSvc},
+		RecallBindings:    registry.RecallBindings{Service: recallSvc, Inventory: recall.NewInventoryService(recallStore, logger)},
 		LifecycleBindings: registry.LifecycleBindings{Service: lifecycleSvc},
 		TraceBindings:     registry.TraceBindings{Service: contextSvc},
 	})
