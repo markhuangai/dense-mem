@@ -68,6 +68,8 @@ func operationLogSQLState(err error) string {
 // work share the same budget counters and never nest a repository transaction.
 func (s *OperationLogServiceImpl) maintainOperationLogs(ctx context.Context, trigger string) (err error) {
 	started := time.Now().UTC()
+	ctx, cancel := context.WithTimeout(ctx, operationLogPersistTimeout)
+	defer cancel()
 	s.stateMu.RLock()
 	logger := s.pruneLogger
 	s.stateMu.RUnlock()
@@ -109,9 +111,7 @@ func (s *OperationLogServiceImpl) maintainOperationLogs(ctx context.Context, tri
 		return configErr
 	}
 	if maintainer, ok := s.repo.(operationscontract.OperationLogPartitionMaintainer); ok {
-		maintenanceCtx, cancel := context.WithTimeout(ctx, operationLogPersistTimeout)
-		defer cancel()
-		result, err = maintainer.MaintainOperationLogPartitions(maintenanceCtx, cfg.RetentionDays, cfg.MaxBytes())
+		result, err = maintainer.MaintainOperationLogPartitions(ctx, cfg.RetentionDays, s.operationLogReclaimThreshold(cfg.MaxBytes()))
 		if err != nil {
 			return err
 		}
@@ -145,12 +145,12 @@ func (s *OperationLogServiceImpl) checkOperationLogBudget(ctx context.Context) {
 	}
 	newDay := !now.Truncate(24 * time.Hour).Equal(s.budgetChecked.Truncate(24 * time.Hour))
 	s.budgetChecked, s.budgetBatches = now, 0
+	ctx, cancel := context.WithTimeout(ctx, operationLogPersistTimeout)
+	defer cancel()
 	cfg, err := s.operationLogMaintenanceConfig(ctx)
 	var usage operationscontract.OperationLogStorageUsage
 	if err == nil {
-		measureCtx, cancel := context.WithTimeout(ctx, operationLogPersistTimeout)
-		usage, err = maintainer.MeasureOperationLogStorage(measureCtx)
-		cancel()
+		usage, err = maintainer.MeasureOperationLogStorage(ctx)
 	}
 	if err != nil {
 		s.stateMu.RLock()
@@ -164,7 +164,7 @@ func (s *OperationLogServiceImpl) checkOperationLogBudget(ctx context.Context) {
 		}
 		return
 	}
-	if usage.TotalBytes >= cfg.MaxBytes() || newDay || s.retentionPending {
+	if usage.TotalBytes >= s.operationLogReclaimThreshold(cfg.MaxBytes()) || newDay || s.retentionPending {
 		if err := s.maintainOperationLogs(ctx, "budget_check"); err != nil {
 			s.retentionPending = true
 			s.updateBudgetShedding(ctx, usage, cfg.MaxBytes())
@@ -172,6 +172,20 @@ func (s *OperationLogServiceImpl) checkOperationLogBudget(ctx context.Context) {
 		return
 	}
 	s.updateBudgetShedding(ctx, usage, cfg.MaxBytes())
+}
+
+func (s *OperationLogServiceImpl) operationLogReclaimThreshold(limit int64) int64 {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.budgetShedding {
+		// PostgreSQL reclaims through an exclusive limit, while recovery includes the target byte.
+		return operationLogRecoveryBytes(limit) + 1
+	}
+	return limit
+}
+
+func operationLogRecoveryBytes(limit int64) int64 {
+	return limit * 95 / 100
 }
 
 func (s *OperationLogServiceImpl) shedOperationLogs(count int) bool {
@@ -199,7 +213,7 @@ func (s *OperationLogServiceImpl) updateBudgetShedding(ctx context.Context, usag
 	switch {
 	case !s.budgetShedding && usage.TotalBytes >= limit:
 		s.budgetShedding, s.budgetStarted = true, now
-	case s.budgetShedding && usage.TotalBytes <= limit*95/100:
+	case s.budgetShedding && usage.TotalBytes <= operationLogRecoveryBytes(limit):
 		event = "operation_log_gap_recovered"
 		attrs["dropped_events"] = s.budgetDropped
 		attrs["shed_duration_ms"] = now.Sub(s.budgetStarted).Milliseconds()

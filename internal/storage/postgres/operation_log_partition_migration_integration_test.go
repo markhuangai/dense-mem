@@ -122,6 +122,11 @@ func TestOperationLogPartitionMigrationRecentDayCanCrossBudget(t *testing.T) {
 	require.EqualValues(t, 1, completed.CopiedRows)
 	require.Greater(t, completed.RetainedBytes, completed.MaxBytes)
 	require.False(t, completed.BudgetOmitted, "a threshold crossing alone omits no rows")
+	retainedBytes := completed.RetainedBytes
+	require.NoError(t, operationLogPartitionUp(ctx, db))
+	require.Equal(t, "already_partitioned", completed.State)
+	require.Equal(t, retainedBytes, completed.RetainedBytes)
+	require.Greater(t, completed.RetainedBytes, completed.MaxBytes)
 }
 
 func TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety(t *testing.T) {
@@ -157,6 +162,21 @@ func TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety(t *testing.T) {
 		}
 		return nil
 	}))
+	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE operation_log_partition_reader"); err != nil {
+			return err
+		}
+		var measure, maintain bool
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT
+			has_function_privilege(current_user,'public.dense_mem_measure_operation_log_storage()','EXECUTE'),
+			has_function_privilege(current_user,'public.dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer)','EXECUTE')`).Scan(&measure, &maintain))
+		require.False(t, measure)
+		require.False(t, maintain)
+		return nil
+	}))
+	_, err = db.ExecContext(ctx, `GRANT EXECUTE ON FUNCTION public.dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer),
+		public.dense_mem_measure_operation_log_storage() TO operation_log_partition_reader`)
+	require.NoError(t, err)
 	require.ErrorContains(t, execPostgresTxMode(ctx, db, "request", func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE operation_log_partition_reader"); err != nil {
 			return err

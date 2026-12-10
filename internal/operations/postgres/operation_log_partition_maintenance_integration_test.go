@@ -43,16 +43,26 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 	sqlDB, err := admin.DB()
 	require.NoError(t, err)
 	for _, day := range []time.Time{ageDay, boundaryDay, budgetDay} {
-		_, err = sqlDB.ExecContext(ctx, "SELECT public.dense_mem_create_operation_log_partition('public.operation_logs', $1::date)", day)
-		require.NoError(t, err)
 		part := "public.operation_logs_p" + day.Format("20060102")
-		t.Cleanup(func() {
-			_, err := sqlDB.Exec("DROP TABLE IF EXISTS " + part)
-			require.NoError(t, err)
-		})
+		created, err := sqlDB.ExecContext(ctx, "SELECT public.dense_mem_create_operation_log_partition('public.operation_logs', $1::date) WHERE to_regclass($2) IS NULL", day, part)
+		require.NoError(t, err)
+		rows, err := created.RowsAffected()
+		require.NoError(t, err)
+		if rows != 0 {
+			t.Cleanup(func() {
+				_, err := sqlDB.Exec("DROP TABLE IF EXISTS " + part)
+				require.NoError(t, err)
+			})
+		}
+	}
+	for offset := range 7 {
+		day := today.AddDate(0, 0, offset)
+		part := "public.operation_logs_p" + day.Format("20060102")
+		_, err := sqlDB.ExecContext(ctx, "SELECT public.dense_mem_create_operation_log_partition('public.operation_logs', $1::date) WHERE to_regclass($2) IS NULL", day, part)
+		require.NoError(t, err)
 	}
 	rehomeDay := today.AddDate(0, 0, 7)
-	_, err = sqlDB.ExecContext(ctx, "DROP TABLE public.operation_logs_p"+rehomeDay.Format("20060102"))
+	_, err = sqlDB.ExecContext(ctx, "DROP TABLE IF EXISTS public.operation_logs_p"+rehomeDay.Format("20060102"))
 	require.NoError(t, err)
 	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{
 		{Timestamp: ageDay, Severity: "INFO", Message: "expired whole day"},
@@ -103,7 +113,7 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 	require.Len(t, page.Items, 3, "successful readiness probes rolled back")
 
 	missing := "public.operation_logs_p" + today.AddDate(0, 0, 6).Format("20060102")
-	_, err = sqlDB.ExecContext(ctx, "DROP TABLE "+missing)
+	_, err = sqlDB.ExecContext(ctx, "DROP TABLE IF EXISTS "+missing)
 	require.NoError(t, err)
 	lock, err := sqlDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -118,6 +128,20 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 	require.Contains(t, output.String(), `"db_sqlstate":"55P03"`)
 	require.NoError(t, lock.Rollback())
 	require.NoError(t, service.Prune(ctx))
+
+	// Expiring a toasted backlog must recover its allocated bytes and preserve the live default row.
+	_, err = sqlDB.ExecContext(ctx, `INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+	    SELECT $1,'INFO',20,'expired default allocation',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
+	    FROM generate_series(1,750000)n`, today.AddDate(0, 0, -21))
+	require.NoError(t, err)
+	require.NoError(t, service.Prune(ctx))
+	reclaimed, err := repo.MeasureOperationLogStorage(ctx)
+	require.NoError(t, err)
+	require.True(t, reclaimed.DefaultNonempty)
+	require.Less(t, reclaimed.TotalBytes, cfg.cfg.MaxBytes()*95/100)
+	var live int
+	require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT count(*) FROM public.operation_logs_pdefault WHERE message='future default'").Scan(&live))
+	require.Equal(t, 1, live)
 }
 
 func TestOperationLogActiveDayBudgetSheddingAndRecovery(t *testing.T) {

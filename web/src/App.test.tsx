@@ -706,13 +706,14 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/config/operation-logs"),
-        expect.objectContaining({
-          method: "PATCH",
-          body: expect.stringContaining(`"key":"OPERATION_LOG_MAX_MIB","value":"512"`),
-        }),
+      const request = fetchMock.mock.calls.find(([url, init]) =>
+        String(url).endsWith("/config/operation-logs") && init?.method === "PATCH",
       );
+      expect(request).toBeDefined();
+      expect(JSON.parse(String(request?.[1]?.body)).items).toEqual(expect.arrayContaining([
+        { key: "OPERATION_LOG_RETENTION_DAYS", value: "45" },
+        { key: "OPERATION_LOG_MAX_MIB", value: "512" },
+      ]));
     });
   });
 

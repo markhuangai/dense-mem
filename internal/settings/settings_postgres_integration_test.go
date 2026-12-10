@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,9 +149,11 @@ func TestSettingsControlPortalPositiveAndDurableAudit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "UTC", reloaded.Timezone)
 
+	originalLogs, err := appService.OperationLogRuntimeConfig(context.Background())
+	require.NoError(t, err)
 	defer func() {
 		_, err := appService.UpdateOperationLogSettings(context.Background(),
-			map[string]string{domain.AppConfigOperationLogMaxMiB: "1024"}, "control", "", "settings-e2e-restore")
+			map[string]string{domain.AppConfigOperationLogMaxMiB: strconv.Itoa(originalLogs.MaxMiB)}, "control", "", "settings-e2e-restore")
 		require.NoError(t, err)
 	}()
 	logs := controlRequest(e, http.MethodPatch, "/control/api/config/operation-logs", "settings-token",

@@ -654,6 +654,7 @@ type budgetRepositoryFixture struct {
 	usage                 operationscontract.OperationLogStorageUsage
 	measures, maintenance int
 	pending               bool
+	reclaimThreshold      int64
 }
 
 func (r *budgetRepositoryFixture) MeasureOperationLogStorage(context.Context) (operationscontract.OperationLogStorageUsage, error) {
@@ -661,8 +662,9 @@ func (r *budgetRepositoryFixture) MeasureOperationLogStorage(context.Context) (o
 	return r.usage, nil
 }
 
-func (r *budgetRepositoryFixture) MaintainOperationLogPartitions(context.Context, int, int64) (operationscontract.OperationLogPartitionMaintenanceResult, error) {
+func (r *budgetRepositoryFixture) MaintainOperationLogPartitions(_ context.Context, _ int, threshold int64) (operationscontract.OperationLogPartitionMaintenanceResult, error) {
 	r.maintenance++
+	r.reclaimThreshold = threshold
 	return operationscontract.OperationLogPartitionMaintenanceResult{
 		OperationLogStorageUsage: r.usage, LockAcquired: true, RetentionPending: r.pending,
 	}, nil
@@ -704,6 +706,8 @@ func TestOperationLogBudgetChecksSharedFlushAndRecoversWithHysteresis(t *testing
 			require.NoError(t, err)
 			require.True(t, page.RecentEventsMayBeMissing)
 			require.Len(t, repo.appended, operationLogBudgetBatches+1)
+			require.Equal(t, 3, repo.maintenance)
+			require.Equal(t, limit*95/100+1, repo.reclaimThreshold)
 			repo.usage.TotalBytes = limit * 95 / 100
 			svc.budgetChecked = time.Now().Add(-operationLogBudgetInterval)
 			page, err = svc.ListOperationLogs(ctx, domain.OperationLogFilter{})
@@ -745,5 +749,29 @@ func TestOperationLogBudgetRejectsUnavailableThreshold(t *testing.T) {
 	repo := &budgetRepositoryFixture{}
 	svc := NewOperationLogService(repo, operationLogRetentionStub{cfg: domain.OperationLogRuntimeConfig{RetentionDays: 30}})
 	require.ErrorContains(t, svc.Prune(t.Context()), "storage threshold must be positive")
+	require.Zero(t, repo.maintenance)
+}
+
+type operationLogDeadlineConfig func(context.Context) (domain.OperationLogRuntimeConfig, error)
+
+func (load operationLogDeadlineConfig) OperationLogRuntimeConfig(ctx context.Context) (domain.OperationLogRuntimeConfig, error) {
+	return load(ctx)
+}
+
+func TestOperationLogMaintenanceBoundsConfigLoad(t *testing.T) {
+	repo := &budgetRepositoryFixture{}
+	reads := 0
+	svc := NewOperationLogService(repo, operationLogDeadlineConfig(func(ctx context.Context) (domain.OperationLogRuntimeConfig, error) {
+		reads++
+		deadline, bounded := ctx.Deadline()
+		require.True(t, bounded)
+		require.LessOrEqual(t, time.Until(deadline), operationLogPersistTimeout)
+		return domain.OperationLogRuntimeConfig{}, context.DeadlineExceeded
+	}))
+	require.ErrorIs(t, svc.Prune(t.Context()), context.DeadlineExceeded)
+	svc.budgetChecked = time.Now().Add(-operationLogBudgetInterval)
+	require.NoError(t, svc.CheckReadiness(t.Context()))
+	require.Equal(t, 2, reads)
+	require.Zero(t, repo.measures)
 	require.Zero(t, repo.maintenance)
 }

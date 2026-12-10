@@ -73,6 +73,7 @@ DECLARE
     day_end timestamptz;
     conflicting integer;
     overlap_bytes bigint;
+    prior_default_bytes bigint;
     moved_rows public.operation_logs[];
     limit_rows constant integer := 10000;
 BEGIN
@@ -164,6 +165,27 @@ BEGIN
     SELECT usage.total_bytes, usage.active_day_bytes, usage.default_bytes, usage.default_nonempty
     INTO total_bytes, active_day_bytes, default_bytes, default_nonempty
     FROM public.dense_mem_measure_operation_log_storage() usage;
+    IF lock_acquired AND total_bytes >= p_max_bytes
+        AND current_setting('transaction_isolation') = 'read committed'
+        AND EXISTS (SELECT FROM pg_class WHERE oid = 'public.operation_logs_pdefault'::regclass
+            AND (pg_relation_size(oid) > 0 OR pg_relation_size(reltoastrelid) > 0)) THEN
+        LOCK TABLE ONLY public.operation_logs_pdefault IN ACCESS EXCLUSIVE MODE;
+        -- TRUNCATE is not MVCC-safe. Read and bound every live row under the lock first.
+        SELECT count(*), coalesce(sum(bytes), 0) INTO conflicting, overlap_bytes FROM (
+            SELECT pg_column_size(ROW(d.*)) AS bytes FROM public.operation_logs_pdefault d LIMIT limit_rows + 1
+        ) AS live;
+        IF conflicting <= limit_rows AND overlap_bytes <= 8388608
+            AND (conflicting = 0 OR default_bytes > 2 * overlap_bytes + 1048576) THEN
+            SELECT array_agg(ROW(d.*)::public.operation_logs) INTO moved_rows FROM public.operation_logs_pdefault d;
+            prior_default_bytes := pg_total_relation_size('public.operation_logs_pdefault');
+            TRUNCATE ONLY public.operation_logs_pdefault;
+            INSERT INTO public.operation_logs_pdefault SELECT * FROM unnest(moved_rows);
+            SELECT usage.total_bytes, usage.active_day_bytes, usage.default_bytes, usage.default_nonempty
+            INTO total_bytes, active_day_bytes, default_bytes, default_nonempty
+            FROM public.dense_mem_measure_operation_log_storage() usage;
+            reclaimed_bytes := reclaimed_bytes + greatest(0, prior_default_bytes - default_bytes);
+        END IF;
+    END IF;
     RETURN NEXT;
 END
 $body$;

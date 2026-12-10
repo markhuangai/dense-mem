@@ -287,12 +287,13 @@ func recoverOperationLogPartitions(ctx context.Context, tx *sql.Tx, today time.T
 	if err := installOperationLogMaintenance(ctx, tx); err != nil {
 		return err
 	}
-	if err := grantOperationLogMaintenance(ctx, tx); err != nil {
+	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS public.operation_logs_partitioned_new, public.operation_log_partition_migration_state,
+		public.operation_log_projection_progress; DROP TRIGGER IF EXISTS operation_logs_partition_fence ON public.operation_logs;
+		DROP FUNCTION IF EXISTS public.dense_mem_fence_operation_log_copy()`); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS public.operation_logs_partitioned_new, public.operation_log_partition_migration_state,
-		public.operation_log_projection_progress; DROP TRIGGER IF EXISTS operation_logs_partition_fence ON public.operation_logs;
-		DROP FUNCTION IF EXISTS public.dense_mem_fence_operation_log_copy()`)
+	var err error
+	summary.RetainedBytes, err = attachedOperationLogBytes(ctx, tx, operationLogLegacyTable)
 	return err
 }
 
@@ -362,16 +363,25 @@ type operationLogCopyKey struct {
 
 func operationLogCopyKeys(ctx context.Context, tx *sql.Tx, table string, cutoff time.Time, afterTime sql.NullTime, afterID sql.NullString) ([]operationLogCopyKey, error) {
 	query := `SELECT timestamp,id FROM ` + table + ` WHERE timestamp >= $1`
-	args := []any{cutoff}
+	args := []any{cutoff, featureStorageBatchRows, featureStorageBatchBytes}
 	if afterTime.Valid {
-		query += " AND (timestamp,id) < ($3,$4)"
-		args = append(args, featureStorageBatchRows, afterTime, afterID)
-	} else {
-		args = append(args, featureStorageBatchRows)
+		query += " AND (timestamp,id) < ($4,$5)"
+		args = append(args, afterTime, afterID)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT page.timestamp,page.id,octet_length(convert_to(to_jsonb(log)::text,'UTF8'))
+	// Only serialize the contiguous page through its first over-limit row.
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE keys AS MATERIALIZED (
+	    SELECT timestamp,id,row_number() OVER (ORDER BY timestamp DESC,id DESC) AS seq
 	    FROM (`+query+` ORDER BY timestamp DESC,id DESC LIMIT $2) page
-	    JOIN `+table+` log USING(timestamp,id) ORDER BY page.timestamp DESC,page.id DESC`, args...)
+	), sized AS (
+	    SELECT k.seq,k.timestamp,k.id,octet_length(convert_to(to_jsonb(log)::text,'UTF8')) AS size,0::bigint AS prior_bytes
+	    FROM keys k JOIN `+table+` log USING(timestamp,id) WHERE k.seq=1
+	    UNION ALL
+	    SELECT k.seq,k.timestamp,k.id,octet_length(convert_to(to_jsonb(log)::text,'UTF8')),s.prior_bytes+s.size
+	    FROM sized s JOIN keys k ON k.seq=s.seq+1
+	    JOIN `+table+` log ON (log.timestamp,log.id)=(k.timestamp,k.id)
+	    WHERE s.prior_bytes+s.size < $3 AND k.timestamp >= date_trunc('day',s.timestamp,'UTC')
+	)
+	SELECT timestamp,id,size FROM sized ORDER BY seq`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -646,9 +656,6 @@ func swapOperationLogPartitions(ctx context.Context, tx *sql.Tx, state operation
 	if err := installOperationLogMaintenance(ctx, tx); err != nil {
 		return err
 	}
-	if err := grantOperationLogMaintenance(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS public.operation_log_partition_migration_state, public.operation_log_projection_progress;
 	    DROP FUNCTION public.dense_mem_fence_operation_log_copy();
 	    ANALYZE public.operation_logs`); err != nil {
@@ -677,22 +684,6 @@ func transferOperationLogGrants(ctx context.Context, tx *sql.Tx) error {
 	    EXECUTE format('GRANT %s ON public.operation_logs_partitioned_new TO %s%s',
 	      acl.privilege_type, CASE WHEN acl.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(acl.grantee)) END,
 	      CASE WHEN acl.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
-	  END LOOP;
-	END $grants$`)
-	return err
-}
-
-func grantOperationLogMaintenance(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `
-	DO $grants$
-	DECLARE name name;
-	BEGIN
-	  FOR name IN SELECT DISTINCT pg_get_userbyid(g.grantee) FROM pg_class c, LATERAL aclexplode(c.relacl) g
-	      WHERE c.oid='public.operation_logs'::regclass AND g.grantee NOT IN (0,c.relowner)
-	        AND g.privilege_type='INSERT'
-	  LOOP
-	    EXECUTE format('GRANT EXECUTE ON FUNCTION public.dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer),
-	      public.dense_mem_measure_operation_log_storage() TO %I', name);
 	  END LOOP;
 	END $grants$`)
 	return err
