@@ -173,10 +173,12 @@
   without changing supported V2 behavior.
 - PRs that may affect retrieval quality, ranking, placement accuracy,
   semantic verifier/reviewer behavior, embeddings, search documents, migration
-  placement, or performance must include the deterministic 1k
-  evaluation/comparison result unless the linked issue records an explicit
-  maintainer-approved waiver and replacement verification before
-  implementation.
+  placement, or performance must include remote live evaluation results for the
+  applicable final-head PR image, following [Run an evaluation](tests/eval/README.md#run-an-evaluation),
+  unless the linked issue records an explicit maintainer-approved waiver and
+  replacement verification before implementation. Use `production-image-e2e.yml`
+  on the validated current own-PR branch with `pr_number` and `evaluation=live`
+  after successful full production-image E2E.
 - Evaluation campaigns and benchmarks execute only on
   GitHub-hosted runners. Missing runner capability blocks execution; no local
   fallback is supported. Selective synthetic code/unit checks remain local.

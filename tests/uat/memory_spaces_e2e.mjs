@@ -119,6 +119,7 @@ if (scenario === "credential_memory_binding") {
   for (const item of privateRecall.results ?? []) assert(item.space_kind === "team_shared", "private-bound read-only recall exposed an unexpected private result");
   const repeat = await mcpSuccess("recall_memory", { query: sharedNeedle, limit: 20 }, privateRead.apiKey);
   assert(JSON.stringify(privateRecall.results ?? []) === JSON.stringify(repeat.results ?? []), "space-aware recall was not deterministic");
+  await verifyEvidenceInventory(sharedSubmission);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
 } else if (scenario === "memory_space_isolation") {
   const otherTeam = await createTeam("E2E isolated team");
@@ -140,6 +141,118 @@ if (scenario === "credential_memory_binding") {
 }
 
 console.log(JSON.stringify({ status: "ok", scenario, explicit_destinations: true, labels_and_isolation: true }, null, 2));
+
+async function verifyEvidenceInventory(sharedSubmission) {
+  const catalog = await httpJSON(`${userURL}/mcp`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${privateRead.apiKey}`, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method: "tools/list", params: {} }),
+  });
+  const tool = catalog.result?.tools?.find((item) => item.name === "list_evidence");
+  assert(tool?.inputSchema?.additionalProperties === false, "read-only catalog must advertise closed list_evidence input");
+  assert(tool.inputSchema.required.includes("space"), "list_evidence catalog must require an explicit space");
+  const list = (key, args = {}) => mcpSuccess("list_evidence", { space: "private", page_size: 2, ...args }, key);
+  const empty = await list(privateRead.apiKey);
+  assert(empty.space === "private" && empty.evidence.length === 0 && !Object.hasOwn(empty, "next_cursor"), "fresh private inventory must be empty and exhausted");
+
+  async function store(content, key) {
+    const input = rememberInput(content, "", "", "", "private");
+    input.evidence[0].force_insert = true;
+    const receipt = await mcpSuccess("remember", input, key);
+    assert(receipt.processing_state === "completed" && receipt.evidence.length === 1, "inventory fixture must publish one exact Evidence");
+    return receipt.evidence[0].evidence_id;
+  }
+  const prefix = "The inventory clerk recorded the label ";
+  const boundary = prefix + "é".repeat(255 - Array.from(prefix).length) + "🧭";
+  const contents = [
+    "A copper lantern rests beside the northern inventory shelf.",
+    "The inventory drawer holds a folded violet map.",
+    "A ceramic owl marks the inventory cabinet.",
+    boundary,
+    boundary + "界",
+  ];
+  const expected = new Map();
+  for (const content of contents) expected.set(await store(content, privateRead.apiKey), content);
+  const foreignID = await store("Another credential keeps a silver inventory bell privately.", privateWrite.apiKey);
+  const otherTeam = await createTeam("E2E inventory isolated team");
+  const other = await createCredential(otherTeam.id, "inventory isolated reader", { scopes: ["read"] });
+  created.push(other);
+  const crossTeamID = await store("Another team keeps a jade inventory compass privately.", other.apiKey);
+
+  const seen = new Set();
+  let cursor;
+  let firstCursor;
+  let lastID;
+  let pages = 0;
+  do {
+    const page = await list(privateRead.apiKey, cursor ? { cursor } : {});
+    pages += 1;
+    assert(page.space === "private" && page.evidence.length === (pages < 3 ? 2 : 1), "inventory page did not honor the selected bound");
+    for (const entry of page.evidence) {
+      assert(expected.has(entry.evidence_id) && !seen.has(entry.evidence_id), "inventory omitted actor scope or repeated an Evidence ID");
+      assert(entry.evidence_id !== foreignID && entry.evidence_id !== crossTeamID, "inventory exposed another actor's private Evidence");
+      const content = expected.get(entry.evidence_id);
+      assert(entry.preview === Array.from(content).slice(0, 256).join(""), "inventory preview did not preserve the first 256 Unicode code points");
+      assert(entry.preview_truncated === (Array.from(content).length > 256), "inventory preview truncation flag is incorrect");
+      assert(typeof entry.created_at === "string" && Number.isFinite(Date.parse(entry.created_at)), "inventory creation time is missing or invalid");
+      const trace = await mcpSuccess("trace_memory", { evidence_id: entry.evidence_id }, privateRead.apiKey);
+      assert(trace.evidence.content === content, "inventory Evidence ID did not Trace to exact original content");
+      seen.add(entry.evidence_id);
+      lastID = entry.evidence_id;
+    }
+    if (pages < 3) {
+      assert(page.next_cursor === lastID, "inventory continuation must identify the exclusive page boundary");
+    } else {
+      assert(!Object.hasOwn(page, "next_cursor"), "exhausted inventory must omit continuation");
+    }
+    cursor = page.next_cursor;
+    firstCursor ??= cursor;
+    assert(pages <= 3, "inventory traversal did not terminate within the fixture bound");
+  } while (cursor);
+  assert(pages === 3 && seen.size === expected.size, "inventory traversal did not cover the complete private collection");
+  const exhausted = await list(privateRead.apiKey, { cursor: lastID });
+  assert(exhausted.evidence.length === 0 && !Object.hasOwn(exhausted, "next_cursor"), "exclusive final boundary must yield an empty page");
+
+  const ownForeign = await list(privateWrite.apiKey);
+  assert(ownForeign.evidence.length === 1 && ownForeign.evidence[0].evidence_id === foreignID, "another actor's own inventory positive control failed");
+  const continuation = await list(privateWrite.apiKey, { cursor: firstCursor });
+  const allowedAfterBoundary = ownForeign.evidence.filter((entry) => entry.evidence_id > firstCursor).map((entry) => entry.evidence_id);
+  assert(JSON.stringify(continuation.evidence.map((entry) => entry.evidence_id)) === JSON.stringify(allowedAfterBoundary), "cross-actor cursor carried rights instead of only an ordering boundary");
+  const ownIsolated = await list(other.apiKey);
+  assert(ownIsolated.evidence.length === 1 && ownIsolated.evidence[0].evidence_id === crossTeamID, "cross-team inventory positive control failed");
+  const isolated = await list(other.apiKey, { cursor: firstCursor });
+  const isolatedAfterBoundary = ownIsolated.evidence.filter((entry) => entry.evidence_id > firstCursor).map((entry) => entry.evidence_id);
+  assert(JSON.stringify(isolated.evidence.map((entry) => entry.evidence_id)) === JSON.stringify(isolatedAfterBoundary), "cross-team continuation escaped the freshly authorized collection");
+  const shared = await list(privateRead.apiKey, { space: "team_shared", page_size: 50 });
+  assert(shared.space === "team_shared" && shared.evidence.some((entry) => sharedSubmission.evidence.some((item) => item.evidence_id === entry.evidence_id)), "read-only inventory could not browse authorized shared Evidence");
+  assert(shared.evidence.every((entry) => !expected.has(entry.evidence_id) && entry.evidence_id !== foreignID && entry.evidence_id !== crossTeamID), "shared inventory included private Evidence");
+  for (const args of [
+    { page_size: 2 },
+    { space: "private", page_size: 0 },
+    { space: "private", page_size: 51 },
+    { space: "private", cursor: "00000000-0000-0000-0000-000000000000" },
+    { space: "private", cursor: "invalid" },
+    { space: "private", team_id: otherTeam.id },
+  ]) {
+    const denied = await mcpCall("list_evidence", args, privateRead.apiKey);
+    assert(denied.error || denied.result?.isError, "invalid inventory input was accepted");
+  }
+
+  const revoked = await createCredential(teamID, "E2E inventory revocation", { scopes: ["read"] });
+  created.push(revoked);
+  await store("The revocation fixture keeps a brass inventory key.", revoked.apiKey);
+  await store("The revocation fixture keeps a linen inventory pouch.", revoked.apiKey);
+  const beforeRevoke = await list(revoked.apiKey, { page_size: 1 });
+  assert(beforeRevoke.evidence.length === 1 && beforeRevoke.next_cursor, "revocation fixture must have a real continuation");
+  await revokeCredential(teamID, revoked.credential.id);
+  const denied = await fetch(`${userURL}/mcp`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${revoked.apiKey}`, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method: "tools/call", params: { name: "list_evidence", arguments: { space: "private", page_size: 1, cursor: beforeRevoke.next_cursor } } }),
+  });
+  assert(denied.status >= 401 && denied.status < 500, "inventory continuation retained revoked authentication");
+  console.log(JSON.stringify({ scenario, evidence_inventory_catalog: true, evidence_inventory_three_pages: true, evidence_inventory_unicode_trace: true, evidence_inventory_actor_isolation: true, evidence_inventory_fresh_authorization: true }));
+}
 
 async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const bridge = "zirconograph";

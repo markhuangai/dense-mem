@@ -1,12 +1,17 @@
 # densemem Python client
 
 The Dense-Mem Python core client uses the official MCP SDK. It supports Python
-3.11–3.14 and MCP SDK 1.30 through the compatible 1.x line. This package is being
-prepared for release; PyPI publication is pending. Install a verified wheel:
+3.11–3.14 and MCP SDK 1.30 through the compatible 1.x line. Install the published
+core client from the official [densemem PyPI project](https://pypi.org/project/densemem/):
 
 ~~~bash
-python -m pip install /path/to/densemem-VERSION-py3-none-any.whl
+python -m pip install densemem
 ~~~
+
+To select a specific published client version, use an exact pin such as
+`python -m pip install 'densemem==2.9.3'` ([v2.9.3 source](https://github.com/markhuangai/dense-mem/tree/49e87f4e7cf9077dad34ce3dd2ae4294e2f27153/packages/python)).
+For an unpublished revision, build and verify its wheel using the development
+checks below, then run `python -m pip install /path/to/densemem-VERSION-py3-none-any.whl`.
 
 The optional adk extra provides the Google ADK 2.14.1 memory service.
 The langchain extra provides a read-only LangChain Core 1.x retriever.
@@ -128,10 +133,10 @@ was prevented. Retain the unchanged request/key for recovery.
 
 ## Google ADK 2.14.1
 
-Install the verified wheel with its optional extra:
+Install the published client with the adk extra:
 
 ~~~bash
-python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[adk]'
+python -m pip install 'densemem[adk]'
 ~~~
 
 ~~~python
@@ -250,10 +255,10 @@ vulnerability scan, SBOM and provenance gates.
 
 ## LangChain Core 1.x
 
-Install a verified wheel with its optional extra:
+Install the published client with the langchain extra:
 
 ~~~bash
-python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[langchain]'
+python -m pip install 'densemem[langchain]'
 ~~~
 
 ~~~python
