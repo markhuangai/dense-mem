@@ -178,7 +178,7 @@ func (l *streamLifecycle) Start(
 		safeRelease()
 		<-workDone
 		// Send done event
-		_ = writer.WriteEvent(EventTypeDone, map[string]any{"reason": "max_duration_exceeded"})
+		_ = writer.WriteTimeout()
 		return ErrStreamTerminated
 	}
 }

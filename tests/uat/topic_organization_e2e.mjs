@@ -483,6 +483,7 @@ async function finalizationRecovery(key) {
       BEGIN IF NEW.team_id=${sqlLiteral(teamID)}::uuid AND NEW.source_id=${sqlLiteral(id)} AND NEW.status='organized' THEN
         RAISE EXCEPTION 'fixture finalization rejection'; END IF; RETURN NEW; END $$;
       CREATE TRIGGER topic_e2e_finalization_failure BEFORE UPDATE OF status ON topic_maintenance_sources FOR EACH ROW EXECUTE FUNCTION topic_e2e_finalization_failure()`);
+    const failedBefore = await topicBatchMetric("assignment", "failed");
     await control("/topic-maintenance/resume", { operation_key: randomUUID() });
     paused = false;
     await control("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 100 });
@@ -493,20 +494,37 @@ async function finalizationRecovery(key) {
       failedBatch = records.find((row) => row.msg === "topic_maintenance.batch_finalized" && row.batch_id === failedEvent?.batch_id);
       return Boolean(failedEvent && failedBatch?.committed_count > 0 && failedBatch.failed_count > 0 && failedBatch.run_retryable === true);
     }, "retryable failed finalization for the imported evidence");
+    assert.equal(failedBatch.level, "WARN", "a batch whose turn returned an error must log its finalization at WARN");
+    // The batch metric is recorded after the finalization log line, so poll for it.
+    await pollFinalization(async () => await topicBatchMetric("assignment", "failed") >= failedBefore + 1, "failed assignment batch metric");
     assert.equal(assigned(), 0, "failed finalization must roll back its assignment outcome");
     assert.equal(memberships(), 0, "failed finalization must roll back direct membership");
     postgresQuery("DROP TRIGGER topic_e2e_finalization_failure ON topic_maintenance_sources");
+    const okBefore = await topicBatchMetric("assignment", "ok");
     const retry = (await control(`/topic-maintenance/runs/${failedEvent.run_id}/retry`, { operation_key: randomUUID(), max_batches: 100 })).data;
     await pollFinalization(() => logs().some((row) => row.msg === "topic_maintenance.batch_finalized" && row.run_id === retry.id && row.committed_count > 0 && row.failed_count === 0), "successful retry diagnostics");
     await pollFinalization(() => assigned() > 0, "retried assignment publication");
+    await pollFinalization(async () => await topicBatchMetric("assignment", "ok") >= okBefore + 1, "successful assignment batch metric");
     assert.equal(assigned(), 1, "one successful publication must survive retry");
     assert.equal(memberships(), 1);
-    return { failedRun: failedEvent.run_id, failedBatch: failedEvent.batch_id, evidenceID: id, retryRun: retry.id };
+    return { failedRun: failedEvent.run_id, failedBatch: failedEvent.batch_id, evidenceID: id, retryRun: retry.id,
+      batch_metrics: { failed_before: failedBefore, ok_before: okBefore } };
   } finally {
     postgresQuery("DROP TRIGGER IF EXISTS topic_e2e_finalization_failure ON topic_maintenance_sources; DROP FUNCTION IF EXISTS topic_e2e_finalization_failure()");
     await control("/topic-maintenance/pause", { operation_key: randomUUID() });
     paused = true;
   }
+}
+
+// The scrape token is read here, not at module top, because unit tests run this
+// script without it.
+async function topicBatchMetric(stage, outcome) {
+  const response = await fetch(`${controlURL}/metrics`, { headers: { Authorization: `Bearer ${required("DENSE_MEM_E2E_TELEMETRY_TOKEN")}` } });
+  assert.equal(response.status, 200, "the telemetry scrape must succeed");
+  const series = `densemem_topic_maintenance_batches_total{outcome="${outcome}",stage="${stage}"} `;
+  const line = (await response.text()).split("\n").find((item) => item.startsWith(series));
+  assert(line, `the scrape did not export ${series.trim()}`);
+  return Number(line.slice(series.length));
 }
 
 async function pollFinalization(check, label, seconds = maintenanceObservationAttempts) {

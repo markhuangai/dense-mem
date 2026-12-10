@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ControlApi, DirectoryConnector, DirectoryPreview, SSOProvider, Team } from "./api";
 import { App } from "./App";
-import { requestBytes, requestJson } from "./http";
+import { requestJson } from "./http";
 import { buildOperationLogsPath, buildRememberAttemptDiagnosticPath, buildRememberAttemptDiagnosticsPath } from "./control-observability-api";
 import { getEvidenceConflict, listEvidenceConflicts, resolveEvidenceConflict } from "./evidence-conflict-api";
 import { SecurityPanel } from "./control/SecurityPanel";
@@ -13,7 +13,6 @@ import { RecallFeedbackPanel } from "./control/RecallFeedbackPanel";
 import { ConfigPanel } from "./control/ConfigPanel";
 import { TeamManagementPanel } from "./user/TeamManagementPanel";
 import { UserApi, UserSession } from "./user/api";
-import { SearchPanel } from "./user/SearchPanel";
 import { InfoTooltip, PortalShell, SecretBox, writeClipboardText } from "./ui/components";
 
 
@@ -57,14 +56,12 @@ describe("coverage contracts", () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
       .mockResolvedValueOnce(new Response("not-json", { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "bad request" }), { status: 400, statusText: "Bad" }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "bad request" }), { status: 400, statusText: "Bad" }));
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(requestJson("/ok", { token: "secret", method: "POST", body: { value: 1 } })).resolves.toEqual({ ok: true });
     await expect(requestJson("/invalid-json")).rejects.toMatchObject({ status: 200 });
     await expect(requestJson("/bad")).rejects.toMatchObject({ status: 400, message: "bad request" });
-    await expect(requestBytes("/bytes")).resolves.toEqual(new Uint8Array([1, 2, 3]));
     expect(buildOperationLogsPath({ limit: 10, offset: 2, severity: "ERROR", sort: "severity", direction: "asc", event: "x", team_id: "team", reference_type: "kind", reference_id: "ref", from: "a", to: "b" })).toContain("limit=10");
     expect(buildRememberAttemptDiagnosticsPath({ team_id: "team", outcome: "failed", limit: 10, offset: 2 })).toContain("outcome=failed");
     expect(buildRememberAttemptDiagnosticPath("team/a", "attempt/b")).toContain("team%2Fa");
@@ -76,15 +73,15 @@ describe("coverage contracts", () => {
   });
 
   it("covers the ControlApi request surface and encoded filters", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: {}, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ data: String(input).includes("/credentials?") ? [] : {}, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const api = new ControlApi("token", "/control/api");
     await api.session(); await api.listTeams(); await api.createTeam({ name: "x", description: "" }); await api.updateTeam("team/a", { name: "x", description: "" }); await api.deleteTeam("team/a");
     await api.listTeamCredentials("team/a"); await api.createTeamCredential("team/a", { name: "x", rate_limit: 1 }); await api.updateTeamCredential("team/a", "key/a", { name: "x" }); await api.rotateTeamCredential("team/a", "key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("team/a", "key/a");
-    await api.getSecuritySettings(); await api.updateSecuritySettings({ enabled: true, failure_threshold: 1, failure_window_seconds: 1, ban_duration_seconds: 0, updated_at: "" }); await api.listSecurityBans(true); await api.createSecurityBan({ ip: "127.0.0.1", reason: "smoke test" }); await api.deleteSecurityBan("127.0.0.1");
+    await api.getSecuritySettings(); await api.listSecurityBans(true); await api.createSecurityBan({ ip: "127.0.0.1", reason: "smoke test" }); await api.deleteSecurityBan("127.0.0.1");
     await api.getMetrics({ window_minutes: 60, team_id: "team/a" }); await api.listEvidenceConflicts("team/a", { status: "open", limit: 5, cursor: "c" }); await api.getEvidenceConflict("team/a", "conflict/a", 5, "cursor"); await api.resolveEvidenceConflict("team/a", "conflict/a", { expected_version: 1, decision: "resolve", reason: "ok" }); await api.getSearchConvergence(); await api.getTelemetry({ window: "1h", scope: "team", team_id: "team/a", profile_id: "profile/a" });
-    await api.listSSOProviders(); await api.createSSOProvider({ name: "x", kind: "generic_oidc", issuer_url: "https://issuer", tenant_id: "", identity_claim: "sub", client_id: "id", client_secret_env: "secret", scopes: [], group_claims: [], groups_endpoint: "", groups_scopes: [], protected_resource: provider.protected_resource, enabled: true }); await api.updateSSOProvider("provider/a", {} as never); await api.deleteSSOProvider("provider/a"); await api.listSSOGroupMappings("provider/a"); await api.createSSOGroupMapping("provider/a", {} as never); await api.updateSSOGroupMapping("provider/a", "mapping/a", {} as never); await api.deleteSSOGroupMapping("provider/a", "mapping/a");
-    await api.listDirectoryConnectors(); await api.getDirectoryConnector("provider/a"); await api.createDirectoryConnector("provider/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.updateDirectoryConnector("connector/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.rotateDirectoryCredentials("connector/a"); await api.previewDirectoryConnector("connector/a"); await api.setDirectoryConnectorStatus("connector/a", "observe", ""); await api.adoptDirectoryGroupTeam("connector/a", "group/a", "team/a"); await api.listControlAdminGroups("provider/a"); await api.createControlAdminGroup("provider/a", { group_id: "g", group_name: "G", enabled: true }); await api.deleteControlAdminGroup("provider/a", "group/a");
+    await api.listSSOProviders(); await api.createSSOProvider({ name: "x", kind: "generic_oidc", issuer_url: "https://issuer", tenant_id: "", identity_claim: "sub", client_id: "id", client_secret_env: "secret", scopes: [], group_claims: [], groups_endpoint: "", groups_scopes: [], protected_resource: provider.protected_resource, enabled: true }); await api.updateSSOProvider("provider/a", {} as never); await api.deleteSSOProvider("provider/a"); await api.listSSOGroupMappings("provider/a"); await api.createSSOGroupMapping("provider/a", {} as never); await api.deleteSSOGroupMapping("provider/a", "mapping/a");
+    await api.getDirectoryConnector("provider/a"); await api.createDirectoryConnector("provider/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.updateDirectoryConnector("connector/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.rotateDirectoryCredentials("connector/a"); await api.previewDirectoryConnector("connector/a"); await api.setDirectoryConnectorStatus("connector/a", "observe", ""); await api.adoptDirectoryGroupTeam("connector/a", "group/a", "team/a"); await api.listControlAdminGroups("provider/a"); await api.createControlAdminGroup("provider/a", { group_id: "g", group_name: "G", enabled: true }); await api.deleteControlAdminGroup("provider/a", "group/a");
     await api.getGeneralConfig(); await api.updateGeneralConfig({ items: [] }); await api.getSSOConfig(); await api.updateSSOConfig({ items: [] }); await api.getOperationLogConfig(); await api.updateOperationLogConfig({ items: [] }); await api.getRecallFeedbackConfig(); await api.updateRecallFeedbackConfig({ items: [] }); await api.getTelemetryPricingConfig(); await api.updateTelemetryPricingConfig({ items: [] });
     await api.listOperationLogs({ limit: 5, offset: 1, severity: "ERROR", event: "x" }); await api.listRememberAttemptDiagnostics({ limit: 5, offset: 1, outcome: "failed" }); await api.getRememberAttemptDiagnostic("team/a", "attempt/a"); await api.listRecallFeedbackEvents({ limit: 5, offset: 1, team_id: "team/a", profile_id: "profile/a", quality: "low", include_pending: true, missing_context: false, irrelevant: true, from: "2026-09-01T00:00:00Z", to: "2026-09-02T00:00:00Z" }); await api.getRecallFeedbackEvent("recall/a"); expect(fetchMock.mock.calls.length).toBeGreaterThan(50);
   });
@@ -92,12 +89,12 @@ describe("coverage contracts", () => {
   it("covers UserApi authentication modes, recall normalization, and request builders", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : {};
+      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
       return new Response(JSON.stringify({ data, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
     const api = new UserApi("token");
-    await api.session(); await api.ssoProviders(); expect(api.ssoStartUrl("provider/a")).toContain("provider%2Fa"); await api.switchSSOTeam("team/a"); await api.logoutSSO(); await api.createPortalSession(true); await api.logoutPortalSession(); await api.createSSOCredential({ name: "x", rate_limit: 1 }); await api.listSSOCredentials(); await api.getSSOCredential("key/a"); await api.rotateSSOCredential("key/a"); await api.revokeSSOCredential("key/a", "idem"); await api.rotateCredential(); await api.updateTeam({ name: "x", description: "" }); await api.listTeamCredentials(); await api.createTeamCredential({ name: "x", rate_limit: 1 }); await api.updateTeamCredential("key/a", { name: "x" }); await api.rotateTeamCredential("key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("key/a"); await api.recall("query", 5); const anonymous = new UserApi("", "api_key_session");
+    await api.session(); await api.ssoProviders(); expect(api.ssoStartUrl("provider/a")).toContain("provider%2Fa"); await api.switchSSOTeam("team/a"); await api.logoutSSO(); await api.createPortalSession(true); await api.logoutPortalSession(); await api.createSSOCredential({ name: "x", rate_limit: 1 }); await api.rotateSSOCredential("key/a"); await api.revokeSSOCredential("key/a", "idem"); await api.rotateCredential(); await api.updateTeam({ name: "x", description: "" }); await api.listTeamCredentials(); await api.createTeamCredential({ name: "x", rate_limit: 1 }); await api.updateTeamCredential("key/a", { name: "x" }); await api.rotateTeamCredential("key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("key/a"); await api.recall("query", 5); const anonymous = new UserApi("", "api_key_session");
     await anonymous.createPortalSession(false);
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -174,7 +171,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Add ban" }));
     await waitFor(() => expect(api.createSecurityBan).toHaveBeenCalled());
     await user.click(screen.getByLabelText("Include expired"));
-    await waitFor(() => expect(api.listSecurityBans).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(api.listSecurityBans).toHaveBeenLastCalledWith(true, 20, 0));
     await user.click(screen.getByRole("button", { name: "Clear IP ban and reset strikes for 192.0.2.1" }));
     await waitFor(() => expect(api.deleteSecurityBan).toHaveBeenCalledWith("192.0.2.1"));
   });
@@ -357,6 +354,7 @@ describe("coverage contracts", () => {
   it("covers SSO provider and group mapping CRUD controls", async () => {
     const mapping = { id: "mapping-1", provider_id: provider.id, team_id: team.id, team_name: team.name, group_id: "group-1", group_name: "Group", scopes: ["read"], role: "member", enabled: false, origin: "manual", retired_at: null, created_at: "", updated_at: "" };
     const api = {
+      getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
       listSSOProviders: vi.fn(async () => [provider]), listSSOGroupMappings: vi.fn(async () => [mapping]),
       createSSOProvider: vi.fn(async (input) => ({ ...provider, ...input })), updateSSOProvider: vi.fn(async (_id, input) => ({ ...provider, ...input })), deleteSSOProvider: vi.fn(async () => ({ status: "ok" })),
       createSSOGroupMapping: vi.fn(async () => mapping), deleteSSOGroupMapping: vi.fn(async () => ({ status: "ok" })),
@@ -388,6 +386,7 @@ describe("coverage contracts", () => {
 
   it("covers SSO load and save failures with provider form defaults", async () => {
     const api = {
+      getSSOConfig: vi.fn(async () => { throw new Error("SSO config unavailable"); }),
       listSSOProviders: vi.fn(async () => [provider]),
       listSSOGroupMappings: vi.fn(async () => { throw new Error("mapping load failed"); }),
       createSSOProvider: vi.fn(async () => { throw new Error("provider save failed"); }),
@@ -401,6 +400,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "New" }));
     await user.selectOptions(screen.getByLabelText("Kind"), "azure_ad");
     expect(screen.getByLabelText("Stable identity claim")).toHaveValue("oid");
+    expect(await screen.findByText(/Could not load the callback URL/)).toHaveTextContent("SSO config unavailable");
     await user.click(screen.getByLabelText("Enabled"));
     await user.click(screen.getByRole("button", { name: "Save provider" }));
     expect(await screen.findByText("provider save failed")).toBeInTheDocument();

@@ -17,25 +17,9 @@ const percentageSeverity = [{ color: "green", value: null }, { color: "yellow", 
 const latencySeverity = [{ color: "green", value: null }, { color: "yellow", value: 500 }, { color: "red", value: 1500 }];
 const countSeverity = [{ color: "green", value: null }, { color: "yellow", value: 1 }, { color: "red", value: 10 }];
 const sampleFloor = 20;
+const embeddingCoverage = "Covers Remember, session intake, search reconciliation, recall query embeddings and Topic embedding backfill. Requests and durations count each attempted chunk or retry including provider capacity waits; errors count terminal failures and deadlines.";
+const verifierComponent = "Verifier is the structured LLM provider component used by every structured AI operation.";
 const teamUUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
-const labels = Object.freeze({
-  embeddingErrorCodes: [
-    "provider_rate_limited",
-    "provider_timeout",
-    "provider_network_error",
-    "provider_server_error",
-    "provider_quota_exhausted",
-    "provider_authentication_failed",
-    "provider_permission_denied",
-    "provider_contract_rejected",
-    "provider_response_invalid",
-    "embedding_input_rejected",
-    "embedding_contract_mismatch",
-    "unknown_embedding_failure",
-    "stale",
-    "lease_lost",
-  ],
-});
 
 function selector(extra = "") {
   return extra ? `${job},${extra}` : job;
@@ -186,18 +170,18 @@ const dashboards = [
       panel(53, "Feature unpriced usage", "short", sparseIncrease("densemem_ai_operation_unpriced_total", 'operation=~"$feature",model=~"$model"', "$window", "operation,component,model,reason"), table),
       panel(54, "Feature item volume", "short", sparseIncrease("densemem_ai_operation_items_total", 'operation=~"$feature",model=~"$model"', "$window", "operation,component,model,source"), table),
       panel(55, "Feature provider p95 latency", "ms", `1000 * histogram_quantile(0.95, ${sparseIncrease("densemem_usage_ai_provider_duration_seconds_bucket", 'operation=~"$feature",model=~"$model"', "$__rate_interval", "le,operation,component,model,outcome")})`, timeseries),
-      panel(1, "Embedding requests", "short", counter("densemem_embedding_requests_total"), stat, "card/embedding_requests"),
-      panel(2, "Embedding errors", "short", counterWithParentZero("densemem_embedding_errors_total", `code=~"${labels.embeddingErrorCodes.join("|")}"`, "densemem_embedding_requests_total"), stat, "card/embedding_errors"),
+      panel(1, "Embedding requests", "short", counter("densemem_embedding_requests_total"), stat, "card/embedding_requests", embeddingCoverage),
+      panel(2, "Embedding errors", "short", counterWithParentZero("densemem_embedding_errors_total", "", "densemem_embedding_requests_total"), stat, "card/embedding_errors", embeddingCoverage),
       panel(3, "Embedding tokens", "short", counter("densemem_embedding_tokens_total", 'kind="total"'), stat, "card/embedding_tokens"),
-      panel(4, "Average embedding latency", "ms", histogramAverage("densemem_embedding_duration_seconds", 1000), stat, "card/avg_embedding_latency"),
-      panel(5, "Embedding request rate", "reqps", rate("densemem_embedding_requests_total"), timeseries, "series/embedding_requests"),
-      panel(6, "Embedding error rate", "reqps", rateWithParentZero("densemem_embedding_errors_total", `code=~"${labels.embeddingErrorCodes.join("|")}"`, "densemem_embedding_requests_total"), timeseries, "series/embedding_errors"),
+      panel(4, "Average embedding latency", "ms", histogramAverage("densemem_embedding_duration_seconds", 1000), stat, "card/avg_embedding_latency", embeddingCoverage),
+      panel(5, "Embedding request rate", "reqps", rate("densemem_embedding_requests_total"), timeseries, "series/embedding_requests", embeddingCoverage),
+      panel(6, "Embedding error rate", "reqps", rateWithParentZero("densemem_embedding_errors_total", "", "densemem_embedding_requests_total"), timeseries, "series/embedding_errors", embeddingCoverage),
       panel(49, "Embedding token rate", "short", rate("densemem_embedding_tokens_total", 'kind="total"'), timeseries, "series/embedding_tokens"),
-      panel(7, "Verifier requests", "short", counter("densemem_verifier_requests_total"), stat, "card/verifier_requests"),
-      panel(8, "Verifier tokens", "short", counter("densemem_verifier_tokens_total", 'kind="total"'), stat, "card/verifier_tokens"),
-      panel(9, "Average verifier latency", "ms", histogramAverage("densemem_verifier_duration_seconds", 1000), stat, "card/avg_verifier_latency"),
-      panel(10, "Verifier request rate", "reqps", rate("densemem_verifier_requests_total"), timeseries, "series/verifier_requests"),
-      panel(11, "Verifier token rate", "short", rate("densemem_verifier_tokens_total", 'kind="total"'), timeseries, "series/verifier_tokens"),
+      panel(7, "Verifier requests", "short", counter("densemem_verifier_requests_total"), stat, "card/verifier_requests", verifierComponent),
+      panel(8, "Verifier tokens", "short", counter("densemem_verifier_tokens_total", 'kind="total"'), stat, "card/verifier_tokens", verifierComponent),
+      panel(9, "Average verifier latency", "ms", histogramAverage("densemem_verifier_duration_seconds", 1000), stat, "card/avg_verifier_latency", verifierComponent),
+      panel(10, "Verifier request rate", "reqps", rate("densemem_verifier_requests_total"), timeseries, "series/verifier_requests", verifierComponent),
+      panel(11, "Verifier token rate", "short", rate("densemem_verifier_tokens_total", 'kind="total"'), timeseries, "series/verifier_tokens", verifierComponent),
       panel(12, "Recall requests", "short", counter("densemem_recall_requests_total"), stat, "card/recalls"),
       panel(13, "Average recall results", "short", histogramAverage("densemem_recall_results"), stat, "card/avg_recall_results"),
       panel(14, "P95 recall latency", "ms", quantile("densemem_recall_duration_seconds", "0.95", 1000), stat, "card/p95_recall_latency"),
@@ -219,15 +203,13 @@ const dashboards = [
       panel(32, "Assessor validation failures", "short", counterWithParentZero("densemem_assessor_validation_failures_total", "", "densemem_assessor_requests_total"), stat, "card/assessor_validation_failures"),
       panel(33, "Assessor tokens", "short", counter("densemem_assessor_tokens_total"), stat, "card/assessor_tokens"),
       panel(34, "Average assessor latency", "ms", histogramAverage("densemem_assessor_duration_seconds", 1000), stat, "card/avg_assessor_duration"),
-      panel(35, "Assessor terminal failures", "short", counterWithParentZero("densemem_assessor_terminal_failures_total", "", "densemem_assessor_requests_total"), stat, "card/assessor_terminal_failures"),
       panel(36, "Assessor request rate", "reqps", rate("densemem_assessor_requests_total"), timeseries, "series/assessor_requests"),
       panel(37, "Assessor request failure rate", "reqps", rateWithParentZero("densemem_assessor_requests_total", 'outcome=~"provider_error|malformed_exhausted"', "densemem_assessor_requests_total"), timeseries, "series/assessor_request_failures"),
       panel(38, "Assessor validation failure rate", "reqps", rateWithParentZero("densemem_assessor_validation_failures_total", "", "densemem_assessor_requests_total"), timeseries, "series/assessor_validation_failures"),
       panel(39, "Assessor token rate", "short", rate("densemem_assessor_tokens_total"), timeseries, "series/assessor_tokens"),
       panel(40, "Assessor latency", "ms", histogramAverage("densemem_assessor_duration_seconds", 1000, "$__rate_interval"), timeseries, "series/assessor_duration"),
-      panel(41, "Assessor terminal failures", "reqps", rateWithParentZero("densemem_assessor_terminal_failures_total", "", "densemem_assessor_requests_total"), timeseries, "series/assessor_terminal_failures"),
       panel(42, "AI cost", "currencyUSD", cost(), stat, "card/ai_cost_usd", "No data means missing usage or pricing; configure the retained Telemetry pricing settings."),
-      panel(43, "Verifier cost", "currencyUSD", cost("verifier"), stat, "card/verifier_cost_usd", "No data means missing usage or pricing; configure the retained Telemetry pricing settings."),
+      panel(43, "Verifier cost", "currencyUSD", cost("verifier"), stat, "card/verifier_cost_usd", `No data means missing usage or pricing; configure the retained Telemetry pricing settings. ${verifierComponent}`),
       panel(44, "Embedding cost", "currencyUSD", cost("embedding"), stat, "card/embedding_cost_usd", "No data means missing usage or pricing; configure the retained Telemetry pricing settings."),
       panel(47, "Provider usage without pricing or usage", "short", counterBy("densemem_operation_provider_usage_unpriced_total", "operation,component,reason"), timeseries, "", "Counts missing provider usage and pricing. Label values are closed and contain no identity or content."),
       panel(48, "Provider token volume", "short", counterBy("densemem_operation_provider_tokens_total", "operation,component,kind,source"), timeseries, "", "Bounded operation, component, token kind, and source labels; no provider or model identity."),
@@ -242,6 +224,7 @@ const dashboards = [
       { start: 1, title: "Remember acknowledgement" },
       { start: 7, title: "MCP and logical operations" },
       { start: 32, title: "Durable Remember outcomes" },
+      { start: 38, title: "Topic maintenance" },
     ],
     panels: [
       panel(1, "Remember calls", "short", counter("densemem_remember_acknowledgements_total"), stat, "card/remember_requests"),
@@ -259,6 +242,9 @@ const dashboards = [
       panel(13, "Remember phase duration", "s", histogramAverage("densemem_remember_phase_duration_seconds", 1, "$__rate_interval", "phase,outcome"), timeseries),
       panel(37, "Remember phase outcomes", "short", counterBy("densemem_remember_phase_duration_seconds_count", "phase,outcome"), timeseries, "", "Assessment, embedding, and commit phase counts by outcome; use with phase duration to locate failures."),
       panel(32, "Remember attempts", "short", ledgerGauge("densemem_operational_remember_attempts", "window,outcome", 'window="$window"'), timeseries),
+      panel(38, "Batch outcomes by stage", "short", counterBy("densemem_topic_maintenance_batches_total", "stage,outcome"), timeseries, "", "Failed counts batches whose turn returned an error, including a batch with one rejected item; it does not mean the run failed. Interrupted counts batches stopped by a pause, disablement, a closed window or shutdown."),
+      panel(39, "Slow lock waits (≥ 1 s) by lock", "short", counterBy("densemem_topic_maintenance_slow_lock_wait_seconds_count", "lock"), timeseries, "", "Only waits of one second or more are recorded, matching the Topic maintenance lock-wait log."),
+      panel(40, "Lock waits over 10 s by lock", "short", `(${sparseIncrease("densemem_topic_maintenance_slow_lock_wait_seconds_count", "", "$__rate_interval", "lock")} - ${sparseIncrease("densemem_topic_maintenance_slow_lock_wait_seconds_bucket", 'le="10"', "$__rate_interval", "lock")}) > 0 and on() (${up})`, timeseries, "", "Waits above the 10 s histogram bucket; the lock-wait log reports these at WARN."),
     ],
   },
   {

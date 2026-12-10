@@ -8,7 +8,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Braces, RefreshCw } from "lucide-react";
 import { ControlApi, OperationLog, OperationLogQuery, Team } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
-import { formatDate, readError, shortId } from "./utils";
+import { formatDate, FREE_TEXT_FILTER_DEBOUNCE_MS, readError, shortId } from "./utils";
 
 const SEVERITIES = ["", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"];
 const PAGE_SIZES = [25, 50, 100, 250, 500];
@@ -48,7 +48,6 @@ const DETAIL_KEYS = [
 ];
 const RAW_DUPLICATE_KEYS = new Set(["time", "timestamp", "level", "severity", "msg", "message"]);
 const EMPTY_LOG_QUERY: OperationLogQuery = {};
-const FREE_TEXT_FILTER_DEBOUNCE_MS = 300;
 
 export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api: ControlApi; teams: Team[]; initialQuery?: OperationLogQuery }) {
   const { ref, compact } = useCompactWorkspace(760);
@@ -57,6 +56,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
   const [query, setQuery] = useState<OperationLogQuery>({ limit: 100, offset: 0, sort: "timestamp", direction: "desc", ...initialQuery });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [recentEventsMayBeMissing, setRecentEventsMayBeMissing] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState("");
   const requestSeqRef = useRef(0);
   const freeTextFilterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -75,12 +75,13 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
     setLoading(true);
     setError("");
     try {
-      const page = await api.listOperationLogs(nextQuery);
+      const page = await api.listOperationLogs({ ...nextQuery, allow_persisted: true });
       if (requestSeq !== requestSeqRef.current) {
         return;
       }
       setLogs(page.data);
       setTotal(page.pagination.total);
+      setRecentEventsMayBeMissing(page.recent_events_may_be_missing === true);
       setQuery({ ...nextQuery, limit: page.pagination.limit, offset: page.pagination.offset });
     } catch (err) {
       if (requestSeq !== requestSeqRef.current) {
@@ -105,6 +106,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
 
   useEffect(() => {
     void loadLogs({ limit: 100, offset: 0, sort: "timestamp", direction: "desc", ...initialQuery });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- loadLogs changes every render; adding it would repeat this full reload, which must follow only the initial query.
   }, [initialQuery]);
 
   useEffect(() => clearFreeTextFilterTimer, []);
@@ -127,6 +129,7 @@ export function LogsPanel({ api, teams, initialQuery = EMPTY_LOG_QUERY }: { api:
         )}
       />
       {error && <div className="banner error" role="alert">{error}</div>}
+      {recentEventsMayBeMissing && <div className="banner warning" role="status">Recent events may be missing.</div>}
       <div className="filter-bar">
         <Label>
           Severity

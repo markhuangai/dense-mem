@@ -567,6 +567,118 @@ func TestOAuthASSSOProviderDisableRevokesSSOGrants(t *testing.T) {
 	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, retiredGrant.ID, domain.OAuthRevokedSSOProvider)
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, keyGrant.ID)
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: retiredGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedSSOProvider})
+
+	t.Run("disable committed before grant insert", func(t *testing.T) {
+		subject, provider := oauthASSSOSubject(t, ctx, ssoRepo, teamID, "race-committed")
+		now := time.Now().UTC()
+		code := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
+		// validate runs inside the inserting transaction, after the code row is
+		// locked and before the grant insert: exactly the race window.
+		_, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, func(domain.OAuthAuthorizationCode) error {
+			provider.Enabled = false
+			return ssoRepo.UpdateProviderPreservingProtectedResource(ctx, provider)
+		}, newOAuthASTestIssue(uuid.New(), now))
+		require.ErrorIs(t, err, domain.ErrOAuthSSOProviderDisabled)
+		require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE sso_provider_id = $1`, provider.ID))
+		require.Equal(t, int64(1), countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_authorization_codes WHERE code_hash = $1 AND used_at IS NULL`, code.CodeHash), "the code is not consumed")
+		reported.requireOnly(t)
+	})
+
+	t.Run("grant insert in flight when disable starts", func(t *testing.T) {
+		subject, provider := oauthASSSOSubject(t, ctx, ssoRepo, teamID, "race-inflight")
+		raceClientID := createOAuthASTestClient(t, ctx, repo)
+		now := time.Now().UTC()
+		// Created first: its rows reference the client and would park early.
+		code := createOAuthASTestCode(t, ctx, repo, raceClientID, subject, now)
+		issue := newOAuthASTestIssue(uuid.New(), now)
+
+		raceCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		var workers sync.WaitGroup
+		// On any failure, unblock and cancel so no parked session outlives the test.
+		t.Cleanup(func() {
+			releaseOnce.Do(func() { close(release) })
+			cancel()
+			workers.Wait()
+		})
+
+		blockerPID := make(chan int64, 1)
+		blockerDone := make(chan error, 1)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			blockerDone <- rls.WithSystemTx(raceCtx, adminDB, func(tx *gorm.DB) error {
+				var pid int64
+				if err := tx.Raw(`SELECT pg_backend_pid() FROM oauth_clients WHERE client_id = $1 FOR UPDATE`, raceClientID).Row().Scan(&pid); err != nil {
+					return err
+				}
+				blockerPID <- pid
+				<-release
+				return nil
+			})
+		}()
+		var blocker int64
+		select {
+		case blocker = <-blockerPID:
+		case err := <-blockerDone:
+			t.Fatalf("client row blocker failed: %v", err)
+		}
+
+		redeemDone := make(chan error, 1)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			_, err := repo.RedeemAuthorizationCode(raceCtx, code.CodeHash, now, acceptOAuthASCode, issue)
+			redeemDone <- err
+		}()
+		// The redeem holds the provider FOR SHARE and parks on the grant insert's
+		// client foreign-key check.
+		redeemPID := waitForOAuthASBlockedBackend(t, raceCtx, adminDB, blocker, redeemDone, "grant insert")
+
+		disableDone := make(chan error, 1)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			provider.Enabled = false
+			disableDone <- ssoRepo.UpdateProviderPreservingProtectedResource(raceCtx, provider)
+		}()
+		// A wrong lock mode or an unlocked re-check would let the disable finish here.
+		waitForOAuthASBlockedBackend(t, raceCtx, adminDB, redeemPID, disableDone, "provider disable")
+
+		releaseOnce.Do(func() { close(release) })
+		require.NoError(t, <-blockerDone)
+		require.NoError(t, <-redeemDone, "the in-flight grant commits; no deadlock")
+		require.NoError(t, <-disableDone, "the waiting disable completes; no deadlock")
+		requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, issue.GrantID, domain.OAuthRevokedSSOProvider)
+		reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: issue.GrantID, ClientID: raceClientID, TeamID: team, Reason: domain.OAuthRevokedSSOProvider})
+	})
+}
+
+// waitForOAuthASBlockedBackend polls until a backend is waiting on a lock held
+// by blockerPID and returns its PID. It fails at once if the watched operation
+// finishes instead, and at the context deadline if it never waits.
+func waitForOAuthASBlockedBackend(t *testing.T, ctx context.Context, adminDB *gorm.DB, blockerPID int64, done <-chan error, label string) int64 {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var pids []int64
+		require.NoError(t, adminDB.WithContext(ctx).Raw(`
+			SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+		`, blockerPID).Scan(&pids).Error)
+		if len(pids) == 1 {
+			return pids[0]
+		}
+		require.LessOrEqual(t, len(pids), 1, "%s: unexpected backends waiting on %d", label, blockerPID)
+		select {
+		case err := <-done:
+			t.Fatalf("%s finished without waiting on backend %d: %v", label, blockerPID, err)
+		case <-ctx.Done():
+			t.Fatalf("%s never waited on backend %d: %v", label, blockerPID, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // oauthASRevocationRecorder captures what lifecycle adapters report after commit.
@@ -791,4 +903,34 @@ func TestOAuthASClientRegistrationRevocationAndPrune(t *testing.T) {
 	require.False(t, state.Revoked)
 	require.Zero(t, state.Access, "expired access tokens are pruned")
 	require.Equal(t, int64(1), state.ActiveRefresh)
+
+	t.Run("keeps clients with retained grant history", func(t *testing.T) {
+		now := time.Now().UTC()
+		expired := now.Add(-time.Minute)
+		history := &domain.OAuthClient{
+			ClientID: "https://client.example.test/" + uuid.NewString() + "/history.json", ClientName: "History CIMD",
+			RedirectURIs: []string{oauthASTestRedirectURI}, MetadataExpiresAt: &expired,
+		}
+		require.NoError(t, repo.UpsertCIMDClient(ctx, history))
+		code := createOAuthASTestCode(t, ctx, repo, history.ClientID, subject, now)
+		revokedGrant, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+		require.NoError(t, err)
+		_, err = repo.RevokeGrant(ctx, revokedGrant.ID, domain.OAuthRevokedByOperator, now)
+		require.NoError(t, err)
+
+		// A day later the revoked grant is inside its 30-day retention, so the
+		// expired CIMD client must stay and the grant must not be cascaded away.
+		result, err := repo.Prune(ctx, now.Add(24*time.Hour))
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, result.ClientsRetainedForHistory, int64(1))
+		require.Equal(t, int64(1), countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_clients WHERE client_id = $1`, history.ClientID))
+		require.Equal(t, int64(1), countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE id = $1`, revokedGrant.ID))
+
+		// After retention the grant and then its client go in the same pass.
+		result, err = repo.Prune(ctx, now.Add(31*24*time.Hour))
+		require.NoError(t, err)
+		require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE id = $1`, revokedGrant.ID))
+		require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_clients WHERE client_id = $1`, history.ClientID))
+		require.Zero(t, result.ClientsRetainedForHistory)
+	})
 }

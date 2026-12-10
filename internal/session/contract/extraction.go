@@ -177,6 +177,7 @@ func SelectedExcerpts(submission *Submission, responses []ExtractionResponse) ([
 	for _, index := range submission.NewEventIndices {
 		allowed[index] = true
 	}
+	eventRunes := make(map[int][]rune)
 	spans := []Excerpt{}
 	for index, response := range responses {
 		request := ExtractionRequest{RequestID: fmt.Sprintf("session:%s:window:%d", submission.ID, submission.Intake.Windows[index].Index), Window: submission.Intake.Windows[index]}
@@ -190,7 +191,11 @@ func SelectedExcerpts(submission *Submission, responses []ExtractionResponse) ([
 			if !allowed[excerpt.EventIndex] || excerpt.EventIndex < 0 || excerpt.EventIndex >= len(submission.Intake.Request.Events) {
 				return nil, ErrInvalidInput
 			}
-			text := []rune(submission.Intake.Request.Events[excerpt.EventIndex].Text)
+			text, decoded := eventRunes[excerpt.EventIndex]
+			if !decoded {
+				text = []rune(submission.Intake.Request.Events[excerpt.EventIndex].Text)
+				eventRunes[excerpt.EventIndex] = text
+			}
 			if excerpt.End > len(text) || string(text[excerpt.Start:excerpt.End]) != excerpt.Content {
 				return nil, ErrInvalidInput
 			}
@@ -219,7 +224,7 @@ func SelectedExcerpts(submission *Submission, responses []ExtractionResponse) ([
 	}
 	selected := []Excerpt{}
 	for _, span := range merged {
-		text := []rune(submission.Intake.Request.Events[span.EventIndex].Text)
+		text := eventRunes[span.EventIndex]
 		for start := span.Start; start < span.End; start += 999 {
 			end := min(span.End, start+999)
 			content := string(text[start:end])

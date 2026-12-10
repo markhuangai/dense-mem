@@ -22,7 +22,7 @@
   guides with the feature. Keep one canonical explanation per subject, stable
   links, and a clear distinction between source and deployment availability.
 - Follow the [documentation delivery policy](.github/workflows/README.md#publish-documentation)
-  for separate worktrees, site checks, and publication through GitHub Pages.
+  for separate worktrees, source checks, and documentation publication.
 - Inspect current code, interfaces, migrations, callers, and tests before
   changing behavior. Distinguish transitional implementation from the target
   architecture instead of assuming either one fully describes the other.
@@ -94,7 +94,7 @@
   must succeed before commit; versioned derived state cannot overwrite newer
   sources. Session intake uses exact current-event excerpts and original offsets;
   empty extraction produces an explicit no-memory outcome.
-- Trace and memory-pack export use authorized Evidence IDs. Retain original
+- Trace uses authorized Evidence IDs. Retain original
   content, canonical hashes, provenance, bounded history, and explicit omissions.
 - Required failures remain visible and typed. Optional degradation must be
   reported; never replace a required failure with an empty result or silent
@@ -173,10 +173,12 @@
   without changing supported V2 behavior.
 - PRs that may affect retrieval quality, ranking, placement accuracy,
   semantic verifier/reviewer behavior, embeddings, search documents, migration
-  placement, or performance must include the deterministic 1k
-  evaluation/comparison result unless the linked issue records an explicit
-  maintainer-approved waiver and replacement verification before
-  implementation.
+  placement, or performance must include remote live evaluation results for the
+  applicable final-head PR image, following [Run an evaluation](tests/eval/README.md#run-an-evaluation),
+  unless the linked issue records an explicit maintainer-approved waiver and
+  replacement verification before implementation. Use `production-image-e2e.yml`
+  on the validated current own-PR branch with `pr_number` and `evaluation=live`
+  after successful full production-image E2E.
 - Evaluation campaigns and benchmarks execute only on
   GitHub-hosted runners. Missing runner capability blocks execution; no local
   fallback is supported. Selective synthetic code/unit checks remain local.

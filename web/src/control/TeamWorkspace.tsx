@@ -1,11 +1,12 @@
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
-import { Activity, CheckCircle2, Moon, Network, Users } from "lucide-react";
+import { Activity, CheckCircle2, Users } from "lucide-react";
 import { ControlApi, Credential, Team } from "../api";
+import { isAbortError } from "../http";
 import type { TelemetrySnapshot, TelemetryWindowKey } from "../telemetry/types";
 import { useVisiblePolling } from "../telemetry/useVisiblePolling";
 import { InfoTooltip, SectionHeading, SummaryCard } from "../ui/components";
 import { TelemetryChart, useLaserIndicator } from "../ui/motion";
-import { credentialPermissionLabel, credentialRoleLabel, formatDate, shortId } from "./utils";
+import { credentialPermissionLabel, credentialRoleLabel, formatDate } from "./utils";
 
 export type TeamWorkspaceTab = "overview" | "remember-attempts" | "credentials" | "evidence-conflicts" | "settings";
 const telemetryWindows = ["15m", "1h", "12h", "1d"] as const satisfies readonly TelemetryWindowKey[];
@@ -34,6 +35,7 @@ export function TeamOverviewPanel({
   team: Team;
 }) {
   const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [credentialsFailed, setCredentialsFailed] = useState(false);
   const [metrics, setMetrics] = useState<Awaited<ReturnType<ControlApi["getMetrics"]>> | null>(null);
   const [metricsUnavailable, setMetricsUnavailable] = useState(false);
 
@@ -47,16 +49,20 @@ export function TeamOverviewPanel({
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setMetricsUnavailable(false);
-    Promise.all([
-      api.listTeamCredentials(team.id).then((page) => page.data).catch(() => [] as Credential[]),
-    ])
-      .then(([nextCredentials]) => {
-        if (!active) {
-          return;
+    setCredentialsFailed(false);
+    api.listTeamCredentials(team.id, controller.signal)
+      .then((page) => {
+        if (active) setCredentials(page.data);
+      })
+      .catch(() => {
+        // A failed load is shown as unavailable, never as zero credentials.
+        if (active) {
+          setCredentials([]);
+          setCredentialsFailed(true);
         }
-        setCredentials(nextCredentials);
       })
       .finally(() => {
         if (active) {
@@ -65,10 +71,11 @@ export function TeamOverviewPanel({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [api, team.id]);
 
-  const refreshMetrics = useVisiblePolling(async (signal) => {
+  useVisiblePolling(async (signal) => {
     const requestID = ++metricsRequestRef.current;
     setMetricsLoading(true);
     setMetricsUnavailable(false);
@@ -88,7 +95,8 @@ export function TeamOverviewPanel({
   useVisiblePolling(async (signal) => {
     const requestID = ++telemetryRequestRef.current;
     try {
-      const snapshot = await api.getTelemetry({ scope: "team", team_id: team.id, window }, signal);
+      // Only the request-rate chart is shown, so ask for that one series.
+      const snapshot = await api.getTelemetry({ scope: "team", team_id: team.id, window, series: ["http_rps"] }, signal);
       if (requestID === telemetryRequestRef.current && !signal.aborted) setTelemetry({ teamID: team.id, window, snapshot });
     } catch (error) {
       if (requestID === telemetryRequestRef.current && !signal.aborted && !isAbortError(error)) {
@@ -125,7 +133,7 @@ export function TeamOverviewPanel({
   return (
     <div className="team-overview" aria-label="Team overview">
       <div className="summary-strip" aria-label="Summary">
-        <SummaryCard label="Credentials" value={credentials.length} detail={`${managerCount} managers`} />
+        <SummaryCard label="Credentials" value={credentialsFailed ? "n/a" : credentials.length} detail={credentialsFailed ? "Credentials unavailable" : `${managerCount} managers`} tone={credentialsFailed ? "warning" : "neutral"} />
         <SummaryCard label="Requests" value={requestValue} detail="Last hour" tone={metricsFailed ? "warning" : "neutral"} />
         <SummaryCard label="Recall health" value={healthValue} detail={healthDetail} tone={metricsFailed ? "warning" : "neutral"} />
         <div className="health-stack" aria-label="Health summary">
@@ -153,7 +161,7 @@ export function TeamOverviewPanel({
           <SectionHeading title="Team Activity (1h)" meta={loading || metricsLoading ? <span className="inline-loading">Loading</span> : metricsFailed ? "metrics unavailable" : undefined} />
           <MetricRow icon={<Activity size={15} aria-hidden="true" />} label="HTTP requests" value={requestValue} trend={metricsReady ? requests > 0 ? "+ active" : "idle" : "unavailable"} tone={metricsFailed ? "warning" : "neutral"} />
           <MetricRow icon={<Activity size={15} aria-hidden="true" />} label="Errors" value={errorValue} trend={metricsReady ? errors > 0 ? "review" : "clear" : "unavailable"} tone={errors > 0 ? "danger" : metricsFailed ? "warning" : "neutral"} />
-          <MetricRow icon={<Users size={15} aria-hidden="true" />} label="Writable credentials" value={readWriteCount} trend={`${credentials.length} total`} />
+          <MetricRow icon={<Users size={15} aria-hidden="true" />} label="Writable credentials" value={credentialsFailed ? "n/a" : readWriteCount} trend={credentialsFailed ? "unavailable" : `${credentials.length} total`} tone={credentialsFailed ? "warning" : "neutral"} />
         </section>
 
         <section className="overview-panel" aria-label="Top signals">
@@ -161,7 +169,7 @@ export function TeamOverviewPanel({
           <MetricRow icon={<CheckCircle2 size={15} aria-hidden="true" />} label="Average latency" value={latencyValue} trend={metricsReady ? "p95 proxy" : "unavailable"} tone={metricsFailed ? "warning" : "neutral"} />
           <MetricRow icon={<CheckCircle2 size={15} aria-hidden="true" />} label="Max latency" value={maxLatencyValue} trend={metricsReady ? "last hour" : "unavailable"} tone={metricsFailed ? "warning" : "neutral"} />
           <MetricRow icon={<CheckCircle2 size={15} aria-hidden="true" />} label="Dependency checks" value={metricsReady ? `${healthyDependencies.length}/${dependencies.length}` : "n/a"} trend={metricsReady ? degradedDependencies.length ? dependencyDetail : "healthy" : "unavailable"} tone={metricsFailed || degradedDependencies.length ? "warning" : "neutral"} />
-          <MetricRow icon={<CheckCircle2 size={15} aria-hidden="true" />} label="Credential freshness" value={recentCredentials[0] ? formatDate(recentCredentials[0].created_at) : "No credentials"} trend="latest" />
+          <MetricRow icon={<CheckCircle2 size={15} aria-hidden="true" />} label="Credential freshness" value={credentialsFailed ? "n/a" : recentCredentials[0] ? formatDate(recentCredentials[0].created_at) : "No credentials"} trend={credentialsFailed ? "unavailable" : "latest"} tone={credentialsFailed ? "warning" : "neutral"} />
         </section>
       </div>
 
@@ -184,7 +192,7 @@ export function TeamOverviewPanel({
       </section>
 
       <section className="overview-panel" aria-label="Recent credential changes">
-        <SectionHeading title="Recent Credential Changes" meta={credentials.length} />
+        <SectionHeading title="Recent Credential Changes" meta={credentialsFailed ? "unavailable" : credentials.length} />
         <div className="mini-table">
           <MiniTableRow columns={["Credential", "Permission", "Role", "Created"]} heading />
           {recentCredentials.length > 0 ? recentCredentials.map((credential) => (
@@ -198,7 +206,7 @@ export function TeamOverviewPanel({
               ]}
             />
           )) : (
-            <MiniTableRow columns={["No credentials", "-", "-", "-"]} />
+            <MiniTableRow columns={[credentialsFailed ? "Credentials unavailable" : "No credentials", "-", "-", "-"]} />
           )}
         </div>
       </section>
@@ -264,6 +272,3 @@ function compactNumber(value: number): string {
   return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}

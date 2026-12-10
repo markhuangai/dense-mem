@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
@@ -240,7 +244,8 @@ func TestTopicMaintenanceLockWaitLogged(t *testing.T) {
 	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
 	_, claim := maintenanceClaim(t, f, window)
 	var output bytes.Buffer
-	f.store.WithLockWaitObserver(organization.MaintenanceLockWaits(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelInfo}))))
+	metrics := observability.NewPrometheusMetrics()
+	f.store.WithLockWaitObserver(organization.MaintenanceLockWaits(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelInfo})), metrics))
 
 	release := holdTopicLock(t, f.admin, `SELECT 1 FROM topic_maintenance_teams WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? FOR NO KEY UPDATE`,
 		claim.TeamID, claim.SpaceID, claim.Generation)
@@ -273,6 +278,11 @@ func TestTopicMaintenanceLockWaitLogged(t *testing.T) {
 	require.Equal(t, claim.ID, event["batch_id"])
 	require.Equal(t, "assignment", event["stage"])
 	require.Contains(t, event["phase"], "completeMaintenanceBatch")
+
+	scrape := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Contains(t, strings.Split(scrape.Body.String(), "\n"), `densemem_topic_maintenance_slow_lock_wait_seconds_count{lock="team"} 1`)
+	require.Contains(t, strings.Split(scrape.Body.String(), "\n"), `densemem_topic_maintenance_slow_lock_wait_seconds_bucket{lock="team",le="1"} 0`)
 }
 
 // copyMaintenanceBatch inserts a running batch that copies source's scope

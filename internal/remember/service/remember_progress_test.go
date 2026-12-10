@@ -3,10 +3,18 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/embedding"
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,4 +83,48 @@ func TestRememberProgressFollowsReachedStagesAndReplay(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRememberReplayDoesNotDispatchOrCountEmbedding(t *testing.T) {
+	var dispatches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		dispatches.Add(1)
+		_, _ = writer.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer server.Close()
+	metrics := observability.NewPrometheusMetrics()
+	provider := embedding.NewOpenAIEmbeddingProvider(&config.Config{
+		AIAPIURL: server.URL, AIAPIKey: "key", AIEmbeddingModel: "embedding-model", AIEmbeddingDimensions: 2,
+	}, server.Client())
+	provider.SetMetrics(metrics)
+	_, _, err := provider.Embed(t.Context(), "baseline")
+	require.NoError(t, err)
+	before := rememberMetricsText(t, metrics)
+	public := map[string]any{"contract_version": domain.ContractVersion, "submission_id": "original",
+		"processing_state": "completed", "search_state": "not_required", "evidence": []any{}, "errors": []any{}}
+	ledger := &rememberPipelineLedgerStub{rememberFailureLedgerStub: &rememberFailureLedgerStub{
+		load: &knowledgecontract.RememberAttempt{AttemptID: "original", RequestHash: "hash",
+			ContractVersion: domain.ContractVersion, Outcome: "completed", PublicResult: public},
+	}}
+	processor := NewSynchronousProcessor(ProcessorDependencies{
+		Ledger: ledger, Assessor: &processorAssessmentProviderStub{},
+		EmbeddingExecutor: semanticwrite.NewProviderExecutor(provider), Metrics: metrics,
+	})
+	_, err = processor.ProcessRemember(t.Context(), RememberProcessRequest{
+		TeamID: "team", OwnerProfileID: "owner", IdempotencyKey: "key", RequestHash: "hash",
+		Evidence: []EvidenceInput{{Content: "Exact admitted Evidence.", ForceInsert: true}},
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, dispatches.Load())
+	embeddingSamples := func(text string) []string {
+		var samples []string
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "densemem_embedding_") {
+				samples = append(samples, line)
+			}
+		}
+		return samples
+	}
+	require.NotEmpty(t, embeddingSamples(before))
+	require.Equal(t, embeddingSamples(before), embeddingSamples(rememberMetricsText(t, metrics)))
 }

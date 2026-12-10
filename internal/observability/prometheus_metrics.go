@@ -31,7 +31,6 @@ type ScopedDiscoverabilityMetrics interface {
 	ObserveEmbeddingTokens(ctx context.Context, model string, promptTokens, totalTokens int64)
 	ObserveVerifierLatencyFor(ctx context.Context, model string, durationMs float64, outcome string)
 	ObserveVerifierTokens(ctx context.Context, model string, promptTokens, completionTokens, totalTokens int64)
-	IncVerifyVerdictFor(ctx context.Context, model string, outcome string)
 	ObserveRecallLatencyFor(ctx context.Context, durationMs float64)
 	ObserveRecallFor(ctx context.Context, durationMs float64, resultCount int, outcome string)
 	ObserveRecallFeedbackFor(ctx context.Context, feedback recallcontract.FeedbackObservation)
@@ -40,11 +39,12 @@ type ScopedDiscoverabilityMetrics interface {
 // PrometheusMetrics exports Dense-Mem operational metrics through a private
 // registry. It is safe for concurrent use.
 type PrometheusMetrics struct {
-	registry        *prometheus.Registry
-	pricing         AIPricingResolver
-	operational     *operationalPrometheusMetrics
-	readPerformance *readPerformancePrometheusMetrics
-	credentialUsage *credentialUsagePrometheusMetrics
+	registry         *prometheus.Registry
+	pricing          AIPricingResolver
+	operational      *operationalPrometheusMetrics
+	readPerformance  *readPerformancePrometheusMetrics
+	topicMaintenance *topicMaintenancePrometheusMetrics
+	credentialUsage  *credentialUsagePrometheusMetrics
 
 	httpRequests    *prometheus.CounterVec
 	httpDuration    *prometheus.HistogramVec
@@ -61,26 +61,17 @@ type PrometheusMetrics struct {
 	recallFeedback  *prometheus.CounterVec
 	recallQuality   *prometheus.HistogramVec
 
-	verifyVerdicts               *prometheus.CounterVec
-	rememberAcknowledgements     *prometheus.CounterVec
-	rememberAcknowledgementDur   *prometheus.HistogramVec
-	aiOperationTokens            *prometheus.CounterVec
-	aiOperationCosts             *prometheus.CounterVec
-	aiOperationItems             *prometheus.CounterVec
-	aiOperationUnpriced          *prometheus.CounterVec
-	assessorCalls                *prometheus.CounterVec
-	assessorDur                  *prometheus.HistogramVec
-	assessorTokens               *prometheus.CounterVec
-	assessorValidation           *prometheus.CounterVec
-	assessorValidationFields     *prometheus.CounterVec
-	assessorCandidateTruncations *prometheus.CounterVec
-	assessorPersistence          *prometheus.CounterVec
-	assessorDuplicatePrevention  *prometheus.CounterVec
-	assessorConfidenceGate       *prometheus.CounterVec
-	assessorTerminalFailures     *prometheus.CounterVec
-
-	conflictAssessments *prometheus.CounterVec
-	conflictResolutions *prometheus.CounterVec
+	rememberAcknowledgements   *prometheus.CounterVec
+	rememberAcknowledgementDur *prometheus.HistogramVec
+	aiOperationTokens          *prometheus.CounterVec
+	aiOperationCosts           *prometheus.CounterVec
+	aiOperationItems           *prometheus.CounterVec
+	aiOperationUnpriced        *prometheus.CounterVec
+	assessorCalls              *prometheus.CounterVec
+	assessorDur                *prometheus.HistogramVec
+	assessorTokens             *prometheus.CounterVec
+	assessorValidation         *prometheus.CounterVec
+	assessorValidationFields   *prometheus.CounterVec
 }
 
 var _ DiscoverabilityMetrics = (*PrometheusMetrics)(nil)
@@ -88,6 +79,7 @@ var _ ScopedDiscoverabilityMetrics = (*PrometheusMetrics)(nil)
 var _ HTTPMetrics = (*PrometheusMetrics)(nil)
 var _ AssessorMetrics = (*PrometheusMetrics)(nil)
 var _ AIOperationMetrics = (*PrometheusMetrics)(nil)
+var _ TopicMaintenanceMetrics = (*PrometheusMetrics)(nil)
 
 // NewPrometheusMetrics creates a Prometheus recorder with a private registry so
 // tests and multiple server instances do not collide with global collectors.
@@ -161,10 +153,6 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 			Help:    "Numeric host LLM online recall quality score.",
 			Buckets: []float64{0, 0.5, 1},
 		}, identityLabels()),
-		verifyVerdicts: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_verify_verdict_total",
-			Help: "Claim verification outcomes.",
-		}, append(identityLabels(), "model", "outcome")),
 		rememberAcknowledgements: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "densemem_remember_acknowledgements_total",
 			Help: "Remember requests acknowledged after durable staging by outcome.",
@@ -211,37 +199,10 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 			Name: "densemem_assessor_validation_field_failures_total",
 			Help: "Integrated assessor invalid turns by bounded stage and validation-field family.",
 		}, []string{"stage", "family"}),
-		assessorCandidateTruncations: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_assessor_candidate_truncations_total",
-			Help: "Integrated assessor requests with token-bounded candidate context.",
-		}, nil),
-		assessorPersistence: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_assessor_assessment_persistence_total",
-			Help: "Append-once assessment persistence and reuse outcomes.",
-		}, []string{"outcome"}),
-		assessorDuplicatePrevention: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_assessor_duplicate_request_prevented_total",
-			Help: "Provider calls prevented by persisted assessments or durable reservations.",
-		}, []string{"stage"}),
-		assessorConfidenceGate: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_assessor_confidence_gate_total",
-			Help: "Integrated assessor confidence gate bands.",
-		}, []string{"band"}),
-		assessorTerminalFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_assessor_terminal_failures_total",
-			Help: "Integrated assessor terminal failures by bounded stage.",
-		}, []string{"stage"}),
-		conflictAssessments: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_conflict_assessments_total",
-			Help: "Durably committed conflict assessment decisions by bounded outcome.",
-		}, []string{"team_id", "decision", "failure_class"}),
-		conflictResolutions: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_conflict_resolutions_total",
-			Help: "Durably committed conflict resolutions by bounded method and outcome.",
-		}, []string{"team_id", "method", "outcome"}),
 	}
 	m.operational = newOperationalPrometheusMetrics()
 	m.readPerformance = newReadPerformancePrometheusMetrics()
+	m.topicMaintenance = newTopicMaintenancePrometheusMetrics()
 	m.credentialUsage = newCredentialUsagePrometheusMetrics()
 	collectors := []prometheus.Collector{
 		m.httpRequests, m.httpDuration,
@@ -249,18 +210,13 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 		m.verifierCalls, m.verifierDur, m.verifierTokens,
 		m.recallCalls, m.recallDur, m.recallResults,
 		m.recallFeedback, m.recallQuality,
-		m.verifyVerdicts,
 		m.rememberAcknowledgements, m.rememberAcknowledgementDur,
 		m.aiOperationTokens, m.aiOperationCosts, m.aiOperationItems, m.aiOperationUnpriced,
 		m.assessorCalls, m.assessorDur, m.assessorTokens, m.assessorValidation, m.assessorValidationFields,
-		m.assessorCandidateTruncations, m.assessorPersistence, m.assessorDuplicatePrevention,
-		m.assessorConfidenceGate,
-		m.assessorTerminalFailures,
-
-		m.conflictAssessments, m.conflictResolutions,
 	}
 	collectors = append(collectors, m.operational.collectors()...)
 	collectors = append(collectors, m.readPerformance.collectors()...)
+	collectors = append(collectors, m.topicMaintenance.collectors()...)
 	collectors = append(collectors, m.credentialUsage.collectors()...)
 	collectors = append(collectors, promcollectors.NewGoCollector(), promcollectors.NewProcessCollector(promcollectors.ProcessCollectorOpts{}))
 	m.registry.MustRegister(collectors...)
@@ -483,14 +439,6 @@ func (m *PrometheusMetrics) ObserveRecallFeedbackFor(ctx context.Context, feedba
 	m.recallQuality.WithLabelValues(identityValues(ctx)...).Observe(recallFeedbackQualityScore(quality))
 }
 
-func (m *PrometheusMetrics) IncVerifyVerdict(outcome string) {
-	m.IncVerifyVerdictFor(context.Background(), unknownMetricLabel, outcome)
-}
-
-func (m *PrometheusMetrics) IncVerifyVerdictFor(ctx context.Context, model string, outcome string) {
-	m.verifyVerdicts.WithLabelValues(append(identityValues(ctx), normalizeLabel(model), normalizeLabel(outcome))...).Inc()
-}
-
 func (m *PrometheusMetrics) ObserveAssessorCall(inputTokens, outputTokens int, durationSeconds float64, outcome string) {
 	outcome = normalizeAssessorCallOutcome(outcome)
 	m.assessorCalls.WithLabelValues(outcome).Inc()
@@ -514,26 +462,6 @@ func (m *PrometheusMetrics) IncAssessorValidationFieldFailure(stage, family stri
 		normalizeAssessorValidationStage(stage),
 		normalizeAssessorValidationFieldFamily(family),
 	).Inc()
-}
-
-func (m *PrometheusMetrics) IncAssessorCandidateTruncation() {
-	m.assessorCandidateTruncations.WithLabelValues().Inc()
-}
-
-func (m *PrometheusMetrics) IncAssessorAssessmentPersistence(outcome string) {
-	m.assessorPersistence.WithLabelValues(normalizeAssessorPersistenceOutcome(outcome)).Inc()
-}
-
-func (m *PrometheusMetrics) IncAssessorDuplicateRequestPrevention(stage string) {
-	m.assessorDuplicatePrevention.WithLabelValues(normalizeAssessorDuplicatePreventionStage(stage)).Inc()
-}
-
-func (m *PrometheusMetrics) IncAssessorConfidenceGate(band string) {
-	m.assessorConfidenceGate.WithLabelValues(normalizeAssessorConfidenceGateBand(band)).Inc()
-}
-
-func (m *PrometheusMetrics) IncAssessorTerminalFailure(stage string) {
-	m.assessorTerminalFailures.WithLabelValues(NormalizeAssessorTerminalFailureStage(stage)).Inc()
 }
 
 func (m *PrometheusMetrics) addTokens(counter *prometheus.CounterVec, ctx context.Context, model string, promptTokens, completionTokens, totalTokens int64) {
@@ -690,19 +618,6 @@ func RecordVerifierTokens(ctx context.Context, metrics DiscoverabilityMetrics, m
 	}
 }
 
-// RecordVerifyVerdict preserves the narrow DiscoverabilityMetrics contract
-// while allowing scoped recorders to attach request identity and model labels.
-func RecordVerifyVerdict(ctx context.Context, metrics DiscoverabilityMetrics, model string, outcome string) {
-	if metrics == nil {
-		return
-	}
-	if scoped, ok := metrics.(ScopedDiscoverabilityMetrics); ok {
-		scoped.IncVerifyVerdictFor(ctx, model, outcome)
-		return
-	}
-	metrics.IncVerifyVerdict(outcome)
-}
-
 func RecordRecallLatency(ctx context.Context, metrics DiscoverabilityMetrics, durationMs float64) {
 	if metrics == nil {
 		return
@@ -768,33 +683,6 @@ func normalizeAssessorValidationFieldFamily(value string) string {
 	}
 }
 
-func normalizeAssessorPersistenceOutcome(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "persisted", "reused", "error":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return unknownMetricLabel
-	}
-}
-
-func normalizeAssessorDuplicatePreventionStage(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "post_persist", "reservation":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return unknownMetricLabel
-	}
-}
-
-func normalizeAssessorConfidenceGateBand(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "meets_write_threshold", "below_write_threshold", "not_applicable":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return unknownMetricLabel
-	}
-}
-
 func RecordAssessorCall(metrics DiscoverabilityMetrics, inputTokens, outputTokens int, durationSeconds float64, outcome string) {
 	if recorder, ok := metrics.(AssessorMetrics); ok {
 		recorder.ObserveAssessorCall(inputTokens, outputTokens, durationSeconds, outcome)
@@ -810,35 +698,5 @@ func RecordAssessorValidationFailure(metrics DiscoverabilityMetrics, stage strin
 func RecordAssessorValidationFieldFailure(metrics DiscoverabilityMetrics, stage, family string) {
 	if recorder, ok := metrics.(AssessorMetrics); ok {
 		recorder.IncAssessorValidationFieldFailure(stage, family)
-	}
-}
-
-func RecordAssessorCandidateTruncation(metrics DiscoverabilityMetrics) {
-	if recorder, ok := metrics.(AssessorMetrics); ok {
-		recorder.IncAssessorCandidateTruncation()
-	}
-}
-
-func RecordAssessorAssessmentPersistence(metrics DiscoverabilityMetrics, outcome string) {
-	if recorder, ok := metrics.(AssessorMetrics); ok {
-		recorder.IncAssessorAssessmentPersistence(outcome)
-	}
-}
-
-func RecordAssessorDuplicateRequestPrevention(metrics DiscoverabilityMetrics, stage string) {
-	if recorder, ok := metrics.(AssessorMetrics); ok {
-		recorder.IncAssessorDuplicateRequestPrevention(stage)
-	}
-}
-
-func RecordAssessorConfidenceGate(metrics DiscoverabilityMetrics, band string) {
-	if recorder, ok := metrics.(AssessorMetrics); ok {
-		recorder.IncAssessorConfidenceGate(band)
-	}
-}
-
-func RecordAssessorTerminalFailure(metrics DiscoverabilityMetrics, stage string) {
-	if recorder, ok := metrics.(AssessorMetrics); ok {
-		recorder.IncAssessorTerminalFailure(stage)
 	}
 }

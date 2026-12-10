@@ -87,6 +87,13 @@ func contractToolExamples() map[string]contractToolExample {
 			Result:     "Results contain exact bounded Evidence contexts and alternate equivalent Evidence IDs. related_topics includes identity, name, description, eligible Evidence count and rank; topics_truncated is explicit.",
 			NextAction: "Follow a returned topic with topic_ids and known_evidence_ids to exclude seen Evidence. Topic filters select the direct union without descendants. Refresh unavailable topics and report optional degradations.",
 		},
+		ToolListEvidence: {
+			WhenToUse:     "Browse current canonical Evidence in one authorized memory space.",
+			Prerequisites: "Read permission and an authenticated private or team_shared space.",
+			Request:       map[string]any{"space": "private", "page_size": 20},
+			Result:        "IDs, creation times and exact previews up to 256 Unicode code points appear in ascending UUID order with preview_truncated flags. next_cursor appears when more eligible Evidence exists.",
+			NextAction:    "Continue with next_cursor as cursor in the same space. Pages use fresh authorization without a snapshot. Restart to see new rows behind the cursor. Use trace_memory within requested text and history budgets for exact text and provenance.",
+		},
 		ToolTraceMemory: {
 			WhenToUse: "Inspect authorized Evidence provenance, decisions and lifecycle.", Prerequisites: "Use an Evidence ID returned by Remember, a session or Recall.",
 			Request:    map[string]any{"evidence_id": returnedEvidenceID, "include_evidence_content": true, "include_transitions": true, "max_events": 100, "max_fragment_content_runes": 2000},
@@ -103,11 +110,6 @@ func contractToolExamples() map[string]contractToolExample {
 			Request:    map[string]any{"recalls": []any{map[string]any{"recall_event_id": returnedRecallID, "used": true, "answer_supported": true, "quality": "high"}}},
 			Result:     "The result reports recorded and recorded_count, or a bounded partial failure with the failed index and remediation.",
 			NextAction: "For a partial failure, use failed_index with the returned next_action and remediation. Items before failed_index were recorded; omit them. For correct_and_resubmit, correct the failed item and submit it with all later unprocessed items. For retry_same_request, resend the failed item and all later unprocessed items unchanged; stop only when instructed. Do not invent feedback for a recall you did not use.",
-		},
-		ToolExportMemoryPack: {
-			WhenToUse: "Export 1–500 authorized Evidence IDs with provenance.", Prerequisites: "Use Evidence IDs returned by supported memory tools.",
-			Request: map[string]any{"name": "project-memory-pack", "description": "Project Evidence and provenance.", "evidence_ids": []any{returnedEvidenceID}, "include_evidence": true},
-			Result:  "Returns canonical dense-mem.memory-pack.v3.0 JSON, content_sha256, counts and explicit omissions.", NextAction: "Verify the hash and counts and report all omissions.",
 		},
 	}
 }

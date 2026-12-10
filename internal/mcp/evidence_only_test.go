@@ -28,10 +28,10 @@ func TestEvidenceOnlyCatalogListAndCallRetireFactualGraph(t *testing.T) {
 			require.NotContains(t, properties, field)
 		}
 	}
-	for _, name := range []string{"remember", "recall_memory", "trace_memory", "export_memory_pack", "retract_evidence"} {
+	for _, name := range []string{"remember", "recall_memory", "trace_memory", "retract_evidence"} {
 		require.True(t, names[name], name)
 	}
-	for _, name := range []string{"correct_relationship", "query_graph", "list_communities", "list_dreams", "eval_get_dream"} {
+	for _, name := range []string{"correct_relationship", "query_graph", "list_communities", "list_dreams", "eval_get_dream", "export_memory_pack"} {
 		require.False(t, names[name], name)
 		call := conformanceRPC(t, server, toolCallRequest(t, 2, name, map[string]any{}))
 		require.NotNil(t, call.Error)

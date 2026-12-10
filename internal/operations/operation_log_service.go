@@ -289,10 +289,24 @@ func (s *OperationLogServiceImpl) ListOperationLogs(ctx context.Context, filter 
 	if s == nil || s.repo == nil {
 		return nil, fmt.Errorf("operation log service unavailable")
 	}
-	if err := s.Flush(ctx); err != nil {
+	flushErr := s.Flush(ctx)
+	if flushErr != nil && (!filter.AllowPersisted || ctx.Err() != nil) {
+		return nil, flushErr
+	}
+	page, err := s.repo.List(observability.WithSinkSuppressed(ctx), operationscontract.NormalizeOperationLogFilter(filter))
+	if err != nil {
 		return nil, err
 	}
-	return s.repo.List(observability.WithSinkSuppressed(ctx), operationscontract.NormalizeOperationLogFilter(filter))
+	if flushErr != nil {
+		page.RecentEventsMayBeMissing = true
+		s.stateMu.RLock()
+		logger := s.pruneLogger
+		s.stateMu.RUnlock()
+		if logger != nil {
+			logger.Log(observability.WithSinkSuppressed(ctx), slog.LevelWarn, "operation_log_read_degraded", "reason", "pending_write_failed")
+		}
+	}
+	return page, nil
 }
 
 func (s *OperationLogServiceImpl) Flush(ctx context.Context) error {

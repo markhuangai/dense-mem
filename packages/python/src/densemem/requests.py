@@ -53,10 +53,3 @@ class TraceRequest(TypedDict):
     include_transitions: NotRequired[bool]
     max_events: NotRequired[int]
     max_fragment_content_runes: NotRequired[int]
-
-
-class ExportRequest(TypedDict):
-    name: str
-    evidence_ids: list[str]
-    description: NotRequired[str]
-    include_evidence: NotRequired[bool]

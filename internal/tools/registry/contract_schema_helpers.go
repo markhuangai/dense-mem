@@ -6,8 +6,7 @@ import (
 )
 
 const (
-	memoryPackArtifactMaxLength = 4 * 1024 * 1024
-	metadataMaxProperties       = 50
+	metadataMaxProperties = 50
 )
 
 func closedObject(required []string, properties map[string]any) map[string]any {

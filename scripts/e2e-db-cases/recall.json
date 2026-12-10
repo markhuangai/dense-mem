@@ -3,6 +3,13 @@
   "capability": "recall",
   "cases": [
     {
+      "id": "repository/TestRecallPG18AccessPaths",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallPG18AccessPaths$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/pg18_access_paths_integration_test.go"
+    },
+    {
       "id": "repository/TestRecallEquivalenceMaintenanceFailureRetryAndCoverage",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEquivalenceMaintenanceFailureRetryAndCoverage$",
@@ -323,6 +330,27 @@
       "run": "^TestRecallSearchStateIgnoresForeignPrivateFailures$",
       "phase": "precheck",
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
+    },
+    {
+      "id": "recall/TestInventoryPagesCanonicalFragmentsWithoutSearchProjection",
+      "package": "./internal/recall/postgres",
+      "run": "^TestInventoryPagesCanonicalFragmentsWithoutSearchProjection$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/inventory_integration_test.go"
+    },
+    {
+      "id": "recall/TestInventoryReauthorizesPrivateSharedAndForeignSpaces",
+      "package": "./internal/recall/postgres",
+      "run": "^TestInventoryReauthorizesPrivateSharedAndForeignSpaces$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/inventory_integration_test.go"
+    },
+    {
+      "id": "recall/TestInventoryExcludesAliasesQuarantineLifecycleAndOldSources",
+      "package": "./internal/recall/postgres",
+      "run": "^TestInventoryExcludesAliasesQuarantineLifecycleAndOldSources$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/inventory_integration_test.go"
     }
   ]
 }

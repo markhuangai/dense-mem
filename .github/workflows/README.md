@@ -8,13 +8,23 @@
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
 | Clean temporary images | `pr-image-cleanup-request.yml` records a manual request. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages and verify run or PR ownership before deletion. |
 | Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. |
-| Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. |
-| Publish documentation | Merge a checked documentation PR to `gh-pages`. | GitHub Pages builds and publishes the branch root. |
+| Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. It asks the host `sync.sh` to reuse a recent copy that still matches production's migration version and to restore otherwise. |
+| Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
+
+## Coverage retries
+
+Coverage uploads remain immutable and attempt-scoped. The successful coverage
+matrix gates the merge job, which downloads separate same-run artifact directories
+and selects the newest numeric producer attempt for each part. A partial or
+merge-only rerun can retain an earlier successful producer. The selected profiles
+must match the checked-out source, run, and producer attempt; core's nested
+PostgreSQL support must match core. A corrupt newest artifact fails without
+falling back. The log records each selection before checksum and threshold checks.
 
 ## Publish documentation
 
-The [documentation site](https://markhuangai.github.io/dense-mem/) uses the
-`gh-pages` branch as its source. Start a separate documentation worktree
+The [documentation site](https://markhuang.ai/docs/dense-mem) uses the
+`gh-pages` branch as its structured source. Start a separate documentation worktree
 from freshly fetched `origin/gh-pages`. Keep application changes in their own
 worktree from `origin/main` and synchronize each PR with its matching base.
 
@@ -24,22 +34,44 @@ implemented behavior from release or deployment availability. A documentation
 change by itself can ship in a single site PR. The feature PR retains the
 applicable product review, CI, E2E, and evaluation gates.
 
-Use the `gh-pages` branch's contributor README and **Documentation site**
-check. Build with the GitHub Pages Jekyll stack and verify generated URLs,
-anchors, affected examples, and browser interactions under `/dense-mem/`.
-Verify the documented implementation references and rerun the site checks for
-the final PR head. Keep one explanation per subject and reuse shared data in
-the animations.
+Use the `gh-pages` contributor README and **Documentation site** check in
+`docs-check.yml`. It validates the structured source and runs `tests/contracts.py`
+against the application checkout pinned by `lesson_source_revision`; it does not
+build Jekyll. Verify source references, examples, and affected routes for the
+final PR head. Keep one explanation per subject and reuse shared data.
 
-GitHub Pages publishes from **Settings → Pages → Deploy from a branch →
-`gh-pages` → `/ (root)`**. After a site merge, verify that the **Pages build
-and deployment** workflow succeeded for that `gh-pages` commit, then open the
-published routes and deep links. For a failure, inspect the run for the source
-commit and build or deployment error, fix the source through a documentation
-PR, and verify its resulting deployment. A PR check proves a candidate build.
-The post-merge run and rendered site establish publication.
-When an application PR replaces existing documentation links, publish and
-verify the new destinations before merging that application PR.
+`content.markhuang.ai` pulls `gh-pages` every 30 minutes. After a site merge,
+wait for that sync or, when authorized, run:
+
+```bash
+gh workflow run sync-docs.yml --repo markhuangai/content.markhuang.ai -f project=dense-mem
+```
+
+1. Read `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json`. Verify that
+   `repo` is `markhuangai/dense-mem`, `branch` is `gh-pages`, and `commitSha`
+   is a full commit SHA. Fetch `origin/gh-pages` and verify that the receipt SHA
+   resolves to a commit in that branch's history.
+2. Record the site's merge SHA and the receipt SHA. If they match, verify
+   exact-commit publication. If they differ, run
+   `git merge-base --is-ancestor "$merged_sha" "$published_sha"` with those
+   full SHAs. Exit 0 means the receipt names a descendant. Inspect the changes
+   from the merge through that descendant in the affected source paths to
+   determine what it still includes. If ancestry fails or either SHA is
+   unresolved, report publication as unverified and inspect the sync.
+3. Open the affected routes, heading links and walkthrough steps on the live
+   site. Check the expected content and anchors. Read the receipt again and
+   repeat the comparison and live checks if its SHA changed. Record **exact
+   commit published** or **content verified at descendant `<SHA>`** when those
+   checks pass. If the descendant and the live site show a later edit or
+   revert that removed the expected change, record **superseded at `<SHA>`**
+   and identify the affected content. Report incomplete or mismatched evidence
+   as **unverified** with the failing checks.
+
+For failures, inspect the sync run and source commit. Fix source errors
+through a documentation PR. Contact the `content.markhuang.ai` service owner
+for service or authorization failures. Verify the resulting sync.
+Publish and verify new destinations before merging a PR that replaces links.
+GitHub Pages is retired; the repository owner disables it after cutover.
 
 ## Publish a prerelease image
 
@@ -58,7 +90,7 @@ gh workflow run publish-image.yml --repo markhuangai/dense-mem --ref main \
 Production publishes the version tag. Demo publishes the same version with a
 `demo-` prefix. The second command replaces the former demo image workflow.
 
-For validation and staging procedures, see [Development And Testing](https://markhuangai.github.io/dense-mem/Development-And-Testing/) and the [Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/).
+For validation and staging procedures, see [Development And Testing](https://markhuang.ai/docs/dense-mem/guides/development-and-testing) and the [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
 
 ## Clean PR preview images
 

@@ -110,7 +110,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
 	migrator := storagepostgres.NewMigratorWithDB(f.native.DB)
-	const validationVersion int64 = 20261129020003
+	const validationVersion int64 = 20261201010001
 	const forwardRecoveryVersion int64 = 20261128010001
 	require.Equal(t, validationVersion, seed.SchemaVersion)
 	// Each reversible migration above the operation-log filter projections,
@@ -160,6 +160,48 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 		require.Zero(t, exitCode, capture.ProtectError(fmt.Errorf("%s: %s", arguments[0], details)))
 		return string(details)
 	}
+	runPostgres("pg_dump", "--file=/tmp/upgrade-backup.dump", "--format=custom", "--no-owner", "--no-privileges")
+	backupEntries := strings.Split(runPostgres("pg_restore", "--list", "/tmp/upgrade-backup.dump"), "\n")
+	backupSpaces := 0
+	for index, entry := range backupEntries {
+		if strings.Contains(entry, " TABLE DATA public memory_spaces ") {
+			backupEntries[index] = ";" + entry
+			backupSpaces++
+		}
+	}
+	require.Equal(t, 1, backupSpaces)
+	require.NoError(t, client.CopyToContainer(ctx, []byte(strings.Join(backupEntries, "\n")), "/tmp/upgrade-backup.list", 0600))
+	rehearsalTarget := "upgrade_rehearsal_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = f.native.DB.ExecContext(ctx, `CREATE DATABASE "`+rehearsalTarget+`" TEMPLATE template0`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, dropErr := f.native.DB.Exec(`DROP DATABASE "` + rehearsalTarget + `" WITH (FORCE)`)
+		require.NoError(t, dropErr)
+	})
+	rehearsalCommand := []string{"pg_restore", "--dbname", rehearsalTarget, "--no-owner", "--no-privileges", "--exit-on-error", "--jobs=2"}
+	runPostgres(append(append([]string{}, rehearsalCommand...), "--section=pre-data", "--clean", "--if-exists", "/tmp/upgrade-backup.dump")...)
+	runPostgres(append(append([]string{}, rehearsalCommand...), "--data-only", "--schema=public", "--table=memory_spaces", "/tmp/upgrade-backup.dump")...)
+	runPostgres(append(append([]string{}, rehearsalCommand...), "--section=data", "--section=post-data", "--use-list=/tmp/upgrade-backup.list", "/tmp/upgrade-backup.dump")...)
+	rehearsalConfig := config.Copy()
+	rehearsalConfig.Database = rehearsalTarget
+	rehearsalDB := stdlib.OpenDB(*rehearsalConfig)
+	t.Cleanup(func() { require.NoError(t, rehearsalDB.Close()) })
+	var backupLogCount, backupEvidenceCount int
+	require.NoError(t, rehearsalDB.QueryRowContext(ctx, "SELECT count(*) FROM operation_logs WHERE message=$1", "seed-provider-credential-canary-782").Scan(&backupLogCount))
+	require.Equal(t, 1, backupLogCount)
+	require.NoError(t, rehearsalDB.QueryRowContext(ctx, "SELECT count(*) FROM evidence_fragments").Scan(&backupEvidenceCount))
+	require.Positive(t, backupEvidenceCount)
+	require.NoError(t, storagepostgres.NewMigratorWithDB(rehearsalDB).RunUp(ctx))
+	require.NoError(t, storagepostgres.ValidateStartupMigrationState(ctx, rehearsalDB, storagepostgres.MigrationsDir()))
+	var migratedLogCount int
+	require.NoError(t, rehearsalDB.QueryRowContext(ctx, "SELECT count(*) FROM operation_logs WHERE message=$1", "seed-provider-credential-canary-782").Scan(&migratedLogCount))
+	require.Equal(t, backupLogCount, migratedLogCount)
+	var securedSessions, correlationIndex bool
+	require.NoError(t, rehearsalDB.QueryRowContext(ctx, `SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.control_token_sessions'::regclass`).Scan(&securedSessions))
+	require.True(t, securedSessions)
+	require.NoError(t, rehearsalDB.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index WHERE indexrelid='public.operation_logs_correlation_timestamp_idx'::regclass`).Scan(&correlationIndex))
+	require.True(t, correlationIndex)
+
 	runPostgres("pg_dump", "--file=/tmp/seed.dump", "--format=custom", "--no-owner", "--no-privileges", "--exclude-table-data=public.operation_logs", "--exclude-table-data=public.remember_attempt_diagnostics", "--exclude-table-data=public.remember_invocation_diagnostics", "--exclude-table-data=public.remember_failure_artifacts")
 	dump, err := client.CopyFileFromContainer(ctx, "/tmp/seed.dump")
 	require.NoError(t, err)

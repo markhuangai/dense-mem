@@ -15,7 +15,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	traceapp "github.com/markhuangai/dense-mem/internal/trace"
@@ -49,6 +48,10 @@ func ActionableErrorData(ctx context.Context, tool string, err error) map[string
 		err = errors.New("unknown tool failure")
 	}
 	switch {
+	case errors.Is(err, recallcontract.ErrInventoryInvalidInput):
+		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Evidence inventory request is invalid.", actionCorrectInput, "Choose private or team_shared, a page_size from 1 to 50, and a canonical nonzero UUID cursor when continuing."
+	case errors.Is(err, recallcontract.ErrInventoryAccessDenied):
+		code, reasonCode, message, nextAction, remediation = domain.ErrorUnauthorizedScope, "authorization_required", "The requested memory space is unavailable.", actionAuthorization, "Authenticate with read access to the requested memory space."
 	case errors.Is(err, recallcontract.ErrInvalidInput):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Recall request contains invalid query or topic parameters.", actionCorrectInput, "Use a query or 1 to 10 unique topic UUIDs and a topic_limit between 0 and 10."
 	case errors.Is(err, recallcontract.ErrTopicUnavailable):
@@ -65,7 +68,7 @@ func ActionableErrorData(ctx context.Context, tool string, err error) map[string
 		code, reasonCode, message, retryable, nextAction, remediation = domain.ErrorProviderUnavailable, "request_timeout", "The "+tool+" operation exceeded its bounded deadline.", true, actionRetrySameRequest, actionableTimeoutRemediation(tool)
 	case errors.Is(err, ErrToolUnavailable):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorDegraded, "tool_unavailable", "The "+tool+" operation is not available on this server.", actionContactOperator, "Contact an operator to enable the required server capability, then retry."
-	case errors.Is(err, rememberapp.ErrRememberAuthContext), errors.Is(err, lifecycle.ErrLifecycleAuthContext), errors.Is(err, traceapp.ErrTraceAuthContext), errors.Is(err, memorypack.ErrMemoryPackAuthContext):
+	case errors.Is(err, rememberapp.ErrRememberAuthContext), errors.Is(err, lifecycle.ErrLifecycleAuthContext), errors.Is(err, traceapp.ErrTraceAuthContext):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorUnauthorizedScope, "authenticated_context_required", "Dense-Mem could not authorize the "+tool+" operation.", actionAuthorization, "Authenticate with a credential that has access to this tool and retry."
 	case errors.Is(err, tracecontract.ErrEvidenceNotFound), errors.Is(err, traceapp.ErrTraceEvidenceNotFound):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "reference_not_found", "The reference supplied to "+tool+" was not found or is no longer available.", actionRefreshState, "Refresh authorized state, then retry with a current reference."
@@ -258,7 +261,7 @@ func actionableToolRequiresIdempotency(tool string) bool {
 
 func actionableToolIsRead(tool string) bool {
 	switch strings.TrimSpace(tool) {
-	case ToolRecallMemory, ToolTraceMemory, ToolExportMemoryPack:
+	case ToolRecallMemory, ToolTraceMemory, ToolListEvidence:
 		return true
 	default:
 		return false

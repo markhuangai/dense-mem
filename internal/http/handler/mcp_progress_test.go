@@ -209,7 +209,7 @@ func TestMCPHandlerProgressIsRequestLocalAcrossTools(t *testing.T) {
 		}()
 	}
 	workers.Wait()
-	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
+	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
 		response := progressHTTPCall(t, server.URL, "2025-11-25", "text/event-stream", "9007199254740993", name, "1")
 		frames := decodeProgressFrames(t, response.Body)
 		require.NoError(t, response.Body.Close())
@@ -264,7 +264,7 @@ func TestMCPHandlerRememberProgressUsesProtectedLeveledLogging(t *testing.T) {
 }
 
 func TestMCPHandlerToolProgressStalledReaderIsBounded(t *testing.T) {
-	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
+	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
 		t.Run(name, func(t *testing.T) {
 			done := make(chan struct{})
 			server := newProgressHTTPServer(t, nil, func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
@@ -351,9 +351,18 @@ func (progressFeedbackConfig) RecallFeedbackRuntimeConfig(context.Context) (doma
 func newProgressHTTPServer(t *testing.T, logger *observability.Logger, invoke registry.ToolInvoker, wrappers ...func(http.Handler) http.Handler) *progressHTTPServer {
 	t.Helper()
 	reg := registry.New()
-	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "export_memory_pack", "submit_recall_session_feedback"} {
-		require.NoError(t, reg.Register(registry.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Invoke: invoke,
-			Available: func(context.Context) bool { return true }}))
+	for _, name := range []string{"list_evidence", "remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
+		tool := registry.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Invoke: invoke,
+			Available: func(context.Context) bool { return true }}
+		if name == registry.ToolListEvidence {
+			for _, contract := range registry.ContractTools() {
+				if contract.Name == name {
+					tool = contract
+					tool.Invoke = invoke
+				}
+			}
+		}
+		require.NoError(t, reg.Register(tool))
 	}
 	limiter := inmem.NewInMemoryConcurrencyLimiter(3, time.Hour)
 	lifecycle := sse.NewStreamLifecycle(limiter)
@@ -433,8 +442,14 @@ func progressRequest(t *testing.T, url, version, accept, token, name, id string)
 	if token != "" {
 		meta["progressToken"] = json.RawMessage(token)
 	}
+	arguments := map[string]any{"count": json.RawMessage(id)}
+	if name == registry.ToolListEvidence {
+		arguments = map[string]any{
+			"space": "team_shared", "page_size": 1, "cursor": "11111111-1111-1111-1111-111111111111",
+		}
+	}
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": "tools/call",
-		"params": map[string]any{"name": name, "arguments": map[string]any{"count": json.RawMessage(id)}, "_meta": meta}})
+		"params": map[string]any{"name": name, "arguments": arguments, "_meta": meta}})
 	require.NoError(t, err)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(body))
 	require.NoError(t, err)

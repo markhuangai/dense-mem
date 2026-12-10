@@ -546,7 +546,7 @@ func oauthBasePath(baseURL string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSuffix(parsed.Path, "/")
+	return strings.TrimSuffix(parsed.EscapedPath(), "/")
 }
 
 // oauthRedirectWithParams appends response parameters to a verified redirect
@@ -1301,9 +1301,6 @@ func (s *OAuthASService) ListGrants(ctx context.Context, teamID *uuid.UUID, limi
 	if offset < 0 {
 		offset = 0
 	}
-	if teamID != nil && *teamID == uuid.Nil {
-		teamID = nil
-	}
 	grants, total, err := s.store.ListActiveGrants(ctx, teamID, limit, offset, s.now())
 	if err != nil {
 		return nil, 0, fmt.Errorf("list oauth grants: %w", err)
@@ -1472,6 +1469,7 @@ func (s *OAuthASService) Prune(ctx context.Context) (domain.OAuthPruneResult, er
 		observability.LogAttr{Key: "refresh_tokens", Value: result.RefreshTokens},
 		observability.LogAttr{Key: "grants", Value: result.Grants},
 		observability.LogAttr{Key: "clients", Value: result.Clients},
+		observability.LogAttr{Key: "clients_retained_for_history", Value: result.ClientsRetainedForHistory},
 		oauthDurationAttr(started))
 	return result, nil
 }

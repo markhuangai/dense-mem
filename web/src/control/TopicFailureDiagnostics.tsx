@@ -73,7 +73,7 @@ export function TopicFailureDiagnostics({ api, runId }: { api: ControlApi; runId
       const rows: OperationLog[] = [];
       while (rows.length < count) {
         const retained = failure.message === "ontology_failure_capture";
-        const page = await api.listOperationLogs({ event: retained ? "ontology_failure_payload" : "topic_failure_payload", team_id: failure.team_id, reference_type: retained ? "ontology_run" : "topic_run", reference_id: runId, attempt_id: captureID, limit: 100, offset: rows.length, direction: "asc" });
+        const page = await api.listOperationLogs({ event: retained ? "ontology_failure_payload" : "topic_failure_payload", team_id: failure.team_id, reference_type: retained ? "ontology_run" : "topic_run", reference_id: runId, attempt_id: captureID, limit: 500, offset: rows.length, direction: "asc" });
         if (current !== sequence.current) return;
         if (page.pagination.total !== count || page.data.length === 0) throw new Error("The capture is incomplete or expired; complete bodies are unavailable.");
         rows.push(...page.data);

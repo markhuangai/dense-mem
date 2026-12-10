@@ -300,6 +300,22 @@ func (r *oauthASRepository) RedeemAuthorizationCode(ctx context.Context, codeHas
 			return err
 		}
 		subject := code.Subject
+		if subject.SSOProviderID != nil {
+			// FOR SHARE conflicts with a provider disable's row update, which the
+			// foreign key's FOR KEY SHARE does not: a concurrent disable either is
+			// seen here or waits for this grant and then revokes it.
+			var providerID string
+			if err := tx.Raw(`
+				SELECT id::text FROM sso_providers
+				WHERE id = $1 AND enabled = true AND retired_at IS NULL
+				FOR SHARE
+			`, *subject.SSOProviderID).Row().Scan(&providerID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return oauthOutcome{domain.ErrOAuthSSOProviderDisabled}
+				}
+				return err
+			}
+		}
 		if err := tx.Exec(`
 			INSERT INTO oauth_grants (
 				id, client_id, auth_source, team_id, identity_id, membership_id, owner_id, credential_id,
@@ -668,10 +684,19 @@ func (r *oauthASRepository) TouchGrantsLastUsed(ctx context.Context, updates []d
 	return nil
 }
 
+// oauthPrunableClientAge matches clients old enough to prune: unused or idle
+// DCR clients and CIMD clients whose cached metadata expired.
+const oauthPrunableClientAge = `
+	(c.registration_kind = 'dcr' AND c.last_used_at IS NULL AND c.created_at < $2)
+	OR (c.registration_kind = 'dcr' AND c.last_used_at < $3)
+	OR (c.registration_kind = 'cimd' AND c.metadata_expires_at < $1)`
+
 // Prune removes expired pending state and inactive history. A client is kept
-// while it has an active grant or an in-flight request or code.
+// while any grant row references it, so its retained grant history is never
+// cascaded away early, or while it has an in-flight request or code.
 func (r *oauthASRepository) Prune(ctx context.Context, now time.Time) (domain.OAuthPruneResult, error) {
 	var result domain.OAuthPruneResult
+	clientAgeArgs := []any{now, now.Add(-oauthUnusedDCRClientAge), now.Add(-oauthIdleDCRClientAge)}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		steps := []struct {
 			count *int64
@@ -685,16 +710,11 @@ func (r *oauthASRepository) Prune(ctx context.Context, now time.Time) (domain.OA
 			{&result.Grants, `DELETE FROM oauth_grants WHERE revoked_at < $1 OR expires_at < $1`, []any{now.Add(-oauthInactiveGrantRetention)}},
 			{&result.Clients, `
 				DELETE FROM oauth_clients AS c
-				WHERE NOT EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id AND g.revoked_at IS NULL AND g.expires_at > $1)
+				WHERE NOT EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id)
 				  AND NOT EXISTS (SELECT 1 FROM oauth_auth_requests AS a WHERE a.client_id = c.client_id)
 				  AND NOT EXISTS (SELECT 1 FROM oauth_authorization_codes AS k WHERE k.client_id = c.client_id)
-				  AND (
-					(c.registration_kind = 'dcr' AND c.last_used_at IS NULL AND c.created_at < $2
-					    AND NOT EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id))
-					OR (c.registration_kind = 'dcr' AND c.last_used_at < $3)
-					OR (c.registration_kind = 'cimd' AND c.metadata_expires_at < $1)
-				  )
-			`, []any{now, now.Add(-oauthUnusedDCRClientAge), now.Add(-oauthIdleDCRClientAge)}},
+				  AND (` + oauthPrunableClientAge + `)
+			`, clientAgeArgs},
 		}
 		for _, step := range steps {
 			res := tx.Exec(step.query, step.args...)
@@ -703,7 +723,16 @@ func (r *oauthASRepository) Prune(ctx context.Context, now time.Time) (domain.OA
 			}
 			*step.count = res.RowsAffected
 		}
-		return nil
+		// Counted after the deletes, so expired codes and history removed in
+		// this pass no longer hold a client.
+		return tx.Raw(`
+			SELECT count(*) FROM oauth_clients AS c
+			WHERE EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id)
+			  AND NOT EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id AND g.revoked_at IS NULL AND g.expires_at > $1)
+			  AND NOT EXISTS (SELECT 1 FROM oauth_auth_requests AS a WHERE a.client_id = c.client_id)
+			  AND NOT EXISTS (SELECT 1 FROM oauth_authorization_codes AS k WHERE k.client_id = c.client_id)
+			  AND (`+oauthPrunableClientAge+`)
+		`, clientAgeArgs...).Row().Scan(&result.ClientsRetainedForHistory)
 	})
 	if err != nil {
 		return domain.OAuthPruneResult{}, oauthStoreError("prune oauth authorization server state", err)

@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import warnings
+from hashlib import sha256
+from time import monotonic
 from uuid import uuid4
 
 from e2e import example, rejected, wait_for_embedding
@@ -29,6 +31,7 @@ from densemem import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
     DenseMemClient,
+    DenseMemError,
     DenseMemTimeoutError,
 )
 from densemem.langchain import DenseMemRecallWarning, DenseMemRetriever
@@ -52,13 +55,241 @@ class Callbacks(BaseCallbackHandler):
         self.events.append("error")
 
 
-async def remember(token, space):
+def retryable_embedding_timeout(receipt, request):
+    if not isinstance(receipt, dict) or not all(
+        receipt.get(field) == value
+        for field, value in {
+            "contract_version": "dense-mem.v2.8.0",
+            "submission_kind": "remember",
+            "processing_state": "failed",
+            "search_state": "not_required",
+            "space_kind": request["target_space"],
+        }.items()
+    ):
+        return False
+    for field in ("submission_id", "correlation_id"):
+        if not isinstance(receipt.get(field), str) or not receipt[field]:
+            return False
+    items = receipt.get("evidence")
+    if not isinstance(items, list) or len(items) != len(request["evidence"]):
+        return False
+    for index, item in enumerate(items):
+        if (
+            not isinstance(item, dict)
+            or type(item.get("evidence_index")) is not int
+            or item["evidence_index"] != index
+            or item.get("disposition") != "not_stored"
+            or item.get("search_state") != "not_required"
+            or item.get("evidence_id")
+            or item.get("occurrence_id")
+            or item.get("superseded_evidence_ids") != []
+        ):
+            return False
+    errors = receipt.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return False
+    for error in errors:
+        if not isinstance(error, dict):
+            return False
+        details = error.get("details")
+        if (
+            error.get("code") != "request_timeout"
+            or error.get("retryable") is not True
+            or error.get("next_action") != "retry_same_request"
+            or not isinstance(error.get("message"), str)
+            or not error["message"]
+            or not isinstance(error.get("remediation"), str)
+            or not error["remediation"]
+            or not isinstance(details, dict)
+            or details.get("component") != "remember.embedding"
+            or details.get("server_owned") is not True
+        ):
+            return False
+    return True
+
+
+async def remember_attempt_timing():
+    try:
+        async with asyncio.timeout(2):
+            state = await provider_health()
+        return state["embedding_calls"], state["embedding_timing"]
+    except Exception:
+        return None, None
+
+
+def log_remember_attempt(request_hash, attempt, started, outcome, receipt, timing, level):
+    receipt = receipt or {}
+    record = {
+        "event": "langchain_remember_attempt",
+        "level": level,
+        "run_id": os.environ["DENSE_MEM_E2E_RUN_ID"],
+        "source_revision": os.environ["DENSE_MEM_E2E_COMMIT_SHA"],
+        "scenario": "langchain_retriever",
+        "request_hash": request_hash,
+        "attempt": attempt,
+        "elapsed_ms": round((monotonic() - started) * 1000),
+        "outcome": outcome,
+        "correlation_id": receipt.get("correlation_id"),
+        "submission_id": receipt.get("submission_id"),
+        "space_kind": receipt.get("space_kind"),
+        "processing_state": receipt.get("processing_state"),
+        "errors": receipt.get("errors"),
+        "fixture_timing": timing,
+    }
+    encoded = json.dumps(record)
+    assert all(secret not in encoded for secret in SECRETS), "credential in Remember diagnostic"
+    print(encoded, flush=True)
+
+
+async def remember(token, space, *, fault=None, attempted=None):
     request = example("remember").make_request(str(uuid4()))
     request["target_space"] = space
-    result = await DenseMemClient(ENDPOINT, token=token).remember(request)
-    assert result["processing_state"] == "completed" and result["space_kind"] == space
-    assert all(item["disposition"] == "stored" for item in result["evidence"])
-    return result["evidence"][0]["evidence_id"]
+    if fault:
+        request["evidence"][0]["content"] = (
+            f"LangChain controlled Remember {request['idempotency_key']}. [fixture-fault:{fault}]"
+        )
+    frozen = json.dumps(request)
+    request_hash = sha256(frozen.encode()).hexdigest()
+    client = DenseMemClient(ENDPOINT, token=token)
+    for attempt in (1, 2):
+        before, _ = await remember_attempt_timing()
+        started = monotonic()
+        try:
+            result = await client.remember(json.loads(frozen))
+        except DenseMemCancelledError:
+            timing = {"state": "interrupted"}
+            if attempted is not None:
+                attempted.append((None, timing))
+            log_remember_attempt(request_hash, attempt, started, "cancelled", None, timing, "WARN")
+            raise
+        except DenseMemError as error:
+            retry = (
+                attempt == 1
+                and isinstance(error, DenseMemTimeoutError)
+                and retryable_embedding_timeout(error.result, request)
+            )
+            timing = await captured_remember_timing(before)
+            if attempted is not None:
+                attempted.append((error.result, timing))
+            log_remember_attempt(
+                request_hash, attempt, started, "retry" if retry else "failed",
+                error.result, timing, "WARN" if retry else "ERROR",
+            )
+            if not retry:
+                raise
+            await asyncio.sleep(0.5)
+        else:
+            timing = await captured_remember_timing(before)
+            if attempted is not None:
+                attempted.append((result, timing))
+            log_remember_attempt(
+                request_hash, attempt, started, "completed", result, timing, "INFO"
+            )
+            assert result["processing_state"] == "completed" and result["space_kind"] == space
+            assert all(item["disposition"] == "stored" for item in result["evidence"])
+            return result["evidence"][0]["evidence_id"]
+
+
+async def captured_remember_timing(before):
+    after, timing = await remember_attempt_timing()
+    if before is None or after is None or timing is None:
+        return {"state": "unavailable", "reason": "health_read_failed"}
+    if after == before:
+        return {"state": "unavailable", "reason": "no_fixture_calls", "calls": 0}
+    events = [event for event in timing["events"] if before < event["sequence"] <= after]
+    # The deadline receipt can arrive before the fixture observes the connection close.
+    try:
+        async with asyncio.timeout(2):
+            while len(events) < after - before:
+                await asyncio.sleep(0.05)
+                _, updated = await remember_attempt_timing()
+                if updated is not None:
+                    timing = updated
+                    events = [
+                        event for event in timing["events"] if before < event["sequence"] <= after
+                    ]
+    except TimeoutError:
+        pass
+    missing = after - before - len(events)
+    return {
+        "state": "partial" if missing else "captured",
+        "calls": after - before,
+        "missing": missing,
+        "ring_dropped": timing["dropped"],
+        "events": events,
+    }
+
+
+async def setup_embedding_controls(oauth_token):
+    recovered = []
+    evidence_id = await remember(
+        oauth_token, "private", fault="embedding-once-timeout", attempted=recovered
+    )
+    assert len(recovered) == 2
+    (failure, stalled), (success, forwarded) = recovered
+    assert failure["processing_state"] == "failed" and success["processing_state"] == "completed"
+    assert success["evidence"][0]["evidence_id"] == evidence_id
+    assert stalled["state"] == "captured"
+    assert any(
+        event["phase"] == "fixture_delay" and event["client_closed"] for event in stalled["events"]
+    )
+    assert forwarded["state"] == "captured"
+    assert any(
+        event["event"] == "upstream_completed" and event["status"] == 200
+        for event in forwarded["events"]
+    )
+
+    exhausted = []
+    await rejected(
+        remember(oauth_token, "private", fault="embedding-timeout", attempted=exhausted),
+        DenseMemTimeoutError,
+    )
+    assert len(exhausted) == 2
+    assert all(receipt["processing_state"] == "failed" for receipt, _ in exhausted)
+    assert all(timing["state"] == "captured" and any(
+        event["phase"] == "fixture_delay" and event["client_closed"] for event in timing["events"]
+    ) for _, timing in exhausted)
+
+    cancelled = []
+    before = (await provider_health())["embedding_calls"]
+    pending = asyncio.create_task(
+        remember(oauth_token, "private", fault="embedding-timeout", attempted=cancelled)
+    )
+    await wait_for_embedding(before)
+    pending.cancel()
+    await rejected(pending, DenseMemCancelledError)
+    assert cancelled == [(None, {"state": "interrupted"})]
+    # The SDK can return before the server closes the admitted provider call.
+    async with asyncio.timeout(15):
+        while True:
+            timing = (await provider_health())["embedding_timing"]
+            if any(
+                event["sequence"] == before + 1 and event.get("client_closed")
+                for event in timing["events"]
+            ):
+                break
+            await asyncio.sleep(0.1)
+    return failure["correlation_id"]
+
+
+def verify_recovered_timeout_logs(server_logs, correlation_id):
+    for line in server_logs.splitlines():
+        if correlation_id not in line or "remember_phase_completed" not in line:
+            continue
+        entry = json.loads(line[line.index("{"):])
+        if (
+            entry.get("correlation_id") == correlation_id
+            and entry.get("phase") == "duplicate_embedding"
+        ):
+            assert entry["outcome"] == "cancelled"
+            assert entry["team_id"] == TEAM and entry["owner_profile_id"]
+            fields = ("level", "msg", "team_id", "owner_profile_id", "attempt_id",
+                      "correlation_id", "duration_ms", "phase", "outcome")
+            projected = json.dumps({key: entry[key] for key in fields})
+            assert all(secret not in projected for secret in SECRETS)
+            print(projected, flush=True)
+            return
+    raise AssertionError("server console omitted the controlled duplicate-embedding timeout")
 
 
 def semantic_snapshot():
@@ -269,9 +500,12 @@ async def main():
         batches[0][0].metadata["densemem"]["recall_id"]
         != batches[1][0].metadata["densemem"]["recall_id"]
     )
-    await faults(token_a, team_c, {private_a, shared_a})
     assert semantic_snapshot() == baseline, "retrieval changed canonical knowledge"
-    assert_no_credentials_in_logs()
+    correlation_id = await setup_embedding_controls(oauth_token)
+    baseline = semantic_snapshot()
+    await faults(token_a, team_c, {private_a, shared_a})
+    assert semantic_snapshot() == baseline, "retrieval faults changed canonical knowledge"
+    verify_recovered_timeout_logs(assert_no_credentials_in_logs(), correlation_id)
     receipt = {
         "status": "ok",
         "scenario": "langchain_retriever",
@@ -290,6 +524,7 @@ async def main():
         "empty_degradation_warning": True,
         "canonical_knowledge_unchanged": True,
         "credential_redaction": True,
+        "setup_embedding_timeout_recovery_and_exhaustion": True,
     }
     write_result(receipt)
     print(json.dumps(receipt))

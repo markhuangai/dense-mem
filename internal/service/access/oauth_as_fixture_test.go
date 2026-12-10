@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -55,6 +56,11 @@ type fakeOAuthASStore struct {
 	touched  []domain.OAuthGrantActivity
 	touchErr error
 	cimdUps  int
+	// redeemInsertErr fails the inserting redeem pass after validation, as a
+	// provider disabled between the live check and the grant insert does.
+	redeemInsertErr error
+	// pruneRetained is reported as ClientsRetainedForHistory by Prune.
+	pruneRetained int64
 }
 
 func newFakeOAuthASStore() *fakeOAuthASStore {
@@ -251,6 +257,9 @@ func (s *fakeOAuthASStore) RedeemAuthorizationCode(_ context.Context, codeHash s
 	}
 	if err := requireCompleteOAuthTokenIssue(issue, true); err != nil {
 		return nil, err
+	}
+	if s.redeemInsertErr != nil {
+		return nil, s.redeemInsertErr
 	}
 	grant := &domain.OAuthGrant{
 		ID:        issue.GrantID,
@@ -465,6 +474,7 @@ func (s *fakeOAuthASStore) Prune(_ context.Context, now time.Time) (domain.OAuth
 			result.Codes++
 		}
 	}
+	result.ClientsRetainedForHistory = s.pruneRetained
 	return result, nil
 }
 
@@ -663,7 +673,7 @@ func newOAuthTestFixtureWithTransport(t *testing.T, transport http.RoundTripper)
 	})
 	f.redirectURI = "http://127.0.0.1:43123/callback"
 	f.verifier = strings.Repeat("v", 20) + "-._~" + strings.Repeat("A", 30)
-	f.challenge = pkceChallenge(f.verifier)
+	f.challenge = oauth2.S256ChallengeFromVerifier(f.verifier)
 	f.secretsShown = []string{f.keyA, f.keyB, f.ssoSession, f.ssoCSRF, f.verifier}
 	return f
 }

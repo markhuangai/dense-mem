@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthAuthorizePage } from "./OAuthAuthorizePage";
 import { OAUTH_DENIAL_MESSAGE, OAuthConsentApi, oauthAuthorizeBasePath, oauthSSOStartUrl } from "./api";
 import { jsonResponse } from "./App.test-helpers";
+import oauthBasePaths from "./oauth-base-paths.json";
 
 const REQUEST_ID = "req-123";
 const CSRF = "oauth-csrf-1";
@@ -334,6 +335,23 @@ describe("OAuthAuthorizePage SSO consent", () => {
     expect(headerOf(approveInit, "X-Dense-Mem-CSRF")).toBe("sso-csrf-value");
   });
 
+  it("keeps loading until the SSO check settles, so a signed-in user never sees the team-key form", async () => {
+    let finish!: (response: Response) => void;
+    const fetchMock = mockConsent({
+      [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),
+      [`GET ${base}/sso`]: () => new Promise<Response>((resolve) => { finish = resolve; }),
+    });
+    renderPage();
+
+    await waitFor(() => expect(callsTo(fetchMock, "GET", `${base}/sso`)).toHaveLength(1));
+    expect(screen.getByText("Loading authorization request")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Team key")).not.toBeInTheDocument();
+
+    finish(jsonResponse({ data: { ...ssoIdentity, teams: [ssoIdentity.teams[0]] } }));
+    expect(await screen.findByText(/Signed in as/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Team key")).not.toBeInTheDocument();
+  });
+
   it("switches between the signed-in SSO account and a team key", async () => {
     mockConsent({
       [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),
@@ -421,6 +439,15 @@ describe("OAuth consent client helpers", () => {
     ["/ui/", null],
   ])("derives the base path of %s", (pathname, expected) => {
     expect(oauthAuthorizeBasePath(pathname)).toBe(expected);
+  });
+
+  // The Go settings test reads the same fixture, so both path rules stay equal.
+  it.each(oauthBasePaths.accepted)("admits configured base path %s", (basePath) => {
+    expect(oauthAuthorizeBasePath(`${basePath}/ui/oauth/authorize`)).toBe(basePath);
+  });
+
+  it.each(oauthBasePaths.rejected)("rejects base path %s", (basePath) => {
+    expect(oauthAuthorizeBasePath(`${basePath}/ui/oauth/authorize`)).toBeNull();
   });
 
   it("encodes request and provider identifiers", async () => {

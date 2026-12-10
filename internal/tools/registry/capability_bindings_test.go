@@ -23,17 +23,14 @@ func TestCapabilityFacetBundleFeedsEveryContractTool(t *testing.T) {
 	recall := &stubRecallService{}
 	lifecycle := &stubLifecycleService{}
 	trace := &stubTraceContext{}
-	memoryPack := &exportOnlyMemoryPackStub{}
 	deps := Dependencies{
-		RememberBindings:   RememberBindings{Service: remember},
-		RecallBindings:     RecallBindings{Service: recall},
-		LifecycleBindings:  LifecycleBindings{Service: lifecycle},
-		TraceBindings:      TraceBindings{Service: trace},
-		MemoryPackBindings: MemoryPackBindings{Service: memoryPack},
+		RememberBindings:  RememberBindings{Service: remember},
+		RecallBindings:    RecallBindings{Service: recall},
+		LifecycleBindings: LifecycleBindings{Service: lifecycle},
+		TraceBindings:     TraceBindings{Service: trace},
 	}
 	if deps.RememberBindings.Service != remember || deps.RecallBindings.Service != recall ||
-		deps.LifecycleBindings.Service != lifecycle || deps.TraceBindings.Service != trace ||
-		deps.MemoryPackBindings.Service != memoryPack {
+		deps.LifecycleBindings.Service != lifecycle || deps.TraceBindings.Service != trace {
 		t.Fatal("capability bindings did not preserve their services")
 	}
 	reg, err := BuildActive(deps)

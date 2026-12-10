@@ -131,7 +131,6 @@ func TestContractCatalogMetadata(t *testing.T) {
 		ToolRetractEvidence,
 		ToolRecallMemory,
 		ToolTraceMemory,
-		ToolExportMemoryPack,
 	} {
 		if _, ok := seen[name]; !ok {
 			t.Fatalf("contract missing tool %s", name)
@@ -270,7 +269,6 @@ func TestCanonicalInputFieldNames(t *testing.T) {
 		{ToolRecallMemory, []string{"known_evidence_ids", "topic_ids", "topic_limit"}, nil, []string{"include_evidence", "use_communities"}},
 		{ToolTraceMemory, []string{"evidence_id", "include_transitions", "include_evidence_content", "max_events", "max_fragment_content_runes"}, nil, []string{"max_chars"}},
 		{ToolSubmitRecallSessionFeedback, []string{"recalls"}, nil, nil},
-		{ToolExportMemoryPack, []string{"evidence_ids"}, []string{"name", "evidence_ids"}, []string{"include_support"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {

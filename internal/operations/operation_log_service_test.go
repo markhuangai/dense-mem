@@ -190,6 +190,35 @@ func TestOperationLogServiceBatchesAndPropagatesErrors(t *testing.T) {
 	require.Nil(t, repo.prunedAt)
 }
 
+func TestOperationLogPersistedReadKeepsFlushFailureVisible(t *testing.T) {
+	ctx := context.Background()
+	repo := &operationLogRepoStub{}
+	service := NewOperationLogService(repo, nil)
+	require.NoError(t, service.WriteLog(ctx, observability.LogRecord{Severity: "INFO", Message: "saved"}))
+	require.NoError(t, service.Flush(ctx))
+	repo.appendErr = errors.New("writer unavailable")
+	require.NoError(t, service.WriteLog(ctx, observability.LogRecord{Severity: "ERROR", Message: "pending"}))
+	page, err := service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
+	require.NoError(t, err)
+	require.True(t, page.RecentEventsMayBeMissing)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "saved", page.Items[0].Message)
+	repo.listErr = errors.New("reader unavailable")
+	_, err = service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
+	require.ErrorContains(t, err, "reader unavailable")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = service.ListOperationLogs(cancelled, domain.OperationLogFilter{AllowPersisted: true})
+	require.Error(t, err)
+	repo.listErr = nil
+	repo.appendErr = nil
+	time.Sleep(operationLogRetryInterval)
+	page, err = service.ListOperationLogs(ctx, domain.OperationLogFilter{AllowPersisted: true})
+	require.NoError(t, err)
+	require.False(t, page.RecentEventsMayBeMissing)
+	require.Len(t, page.Items, 2)
+}
+
 func TestOperationLogServiceReportsQueueBackpressure(t *testing.T) {
 	ctx := context.Background()
 	svc := NewOperationLogService(&operationLogRepoStub{}, nil)

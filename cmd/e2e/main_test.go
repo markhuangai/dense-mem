@@ -327,11 +327,28 @@ func TestReconcileCaseRegistryAllowsHelperSourceWithoutTestDeclaration(t *testin
 	if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(source, []byte("//go:build integration\n\npackage fixture\n\nfunc helper() {}\n"), 0o600); err != nil {
+	contents := "//go:build integration\n\npackage fixture\n\n" +
+		"/*\nfunc TestComment() {}\n*/\n" +
+		"const raw = `\nfunc TestRawString() {}\n`\n" +
+		"type fixture struct{}\nfunc (fixture) TestMethod() {}\nfunc helper() {}\n"
+	if err := os.WriteFile(source, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileCaseRegistry(root, nil); err != nil {
 		t.Fatalf("reconcileCaseRegistry() error = %v, want helper source acceptance", err)
+	}
+}
+
+func TestReconcileCaseRegistryRejectsMalformedSource(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "fixture_integration_test.go")
+	contents := "//go:build integration\n\npackage fixture\n\nfunc TestBroken( {}\n"
+	if err := os.WriteFile(source, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := reconcileCaseRegistry(root, nil)
+	if err == nil || !strings.Contains(err.Error(), "fixture_integration_test.go:5:") {
+		t.Fatalf("reconcileCaseRegistry() = %v, want parse error with file and line", err)
 	}
 }
 
@@ -545,7 +562,7 @@ func TestDatabaseCaseFragmentsPreserveInventoryAndWave6Partition(t *testing.T) {
 	if capabilities["operations"] < 1 || capabilities["repository"] < 1 {
 		t.Fatalf("baseline capabilities lost: %+v", capabilities)
 	}
-	for _, capability := range []string{"access", "operations", "remember", "search", "lifecycle", "memorypack"} {
+	for _, capability := range []string{"access", "operations", "remember", "search", "lifecycle"} {
 		path := filepath.Join(root, "scripts", "e2e-db-cases", capability+".json")
 		contents, err := os.ReadFile(path)
 		if err != nil {
@@ -558,7 +575,7 @@ func TestDatabaseCaseFragmentsPreserveInventoryAndWave6Partition(t *testing.T) {
 		if fragment.Capability != capability {
 			t.Fatalf("fragment %s declares capability %q", capability, fragment.Capability)
 		}
-		reserved := capability == "lifecycle" || capability == "memorypack"
+		reserved := capability == "lifecycle"
 		if !reserved && len(fragment.Cases) == 0 {
 			t.Fatalf("wave 6 fragment %s is unexpectedly empty", capability)
 		}

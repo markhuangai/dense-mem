@@ -10,6 +10,7 @@ npm ci --prefix .lint
 npm ci --prefix web
 npm ci --prefix packages/mcp-proxy
 npm run --prefix .lint lint:lines
+npm run lint --prefix web
 bash scripts/test-shared-regressions.sh
 scripts/static-analysis.sh
 node --test tests/uat/staging_deployment.test.mjs

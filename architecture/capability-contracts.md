@@ -25,9 +25,8 @@ specific parts of the supported runtime behavior.
 - `internal/recall` owns Evidence candidate fusion, ranking, known-result
   suppression, current topic hints, and direct-topic follow-up. Its adapter
   scopes selection and counting before hydration and reauthorizes hydrated data.
-- `internal/trace` owns Evidence provenance and lifecycle budgets.
-  `internal/memorypack` owns bounded Evidence export, canonical hashes, and
-  omission reporting. Their adapters implement authorized repeatable reads.
+- `internal/trace` owns Evidence provenance and lifecycle budgets. Its adapter
+  implements authorized repeatable reads.
 - `internal/search` owns query and reconciliation orchestration, provider bounds,
   readiness, ranking, and error projection. Its adapter owns query reads,
   bootstrap, and index mechanics; Knowledge persists canonical projections.
@@ -53,9 +52,9 @@ or public capability ports without creating a second runtime authority.
   exclusions apply before selection and counts. Topic metadata remains current
   during temporal Evidence reads. Pause preserves eligible publications;
   disabling organization removes it from Recall.
-- Trace derives its space from the authorized Evidence target. Export retains
-  exact provenance and separately reports content omissions. Neither reconstructs
-  a factual graph or promotes retrieved context into submitted Evidence.
+- Trace derives its space from the authorized Evidence target. It never
+  reconstructs a factual graph or promotes retrieved context into submitted
+  Evidence.
 - Evaluation composition uses the same native Evidence contracts with separate
   build-profile discovery. Historical experimental captures are data artifacts;
   they do not register executable graph contracts.

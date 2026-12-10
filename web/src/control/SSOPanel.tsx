@@ -22,11 +22,15 @@ import {
   SSOProviderInput,
   Team,
 } from "../api";
-import { FieldRow, LoadingState, SectionHeading } from "../ui/components";
+import { FieldRow, LoadingState, SectionHeading, writeClipboardText } from "../ui/components";
 import { DirectoryAutomationPanel } from "./DirectoryAutomationPanel";
 import { formatDate, membershipGrantLabel, membershipRoleLabel, readError, shortId } from "./utils";
 
 const OAUTH_GRANT_PAGE_SIZE = 50;
+
+function lastOAuthGrantPageOffset(total: number): number {
+  return Math.max(0, Math.ceil(total / OAUTH_GRANT_PAGE_SIZE) - 1) * OAUTH_GRANT_PAGE_SIZE;
+}
 
 export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   const confirm = useConfirmation();
@@ -45,37 +49,13 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
 
   useUnsavedChanges(JSON.stringify(providerDraft) !== JSON.stringify(selectedProvider ? providerToInput(selectedProvider) : emptyProviderInput()) || JSON.stringify(mappingDraft) !== JSON.stringify(emptyMappingInput(mappingDraft.team_id)));
 
-  function selectProvider(providerId: string) {
-    if (providerId !== selectedProviderIdRef.current) setMappingDraft(emptyMappingInput(teams[0]?.id ?? ""));
-    selectedProviderIdRef.current = providerId;
-    mappingsRequestId.current += 1;
-    setMappings([]);
-    setSelectedProviderId(providerId);
-  }
-
-  async function loadProviders(nextSelectedId?: string) {
-    setLoading(true);
-    setError("");
-    try {
-      const items = await api.listSSOProviders();
-      setProviders(items);
-      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
-      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "");
-    } catch (err) {
-      setError(readError(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadMappings(providerId: string) {
+  const loadMappings = useCallback(async (providerId: string) => {
     const requestId = mappingsRequestId.current + 1;
     mappingsRequestId.current = requestId;
+    setMappings([]);
     if (!providerId) {
-      setMappings([]);
       return;
     }
-    setMappings([]);
     setError("");
     try {
       const items = await api.listSSOGroupMappings(providerId);
@@ -87,21 +67,41 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
         setError(readError(err));
       }
     }
-  }
+  }, [api]);
+
+  // Selecting another provider resets both drafts. keepDraft leaves the provider
+  // draft alone when the selection does not change, so deleting another
+  // provider keeps unsaved edits.
+  const selectProvider = useCallback((providerId: string, items: SSOProvider[], keepDraft = false) => {
+    const changed = providerId !== selectedProviderIdRef.current;
+    if (changed) setMappingDraft((current) => emptyMappingInput(current.team_id));
+    if (changed || !keepDraft) {
+      const provider = items.find((item) => item.id === providerId);
+      setProviderDraft(provider ? providerToInput(provider) : emptyProviderInput());
+    }
+    selectedProviderIdRef.current = providerId;
+    setSelectedProviderId(providerId);
+    void loadMappings(providerId);
+  }, [loadMappings]);
+
+  const loadProviders = useCallback(async (nextSelectedId = "", keepDraft = false) => {
+    setLoading(true);
+    setError("");
+    try {
+      const items = await api.listSSOProviders();
+      setProviders(items);
+      const selected = nextSelectedId || selectedProviderIdRef.current || items[0]?.id || "";
+      selectProvider(items.some((item) => item.id === selected) ? selected : items[0]?.id ?? "", items, keepDraft);
+    } catch (err) {
+      setError(readError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [api, selectProvider]);
 
   useEffect(() => {
     void loadProviders();
-  }, []);
-
-  useEffect(() => {
-    if (selectedProvider) {
-      setProviderDraft(providerToInput(selectedProvider));
-      void loadMappings(selectedProvider.id);
-    } else {
-      setProviderDraft(emptyProviderInput());
-      setMappings([]);
-    }
-  }, [selectedProviderId, providers]);
+  }, [loadProviders]);
 
   useEffect(() => {
     setMappingDraft((current) => ({ ...current, team_id: current.team_id || teams[0]?.id || "" }));
@@ -131,7 +131,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     setError("");
     try {
       await api.deleteSSOProvider(providerId);
-      await loadProviders("");
+      await loadProviders("", true);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -184,6 +184,8 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
     <Tabs value={activeTab} onValueChange={setActiveTab} className="panel-tabs">
       <SectionHeading title="Identity & access" subtitle={selectedProvider ? `Provider: ${selectedProvider.name}` : "Manage sign-in providers, group mappings, and directory provisioning."} />
       <TabsList aria-label="Identity and access sections"><TabsTrigger value="providers">Providers</TabsTrigger><TabsTrigger value="mappings">Mappings</TabsTrigger><TabsTrigger value="directory">Directory provisioning</TabsTrigger><TabsTrigger value="oauth">OAuth connections</TabsTrigger></TabsList>
+      {/* Shown above the tabs so provider and mapping errors stay visible on every tab. */}
+      {error && <div className="banner error" role="alert">{error}</div>}
       <TabsContent value="providers" forceMount hidden={activeTab !== "providers"}><section className="surface">
         <SectionHeading
           title="SSO providers"
@@ -196,10 +198,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
               <Button variant="outline"
                 className="ghost-button"
                 type="button"
-                onClick={() => void transition(() => {
-                  selectProvider("");
-                  setProviderDraft(emptyProviderInput());
-                })}
+                onClick={() => void transition(() => selectProvider("", providers))}
               >
                 <Plus size={16} aria-hidden="true" />
                 New
@@ -207,7 +206,6 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
             </div>
           )}
         />
-        {error && <div className="banner error" role="alert">{error}</div>}
         <div className="table-wrap sso-provider-table-wrap">
           <Table className="data-table">
             <TableHeader>
@@ -228,10 +226,11 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
                   <TableCell><span className={provider.enabled ? "status-pill neutral" : "status-pill warning"}>{provider.enabled ? "enabled" : "disabled"}</span></TableCell>
                   <TableCell className="actions-cell">
                     <div className="button-row">
-                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id))}>
+                      <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={`Edit ${provider.name}`} onClick={() => void transition(() => selectProvider(provider.id, providers))}>
                         <Pencil size={16} aria-hidden="true" />
                       </Button>
-                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void deleteProvider(provider.id)}>
+                      {/* Only deleting the selected provider discards its draft, so only that path asks first. */}
+                      <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Delete ${provider.name}`} onClick={() => void (provider.id === selectedProviderId ? transition(() => deleteProvider(provider.id)) : deleteProvider(provider.id))}>
                         <Trash2 size={16} aria-hidden="true" />
                       </Button>
                     </div>
@@ -241,6 +240,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
             </TableBody>
           </Table>
         </div>
+        {providerDraft.kind === "azure_ad" && <EntraSetup api={api} />}
         <SSOProviderForm key={selectedProviderId || "new"} draft={providerDraft} busy={loading} onChange={setProviderDraft} onSubmit={saveProvider} />
       </section></TabsContent>
 
@@ -248,6 +248,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
         <SectionHeading title="Group mappings" meta={mappings.length} />
         {selectedProvider ? (
           <>
+            {selectedProvider.kind === "azure_ad" && <p className="form-meta">Enter the Entra security group’s Object ID. Choose the team and role the group should receive, then add the enabled mapping.</p>}
             <SSOMappingForm teams={teams} draft={mappingDraft} busy={loading} onChange={setMappingDraft} onSubmit={saveMapping} />
             <SSOMappingTable mappings={mappings} onDelete={(mappingId) => void deleteMapping(mappingId)} />
           </>
@@ -266,11 +267,52 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   );
 }
 
+function EntraSetup({ api }: { api: ControlApi }) {
+  const [setup, setSetup] = useState<{ callback: string; portal: string } | null>(null);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const callbackInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void api.getSSOConfig().then((config) => {
+      if (!active) return;
+      const baseURL = config.items.find(({ key }) => key === "SSO_PUBLIC_BASE_URL")?.effective_value ?? "";
+      setSetup({ callback: config.user_portal_callback_url ?? "", portal: baseURL.replace(/\/$/, "") + "/ui" });
+    }).catch((err: unknown) => {
+      if (active) setError(readError(err));
+    });
+    return () => { active = false; };
+  }, [api]);
+
+  return <fieldset className="setting-group">
+    <legend>Set up Microsoft Entra sign-in</legend>
+    <ol>
+      <li>In the Microsoft Entra admin center, open <strong>App registrations</strong> and create a single-tenant app. Under <strong>Authentication</strong>, add a <strong>Web</strong> redirect URI.</li>
+      <li>Fill in the directory (tenant) ID and application (client) ID. Use <code>https://login.microsoftonline.com/&lt;tenant-id&gt;/v2.0</code> as the issuer. Create a client secret and set its value in the server environment. Enter the environment variable name in <strong>Client secret env</strong>.</li>
+      <li>Under <strong>Token configuration</strong>, add a <strong>Security groups</strong> claim to the ID token using group Object IDs. Keep <code>groups</code> in <strong>Group claims</strong>. Save the provider and add an enabled mapping under <strong>Mappings</strong>.</li>
+      <li>Open the {setup?.callback ? <a href={setup.portal} target="_blank" rel="noreferrer">User Portal</a> : "User Portal"} in a separate session. Sign in with a test employee and check the current team and role. Directory provisioning is optional for this setup.</li>
+    </ol>
+    {error && <p role="status">Could not load the callback URL. {error}</p>}
+    {!setup && !error && <p role="status">Loading the callback URL…</p>}
+    {setup && !setup.callback && <p>Set <strong>Public base URL</strong> in <strong>Settings → SSO runtime</strong> to see the redirect URI.</p>}
+    {setup?.callback && <FieldRow label="User Portal callback URL" htmlFor="entra-callback-url">
+      <Input id="entra-callback-url" ref={callbackInput} readOnly value={setup.callback} onFocus={(event) => event.currentTarget.select()} />
+      <Button variant="outline" type="button" onClick={async () => setCopied(await writeClipboardText(setup.callback, callbackInput.current))}>
+        {copied ? "Copied" : "Copy callback URL"}
+      </Button>
+    </FieldRow>}
+  </fieldset>;
+}
+
 function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
   const confirm = useConfirmation();
   const [teamId, setTeamId] = useState("");
   const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<ControlOAuthGrantPage | null>(null);
+  const [reload, setReload] = useState(0);
+  // The page keeps the offset that produced it, so the range label always
+  // describes the rows on screen.
+  const [page, setPage] = useState<(ControlOAuthGrantPage & { offset: number }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState("");
@@ -280,24 +322,31 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
   const load = useCallback(async () => {
     const request = ++requestId.current;
     setLoading(true);
-    setError("");
-    setMessage("");
     try {
       const next = await api.listOAuthGrants({ team_id: teamId || undefined, limit: OAUTH_GRANT_PAGE_SIZE, offset });
-      if (request === requestId.current) setPage(next);
+      if (request !== requestId.current) return;
+      if (next.grants.length === 0 && offset > 0) {
+        // The page emptied, for example after a revocation: step back and keep
+        // loading. The offset strictly decreases, so this always ends.
+        setOffset(Math.min(offset - OAUTH_GRANT_PAGE_SIZE, lastOAuthGrantPageOffset(next.total)));
+        return;
+      }
+      setPage({ ...next, offset });
+      setLoading(false);
     } catch (err) {
-      if (request === requestId.current) setError(readError(err));
-    } finally {
-      if (request === requestId.current) setLoading(false);
+      if (request !== requestId.current) return;
+      setError(readError(err));
+      setLoading(false);
     }
   }, [api, teamId, offset]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reload]);
 
-  function removeFromPage(grantId: string) {
-    setPage((current) => current && { grants: current.grants.filter((item) => item.id !== grantId), total: Math.max(0, current.total - 1) });
+  function clearNotices() {
+    setError("");
+    setMessage("");
   }
 
   async function revoke(grant: ControlOAuthGrant) {
@@ -314,12 +363,15 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
     setMessage("");
     try {
       await api.revokeOAuthGrant(grant.id);
-      removeFromPage(grant.id);
+      requestId.current += 1;
+      setPage(null);
+      setLoading(true);
       setMessage(`Revoked ${grant.client_name} for ${grant.team_name}.`);
+      setReload((value) => value + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        removeFromPage(grant.id);
         setError("This connection was already revoked or has expired.");
+        setReload((value) => value + 1);
       } else {
         setError(readError(err));
       }
@@ -336,8 +388,8 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
         title="OAuth connections"
         actions={(
           <div className="button-row">
-            <span className="form-meta">{total} active</span>
-            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => void load()}>
+            {page !== null && <span className="form-meta">{total} active</span>}
+            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh OAuth connections" disabled={loading} onClick={() => { clearNotices(); void load(); }}>
               <RefreshCw size={16} aria-hidden="true" />
             </Button>
           </div>
@@ -346,7 +398,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
       <p className="form-meta">MCP clients authorized through the built-in OAuth server. Revoking a connection stops its access tokens and refresh tokens.</p>
       <div className="inline-form">
         <FieldRow label="Team" htmlFor="oauth-grants-team">
-          <NativeSelect id="oauth-grants-team" value={teamId} onChange={(event) => { setTeamId(event.target.value); setOffset(0); }}>
+          <NativeSelect id="oauth-grants-team" value={teamId} onChange={(event) => { clearNotices(); setTeamId(event.target.value); setOffset(0); }}>
             <NativeSelectOption value="">All teams</NativeSelectOption>
             {teams.map((team) => <NativeSelectOption value={team.id} key={team.id}>{team.name}</NativeSelectOption>)}
           </NativeSelect>
@@ -384,7 +436,7 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
                   <TableCell>{grant.last_used_at ? formatDate(grant.last_used_at) : "Never"}</TableCell>
                   <TableCell>{formatDate(grant.expires_at)}</TableCell>
                   <TableCell className="actions-cell">
-                    <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Revoke ${grant.client_name} for ${grant.team_name || shortId(grant.team_id)}`} disabled={revoking} onClick={() => void revoke(grant)}>
+                    <Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Revoke ${grant.client_name} for ${grant.team_name || shortId(grant.team_id)}`} disabled={revoking || loading} onClick={() => void revoke(grant)}>
                       <Trash2 size={16} aria-hidden="true" />
                     </Button>
                   </TableCell>
@@ -394,11 +446,11 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
           </Table>
         </div>
       )}
-      {total > OAUTH_GRANT_PAGE_SIZE && (
+      {page !== null && total > OAUTH_GRANT_PAGE_SIZE && (
         <div className="button-row">
-          <span className="form-meta">{offset + 1}–{offset + grants.length} of {total}</span>
-          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - OAUTH_GRANT_PAGE_SIZE))}>Previous</Button>
-          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset + OAUTH_GRANT_PAGE_SIZE >= total} onClick={() => setOffset(offset + OAUTH_GRANT_PAGE_SIZE)}>Next</Button>
+          <span className="form-meta">{page.offset + 1}–{page.offset + grants.length} of {total}</span>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset === 0} onClick={() => { clearNotices(); setOffset(Math.max(0, offset - OAUTH_GRANT_PAGE_SIZE)); }}>Previous</Button>
+          <Button variant="outline" className="ghost-button" type="button" disabled={loading || offset + OAUTH_GRANT_PAGE_SIZE >= total} onClick={() => { clearNotices(); setOffset(offset + OAUTH_GRANT_PAGE_SIZE); }}>Next</Button>
         </div>
       )}
     </section>
@@ -484,16 +536,16 @@ function SSOProviderForm({
       </fieldset>
       <fieldset className="setting-group"><legend>Claims and groups</legend>
       <FieldRow label="Scopes" htmlFor="sso-scopes">
-        <Input id="sso-scopes" value={draft.scopes.join(", ")} onChange={(event) => onChange({ ...draft, scopes: splitList(event.target.value) })} />
+        <ListInput id="sso-scopes" value={draft.scopes} onChange={(scopes) => onChange({ ...draft, scopes })} />
       </FieldRow>
       <FieldRow label="Group claims" htmlFor="sso-group-claims">
-        <Input id="sso-group-claims" value={draft.group_claims.join(", ")} onChange={(event) => onChange({ ...draft, group_claims: splitList(event.target.value) })} />
+        <ListInput id="sso-group-claims" value={draft.group_claims} onChange={(group_claims) => onChange({ ...draft, group_claims })} />
       </FieldRow>
       <FieldRow label="Groups endpoint" htmlFor="sso-groups-endpoint">
         <Input id="sso-groups-endpoint" value={draft.groups_endpoint} onChange={(event) => onChange({ ...draft, groups_endpoint: event.target.value })} />
       </FieldRow>
 		<FieldRow label="Groups scopes" htmlFor="sso-groups-scopes">
-    <Input id="sso-groups-scopes" value={draft.groups_scopes.join(", ")} onChange={(event) => onChange({ ...draft, groups_scopes: splitList(event.target.value) })} />
+    <ListInput id="sso-groups-scopes" value={draft.groups_scopes} onChange={(groups_scopes) => onChange({ ...draft, groups_scopes })} />
   </FieldRow>
 		</fieldset>
 		<fieldset className="oauth-provider-config setting-group">
@@ -503,7 +555,7 @@ function SSOProviderForm({
 				<Switch id="sso-oauth-enabled" checked={protectedResource.enabled} onCheckedChange={(event) => updateProtectedResource({ enabled: (event === true) })} />
 			</Label>
 			<FieldRow label="Allowed audiences" htmlFor="sso-oauth-audiences">
-     <Input id="sso-oauth-audiences" value={protectedResource.audiences.join(", ")} onChange={(event) => updateProtectedResource({ audiences: splitList(event.target.value) })} placeholder="api://dense-mem" />
+     <ListInput id="sso-oauth-audiences" value={protectedResource.audiences} onChange={(audiences) => updateProtectedResource({ audiences })} placeholder="api://dense-mem" />
    </FieldRow>
 			<FieldRow label="JWKS source" htmlFor="sso-oauth-jwks-source">
      <NativeSelect id="sso-oauth-jwks-source" value={protectedResource.jwks_source} onChange={(event) => updateProtectedResource({ jwks_source: event.target.value as "discovery" | "static", jwks_uri: event.target.value === "discovery" ? "" : protectedResource.jwks_uri })}>
@@ -515,7 +567,7 @@ function SSOProviderForm({
      <Input id="sso-oauth-jwks-uri" value={protectedResource.jwks_uri} disabled={protectedResource.jwks_source === "discovery"} onChange={(event) => updateProtectedResource({ jwks_uri: event.target.value })} placeholder="https://idp.example.com/.well-known/jwks.json" />
    </FieldRow>
 			<FieldRow label="Signature algorithms" htmlFor="sso-oauth-algorithms">
-     <Input id="sso-oauth-algorithms" value={protectedResource.algorithms.join(", ")} onChange={(event) => updateProtectedResource({ algorithms: splitList(event.target.value) })} />
+     <ListInput id="sso-oauth-algorithms" value={protectedResource.algorithms} onChange={(algorithms) => updateProtectedResource({ algorithms })} />
    </FieldRow>
 			<FieldRow label="Scope claim" htmlFor="sso-oauth-scope-claim">
      <Input id="sso-oauth-scope-claim" value={protectedResource.scope_claim} onChange={(event) => updateProtectedResource({ scope_claim: event.target.value })} placeholder="scope or scp" />
@@ -726,6 +778,19 @@ function emptyMappingInput(teamId: string): SSOGroupMappingInput {
     role: "member",
     enabled: true,
   };
+}
+
+// ListInput keeps the typed text, including a trailing comma, for display while
+// the parent receives the parsed list on every change. It shows the parent's
+// list again whenever that list no longer matches the typed text.
+function ListInput({ id, value, onChange, placeholder }: { id: string; value: string[]; onChange: (next: string[]) => void; placeholder?: string }) {
+  const [text, setText] = useState(() => value.join(", "));
+  const display = sameList(splitList(text), value) ? text : value.join(", ");
+  return <Input id={id} value={display} placeholder={placeholder} onChange={(event) => { setText(event.target.value); onChange(splitList(event.target.value)); }} />;
+}
+
+function sameList(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 function splitList(value: string): string[] {

@@ -191,7 +191,7 @@ export const operationLogsSnapshot: OperationLog[] = [
 
 
 
-export function keyA(profileId = profileA.id): Credential {
+export function keyA(): Credential {
   return {
     id: "22222222-2222-4222-8222-222222222222",
     team_id: profileA.id,
@@ -370,8 +370,10 @@ export function mockPortalFetch({
     if (url.endsWith("/security/settings") && method === "PATCH") {
       return jsonResponse({ data: { ...securitySettings, ...JSON.parse(String(init?.body)) } });
     }
-    if (url.includes("/security/bans") && method === "GET") {
-      return jsonResponse(page(currentBans));
+    if (parsedUrl.pathname.endsWith("/security/bans") && method === "GET") {
+      const limit = Number(parsedUrl.searchParams.get("limit") ?? "20");
+      const offset = Number(parsedUrl.searchParams.get("offset") ?? "0");
+      return jsonResponse({ data: currentBans.slice(offset, offset + limit), pagination: { limit, offset, total: currentBans.length } });
     }
     if (url.endsWith("/security/bans") && method === "POST") {
       const body = JSON.parse(String(init?.body));

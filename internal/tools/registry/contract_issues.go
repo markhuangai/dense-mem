@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/markhuangai/dense-mem/internal/correlation"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 )
 
@@ -65,7 +66,6 @@ const (
 	maxContractValidationIssues       = 20
 	maxContractValidationPathRunes    = 128
 	maxContractValidationMessageRunes = 512
-	maxRememberEvidenceItems          = 20
 )
 
 // ValidateContractInputIssues validates a contract without stopping at the
@@ -86,11 +86,15 @@ func ValidateContractInputIssues(tool Tool, args map[string]any, scopes []string
 			collector.add("", classifyContractIssue(err.Error()), err.Error())
 		} else {
 			switch tool.Name {
+			case ToolListEvidence:
+				if err := validateInventoryInput(args); err != nil {
+					collector.add("", "invalid_request", err.Error())
+				}
 			case ToolRecallMemory:
 				if err := validateRecall(args); err != nil {
 					collector.add("", classifyContractIssue(err.Error()), err.Error())
 				}
-			case ToolRetractEvidence, ToolExportMemoryPack:
+			case ToolRetractEvidence:
 				field := "evidence_ids"
 				if err := validateUniqueStringArray(args, field); err != nil {
 					collector.add("/"+jsonPointerToken(field), classifyContractIssue(err.Error()), err.Error())
@@ -176,6 +180,9 @@ func jsonPointerToken(value string) string {
 
 func collectRememberContractIssues(tool Tool, args map[string]any, collector *contractIssueCollector) {
 	properties := schemaProperties(tool.InputSchema)
+	itemSchema, _ := properties["evidence"]["items"].(map[string]any)
+	itemProperties := schemaProperties(itemSchema)
+	itemRequired := schemaRequiredFields(itemSchema)
 	keys := make([]string, 0, len(args))
 	for key := range args {
 		keys = append(keys, key)
@@ -196,9 +203,9 @@ func collectRememberContractIssues(tool Tool, args map[string]any, collector *co
 	if _, exists := args["evidence"]; exists && evidence == nil {
 		collector.add("/evidence", "type", "evidence must be an array")
 	}
-	if len(evidence) > maxRememberEvidenceItems {
-		collector.add("/evidence", "too_many_items", fmt.Sprintf("evidence exceeds maximum item count of %d", maxRememberEvidenceItems))
-		evidence = evidence[:maxRememberEvidenceItems]
+	if len(evidence) > knowledge.MaxRememberSubmittedItems {
+		collector.add("/evidence", "too_many_items", fmt.Sprintf("evidence exceeds maximum item count of %d", knowledge.MaxRememberSubmittedItems))
+		evidence = evidence[:knowledge.MaxRememberSubmittedItems]
 	}
 	sourceRevisions := map[string]contractSourceRevision{}
 	for index, item := range evidence {
@@ -208,8 +215,10 @@ func collectRememberContractIssues(tool Tool, args map[string]any, collector *co
 			collector.add(path, "type", "evidence item must be an object")
 			continue
 		}
-		if _, ok := fields["content"]; !ok {
-			collector.add(path+"/content", "required", "evidence.content is required")
+		for _, field := range itemRequired {
+			if _, ok := fields[field]; !ok {
+				collector.add(path+"/"+jsonPointerToken(field), "required", "evidence."+field+" is required")
+			}
 		}
 		if value, ok := fields["content"]; ok {
 			content, stringOK := value.(string)
@@ -219,7 +228,6 @@ func collectRememberContractIssues(tool Tool, args map[string]any, collector *co
 				collector.add(path+"/content", "required", "evidence.content must not be blank")
 			}
 		}
-		itemProperties := schemaProperties(evidenceArraySchema()["items"].(map[string]any))
 		itemKeys := make([]string, 0, len(fields))
 		for key := range fields {
 			itemKeys = append(itemKeys, key)

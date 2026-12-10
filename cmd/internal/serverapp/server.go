@@ -25,6 +25,7 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
+	"github.com/markhuangai/dense-mem/internal/recall"
 	recallpostgres "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -248,12 +249,12 @@ func RunActiveServer(
 	recallStore.WithTopicDiagnostics(logger, diagnosticProtector)
 	publicationDiagnostics := topics.PublicationDiagnostics(rootDiagnosticLogger(logger), diagnosticProtector)
 	topicStore.WithPublicationDiagnostics(publicationDiagnostics)
-	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger)))
 	telemetry, err := buildTelemetryApplication(startupCtx, cfg, appConfigService, telemetryLifecycleRepo, logger, diagnosticProtector)
 	if err != nil {
 		return fmt.Errorf("failed to build telemetry application: %w", err)
 	}
 	discoverabilityMetrics := telemetry.Metrics
+	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger), discoverabilityMetrics))
 	defer func() {
 		if err := telemetry.Exports.Shutdown(context.Background()); err != nil {
 			logger.Warn("optional OTLP shutdown incomplete", observability.String("reason", "shutdown_deadline"))
@@ -294,6 +295,7 @@ func RunActiveServer(
 		Transport: assessorProvider, Decisions: decisions, Settings: appConfigService, Limits: assessmentLimits, Logger: rootLogger,
 	}, appConfigService)
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
+	topicMaintenance.WithMetrics(discoverabilityMetrics)
 	applications := buildApplicationBundle(applicationCompositionDependencies{
 		TopicAssignment:      topicAssignment,
 		PublicSeedAdmission:  seedAdmission,
@@ -301,7 +303,6 @@ func RunActiveServer(
 		SessionRepository:    sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
 		RememberPersistence:  knowledgeStore,
 		TraceStore:           traceStore,
-		MemoryPackReader:     traceStore,
 		Search:               searchRepo,
 		RecallSearch:         recallStore,
 		RecallFeedbackEvents: recallFeedbackEventRepo,
@@ -327,7 +328,6 @@ func RunActiveServer(
 	recallSvc := applications.Recall
 	lifecycleSvc := applications.Lifecycle
 	contextSvc := applications.Context
-	memoryPackSvc := applications.MemoryPack
 	recallFeedbackEventService := applications.RecallFeedback
 
 	toolRegistry, err := registry.BuildActive(registry.Dependencies{
@@ -336,12 +336,11 @@ func RunActiveServer(
 			RecallFeedbackConfig: appConfigService,
 			RecallFeedbackEvents: recallFeedbackEventService,
 		},
-		RememberBindings:   registry.RememberBindings{Service: rememberSvc},
-		SessionBindings:    registry.SessionBindings{Service: applications.Session},
-		RecallBindings:     registry.RecallBindings{Service: recallSvc},
-		LifecycleBindings:  registry.LifecycleBindings{Service: lifecycleSvc},
-		TraceBindings:      registry.TraceBindings{Service: contextSvc},
-		MemoryPackBindings: registry.MemoryPackBindings{Service: memoryPackSvc},
+		RememberBindings:  registry.RememberBindings{Service: rememberSvc},
+		SessionBindings:   registry.SessionBindings{Service: applications.Session},
+		RecallBindings:    registry.RecallBindings{Service: recallSvc, Inventory: recall.NewInventoryService(recallStore, logger)},
+		LifecycleBindings: registry.LifecycleBindings{Service: lifecycleSvc},
+		TraceBindings:     registry.TraceBindings{Service: contextSvc},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to build active tool registry: %w", err)

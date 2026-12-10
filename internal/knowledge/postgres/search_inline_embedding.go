@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"gorm.io/gorm"
 )
 
@@ -193,7 +194,7 @@ func (r *Store) CompleteSearchDocumentsWithEmbeddings(
 			if document.SourceVersion < 1 || document.DocumentVersion < 1 || document.EmbeddingDimensions < 1 || len(document.Embedding) != document.EmbeddingDimensions {
 				return fmt.Errorf("search: inline embedding version or dimension mismatch")
 			}
-			vector, err := vectorLiteral(document.Embedding)
+			vector, err := storagepostgres.VectorLiteral(document.Embedding)
 			if err != nil {
 				return fmt.Errorf("search: validate inline embedding: %w", err)
 			}

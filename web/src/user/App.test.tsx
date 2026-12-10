@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserPortalApp } from "./App";
-import { authorizationHeader, expectCurrentWorkspace, isRecallSequence, jsonResponse, optionValue, recallPayloadForHits, ssoSessions } from "./App.test-helpers";
+import { authorizationHeader, expectCurrentWorkspace, isRecallSequence, jsonResponse, recallPayloadForHits, ssoSessions } from "./App.test-helpers";
 import { RecallEvidenceContext, UserCredential, UserSession } from "./api";
 
 
@@ -72,7 +72,7 @@ describe("UserPortalApp", () => {
     const fetchMock = mockUserFetch(baseSession);
     render(<UserPortalApp />);
 
-    await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /sign in/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent("API key is required.");
     expect(fetchMock.mock.calls.some(([url, init]) => String(url) === "/ui/api/session" && init?.method === "POST")).toBe(false);
 
@@ -95,7 +95,7 @@ describe("UserPortalApp", () => {
     const fetchMock = mockUserFetch(baseSession);
     render(<UserPortalApp />);
 
-    await userEvent.type(screen.getByLabelText(/api key/i), "dm_key");
+    await userEvent.type(await screen.findByLabelText(/api key/i), "dm_key");
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
 
     await expectCurrentWorkspace("Research Team");
@@ -462,7 +462,7 @@ describe("UserPortalApp", () => {
     expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
   });
 
-  it("lets an SSO read/write member create and rotate their owned API key", async () => {
+  it("discloses selected-key erasure and preserves cancellation, creation and rotation", async () => {
     const { initial, switched } = ssoSessions(baseSession);
     const membership = { ...initial.membership, grants: ["read", "write"] };
     const readWriteSession: UserSession = {
@@ -476,6 +476,7 @@ describe("UserPortalApp", () => {
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.type(screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" }), "First key");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
     expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
@@ -508,8 +509,17 @@ describe("UserPortalApp", () => {
         expect.objectContaining({ method: "POST", credentials: "include" }),
       );
     });
-    await userEvent.click(screen.getByRole("button", { name: /revoke key/i }));
     await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Revoke API key?" });
+    expect(dialog).toHaveTextContent("Revoke Second key? This key will stop working immediately.");
+    expect(dialog).toHaveTextContent("This also queues permanent erasure of only this key’s private memory, subject to legal holds.");
+    expect(dialog).not.toHaveTextContent("First key");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /Second key/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke key and erase memory" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/ui/api/sso/credentials/88888888-8888-4888-8888-888888888888",
@@ -521,7 +531,7 @@ describe("UserPortalApp", () => {
     expect(screen.queryByText("Second key")).not.toBeInTheDocument();
   });
 
-  it("keeps SSO read-only owned API key rotation disabled", async () => {
+  it("keeps SSO read-only owned API key rotation and revocation disabled", async () => {
     const { initial, switched } = ssoSessions(baseSession);
     mockSSOUserFetch(initial, switched);
 
@@ -533,6 +543,8 @@ describe("UserPortalApp", () => {
 
     expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /regenerate key/i })).toBeDisabled();
+    // The revoke route requires the write grant, which this membership lacks.
+    expect(screen.getByRole("button", { name: /revoke key/i })).toBeDisabled();
   });
 });
 
@@ -643,7 +655,7 @@ function mockUserFetch(session: UserSession, credentials: UserCredential[] = [],
       currentTeam = { ...currentTeam, name: body.name ?? currentTeam.name, description: body.description ?? currentTeam.description, config: body.config ?? currentTeam.config };
       return jsonResponse({ data: currentTeam });
     }
-    if (url === "/ui/api/team/credentials" && method === "GET") {
+    if (url.split("?")[0] === "/ui/api/team/credentials" && method === "GET") {
       return jsonResponse({ data: currentCredentials, pagination: { limit: 20, offset: 0, total: currentCredentials.length } });
     }
     if (url === "/ui/api/team/credentials" && method === "POST") {

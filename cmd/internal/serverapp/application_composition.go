@@ -5,7 +5,6 @@ import (
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
@@ -28,7 +27,6 @@ type applicationCompositionDependencies struct {
 	SessionRepository           session.Repository
 	RememberPersistence         remembercontract.Persistence
 	TraceStore                  traceapp.SemanticTraceStore
-	MemoryPackReader            memorypack.MemoryPackSemanticReader
 	Search                      searchcontract.SearchRepository
 	RecallSearch                recallcontract.SearchRepository
 	RecallFeedbackEvents        recallcontract.FeedbackEventRepository
@@ -58,7 +56,6 @@ type applicationBundle struct {
 	Recall         recall.RecallService
 	Lifecycle      lifecycle.LifecycleService
 	Context        traceapp.Service
-	MemoryPack     memorypack.MemoryPackService
 	RecallFeedback *recall.RecallFeedbackEventServiceImpl
 }
 
@@ -105,7 +102,6 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Recall:         recallService,
 		Lifecycle:      lifecycleService,
 		Context:        contextService,
-		MemoryPack:     buildMemoryPackApplication(memoryPackApplicationDependencies{Trace: deps.MemoryPackReader, Logger: deps.Logger}),
 		RecallFeedback: buildRecallFeedbackApplication(recallFeedbackApplicationDependencies{Events: deps.RecallFeedbackEvents, Config: deps.AppConfig}),
 	}
 }

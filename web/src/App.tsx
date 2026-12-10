@@ -2,7 +2,7 @@ import { Label } from "./ui/primitives/label";
 import { Input } from "./ui/primitives/input";
 import { Button } from "./ui/primitives/button";
 import { Textarea } from "./ui/primitives/textarea";
-import { FormEvent, lazy, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -11,7 +11,6 @@ import {
   ListFilter,
   LogOut,
   MessageSquare,
-  Moon,
   Pencil,
   Plus,
   RefreshCw,
@@ -32,6 +31,7 @@ import { TeamCredentialsPanel } from "./control/TeamCredentialsPanel";
 import { TeamOverviewPanel, TeamWorkspaceShell } from "./control/TeamWorkspace";
 import type { TeamWorkspaceTab } from "./control/TeamWorkspace";
 import { readError } from "./control/utils";
+import { isAbortError } from "./http";
 import { TeamDirectory } from "./control/TeamDirectory";
 import { WorkspacePicker } from "./ui/workspace-picker";
 import { PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "./ui/navigation";
@@ -39,7 +39,7 @@ import { useConfirmation } from "./ui/confirmation";
 import { ThemeControl, usePortalTheme } from "./ui/theme";
 import type { ThemeName } from "./ui/theme";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/primitives/dialog";
-import { FieldRow, AuthShell, LoadingState, PortalShell, SectionHeading } from "./ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, SectionHeading } from "./ui/components";
 import { DenseMemMark } from "./ui/motion";
 
 const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module) => ({ default: module.SecurityPanel })));
@@ -79,24 +79,22 @@ function readRememberLink(params = new URLSearchParams(window.location.search)):
 export function App() { return <PortalEnvironment><ControlApp /></PortalEnvironment>; }
 
 function ControlApp() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
-  const [draftToken, setDraftToken] = useState(token);
-  const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "token" : "none");
+  const [draftToken, setDraftToken] = useState("");
+  const [authMode, setAuthMode] = useState<AuthMode>("none");
   const [ssoProviders, setSSOProviders] = useState<ControlIdentityProvider[]>([]);
   const [authError, setAuthError] = useState("");
+  // Without a stored token the SSO session probe decides; do not flash the form first.
+  const [probingSession, setProbingSession] = useState(true);
   const { theme, preference, setPreference } = usePortalTheme(THEME_STORAGE_KEY);
   const { transition } = usePortalNavigation();
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
 
   const api = useMemo(() => {
-    if (authMode === "token" && token) {
-      return new ControlApi(token);
-    }
-    if (authMode === "sso") {
+    if (authMode !== "none") {
       return new ControlApi();
     }
     return null;
-  }, [authMode, token]);
+  }, [authMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,19 +109,21 @@ function ControlApp() {
           setSSOProviders([]);
         }
       });
-    if (!token) {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       void new ControlApi().session()
-        .then(() => {
+        .then((session) => {
           if (!cancelled) {
-            setAuthMode("sso");
+            setAuthMode(session.auth_method === "sso" ? "sso" : "token");
           }
         })
-        .catch(() => undefined);
-    }
+        .catch(() => undefined)
+        .finally(() => {
+          if (!cancelled) setProbingSession(false);
+        });
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, []);
 
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -132,30 +132,40 @@ function ControlApp() {
       setAuthError("Token is required.");
       return;
     }
-    const nextApi = new ControlApi(nextToken);
+    const nextApi = new ControlApi();
     try {
-      await nextApi.session();
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
-      setToken(nextToken);
+      await nextApi.createControlTokenSession(nextToken);
+      setDraftToken("");
       setAuthMode("token");
       setAuthError("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
+    } finally {
+      setDraftToken("");
     }
   }
 
   async function signOut() {
-    if (authMode === "sso") {
+    setAuthError("");
+    if (authMode !== "none") {
       try {
         await new ControlApi().logoutControlSSO();
       } catch {
-        setAuthError("Control SSO sign-out could not be confirmed. Clear the browser session before signing in again.");
+        setAuthError("Sign-out could not be confirmed. Please retry.");
+        return;
       }
     }
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken("");
     setDraftToken("");
     setAuthMode("none");
+  }
+
+  if (!api && probingSession) {
+    return (
+      <AuthShell theme={theme} title="Dense-Mem Control" icon={<DenseMemMark />} onSubmit={(event) => event.preventDefault()} actions={themeMenu}>
+        <LoadingState label="Checking sign-in" />
+      </AuthShell>
+    );
   }
 
   if (!api) {
@@ -199,10 +209,10 @@ function ControlApp() {
     );
   }
 
-  return <Portal api={api} theme={theme} themeMenu={themeMenu} onSignOut={() => void transition(signOut)} />;
+  return <Portal api={api} theme={theme} themeMenu={themeMenu} authError={authError} onSignOut={() => void transition(signOut)} />;
 }
 
-function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; onSignOut: () => void }) {
+function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate, transition } = usePortalNavigation();
   const sections: PortalTab[] = ["all-teams", "teams", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
@@ -213,7 +223,6 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
   const teamWorkspaceTab = workspaceTabs.includes(requestedWorkspace as TeamWorkspaceTab) ? requestedWorkspace as TeamWorkspaceTab : legacyRemember ? "remember-attempts" : "overview";
   const [teams, setTeams] = useState<Team[]>([]);
   const [totalTeams, setTotalTeams] = useState(0);
-  const [nextOffset, setNextOffset] = useState(0);
   const linkedTeamID = normalizedTeamID(parameters.get("team_id"));
   const selectedTeamId = parameters.has("team_id") ? linkedTeamID : teams[0]?.id ?? "";
   const selectedTeam = teams.find((team) => team.id === selectedTeamId) ?? null;
@@ -227,54 +236,38 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
   const logsInvocationID = parameters.get("invocation_id");
   const logsQuery = useMemo<OperationLogQuery>(() => ({ team_id: logsScope === "all" ? undefined : linkedTeamID || undefined, correlation_id: logsCorrelationID || undefined, invocation_id: logsInvocationID || undefined }), [logsScope, linkedTeamID, logsCorrelationID, logsInvocationID]);
   const loadRequest = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
   const teamIDs = useRef(new Set<string>());
   teamIDs.current = new Set(teams.map((team) => team.id));
 
-  async function loadTeams() {
+  // Every page is loaded, so pickers, filters and name lookups see all teams.
+  const loadTeams = useCallback(async () => {
     const request = ++loadRequest.current;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoadState("loading"); setError("");
     try {
-      const page = await api.listTeams();
-      let visible = page.data;
-      const linkedID = linkedTeamID;
-      if (linkedID && /^[0-9a-f-]{36}$/i.test(linkedID) && !visible.some((team) => team.id === linkedID)) {
-        for (let offset = page.pagination.offset + page.data.length; offset < page.pagination.total; offset += 100) {
-          const next = await api.listTeams(100, offset);
-          const linked = next.data.find((team) => team.id === linkedID);
-          if (linked) { visible = [...visible, linked]; break; }
-          if (!next.data.length) break;
-        }
-      }
+      const page = await api.listAllTeams(controller.signal);
       if (request !== loadRequest.current) return;
-      setTeams(visible); setTotalTeams(page.pagination.total); setNextOffset(page.pagination.offset + page.data.length); setLoadState("idle");
+      setTeams(page.data); setTotalTeams(page.pagination.total); setLoadState("idle");
     } catch (err) {
-      if (request === loadRequest.current) { setLoadState("error"); setError(readError(err)); }
+      if (request === loadRequest.current && !isAbortError(err)) { setLoadState("error"); setError(readError(err)); }
     }
-  }
-
-  async function loadMoreTeams() {
-    if (loadState === "loading") return;
-    const request = ++loadRequest.current;
-    setLoadState("loading");
-    try {
-      const page = await api.listTeams(100, nextOffset);
-      if (request !== loadRequest.current) return;
-      setTeams((current) => [...new Map([...current, ...page.data].map((team) => [team.id, team])).values()]);
-      setNextOffset(page.pagination.offset + page.data.length); setTotalTeams(page.pagination.total); setLoadState("idle");
-    } catch (err) {
-      if (request === loadRequest.current) { setLoadState("error"); setError(readError(err)); }
-    }
-  }
+  }, [api]);
 
   useEffect(() => {
     if (!teamIDs.current.size || (linkedTeamID && !teamIDs.current.has(linkedTeamID))) void loadTeams();
     else setLoadState("idle");
-    return () => { loadRequest.current += 1; };
-  }, [api, linkedTeamID]);
+    return () => { loadRequest.current += 1; loadController.current?.abort(); };
+  }, [loadTeams, linkedTeamID]);
 
   async function openSection(section: PortalTab) {
-    const accepted = await navigate({ section, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null });
-    if (accepted && section === "logs") setLogsResetVersion((version) => version + 1);
+    const patch = { section, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null };
+    // A new history entry already remounts Logs; only a same-entry click needs a reset.
+    const sameEntry = new URL(portalHref(patch), window.location.origin).href === window.location.href;
+    const accepted = await navigate(patch);
+    if (accepted && section === "logs" && sameEntry) setLogsResetVersion((version) => version + 1);
     return accepted;
   }
   function openTeamWorkspace(tab: TeamWorkspaceTab, teamID = selectedTeamId) {
@@ -308,12 +301,13 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
   return <PortalShell theme={theme} title="Dense-Mem Control" icon={<DenseMemMark />}
     navLabel="Control navigation" navItemsLabel="Control sections" navItems={navItems}
     commandItems={teams.map((team) => ({ id: `team-${team.id}`, label: team.name, group: "Team", onSelect: () => selectTeam(team.id) }))}
-    workspacePicker={<WorkspacePicker options={teams} selectedID={selectedTeamId} loading={loadState === "loading" && !teams.length} onSelect={selectTeam} onLoadMore={nextOffset < totalTeams ? () => void loadMoreTeams() : undefined} />}
+    workspacePicker={<WorkspacePicker options={teams} selectedID={selectedTeamId} loading={loadState === "loading" && !teams.length} onSelect={selectTeam} />}
     contextBar={<span className="current-team" aria-label="Current workspace">{selectedTeam?.name ?? "Service"}</span>}
     topbarActions={<>{themeMenu}<Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button><Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
-    detailLabel="Control details" error={error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
-      {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} onLoadMore={() => void loadMoreTeams()} />}
+      {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
       {activeTab === "teams" && (selectedTeam ? <TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
         onOpenLogs={(query) => { void navigate({ section: "logs", logs_scope: query?.team_id ? "team" : "all", team_id: query?.team_id ?? selectedTeamId, team_tab: null, tab: null, remember_view: null, attempt_id: null, correlation_id: query?.correlation_id ?? null, invocation_id: query?.invocation_id ?? null }); }}
         onUpdated={(team) => setTeams((current) => current.map((item) => item.id === team.id ? team : item))}
@@ -329,6 +323,7 @@ function Portal({ api, theme, themeMenu, onSignOut }: { api: ControlApi; theme: 
       {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab })} />}
       {activeTab === "maintenance" && <TopicMaintenanceConfigPanel api={api} />}
     </Suspense>
+    </PanelErrorBoundary>
     <Dialog open={creatingTeam} onOpenChange={(open) => { if (open) setCreatingTeam(true); else void transition(() => setCreatingTeam(false)); }}>
       <DialogContent><DialogHeader><DialogTitle>Create team</DialogTitle><DialogDescription>Give the team a name and an optional description.</DialogDescription></DialogHeader><TeamCreateForm api={api} onCreated={(team) => { setCreatingTeam(false); setTeams((current) => [...current, team]); setTotalTeams((current) => current + 1); void openTeamWorkspace("overview", team.id); }} /></DialogContent>
     </Dialog>
@@ -414,6 +409,7 @@ function TeamWorkspace({
       {activeTab === "credentials" && <TeamCredentialsPanel api={api} team={team} embedded />}
       {activeTab === "evidence-conflicts" && <ConflictQueuePanel api={api} team={team} /> }
       {activeTab === "remember-attempts" && (
+        <PanelErrorBoundary>
         <Suspense fallback={<div className="team-embedded-panel"><LoadingState label="Loading Remember attempts" /></div>}>
           <RememberAttemptsPanel
             api={api} team={team} onOpenLogs={onOpenLogs}
@@ -423,6 +419,7 @@ function TeamWorkspace({
             onSelectionChange={onRememberSelection}
           />
         </Suspense>
+        </PanelErrorBoundary>
       )}
       {activeTab === "settings" && (
         <TeamEditor

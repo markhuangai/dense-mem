@@ -17,6 +17,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 )
 
@@ -213,6 +214,39 @@ func TestUserPortalSSOHandlers(t *testing.T) {
 	require.ErrorContains(t, err, "sso public base url is not configured")
 }
 
+func TestUserPortalSSOCallbackDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name, accept string
+		err          error
+		browser      bool
+		hint         string
+	}{
+		{"mapping in browser", "text/html,application/xhtml+xml,*/*;q=0.8", accessservice.NewSSOSetupError(accessservice.SSOSetupMappingMissing, nil), true, "Ask your administrator"},
+		{"generic browser denial", "text/html", accessservice.ErrSSOAccessDenied, true, "sso access denied"},
+		{"mapping as JSON", "application/json", accessservice.NewSSOSetupError(accessservice.SSOSetupMappingMissing, nil), false, "Ask your administrator"},
+		{"HTML rejected", "text/html;q=0,application/json", accessservice.ErrSSOAccessDenied, false, "sso access denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := userSSOContext(nethttp.MethodGet, "/ui/api/sso/callback", "", "")
+			c.Request().Header.Set("Accept", tc.accept)
+			err := userPortalSSOCallbackError(c, tc.err)
+			require.Empty(t, rec.Result().Cookies())
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			if tc.browser {
+				require.NoError(t, err)
+				require.Equal(t, nethttp.StatusForbidden, rec.Code)
+				require.Contains(t, rec.Header().Get("Content-Type"), "text/plain")
+				require.Contains(t, rec.Body.String(), tc.hint)
+			} else {
+				var apiErr httperr.APIErrorProvider
+				require.ErrorAs(t, err, &apiErr)
+				require.Equal(t, httperr.FORBIDDEN, apiErr.GetCode())
+				require.Contains(t, apiErr.GetMessage(), tc.hint)
+			}
+		})
+	}
+}
+
 func TestUserPortalSSOErrorBranches(t *testing.T) {
 	handler := &userPortalHandler{}
 
@@ -285,7 +319,7 @@ func TestUserPortalSSOErrorBranches(t *testing.T) {
 	require.ErrorContains(t, userPortalSSOError(accessservice.ErrSSOSessionInvalid), "invalid sso session")
 	require.ErrorContains(t, userPortalSSOError(accessservice.ErrSSOCSRFInvalid), "invalid sso csrf token")
 	require.ErrorContains(t, userPortalSSOError(accessservice.ErrSSOAccessDenied), "sso access denied")
-	require.ErrorContains(t, userPortalSSOError(accessservice.NewSSOSetupError(accessservice.SSOSetupMappingMissing, accessservice.ErrSSOAccessDenied)), "no mapping matched")
+	require.ErrorContains(t, userPortalSSOError(accessservice.NewSSOSetupError(accessservice.SSOSetupMappingMissing, accessservice.ErrSSOAccessDenied)), "No mapping matched your groups")
 	require.ErrorContains(t, userPortalSSOError(errors.New("issuer returned tenant detail")), "sso authentication failed")
 	require.NotContains(t, userPortalSSOError(errors.New("issuer returned tenant detail")).Error(), "tenant detail")
 }

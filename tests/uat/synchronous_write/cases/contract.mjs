@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rememberWithEmbeddingRetry } from "../remember_retry.mjs";
 import { TERMINAL_TOOLS, assertContractInvalidInput, assertTerminalRememberResult } from "../surface.mjs";
 
@@ -9,11 +9,12 @@ export async function run({ rpc, expect }) {
   await enableTargetFeatureGates();
   const tools = (await rpc("tools/list", {})).tools || [];
   const names = tools.map((tool) => tool.name);
-  expect(names.length === TERMINAL_TOOLS.length && TERMINAL_TOOLS.every((name) => names.includes(name)), "Evidence-only memory must expose exactly seven Evidence tools");
-  for (const name of ["correct_relationship", "get_submission_status", "list_dreams", "get_dream", "resolve_dream_feedback"]) {
+  expect(names.length === TERMINAL_TOOLS.length && TERMINAL_TOOLS.every((name) => names.includes(name)), `Evidence-only memory must expose exactly ${TERMINAL_TOOLS.length} Evidence tools`);
+  for (const name of ["correct_relationship", "get_submission_status", "list_dreams", "get_dream", "resolve_dream_feedback", "export_memory_pack"]) {
     expect(!names.includes(name), `${name} must be absent from the catalog`);
     const raw = await rpcRaw(name, {});
     expect(raw.error?.code === -32601 && !raw.result, `${name} must return bounded method-not-found`);
+    if (name === "export_memory_pack") expect(raw.error?.data?.reason_code === "tool_not_available", "the removed export tool must report tool_not_available");
   }
   const remember = tools.find((tool) => tool.name === "remember");
   expect(JSON.stringify(remember.outputSchema.properties.contract_version.enum) === JSON.stringify([CURRENT_CONTRACT_VERSION]), "Evidence-only memory must advertise only its current executable contract");
@@ -23,7 +24,7 @@ export async function run({ rpc, expect }) {
   const recallTool = tools.find((tool) => tool.name === "recall_memory");
   expect(recallTool.inputSchema.properties.topic_ids.minItems === 1 && recallTool.inputSchema.properties.topic_ids.maxItems === 10 && recallTool.inputSchema.properties.topic_ids.uniqueItems, "topic filters must advertise bounded unique IDs");
   expect(recallTool.inputSchema.properties.topic_limit.default === 3 && recallTool.inputSchema.properties.topic_limit.maximum === 10, "topic hints must advertise their bounds");
-  for (const name of ["remember", "recall_memory", "trace_memory", "export_memory_pack"]) {
+  for (const name of ["remember", "recall_memory", "trace_memory"]) {
     const schema = tools.find((tool) => tool.name === name).outputSchema;
     expect(schema.oneOf?.some((branch) => branch.properties?.reason_code), `${name} must advertise operational errors`);
   }
@@ -64,31 +65,34 @@ export async function run({ rpc, expect }) {
   const foreign = await call(actorC, "trace_memory", { evidence_id: evidenceID });
   expect(unknown.result?.isError === true && foreign.result?.isError === true, "missing and foreign Evidence must be unavailable");
   expect(!JSON.stringify(foreign).includes(evidenceID), "foreign Trace errors must not disclose the target identity");
+  const privateMarker = `${runID} exact private Evidence.`;
+  const privateContent = `${privateMarker} café 🧭 {"password":"admitted user text"}`;
+  const privateArgs = { target_space: "private", idempotency_key: `${runID}-private`, evidence: [{ content: privateContent, source_type: "document", source: runID, source_key: `${runID}-private`, source_revision: "1" }] };
+  const privateSource = successfulToolResult(await call(actorA, "remember", privateArgs), expect);
+  assertTerminalRememberResult(privateSource);
+  expect(privateSource.processing_state === "completed" && privateSource.evidence.length === 1 && privateSource.evidence[0].evidence_id, "private Evidence must be stored as one item");
+  const privateID = privateSource.evidence[0].evidence_id;
+  const privateTrace = successfulToolResult(await call(actorA, "trace_memory", { evidence_id: privateID }), expect);
+  expect(privateTrace.evidence.content === privateContent, "Trace must return exact private Evidence, including non-ASCII and secret-like admitted text");
+  expect(privateTrace.evidence.content_hash?.replace(/^sha256:/, "") === createHash("sha256").update(privateContent).digest("hex"), "Trace must return the exact content hash");
+  expect(privateTrace.source_revisions.length === 1, "Trace must retain the private source revision");
+  for (const actor of [actorB, actorC]) {
+    const denied = await call(actor, "trace_memory", { evidence_id: privateID });
+    expect(denied.result?.isError === true && denied.result.structuredContent?.reason_code === "reference_not_found", "other credentials must not read private Evidence");
+    const serialized = JSON.stringify(denied);
+    expect(!serialized.includes(privateID) && !serialized.includes(privateMarker), "private Trace denial must disclose neither the content nor the identity");
+  }
   for (const actor of [actorB, actorC]) {
     const denied = await call(actor, "retract_evidence", { evidence_ids: [evidenceID], reason: "non-owner", idempotency_key: `${runID}-${actor === actorB ? "B" : "C"}-retract` });
     expect(denied.result?.isError === true, "read visibility must not grant mutation ownership");
   }
-  const packRaw = await call(actorA, "export_memory_pack", { name: runID, evidence_ids: [evidenceID] });
-  const pack = successfulToolResult(packRaw, expect);
-  const artifact = JSON.parse(pack.artifact_json);
-  expect(artifact.format === "dense-mem.memory-pack.v3.0" && artifact.evidence.length === 1 && artifact.evidence[0].content === sourceArgs.evidence[0].content, "v3 export must preserve exact Evidence");
-  expect(artifact.evidence[0].occurrences.length > 0 && /^[a-f0-9]{64}$/.test(pack.content_sha256) && artifact.content_sha256 === pack.content_sha256, "export must retain provenance and its canonical content hash");
-  assertTextStructuredParity(packRaw, expect);
-  const metadataPack = successfulToolResult(await call(actorA, "export_memory_pack", { name: runID, evidence_ids: [evidenceID], include_evidence: false }), expect);
-  const metadataArtifact = JSON.parse(metadataPack.artifact_json);
-  expect(!Object.hasOwn(metadataArtifact.evidence[0], "content") && metadataPack.omissions.length > 0, "content-free export must report omissions");
-  for (const ids of [[], Array.from({ length: 501 }, () => randomUUID())]) {
-    expect((await call(actorA, "export_memory_pack", { name: runID, evidence_ids: ids })).error?.code === -32602, "export ID bounds must fail visibly");
-  }
-  const mixed = await call(actorC, "export_memory_pack", { name: runID, evidence_ids: [evidenceID, randomUUID()] });
-  expect(mixed.result?.isError && !JSON.stringify(mixed.result).includes(evidenceID), "foreign export must fail without disclosing the protected Evidence identity");
   const retractionArgs = { evidence_ids: [evidenceID], reason: "Evidence contract fixture completed", idempotency_key: `${runID}-owner-retract` };
   const retracted = successfulToolResult(await call(actorA, "retract_evidence", retractionArgs), expect);
   expect(retracted.retracted_evidence_ids.includes(evidenceID), "the semantic owner must retract Evidence");
   expect(stableJSON(successfulToolResult(await call(actorA, "retract_evidence", retractionArgs), expect)) === stableJSON(retracted), "retraction replay must preserve its outcome");
   const after = successfulToolResult(await call(actorA, "trace_memory", { evidence_id: evidenceID }), expect);
   expect(after.lifecycle.some((event) => event.action === "retract"), "Evidence Trace must retain retraction history");
-  return { mode: name, tools: names.length, contract_version: CURRENT_CONTRACT_VERSION, exact_evidence: true, trace_export: true, owner_ABC: true, retraction: true };
+  return { mode: name, tools: names.length, contract_version: CURRENT_CONTRACT_VERSION, exact_evidence: true, trace_provenance: true, owner_ABC: true, retraction: true };
 }
 
 function rememberArguments(runID) {

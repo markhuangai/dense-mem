@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/markhuangai/dense-mem/internal/promptcatalog"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -55,7 +54,6 @@ type Server struct {
 	team              TeamContext
 	logger            *slog.Logger
 	runtimeToolPolicy registry.RuntimeToolPolicy
-	prompts           promptcatalog.Catalog
 }
 
 func (s *Server) SetOperationObserver(observer OperationObserver) {
@@ -97,7 +95,6 @@ func NewServerWithScopesTeamContextAndRuntimeConfig(reg registry.Registry, teamI
 		runtimeToolPolicy: registry.RuntimeToolPolicy{
 			RecallFeedback: recallFeedbackConfig,
 		},
-		prompts: defaultPromptCatalog(logger),
 	}
 }
 
@@ -337,21 +334,6 @@ func slugifyMCPName(value string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
-}
-
-func defaultPromptCatalog(logger *slog.Logger) promptcatalog.Catalog {
-	return promptCatalogOrEmpty(logger, promptcatalog.Default)
-}
-
-func promptCatalogOrEmpty(logger *slog.Logger, load func() (promptcatalog.Catalog, error)) promptcatalog.Catalog {
-	catalog, err := load()
-	if err != nil {
-		if logger != nil {
-			logger.Warn("mcp: prompt catalog unavailable", slog.String("error", tools.SanitizeError(err)))
-		}
-		return promptcatalog.Catalog{}
-	}
-	return catalog
 }
 
 func boundedRPCText(value string) string {

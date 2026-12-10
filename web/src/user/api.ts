@@ -1,5 +1,5 @@
 import type { MemoryAccess } from "../credentialPermissions";
-import { ApiError, requestJson } from "../http";
+import { ApiError, collectAllPages, requestJson } from "../http";
 import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
 export { ApiError } from "../http";
 
@@ -86,13 +86,6 @@ export type CreateCredentialInput = {
 export type UpdateCredentialInput =
   | { name: string; scopes?: never }
   | { name?: never; scopes: string[] };
-
-export type ListResponse<T> = {
-  items: T[];
-  next_cursor?: string;
-  has_more?: boolean;
-  total?: number;
-};
 
 export type RecallEvidenceContext = {
   evidence_id: string;
@@ -220,8 +213,9 @@ export type OAuthRedirect = {
 
 // The base path is the pathname prefix before /ui/oauth/authorize. Each segment
 // must be non-empty so a crafted "//host" prefix can never become a
-// protocol-relative request target.
-const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~%-]+)*)\/ui\/oauth\/authorize\/?$/;
+// protocol-relative request target. Segments admit exactly the characters
+// MCP_PUBLIC_BASE_URL accepts; oauth-base-paths.json tests both rules.
+const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~-]+)*)\/ui\/oauth\/authorize\/?$/;
 
 export function oauthAuthorizeBasePath(pathname: string): string | null {
   return OAUTH_AUTHORIZE_ROUTE.exec(pathname)?.[1] ?? null;
@@ -293,10 +287,13 @@ export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
   private readonly pendingCredentialRevocations = new Map<string, string>();
+  private readonly onUnauthorized?: () => void;
 
-  constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous") {
+  // onUnauthorized runs when a cookie session (SSO or remembered API key) answers 401, which means it expired.
+  constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous", onUnauthorized?: () => void) {
     this.token = token;
     this.authMode = authMode;
+    this.onUnauthorized = onUnauthorized;
   }
 
   async topicRecords(kind: TopicKind | "" = "", cursor = ""): Promise<TopicRecordPage> {
@@ -359,16 +356,6 @@ export class UserApi {
     return payload.data;
   }
 
-  async listSSOCredentials(): Promise<UserCredential[]> {
-    const payload = await this.request<Envelope<UserCredential[]>>("/ui/api/sso/credentials");
-    return payload.data;
-  }
-
-  async getSSOCredential(credentialId: string): Promise<UserCredential> {
-    const payload = await this.request<Envelope<UserCredential>>(`/ui/api/sso/credentials/${credentialId}`);
-    return payload.data;
-  }
-
   async rotateSSOCredential(credentialId: string): Promise<RotateResponse> {
     const payload = await this.request<Envelope<RotateResponse>>(`/ui/api/sso/credentials/${credentialId}/rotate`, { method: "POST", body: {} });
     return payload.data;
@@ -404,8 +391,8 @@ export class UserApi {
     return payload.data;
   }
 
-  listTeamCredentials(): Promise<Page<UserCredential>> {
-    return this.request<Page<UserCredential>>("/ui/api/team/credentials");
+  listTeamCredentials(signal?: AbortSignal): Promise<Page<UserCredential>> {
+    return collectAllPages((limit, offset) => this.request<Page<UserCredential>>(`/ui/api/team/credentials?limit=${limit}&offset=${offset}`, { signal }), signal);
   }
 
   async createTeamCredential(input: CreateCredentialInput): Promise<CreatedCredential> {
@@ -442,16 +429,23 @@ export class UserApi {
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = options.method ?? "GET";
-    return requestJson<T>(path, {
-      method,
-      token: this.token || undefined,
-      credentials: this.token ? "same-origin" : "include",
-      body: options.body,
-      headers: options.headers,
-      cache: options.cache,
-      signal: options.signal,
-      csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
-    });
+    try {
+      return await requestJson<T>(path, {
+        method,
+        token: this.token || undefined,
+        credentials: this.token ? "same-origin" : "include",
+        body: options.body,
+        headers: options.headers,
+        cache: options.cache,
+        signal: options.signal,
+        csrf: this.token ? undefined : this.authMode === "api_key_session" ? PORTAL_SESSION_CSRF : SSO_SESSION_CSRF,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
+        this.onUnauthorized?.();
+      }
+      throw error;
+    }
   }
 }
 

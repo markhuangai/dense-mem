@@ -196,7 +196,7 @@ NODE
     chmod 600 "${DENSE_MEM_CI_HELPER_DIR}/runtime.env"
   fi
 
-  if [[ -n "$helpers" || "${DENSE_MEM_CI_HOSTED:-0}" == "1" ]]; then
+  if [[ -n "$helpers" || "${DENSE_MEM_CI_HOSTED:-0}" == "1" || "$scenario" == "mcp_boundaries" ]]; then
     DENSE_MEM_CI_COMPOSE_OVERLAY_FILE="${DENSE_MEM_CI_HELPER_DIR}/compose.yml"
     node - "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$helpers" "$oauth_token" "$harness_image" "$provider_model" "$provider_dimensions" "$scenario" "$project" "$embedding_timeout_seconds" <<'NODE'
 const fs = require("node:fs");
@@ -233,6 +233,12 @@ if (scenario === "ontology_organization") {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("AI_VERIFIER_MAX_CONCURRENCY", "12");
 }
+if (scenario === "mcp_boundaries") {
+  serverEnvironment.set("LOG_LEVEL", "");
+  serverEnvironment.set("SSE_HEARTBEAT_SECONDS", "1");
+  serverEnvironment.set("SSE_MAX_DURATION_SECONDS", "6");
+  serverEnvironment.set("SSE_MAX_CONCURRENT_STREAMS", "1");
+}
 if (scenario === "space_aware_recall") {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("RECALL_EXPANSION_ENABLED", "true");
@@ -240,6 +246,9 @@ if (scenario === "space_aware_recall") {
 if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", "synchronous_write_telemetry_disabled"].includes(scenario)) {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
+}
+if (scenario === "oauth_provider_compatibility") {
+  serverEnvironment.set("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", "entra-claims-fixture-secret");
 }
 if (scenario === "full") {
   for (const [key, value] of Object.entries({

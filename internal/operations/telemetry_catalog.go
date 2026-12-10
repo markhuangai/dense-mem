@@ -73,7 +73,6 @@ var orderedTelemetryCatalog = []telemetryCatalogEntry{
 	{ID: "assessor_tokens", Source: "densemem_assessor_tokens_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system"}, RuntimePrerequisite: "provider_usage", ParentActivitySource: "densemem_assessor_requests_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
 	{ID: "avg_assessor_duration", Source: "densemem_assessor_duration_seconds_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system"}, RuntimePrerequisite: "active_assessor_instrumentation", ParentActivitySource: "densemem_assessor_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card"}},
 	{ID: "assessor_duration", Source: "densemem_assessor_duration_seconds_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system"}, RuntimePrerequisite: "active_assessor_instrumentation", ParentActivitySource: "densemem_assessor_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"chart"}},
-	{ID: "assessor_terminal_failures", Source: "densemem_assessor_terminal_failures_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system"}, RuntimePrerequisite: "active_assessor_instrumentation", ParentActivitySource: "densemem_assessor_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card", "chart"}},
 	{ID: "ai_cost_usd", Source: "densemem_ai_operation_cost_usd_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system", "team"}, RuntimePrerequisite: "pricing_and_provider_usage", ParentActivitySource: "densemem_verifier_requests_total+densemem_embedding_requests_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card"}},
 	{ID: "verifier_cost_usd", Source: "densemem_ai_operation_cost_usd_total{component=verifier}", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "pricing_and_provider_usage", ParentActivitySource: "densemem_verifier_requests_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card"}},
 	{ID: "embedding_cost_usd", Source: "densemem_ai_operation_cost_usd_total{component=embedding}", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceOperator, SupportedScopes: []string{"system", "team"}, RuntimePrerequisite: "pricing_and_provider_usage", ParentActivitySource: "densemem_embedding_requests_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card"}},
@@ -322,7 +321,7 @@ func applyTelemetryCardParentPolicies(cards []TelemetryCard) {
 	for index := range cards {
 		byID[cards[index].ID] = &cards[index]
 	}
-	for _, childID := range []string{"http_errors", "embedding_errors", "assessor_request_failures", "assessor_validation_failures", "assessor_terminal_failures"} {
+	for _, childID := range []string{"http_errors", "embedding_errors", "assessor_request_failures", "assessor_validation_failures"} {
 		child := byID[childID]
 		if child == nil || child.Status != TelemetryItemInactive {
 			continue
@@ -331,7 +330,7 @@ func applyTelemetryCardParentPolicies(cards []TelemetryCard) {
 		switch childID {
 		case "embedding_errors":
 			parentID = "embedding_requests"
-		case "assessor_request_failures", "assessor_validation_failures", "assessor_terminal_failures":
+		case "assessor_request_failures", "assessor_validation_failures":
 			parentID = "assessor_requests"
 		}
 		if parent := byID[parentID]; parent != nil && parent.Status == TelemetryItemReady {
@@ -415,7 +414,7 @@ func telemetrySeriesCanProveZero(id string, cards []TelemetryCard) bool {
 		parent = "http_requests"
 	case "embedding_errors":
 		parent = "embedding_requests"
-	case "assessor_request_failures", "assessor_validation_failures", "assessor_terminal_failures":
+	case "assessor_request_failures", "assessor_validation_failures":
 		parent = "assessor_requests"
 	}
 	if parent == "" {

@@ -67,32 +67,35 @@ export async function requestJson<T>(url: string, options: JsonRequestOptions = 
   return payload as T;
 }
 
-export async function requestBytes(url: string, options: JsonRequestOptions = {}): Promise<Uint8Array> {
-  const headers: Record<string, string> = { ...options.headers };
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
+export type PagedList<T> = {
+  data: T[];
+  pagination: { limit: number; offset: number; total: number };
+};
+
+const COLLECT_PAGE_SIZE = 100;
+
+// collectAllPages walks a paged list endpoint to its end, so a caller never
+// presents the first page as the whole list.
+export async function collectAllPages<T extends { id: string }>(
+  loadPage: (limit: number, offset: number) => Promise<PagedList<T>>,
+  signal?: AbortSignal,
+): Promise<PagedList<T>> {
+  const byID = new Map<string, T>();
+  let offset = 0;
+  let total = 0;
+  for (;;) {
+    signal?.throwIfAborted();
+    const page = await loadPage(COLLECT_PAGE_SIZE, offset);
+    total = page.pagination.total;
+    for (const item of page.data) byID.set(item.id, item);
+    offset = page.pagination.offset + page.data.length;
+    if (page.data.length === 0 || offset >= total) break;
   }
-  const response = await fetch(url, {
-    method: options.method ?? "GET",
-    headers,
-    credentials: options.credentials,
-    cache: options.cache,
-    signal: options.signal,
-  });
-  const body = new Uint8Array(await response.arrayBuffer());
-  if (!response.ok) {
-    let payload: unknown = null;
-    const text = new TextDecoder().decode(body);
-    if (text) {
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        payload = null;
-      }
-    }
-    throw new ApiError(response.status, errorMessage(payload, response.statusText));
-  }
-  return body;
+  return { data: [...byID.values()], pagination: { limit: COLLECT_PAGE_SIZE, offset: 0, total } };
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
 }
 
 function readCookie(name: string): string {

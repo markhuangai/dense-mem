@@ -2,7 +2,9 @@ package http
 
 import (
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -89,6 +91,39 @@ func clearSSOCookie(c *echo.Context, name string) {
 	})
 }
 
+func userPortalSSOCallbackURL(baseURL string) string {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(baseURL, "#") {
+		return ""
+	}
+	return baseURL + "/ui/api/sso/callback"
+}
+
+func userPortalSSOCallbackError(c *echo.Context, err error) error {
+	publicErr := userPortalSSOError(err)
+	var apiErr httperr.APIErrorProvider
+	if !errors.As(publicErr, &apiErr) || apiErr.GetCode() != httperr.FORBIDDEN {
+		return publicErr
+	}
+	c.Response().Header().Add("Vary", "Accept")
+	c.Response().Header().Set("Cache-Control", "no-store")
+	for _, item := range strings.Split(c.Request().Header.Get("Accept"), ",") {
+		media, params, parseErr := mime.ParseMediaType(strings.TrimSpace(item))
+		if parseErr == nil && media == "text/html" {
+			if quality, ok := params["q"]; ok {
+				value, _ := strconv.ParseFloat(quality, 64)
+				if value <= 0 {
+					continue
+				}
+			}
+			return c.String(http.StatusForbidden, apiErr.GetMessage())
+		}
+	}
+	return publicErr
+}
+
 func userPortalSSOError(err error) error {
 	if message, ok := accessservice.SSOSetupErrorMessage(err); ok {
 		return httperr.New(httperr.FORBIDDEN, message)
@@ -119,13 +154,14 @@ func registerUserPortalStatic(e *echo.Echo, staticDir string) {
 	indexFS := os.DirFS(staticDir)
 	indexFile := filepath.Base(indexPath)
 	serveIndex := func(c *echo.Context) error {
+		setPortalDocumentHeaders(c.Response().Header())
 		return c.FileFS(indexFile, indexFS)
 	}
 	e.GET("/ui", serveIndex)
 	e.GET("/ui/", serveIndex)
 
 	if assetsDir := filepath.Join(staticDir, "assets"); dirExists(assetsDir) {
-		e.Static("/ui/assets", assetsDir)
+		e.Static("/ui/assets", assetsDir, portalStaticMiddleware("/ui/assets/")...)
 	}
 
 	e.GET("/ui/*", func(c *echo.Context) error {

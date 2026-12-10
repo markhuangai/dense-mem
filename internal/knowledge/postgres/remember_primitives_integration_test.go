@@ -790,7 +790,7 @@ func TestRememberExactAliasStaysNotRequired(t *testing.T) {
 		TeamID: f.teamID, OwnerProfileID: f.ownerID, SourceKind: "evidence", SourceID: alias.Evidence[0].FragmentID,
 		SourceVersion: 1, DocumentText: alias.Evidence[0].Content,
 	})
-	vector, err := vectorLiteral([]float32{1, 0, 0})
+	vector, err := storagepostgres.VectorLiteral([]float32{1, 0, 0})
 	require.NoError(t, err)
 	ctx := withInlineEmbeddingVectors(WithInlineEmbeddingResults(f.actorCtx, []InlineEmbeddingResult{}), map[string]string{document.DocumentHash: vector})
 	require.NoError(t, f.rls.WithTeamProfileTx(ctx, f.appDB, f.teamID, f.ownerID, func(tx *gorm.DB) error {

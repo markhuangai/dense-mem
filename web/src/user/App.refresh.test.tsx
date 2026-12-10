@@ -35,7 +35,7 @@ it.each(["unchanged", "changed", "failed"])("discards a confirmed user team draf
       return jsonResponse({ data: session });
     }
     if (String(input) === "/ui/api/sso/providers") return jsonResponse({ data: [] });
-    if (String(input) === "/ui/api/team/credentials") return jsonResponse({ data: [], pagination: { limit: 20, offset: 0, total: 0 } });
+    if (String(input).split("?")[0] === "/ui/api/team/credentials") return jsonResponse({ data: [], pagination: { limit: 20, offset: 0, total: 0 } });
     return jsonResponse({ message: "unexpected request" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);

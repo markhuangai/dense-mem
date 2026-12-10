@@ -342,7 +342,7 @@ func inlineEmbeddingVectorsByHash(embeddings []InlineEmbeddingResult, dimensions
 		if len(embedding.Embedding) != dimensions {
 			return nil, fmt.Errorf("%w: vector dimensions do not match rendered document", ErrInlineEmbeddingPlanMismatch)
 		}
-		literal, err := vectorLiteral(embedding.Embedding)
+		literal, err := storagepostgres.VectorLiteral(embedding.Embedding)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInlineEmbeddingPlanMismatch, err)
 		}

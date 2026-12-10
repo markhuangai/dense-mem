@@ -2,7 +2,6 @@ package registry
 
 import (
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
-	"github.com/markhuangai/dense-mem/internal/memorypack"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
@@ -27,13 +26,10 @@ type LifecycleBindings struct {
 }
 
 type RecallBindings struct {
-	Service recall.RecallService
+	Inventory recallcontract.InventoryService
+	Service   recall.RecallService
 }
 
 type TraceBindings struct {
 	Service traceapp.Service
-}
-
-type MemoryPackBindings struct {
-	Service memorypack.MemoryPackService
 }

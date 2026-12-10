@@ -13,6 +13,7 @@ export type OperationLog = {
 };
 
 export type OperationLogQuery = {
+  allow_persisted?: boolean;
   limit?: number;
   offset?: number;
   severity?: OperationLog["severity"] | "";
@@ -204,6 +205,7 @@ export function buildOperationLogsPath(query: OperationLogQuery): string {
   appendParam(params, "attempt_id", query.attempt_id);
   appendParam(params, "classification", query.classification);
   appendParam(params, "retryable", query.retryable);
+  appendParam(params, "allow_persisted", query.allow_persisted);
   return pathWithQuery("/logs", params);
 }
 

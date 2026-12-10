@@ -167,7 +167,7 @@ func TestOperationLogRepositoryAppliesRememberIdentityFilters(t *testing.T) {
 		Classification: "replay", Retryable: &retryable, Limit: 7, Offset: 14,
 	}
 	args := []driver.Value{"corr-1", "invocation-1", "hash-1", "attempt-1", "replay", "true"}
-	where := " WHERE correlation_id = $1 AND invocation_id = $2 AND attrs ->> 'request_hash' = $3" +
+	where := " WHERE octet_length(correlation_id) BETWEEN 1 AND 128 AND correlation_id = $1 AND invocation_id = $2 AND attrs ->> 'request_hash' = $3" +
 		" AND (attrs ->> 'submission_id' = $4 OR attrs ->> 'attempt_id' = $4 OR attrs ->> 'canonical_attempt_id' = $4)" +
 		" AND attrs ->> 'classification' = $5 AND attrs ->> 'retryable' = $6"
 	filterPattern := "^" + regexp.QuoteMeta("SELECT count(*) FROM operation_logs"+where) + "$"

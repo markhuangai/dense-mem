@@ -99,7 +99,9 @@ const (
 // RegisterOAuthAuthorizationServerRoutes registers RFC 8414 discovery, the
 // OAuth protocol endpoints, and browser consent APIs at the root path. A proxy
 // exposing MCP_PUBLIC_BASE_URL under a path prefix strips that prefix, exactly
-// like the MCP routes. Every route is 404 unless built-in mode is active.
+// like the MCP routes. Every route is 404 unless built-in mode is active; the
+// authority gate runs before the per-IP limiter and the cross-site check so
+// dormant and external modes never answer 429 or 403.
 func RegisterOAuthAuthorizationServerRoutes(e *echo.Echo, deps OAuthASRouteDeps) {
 	if e == nil || deps.Service == nil {
 		return
@@ -119,10 +121,10 @@ func RegisterOAuthAuthorizationServerRoutes(e *echo.Echo, deps OAuthASRouteDeps)
 		"/oauth/token":    h.token,
 		"/oauth/revoke":   h.revoke,
 	} {
-		e.POST(route, handler, oauthPublicCORS, oauthSecurityHeaders, protocolLimit, protocolGate)
+		e.POST(route, handler, oauthPublicCORS, oauthSecurityHeaders, protocolGate, protocolLimit)
 		e.OPTIONS(route, oauthPublicPreflight("POST, OPTIONS"), protocolGate)
 	}
-	e.GET("/oauth/authorize", h.authorize, oauthSecurityHeaders, browserLimit, envelopeGate)
+	e.GET("/oauth/authorize", h.authorize, oauthSecurityHeaders, envelopeGate, browserLimit)
 	h.registerConsentRoutes(e, h.loggedRateLimit(publicIPRateLimitMiddleware(oauthConsentNamespace, deps.RateLimitSvc, deps.Config)), envelopeGate)
 }
 
@@ -306,8 +308,17 @@ func (h *oauthASHandler) register(c *echo.Context) error {
 var oauthAuthorizeSingleParameters = []string{"client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "scope"}
 
 func (h *oauthASHandler) authorize(c *echo.Context) error {
-	query := c.Request().URL.Query()
+	// URL.Query drops a malformed pair silently, which would change the
+	// requested resource, scope, redirect_uri, or state.
+	query, parseErr := url.ParseQuery(c.Request().URL.RawQuery)
 	httpmw.AddAuthenticationSecrets(c, httpmw.OAuthSecretValues(query)...)
+	if parseErr != nil {
+		h.warn(c, "oauth authorize request rejected",
+			httpcontract.String("stage", "oauth_authorize_init"),
+			httpcontract.String("oauth_error", "invalid_request"),
+			httpcontract.String("reason_code", "malformed_query"))
+		return oauthAuthorizeErrorPage(c, "invalid_request", "The authorization request query is malformed.")
+	}
 	for _, name := range oauthAuthorizeSingleParameters {
 		if len(query[name]) > 1 {
 			// The client and redirect URI are not verified yet, so the error

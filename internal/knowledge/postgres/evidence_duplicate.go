@@ -342,7 +342,7 @@ func listRememberDuplicateCandidatesInTx(
 	vector []float32,
 	contract *ActiveSearchContract,
 ) ([]RememberDuplicateCandidate, error) {
-	literal, err := vectorLiteral(vector)
+	literal, err := storagepostgres.VectorLiteral(vector)
 	if err != nil {
 		return nil, err
 	}

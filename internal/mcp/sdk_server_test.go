@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 	sdkjsonrpc "github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -691,6 +692,56 @@ func TestSDKToolHandlerDoesNotCountToolNotifications(t *testing.T) {
 	calls, failures := metrics.Snapshot()
 	require.Zero(t, calls)
 	require.Zero(t, failures)
+}
+
+func TestSDKLookupRejectionForRetiredExportIdentifiesCallerWithoutToolName(t *testing.T) {
+	var console bytes.Buffer
+	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
+	reg, err := registry.BuildActive(registry.Dependencies{})
+	require.NoError(t, err)
+	server := NewServer(reg, "", root.ContextSlog())
+	teamID, ownerID, credentialID := uuid.New(), uuid.New(), uuid.New()
+	correlationID := uuid.NewString()
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"export_memory_pack","arguments":{}}}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	ctx := requestctx.WithActor(request.Context(), requestctx.Actor{TeamID: teamID, OwnerID: ownerID, CredentialID: &credentialID, Grants: []string{"read", "write"}})
+	ctx = correlation.WithID(ctx, correlationID)
+	*request = *request.WithContext(ctx)
+	response := httptest.NewRecorder()
+	require.NoError(t, PrepareSDKRequest(request))
+	require.True(t, server.writeSDKToolLookupError(response, request, true))
+
+	var reply struct {
+		Result json.RawMessage `json:"result"`
+		Error  struct {
+			Code int            `json:"code"`
+			Data map[string]any `json:"data"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &reply))
+	require.Empty(t, reply.Result)
+	require.Equal(t, errCodeMethodNotFound, reply.Error.Code)
+	require.Equal(t, "tool_not_available", reply.Error.Data["reason_code"])
+
+	require.NotContains(t, console.String(), "export_memory_pack")
+	var outcomes []map[string]any
+	for _, record := range decodeSDKLogRecords(t, console.Bytes()) {
+		if record["msg"] == "mcp_tool_outcome" {
+			outcomes = append(outcomes, record)
+		}
+	}
+	require.Len(t, outcomes, 1)
+	outcome := outcomes[0]
+	require.Equal(t, "ERROR", outcome["level"])
+	require.Equal(t, "rpc_error", outcome["application_outcome"])
+	require.Equal(t, float64(errCodeMethodNotFound), outcome["error_code"])
+	require.Equal(t, "tool_not_available", outcome["lookup_reason"])
+	require.Equal(t, correlationID, outcome["correlation_id"])
+	require.Equal(t, teamID.String(), outcome["team_id"])
+	require.Equal(t, ownerID.String(), outcome["profile_id"])
+	require.Equal(t, credentialID.String(), outcome["credential_id"])
+	require.NotContains(t, outcome, "tool")
 }
 
 func TestSDKLookupRejectionCountsAsOneFailedCall(t *testing.T) {

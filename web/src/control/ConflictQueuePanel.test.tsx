@@ -57,13 +57,13 @@ describe("Evidence conflicts",()=>{
     expect(screen.getByText(/latest version is loaded/)).toBeInTheDocument();
   });
 
-  it("shows detail errors while an earlier selection remains visible", async () => {
+  it("shows a detail error in the detail pane and keeps the list and its pagination", async () => {
     const detail = evidenceConflictDetail();
     const getEvidenceConflict = vi.fn()
       .mockResolvedValueOnce(detail)
-      .mockRejectedValueOnce(new ApiError(500, "detail unavailable"));
+      .mockRejectedValueOnce(new ApiError(404, "evidence conflict not found"));
     const api = {
-      listEvidenceConflicts: vi.fn().mockResolvedValue(evidenceConflictPage()),
+      listEvidenceConflicts: vi.fn().mockResolvedValue(evidenceConflictPage({ next_cursor: "evidence-cursor-2" })),
       getEvidenceConflict,
     } as unknown as ControlApi;
     const user = userEvent.setup();
@@ -74,9 +74,13 @@ describe("Evidence conflicts",()=>{
     await screen.findByText("Cited evidence conflict");
     await user.click(card);
 
-    expect(await screen.findByText("Evidence conflicts unavailable.")).toBeInTheDocument();
-    expect(screen.getByText("detail unavailable")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("evidence conflict not found");
+    expect(screen.queryByText("Evidence conflicts unavailable.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Team not found.")).not.toBeInTheDocument();
     expect(screen.getByText("Cited evidence conflict")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /2 cited positions/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("Evidence conflict page navigation")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
   });
 
   it("ignores a stale resolution refetch after selecting another case", async () => {

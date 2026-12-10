@@ -25,7 +25,6 @@ const (
 
 type IngestID string
 type EvidenceID string
-type MemoryPackID string
 
 type SearchProjectionState string
 

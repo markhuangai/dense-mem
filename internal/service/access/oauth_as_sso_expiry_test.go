@@ -282,3 +282,63 @@ func TestSSOEntitlementRenewalIdentifiesClaimsOnlyProviders(t *testing.T) {
 	_, err = renewal(broken, nil)
 	require.ErrorIs(t, err, storeErr)
 }
+
+func TestOAuthMintTokensRejectsReachedEntitlementCap(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	now := f.clock.Now()
+	for _, expiryCap := range []time.Time{now, now.Add(999 * time.Millisecond)} {
+		_, err := f.service.mintTokens(now, uuid.New(), nil, expiryCap)
+		require.ErrorIs(t, err, ErrOAuthTokenExpired, expiryCap.String())
+		require.Equal(t, "sso_entitlement_stale", OAuthErrorReasonCode(err))
+	}
+	tokens, err := f.service.mintTokens(now, uuid.New(), nil, now.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), tokens.expiresIn)
+	tokens, err = f.service.mintTokens(now, uuid.New(), nil, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, int64(3600), tokens.expiresIn)
+}
+
+// The OAuth clock runs ahead of the SSO clock, so the live entitlement check
+// passes while issuance happens at the cap. Nothing may be consumed.
+func TestOAuthSSOEntitlementCapReachedAtIssuanceKeepsCodeAndRefreshToken(t *testing.T) {
+	t.Run("code exchange", func(t *testing.T) {
+		f := newOAuthTestFixture(t)
+		base := f.clock.Now()
+		f.setEntitlementExpiry(base.Add(30 * time.Second))
+		f.registerClient()
+		pending := f.begin("")
+		redirectURL, err := f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{
+			Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &f.teamA,
+		}, "")
+		require.NoError(t, err)
+		code := f.codeFrom(redirectURL)
+
+		f.service.now = func() time.Time { return base.Add(30 * time.Second) }
+		_, err = f.exchange(code)
+		requireProtocolError(t, err, "invalid_grant", "sso_entitlement_stale")
+		f.store.mu.Lock()
+		require.Nil(t, f.store.codes[HashSSOToken(code)].UsedAt, "the code is not consumed")
+		f.store.mu.Unlock()
+
+		f.setEntitlementExpiry(base.Add(2 * time.Hour))
+		_, err = f.exchange(code)
+		require.NoError(t, err)
+	})
+	t.Run("refresh", func(t *testing.T) {
+		f := newOAuthTestFixture(t)
+		base := f.clock.Now()
+		f.setEntitlementExpiry(base.Add(20 * time.Minute))
+		tokens := f.connectSSO("", f.teamA)
+
+		f.setEntitlementExpiry(base.Add(5 * time.Minute))
+		f.service.now = func() time.Time { return base.Add(5 * time.Minute) }
+		_, err := f.refresh(tokens.RefreshToken)
+		requireProtocolError(t, err, "invalid_grant", "sso_entitlement_stale")
+		f.requireLog(oauthStageTokenRefresh, "sso_entitlement_stale")
+
+		f.setEntitlementExpiry(base.Add(2 * time.Hour))
+		_, err = f.refresh(tokens.RefreshToken)
+		require.NoError(t, err, "the refresh token was not rotated by the rejected attempt")
+	})
+}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,24 @@ import (
 
 type embeddingExchangeRecorder struct {
 	exchanges []modelprovider.ProviderExchange
+}
+
+func embeddingMetricTotal(t *testing.T, metrics *observability.PrometheusMetrics, name string) int {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	total := 0
+	for _, line := range strings.Split(recorder.Body.String(), "\n") {
+		if !strings.HasPrefix(line, name+"{") {
+			continue
+		}
+		fields := strings.Fields(line)
+		require.Len(t, fields, 2)
+		value, err := strconv.Atoi(fields[1])
+		require.NoError(t, err)
+		total += value
+	}
+	return total
 }
 
 func (r *embeddingExchangeRecorder) RecordProviderExchange(_ context.Context, exchange modelprovider.ProviderExchange) {
@@ -459,6 +478,19 @@ func TestOpenAIProviderFeatureAttemptsCountEachRetriedHTTPCallOnce(t *testing.T)
 
 	recorder := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	var embeddingRequests int
+	for _, line := range strings.Split(recorder.Body.String(), "\n") {
+		if strings.HasPrefix(line, "densemem_embedding_requests_total{") {
+			fields := strings.Fields(line)
+			require.Len(t, fields, 2)
+			count, err := strconv.Atoi(fields[1])
+			require.NoError(t, err)
+			embeddingRequests += count
+		}
+	}
+	require.Equal(t, 2, embeddingRequests, "each retry must be counted once")
+	require.Equal(t, 2, embeddingMetricTotal(t, metrics, "densemem_embedding_duration_seconds_count"))
+	require.Zero(t, embeddingMetricTotal(t, metrics, "densemem_embedding_errors_total"))
 	var attempts []string
 	for _, line := range strings.Split(recorder.Body.String(), "\n") {
 		if strings.HasPrefix(line, "densemem_usage_ai_provider_attempts_total{") {
@@ -471,6 +503,104 @@ func TestOpenAIProviderFeatureAttemptsCountEachRetriedHTTPCallOnce(t *testing.T)
 	for _, line := range attempts {
 		require.True(t, strings.HasSuffix(line, " 1"), "attempt counted more than once: %s", line)
 	}
+}
+
+func TestRawEmbeddingMetricsCountChunksAndTerminalFailure(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if requests.Add(1) == 2 {
+			_, _ = writer.Write([]byte(`{"data":[]}`))
+			return
+		}
+		_, _ = writer.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer server.Close()
+	metrics := observability.NewPrometheusMetrics()
+	provider := NewOpenAIEmbeddingProvider(&config.Config{
+		AIAPIURL: server.URL, AIAPIKey: "key", AIEmbeddingModel: "embedding-model",
+		AIEmbeddingDimensions: 2, AIEmbeddingMaxBatchItems: 1,
+	}, server.Client())
+	provider.SetMetrics(metrics)
+	vectors, _, err := provider.EmbedBatch(context.Background(), []string{"first", "second"})
+	require.Error(t, err)
+	require.Nil(t, vectors)
+	require.EqualValues(t, 2, requests.Load())
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	requestsTotal, errorsTotal := 0, 0
+	for _, line := range strings.Split(recorder.Body.String(), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		if strings.HasPrefix(line, "densemem_embedding_requests_total{") {
+			value, parseErr := strconv.Atoi(fields[1])
+			require.NoError(t, parseErr)
+			requestsTotal += value
+		}
+		if strings.HasPrefix(line, "densemem_embedding_errors_total{") {
+			value, parseErr := strconv.Atoi(fields[1])
+			require.NoError(t, parseErr)
+			errorsTotal += value
+		}
+	}
+	require.Equal(t, 2, requestsTotal)
+	require.Equal(t, 1, errorsTotal)
+	require.Equal(t, 2, embeddingMetricTotal(t, metrics, "densemem_embedding_duration_seconds_count"))
+}
+
+func TestRawEmbeddingDeadlineWhileWaitingForCapacityIsRecorded(t *testing.T) {
+	metrics := observability.NewPrometheusMetrics()
+	provider := NewOpenAIEmbeddingProvider(&config.Config{
+		AIAPIURL: "http://127.0.0.1", AIAPIKey: "key", AIEmbeddingModel: "embedding-model",
+		AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 1,
+	}, nil)
+	provider.SetMetrics(metrics)
+	provider.sem <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, _, err := provider.EmbedBatch(ctx, []string{"waiting"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Contains(t, recorder.Body.String(), `densemem_embedding_requests_total{`)
+	require.Contains(t, recorder.Body.String(), `densemem_embedding_errors_total{`)
+	require.Contains(t, recorder.Body.String(), `code="timeout"`)
+	require.NotContains(t, recorder.Body.String(), `densemem_usage_ai_provider_attempts_total{`)
+	require.Equal(t, 1, embeddingMetricTotal(t, metrics, "densemem_embedding_requests_total"))
+	require.Equal(t, 1, embeddingMetricTotal(t, metrics, "densemem_embedding_duration_seconds_count"))
+	require.Equal(t, 1, embeddingMetricTotal(t, metrics, "densemem_embedding_errors_total"))
+}
+
+func TestRawEmbeddingSuccessAndCallerCancellationMetrics(t *testing.T) {
+	var dispatches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		dispatches.Add(1)
+		_, _ = writer.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer server.Close()
+	metrics := observability.NewPrometheusMetrics()
+	provider := NewOpenAIEmbeddingProvider(&config.Config{
+		AIAPIURL: server.URL, AIAPIKey: "key", AIEmbeddingModel: "embedding-model",
+		AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 1,
+	}, server.Client())
+	provider.SetMetrics(metrics)
+	_, _, err := provider.Embed(context.Background(), "success")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, dispatches.Load())
+	require.Equal(t, 1, embeddingMetricTotal(t, metrics, "densemem_embedding_requests_total"))
+	require.Equal(t, 1, embeddingMetricTotal(t, metrics, "densemem_embedding_duration_seconds_count"))
+	require.Zero(t, embeddingMetricTotal(t, metrics, "densemem_embedding_errors_total"))
+
+	provider.sem <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err = provider.Embed(ctx, "cancelled while waiting")
+	require.ErrorIs(t, err, context.Canceled)
+	require.EqualValues(t, 1, dispatches.Load())
+	require.Equal(t, 2, embeddingMetricTotal(t, metrics, "densemem_embedding_requests_total"))
+	require.Equal(t, 2, embeddingMetricTotal(t, metrics, "densemem_embedding_duration_seconds_count"))
+	require.Zero(t, embeddingMetricTotal(t, metrics, "densemem_embedding_errors_total"))
 }
 
 func TestOpenAIProviderMarksMalformedSuccessfulResponseUnpriced(t *testing.T) {

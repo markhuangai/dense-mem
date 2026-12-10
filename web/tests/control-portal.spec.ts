@@ -859,7 +859,7 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
 
 
 
-    if (url.endsWith("/teams") && method === "GET") {
+    if (new URL(url).pathname.endsWith("/teams") && method === "GET") {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pageOf(teams)) });
     }
     if (url.endsWith("/teams") && method === "POST") {

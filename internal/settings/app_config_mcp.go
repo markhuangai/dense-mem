@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,11 @@ func editableSSOConfigKeys() []string {
 		domain.AppConfigSSOCookieSecure,
 	}
 }
+
+// mcpPublicBasePathPattern admits only unreserved path segments, whose decoded
+// and escaped forms are identical, so the consent cookie Path, the consent
+// redirect, and the portal route all see the same bytes.
+var mcpPublicBasePathPattern = regexp.MustCompile(`^(?:/[A-Za-z0-9._~-]+)*/?$`)
 
 func normalizeMCPPublicBaseURL(raw string) (string, error) {
 	if raw == "" {
@@ -46,8 +52,8 @@ func normalizeMCPPublicBaseURL(raw string) (string, error) {
 		}
 	}
 	basePath := strings.TrimSuffix(parsed.Path, "/")
-	if parsed.RawPath != "" || strings.ContainsAny(parsed.Path, "{} \t?#") || strings.Contains(parsed.Path, "//") || (parsed.Path != "" && parsed.Path != "/" && path.Clean(parsed.Path) != basePath) {
-		return "", fmt.Errorf("MCP_PUBLIC_BASE_URL path must be canonical and literal")
+	if parsed.RawPath != "" || !mcpPublicBasePathPattern.MatchString(parsed.Path) || (parsed.Path != "" && parsed.Path != "/" && path.Clean(parsed.Path) != basePath) {
+		return "", fmt.Errorf("MCP_PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits, '.', '_', '~' and '-'")
 	}
 	return strings.TrimSuffix(raw, "/"), nil
 }

@@ -73,7 +73,7 @@ func TestSSOBeginLoginCreatesOAuthState(t *testing.T) {
 	assert.Equal(t, providerID, repo.oauthStates[0].ProviderID)
 	assert.Equal(t, "/ui", repo.oauthStates[0].RedirectPath)
 	assert.Equal(t, now.Add(2*time.Minute), repo.oauthStates[0].ExpiresAt)
-	assert.NotEmpty(t, repo.oauthStates[0].PKCEVerifier)
+	require.Regexp(t, `^[A-Za-z0-9_-]{43}$`, repo.oauthStates[0].PKCEVerifier)
 	assert.NotEmpty(t, repo.oauthStates[0].Nonce)
 
 	authURL, err := url.Parse(start.AuthURL)
@@ -84,6 +84,8 @@ func TestSSOBeginLoginCreatesOAuthState(t *testing.T) {
 	assert.Equal(t, "client-id", query.Get("client_id"))
 	assert.Equal(t, "https://app.example.com/ui/api/sso/callback", query.Get("redirect_uri"))
 	assert.Equal(t, "S256", query.Get("code_challenge_method"))
+	digest := sha256.Sum256([]byte(repo.oauthStates[0].PKCEVerifier))
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString(digest[:]), query.Get("code_challenge"))
 	assert.NotEmpty(t, query.Get("state"))
 	assert.NotEmpty(t, query.Get("nonce"))
 	assert.Contains(t, strings.Fields(query.Get("scope")), "openid")

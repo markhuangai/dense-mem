@@ -25,6 +25,26 @@ beforeEach(() => {
 });
 
 describe("SSOPanel", () => {
+  it.each(["", "https://employees.example.test/ui/api/sso/callback"])("shows the Entra callback or the setting to fix (%s)", async (callback) => {
+    const api = {
+      getSSOConfig: vi.fn(async () => ({
+        user_portal_callback_url: callback,
+        items: [{ key: "SSO_PUBLIC_BASE_URL", effective_value: callback ? "https://employees.example.test" : "" }],
+      })),
+      listSSOProviders: vi.fn(async () => []),
+    } as unknown as ControlApi;
+    render(<PortalEnvironment><SSOPanel api={api} teams={[team]} /></PortalEnvironment>);
+    if (!callback) {
+      expect(await screen.findByText("Settings → SSO runtime")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "User Portal" })).not.toBeInTheDocument();
+      return;
+    }
+    expect(await screen.findByLabelText("User Portal callback URL")).toHaveValue(callback);
+    expect(screen.getByRole("link", { name: "User Portal" })).toHaveAttribute("href", "https://employees.example.test/ui");
+    await userEvent.click(screen.getByRole("button", { name: "Copy callback URL" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(callback);
+  });
+
   it.each([false, true])("keeps a non-first team mapping clean after selection or save (save=%s)", async (save) => {
     const api = await renderMappingWorkspace();
     await userEvent.click(screen.getByRole("tab", { name: "Mappings" }));
@@ -52,11 +72,69 @@ describe("SSOPanel", () => {
     expect(screen.getByLabelText("Group ID")).toHaveValue(discard ? "" : "unsaved-group");
   });
 
+  it("shows a mapping failure while the Mappings tab is open", async () => {
+    const api = await renderMappingWorkspace();
+    (api as unknown as { createSSOGroupMapping: unknown }).createSSOGroupMapping = vi.fn(async () => { throw new ApiError(500, "mapping store unavailable"); });
+    await userEvent.click(screen.getByRole("tab", { name: "Mappings" }));
+    await userEvent.type(screen.getByLabelText("Group ID"), "failing-group");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("mapping store unavailable");
+    expect(alert).toBeVisible();
+  });
+
+  it("keeps a typed trailing comma and saves the parsed scope list", async () => {
+    const api = await renderMappingWorkspace();
+    const updateSSOProvider = vi.fn(async (_providerId: string, input: object) => ({ ...providerA, ...input }));
+    (api as unknown as { updateSSOProvider: unknown }).updateSSOProvider = updateSSOProvider;
+    const scopes = screen.getByLabelText("Scopes");
+    expect(scopes).toHaveValue("openid, profile, email");
+    await userEvent.type(scopes, ",");
+    expect(scopes).toHaveValue("openid, profile, email,");
+    await userEvent.type(scopes, " groups");
+    expect(scopes).toHaveValue("openid, profile, email, groups");
+    await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(updateSSOProvider).toHaveBeenCalledWith(providerA.id, expect.objectContaining({ scopes: ["openid", "profile", "email", "groups"] })));
+  });
+
   it("still guards navigation when provider fields are dirty", async () => {
     await renderMappingWorkspace();
     await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
     await userEvent.click(screen.getByRole("button", { name: "Leave mappings" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  it("keeps the selected provider's unsaved draft when another provider is deleted", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+    vi.mocked(api.listSSOProviders).mockResolvedValue([providerA]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider B" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).not.toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.queryByText("Provider B")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).toHaveBeenCalledWith(providerB.id);
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
+  });
+
+  it("asks before deleting the selected provider with an unsaved draft", async () => {
+    const api = await renderMappingWorkspace();
+    const deleteSSOProvider = vi.fn(async () => ({ status: "deleted" }));
+    (api as unknown as { deleteSSOProvider: unknown }).deleteSSOProvider = deleteSSOProvider;
+    await userEvent.type(screen.getByLabelText("Name", { exact: true }), " edited");
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Provider A" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Discard unsaved changes?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(deleteSSOProvider).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Provider A edited");
   });
 	it("renders and saves the protected-resource contract", async () => {
 		const oauthProvider: SSOProvider = {
@@ -73,7 +151,8 @@ describe("SSOPanel", () => {
 			},
 		};
 		const api = {
-			listSSOProviders: vi.fn(async () => [oauthProvider]),
+			getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [oauthProvider]),
 			listSSOGroupMappings: vi.fn(async () => []),
 			updateSSOProvider: vi.fn(async (_providerId, input) => ({ ...oauthProvider, ...input })),
 			getDirectoryConnector: vi.fn(async () => { throw new ApiError(404, "not found"); }),
@@ -105,7 +184,8 @@ describe("SSOPanel", () => {
 
 	it("keeps OAuth scope mapping inputs mounted while editing and removing rows", async () => {
 		const api = {
-			listSSOProviders: vi.fn(async () => [providerA]),
+			getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [providerA]),
 			listSSOGroupMappings: vi.fn(async () => []),
 			getDirectoryConnector: vi.fn(async () => { throw new ApiError(404, "not found"); }),
 			listControlAdminGroups: vi.fn(async () => []),
@@ -130,7 +210,8 @@ describe("SSOPanel", () => {
 	it("ignores stale mapping responses after switching providers", async () => {
     const providerAMappings = deferred<SSOGroupMapping[]>();
     const api = {
-      listSSOProviders: vi.fn(async () => [providerA, providerB]),
+      getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
+    listSSOProviders: vi.fn(async () => [providerA, providerB]),
       listSSOGroupMappings: vi.fn((providerId: string) => {
         if (providerId === providerA.id) {
           return providerAMappings.promise;
@@ -169,10 +250,15 @@ describe("SSOPanel OAuth connections", () => {
   it("loads grants only when opened, filters by team, and revokes after confirmation", async () => {
     const keyGrant = oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key");
     const ssoGrant = oauthGrant("grant-sso", "Claude Code", secondTeam, "sso", "Ada Lovelace");
+    let keyRevoked = false;
+    const teamGrants = () => (keyRevoked ? [] : [keyGrant]);
     const fetchMock = mockOAuthGrantFetch({
-      "GET /control/api/oauth/grants?limit=50&offset=0": () => jsonResponse({ data: { grants: [keyGrant, ssoGrant], total: 2 } }),
-      [`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=0`]: () => jsonResponse({ data: { grants: [keyGrant], total: 1 } }),
-      [`DELETE /control/api/oauth/grants/${keyGrant.id}`]: () => jsonResponse({ data: { id: keyGrant.id, revoked: true } }),
+      "GET /control/api/oauth/grants?limit=50&offset=0": () => jsonResponse({ data: { grants: [...teamGrants(), ssoGrant], total: teamGrants().length + 1 } }),
+      [`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=0`]: () => jsonResponse({ data: { grants: teamGrants(), total: teamGrants().length } }),
+      [`DELETE /control/api/oauth/grants/${keyGrant.id}`]: () => {
+        keyRevoked = true;
+        return jsonResponse({ data: { id: keyGrant.id, revoked: true } });
+      },
     });
     render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team, secondTeam]} /></PortalEnvironment>);
     await screen.findByRole("heading", { name: "SSO providers" });
@@ -204,7 +290,7 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
 
     expect(await screen.findByText("Revoked Claude Desktop for Default.")).toBeInTheDocument();
-    expect(screen.getByText("No active OAuth connections")).toBeInTheDocument();
+    expect(await screen.findByText("No active OAuth connections")).toBeInTheDocument();
     expect(screen.getByText("0 active")).toBeInTheDocument();
     const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE")!;
     expect((deleteCall[1]?.headers as Record<string, string>).Authorization).toBe("Bearer control-token");
@@ -212,13 +298,18 @@ describe("SSOPanel OAuth connections", () => {
 
   it("pages through grants and reports revoke and load failures", async () => {
     const firstPage = Array.from({ length: 50 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    let secondPage = [oauthGrant("grant-50", "Client 50", team, "sso", "Ada"), oauthGrant("grant-51", "Client 51", team, "sso", "Ada")];
     let failNextLoad = false;
     mockOAuthGrantFetch({
       "GET /control/api/oauth/grants?limit=50&offset=0": () => failNextLoad
         ? jsonResponse({ message: "Grant listing failed" }, 503)
-        : jsonResponse({ data: { grants: firstPage, total: 52 } }),
-      "GET /control/api/oauth/grants?limit=50&offset=50": () => jsonResponse({ data: { grants: [oauthGrant("grant-50", "Client 50", team, "sso", "Ada"), oauthGrant("grant-51", "Client 51", team, "sso", "Ada")], total: 52 } }),
-      "DELETE /control/api/oauth/grants/grant-50": () => jsonResponse({ error: { code: "NOT_FOUND", message: "not found" } }, 404),
+        : jsonResponse({ data: { grants: firstPage, total: 50 + secondPage.length } }),
+      "GET /control/api/oauth/grants?limit=50&offset=50": () => jsonResponse({ data: { grants: secondPage, total: 50 + secondPage.length } }),
+      "DELETE /control/api/oauth/grants/grant-50": () => {
+        // Another operator already revoked it.
+        secondPage = secondPage.filter((grant) => grant.id !== "grant-50");
+        return jsonResponse({ error: { code: "NOT_FOUND", message: "not found" } }, 404);
+      },
       "DELETE /control/api/oauth/grants/grant-51": () => jsonResponse({ message: "Revocation failed" }, 500),
     });
     render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
@@ -233,6 +324,7 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Revoke Client 50 for Default" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This connection was already revoked or has expired.");
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
     expect(screen.queryByText("Client 50")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Revoke Client 51 for Default" }));
@@ -244,9 +336,145 @@ describe("SSOPanel OAuth connections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Previous" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Grant listing failed"));
   });
+
+  it("returns to the last remaining page when the final row of a later page is revoked", async () => {
+    let grants = Array.from({ length: 51 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 51")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Client 50 for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+
+    expect(await screen.findByText("Client 0")).toBeInTheDocument();
+    expect(screen.getByText("50 active")).toBeInTheDocument();
+    expect(screen.queryByText("No active OAuth connections")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Revoked Client 50 for Default.");
+  });
+
+  it("keeps the selected team's list and total when a revocation finishes after the filter changes", async () => {
+    let grants = [
+      oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key"),
+      oauthGrant("grant-sso", "Claude Code", secondTeam, "sso", "Ada Lovelace"),
+    ];
+    const deletion = deferred<Response>();
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }, deletion.promise));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team, secondTeam]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("2 active")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Claude Desktop for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+    await userEvent.selectOptions(screen.getByLabelText("Team"), secondTeam.id);
+    expect(await screen.findByText("1 active")).toBeInTheDocument();
+
+    await act(async () => {
+      deletion.resolve(jsonResponse({ data: { id: "grant-key", revoked: true } }));
+      await deletion.promise;
+    });
+
+    expect(await screen.findByText("Revoked Claude Desktop for Default.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh OAuth connections" })).toBeEnabled());
+    expect(screen.getByText("1 active")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+  });
+
+  it("keeps the next page's range when a revocation finishes after a page change", async () => {
+    let grants = Array.from({ length: 52 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", "Shared key"));
+    const deletion = deferred<Response>();
+    mockOAuthGrantFetch(statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+    }, deletion.promise));
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 52")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Client 0 for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("51–52 of 52")).toBeInTheDocument();
+
+    await act(async () => {
+      deletion.resolve(jsonResponse({ data: { id: "grant-0", revoked: true } }));
+      await deletion.promise;
+    });
+
+    expect(await screen.findByText("51–51 of 51")).toBeInTheDocument();
+    expect(screen.getByText("Client 51")).toBeInTheDocument();
+    expect(screen.queryByText("Client 50")).not.toBeInTheDocument();
+  });
+
+  it("keeps the revocation notice when the follow-up reload fails", async () => {
+    let grants = [
+      oauthGrant("grant-key", "Claude Desktop", team, "team_key", "Laptop key"),
+      ...Array.from({ length: 51 }, (_, index) => oauthGrant(`grant-${index}`, `Client ${index}`, team, "team_key", `Key ${index}`)),
+    ];
+    let failLoads = false;
+    const routes = statefulGrantRoutes(() => grants, (id) => {
+      grants = grants.filter((grant) => grant.id !== id);
+      failLoads = true;
+    });
+    const listFirstPage = routes["GET /control/api/oauth/grants?limit=50&offset=0"];
+    routes["GET /control/api/oauth/grants?limit=50&offset=0"] = () => failLoads
+      ? jsonResponse({ message: "Grant listing failed" }, 503)
+      : listFirstPage();
+    mockOAuthGrantFetch(routes);
+    render(<PortalEnvironment><SSOPanel api={new ControlApi("control-token")} teams={[team]} /></PortalEnvironment>);
+    await userEvent.click(await screen.findByRole("tab", { name: "OAuth connections" }));
+    expect(await screen.findByText("1–50 of 52")).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke Claude Desktop for Default" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Grant listing failed");
+    expect(screen.getByRole("status")).toHaveTextContent("Revoked Claude Desktop for Default.");
+    expect(screen.queryByRole("button", { name: "Revoke Claude Desktop for Default" })).not.toBeInTheDocument();
+    expect(screen.queryByText("52 active")).not.toBeInTheDocument();
+    expect(screen.queryByText("1–50 of 52")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    failLoads = false;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh OAuth connections" }));
+    expect(await screen.findByText("Client 0")).toBeVisible();
+    expect(screen.getByText("51 active")).toBeVisible();
+    expect(screen.getByText("1–50 of 51")).toBeVisible();
+  });
 });
 
-function mockOAuthGrantFetch(routes: Record<string, () => Response>) {
+// statefulGrantRoutes serves the control grant list from current server state.
+// A pending deletion holds the DELETE response and applies it on resolution.
+function statefulGrantRoutes(
+  current: () => ControlOAuthGrant[],
+  remove: (id: string) => void,
+  pendingDeletion?: Promise<Response>,
+): Record<string, () => Response | Promise<Response>> {
+  const routes: Record<string, () => Response | Promise<Response>> = {};
+  const list = (teamID: string | undefined, offset: number) => () => {
+    const matching = current().filter((grant) => teamID === undefined || grant.team_id === teamID);
+    return jsonResponse({ data: { grants: matching.slice(offset, offset + 50), total: matching.length } });
+  };
+  for (const offset of [0, 50]) {
+    routes[`GET /control/api/oauth/grants?limit=50&offset=${offset}`] = list(undefined, offset);
+    routes[`GET /control/api/oauth/grants?team_id=${team.id}&limit=50&offset=${offset}`] = list(team.id, offset);
+    routes[`GET /control/api/oauth/grants?team_id=${secondTeam.id}&limit=50&offset=${offset}`] = list(secondTeam.id, offset);
+  }
+  for (const grant of current()) {
+    routes[`DELETE /control/api/oauth/grants/${grant.id}`] = async () => {
+      const response = pendingDeletion ? await pendingDeletion : jsonResponse({ data: { id: grant.id, revoked: true } });
+      remove(grant.id);
+      return response;
+    };
+  }
+  return routes;
+}
+
+function mockOAuthGrantFetch(routes: Record<string, () => Response | Promise<Response>>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -281,6 +509,7 @@ function oauthGrant(id: string, clientName: string, grantTeam: Team, authSource:
 
 async function renderMappingWorkspace() {
   const api = {
+    getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
     listSSOProviders: vi.fn(async () => [providerA, providerB]),
     listSSOGroupMappings: vi.fn(async () => []),
     createSSOGroupMapping: vi.fn(async () => ({ ...ssoMapping(providerA, "saved-group"), team_id: secondTeam.id })),

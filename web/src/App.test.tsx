@@ -2,9 +2,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { ControlMetrics, Credential, GeneralConfig, OperationLog, OperationLogConfig, SecurityBan, SecuritySettings, SSOConfig, Team } from "./api";
+import { ControlMetrics, SecurityBan, Team } from "./api";
 
-import { generalConfigSnapshot, jsonResponse, keyA, metricsSnapshot, mockPortalFetch, operationLogConfigSnapshot, operationLogsSnapshot, page, profileA, securityBan, securitySettings, ssoConfigSnapshot } from "./App.test-helpers";
+import { jsonResponse, keyA, metricsSnapshot, mockPortalFetch, profileA, securityBan } from "./App.test-helpers";
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -20,10 +20,63 @@ describe("App", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
-    await userEvent.type(screen.getByLabelText(/control token/i), "bad-token");
+    await userEvent.type(await screen.findByLabelText(/control token/i), "bad-token");
     await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("invalid token");
+  });
+
+  it("discards the legacy token and exchanges a new token for a session", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/control/api/session") return jsonResponse({ message: "signed out" }, 401);
+      if (path === "/control/auth/session" || path === "/control/auth/logout") return new Response(null, { status: 204 });
+      return fallback(input, init);
+    });
+    sessionStorage.setItem("denseMem.controlToken", "legacy-token");
+    document.cookie = ["dense_mem_control_csrf", "csrf-fixture"].join("=") + "; path=/";
+    render(<App />);
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(sessionStorage.getItem("denseMem.controlToken")).toBeNull();
+    await userEvent.type(screen.getByLabelText(/control token/i), "new-token");
+    await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
+    await screen.findByRole("button", { name: "Sign out" });
+    expect(fetchMock).toHaveBeenCalledWith("/control/auth/session", expect.objectContaining({
+      method: "POST", credentials: "include",
+      headers: expect.objectContaining({ "X-Control-Portal-Token": "new-token" }),
+    }));
+    expect(sessionStorage.getItem("denseMem.controlToken")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith("/control/auth/logout", expect.objectContaining({
+      method: "POST", credentials: "include",
+      headers: expect.objectContaining({ "X-Dense-Mem-Control-CSRF": "csrf-fixture" }),
+    }));
+    document.cookie = "dense_mem_control_csrf=; Max-Age=0; path=/";
+  });
+
+  it("keeps the portal open and allows sign-out to be retried after a failure", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    let logoutCalls = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/control/auth/logout") {
+        logoutCalls += 1;
+        return logoutCalls === 1 ? jsonResponse({ message: "unavailable" }, 503) : new Response(null, { status: 204 });
+      }
+      return fallback(input, init);
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out could not be confirmed. Please retry.");
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeVisible();
+    expect(screen.queryByLabelText(/control token/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText(/control token/i)).toBeVisible();
+    expect(logoutCalls).toBe(2);
   });
 
   it("shows team validation states", async () => {
@@ -229,6 +282,62 @@ describe("App", () => {
       );
     });
     await waitFor(() => expect(screen.queryByText("203.0.113.10")).not.toBeInTheDocument());
+  });
+
+  it("pages IP bans and steps back after clearing the only row of the last page", async () => {
+    const bans = Array.from({ length: 21 }, (_, index) => ({ ...securityBan, ip: `203.0.113.${index + 1}` }));
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [keyA()], bans });
+    sessionStorage.setItem("denseMem.controlToken", "secret");
+    render(<App />);
+    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(screen.getByRole("link", { name: "IP bans" }));
+    expect(await screen.findByText("203.0.113.1")).toBeInTheDocument();
+    expect(screen.getByText("21 IPs")).toBeInTheDocument();
+    expect(screen.getByText("1-20 of 21")).toBeInTheDocument();
+    expect(screen.queryByText("203.0.113.21")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("203.0.113.21")).toBeInTheDocument();
+    expect(screen.getByText("21-21 of 21")).toBeInTheDocument();
+    const listed = fetchMock.mock.calls.map(([url]) => new URL(String(url), location.origin))
+      .filter((url) => url.pathname === "/control/api/security/bans");
+    expect(listed.at(-1)?.searchParams.get("offset")).toBe("20");
+
+    await userEvent.click(screen.getByRole("button", { name: /clear ip ban and reset strikes for 203.0.113.21/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Clear IP ban" }));
+    expect(await screen.findByText("1-20 of 20")).toBeInTheDocument();
+    expect(screen.getByText("203.0.113.1")).toBeInTheDocument();
+    expect(screen.getByText("20 IPs")).toBeInTheDocument();
+  });
+
+  it("keeps the IP ban list matching the Include expired control when responses arrive out of order", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [keyA()], bans: [securityBan] });
+    const initialFetch = fetchMock.getMockImplementation()!;
+    let releaseExpired!: () => void;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname === "/control/api/security/bans" && url.searchParams.get("include_expired") === "true") {
+        await new Promise<void>((resolve) => { releaseExpired = resolve; });
+        return jsonResponse({ data: [{ ...securityBan, ip: "198.51.100.99" }], pagination: { limit: 20, offset: 0, total: 1 } });
+      }
+      return initialFetch(input, init);
+    });
+    sessionStorage.setItem("denseMem.controlToken", "secret");
+    render(<App />);
+    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(screen.getByRole("link", { name: "IP bans" }));
+    expect(await screen.findByText("203.0.113.10")).toBeInTheDocument();
+    const toggle = screen.getByLabelText("Include expired");
+    await userEvent.click(toggle);
+    await waitFor(() => expect(releaseExpired).toBeTypeOf("function"));
+    await userEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    await act(async () => {
+      releaseExpired();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText("203.0.113.10")).toBeInTheDocument();
+    expect(screen.queryByText("198.51.100.99")).not.toBeInTheDocument();
   });
 
   it.each(["legacy", "manual", "oversized"])("shows honest IP ban request state: %s", async (state) => {
@@ -492,13 +601,13 @@ describe("App", () => {
 
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=20"))).toBe(true);
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=120"))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=0"))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=100"))).toBe(true);
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`remember-attempts?team_id=${linkedTeam.id}`))).toBe(true));
     expect(screen.queryByText("Linked team is unavailable or you do not have access.")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Overview" }));
     await userEvent.click(screen.getByRole("button", { name: "Refresh teams" }));
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/teams?limit=100&offset=120"))).toHaveLength(2));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/teams?limit=100&offset=100"))).toHaveLength(2));
     await waitFor(() => expect(screen.getByLabelText("Current workspace")).toHaveTextContent("Linked Team"));
   });
 
@@ -513,7 +622,7 @@ describe("App", () => {
     render(<App />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Linked team is unavailable or you do not have access.");
     expect(screen.queryByRole("heading", { name: "Remember Attempts" })).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=20"))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=0"))).toBe(true);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("remember-attempts"))).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Choose team" }));
     await userEvent.click(screen.getByRole("button", { name: "Default" }));

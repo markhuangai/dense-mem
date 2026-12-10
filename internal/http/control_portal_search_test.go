@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,4 +91,43 @@ func TestControlPortalSearchConvergenceHandlerBoundsFailures(t *testing.T) {
 	rec := httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+type blockingSearchConvergenceReader struct{ started chan struct{} }
+
+func (r blockingSearchConvergenceReader) GetSearchConvergence(ctx context.Context) (*searchapp.SearchConvergence, error) {
+	close(r.started)
+	<-ctx.Done()
+	return nil, fmt.Errorf("search: convergence projection: %w", ctx.Err())
+}
+
+func TestSearchConvergenceCancelledRequestIsNotAnError(t *testing.T) {
+	baseConfig := &config.Config{ControlPortalToken: "secret"}
+	logger := &controlSearchLogger{}
+	reader := blockingSearchConvergenceReader{started: make(chan struct{})}
+	server, err := NewControlPortalServerWithServices(baseConfig, &controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{Convergence: reader}, HealthConfig{}, logger)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequest(http.MethodGet, "/control/api/search/convergence", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	go func() {
+		<-reader.started
+		cancel()
+	}()
+	server.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "a cancelled poll must not be reported as a server error")
+	require.Empty(t, rec.Body.String())
+	require.NotContains(t, logger.warnings, "control_search_convergence_failed")
+
+	logger = &controlSearchLogger{}
+	server, err = NewControlPortalServerWithServices(baseConfig, &controlProfileSvc{}, &controlKeySvc{}, nil,
+		ControlPortalServices{Convergence: controlSearchConvergenceReader{err: context.Canceled}}, HealthConfig{}, logger)
+	require.NoError(t, err)
+	req = httptest.NewRequest(http.MethodGet, "/control/api/search/convergence", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusInternalServerError, rec.Code, "a cancellation the client did not cause stays a failure")
+	require.Contains(t, logger.warnings, "control_search_convergence_failed")
 }

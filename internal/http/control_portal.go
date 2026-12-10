@@ -127,7 +127,7 @@ func NewControlPortalServerWithServices(
 		e.GET("/metrics", echo.WrapHandler(telemetry.ScrapeHandler), httpmw.TelemetryScrapeTokenMiddleware(telemetry.ScrapeToken))
 	}
 
-	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger}
+	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger, controlToken: cfg.GetControlPortalToken(), security: securitySvc}
 	diagnostics := &controlDiagnosticsHandler{auditExport: telemetry.AuditExport, diagnostics: telemetry.Diagnostics,
 		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, telemetry: telemetry.Reader, operationLogs: telemetry.Logs,
 		recallFeedback: telemetry.RecallFeedback, convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,
@@ -246,9 +246,7 @@ func NewControlPortalServerWithServices(
 		api.DELETE("/sso/providers/:providerId/control-admin-groups/:groupId", identity.deleteControlAdminGroup)
 	}
 
-	if staticDir := defaultPortalStaticDir(); staticDir != "" {
-		e.Static("/", staticDir)
-	}
+	registerControlPortalStatic(e, defaultPortalStaticDir())
 
 	return e, nil
 }
@@ -740,12 +738,18 @@ func controlTelemetryFilter(c *echo.Context) (operations.TelemetryFilter, error)
 		profileID = &parsed
 	}
 
+	var series []string
+	if c.QueryParams().Has("series") {
+		series = strings.Split(c.QueryParam("series"), ",")
+	}
+
 	return operations.TelemetryFilter{
 		Window:    strings.TrimSpace(c.QueryParam("window")),
 		Scope:     scope,
 		TeamID:    teamID,
 		ProfileID: profileID,
 		Audience:  operations.TelemetryAudienceOperator,
+		Series:    series,
 	}, nil
 }
 

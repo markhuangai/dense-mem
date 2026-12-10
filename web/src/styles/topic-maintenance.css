@@ -37,7 +37,6 @@
   .topic-tabs .surface > label:has([data-slot="textarea"]) { max-width: none; }
   .topic-tabs label.checkbox-row { display: flex; }
   .topic-tabs .surface > h3 { margin: 0; }
-  .usage-accounting-label { margin: 0 0 14px; font-size: 12px; }
   .pending-policy { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
   .pending-policy h3 { margin: 0 0 10px; font-size: 13px; }
   .pending-policy dl { display: grid; gap: 10px; margin: 0; }

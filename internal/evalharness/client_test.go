@@ -401,7 +401,7 @@ func TestPartitionReceiptValidationIsAtomicAndExact(t *testing.T) {
 func TestProductionCatalogIsUnchangedAndEvaluationCallsAreRetired(t *testing.T) {
 	reg, err := registry.BuildActive(registry.Dependencies{})
 	require.NoError(t, err)
-	wanted := []string{"remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback", "export_memory_pack"}
+	wanted := []string{"list_evidence", "remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback"}
 	require.ElementsMatch(t, wanted, registry.ContractToolNames())
 	require.Len(t, reg.List(), len(wanted))
 	for _, name := range []string{"eval_list_knowledge_refs", "eval_run_recall_case"} {
