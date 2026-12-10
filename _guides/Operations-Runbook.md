@@ -55,7 +55,7 @@ For legacy attribution diagnostics and migration, use the commands and procedure
 
 ### Operation-Log Partition Upgrade
 
-For an image containing the operation-log maintenance change, stop all application services and verify an offline backup by restoring it in isolation. The old relation stays on disk until the copy has been reconciled and the swap commits. Leave room for the retained copy with its indexes, temporary work, and WAL. [Application change](https://github.com/markhuangai/dense-mem/issues/980)
+For an image containing the operation-log maintenance change, stop all application services and verify an offline backup by restoring it in isolation. The old relation stays on disk until the copy has been reconciled and the swap commits. Leave room for the retained copy with its indexes, temporary work, and WAL. [Application PR #983](https://github.com/markhuangai/dense-mem/pull/983)
 
 Follow `operation_log_partition_migration_started`, `operation_log_partition_migration_progress`, and `operation_log_partition_migration_completed` in private stdout using their `migration_execution_id`. Compare `legacy_bytes`, `retained_bytes`, and `reclaimed_bytes`. The migration copies the newest rows within retention and budget. It can keep a current-day batch that crosses the threshold and reports that overage. The committed swap drops the old heap and returns its relation space to PostgreSQL's volume.
 
