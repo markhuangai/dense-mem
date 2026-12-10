@@ -171,7 +171,7 @@ func recallEvidenceSearchStateQuery(input RecallEvidenceInput, contract *ActiveS
         WHERE document.team_id=?::uuid AND document.source_kind='evidence' AND document.embedding_contract_id=?::uuid
           AND document.search_state='` + state + `'` + filter + `)`
 	}
-	parameters := make([]any, 0, 2*(len(args)+2))
+	var parameters []any
 	for range 2 {
 		parameters = append(parameters, input.TeamID, contract.EmbeddingContractID)
 		parameters = append(parameters, args...)
