@@ -46,7 +46,22 @@ test("coverage reports use complete Go discovery and deduplicated profiles", asy
   assert.equal(coverageJob.strategy["max-parallel"], 2);
   assert.deepEqual(new Set(coverageJob.strategy.matrix.part), new Set(["core", "postgres"]));
   const downloads = actionSteps(workflowJob(workflow, "coverage-merge"), "actions/download-artifact");
-  assert.ok(downloads.some((step) => step.with.path === "coverage/core"));
+  assert.equal(downloads.length, 1);
+  assert.deepEqual(downloads[0].with, {
+    pattern: "go-coverage-*-${{ github.run_id }}-*",
+    path: "coverage/artifacts",
+    "merge-multiple": false,
+  });
+  assert.equal(downloads[0].with["github-token"], undefined);
+  assert.equal(downloads[0].with["run-id"], undefined);
+  const mergeJob = workflowJob(workflow, "coverage-merge");
+  assert.equal(mergeJob.needs, "coverage");
+  assert.equal(mergeJob.if, undefined);
+  assert.equal(runStep(mergeJob, "scripts/coverage-report.sh --merge-complete").env.COVERAGE_ARTIFACT_DIR, "coverage/artifacts");
+  const uploads = actionSteps(coverageJob, "actions/upload-artifact");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].with.name, "go-coverage-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}");
+  assert.equal(uploads[0].with.overwrite, undefined);
   assert.match(script, /total \* 10/);
   assert.match(ci, /coverage-gate\.mjs/);
   assert.match(gate, /covered \* 10/);
@@ -453,6 +468,78 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   for (const part of ["core", "postgres"]) cpSync(join(outputDir, part), join(downloaded, part), { recursive: true });
   const downloadedCoverage = () => run("bash", [script, "--merge-complete"], { cwd: fixture, env: { ...env, COVERAGE_OUTPUT_DIR: downloaded } });
   requirePass(downloadedCoverage());
+  let artifactCase = 0;
+  const artifactMerge = (generations, currentAttempt, mutate = () => {}) => {
+    const directory = join(fixture, `artifacts-${++artifactCase}`);
+    const artifacts = join(directory, "artifacts");
+    mkdirSync(artifacts, { recursive: true });
+    for (const [part, attempt] of generations) {
+      const target = join(artifacts, `go-coverage-${part}-123-${attempt}`);
+      cpSync(join(outputDir, part), target, { recursive: true });
+      for (const nested of part === "core" ? ["", "postgres-support"] : [""]) {
+        const identity = join(target, nested, "identity.txt");
+        writeFileSync(identity, readFixture(identity).replace("\n123\n1\n", `\n123\n${attempt}\n`));
+      }
+    }
+    mutate(artifacts);
+    return run("bash", [script, "--merge-complete"], { cwd: fixture, env: {
+      ...env, GITHUB_RUN_ATTEMPT: String(currentAttempt), COVERAGE_OUTPUT_DIR: directory,
+      COVERAGE_ARTIFACT_DIR: artifacts,
+    } });
+  };
+  for (const [generations, currentAttempt, coreAttempt, postgresAttempt] of [
+    [[["core", 1], ["postgres", 1]], 1, 1, 1],
+    [[["core", 1], ["postgres", 2]], 2, 1, 2],
+    [[["core", 2], ["postgres", 1]], 2, 2, 1],
+    [[["core", 1], ["postgres", 1]], 3, 1, 1],
+    [[["core", 1], ["core", 2], ["postgres", 1], ["postgres", 2]], 2, 2, 2],
+    [[["core", 2], ["core", 10], ["postgres", 9]], 11, 10, 9],
+  ]) {
+    const result = artifactMerge(generations, currentAttempt);
+    requirePass(result);
+    for (const [part, attempt] of [["core", coreAttempt], ["postgres", postgresAttempt]]) {
+      assert.match(result.stdout, new RegExp(`coverage selected part=${part} producer_attempt=${attempt} current_attempt=${currentAttempt} source=[a-f0-9]{40} run=123`));
+    }
+  }
+  for (const part of ["core", "postgres", "core/postgres-support"]) {
+    const [producer, nested = ""] = part.split("/");
+    for (const replacement of [
+      (identity) => identity.replace(/^[^\n]+/, "0".repeat(40)),
+      (identity) => identity.replace("\n123\n1\n", "\n456\n1\n"),
+      (identity) => identity.replace("\n123\n1\n", "\n123\n2\n"),
+    ]) {
+      const result = artifactMerge([["core", 1], ["postgres", 1]], 2, (artifacts) => {
+        const identity = join(artifacts, `go-coverage-${producer}-123-1`, nested, "identity.txt");
+        writeFileSync(identity, replacement(readFixture(identity)));
+      });
+      assert.notEqual(result.status, 0, part);
+      assert.match(result.stderr, /identity does not match/);
+    }
+  }
+  for (const generations of [[["core", 1]], [["postgres", 1]], []]) {
+    const result = artifactMerge(generations, 2);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /artifact is missing/);
+  }
+  for (const corrupt of ["identity.txt", "profiles.sha256", "go-root-complete.raw", "postgres-support/identity.txt"]) {
+    const result = artifactMerge([["core", 1], ["core", 2], ["postgres", 1]], 2, (artifacts) => {
+      writeFileSync(join(artifacts, "go-coverage-core-123-2", corrupt), "corrupt\n");
+    });
+    assert.notEqual(result.status, 0, `newest corrupt ${corrupt} must not fall back`);
+    assert.match(result.stdout, /part=core producer_attempt=2/);
+  }
+  for (const name of ["go-coverage-core-456-1", "go-coverage-core-123-0", "go-coverage-core-123-01", "go-coverage-core-123-x", "go-coverage-core-123-3"]) {
+    const result = artifactMerge([["core", 1], ["postgres", 1]], 2, (artifacts) => {
+      mkdirSync(join(artifacts, name));
+    });
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stderr, /invalid run or attempt|future producer attempt/);
+  }
+  const strictRerun = run("bash", [script, "--merge-complete"], { cwd: fixture, env: {
+    ...env, GITHUB_RUN_ATTEMPT: "2", COVERAGE_OUTPUT_DIR: downloaded,
+  } });
+  assert.notEqual(strictRerun.status, 0);
+  assert.match(strictRerun.stderr, /identity does not match/);
   rmSync(join(downloaded, "core/postgres-support"), { recursive: true });
   assert.notEqual(downloadedCoverage().status, 0);
   cpSync(join(outputDir, "core/postgres-support"), join(downloaded, "core/postgres-support"), { recursive: true });
