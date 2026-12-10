@@ -21,10 +21,11 @@ Examples below are tool argument/result objects except where explicitly shown as
 | `ingest_session` | Read and active private write access; feature/provider gates | Terminal private-event receipt with stored/no-memory outcome. |
 | `retract_evidence` | Read; shared mutations additionally require current write permission and ownership | Append-only decision and retracted Evidence IDs. |
 | `recall_memory` | Read | Eligible Evidence, current topic hints, conflicts, and degradations. |
+| `list_evidence` | Read to the selected authenticated space | Bounded current Evidence page with exact short previews. [Pagination and fields]({{ '/Using-Dense-Mem/#browse-a-collection' | relative_url }}). |
 | `trace_memory` | Read visibility to the Evidence target | Bounded provenance and lifecycle. |
 | `submit_recall_session_feedback` | Write; feedback enabled | Recorded count or explicit partial failure. |
 
-Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}). Released v2.9.2 also lists `export_memory_pack`, which the reviewed source removes; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}). Released v2.9.2 does not include `list_evidence` and still lists `export_memory_pack`, which the reviewed source removes. Verify the deployed image revision and authenticated `tools/list`; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 ## Common Rules
 
