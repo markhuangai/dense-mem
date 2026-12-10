@@ -1,3 +1,3 @@
 package mcp
 
-func conformanceCatalogSize() int { return 6 }
+func conformanceCatalogSize() int { return 7 }
