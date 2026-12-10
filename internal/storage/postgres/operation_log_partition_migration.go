@@ -213,7 +213,10 @@ func operationLogPartitionTx(parent context.Context, conn *sql.Conn, mode string
 	if err := run(ctx, tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit operation log migration transaction: %w", err)
+	}
+	return nil
 }
 
 func seedOperationLogSettings(ctx context.Context, tx *sql.Tx) (domain.OperationLogRuntimeConfig, error) {
@@ -361,6 +364,14 @@ type operationLogCopyKey struct {
 	size  int
 }
 
+func operationLogCopyIDs(keys []operationLogCopyKey) pq.StringArray {
+	ids := make(pq.StringArray, len(keys))
+	for i, key := range keys {
+		ids[i] = key.id
+	}
+	return ids
+}
+
 func operationLogCopyKeys(ctx context.Context, tx *sql.Tx, table string, cutoff time.Time, afterTime sql.NullTime, afterID sql.NullString) ([]operationLogCopyKey, error) {
 	query := `SELECT timestamp,id FROM ` + table + ` WHERE timestamp >= $1`
 	args := []any{cutoff, featureStorageBatchRows, featureStorageBatchBytes}
@@ -400,7 +411,7 @@ func operationLogCopyKeys(ctx context.Context, tx *sql.Tx, table string, cutoff 
 func copyOperationLogPartitionBatch(ctx context.Context, tx *sql.Tx, state *operationLogCutoverState, summary *OperationLogPartitionMigrationSummary) error {
 	keys, err := operationLogCopyKeys(ctx, tx, operationLogLegacyTable, state.cutoff, state.lastTime, state.lastID)
 	if err != nil {
-		return err
+		return fmt.Errorf("select and size retained log keys: %w", err)
 	}
 	if len(keys) == 0 {
 		state.done = true
@@ -422,7 +433,7 @@ func copyOperationLogPartitionBatch(ctx context.Context, tx *sql.Tx, state *oper
 			}
 			fragment, err := readOperationLogFragment(ctx, tx, operationLogLegacyTable, key, state.fragmentOffset)
 			if err != nil {
-				return err
+				return fmt.Errorf("read oversized operation log fragment: %w", err)
 			}
 			state.fragmentOffset += len(fragment)
 			state.fragmentFingerprint = advanceFeatureFingerprint(state.fragmentFingerprint, fragment)
@@ -439,17 +450,17 @@ func copyOperationLogPartitionBatch(ctx context.Context, tx *sql.Tx, state *oper
 
 	created, err := ensureOperationLogPartition(ctx, tx, operationLogStagingTable, &day)
 	if err != nil {
-		return err
+		return fmt.Errorf("prepare destination day partition: %w", err)
 	}
 	if created {
 		summary.PartitionsCreated++
 	}
-	first, last := selected[0], selected[len(selected)-1]
+	// The legacy primary key lets PostgreSQL fetch each selected row without
+	// estimating the selectivity of a timestamp range on a restored heap.
 	result, err := tx.ExecContext(ctx, `INSERT INTO public.operation_logs_partitioned_new
-		SELECT * FROM public.operation_logs WHERE (timestamp,id) <= ($1,$2) AND (timestamp,id) >= ($3,$4)`,
-		first.stamp, first.id, last.stamp, last.id)
+		SELECT * FROM public.operation_logs WHERE id = ANY($1::uuid[])`, operationLogCopyIDs(selected))
 	if err != nil {
-		return err
+		return fmt.Errorf("insert selected operation log rows: %w", err)
 	}
 	inserted, err := result.RowsAffected()
 	if err != nil {
@@ -458,6 +469,7 @@ func copyOperationLogPartitionBatch(ctx context.Context, tx *sql.Tx, state *oper
 	if inserted != int64(len(selected)) {
 		return errOperationLogMismatch
 	}
+	last := selected[len(selected)-1]
 	state.fragmentOffset, state.fragmentFingerprint = 0, ""
 	state.lastTime, state.lastID = sql.NullTime{Time: last.stamp, Valid: true}, sql.NullString{String: last.id, Valid: true}
 	state.oldestTime, state.oldestID = state.lastTime, state.lastID
@@ -465,7 +477,7 @@ func copyOperationLogPartitionBatch(ctx context.Context, tx *sql.Tx, state *oper
 	state.dayRows += inserted
 	bytes, err := attachedOperationLogBytes(ctx, tx, operationLogStagingTable)
 	if err != nil {
-		return err
+		return fmt.Errorf("measure destination operation log storage: %w", err)
 	}
 	if bytes >= state.maxBytes {
 		state.done = true
@@ -562,7 +574,7 @@ func verifyOperationLogCopy(ctx context.Context, conn *sql.Conn, state operation
 				bytes += key.size
 				count++
 			}
-			if err := verifyOperationLogRange(ctx, conn, page[0], page[count-1]); err != nil {
+			if err := verifyOperationLogBatch(ctx, conn, page[:count]); err != nil {
 				return err
 			}
 			verified += int64(count)
@@ -575,15 +587,16 @@ func verifyOperationLogCopy(ctx context.Context, conn *sql.Conn, state operation
 	return nil
 }
 
-func verifyOperationLogRange(ctx context.Context, conn *sql.Conn, first, last operationLogCopyKey) error {
+func verifyOperationLogBatch(ctx context.Context, conn *sql.Conn, keys []operationLogCopyKey) error {
+	day := keys[0].stamp.UTC().Truncate(24 * time.Hour)
 	return operationLogPartitionTx(ctx, conn, "system", func(ctx context.Context, tx *sql.Tx) error {
-		var mismatch bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		  SELECT FROM public.operation_logs_partitioned_new d JOIN public.operation_logs s USING(timestamp,id)
-		  WHERE (d.timestamp,d.id) <= ($1,$2) AND (d.timestamp,d.id) >= ($3,$4)
-		    AND sha256(convert_to(to_jsonb(d)::text,'UTF8')) <> sha256(convert_to(to_jsonb(s)::text,'UTF8')))`,
-			first.stamp, first.id, last.stamp, last.id).Scan(&mismatch)
-		if err == nil && mismatch {
+		var matches bool
+		err := tx.QueryRowContext(ctx, `SELECT count(*) = cardinality($1::uuid[]) AND coalesce(bool_and(
+		    sha256(convert_to(to_jsonb(d)::text,'UTF8')) = sha256(convert_to(to_jsonb(s)::text,'UTF8'))), false)
+		  FROM public.operation_logs_partitioned_new d JOIN public.operation_logs s USING(timestamp,id)
+		  WHERE d.timestamp >= $2 AND d.timestamp < $3 AND d.id = ANY($1::uuid[]) AND s.id = ANY($1::uuid[])`,
+			operationLogCopyIDs(keys), day, day.AddDate(0, 0, 1)).Scan(&matches)
+		if err == nil && !matches {
 			return errOperationLogMismatch
 		}
 		return err
