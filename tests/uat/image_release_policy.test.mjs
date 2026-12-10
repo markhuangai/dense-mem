@@ -755,6 +755,9 @@ test("ephemeral rehearsal step delegates to rehearsal-db.sh and emits revision o
     await mkdir(bin);
     await writeFile(join(stage, "rehearsal-db.sh"), `#!/usr/bin/env bash
 printf '%s\\n' "$*" > "$HOME/rehearsal-arguments"
+if [[ "\${STUB_EMIT_PASS:-1}" == "1" && "\${STUB_REHEARSAL_STATUS}" == "0" ]]; then
+  printf '%s\\n' '--- PASS: TestStagingMigrationRehearsal (0.01s)'
+fi
 exit "$STUB_REHEARSAL_STATUS"
 `);
     await writeFile(join(bin, "git"), `#!/usr/bin/env bash
@@ -798,14 +801,17 @@ printf '%s\\n' "\${STUB_GIT_HEAD:-${expectedSha}}"
     assert.equal(await rehearse("1"), 1);
     assert.equal(
       await readFile(recordedArgs, "utf8"),
-      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
+      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -v -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
     );
+    assert.equal(await readFile(output, "utf8"), "");
+
+    assert.equal(await rehearse("0", { STUB_EMIT_PASS: "0" }), 1);
     assert.equal(await readFile(output, "utf8"), "");
 
     assert.equal(await rehearse("0"), 0);
     assert.equal(
       await readFile(recordedArgs, "utf8"),
-      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
+      "-- go test -tags=staging_rehearsal ./cmd/internal/migrationapp -v -run ^TestStagingMigrationRehearsal$ -count=1 -timeout=40m\n",
     );
     assert.equal(await readFile(output, "utf8"), `revision=${expectedSha}\n`);
   } finally {
@@ -961,6 +967,8 @@ test("staging migration rehearsal supports manual and reusable execution", async
   assert.equal(workflow.on.workflow_dispatch.inputs.revision.type, "string");
   assert.equal(workflow.on.workflow_call.inputs.revision.required, true);
   assert.equal(workflow.on.workflow_call.inputs.revision.type, "string");
+  assert.match(workflow.on.workflow_call.inputs.revision.description, /commit SHA/i);
+  assert.doesNotMatch(workflow.on.workflow_call.inputs.revision.description, /branch|tag/i);
   assert.doesNotMatch(JSON.stringify(workflow), /prepare-prerelease|publish-image/);
   for (const scope of [workflow, ...Object.values(workflow.jobs)]) {
     assert.notEqual(scope.permissions?.contents, "write");

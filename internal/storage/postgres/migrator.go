@@ -384,7 +384,7 @@ func (m *Migrator) RunUp(ctx context.Context) error {
 }
 
 // HasPending reports whether any runtime startup migrations remain unapplied.
-// It stays read-only on fresh databases where goose_db_version does not exist yet.
+// It stays read-only when goose_db_version does not exist in the active schema.
 func (m *Migrator) HasPending(ctx context.Context) (bool, error) {
 	if m == nil || m.db == nil {
 		return false, fmt.Errorf("migration provider: database is required")
@@ -394,7 +394,11 @@ func (m *Migrator) HasPending(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	var versionTableExists bool
-	if err := m.db.QueryRowContext(ctx, `SELECT to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&versionTableExists); err != nil {
+	// Match Goose's default PostgreSQL TableExists lookup so provider.HasPending cannot create a version table in another current_schema().
+	if err := m.db.QueryRowContext(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_tables WHERE (current_schema() IS NULL OR schemaname = current_schema()) AND tablename = 'goose_db_version')`,
+	).Scan(&versionTableExists); err != nil {
 		return false, fmt.Errorf("failed to check migration version table: %w", err)
 	}
 	if !versionTableExists {

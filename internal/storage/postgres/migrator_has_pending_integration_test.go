@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -62,6 +63,38 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.False(t, hasPending)
+	})
+
+	t.Run("custom search_path stays read-only when current schema lacks goose_db_version", func(t *testing.T) {
+		const otherSchema = "goose_has_pending_isolated"
+		_, err := sqlDB.ExecContext(ctx, `CREATE SCHEMA `+otherSchema)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = sqlDB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+otherSchema+` CASCADE`)
+		})
+
+		parsed, err := url.Parse(dsn)
+		require.NoError(t, err)
+		query := parsed.Query()
+		query.Set("search_path", otherSchema+",public")
+		parsed.RawQuery = query.Encode()
+
+		scopedDB, err := Open(ctx, &testConfig{dsn: parsed.String()})
+		require.NoError(t, err)
+		scopedSQLDB, err := scopedDB.DB()
+		require.NoError(t, err)
+		defer scopedSQLDB.Close()
+
+		hasPending, err := NewMigratorWithDB(scopedSQLDB).HasPending(ctx)
+		require.NoError(t, err)
+		require.True(t, hasPending)
+
+		var createdInOther bool
+		require.NoError(t, sqlDB.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'goose_db_version')`,
+			otherSchema,
+		).Scan(&createdInOther))
+		require.False(t, createdInOther, "HasPending must not create goose_db_version in a custom current_schema")
 	})
 
 	t.Run("unapplied out-of-order migration fails closed", func(t *testing.T) {

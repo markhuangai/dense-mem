@@ -79,8 +79,10 @@ jobs:
               echo "- Current origin/main: \`${current_main}\`"
               echo "- Should release: \`${should_release}\`"
               echo "- Is latest main: \`${is_latest_main}\`"
-              if [[ "${is_latest_main}" != "true" ]]; then
+              if [[ "${is_latest_main}" != "true" && "${should_release}" == "true" ]]; then
                 echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal; preview retention preserved)"
+              elif [[ "${is_latest_main}" != "true" ]]; then
+                echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal)"
               fi
             } >> "${GITHUB_STEP_SUMMARY}"
           fi

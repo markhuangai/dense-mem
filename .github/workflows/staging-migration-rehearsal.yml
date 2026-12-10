@@ -6,14 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: "Optional same-repository commit SHA, branch, or tag to rehearse (defaults to main HEAD)."
+        description: "Optional same-repository branch, tag, or 40-character commit SHA (on main or a branch tip) supporting ephemeral rehearsal (defaults to main HEAD)."
         required: false
         default: ""
         type: string
   workflow_call:
     inputs:
       revision:
-        description: "Commit, branch, or tag to rehearse."
+        description: "40-character commit SHA to rehearse."
         required: true
         type: string
     outputs:
@@ -288,11 +288,20 @@ jobs:
             echo "- Workflow: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
+          rehearsal_log="$(mktemp)"
+          trap 'rm -f -- "${rehearsal_log}"' EXIT
+
           timeout --signal=TERM --kill-after=60s 85m "${rehearsal_script}" -- \
             go test -tags=staging_rehearsal ./cmd/internal/migrationapp \
+            -v \
             -run '^TestStagingMigrationRehearsal$' \
             -count=1 \
-            -timeout=40m
+            -timeout=40m | tee "${rehearsal_log}"
+
+          if ! grep -Eq '^--- PASS: TestStagingMigrationRehearsal \(' "${rehearsal_log}"; then
+            echo "::error::TestStagingMigrationRehearsal did not execute and pass for ${checked_out_revision}"
+            exit 1
+          fi
 
           echo "- Migration rehearsal completed (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
           revision="$(git rev-parse HEAD)"
