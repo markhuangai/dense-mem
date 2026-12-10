@@ -12,8 +12,8 @@ import { GitHubApi, cleanupImages } from "../../.github/scripts/pr-image-cleanup
 import { RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
 import { cleanupDevelopmentImages } from "../../.github/scripts/development-e2e-cleanup.cjs";
 
-function runDocker(args) {
-  return execFileSync("docker", args, { encoding: "utf8" }).trim();
+function runDocker(args, timeout = 60_000) {
+  return execFileSync("docker", args, { encoding: "utf8", timeout }).trim();
 }
 
 async function freePort() {
@@ -64,7 +64,9 @@ async function pushManifest(base, repository, reference, manifest) {
 
 async function readManifest(base, repository, reference) {
   const response = await request(`${base}/v2/${repository}/manifests/${reference}`, {
-    headers: { Accept: "application/vnd.oci.image.manifest.v1+json" },
+    headers: {
+      Accept: "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json",
+    },
   });
   return response.json();
 }
@@ -137,7 +139,7 @@ test("real OCI registry keeps a prerelease tag when its shared test alias is rep
     try {
       runDocker(["rm", "-f", container]);
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      if (temporary) await rm(temporary, { recursive: true, force: true });
     }
   }
 });
@@ -642,6 +644,8 @@ test("real OCI registry preview cleanup topologically deletes multi-arch preview
     pulls.set(42, { number: 42, state: "closed", merged_at: null });
     const api = new GitHubApi({ apiUrl: `http://127.0.0.1:${apiServer.address().port}`, token: "fixture", repository });
     const registry = new RegistryClient({ image: `127.0.0.1:${port}/${previewRepo}` });
+    const indexBefore = await readManifest(base, previewRepo, pr42.indexVersion.name);
+    assert.equal(indexBefore.manifests.length, 2, "index manifest must be readable before cleanup");
 
     const [first] = await cleanupImages({
       api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
@@ -687,9 +691,10 @@ test("real OCI registry promotes a multi-arch preview across repositories with r
   runDocker(["info"]);
   const port = await freePort();
   const container = runDocker(["run", "--rm", "-d", "-p", `127.0.0.1:${port}:5000`, "registry:2"]);
-  const temporary = await mkdtemp(join(tmpdir(), "dense-mem-cross-repo-promote-"));
+  let temporary = "";
   const previousConfig = process.env.REGCTL_CONFIG;
   try {
+    temporary = await mkdtemp(join(tmpdir(), "dense-mem-cross-repo-promote-"));
     const base = `http://127.0.0.1:${port}`;
     let ready = false;
     for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -817,7 +822,7 @@ test("real OCI registry promotes a multi-arch preview across repositories with r
     try {
       runDocker(["rm", "-f", container]);
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      if (temporary) await rm(temporary, { recursive: true, force: true });
     }
   }
 });

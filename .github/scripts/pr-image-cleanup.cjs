@@ -177,13 +177,21 @@ function matchingReleasedImageTag(versions, mergeCommitSha) {
   return null;
 }
 
-async function checkReleasedImage({ api, releaseRegistry, versions = [], mergeCommitSha }) {
+async function checkReleasedImage({
+  api,
+  releaseRegistry,
+  versions = [],
+  mergeCommitSha,
+  inventoryIsReleasePackage = false,
+}) {
   if (!COMMIT_SHA.test(mergeCommitSha || "")) {
     return { releasedImage: false, releasedImageTag: null };
   }
-  const inventoryTag = matchingReleasedImageTag(versions, mergeCommitSha);
-  if (inventoryTag) {
-    return { releasedImage: true, releasedImageTag: inventoryTag };
+  if (inventoryIsReleasePackage) {
+    const inventoryTag = matchingReleasedImageTag(versions, mergeCommitSha);
+    if (inventoryTag) {
+      return { releasedImage: true, releasedImageTag: inventoryTag };
+    }
   }
   if (!releaseRegistry || typeof api?.tags !== "function") {
     return { releasedImage: false, releasedImageTag: null };
@@ -208,14 +216,17 @@ async function checkReleasedImage({ api, releaseRegistry, versions = [], mergeCo
       throw error;
     }
     if (Array.isArray(manifest?.manifests) && manifest.manifests.length > 0) {
-      const platformChildren = manifest.manifests.filter((child) =>
+      const candidateChildren = manifest.manifests.filter((child) =>
         child?.digest && !isAttestationOrEmpty(null, child),
       );
-      if (platformChildren.length === 0) continue;
+      if (candidateChildren.length === 0) continue;
       let missing = false;
-      const childLabels = await mapWithConcurrency(platformChildren, 4, async (child) => {
+      const childResults = await mapWithConcurrency(candidateChildren, 4, async (child) => {
         try {
-          return await releaseRegistry.labels(`${releaseRegistry.image}@${child.digest}`, undefined, { descriptor: child });
+          const childManifest = await releaseRegistry.manifest(`${releaseRegistry.image}@${child.digest}`);
+          if (isAttestationOrEmpty(childManifest, child)) return { ignored: true };
+          const labels = await releaseRegistry.labels(`${releaseRegistry.image}@${child.digest}`, undefined, { descriptor: child });
+          return { ignored: false, revision: labels?.["org.opencontainers.image.revision"] || null };
         } catch (error) {
           if (error.status === 404) {
             missing = true;
@@ -225,8 +236,8 @@ async function checkReleasedImage({ api, releaseRegistry, versions = [], mergeCo
         }
       });
       if (missing) continue;
-      const revisions = [...new Set(childLabels.map((labels) => labels?.["org.opencontainers.image.revision"]).filter(Boolean))];
-      if (revisions.length === 1 && revisions[0] === mergeCommitSha) {
+      const platformResults = childResults.filter((entry) => entry && !entry.ignored);
+      if (platformResults.length > 0 && platformResults.every((entry) => entry.revision === mergeCommitSha)) {
         return { releasedImage: true, releasedImageTag: candidate.name };
       }
       continue;
@@ -1084,7 +1095,14 @@ async function executePlan({ api, registry, packageName, versions, result, skipP
           { ...generated, type: "detach", tag, generated: true },
           result.completed,
         );
-        if (raceRetained) return raceRetained;
+        if (raceRetained) {
+          for (const retainedTag of retainedTags) {
+            if (await registry.head(`${registry.image}:${retainedTag}`) !== action.digest) {
+              throw new Error(`retained tag ${retainedTag} no longer points to ${action.digest} after detaching`);
+            }
+          }
+          return raceRetained;
+        }
       }
     }
     for (const tag of retainedTags) {
@@ -1100,7 +1118,14 @@ async function executePlan({ api, registry, packageName, versions, result, skipP
   return null;
 }
 
-async function evaluateEligibility({ api, releaseRegistry, target, versions, allowLegacy }) {
+async function evaluateEligibility({
+  api,
+  releaseRegistry,
+  target,
+  versions,
+  allowLegacy,
+  inventoryIsReleasePackage = false,
+}) {
   const preliminary = cleanupEligibility({ ...target, allowLegacy, releasedImage: false });
   if (preliminary.eligible || !target.pull?.merged_at) {
     return { eligibility: preliminary, releasedImage: false, releasedImageTag: null };
@@ -1110,6 +1135,7 @@ async function evaluateEligibility({ api, releaseRegistry, target, versions, all
     releaseRegistry,
     versions,
     mergeCommitSha: target.pull.merge_commit_sha,
+    inventoryIsReleasePackage,
   });
   return {
     eligibility: cleanupEligibility({ ...target, allowLegacy, releasedImage: checked.releasedImage }),
@@ -1202,6 +1228,7 @@ async function cleanupImages({
       target: single,
       versions: [],
       allowLegacy,
+      inventoryIsReleasePackage: resolvedMode === "legacy",
     });
     if (!initialEval.eligibility.eligible) {
       const result = {
@@ -1310,6 +1337,7 @@ async function cleanupImages({
       target,
       versions,
       allowLegacy,
+      inventoryIsReleasePackage: resolvedMode === "legacy",
     });
     const plan = evaluated.eligibility.eligible
       ? buildDeletionPlan({ versions, targetPr: target.number, maxActions, retainFinalVersion: true })
@@ -1379,6 +1407,7 @@ async function cleanupImages({
           target: currentTarget,
           versions: currentVersions,
           allowLegacy,
+          inventoryIsReleasePackage: resolvedMode === "legacy",
         });
         const currentEligibility = validateCleanupState({
           ...currentTarget,

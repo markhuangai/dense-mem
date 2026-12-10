@@ -486,6 +486,7 @@ test("transient 503/429 and socket resets retry with structured diagnostics, whi
   const events = [];
   let mode = "transient";
   let attempts = 0;
+  let onRetry = null;
 
   const server = await listenServer((req, res) => {
     attempts += 1;
@@ -506,6 +507,32 @@ test("transient 503/429 and socket resets retry with structured diagnostics, whi
       res.end(req.method === "HEAD" ? undefined : manifest.bytes);
       return;
     }
+    if (mode === "body_drop") {
+      if (attempts === 1) {
+        res.writeHead(200, {
+          "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+          "Content-Length": String(manifest.bytes.length),
+          "Docker-Content-Digest": manifest.digest,
+        });
+        res.write(manifest.bytes.subarray(0, 10));
+        setTimeout(() => res.destroy(), 10);
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+        "Docker-Content-Digest": manifest.digest,
+      });
+      res.end(manifest.bytes);
+      return;
+    }
+    if (mode === "head_digest_mismatch") {
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+        "Docker-Content-Digest": `sha256:${"f".repeat(64)}`,
+      });
+      res.end();
+      return;
+    }
     if (mode === "long_retry_after") {
       res.writeHead(429, { "Retry-After": "31" });
       res.end();
@@ -523,7 +550,10 @@ test("transient 503/429 and socket resets retry with structured diagnostics, whi
 
   const client = new RegistryClient({
     image: `127.0.0.1:${server.port}/${repo}`,
-    logger: (level, event, fields) => events.push({ level, event, ...fields }),
+    logger: (level, event, fields) => {
+      events.push({ level, event, ...fields });
+      if (event === "retry" && typeof onRetry === "function") onRetry(fields);
+    },
   });
 
   const body = await client.manifest(`${client.image}@${manifest.digest}`);
@@ -533,6 +563,22 @@ test("transient 503/429 and socket resets retry with structured diagnostics, whi
   assert.equal(events.filter((e) => e.event === "retry").length, 2);
   assert.equal(events[1].ociErrorCode, "TOOMANYREQUESTS");
 
+  // Mid-body socket drop after HTTP 200 headers is retried inside fetchWithRetry.
+  mode = "body_drop";
+  attempts = 0;
+  client.manifestPromises.clear();
+  const retriedBody = await client.manifest(`${client.image}@${manifest.digest}`);
+  assert.equal(retriedBody.config.digest, config.digest);
+  assert.equal(attempts, 2);
+
+  // Digest-addressed HEAD must reject a mismatched Docker-Content-Digest.
+  mode = "head_digest_mismatch";
+  attempts = 0;
+  await assert.rejects(
+    client.head(`${client.image}@${manifest.digest}`),
+    /manifest HEAD digest mismatch/,
+  );
+
   mode = "long_retry_after";
   attempts = 0;
   await assert.rejects(
@@ -541,13 +587,19 @@ test("transient 503/429 and socket resets retry with structured diagnostics, whi
   );
   assert.equal(attempts, 1);
 
+  // Trigger abort deterministically from the retry event to prove delay() itself is cancelled.
   mode = "abort_during_backoff";
+  attempts = 0;
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), 50);
+  onRetry = () => controller.abort();
+  const abortStarted = Date.now();
   await assert.rejects(
     client.head(`${client.image}:test-42`, { signal: controller.signal }),
-    (error) => error.transport_code === "ABORTED",
+    (error) => error.transport_code === "ABORTED" && /cancelled during retry delay/.test(error.message),
   );
+  onRetry = null;
+  assert.equal(attempts, 1);
+  assert.ok(Date.now() - abortStarted < 2_000, "abort must interrupt retry delay promptly");
 });
 
 test("skipProtectedConfig prunes protected leaf fetches while recursing fail-closed into nested indexes and unknown mediaTypes", async (t) => {
@@ -568,8 +620,26 @@ test("skipProtectedConfig prunes protected leaf fetches while recursing fail-clo
     { digest: unknownMediaChild.digest, platform: { os: "linux", architecture: "amd64" } },
   ]);
 
+  const sharedPreviewConfig = makeBlob({
+    config: {
+      Labels: {
+        "io.dense-mem.preview.pr": "88",
+        "io.dense-mem.preview.head": "a".repeat(40),
+        "io.dense-mem.preview.main": "b".repeat(40),
+        "io.dense-mem.preview.run-id": "101",
+        "io.dense-mem.preview.run-attempt": "1",
+        "org.opencontainers.image.revision": "a".repeat(40),
+      },
+    },
+  });
+  const sharedLeaf = makeImageManifest(sharedPreviewConfig);
+  const sharedOrphanIndex = makeIndexManifest([
+    { mediaType: "application/vnd.oci.image.manifest.v1+json", digest: sharedLeaf.digest, platform: { os: "linux", architecture: "amd64" } },
+  ]);
+
   const releaseRoot = makeIndexManifest([
     { mediaType: "application/vnd.oci.image.manifest.v1+json", digest: releaseLeaf.digest, platform: { os: "linux", architecture: "amd64" } },
+    { mediaType: "application/vnd.oci.image.manifest.v1+json", digest: sharedLeaf.digest, platform: { os: "linux", architecture: "arm64" } },
     { mediaType: "application/vnd.oci.image.index.v1+json", digest: nestedIndex.digest },
     { digest: unknownMediaParent.digest },
   ]);
@@ -592,10 +662,10 @@ test("skipProtectedConfig prunes protected leaf fetches while recursing fail-clo
   ]);
 
   const allManifests = new Map([
-    releaseLeaf, nestedChild, nestedIndex, unknownMediaChild, unknownMediaParent, releaseRoot, previewLeaf, previewRoot,
+    releaseLeaf, sharedLeaf, sharedOrphanIndex, nestedChild, nestedIndex, unknownMediaChild, unknownMediaParent, releaseRoot, previewLeaf, previewRoot,
   ].map((item) => [item.digest, item]));
   const allBlobs = new Map([
-    releaseLeafConfig, nestedChildConfig, unknownMediaChildConfig, previewConfig,
+    releaseLeafConfig, sharedPreviewConfig, nestedChildConfig, unknownMediaChildConfig, previewConfig,
   ].map((item) => [item.digest, item]));
   const fetchedManifestDigests = [];
   const fetchedBlobDigests = [];
@@ -633,24 +703,31 @@ test("skipProtectedConfig prunes protected leaf fetches while recursing fail-clo
     { id: 6, digest: unknownMediaChild.digest, tags: [] },
     { id: 7, digest: previewRoot.digest, tags: ["test-77"] },
     { id: 8, digest: previewLeaf.digest, tags: [] },
+    { id: 9, digest: sharedOrphanIndex.digest, tags: [] },
+    { id: 10, digest: sharedLeaf.digest, tags: [] },
   ];
 
   await client.scanVersions(versions, versions, { skipProtectedConfig: true });
 
-  // Protected leaf manifests with explicit leaf mediaType were pruned; nested index and missing-mediaType descriptor were traversed fail-closed!
-  assert.equal(fetchedManifestDigests.includes(releaseLeaf.digest), false, "explicit protected leaf manifest must be pruned");
+  // Protected-only leaf manifests with explicit leaf mediaType were pruned; nested index and missing-mediaType descriptor were traversed fail-closed!
+  assert.equal(fetchedManifestDigests.includes(releaseLeaf.digest), false, "explicit protected-only leaf manifest must be pruned");
   assert.equal(fetchedManifestDigests.includes(nestedIndex.digest), true, "nested index must be traversed");
-  assert.equal(fetchedManifestDigests.includes(nestedChild.digest), false, "nested protected leaf manifest must be pruned");
+  assert.equal(fetchedManifestDigests.includes(nestedChild.digest), false, "nested protected-only leaf manifest must be pruned");
   assert.equal(fetchedManifestDigests.includes(unknownMediaParent.digest), true, "descriptor without mediaType must be traversed fail-closed");
   assert.equal(fetchedManifestDigests.includes(unknownMediaChild.digest), true, "child descriptor without mediaType must be traversed fail-closed");
 
-  // Only unprotected preview leaf config blob was fetched.
-  assert.deepEqual(fetchedBlobDigests, [previewConfig.digest]);
+  // Unprotected preview leaf and leaf shared with an unprotected orphan index had config blobs fetched; protected-only leaves did not.
+  assert.deepEqual(new Set(fetchedBlobDigests), new Set([previewConfig.digest, sharedPreviewConfig.digest]));
 
-  // Complete child graph is preserved for protected roots, and preview ownership propagates.
-  assert.deepEqual(new Set(versions[0].children), new Set([releaseLeaf.digest, nestedIndex.digest, unknownMediaParent.digest]));
+  // Complete child graph is preserved for protected roots, and preview ownership propagates even through shared leaves.
+  assert.deepEqual(
+    new Set(versions[0].children),
+    new Set([releaseLeaf.digest, sharedLeaf.digest, nestedIndex.digest, unknownMediaParent.digest]),
+  );
   assert.deepEqual(versions[2].children, [nestedChild.digest]);
   assert.deepEqual(versions[4].children, [unknownMediaChild.digest]);
   assert.equal(versions[6].previewPr, 77);
   assert.equal(versions[7].previewPr, 77);
+  assert.equal(versions[8].previewPr, 88, "untagged orphan index must inherit previewPr from shared leaf");
+  assert.equal(versions[9].previewPr, 88);
 });

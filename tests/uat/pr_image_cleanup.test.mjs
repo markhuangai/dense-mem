@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import policy from "../../.github/scripts/pr-image-cleanup.cjs";
-import { RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
+import { EMPTY_CONFIG_MEDIA_TYPE, RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
 import "./github_cleanup_api.test.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1386,6 +1386,44 @@ test("delete HTTP 400 retains only when live inventory proves the version is the
   });
   unrelatedFixture.api.deleteVersion = async () => { throw badRequest; };
   await assert.rejects(unrelatedFixture.run("schedule"), (error) => error.status === 400);
+
+  // Detach hitting a final-version 400 race must still verify retained tags before returning.
+  const sourceDigest = digest("s");
+  const detachedDigest = digest("t");
+  const detachVersions = [
+    { id: 1, digest: sourceDigest, tags: ["test-42", "v2.9.0-rc.1"], children: [] },
+  ];
+  let detachedCreated = false;
+  const detachRace = cleanupFixture({
+    pulls: [closedPull],
+    history: [],
+    versions: detachVersions,
+    packageName: "dense-mem",
+    packageMode: "legacy",
+    registry: {
+      image: "ghcr.io/markhuangai/dense-mem",
+      scanVersions() {},
+      head: async (ref) => {
+        if (ref.endsWith(":test-42")) return sourceDigest;
+        // Retained tag moved away after detach!
+        return detachedCreated ? digest("m") : sourceDigest;
+      },
+      detachTag: async () => {
+        detachedCreated = true;
+        detachVersions[0] = { id: 1, digest: sourceDigest, tags: ["v2.9.0-rc.1"], children: [] };
+        detachVersions.push({ id: 2, digest: detachedDigest, tags: ["test-42"], children: [] });
+        return detachedDigest;
+      },
+    },
+  });
+  detachRace.api.deleteVersion = async () => {
+    detachVersions.splice(0, 1); // Only detached version 2 remains.
+    throw badRequest;
+  };
+  await assert.rejects(
+    detachRace.run("workflow_run", {}, { CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" }),
+    /retained tag v2\.9\.0-rc\.1 no longer points to/,
+  );
 });
 
 test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips when already eligible", async () => {
@@ -1402,20 +1440,30 @@ test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips 
       if (missing) throw Object.assign(new Error("not found"), { status: 404 });
       return indexDigest;
     },
-    manifest: async () => ({
-      manifests: [
-        { digest: amd64Digest, platform: { os: "linux", architecture: "amd64" } },
-        { digest: arm64Digest, platform: { os: "linux", architecture: "arm64" } },
-        { digest: attDigest, annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
-        // Child whose empty/attestation marker is declared inside the child manifest rather than the index descriptor.
-        { digest: emptyManifestAttDigest, platform: { os: "linux", architecture: "amd64" } },
-      ],
-    }),
+    manifest: async (ref) => {
+      if (ref.endsWith(indexDigest)) {
+        return {
+          manifests: [
+            { digest: amd64Digest, platform: { os: "linux", architecture: "amd64" } },
+            { digest: arm64Digest, platform: { os: "linux", architecture: "arm64" } },
+            { digest: attDigest, annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
+            // Child whose empty/attestation marker is declared inside the child manifest rather than the index descriptor.
+            { digest: emptyManifestAttDigest, platform: { os: "linux", architecture: "amd64" } },
+          ],
+        };
+      }
+      if (ref.endsWith(emptyManifestAttDigest)) {
+        return { config: { mediaType: EMPTY_CONFIG_MEDIA_TYPE, digest: digest("z") } };
+      }
+      if (ref.endsWith(amd64Digest) || ref.endsWith(arm64Digest)) {
+        return { config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: digest("z") } };
+      }
+      throw new Error(`unexpected child manifest lookup ${ref}`);
+    },
     labels: async (ref) => {
       if (ref.endsWith(amd64Digest)) return { "org.opencontainers.image.revision": mergeSha };
-      if (ref.endsWith(arm64Digest)) return { "org.opencontainers.image.revision": armRevision };
-      if (ref.endsWith(emptyManifestAttDigest)) return {};
-      throw new Error("descriptor-level attestation child must not be inspected");
+      if (ref.endsWith(arm64Digest)) return armRevision ? { "org.opencontainers.image.revision": armRevision } : {};
+      throw new Error("attestation or empty child must not have labels inspected");
     },
   });
 
@@ -1437,6 +1485,22 @@ test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips 
   assert.equal(previewResult.releasedImageTag, "v2.9.0-rc.1");
   assert.ok(previewFixture.tagsReads() >= 1);
 
+  // Preview mode must never treat a prerelease tag inside dense-mem-preview inventory as production release evidence.
+  const roguePreviewTag = cleanupFixture({
+    pulls: [pull],
+    history: [mergeSha],
+    versions: [
+      { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
+      { id: 2, digest: digest("q"), tags: ["v2.9.0-rc.1"], imageRevision: mergeSha, children: [] },
+    ],
+    runs: [releaseRun(mergeSha, { conclusion: "failure" })],
+    tags: [],
+    releaseRegistry: makeReleaseRegistry({ missing: true }),
+  });
+  const [rogueRetained] = await roguePreviewTag.run("schedule");
+  assert.equal(rogueRetained.status, "retained");
+  assert.deepEqual(roguePreviewTag.deleted, []);
+
   // Legacy mode: releaseRegistry defaults to registry (dense-mem), works even when skipProtectedConfig skipped release labels.
   const legacyFixture = cleanupFixture({
     pulls: [pull],
@@ -1455,8 +1519,8 @@ test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips 
   assert.equal(legacyResult.status, "cleaned");
   assert.equal(legacyResult.releasedImageTag, "v2.9.0-rc.1");
 
-  // Mismatched platform revision or 404 retains the preview.
-  for (const opts of [{ armRevision: "b".repeat(40) }, { missing: true }]) {
+  // Mismatched platform revision, unlabeled normal platform child, or 404 retains the preview.
+  for (const opts of [{ armRevision: "b".repeat(40) }, { armRevision: null }, { missing: true }]) {
     const mismatch = cleanupFixture({
       pulls: [pull],
       history: [mergeSha],
@@ -1570,8 +1634,11 @@ test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, a
     await new Promise((resolve) => server.close(resolve));
   });
 
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("CLEANUP_")),
+  );
   const baseEnv = {
-    ...process.env,
+    ...cleanEnv,
     GITHUB_REPOSITORY: repository,
     GITHUB_TOKEN: tokenCanary,
     GITHUB_ACTOR: "Z-M-Huang",

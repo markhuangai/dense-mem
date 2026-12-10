@@ -391,16 +391,17 @@ class RegistryClient {
       if (this.token) {
         headers.Authorization = `Basic ${Buffer.from(`${this.username}:${this.token}`, "utf8").toString("base64")}`;
       }
-      const response = await this.fetchWithRetry({
+      const { response, bytes } = await this.fetchWithRetry({
         url: tokenUrl.toString(),
         method: "GET",
         headers,
         operation: "token_exchange",
         targetLabel,
         followRedirects: false,
+        maxBytes: MAX_TOKEN_BYTES,
+        bodyLabel: "token response",
         signal,
       });
-      const bytes = await readBoundedBytes(response, MAX_TOKEN_BYTES, "token response");
       let payload;
       try {
         payload = JSON.parse(bytes.toString("utf8"));
@@ -451,7 +452,17 @@ class RegistryClient {
     return state.promise;
   }
 
-  async fetchWithRetry({ url, method, headers, operation, targetLabel, followRedirects, signal }) {
+  async fetchWithRetry({
+    url,
+    method,
+    headers,
+    operation,
+    targetLabel,
+    followRedirects,
+    maxBytes = null,
+    bodyLabel = "",
+    signal,
+  }) {
     const fetchFn = this.getFetch();
     const attempts = 3;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -494,7 +505,7 @@ class RegistryClient {
           break;
         }
         if (response.status === 401 && operation !== "token_exchange") {
-          return response;
+          return { response, bytes: null };
         }
         if (!response.ok) {
           responseStatus = response.status;
@@ -505,7 +516,8 @@ class RegistryClient {
           error.oci_error_code = ociErrorCode;
           throw error;
         }
-        return response;
+        const bytes = maxBytes !== null ? await readBoundedBytes(response, maxBytes, bodyLabel) : null;
+        return { response, bytes };
       } catch (cause) {
         if (cause.status === undefined && cause.message?.startsWith("OCI ")) {
           throw cause;
@@ -558,23 +570,26 @@ class RegistryClient {
     }
   }
 
-  async registryRequest({ path, method, accept, operation, targetLabel, signal }) {
+  async registryRequest({ path, method, accept, operation, targetLabel, maxBytes = null, bodyLabel = "", signal }) {
     const url = `${this.registryOrigin}${path}`;
     for (let authAttempt = 0; authAttempt < 2; authAttempt += 1) {
       const cached = this.getCachedToken();
       const headers = {};
       if (accept) headers.Accept = accept;
       if (cached) headers.Authorization = `Bearer ${cached.token}`;
-      const response = await this.fetchWithRetry({
+      const result = await this.fetchWithRetry({
         url,
         method,
         headers,
         operation,
         targetLabel,
         followRedirects: true,
+        maxBytes,
+        bodyLabel,
         signal,
       });
-      if (response.status !== 401) return response;
+      const { response } = result;
+      if (response.status !== 401) return result;
       const challenge = response.headers.get("www-authenticate");
       const ociCode = await extractOciErrorCode(response);
       if (authAttempt === 1 || !parseBearerChallenge(challenge)) {
@@ -595,7 +610,7 @@ class RegistryClient {
   async head(ref, options = {}) {
     const parsed = this.parseRef(ref);
     const targetLabel = `${this.repoPath}:${parsed.value}`;
-    const response = await this.registryRequest({
+    const { response } = await this.registryRequest({
       path: `/v2/${this.repoPath}/manifests/${parsed.value}`,
       method: "HEAD",
       accept: MANIFEST_ACCEPT,
@@ -609,6 +624,9 @@ class RegistryClient {
     if (!DIGEST_PATTERN.test(digest)) {
       throw new Error(`OCI manifest HEAD for ${targetLabel} returned an invalid digest`);
     }
+    if (parsed.type === "digest" && digest !== parsed.value) {
+      throw new Error(`OCI manifest HEAD digest mismatch for ${targetLabel}`);
+    }
     return digest;
   }
 
@@ -620,15 +638,16 @@ class RegistryClient {
     }
     const fetchManifest = (async () => {
       const targetLabel = `${this.repoPath}@${parsed.value}`;
-      const response = await this.registryRequest({
+      const { response, bytes } = await this.registryRequest({
         path: `/v2/${this.repoPath}/manifests/${parsed.value}`,
         method: "GET",
         accept: MANIFEST_ACCEPT,
         operation: "manifest_get",
         targetLabel,
+        maxBytes: MAX_MANIFEST_BYTES,
+        bodyLabel: "manifest",
         signal: options.signal,
       });
-      const bytes = await readBoundedBytes(response, MAX_MANIFEST_BYTES, "manifest");
       const actualDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
       if (parsed.type === "digest" && actualDigest !== parsed.value) {
         throw new Error(`OCI manifest digest mismatch for ${targetLabel}`);
@@ -666,15 +685,16 @@ class RegistryClient {
     }
     const fetchBlob = (async () => {
       const targetLabel = `${this.repoPath}/blobs/${digest}`;
-      const response = await this.registryRequest({
+      const { bytes } = await this.registryRequest({
         path: `/v2/${this.repoPath}/blobs/${digest}`,
         method: "GET",
         accept: CONFIG_ACCEPT,
         operation: "blob_get",
         targetLabel,
+        maxBytes: MAX_CONFIG_BYTES,
+        bodyLabel: "config blob",
         signal: options.signal,
       });
-      const bytes = await readBoundedBytes(response, MAX_CONFIG_BYTES, "config blob");
       const actualDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
       if (actualDigest !== digest) {
         throw new Error(`OCI config blob digest mismatch for ${targetLabel}`);
@@ -764,6 +784,7 @@ class RegistryClient {
     const descriptors = new Map();
     const fetchedManifests = new Set();
     const protectedDigests = new Set();
+    const unprotectedReachable = new Set();
     const protectedCheck = isProtectedRoot || ((version) => (version.tags || []).some((tag) => !isPreviewTag(tag)));
 
     const walkManifestFrontier = async (initialDigests, { markProtected = false, pruneProtectedLeaves = false } = {}) => {
@@ -774,6 +795,7 @@ class RegistryClient {
           if (fetchedManifests.has(digest)) return;
           fetchedManifests.add(digest);
           if (markProtected) protectedDigests.add(digest);
+          else unprotectedReachable.add(digest);
           const version = byDigest.get(digest);
           const body = await this.manifest(`${this.image}@${digest}`);
           const children = [...new Set((body.manifests || []).map((child) => child.digest).filter(Boolean))];
@@ -782,6 +804,7 @@ class RegistryClient {
             if (!child?.digest) continue;
             if (!descriptors.has(child.digest)) descriptors.set(child.digest, child);
             if (markProtected) protectedDigests.add(child.digest);
+            else unprotectedReachable.add(child.digest);
             if (pruneProtectedLeaves && typeof child.mediaType === "string" && LEAF_MANIFEST_MEDIA_TYPES.has(child.mediaType)) {
               const childVersion = byDigest.get(child.digest);
               if (childVersion && !Array.isArray(childVersion.children)) childVersion.children = [];
@@ -803,13 +826,27 @@ class RegistryClient {
         .filter((version) => !protectedDigests.has(version.digest))
         .map((version) => version.digest);
       await walkManifestFrontier(remainingRoots, { markProtected: false, pruneProtectedLeaves: false });
+      const queue = [...unprotectedReachable];
+      while (queue.length > 0) {
+        const current = queue.shift();
+        for (const childDigest of byDigest.get(current)?.children || []) {
+          if (!unprotectedReachable.has(childDigest)) {
+            unprotectedReachable.add(childDigest);
+            queue.push(childDigest);
+          }
+        }
+      }
+      const unfetchedShared = [...unprotectedReachable].filter((digest) => byDigest.has(digest) && !fetchedManifests.has(digest));
+      if (unfetchedShared.length > 0) {
+        await walkManifestFrontier(unfetchedShared, { markProtected: false, pruneProtectedLeaves: false });
+      }
     } else {
       await walkManifestFrontier(roots.map((version) => version.digest), { markProtected: false, pruneProtectedLeaves: false });
     }
 
     const leavesToInspect = [];
     for (const digest of fetchedManifests) {
-      if (skipProtectedConfig && protectedDigests.has(digest)) continue;
+      if (skipProtectedConfig && protectedDigests.has(digest) && !unprotectedReachable.has(digest)) continue;
       const version = byDigest.get(digest);
       if (version && (version.children || []).length === 0) {
         leavesToInspect.push(version);
