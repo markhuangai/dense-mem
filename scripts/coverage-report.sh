@@ -15,7 +15,8 @@ enforces the strict above-90-percent gate on the deduplicated merged inventory.
 --complete-part core also produces the separately sealed supporting PostgreSQL
 part inside the core artifact, so existing two-job callers transport all three
 sets. --merge-complete requires every set from the same source and workflow
-attempt before enforcing the gate.
+attempt before enforcing the gate. With COVERAGE_ARTIFACT_DIR set, the merge
+selects each producer's newest same-run attempt from separate artifact directories.
 EOF
 }
 
@@ -31,6 +32,8 @@ fi
 
 COVERAGE_DIR="${COVERAGE_OUTPUT_DIR:-${ROOT_DIR}/coverage}"
 mkdir -p "${COVERAGE_DIR}"
+SELECTED_CORE_DIR="" SELECTED_POSTGRES_DIR=""
+SELECTED_CORE_ATTEMPT="" SELECTED_POSTGRES_ATTEMPT=""
 
 report_total() {
 	local profile="$1" report="$2" module_dir="$3" total
@@ -135,21 +138,24 @@ run_transitional() {
 
 complete_part_dir() {
 	if [[ "$1" == postgres-support ]]; then
-		printf '%s/core/postgres-support\n' "${COVERAGE_DIR}"
+		printf '%s/postgres-support\n' "${SELECTED_CORE_DIR:-${COVERAGE_DIR}/core}"
 	else
-		printf '%s/%s\n' "${COVERAGE_DIR}" "$1"
+		case "$1" in
+			core) printf '%s\n' "${SELECTED_CORE_DIR:-${COVERAGE_DIR}/core}" ;;
+			postgres) printf '%s\n' "${SELECTED_POSTGRES_DIR:-${COVERAGE_DIR}/postgres}" ;;
+		esac
 	fi
 }
 
 complete_paths() {
 	local support_directory
 	support_directory="$(complete_part_dir postgres-support)"
-	root_profile="${COVERAGE_DIR}/core/go-root-complete.raw"
-	postgres_profile="${COVERAGE_DIR}/postgres/go-postgres-complete.raw"
+	root_profile="$(complete_part_dir core)/go-root-complete.raw"
+	postgres_profile="$(complete_part_dir postgres)/go-postgres-complete.raw"
 	evidence_only_profile="${support_directory}/go-evidence-only-complete.raw"
 	audit_profile="${support_directory}/go-audit-complete.raw"
 	session_profile="${support_directory}/go-session-complete.raw"
-	e2e_profile="${COVERAGE_DIR}/core/go-e2e-complete.raw"
+	e2e_profile="$(complete_part_dir core)/go-e2e-complete.raw"
 	root_dedup_profile="${COVERAGE_DIR}/go-root-complete.out"
 	postgres_dedup_profile="${COVERAGE_DIR}/go-postgres-complete.out"
 	e2e_dedup_profile="${COVERAGE_DIR}/go-e2e-complete.out"
@@ -186,11 +192,58 @@ seal_complete_part() {
 	)
 }
 
+newer_attempt() {
+	local LC_ALL=C
+	[[ ${#1} -gt ${#2} || ( ${#1} -eq ${#2} && "$1" > "$2" ) ]]
+}
+
+select_complete_artifacts() {
+	local part directory name attempt selected selected_attempt
+	[[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]] || {
+		echo "coverage artifact selection requires a numeric workflow run and attempt" >&2
+		return 1
+	}
+	for part in core postgres; do
+		selected="" selected_attempt=0
+		for directory in "${COVERAGE_ARTIFACT_DIR}"/go-coverage-"${part}"-*; do
+			[[ -e "$directory" ]] || continue
+			name="${directory##*/}"
+			attempt="${name#go-coverage-${part}-${GITHUB_RUN_ID}-}"
+			[[ "$name" == "go-coverage-${part}-${GITHUB_RUN_ID}-${attempt}" && "$attempt" =~ ^[1-9][0-9]*$ ]] || {
+				echo "coverage ${part} artifact name has an invalid run or attempt: ${name}" >&2
+				return 1
+			}
+			if newer_attempt "$attempt" "$GITHUB_RUN_ATTEMPT"; then
+				echo "coverage ${part} artifact has a future producer attempt: ${name}" >&2
+				return 1
+			fi
+			if newer_attempt "$attempt" "$selected_attempt"; then
+				selected="$directory" selected_attempt="$attempt"
+			fi
+		done
+		[[ -n "$selected" && -d "$selected" ]] || {
+			echo "coverage ${part} artifact is missing for run ${GITHUB_RUN_ID}" >&2
+			return 1
+		}
+		case "$part" in
+			core) SELECTED_CORE_DIR="$selected"; SELECTED_CORE_ATTEMPT="$selected_attempt" ;;
+			postgres) SELECTED_POSTGRES_DIR="$selected"; SELECTED_POSTGRES_ATTEMPT="$selected_attempt" ;;
+		esac
+		printf 'coverage selected part=%s producer_attempt=%s current_attempt=%s source=%s run=%s\n' \
+			"$part" "$selected_attempt" "$GITHUB_RUN_ATTEMPT" "$(git rev-parse HEAD)" "$GITHUB_RUN_ID"
+	done
+}
+
 verify_complete_parts() {
-	local part expected profile directory
-	expected="$(coverage_identity)"
+	local part expected profile directory producer_attempt
 	for part in core postgres postgres-support; do
 		directory="$(complete_part_dir "$part")"
+		producer_attempt="${GITHUB_RUN_ATTEMPT:-1}"
+		case "$part" in
+			core|postgres-support) producer_attempt="${SELECTED_CORE_ATTEMPT:-$producer_attempt}" ;;
+			postgres) producer_attempt="${SELECTED_POSTGRES_ATTEMPT:-$producer_attempt}" ;;
+		esac
+		expected="$(GITHUB_RUN_ATTEMPT="$producer_attempt" coverage_identity)"
 		[[ -f "${directory}/identity.txt" && "$(cat "${directory}/identity.txt")" == "$expected" ]] || {
 			echo "coverage ${part} identity does not match the source and workflow attempt" >&2
 			return 1
@@ -258,6 +311,9 @@ run_complete_part() {
 }
 
 merge_complete() {
+	if [[ -n "${COVERAGE_ARTIFACT_DIR:-}" ]]; then
+		select_complete_artifacts
+	fi
 	complete_paths
 	verify_complete_parts
 	merge_profiles "${root_dedup_profile}" "${root_profile}"

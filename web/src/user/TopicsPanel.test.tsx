@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmationProvider } from "../ui/confirmation";
 import { UserApi, type UserSession } from "./api";
@@ -88,6 +88,113 @@ describe("TopicsPanel", () => {
     await selectTab("Catalog");
     await selectTab("Sources");
     expect(sourceRequests()).toBe(1);
+  });
+
+  it("keeps an inspected query when the initial Sources response arrives late", async () => {
+    install();
+    const api = new UserApi("key");
+    let resolveInitial!: (value: Awaited<ReturnType<UserApi["topicSources"]>>) => void;
+    const initial = new Promise<Awaited<ReturnType<UserApi["topicSources"]>>>((resolve) => { resolveInitial = resolve; });
+    const source = { kind: "evidence" as const, id: "source-a", version: 1, text: "Selected source", truncated: false };
+    const requests = vi.spyOn(api, "topicSources")
+      .mockReturnValueOnce(initial)
+      .mockResolvedValueOnce({ sources: [source], revision: 1, next_cursor: "selected-next" })
+      .mockResolvedValueOnce({ sources: [{ ...source, id: "source-b", text: "Selected second page" }], revision: 1 });
+    render(<TopicsPanel api={api} session={session} />);
+    await selectTab("Sources");
+    await userEvent.type(screen.getByLabelText("Source text or ID"), "selected");
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    expect(await screen.findByText("Selected source")).toBeVisible();
+    await act(async () => resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" }));
+    expect(screen.queryByText("Stale source")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Load more sources" }));
+    expect(await screen.findByText("Selected second page")).toBeVisible();
+    expect(requests).toHaveBeenLastCalledWith("evidence", "selected-next", "selected");
+  });
+
+  it("ignores an older Sources error but displays the current error", async () => {
+    install();
+    const api = new UserApi("key");
+    let rejectInitial!: (error: Error) => void;
+    const initial = new Promise<Awaited<ReturnType<UserApi["topicSources"]>>>((_, reject) => { rejectInitial = reject; });
+    vi.spyOn(api, "topicSources").mockReturnValueOnce(initial)
+      .mockResolvedValueOnce({ sources: [], revision: 1 })
+      .mockRejectedValueOnce(new Error("Current request failed"));
+    render(<TopicsPanel api={api} session={session} />);
+    await selectTab("Sources");
+    await userEvent.type(screen.getByLabelText("Source text or ID"), "query");
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    await waitFor(() => expect(api.topicSources).toHaveBeenCalledTimes(2));
+    rejectInitial(new Error("Stale request failed"));
+    await waitFor(() => expect(screen.queryByText("Stale request failed")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Current request failed");
+  });
+
+  it("keeps the inspected request current when the initial response arrives first", async () => {
+    install();
+    const api = new UserApi("key");
+    type SourcePage = Awaited<ReturnType<UserApi["topicSources"]>>;
+    let resolveInitial!: (value: SourcePage) => void;
+    let resolveInspection!: (value: SourcePage) => void;
+    const initial = new Promise<SourcePage>((resolve) => { resolveInitial = resolve; });
+    const inspection = new Promise<SourcePage>((resolve) => { resolveInspection = resolve; });
+    const source = { kind: "evidence" as const, id: "source-a", version: 1, text: "Selected source", truncated: false };
+    const requests = vi.spyOn(api, "topicSources")
+      .mockReturnValueOnce(initial)
+      .mockReturnValueOnce(inspection)
+      .mockResolvedValueOnce({ sources: [{ ...source, id: "source-b", text: "Selected second page" }], revision: 1 });
+    render(<TopicsPanel api={api} session={session} />);
+    await selectTab("Sources");
+    await userEvent.type(screen.getByLabelText("Source text or ID"), "selected");
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
+    await act(async () => resolveInitial({ sources: [{ ...source, text: "Stale source" }], revision: 1, next_cursor: "stale-next" }));
+    expect(screen.queryByText("Stale source")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more sources" })).not.toBeInTheDocument();
+    resolveInspection({ sources: [source], revision: 1, next_cursor: "selected-next" });
+    expect(await screen.findByText("Selected source")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Load more sources" }));
+    expect(await screen.findByText("Selected second page")).toBeVisible();
+    expect(requests).toHaveBeenLastCalledWith("evidence", "selected-next", "selected");
+  });
+
+  it.each(["resolve", "reject"])("restores pagination when the API changes and the stale request can %s", async (settlement) => {
+    install();
+    const firstAPI = new UserApi("key", "api_key");
+    const nextAPI = new UserApi("", "sso");
+    type SourcePage = Awaited<ReturnType<UserApi["topicSources"]>>;
+    let resolveOld!: (value: SourcePage) => void;
+    let rejectOld!: (error: Error) => void;
+    const pending = new Promise<SourcePage>((resolve, reject) => { resolveOld = resolve; rejectOld = reject; });
+    const source = (id: string, text: string) => ({ kind: "evidence" as const, id, version: 1, text, truncated: false });
+    vi.spyOn(firstAPI, "topicSources")
+      .mockResolvedValueOnce({ sources: [source("previous", "Previous page")], revision: 1, next_cursor: "previous-next" })
+      .mockReturnValueOnce(pending);
+    const nextRequests = vi.spyOn(nextAPI, "topicSources")
+      .mockResolvedValueOnce({ sources: [source("new", "New inspection")], revision: 1, next_cursor: "new-next" })
+      .mockResolvedValueOnce({ sources: [source("second", "New second page")], revision: 1 });
+    const view = render(<TopicsPanel api={firstAPI} session={session} />);
+    await selectTab("Sources");
+    await screen.findByText("Previous page");
+    const loadMore = screen.getByRole("button", { name: "Load more sources" });
+    await userEvent.click(loadMore);
+    expect(loadMore).toBeDisabled();
+    view.rerender(<TopicsPanel api={nextAPI} session={session} />);
+    expect(loadMore).toBeEnabled();
+
+    await userEvent.type(screen.getByLabelText("Source text or ID"), "new");
+    await userEvent.click(screen.getByRole("button", { name: "Inspect sources" }));
+    await screen.findByText("New inspection");
+    await act(async () => {
+      if (settlement === "resolve") resolveOld({ sources: [source("stale", "Stale row")], revision: 1, next_cursor: "stale-next" });
+      else rejectOld(new Error("Stale request failed"));
+    });
+    expect(screen.queryByText("Stale row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(loadMore);
+    expect(await screen.findByText("New second page")).toBeVisible();
+    expect(nextRequests.mock.calls).toEqual([["evidence", "", "new"], ["evidence", "new-next", "new"]]);
   });
 
   it("reuses the operation key when a Save response is lost", async () => {

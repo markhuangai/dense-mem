@@ -317,8 +317,9 @@ process.stdin.on("end", () => {
   const deterministic = /unauthorized|authentication required|denied|forbidden|not found|manifest unknown|unknown blob|no matching manifest|digest mismatch|verification failed|invalid reference|x509|certificate|no space left/i;
   const transient = /\b(?:500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b/i;
   const registry = /\bunexpected status from (?:GET|HEAD) request to https?:\/\/[^\s]+\/v2\/[^\s]+/i;
+  const blobTimeout = /failed to copy: httpReadSeeker: failed open: failed to do request: Get "https:\/\/ghcr\.io\/v2\/[^\s"]+\/blobs\/sha256:[0-9a-f]{64}": net\/http: timeout awaiting response headers/i;
   const errors = lines.filter(line => deterministic.test(line) || transient.test(line) || /\b(error|failed|unknown|invalid|mismatch|canceled|cancelled|unexpected|timeout|refused|unreachable|reset)\b/i.test(line));
-  process.exit(errors.length > 0 && errors.every(line => !deterministic.test(line) && registry.test(line) && transient.test(line)) ? 0 : 1);
+  process.exit(errors.length > 0 && errors.every(line => !deterministic.test(line) && ((registry.test(line) && transient.test(line)) || blobTimeout.test(line))) ? 0 : 1);
 });
 '
 }
@@ -575,6 +576,7 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
+let discoveryStage = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
   const dedicated = [
@@ -632,8 +634,12 @@ if (shardCount >= 6) {
   }
   const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort().join(",");
   if (shardCount === 7) {
+    const discoveryCapabilities = ["access", "privacy"];
+    discoveryStage = discoveryCapabilities.filter((name) => records.some((record) => record.capability === name));
     for (const [index, id] of [coalescing, measurement].entries()) {
-      caseSelections.push([id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`).join("|"));
+      const stages = [id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`);
+      if (id === measurement && discoveryStage.length > 0) stages.push(discoveryStage.join(","));
+      caseSelections.push(stages.join("|"));
     }
     caseSelections.push(`cases:${dedicated.sort().join(",")}`, `cases:${remaining}`);
   } else {
@@ -662,6 +668,7 @@ function measuredSetup(packageCounts) {
 }
 
 for (const record of records) {
+  if (discoveryStage.includes(record.capability)) continue;
   let selected = null;
   for (let index = 0; index < groups.length; index += 1) {
     const projected = new Map(groups[index].packageCounts);

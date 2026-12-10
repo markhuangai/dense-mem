@@ -235,7 +235,14 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     readWorkflow("pr-test-image.yml"),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
-  assert.equal(matrixFor(registry, "all").include.length, 30);
+  assert.equal(matrixFor(registry, "all").include.length, 31);
+  const loggingBrowser = classifyScenario(registry, "operation_logging_browser");
+  assert.equal(loggingBrowser.isolation, "exclusive");
+  assert.equal(loggingBrowser.playwright, true);
+  assert.deepEqual(loggingBrowser.helper_profiles, ["playwright"]);
+  const runner = await readFile(new URL("../../scripts/e2e-scenario.sh", import.meta.url), "utf8");
+  assert.match(runner, /operation_logging\|operation_logging_browser\) run_node_case tests\/uat\/operation_logging_e2e\.mjs/);
+  assert.match(runner, /operation_logging_browser\) specs=\("tests-compose\/operation-log-outage\.spec\.ts"\)/);
   assert.equal(classifyScenario(registry, "ontology_upgrade").isolation, "exclusive");
   assertWorkflowOrchestration(workflow);
   const authorize = workflowJob(workflow, "authorize");

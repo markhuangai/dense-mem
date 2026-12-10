@@ -206,6 +206,14 @@
       "playwright": false
     },
     {
+      "name": "operation_logging_browser",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": ["playwright"],
+      "timeout_minutes": 35,
+      "playwright": true
+    },
+    {
       "name": "submission_terminal_errors",
       "isolation": "shared_team",
       "runtime": "production",

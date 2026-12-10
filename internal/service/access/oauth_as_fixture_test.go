@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -672,7 +673,7 @@ func newOAuthTestFixtureWithTransport(t *testing.T, transport http.RoundTripper)
 	})
 	f.redirectURI = "http://127.0.0.1:43123/callback"
 	f.verifier = strings.Repeat("v", 20) + "-._~" + strings.Repeat("A", 30)
-	f.challenge = pkceChallenge(f.verifier)
+	f.challenge = oauth2.S256ChallengeFromVerifier(f.verifier)
 	f.secretsShown = []string{f.keyA, f.keyB, f.ssoSession, f.ssoCSRF, f.verifier}
 	return f
 }

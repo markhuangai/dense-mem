@@ -1131,6 +1131,10 @@ test("image acquisition accepts only the bounded registry HTTP failure allowlist
   const end = controller.indexOf("\npull_images() {", start);
   assert.ok(start > 0 && end > start);
   const script = `${controller.slice(start, end)}\nprintf '%s\\n' "$1" | transient_image_pull_failure`;
+  const blobTimeout = `failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/markhuangai/dense-mem/blobs/sha256:${"a".repeat(64)}": net/http: timeout awaiting response headers`;
+  await run("bash", ["-c", script, "image-acquisition", blobTimeout]);
+  await assert.rejects(run("bash", ["-c", script, "image-acquisition", `${blobTimeout}\nError response from daemon: unauthorized: authentication required`]));
+  await assert.rejects(run("bash", ["-c", script, "image-acquisition", blobTimeout.replace("/blobs/", "/manifests/")]));
   for (const reason of ["500 Internal Server Error", "502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"]) {
     const failure = `unknown: failed to copy: httpReadSeeker: unexpected status from GET request to https://registry.example/v2/redis/blobs/sha256:123: ${reason}`;
     await run("bash", ["-c", script, "image-acquisition", failure]);
@@ -1165,12 +1169,47 @@ printf '%s\\n' densemem-ci-test`]);
   assert.match(stderr, /^dense-mem CI phase: phase=image_acquisition project=densemem-ci-test status=1 elapsed_seconds=2 attempt=2\n$/);
 });
 
+test("blob response-header timeouts retry once and permanent failures do not retry", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-pull-timeout-"));
+  try {
+    const start = controller.indexOf("\nreport_phase() {") + 1;
+    const end = controller.indexOf("\nassert_no_host_ports() {", start);
+    const shell = `${controller.slice(start, end)}
+redact_diagnostics() { cat; }
+sleep() { :; }
+probe() {
+  printf '%s\\n' attempt >> "$1"
+  local count
+  count=$(wc -l < "$1")
+  if [[ "$2" == recover && "$count" == 2 ]]; then return 0; fi
+  printf '%s\\n' "$3" >&2
+  if [[ "$2" == mixed ]]; then printf '%s\\n' 'unauthorized: authentication required' >&2; fi
+  return 7
+}
+pull_images probe "$1" "$2" "$3"
+`;
+    const message = `failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/markhuangai/dense-mem/blobs/sha256:${"a".repeat(64)}": net/http: timeout awaiting response headers`;
+    for (const [mode, expectedAttempts, succeeds] of [["recover", 2, true], ["persistent", 2, false], ["mixed", 1, false]]) {
+      const receipt = join(fixture, mode);
+      await writeFile(receipt, "");
+      const execution = run("bash", ["-c", shell, "pull-test", receipt, mode, message]);
+      if (succeeds) await execution;
+      else await assert.rejects(execution, (error) => error.code === 7);
+      assert.equal((await readFile(receipt, "utf8")).trim().split("\n").length, expectedAttempts);
+    }
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("scenario runner executes Entra and diagnostics through the shared path", () => {
   assert.match(scenario, /dense-mem CI scenario \[%s\]/);
   assert.match(scenario, /log "running \$\{script\}"/);
   assert.match(scenario, /log "running Playwright specs: \$\{specs\[\*\]\}"/);
   assert.match(scenario, /Entra OIDC mock/);
-  assert.match(scenario, /tests\/uat\/entra_scim_e2e\.mjs/);
+  assert.match(scenario, /oauth_provider_compatibility\) specs=\("tests-compose\/entra-employee-sign-in\.spec\.ts"\)/);
+  const entraCase = scenario.match(/run_node_case tests\/uat\/oauth_provider_compatibility_e2e\.mjs([\s\S]*?)\s+;;/)?.[1];
+  assert.match(entraCase ?? "", /DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright\s+run_node_case tests\/uat\/entra_scim_e2e\.mjs/);
   assert.match(scenario, /synchronous_write_telemetry_disabled/);
   assert.match(scenario, /synchronous_write\) specs=\("tests-compose\/remember-attempts\.spec\.ts"\)/);
   assert.match(scenario, /DENSE_MEM_E2E_DIAGNOSTICS_FIXTURE_FILE/);
@@ -1808,14 +1847,18 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   if (shardCount === 7) {
     assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
     assert.equal(selections[0].split("|").length, 2);
-    assert.equal(selections[1].split("|").length, 2);
+    assert.equal(selections[1].split("|").length, 3);
+    assert.equal(selections[1].split("|")[2], "access,privacy");
   }
   assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
   const inventory = [];
+  const discoveryStageIDs = [];
   const directory = join(root, "scripts/e2e-db-cases");
   for (const file of await readdir(directory)) {
     const fragment = JSON.parse(await readFile(join(directory, file), "utf8"));
-    inventory.push(...fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id));
+    const caseIDs = fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id);
+    inventory.push(...caseIDs);
+    if (["access", "privacy"].includes(fragment.capability)) discoveryStageIDs.push(...caseIDs);
   }
   const actual = [];
   const counts = [];
@@ -1827,6 +1870,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       const ids = selected.stdout.trim().split(/\r?\n/);
       count += ids.length;
       assert.ok(ids.length > 0);
+      if (stage === "access,privacy") assert.deepEqual(ids.toSorted(), discoveryStageIDs.toSorted());
       if (stage === selections[shardCount === 6 ? 0 : 2]) assert.deepEqual(ids, dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
@@ -1843,7 +1887,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   assert.equal(new Set(actual).size, actual.length);
   assert.deepEqual(actual.sort(), inventory.sort());
   assert.equal(counts[0], shardCount === 6 ? 11 : 7);
-  assert.equal(counts[1], shardCount === 6 ? 2 : 9);
+  assert.equal(counts[1], shardCount === 6 ? 2 : 9 + discoveryStageIDs.length);
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
   await assert.rejects(run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1" 4`, "bad-shards", root]), /three, six, or seven shards/);
 });

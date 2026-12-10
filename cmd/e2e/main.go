@@ -7,6 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"os/exec"
@@ -96,7 +99,7 @@ func validateDatabaseCaseBaseline(baseline []databaseCaseBaseline, current []dat
 	return nil
 }
 
-var testDeclarationPattern = regexp.MustCompile(`(?m)^\s*func\s+(Test[A-Za-z0-9_]*)\s*\(`)
+var testDeclarationName = regexp.MustCompile(`^Test[A-Za-z0-9_]*$`)
 
 func main() {
 	rootFlag := flag.String("root", "", "repository root; defaults to the parent of this module")
@@ -317,12 +320,16 @@ func reconcileCaseRegistry(root string, cases []databaseCase) error {
 			return fmt.Errorf("integration test source %s must use the integration build tag", source)
 		}
 		packageName := "./" + filepath.ToSlash(filepath.Dir(relative))
-		matches := testDeclarationPattern.FindAllStringSubmatch(string(contents), -1)
-		if len(matches) == 0 {
-			return nil
+		parsed, err := parser.ParseFile(token.NewFileSet(), source, contents, parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("parse integration test source: %w", err)
 		}
-		for _, match := range matches {
-			name := match[1]
+		for _, declaration := range parsed.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Recv != nil || !testDeclarationName.MatchString(function.Name.Name) {
+				continue
+			}
+			name := function.Name.Name
 			key := source + "\x00" + name
 			item, ok := registered[key]
 			if !ok {

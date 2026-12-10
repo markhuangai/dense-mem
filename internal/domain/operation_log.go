@@ -24,6 +24,7 @@ type OperationLog struct {
 
 // OperationLogFilter controls control-portal log listing.
 type OperationLogFilter struct {
+	AllowPersisted bool
 	Limit          int
 	Offset         int
 	Severity       string
@@ -47,4 +48,5 @@ type OperationLogFilter struct {
 type OperationLogPage struct {
 	Items []OperationLog `json:"items"`
 	Total int64          `json:"total"`
+	RecentEventsMayBeMissing bool `json:"recent_events_may_be_missing,omitempty"`
 }

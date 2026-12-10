@@ -347,6 +347,7 @@ export type SSOConfigItem = {
 
 export type SSOConfig = {
   update_time: string;
+  user_portal_callback_url?: string;
   items: SSOConfigItem[];
 };
 
@@ -697,6 +698,14 @@ export class ControlApi {
     });
   }
 
+  createControlTokenSession(token: string): Promise<void> {
+    return requestJson<void>("/control/auth/session", {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-Control-Portal-Token": token },
+    });
+  }
+
   getGeneralConfig(): Promise<GeneralConfig> {
     return this.requestEnvelope<GeneralConfig>("/config/general");
   }
@@ -791,8 +800,8 @@ export class ControlApi {
     return this.requestEnvelope<TelemetryPricingConfig>("/config/telemetry-pricing", { method: "PATCH", body: input });
   }
 
-  listOperationLogs(query: OperationLogQuery = {}): Promise<Page<OperationLog>> {
-    return this.request<Page<OperationLog>>(buildOperationLogsPath(query));
+  listOperationLogs(query: OperationLogQuery = {}): Promise<Page<OperationLog> & { recent_events_may_be_missing?: boolean }> {
+    return this.request<Page<OperationLog> & { recent_events_may_be_missing?: boolean }>(buildOperationLogsPath(query));
   }
 
   listRememberAttemptDiagnostics(query: RememberAttemptDiagnosticQuery = {}): Promise<Page<RememberAttemptDiagnosticSummary>> {

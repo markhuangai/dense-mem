@@ -5,6 +5,17 @@ import { ControlApi } from "../api";
 import { LogsPanel } from "./LogsPanel";
 
 describe("LogsPanel", () => {
+  it("shows the persisted-history warning for empty results and clears it on recovery", async () => {
+    const listOperationLogs = vi.fn()
+      .mockResolvedValueOnce({ data: [], pagination: { limit: 100, offset: 0, total: 0 }, recent_events_may_be_missing: true })
+      .mockResolvedValueOnce({ data: [], pagination: { limit: 100, offset: 0, total: 0 } });
+    render(<LogsPanel api={{ listOperationLogs } as unknown as ControlApi} teams={[]} />);
+    expect(await screen.findByText("Recent events may be missing.")).toBeVisible();
+    expect(listOperationLogs).toHaveBeenCalledWith(expect.objectContaining({ allow_persisted: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }));
+    await waitFor(() => expect(screen.queryByText("Recent events may be missing.")).not.toBeInTheDocument());
+  });
+
   it("renders omitted and empty sources from the API without changing raw records", async () => {
     const common = { timestamp: "2026-08-18T01:05:00Z", severity: "INFO", severity_rank: 20, attrs: {} };
     const rows = [

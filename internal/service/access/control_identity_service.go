@@ -20,10 +20,17 @@ import (
 )
 
 const (
-	ControlSessionCookieName = "dense_mem_control_session"
-	ControlCSRFCookieName    = "dense_mem_control_csrf"
-	ControlCSRFHeaderName    = "X-Dense-Mem-Control-CSRF"
+	ControlSessionCookieName  = "dense_mem_control_session"
+	ControlCSRFCookieName     = "dense_mem_control_csrf"
+	ControlCSRFHeaderName     = "X-Dense-Mem-Control-CSRF"
+	controlTokenSessionPrefix = "token."
 )
+
+type ControlTokenSessionStore interface {
+	CreateControlTokenSession(context.Context, string, string, time.Time) error
+	GetControlTokenSession(context.Context, string) (string, time.Time, error)
+	DeleteControlTokenSession(context.Context, string) error
+}
 
 var (
 	ErrControlAccessDenied   = errors.New("control access denied")
@@ -221,8 +228,7 @@ func (s *ControlIdentityService) BeginLogin(ctx context.Context, providerID uuid
 	return &ControlLoginStart{AuthURL: oauthConfig.AuthCodeURL(
 		stateToken,
 		oidc.Nonce(nonce),
-		oauth2.SetAuthURLParam("code_challenge", pkceChallenge(pkceVerifier)),
-		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+		oauth2.S256ChallengeOption(pkceVerifier),
 	)}, nil
 }
 
@@ -257,7 +263,7 @@ func (s *ControlIdentityService) CompleteLogin(ctx context.Context, stateToken, 
 	if err != nil {
 		return nil, err
 	}
-	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.SetAuthURLParam("code_verifier", state.PKCEVerifier))
+	token, err := oauthConfig.Exchange(providerCtx, code, oauth2.VerifierOption(state.PKCEVerifier))
 	if err != nil {
 		return nil, ErrControlAccessDenied
 	}
@@ -361,6 +367,61 @@ func (s *ControlIdentityService) AuthenticateSession(ctx context.Context, sessio
 		return nil, ErrControlAccessDenied
 	}
 	return identity, nil
+}
+
+func (s *ControlIdentityService) CreateTokenSession(ctx context.Context, controlToken string) (*ControlLoginResult, error) {
+	store, ok := s.repo.(ControlTokenSessionStore)
+	if !ok {
+		return nil, ErrControlSSOUnavailable
+	}
+	runtime, err := s.runtimeConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session, err := secureRandomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	csrf, err := secureRandomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	token := controlTokenSessionPrefix + session
+	expires := s.now().Add(runtime.SessionTTL)
+	if err := store.CreateControlTokenSession(ctx, controlTokenSessionHash(token, controlToken), HashSSOToken(csrf), expires); err != nil {
+		return nil, err
+	}
+	return &ControlLoginResult{SessionToken: token, CSRFToken: csrf, ExpiresAt: expires}, nil
+}
+
+func (s *ControlIdentityService) AuthenticateTokenSession(ctx context.Context, sessionToken, controlToken, csrf string, requireCSRF bool) error {
+	store, ok := s.repo.(ControlTokenSessionStore)
+	if !ok || !strings.HasPrefix(sessionToken, controlTokenSessionPrefix) {
+		return ErrControlSessionInvalid
+	}
+	hash, expires, err := store.GetControlTokenSession(ctx, controlTokenSessionHash(sessionToken, controlToken))
+	if err != nil {
+		return err
+	}
+	if hash == "" || !expires.After(s.now()) {
+		return ErrControlSessionInvalid
+	}
+	if requireCSRF && !hashMatches(csrf, hash) {
+		return ErrControlCSRFInvalid
+	}
+	return nil
+}
+
+func (s *ControlIdentityService) LogoutTokenSession(ctx context.Context, sessionToken, controlToken string) error {
+	store, ok := s.repo.(ControlTokenSessionStore)
+	if !ok {
+		return ErrControlSSOUnavailable
+	}
+	return store.DeleteControlTokenSession(ctx, controlTokenSessionHash(sessionToken, controlToken))
+}
+
+func controlTokenSessionHash(sessionToken, controlToken string) string {
+	return HashSSOToken(sessionToken + "\x00" + controlToken)
 }
 
 func (s *ControlIdentityService) CurrentSession(ctx context.Context, sessionToken string) (*domain.SSOIdentity, error) {

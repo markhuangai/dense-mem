@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -77,21 +75,6 @@ func validSearchSourceKind(kind string) bool {
 }
 
 func defaultProjectionFormat(sourceKind string) int { return 1 }
-
-func vectorLiteral(values []float32) (string, error) {
-	if len(values) == 0 {
-		return "", errors.New("embedding is required")
-	}
-	parts := make([]string, len(values))
-	for i, value := range values {
-		f := float64(value)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return "", fmt.Errorf("embedding contains non-finite value at index %d", i)
-		}
-		parts[i] = strconv.FormatFloat(f, 'g', -1, 32)
-	}
-	return "[" + strings.Join(parts, ",") + "]", nil
-}
 
 func searchMissingIndexCompatibility(contract *searchcontract.ActiveSearchContract, indexDefinition string) []string {
 	normalized := strings.Join(strings.Fields(strings.ToLower(indexDefinition)), " ")

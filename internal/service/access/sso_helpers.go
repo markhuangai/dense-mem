@@ -45,6 +45,8 @@ type oidcLoginClaims struct {
 	UserInfoClaimsError string
 }
 
+var errSSOTenantMismatch = fmt.Errorf("oidc token tenant does not match the configured sso tenant: %w", ErrSSOAccessDenied)
+
 var ssoClaimNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,127}$`)
 
 type SSOSetupErrorCode string
@@ -96,7 +98,7 @@ func SSOSetupErrorMessage(err error) (string, bool) {
 	case SSOSetupGroupLookupFailed:
 		return "sso setup failed: group lookup failed", true
 	case SSOSetupMappingMissing:
-		return "sso setup failed: no mapping matched the user groups", true
+		return "No mapping matched your groups. Ask your administrator to check your identity-provider group assignment and Dense-Mem team mapping.", true
 	case SSOSetupEntitlementEmpty:
 		return "sso setup failed: no enabled team entitlement matched", true
 	default:
@@ -124,7 +126,7 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 		IDTokenClaimNames: rawClaimNames(raw),
 	}
 	if ssoProvider.TenantID != "" && claims.TenantID != ssoProvider.TenantID {
-		return oidcLoginClaims{}, fmt.Errorf("oidc token tenant does not match the configured sso tenant")
+		return oidcLoginClaims{}, errSSOTenantMismatch
 	}
 	if claims.ExternalID != "" {
 		claims.Subject = claims.ExternalID
@@ -318,11 +320,6 @@ func secureRandomToken(bytes int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
-
-func pkceChallenge(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 func hashMatches(raw, expectedHash string) bool {

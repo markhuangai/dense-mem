@@ -30,6 +30,8 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceCursor, setSourceCursor] = useState("");
   const sourcesRequested = useRef(false);
+  const sourceRequest = useRef(0);
+  const [sourceBusy, setSourceBusy] = useState(false);
   const [target, setTarget] = useState<TopicRecord | null>(null);
   const [coverage, setCoverage] = useState<TopicCoverage | null>(null);
   const [drafts, setDrafts] = useState<TopicDraft[]>([]);
@@ -58,13 +60,14 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
   useEffect(() => {
     let active = true;
+    setSourceBusy(false);
     Promise.all([api.topicRecords(), api.topicStatus(), api.topicDrafts(), api.topicPublications()])
       .then(([catalog, status, saved, history]) => {
         if (!active) return;
         setRecords(catalog.records); setRecordCursor(catalog.next_cursor ?? ""); setCoverage(status);
         setDrafts(saved.drafts); setDraftCursor(saved.next_cursor ?? ""); setPublications(history.publications); setHistoryCursor(history.next_revision ?? 0);
       }).catch((err) => { if (active) setError(readError(err)); }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; sourceRequest.current += 1; };
   }, [api, session.team.id]);
 
   async function perform(work: () => Promise<void>) {
@@ -128,8 +131,20 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   }
 
   async function sourcePage(more = false, query = sourceQuery) {
-    const page = await api.topicSources(sourceKind, more ? sourceCursor : "", query);
-    setSources((current) => more ? [...current, ...page.sources] : page.sources); setSourceCursor(page.next_cursor ?? ""); setSourceQuery(query);
+    const request = ++sourceRequest.current;
+    setSourceBusy(true);
+    setError("");
+    try {
+      const page = await api.topicSources(sourceKind, more ? sourceCursor : "", query);
+      if (request !== sourceRequest.current) return;
+      setSources((current) => more ? [...current, ...page.sources] : page.sources);
+      setSourceCursor(page.next_cursor ?? "");
+      setSourceQuery(query);
+    } catch (err) {
+      if (request === sourceRequest.current) setError(readError(err));
+    } finally {
+      if (request === sourceRequest.current) setSourceBusy(false);
+    }
   }
 
   // Sources load when their tab first opens rather than with the rest of the panel.
@@ -137,7 +152,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     setActiveTab(tab);
     if (tab === "sources" && !sourcesRequested.current) {
       sourcesRequested.current = true;
-      void sourcePage().catch((err) => setError(readError(err)));
+      void sourcePage();
     }
   }
 
@@ -166,9 +181,9 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     </section></TabsContent>
     <TabsContent value="sources"><section className="surface"><h3>Shared sources</h3>
       <Label>Source type<NativeSelect aria-label="Source type" value={sourceKind} disabled={busy} onChange={(event) => { setSourceKind(event.target.value as SourceKind); setSources([]); setSourceCursor(""); }}>{["evidence"].map((kind) => <NativeSelectOption key={kind}>{kind}</NativeSelectOption>)}</NativeSelect></Label>
-      <SourceQueryField disabled={busy} onInspect={(query) => void perform(() => sourcePage(false, query))} />
+      <SourceQueryField disabled={busy} onInspect={(query) => void sourcePage(false, query)} />
       {sources.map((source) => <p key={sourceKey(source)}>{source.text}{source.truncated && " … (excerpt)"}</p>)}
-      {sourceCursor && <Button variant="outline" disabled={busy} onClick={() => void perform(() => sourcePage(true))}>Load more sources</Button>}<p>Text filtering applies to each inspected page. Load more sources to continue searching. A source ID looks up that shared source directly.</p>
+      {sourceCursor && <Button variant="outline" disabled={busy || sourceBusy} onClick={() => void sourcePage(true)}>Load more sources</Button>}<p>Text filtering applies to each inspected page. Load more sources to continue searching. A source ID looks up that shared source directly.</p>
     </section></TabsContent>
     {canWrite && <TabsContent value="edit" forceMount hidden={activeTab !== "edit"}><section className="surface">
       <h3>{target?.definition ? `Edit ${target.definition.label}` : "New topic"}</h3>

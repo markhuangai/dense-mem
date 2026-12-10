@@ -57,6 +57,37 @@ func TestSessionReceiptFailureRollsBackKnowledgeAndRecoversOriginalIntake(t *tes
 	result := session.Result{ContractVersion: domain.ContractVersion, SubmissionID: submission.ID, SubmissionKind: "session_ingest", CorrelationID: "fixture", AcceptedEventCount: 1, ProcessingState: "completed", MemoryOutcome: "stored", SearchState: "not_required", Events: []session.EventResult{{EventID: "one", Disposition: "accepted", ProcessingState: "completed", EvidenceIDs: []string{}}}, Errors: []session.Error{}}
 	originalResult, err := json.Marshal(result)
 	require.NoError(t, err)
+	evidence := &prepared.Commit.Evidence[0]
+	provenance := evidence.Metadata["session"].(map[string]any)
+	originalContent, originalEnd, originalEvent := evidence.Content, provenance["span_end"], provenance["event_id"]
+	for _, tampering := range []struct {
+		name   string
+		change func()
+	}{
+		{"event identity", func() { provenance["event_id"] = "tampered" }},
+		{"span end", func() { provenance["span_end"] = 1 }},
+		{"content", func() { evidence.Content = "tampered" }},
+	} {
+		t.Run(tampering.name, func(t *testing.T) {
+			defer func() {
+				evidence.Content, provenance["span_end"], provenance["event_id"] = originalContent, originalEnd, originalEvent
+			}()
+			tampering.change()
+			_, err := store.CommitSession(ctx, intake.Scope, submission.ID, prepared, result)
+			require.ErrorIs(t, err, session.ErrInvalidInput)
+			for _, table := range []string{"knowledge_ingests", "evidence_fragments", "search_documents", "remember_attempts"} {
+				require.Zero(t, ownerCount(t, admin, rls, table, team, submission.ID), table)
+			}
+			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+				var completedReceipts int
+				if err := tx.Raw(`SELECT count(*) FROM session_submission_receipts WHERE submission_id=?::uuid AND body->>'processing_state'='completed'`, submission.ID).Row().Scan(&completedReceipts); err != nil {
+					return err
+				}
+				require.Zero(t, completedReceipts)
+				return nil
+			}))
+		})
+	}
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 		return tx.Exec(`
 		CREATE FUNCTION session_test_receipt_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.body->>'processing_state' = 'completed' THEN RAISE EXCEPTION 'forced receipt failure'; END IF; RETURN NEW; END $$;

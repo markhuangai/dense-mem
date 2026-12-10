@@ -517,7 +517,7 @@ func (r *Store) CompleteSearchReconciliationDocuments(
 				result.SkippedCount++
 				continue
 			}
-			vector, err := vectorLiteral(document.Embedding)
+			vector, err := storagepostgres.VectorLiteral(document.Embedding)
 			if err != nil {
 				return fmt.Errorf("search: validate reconciliation vector: %w", err)
 			}

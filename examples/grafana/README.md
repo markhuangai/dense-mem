@@ -81,12 +81,11 @@ flush transaction and retry ID with owner totals.
 Prometheus `increase` values are scrape estimates, not billing ledger totals.
 Unpriced operations stay visible separately from estimated cost.
 
-The embedding request, error and latency panels count every error code the
-server writes. They cover recall query embeddings and Topic embedding backfill,
-the two paths that use the retrying embedding provider. Remember,
-session-intake and search-reconciliation embedding calls appear under Feature
-provider attempts (operation `search_document_embedding`); Remember and session
-intake also appear under Remember phase outcomes. Before 2026-08-31 each
+The embedding request and latency panels count attempted chunks and retries,
+including capacity waits, across Remember, session intake, search reconciliation,
+recall queries and Topic embedding backfill. Errors count terminal failures and
+deadlines. Feature provider attempts count dispatched provider requests; Remember
+and session intake also appear under Remember phase outcomes. Before 2026-08-31 each
 embedding failure was written under two codes, so older series would
 double-count; the default 30-day retention makes this moot. Panels named
 "Verifier" measure the structured LLM provider component that every structured

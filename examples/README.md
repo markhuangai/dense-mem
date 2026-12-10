@@ -2,7 +2,7 @@
 
 Run commands below from the repository root with a private `.env` file. The
 [root quickstart](../README.md#quickstart) covers a fresh local installation;
-the [setup guide](https://markhuangai.github.io/dense-mem/Quick-Start/) explains
+the [setup guide](https://markhuang.ai/docs/dense-mem/guides/quick-start) explains
 setup, client connection, and a first memory workflow.
 
 ## Choose an example
@@ -26,14 +26,14 @@ The base example supplies OpenAI embedding defaults. Change the embedding
 endpoint, model, and dimensions together when selecting another provider.
 Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
 ingestion.
-The [Configuration](https://markhuangai.github.io/dense-mem/Configuration/)
+The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
 page owns setting meanings and bounds, including optional typed decisions.
 
 For Ollama on the Docker host, use the OpenAI-compatible endpoint
 `http://host.docker.internal:11434/v1`, supply the provider-required API-key
 value, select installed embedding/chat models, and set the embedding dimensions.
 The base Compose file includes the Linux host-gateway mapping. See
-[Public HTTPS And Redis](https://markhuangai.github.io/dense-mem/Public-HTTPS-And-Redis/)
+[Public HTTPS And Redis](https://markhuang.ai/docs/dense-mem/guides/public-https-and-redis)
 before adding public ingress or multiple instances.
 
 ## Telemetry and Grafana
@@ -53,7 +53,7 @@ docker compose --env-file .env \
 Prometheus and Grafana bind to loopback at ports 9090 and 3000. The
 [Grafana guide](grafana/README.md) owns dashboard provisioning, exporters,
 metric interpretation, and credential-handling instructions. The
-[Telemetry](https://markhuangai.github.io/dense-mem/Telemetry/) page explains
+[Telemetry](https://markhuang.ai/docs/dense-mem/guides/telemetry) page explains
 observation and troubleshooting workflows.
 
 ## Startup and operations
@@ -66,11 +66,11 @@ curl -fsS http://127.0.0.1:8080/ready
 
 The server applies pending migrations before serving. Existing databases need
 the backup and compatibility checks in the
-[Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/).
+[Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
 The control portal stays private. Use the
-[portals guide](https://markhuangai.github.io/dense-mem/Portals-And-API-Keys/)
+[portals guide](https://markhuang.ai/docs/dense-mem/guides/portals-and-api-keys)
 for team/credential administration and the
-[logging reference](https://markhuangai.github.io/dense-mem/Telemetry/#operation-logs-and-protected-captures)
+[logging reference](https://markhuang.ai/docs/dense-mem/guides/telemetry#h-operation-logs-and-protected-captures)
 for diagnostics.
 
 ## PostgreSQL tuning
@@ -98,8 +98,8 @@ docker compose --env-file .env -f examples/docker-compose.base.yml exec postgres
   sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"'
 ```
 
-The [PostgreSQL and pgvector](https://markhuangai.github.io/dense-mem/Configuration/#postgresql-and-pgvector)
-settings and the [Operations Runbook](https://markhuangai.github.io/dense-mem/Operations-Runbook/)
+The [PostgreSQL and pgvector](https://markhuang.ai/docs/dense-mem/guides/configuration#h-postgresql-and-pgvector)
+settings and the [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)
 own the full tuning and diagnosis guidance.
 
 When changing an example, update this guide and its canonical documentation

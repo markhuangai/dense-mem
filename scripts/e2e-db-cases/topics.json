@@ -3,6 +3,13 @@
   "capability": "topics",
   "cases": [
     {
+      "id": "repository/TestTopicPG18AccessPaths",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicPG18AccessPaths$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/pg18_access_paths_integration_test.go"
+    },
+    {
       "id": "repository/TestTopicMaintenanceFiveStageInterleaving",
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceFiveStageInterleaving$",

@@ -141,7 +141,9 @@ run_playwright() {
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
-    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
+    oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
+    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
+    operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -178,9 +180,10 @@ case "$SCENARIO" in
   mcp_boundaries|mcp_transport_cancellation) run_node_case tests/uat/mcp_boundaries_e2e.mjs ;;
   oauth_provider_compatibility)
     run_node_case tests/uat/oauth_provider_compatibility_e2e.mjs
-    if [[ -n "${DENSE_MEM_ENTRA_MOCK_URL:-}" ]]; then
-      run_node_case tests/uat/entra_scim_e2e.mjs
-    fi
+    : "${DENSE_MEM_ENTRA_MOCK_URL:?Entra OIDC fixture is required}"
+    # Run the Entra browser flow here so it precedes SCIM activation.
+    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+    run_node_case tests/uat/entra_scim_e2e.mjs
     ;;
   mcp_oauth)
     # Raw OAuth secrets for the post-Playwright scan stay in a private file,
@@ -205,7 +208,7 @@ case "$SCENARIO" in
   mcp_sdk_transport) run_node_case tests/uat/mcp_sdk_transport_e2e.mjs ;;
   security_runtime) run_node_case tests/uat/security_runtime_e2e.mjs ;;
   infrastructure_credentials) run_node_case tests/uat/infrastructure_credentials_e2e.mjs ;;
-  operation_logging) run_node_case tests/uat/operation_logging_e2e.mjs ;;
+  operation_logging|operation_logging_browser) run_node_case tests/uat/operation_logging_e2e.mjs ;;
   enterprise_exports) run_node_case tests/uat/enterprise_exports_e2e.mjs ;;
   submission_terminal_errors) run_node_case tests/uat/submission_terminal_errors_e2e.mjs ;;
   security_intake) run_node_case tests/uat/security_intake_mcp_e2e.mjs ;;
@@ -225,10 +228,14 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
   DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME="$(parse_json_root_field second_team_name < "$result_file")" || fail "OAuth scenario did not produce the Playwright team name handoff"
   DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID="$(parse_json_root_field third_team_id < "$result_file")" || fail "OAuth scenario did not produce the Playwright locked-team handoff"
   export DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID
+  if [[ "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then
+    DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID="$(parse_json_root_field topic_sources_team_id < "$result_file")" || fail "Topic Sources team handoff is missing"
+    export DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID
+  fi
 fi
 
 case "$SCENARIO" in
-  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|full) run_playwright ;;
+  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|operation_logging_browser|full) run_playwright ;;
 esac
 
 if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then

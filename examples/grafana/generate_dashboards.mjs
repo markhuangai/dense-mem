@@ -17,7 +17,7 @@ const percentageSeverity = [{ color: "green", value: null }, { color: "yellow", 
 const latencySeverity = [{ color: "green", value: null }, { color: "yellow", value: 500 }, { color: "red", value: 1500 }];
 const countSeverity = [{ color: "green", value: null }, { color: "yellow", value: 1 }, { color: "red", value: 10 }];
 const sampleFloor = 20;
-const embeddingCoverage = "Covers recall query embeddings and Topic embedding backfill. Remember, session-intake and search-reconciliation embedding calls are under Feature provider attempts (operation `search_document_embedding`); Remember and session intake are also under Remember phase outcomes on the Remember and Evidence dashboard.";
+const embeddingCoverage = "Covers Remember, session intake, search reconciliation, recall query embeddings and Topic embedding backfill. Requests and durations count each attempted chunk or retry including provider capacity waits; errors count terminal failures and deadlines.";
 const verifierComponent = "Verifier is the structured LLM provider component used by every structured AI operation.";
 const teamUUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 

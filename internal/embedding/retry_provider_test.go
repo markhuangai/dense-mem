@@ -218,6 +218,8 @@ func TestRetryProviderDeadlineDuringDelayPreservesProviderFailure(t *testing.T) 
 				},
 			}
 			provider := NewRetryEmbeddingProvider(inner, newTestLogger())
+			metrics := observability.NewInMemoryDiscoverabilityMetrics()
+			provider.SetMetrics(metrics)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 			defer cancel()
 			var err error
@@ -231,6 +233,7 @@ func TestRetryProviderDeadlineDuringDelayPreservesProviderFailure(t *testing.T) 
 			require.ErrorAs(t, err, &providerErr)
 			assert.Equal(t, 429, providerErr.Status)
 			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, 1, metrics.EmbeddingErrorCount("timeout"))
 		})
 	}
 }

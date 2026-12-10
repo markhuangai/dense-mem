@@ -17,20 +17,8 @@ func ValidateInput(tool Tool, args map[string]any) error {
 	if len(schema) == 0 {
 		return nil
 	}
-	if variants, ok := schema["oneOf"].([]any); ok && schemaEnforcesOneOf(schema) {
-		matches := 0
-		for _, raw := range variants {
-			variant, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if validateSchemaValue("value", args, variant) == nil {
-				matches++
-			}
-		}
-		if matches != 1 {
-			return fmt.Errorf("value must match exactly one allowed shape")
-		}
+	if err := validateSchemaOneOf("value", args, schema); err != nil {
+		return err
 	}
 
 	for _, name := range schemaRequiredFields(schema) {
@@ -80,20 +68,8 @@ func HasTenantOverrideArgs(args map[string]any) bool {
 }
 
 func validateSchemaValue(name string, value any, schema map[string]any) error {
-	if variants, ok := schema["oneOf"].([]any); ok && schemaEnforcesOneOf(schema) {
-		matches := 0
-		for _, raw := range variants {
-			variant, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if validateSchemaValue(name, value, variant) == nil {
-				matches++
-			}
-		}
-		if matches != 1 {
-			return fmt.Errorf("%s must match exactly one allowed shape", name)
-		}
+	if err := validateSchemaOneOf(name, value, schema); err != nil {
+		return err
 	}
 	if raw, ok := schema["not"].(map[string]any); ok && validateSchemaValue(name, value, raw) == nil {
 		return fmt.Errorf("%s must not match a forbidden shape", name)
@@ -249,9 +225,23 @@ func validateSchemaValue(name string, value any, schema map[string]any) error {
 	return nil
 }
 
-func schemaEnforcesOneOf(schema map[string]any) bool {
+func validateSchemaOneOf(name string, value any, schema map[string]any) error {
+	variants, ok := schema["oneOf"].([]any)
 	enforce, _ := schema["x-enforce-one-of"].(bool)
-	return enforce
+	if !ok || !enforce {
+		return nil
+	}
+	matches := 0
+	for _, raw := range variants {
+		variant, ok := raw.(map[string]any)
+		if ok && validateSchemaValue(name, value, variant) == nil {
+			matches++
+		}
+	}
+	if matches != 1 {
+		return fmt.Errorf("%s must match exactly one allowed shape", name)
+	}
+	return nil
 }
 
 func schemaValueDepth(value any) int {

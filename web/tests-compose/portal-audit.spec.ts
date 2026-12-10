@@ -44,7 +44,8 @@ test("renders lazy control sections in turn and offers Reload when a chunk fails
   const broken = await page.context().newPage();
   try {
     await broken.route(/\/assets\/LogsPanel-[^/]+\.js$/, (route) => route.abort());
-    await openControl(broken, "/");
+    await broken.goto(`${controlUrl}/`);
+    await expect(broken.getByRole("button", { name: "Sign out" })).toBeVisible();
     await navigate(broken, "Logs");
     await expect(broken.getByRole("heading", { name: "Panel unavailable", exact: true })).toBeVisible();
     await expect(broken.getByRole("button", { name: "Reload", exact: true })).toBeVisible();

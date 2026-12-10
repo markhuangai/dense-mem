@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 var _ knowledgecontract.SearchProjectionRepository = (*Store)(nil)
@@ -38,7 +39,7 @@ func TestSearchProjectionValidationRejectsInvalidDocument(t *testing.T) {
 	if err == nil {
 		t.Fatal("empty projection input should fail validation")
 	}
-	if _, err := vectorLiteral(nil); err == nil {
+	if _, err := storagepostgres.VectorLiteral(nil); err == nil {
 		t.Fatal("empty vector should fail validation")
 	}
 }

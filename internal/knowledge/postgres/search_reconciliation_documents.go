@@ -252,7 +252,7 @@ func completeMissingCanonicalSearchDocument(
 		// selected. The stale reconciliation item is skipped on this pass.
 		return false, nil
 	}
-	vector, err := vectorLiteral(document.Embedding)
+	vector, err := storagepostgres.VectorLiteral(document.Embedding)
 	if err != nil {
 		return false, fmt.Errorf("search: validate missing reconciliation vector: %w", err)
 	}

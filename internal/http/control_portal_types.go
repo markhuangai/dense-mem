@@ -50,6 +50,8 @@ type controlIdentityHandler struct {
 	sso             *accessservice.SSOService
 	directory       *accessservice.DirectoryIdentityService
 	controlIdentity *accessservice.ControlIdentityService
+	controlToken    string
+	security        settings.SecurityService
 	logger          httpcontract.LogProvider
 }
 

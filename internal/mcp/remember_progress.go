@@ -172,6 +172,8 @@ func progressMessage(stage rememberapp.ProgressStage) string {
 		return "Searching authorized Evidence"
 	case "recall_expansion":
 		return "Following terms and topic memberships in authorized Evidence"
+	case "reading_evidence":
+		return "Reading authorized Evidence"
 	case "recall_hydration":
 		return "Reading authorized Evidence"
 	case "recall_conflicts":

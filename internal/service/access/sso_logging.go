@@ -1,16 +1,84 @@
 package access
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/oauth2"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
+
+func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, providerID uuid.UUID, source string, groups, mappings int, result *SSOLoginResult, err error, providerFailure string) {
+	logger, ok := s.logger.(observability.ContextLogProvider)
+	if !ok {
+		return
+	}
+	attrs := []observability.LogAttr{
+		observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())),
+	}
+	if providerID != uuid.Nil {
+		attrs = append(attrs, observability.String("provider_id", providerID.String()))
+	}
+	if source != "" {
+		attrs = append(attrs, observability.String("entitlement_source", source), observability.Int("group_count", groups))
+		if source != "directory" {
+			attrs = append(attrs, observability.Int("mapping_count", mappings))
+		}
+	}
+	if result != nil {
+		selected := result.Session.Selected
+		logger.InfoContext(ctx, "sso_login_outcome", append(attrs,
+			observability.String("outcome", "session_created"),
+			observability.String("selected_team_id", selected.Team.ID.String()),
+			observability.String("selected_membership_id", selected.Membership.ID.String()),
+			observability.String("role", selected.Membership.Role),
+		)...)
+		return
+	}
+	var setupErr *SSOSetupError
+	reason := "login_failed"
+	switch {
+	case errors.As(err, &setupErr):
+		reason = string(setupErr.Code)
+	case errors.Is(err, errSSOTenantMismatch):
+		reason = "tenant_mismatch"
+	case errors.Is(err, ErrSSOSessionInvalid):
+		reason = "invalid_state"
+	case errors.Is(err, ErrSSOProviderDisabled):
+		reason = "provider_disabled"
+	}
+	if reason == "login_failed" {
+		if providerFailure != "" {
+			reason = providerFailure
+		}
+		logger.ErrorContext(ctx, "sso_login_outcome", nil, append(attrs,
+			observability.String("reason", reason), observability.String("outcome", "failed"))...)
+		return
+	}
+	logger.InfoContext(ctx, "sso_login_outcome", append(attrs,
+		observability.String("reason", reason), observability.String("outcome", "denied"))...)
+}
+
+func ssoTokenExchangeFailure(err error) string {
+	var rejected *oauth2.RetrieveError
+	if errors.As(err, &rejected) {
+		switch rejected.ErrorCode {
+		case "invalid_client", "unauthorized_client", "invalid_grant":
+			return "token_exchange_" + rejected.ErrorCode
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "token_exchange_timeout"
+	}
+	return "token_exchange_failed"
+}
 
 func (s *SSOService) debugSSOLoginClaims(message string, provider domain.SSOProvider, claims oidcLoginClaims, attrs ...observability.LogAttr) {
 	if s == nil || s.logger == nil {
