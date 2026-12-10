@@ -200,17 +200,15 @@ jobs:
 
       - *setup-go
 
-      - name: Download core coverage profiles
+      - name: Download same-run coverage generations
         uses: actions/download-artifact@v8
         with:
-          name: go-coverage-core-${{ github.run_id }}-${{ github.run_attempt }}
-          path: coverage/core
-      - name: Download PostgreSQL coverage profiles
-        uses: actions/download-artifact@v8
-        with:
-          name: go-coverage-postgres-${{ github.run_id }}-${{ github.run_attempt }}
-          path: coverage/postgres
+          pattern: go-coverage-*-${{ github.run_id }}-*
+          path: coverage/artifacts
+          merge-multiple: false
       - name: Run unit coverage gate
+        env:
+          COVERAGE_ARTIFACT_DIR: coverage/artifacts
         run: scripts/coverage-report.sh --merge-complete
 
   python:
