@@ -15,6 +15,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -34,6 +35,7 @@ func (h sdkLifecycleLogHandler) Handle(ctx context.Context, record slog.Record) 
 		switch record.Message {
 		case "server connecting", "server session connected", "session initialized", "server session disconnected":
 			level = slog.LevelDebug
+			ctx = observability.WithSinkSuppressed(ctx)
 		}
 	}
 	if !h.delegate.Enabled(ctx, level) {
