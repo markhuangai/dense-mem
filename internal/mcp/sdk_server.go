@@ -215,6 +215,12 @@ func appendSDKApplicationRefs(attrs []slog.Attr, value any) []slog.Attr {
 // NewSDKHTTPHandler creates a stateless official-SDK transport backed by the
 // request-scoped registry and authorization,.
 func (s *Server) NewSDKHTTPHandler(jsonResponse bool) http.Handler {
+	return s.NewSDKHTTPHandlerWithKeepAlive(jsonResponse, 0)
+}
+
+// NewSDKHTTPHandlerWithKeepAlive configures SDK-owned idle POST SSE comments.
+// Zero preserves the SDK default; negative intervals disable keepalive.
+func (s *Server) NewSDKHTTPHandlerWithKeepAlive(jsonResponse bool, interval time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if _, prepared := req.Context().Value(sdkEnvelopeContextKey{}).(*sdkEnvelope); !prepared {
 			if err := PrepareSDKRequest(req); err != nil {
@@ -245,6 +251,7 @@ func (s *Server) NewSDKHTTPHandler(jsonResponse bool) http.Handler {
 			JSONResponse:                 jsonResponse,
 			MaxRequestBodyBytes:          maxSDKRequestBytes,
 			PropagateRequestCancellation: true,
+			StreamKeepAlive:              interval,
 		})
 		transport.ServeHTTP(w, req)
 	})
