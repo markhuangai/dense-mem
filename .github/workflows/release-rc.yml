@@ -373,7 +373,7 @@ jobs:
           REGCTL_BIN: ${{ runner.temp }}/regctl
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:test-${PREVIEW_PR}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-preview:test-${PREVIEW_PR}"
           receipt="$(
             .github/scripts/oci-image.sh preview-receipt \
               "${image}" \
@@ -543,9 +543,10 @@ jobs:
           RC_TAG: ${{ needs.prepare-prerelease.outputs.tag }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          source_ref="${image}:test-${PREVIEW_PR}"
-          target_ref="${image}:${RC_TAG}"
+          preview_image="ghcr.io/${GITHUB_REPOSITORY,,}-preview"
+          release_image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          source_ref="${preview_image}:test-${PREVIEW_PR}"
+          target_ref="${release_image}:${RC_TAG}"
           current_digest="$("${REGCTL_BIN}" manifest head "${source_ref}")"
           if [[ "${current_digest}" != "${PREVIEW_DIGEST}" ]]; then
             echo "::error::${source_ref} moved from ${PREVIEW_DIGEST} to ${current_digest}"

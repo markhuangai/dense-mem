@@ -8,11 +8,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GitHubApi, RegistryClient } from "../../.github/scripts/pr-image-cleanup.cjs";
+import { GitHubApi, cleanupImages } from "../../.github/scripts/pr-image-cleanup.cjs";
+import { RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
 import { cleanupDevelopmentImages } from "../../.github/scripts/development-e2e-cleanup.cjs";
 
-function runDocker(args) {
-  return execFileSync("docker", args, { encoding: "utf8" }).trim();
+function runDocker(args, timeout = 60_000) {
+  return execFileSync("docker", args, { encoding: "utf8", timeout }).trim();
 }
 
 async function freePort() {
@@ -63,7 +64,9 @@ async function pushManifest(base, repository, reference, manifest) {
 
 async function readManifest(base, repository, reference) {
   const response = await request(`${base}/v2/${repository}/manifests/${reference}`, {
-    headers: { Accept: "application/vnd.oci.image.manifest.v1+json" },
+    headers: {
+      Accept: "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json",
+    },
   });
   return response.json();
 }
@@ -119,13 +122,13 @@ test("real OCI registry keeps a prerelease tag when its shared test alias is rep
     execFileSync(binary, ["registry", "set", host, "--tls", "disabled"], { stdio: "pipe" });
     const image = `${host}/${repository}`;
     const registry = new RegistryClient({ image, binary });
-    const originalDigest = registry.head(`${image}:test-42`);
-    const detachedDigest = registry.detachTag(originalDigest, "test-42", "42-fixture");
+    const originalDigest = await registry.head(`${image}:test-42`);
+    const detachedDigest = await registry.detachTag(originalDigest, "test-42", "42-fixture");
 
     const retainedAfter = await readManifest(base, repository, "v2.6.4-rc.9");
     const testAfter = await readManifest(base, repository, "test-42");
-    assert.equal(registry.head(`${image}:v2.6.4-rc.9`), originalDigest);
-    assert.equal(registry.head(`${image}:test-42`), detachedDigest);
+    assert.equal(await registry.head(`${image}:v2.6.4-rc.9`), originalDigest);
+    assert.equal(await registry.head(`${image}:test-42`), detachedDigest);
     assert.notEqual(detachedDigest, originalDigest);
     assert.deepEqual(retainedAfter, retainedBefore);
     assert.notDeepEqual(testAfter.config.digest, original.config.digest);
@@ -136,7 +139,7 @@ test("real OCI registry keeps a prerelease tag when its shared test alias is rep
     try {
       runDocker(["rm", "-f", container]);
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      if (temporary) await rm(temporary, { recursive: true, force: true });
     }
   }
 });
@@ -269,6 +272,8 @@ test("development cleanup verifies real image ownership and preserves active or 
       const result = await cleanup();
       assert.deepEqual(result.deleted.map(({ version_id }) => version_id), [completed.version.id]);
       assert.equal(result.retained.length, 3);
+      assert.equal(result.diagnostics.ociRegistry.manifestGets, 3);
+      assert.equal(result.diagnostics.ociRegistry.blobGets, 3);
       await assert.rejects(readManifest(base, imageRepository, completed.version.name), /404/);
       for (const value of [active, retained, foreign]) await readManifest(base, imageRepository, value.version.name);
       assert.deepEqual(deletions, [completed.version.id]);
@@ -518,5 +523,306 @@ test("development cleanup verifies real image ownership and preserves active or 
     else process.env.REGCTL_CONFIG = previousConfig;
     runDocker(["rm", "-f", container]);
     await rm(temporary, { recursive: true });
+  }
+});
+
+test("real OCI registry preview cleanup topologically deletes multi-arch previews and retains one untagged leaf", { timeout: 120000 }, async () => {
+  runDocker(["info"]);
+  const port = await freePort();
+  const container = runDocker(["run", "--rm", "-d", "-e", "REGISTRY_STORAGE_DELETE_ENABLED=true", "-p", `127.0.0.1:${port}:5000`, "registry:2"]);
+  const base = `http://127.0.0.1:${port}`;
+  const repository = "markhuangai/dense-mem";
+  const previewRepo = `${repository}-preview`;
+  const packageName = "dense-mem-preview";
+  let versions = [];
+  let nextVersionId = 1;
+  const deletions = [];
+  const pulls = new Map();
+
+  const apiServer = createHTTPServer(async (incoming, response) => {
+    try {
+      const url = new URL(incoming.url, "http://fixture");
+      let status = 200;
+      let body;
+      if (url.pathname.startsWith(`/repos/${repository}/pulls/`)) {
+        const prNumber = Number(url.pathname.split("/").at(-1));
+        body = pulls.get(prNumber);
+        if (!body) { status = 404; body = { message: "not found" }; }
+      } else if (url.pathname.includes("/actions/workflows/")) {
+        body = { total_count: 0, workflow_runs: [] };
+      } else if (url.pathname.startsWith(`/orgs/markhuangai/packages/container/${packageName}/versions`)) {
+        const id = Number(url.pathname.split("/").at(-1));
+        const found = versions.find((v) => v.id === id);
+        if (incoming.method === "DELETE") {
+          deletions.push(id);
+          if (!found) { status = 404; body = {}; }
+          else if (versions.length === 1) {
+            status = 400;
+            body = { message: "You cannot delete the last version of a package. You must delete the package instead." };
+          } else {
+            await request(`${base}/v2/${previewRepo}/manifests/${found.name}`, { method: "DELETE" });
+            versions = versions.filter((v) => v.id !== id);
+            status = 204;
+          }
+        } else {
+          // Return children before parent index to verify topological sorting end-to-end.
+          body = [...versions].reverse();
+        }
+      } else {
+        status = 404;
+        body = { message: `unexpected path ${url.pathname}` };
+      }
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(status === 204 ? undefined : JSON.stringify(body));
+    } catch (error) {
+      response.writeHead(500, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: error.message }));
+    }
+  });
+
+  const pushMultiArchPreview = async (prNumber) => {
+    const tag = `test-${prNumber}`;
+    const labels = {
+      "io.dense-mem.preview.pr": String(prNumber),
+      "io.dense-mem.preview.head": "a".repeat(40),
+      "io.dense-mem.preview.main": "b".repeat(40),
+      "io.dense-mem.preview.run-id": "123",
+      "io.dense-mem.preview.run-attempt": "1",
+      "org.opencontainers.image.version": tag,
+      "org.opencontainers.image.revision": "a".repeat(40),
+      "org.opencontainers.image.variant": "production",
+    };
+    const descriptors = [];
+    const childVersions = [];
+    for (const arch of ["amd64", "arm64"]) {
+      const layer = await pushBlob(base, previewRepo, `layer-${prNumber}-${arch}`);
+      const config = await pushBlob(base, previewRepo, JSON.stringify({
+        architecture: arch,
+        os: "linux",
+        config: { Labels: labels },
+        rootfs: { type: "layers", diff_ids: [layer.digest] },
+      }));
+      const manifest = {
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: config.digest, size: config.size },
+        layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar", digest: layer.digest, size: layer.size }],
+      };
+      const manifestBytes = Buffer.from(JSON.stringify(manifest));
+      const manifestDigest = digest(manifestBytes);
+      await pushManifest(base, previewRepo, manifestDigest, manifest);
+      descriptors.push({
+        mediaType: manifest.mediaType,
+        digest: manifestDigest,
+        size: manifestBytes.length,
+        platform: { os: "linux", architecture: arch },
+      });
+      childVersions.push({ id: nextVersionId++, name: manifestDigest, metadata: { container: { tags: [] } } });
+    }
+    const index = {
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: descriptors,
+    };
+    const indexDigest = digest(JSON.stringify(index));
+    await pushManifest(base, previewRepo, tag, index);
+    const indexVersion = { id: nextVersionId++, name: indexDigest, metadata: { container: { tags: [tag] } } };
+    versions.push(indexVersion, ...childVersions);
+    return { indexVersion, childVersions, tag };
+  };
+
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      try { await request(`${base}/v2/`); ready = true; break; }
+      catch { await new Promise((resolve) => setTimeout(resolve, 250)); }
+    }
+    assert.equal(ready, true, "registry did not become ready");
+    await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+
+    const pr42 = await pushMultiArchPreview(42);
+    pulls.set(42, { number: 42, state: "closed", merged_at: null });
+    const api = new GitHubApi({ apiUrl: `http://127.0.0.1:${apiServer.address().port}`, token: "fixture", repository });
+    const registry = new RegistryClient({ image: `127.0.0.1:${port}/${previewRepo}` });
+    const indexBefore = await readManifest(base, previewRepo, pr42.indexVersion.name);
+    assert.equal(indexBefore.manifests.length, 2, "index manifest must be readable before cleanup");
+
+    const [first] = await cleanupImages({
+      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+    });
+    assert.equal(first.status, "partially_cleaned");
+    assert.equal(first.reason, "final package version retained");
+    assert.equal(versions.length, 1);
+    assert.equal(deletions[0], pr42.indexVersion.id, "tagged parent index must be deleted first");
+    assert.equal(versions[0].id, first.retainedFinalVersion.versionId);
+    assert.deepEqual(versions[0].metadata.container.tags, [], "retained final version must be an untagged leaf");
+    await assert.rejects(readManifest(base, previewRepo, pr42.indexVersion.name), /404/);
+    await readManifest(base, previewRepo, versions[0].name);
+
+    // Next sweep is idempotent with zero DELETE requests and zero HTTP 400 errors.
+    const deletionsBeforeSecond = deletions.length;
+    const [second] = await cleanupImages({
+      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+    });
+    assert.equal(second.status, "retained");
+    assert.equal(second.reason, "final package version retained");
+    assert.equal(deletions.length, deletionsBeforeSecond);
+
+    // Once PR 43 publishes, PR 42's retained leaf is cleaned while PR 43 stays intact.
+    const pr43 = await pushMultiArchPreview(43);
+    pulls.set(43, { number: 43, state: "open", merged_at: null });
+    const [cleaned42, kept43] = await cleanupImages({
+      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+    });
+    assert.equal(cleaned42.pr, 42);
+    assert.equal(cleaned42.status, "cleaned");
+    assert.equal(kept43.pr, 43);
+    assert.equal(kept43.status, "retained");
+    assert.equal(versions.length, 3);
+    assert.ok(versions.some((v) => v.id === pr43.indexVersion.id));
+  } finally {
+    apiServer.closeAllConnections();
+    await new Promise((resolve) => apiServer.close(resolve));
+    runDocker(["rm", "-f", container]);
+  }
+});
+
+test("real OCI registry promotes a multi-arch preview across repositories with regctl v0.11.5", { timeout: 120000 }, async () => {
+  runDocker(["info"]);
+  const port = await freePort();
+  const container = runDocker(["run", "--rm", "-d", "-p", `127.0.0.1:${port}:5000`, "registry:2"]);
+  let temporary = "";
+  const previousConfig = process.env.REGCTL_CONFIG;
+  try {
+    temporary = await mkdtemp(join(tmpdir(), "dense-mem-cross-repo-promote-"));
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      try { await request(`${base}/v2/`); ready = true; break; }
+      catch { await new Promise((resolve) => setTimeout(resolve, 250)); }
+    }
+    assert.equal(ready, true, "registry did not become ready");
+
+    const sourceRepo = "markhuangai/dense-mem-preview";
+    const targetRepo = "markhuangai/dense-mem";
+    const headSha = "a".repeat(40);
+    const mainSha = "b".repeat(40);
+    const mergeSha = "c".repeat(40);
+    const rcTag = "v2.9.0-rc.1";
+    const rcCreated = "2026-12-10T00:00:00Z";
+    const sourceLabels = {
+      "io.dense-mem.preview.pr": "42",
+      "io.dense-mem.preview.head": headSha,
+      "io.dense-mem.preview.main": mainSha,
+      "io.dense-mem.preview.run-id": "123",
+      "io.dense-mem.preview.run-attempt": "1",
+      "org.opencontainers.image.version": "test-42",
+      "org.opencontainers.image.revision": headSha,
+      "org.opencontainers.image.variant": "production",
+    };
+
+    const expectedLayers = new Map();
+    const descriptors = [];
+    for (const [arch, payload] of [["amd64", "amd64-layer-bytes-v1"], ["arm64", "arm64-layer-bytes-v1"]]) {
+      const layer = await pushBlob(base, sourceRepo, payload);
+      expectedLayers.set(arch, { digest: layer.digest, payload });
+      const config = await pushBlob(base, sourceRepo, JSON.stringify({
+        architecture: arch,
+        os: "linux",
+        config: { Labels: sourceLabels },
+        rootfs: { type: "layers", diff_ids: [layer.digest] },
+      }));
+      const manifest = {
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: config.digest, size: config.size },
+        layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar", digest: layer.digest, size: layer.size }],
+      };
+      const manifestBytes = Buffer.from(JSON.stringify(manifest));
+      const manifestDigest = digest(manifestBytes);
+      await pushManifest(base, sourceRepo, manifestDigest, manifest);
+      descriptors.push({
+        mediaType: manifest.mediaType,
+        digest: manifestDigest,
+        size: manifestBytes.length,
+        platform: { os: "linux", architecture: arch },
+      });
+    }
+    const sourceIndex = {
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: descriptors,
+    };
+    const sourceIndexDigest = digest(JSON.stringify(sourceIndex));
+    await pushManifest(base, sourceRepo, "test-42", sourceIndex);
+
+    const binary = join(temporary, "regctl");
+    const configPath = join(temporary, "regctl.json");
+    const installer = fileURLToPath(new URL("../../.github/scripts/install-regctl.sh", import.meta.url));
+    const ociImageScript = fileURLToPath(new URL("../../.github/scripts/oci-image.sh", import.meta.url));
+    execFileSync("bash", [installer, binary, configPath], { env: { ...process.env, GITHUB_ENV: "" }, timeout: 30000, stdio: "pipe" });
+    process.env.REGCTL_CONFIG = configPath;
+    const host = `127.0.0.1:${port}`;
+    execFileSync(binary, ["registry", "set", host, "--tls", "disabled"], { stdio: "pipe" });
+
+    const sourceImage = `${host}/${sourceRepo}:test-42`;
+    const sourcePinned = `${sourceImage}@${sourceIndexDigest}`;
+    const targetImage = `${host}/${targetRepo}:${rcTag}`;
+    const regctlEnv = { ...process.env, REGCTL_BIN: binary, REGCTL_CONFIG: configPath };
+    execFileSync("bash", [
+      ociImageScript, "validate-preview", sourcePinned,
+      "42", headSha, mainSha, "123", "1",
+    ], { env: regctlEnv, encoding: "utf8", timeout: 60000 });
+    const promotedOutput = execFileSync("bash", [
+      ociImageScript, "promote-preview", sourcePinned, targetImage,
+      rcTag, mergeSha, rcCreated,
+    ], {
+      env: regctlEnv,
+      encoding: "utf8",
+      timeout: 60000,
+    }).trim();
+    const promotedDigest = promotedOutput.split("\n").at(-1);
+    assert.match(promotedDigest, /^sha256:[0-9a-f]{64}$/);
+
+    // Verify promoted multi-arch index, stripped preview labels, RC labels, and target blob reachability.
+    const targetRegistry = new RegistryClient({ image: `${host}/${targetRepo}` });
+    assert.equal(await targetRegistry.head(targetImage), promotedDigest);
+    const targetIndex = await targetRegistry.manifest(`${host}/${targetRepo}@${promotedDigest}`);
+    assert.equal(targetIndex.manifests.length, 2);
+    for (const arch of ["amd64", "arm64"]) {
+      const childDesc = targetIndex.manifests.find((entry) => entry.platform?.architecture === arch);
+      assert.ok(childDesc, `missing ${arch} child in promoted index`);
+      const childManifest = await targetRegistry.manifest(`${host}/${targetRepo}@${childDesc.digest}`);
+      const expected = expectedLayers.get(arch);
+      assert.equal(childManifest.layers[0].digest, expected.digest);
+
+      // Explicitly verify every layer blob is readable via HTTP GET from the target repository!
+      const blobResp = await request(`${base}/v2/${targetRepo}/blobs/${expected.digest}`);
+      assert.equal(await blobResp.text(), expected.payload);
+
+      const childLabels = await targetRegistry.labels(`${host}/${targetRepo}@${childDesc.digest}`, `linux/${arch}`);
+      assert.equal(childLabels["org.opencontainers.image.version"], rcTag);
+      assert.equal(childLabels["org.opencontainers.image.revision"], mergeSha);
+      assert.equal(childLabels["org.opencontainers.image.created"], rcCreated);
+      assert.equal(childLabels["org.opencontainers.image.variant"], "production");
+      for (const key of Object.keys(childLabels)) {
+        assert.doesNotMatch(key, /^io\.dense-mem\.preview\./, `promoted image must strip ${key}`);
+      }
+    }
+
+    // Source preview image must remain completely unchanged.
+    const sourceRegistry = new RegistryClient({ image: `${host}/${sourceRepo}` });
+    assert.equal(await sourceRegistry.head(sourceImage), sourceIndexDigest);
+    const sourceAmd64Labels = await sourceRegistry.labels(sourceImage, "linux/amd64");
+    assert.equal(sourceAmd64Labels["io.dense-mem.preview.pr"], "42");
+    assert.equal(sourceAmd64Labels["org.opencontainers.image.version"], "test-42");
+  } finally {
+    if (previousConfig === undefined) delete process.env.REGCTL_CONFIG;
+    else process.env.REGCTL_CONFIG = previousConfig;
+    try {
+      runDocker(["rm", "-f", container]);
+    } finally {
+      if (temporary) await rm(temporary, { recursive: true, force: true });
+    }
   }
 });
