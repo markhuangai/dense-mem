@@ -462,7 +462,7 @@ describe("UserPortalApp", () => {
     expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
   });
 
-  it("lets an SSO read/write member create and rotate their owned API key", async () => {
+  it("discloses selected-key erasure and preserves cancellation, creation and rotation", async () => {
     const { initial, switched } = ssoSessions(baseSession);
     const membership = { ...initial.membership, grants: ["read", "write"] };
     const readWriteSession: UserSession = {
@@ -476,6 +476,7 @@ describe("UserPortalApp", () => {
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.type(screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" }), "First key");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
     expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
@@ -508,8 +509,17 @@ describe("UserPortalApp", () => {
         expect.objectContaining({ method: "POST", credentials: "include" }),
       );
     });
-    await userEvent.click(screen.getByRole("button", { name: /revoke key/i }));
     await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Revoke API key?" });
+    expect(dialog).toHaveTextContent("Revoke Second key? This key will stop working immediately.");
+    expect(dialog).toHaveTextContent("This also queues permanent erasure of only this key’s private memory, subject to legal holds.");
+    expect(dialog).not.toHaveTextContent("First key");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /Second key/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke key and erase memory" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/ui/api/sso/credentials/88888888-8888-4888-8888-888888888888",
