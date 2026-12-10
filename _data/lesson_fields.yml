@@ -22,6 +22,22 @@ destination-private:
   use: "Private selects Maya’s authenticated private space. Sam’s search cannot retrieve from that space."
   fixture: "private_space"
   contract: ["remember", "request", "target_space"]
+browse-shared:
+  path: "space"
+  type: "enum"
+  from: "Sam’s assistant · list_evidence request"
+  to: "Authenticated readable collection"
+  use: "The assistant sends team_shared to browse current Evidence in the authenticated team’s shared space. Dense-Mem checks current read access on every page."
+  fixture: "space"
+  contract: ["list_evidence", "request", "space"]
+browse-private:
+  path: "space"
+  type: "enum"
+  from: "Maya’s assistant · list_evidence request"
+  to: "Authenticated readable collection"
+  use: "The assistant sends private to browse Maya’s authenticated private space. Dense-Mem checks current read access on every page; the request cannot select another person’s private space."
+  fixture: "private_space"
+  contract: ["list_evidence", "request", "space"]
 operation:
   path: "idempotency_key"
   type: "string"
