@@ -130,6 +130,12 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 	require.NoError(t, service.Prune(ctx))
 
 	// Expiring a toasted backlog must recover its allocated bytes and preserve the live default row.
+	_, err = sqlDB.ExecContext(ctx, `UPDATE public.operation_logs_pdefault SET attrs=
+		(SELECT jsonb_build_object('fixture_payload',string_agg(md5(n::text),'')) FROM generate_series(1,512)n)
+		WHERE message='future default'`)
+	require.NoError(t, err)
+	var originalHash string
+	require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT md5(attrs::text) FROM public.operation_logs_pdefault WHERE message='future default'").Scan(&originalHash))
 	_, err = sqlDB.ExecContext(ctx, `INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
 	    SELECT $1,'INFO',20,'expired default allocation',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
 	    FROM generate_series(1,750000)n`, today.AddDate(0, 0, -21))
@@ -139,9 +145,9 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, reclaimed.DefaultNonempty)
 	require.Less(t, reclaimed.TotalBytes, cfg.cfg.MaxBytes()*95/100)
-	var live int
-	require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT count(*) FROM public.operation_logs_pdefault WHERE message='future default'").Scan(&live))
-	require.Equal(t, 1, live)
+	var compactedHash string
+	require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT md5(attrs::text) FROM public.operation_logs_pdefault WHERE message='future default'").Scan(&compactedHash))
+	require.Equal(t, originalHash, compactedHash)
 }
 
 func TestOperationLogActiveDayBudgetSheddingAndRecovery(t *testing.T) {
