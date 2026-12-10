@@ -559,5 +559,74 @@
       "errors": [],
       "space_kind": "private"
     }
+  },
+  {
+    "name": "valid inventory first page",
+    "tool": "list_evidence",
+    "scopes": [
+      "read"
+    ],
+    "valid": true,
+    "input": {
+      "space": "private",
+      "page_size": 20
+    },
+    "output": {
+      "space": "private",
+      "evidence": []
+    }
+  },
+  {
+    "name": "valid inventory continuation",
+    "tool": "list_evidence",
+    "scopes": [
+      "read"
+    ],
+    "valid": true,
+    "input": {
+      "space": "team_shared",
+      "cursor": "11111111-1111-1111-1111-111111111111",
+      "page_size": 50
+    },
+    "output": {
+      "space": "team_shared",
+      "evidence": []
+    }
+  },
+  {
+    "name": "inventory rejects unbounded page",
+    "tool": "list_evidence",
+    "scopes": [
+      "read"
+    ],
+    "valid": false,
+    "input": {
+      "space": "private",
+      "page_size": 51
+    }
+  },
+  {
+    "name": "inventory rejects arbitrary space id",
+    "tool": "list_evidence",
+    "scopes": [
+      "read"
+    ],
+    "valid": false,
+    "input": {
+      "space": "private",
+      "space_id": "11111111-1111-1111-1111-111111111111"
+    }
+  },
+  {
+    "name": "inventory rejects noncanonical cursor",
+    "tool": "list_evidence",
+    "scopes": [
+      "read"
+    ],
+    "valid": false,
+    "input": {
+      "space": "private",
+      "cursor": "11111111-1111-1111-1111-11111111111A"
+    }
   }
 ]
