@@ -86,6 +86,10 @@ func ValidateContractInputIssues(tool Tool, args map[string]any, scopes []string
 			collector.add("", classifyContractIssue(err.Error()), err.Error())
 		} else {
 			switch tool.Name {
+			case ToolListEvidence:
+				if err := validateInventoryInput(args); err != nil {
+					collector.add("", "invalid_request", err.Error())
+				}
 			case ToolRecallMemory:
 				if err := validateRecall(args); err != nil {
 					collector.add("", classifyContractIssue(err.Error()), err.Error())
