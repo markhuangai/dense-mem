@@ -43,8 +43,8 @@ import (
 )
 
 func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
-	const forwardRecoveryVersion int64 = 20261128010001
-	f := newRunnerServiceFixtureAtMigration(t, forwardRecoveryVersion)
+	const legacyOperationLogVersion int64 = 20261201010001
+	f := newRunnerServiceFixtureAtMigration(t, legacyOperationLogVersion)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	require.NoError(t, f.native.Control(ctx, http.MethodPatch, "/config/topic-maintenance", map[string]any{"items": []map[string]string{{"key": domain.AppConfigTopicMaintenanceEnabled, "value": "false"}}}, nil))
@@ -111,7 +111,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
 	const validationVersion = storagepostgres.OperationLogPartitionVersion
-	require.Equal(t, forwardRecoveryVersion, seed.SchemaVersion)
+	require.Equal(t, legacyOperationLogVersion, seed.SchemaVersion)
 	var applied bool
 	_, err = f.native.DB.ExecContext(ctx, "INSERT INTO operation_logs(severity,severity_rank,message) VALUES ('DEBUG',10,$1)", "seed-provider-credential-canary-782")
 	require.NoError(t, err)

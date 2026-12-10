@@ -137,6 +137,9 @@ func (s *OperationLogServiceImpl) checkOperationLogBudget(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
+	if s.budgetChecked.IsZero() {
+		s.budgetChecked = now
+	}
 	if s.budgetBatches < operationLogBudgetBatches && now.Sub(s.budgetChecked) < operationLogBudgetInterval {
 		return
 	}

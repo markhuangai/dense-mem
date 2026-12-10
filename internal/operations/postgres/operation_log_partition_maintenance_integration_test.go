@@ -62,8 +62,9 @@ func TestOperationLogPartitionsPruneAndProbeRealStorage(t *testing.T) {
 		{Timestamp: rehomeDay.AddDate(0, 0, 5), Severity: "INFO", Message: "future default"},
 		{Timestamp: now, Severity: "INFO", Message: "recent kept"},
 	}))
-	_, err = sqlDB.ExecContext(ctx, `INSERT INTO operation_logs(timestamp,severity,severity_rank,message)
-	    SELECT $1,'INFO',20,string_agg(md5(n::text),'') FROM generate_series(1,550000)n`, budgetDay)
+	_, err = sqlDB.ExecContext(ctx, `INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+	    SELECT $1,'INFO',20,'budget fixture',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
+	    FROM generate_series(1,750000)n`, budgetDay)
 	require.NoError(t, err)
 
 	require.NoError(t, service.Prune(ctx))
@@ -130,8 +131,9 @@ func TestOperationLogActiveDayBudgetSheddingAndRecovery(t *testing.T) {
 	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &output)
 	service.SetPruneLogger(root.ContextSlog())
 	require.NoError(t, root.AttachSink(service))
-	require.NoError(t, admin.Exec(`INSERT INTO operation_logs(timestamp,severity,severity_rank,message)
-	    SELECT statement_timestamp(),'INFO',20,string_agg(md5(n::text),'') FROM generate_series(1,550000)n`).Error)
+	require.NoError(t, admin.Exec(`INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+	    SELECT statement_timestamp(),'INFO',20,'budget fixture',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
+	    FROM generate_series(1,750000)n`).Error)
 	require.NoError(t, service.Prune(ctx))
 	cfg.cfg.MaxMiB = 16
 	require.NoError(t, service.Prune(ctx))
@@ -139,7 +141,7 @@ func TestOperationLogActiveDayBudgetSheddingAndRecovery(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		require.ErrorIs(t, service.WriteLog(ctx, observability.LogRecord{Message: "shed diagnostic"}), operations.ErrOperationLogStorageBudget)
 	}
-	page, err := service.ListOperationLogs(ctx, domain.OperationLogFilter{})
+	page, err := service.ListOperationLogs(ctx, domain.OperationLogFilter{Event: "operation_log_storage_budget_exceeded"})
 	require.NoError(t, err)
 	require.True(t, page.RecentEventsMayBeMissing)
 	require.NoError(t, service.CheckReadiness(ctx))

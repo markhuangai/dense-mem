@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,18 +12,8 @@ import (
 
 func operationLogMigrationDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn, cleanup := skipIfNoPostgres(t, t.Context())
+	db, cleanup := openMigrationSQLDB(t, context.Background())
 	t.Cleanup(cleanup)
-	if os.Getenv("DATABASE_URL") != "" {
-		var drop func()
-		dsn, drop = createMigrationTestDatabase(t, context.Background(), dsn)
-		t.Cleanup(drop)
-	}
-	client, err := Open(t.Context(), &testConfig{dsn: dsn})
-	require.NoError(t, err)
-	db, err := client.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db
 }
 
@@ -55,10 +44,12 @@ func TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskRecl
 		INSERT INTO operation_logs(timestamp, severity, severity_rank, message)
 		SELECT statement_timestamp(), 'INFO',20, 'retained-'||n::text FROM generate_series(1,240) n;
 		INSERT INTO operation_logs(timestamp,severity,severity_rank,message) VALUES (now()-interval '45 days','INFO',20,'expired');
-		INSERT INTO operation_logs(timestamp,severity,severity_rank,message)
-		SELECT statement_timestamp()-interval '2 hours', 'INFO',20, string_agg(md5(n::text),'') FROM generate_series(1,300000) n;
-		INSERT INTO operation_logs(timestamp,severity,severity_rank,message)
-		SELECT statement_timestamp()-interval '2 days', 'INFO',20, string_agg(md5((n+1000000)::text),'') FROM generate_series(1,290000) n;
+		INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+		SELECT statement_timestamp()-interval '2 hours', 'INFO',20,'newer large row',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
+		FROM generate_series(1,385000) n;
+		INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+		SELECT statement_timestamp()-interval '2 days', 'INFO',20,'older large row',jsonb_build_object('fixture_payload',string_agg(md5((n+1000000)::text),''))
+		FROM generate_series(1,365000) n;
 		INSERT INTO app_config(key,value) VALUES ('OPERATION_LOG_MAX_MIB','bad');`)
 	require.NoError(t, err)
 	require.ErrorContains(t, migrator.RunUp(ctx), "invalid operation log migration setting")
@@ -105,7 +96,7 @@ func TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskRecl
 	require.True(t, removed)
 	var retained, expired, oversized int64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE message='expired'),
-	    count(*) FILTER (WHERE octet_length(message)>8388608) FROM public.operation_logs`).Scan(&retained, &expired, &oversized))
+	    count(*) FILTER (WHERE octet_length(attrs->>'fixture_payload')>8388608) FROM public.operation_logs`).Scan(&retained, &expired, &oversized))
 	require.Equal(t, completed.CopiedRows, retained)
 	require.Zero(t, expired)
 	require.EqualValues(t, 1, oversized)
@@ -117,8 +108,9 @@ func TestOperationLogPartitionMigrationRecentDayCanCrossBudget(t *testing.T) {
 	migrator := NewMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(ctx, OperationLogPartitionVersion-1))
 	_, err := db.ExecContext(ctx, `INSERT INTO app_config(key,value) VALUES ('OPERATION_LOG_MAX_MIB','16');
-	    INSERT INTO operation_logs(timestamp,severity,severity_rank,message)
-	    SELECT now(),'INFO',20,string_agg(md5(n::text),'') FROM generate_series(1,550000)n`)
+	    INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
+	    SELECT now(),'INFO',20,'budget fixture',jsonb_build_object('fixture_payload',string_agg(md5(n::text),''))
+	    FROM generate_series(1,750000)n`)
 	require.NoError(t, err)
 	var completed OperationLogPartitionMigrationSummary
 	ctx = WithOperationLogPartitionMigrationObserver(ctx, func(summary OperationLogPartitionMigrationSummary) {
