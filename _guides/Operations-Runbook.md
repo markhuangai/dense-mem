@@ -310,3 +310,21 @@ Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-lev
 Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backups, provider failures, search/organization convergence, diagnostic retention, and coordination health. More application replicas increase database/provider pressure.
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
+
+The [Compose examples at this source revision](https://github.com/markhuangai/dense-mem/tree/c687fbf2b82edf655734517a1921da74d22f1ce2/examples) set `stop_grace_period: 60s` on `server` in the base and expert templates and `demo` in the demo template. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
+
+Check the effective allowance using the deployment's Compose files, environment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the base or expert service. Replace `server` with `demo` for the demo template.
+
+```bash
+docker compose config --format json | jq '.services.server.stop_grace_period'
+```
+
+Inspect the stopped container with `docker inspect CONTAINER_ID | jq '.[0].State | {ExitCode, OOMKilled, FinishedAt}'` for `ExitCode`, `OOMKilled`, and `FinishedAt`. Correlate those fields with the application info log `shutting down server` and retained Docker events for the same container and stop interval. A stop signal followed by `SIGKILL` near the effective timeout supports timeout escalation. Exit code `137` alone leaves the cause unconfirmed. Check OOM state and host diagnostics for memory pressure or other external kills. Log filtering can hide the application's shutdown message.
+
+An explicit CLI timeout such as `docker compose stop --timeout 10 server` or a later Compose override file can shorten the window and force termination while work is draining. For example, merge this override after the main file for the base or expert service. Use `demo` for the demo template and preserve the deployment's file order when checking the effective configuration.
+
+```yaml
+services:
+  server:
+    stop_grace_period: 15s
+```
