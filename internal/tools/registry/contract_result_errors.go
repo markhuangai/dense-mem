@@ -48,6 +48,10 @@ func ActionableErrorData(ctx context.Context, tool string, err error) map[string
 		err = errors.New("unknown tool failure")
 	}
 	switch {
+	case errors.Is(err, recallcontract.ErrInventoryInvalidInput):
+		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Evidence inventory request is invalid.", actionCorrectInput, "Choose private or team_shared, a page_size from 1 to 50, and a canonical nonzero UUID cursor when continuing."
+	case errors.Is(err, recallcontract.ErrInventoryAccessDenied):
+		code, reasonCode, message, nextAction, remediation = domain.ErrorUnauthorizedScope, "authorization_required", "The requested memory space is unavailable.", actionAuthorization, "Authenticate with read access to the requested memory space."
 	case errors.Is(err, recallcontract.ErrInvalidInput):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Recall request contains invalid query or topic parameters.", actionCorrectInput, "Use a query or 1 to 10 unique topic UUIDs and a topic_limit between 0 and 10."
 	case errors.Is(err, recallcontract.ErrTopicUnavailable):
@@ -257,7 +261,7 @@ func actionableToolRequiresIdempotency(tool string) bool {
 
 func actionableToolIsRead(tool string) bool {
 	switch strings.TrimSpace(tool) {
-	case ToolRecallMemory, ToolTraceMemory:
+	case ToolRecallMemory, ToolTraceMemory, ToolListEvidence:
 		return true
 	default:
 		return false
