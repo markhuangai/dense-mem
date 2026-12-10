@@ -560,6 +560,13 @@ log-retention:
   to: "Log retention policy"
   use: "The retention setting governs how long operation log entries are kept. The operator selects a supported duration."
   value: 30
+log-storage-threshold:
+  path: "OPERATION_LOG_MAX_MIB"
+  type: "integer"
+  from: "Control Portal · Operation logs setting"
+  to: "Database log storage threshold"
+  use: "The writer pauses database logging if pruning cannot reduce operation-log storage below the configured threshold."
+  value: 1024
 decision-task:
   path: "data.effective.effective.recall_reranking"
   type: "boolean"
