@@ -99,13 +99,13 @@ flowchart TB
   Migrate -->|"Failure"| Stop
 ~~~
 
-Install `deploy-staging-copy.sh` and its `sync.sh` dependency beside the staging Compose configuration before dispatching **Deploy staging**. The workflow runs through the protected `staging-migration` environment and passes the selected image revision and migration inventory to that host helper.
+Install `deploy-staging-copy.sh` and its `sync.sh` dependency beside the staging Compose configuration before dispatching **Deploy staging**. The workflow runs through the protected `staging-migration` environment and passes the selected image revision and migration inventory to that host helper. Once the pending dedicated preview-package change on `ci/dedicated-preview-image-package` (based on `main` revision `9b8e836c1076d424f70ae1c4d850bf4eae2dc81e`) reaches `main`, configure the staging server image in host Compose as `${DENSE_MEM_IMAGE_REPOSITORY:-ghcr.io/markhuangai/dense-mem}:${DENSE_MEM_IMAGE:?image required}`: release and prerelease tags stay on `dense-mem`, while `test-<PR>` preview tags export `DENSE_MEM_IMAGE_REPOSITORY=ghcr.io/markhuangai/dense-mem-preview` and fail closed if Compose does not honor it.
 
 Validation checks migration state, catalog compatibility, and Evidence preservation. The source database must have reached v2.8.0. Validate retained attribution with its recorded fingerprints. A failed migration or deployment does not restart an older fallback image.
 
 Prerelease publication performs its separate source-based production-copy rehearsal before publishing images. It does not start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries.
 
-Use the workflow guide to rebuild a production or demo image from an existing prerelease tag. [Publish a prerelease image](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-a-prerelease-image)
+Use the workflow guide to rebuild a production or demo image from an existing prerelease tag or to run manual preview-package cleanup. [Publish a prerelease image](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-a-prerelease-image) · [Clean PR preview images](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#clean-pr-preview-images)
 
 ## Health Triage
 
