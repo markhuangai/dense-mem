@@ -40,6 +40,57 @@ One SSO identity can have memberships in several teams. Each membership has its 
 
 Provider setup is version-sensitive: match the deployed release and the provider's current configuration.
 
+### Knowledge portal behind a path prefix
+
+This opt-in setup requires an application image containing [the shared-mount implementation](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the existing root portal and split-root setup with a prefixed MCP issuer remain supported.
+
+For a public base of `https://memory.example.com/lab`:
+
+1. Supply the startup environment variable to the application container and recreate the server. If your Compose manifest does not forward it, add this deployment override:
+
+   ```yaml
+   services:
+     server:
+       environment:
+         USER_PORTAL_BASE_PATH: /lab
+   ```
+
+   The path is at most 1024 characters, absolute, and contains only nonempty segments of letters, digits, `.`, `_`, `~`, or `-`; whole `.` and `..` segments and trailing slashes are rejected. Forwarded headers cannot select the mount.
+2. In the private Control portal, set runtime **SSO public base URL** (`SSO_PUBLIC_BASE_URL`) to `https://memory.example.com/lab`. For built-in SSO-assisted OAuth consent, set **MCP public base URL** (`MCP_PUBLIC_BASE_URL`) to that same complete canonical base. These runtime keys are not startup environment overrides.
+3. Configure the public proxy using the routes below. Strip only `/lab` from ordinary application requests, preserving their query strings. Forward standards-defined metadata paths unchanged, including the issuer suffix after `/.well-known/`.
+4. Register `https://memory.example.com/lab/ui/api/sso/callback` as the IdP's Web redirect URI. The Control provider form shows the actual callback derived from the runtime SSO base. Keep Control on its separate private listener or dedicated administrative ingress; `/lab/control/...` on the public listener does not expose it.
+
+| Public path | Application path after proxy routing |
+| --- | --- |
+| `/lab/ui`, `/lab/ui/`, `/lab/ui/assets/...`, `/lab/ui/api/...` | `/ui`, `/ui/`, `/ui/assets/...`, `/ui/api/...` |
+| `/lab/ui/oauth/authorize` (consent page) | `/ui/oauth/authorize` |
+| `/lab/oauth/authorize`, `/lab/oauth/register`, `/lab/oauth/token`, `/lab/oauth/revoke`, `/lab/oauth/requests/...` | `/oauth/authorize`, `/oauth/register`, `/oauth/token`, `/oauth/revoke`, `/oauth/requests/...` |
+| `/lab/mcp`, `/lab/teams/<team-id>/mcp` | `/mcp`, `/teams/<team-id>/mcp` |
+| `GET /.well-known/oauth-authorization-server/lab` | Unchanged |
+| `GET /.well-known/oauth-protected-resource/lab/mcp` | Unchanged |
+| `GET /.well-known/oauth-protected-resource/lab/teams/<team-id>/mcp` | Unchanged |
+
+```mermaid
+flowchart LR
+  Browser -->|/lab/ui and /lab/oauth| Proxy
+  Proxy -->|strip /lab, preserve query| Public[Public listener]
+  Client -->|GET /.well-known/.../lab| Proxy
+  Proxy -->|metadata path unchanged| Public
+  Operator -->|separate private ingress| Control[Control listener]
+```
+
+A runtime SSO base whose path differs from `USER_PORTAL_BASE_PATH` blocks portal SSO start with `503`. For SSO-assisted built-in consent, both canonical public bases must also match in origin and path. A mismatch blocks that SSO flow and removes its provider choices from consent; protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/internal/service/access/sso_service.go#L1006-L1074).
+
+| Browser state | Set, refresh, and clear scope at this mount |
+| --- | --- |
+| Remembered API-key session and CSRF cookies | `/lab/ui` |
+| SSO session and CSRF cookies, shared with consent | `/lab` |
+| OAuth browser binding cookie | `/lab/oauth/requests/<request-id>` only |
+
+New portal session and CSRF cookie names append a deterministic mount suffix (the first 12 hexadecimal characters of SHA-256 of `/lab`). Session cookies are HttpOnly; CSRF cookies are readable by the portal. They use SameSite=Lax; use secure cookies for public HTTPS. Switching between key and SSO login clears the other login's cookies at the current mount. Scoped logout clears and revokes the current session, leaving root and sibling-mount sessions alone. The OAuth binding retains its request-specific name/path policy.
+
+Sign in again after moving the portal: the new mount issues separate session names and ignores legacy root cookies and root session-storage keys. An old root cookie cannot sign the prefixed portal back in after logout. Sign out from the old portal before retiring it if its sessions must also be revoked. See [cookie policy](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/internal/service/access/user_portal_cookie_policy.go) and the [production-browser scenario](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/web/tests-compose/user-portal-prefix.spec.ts), which exercises assets, reloads, actual OIDC callback and OAuth code exchange, scoped logout, legacy cookies, sibling exclusion, and mismatch diagnostics. The scenario is verification coverage; its presence alone is not evidence that a deployment has passed it.
+
 ## SSO Login Visibility
 
 The user portal shows SSO login only when public SSO is ready:

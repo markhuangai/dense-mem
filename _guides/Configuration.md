@@ -344,7 +344,8 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 
 | Runtime key | Default |
 | --- | --- |
-| `SSO_PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL`, `MCP_PUBLIC_BASE_URL` | Empty. |
+| `SSO_PUBLIC_BASE_URL`, `MCP_PUBLIC_BASE_URL` | Empty runtime keys. For opt-in shared-mount SSO-assisted built-in consent, use the same canonical origin and path; see [path-prefix setup]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
+| `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty runtime keys; dedicated ingress bases. |
 | `SSO_ENTITLEMENT_CACHE_TTL_SECONDS` | `300`. |
 | `SSO_SESSION_TTL_SECONDS` | `28800`. |
 | `SSO_STATE_TTL_SECONDS` | `600`. |
@@ -375,8 +376,8 @@ An `unavailable` authority never falls back to built-in mode. Repair the invalid
 
 | Deployment detail | Requirement |
 | --- | --- |
-| SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Use the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. The control status reports whether the origins match. |
-| Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. The `/ui` bundle still loads its assets from `/ui/` at the origin root, so a proxy that publishes Dense-Mem under a path must also serve `/ui/` at the root or rewrite it. Subpath-mounted `/ui` assets are not supported. |
+| SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Default root and split-root setups require the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. Opt-in `USER_PORTAL_BASE_PATH` shared mounts require matching canonical origin and path. Control status reports whether the origins match, and protected diagnostics identify mount/base mismatches; see [path-prefix setup]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
+| Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. With `USER_PORTAL_BASE_PATH` unconfigured (empty or `/`), the existing root portal and split-root deployment remain supported: the `/ui` bundle loads assets from `/ui/` at the origin root, which the proxy must serve or rewrite; subpath-mounted `/ui` assets are unavailable in this mode. To opt into a shared mount, set the optional startup `USER_PORTAL_BASE_PATH` to a path such as `/lab` and recreate the server. It accepts at most 1024 characters, with absolute, nonempty unreserved segments, no whole `.` or `..` segments, and no trailing slash. Requires an image containing [the mount implementation](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/internal/config/config.go#L850-L870); see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
 
 ### Base Path Upgrade Check
 
