@@ -5,6 +5,8 @@ package migrationapp_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -36,10 +40,12 @@ import (
 )
 
 const (
-	stagingDatabaseName = "dense-mem"
-	stagingPostgresHost = "localhost"
-	stagingPostgresPort = uint16(15433)
+	stagingDatabaseName            = "dense-mem"
+	stagingPostgresPort            = uint16(15433)
+	ephemeralRehearsalPostgresPort = uint16(15434)
 )
+
+var onStagingEvidenceFingerprint func()
 
 var stagingEvidenceTables = []string{
 	"evidence_sources", "evidence_source_revisions", "evidence_exact_aliases",
@@ -50,19 +56,23 @@ var stagingEvidenceTables = []string{
 }
 
 func TestStagingMigrationRehearsal(t *testing.T) {
-	db, dsn := openStagingDatabase(t)
+	db, dsn, port := openStagingDatabase(t, stagingPostgresPort, ephemeralRehearsalPostgresPort)
 
 	migrationCtx, migrationCancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer migrationCancel()
-	homeDirectory, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal("staging migration rehearsal could not resolve the staging directory")
-	}
-	stopCtx, stopCancel := context.WithTimeout(migrationCtx, time.Minute)
-	defer stopCancel()
-	// The trusted workflow can predate this revision, so stop old workers in the checked-out rehearsal.
-	if err := stopStagingServer(stopCtx, filepath.Join(homeDirectory, "dense-mem-stage")); err != nil {
-		t.Fatal("staging migration rehearsal could not stop the staging server; details suppressed")
+	shouldStopStagingServer := port == stagingPostgresPort
+	t.Logf("staging migration rehearsal target: rehearsal_port=%d stop_staging_server=%t", port, shouldStopStagingServer)
+	if shouldStopStagingServer {
+		homeDirectory, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal("staging migration rehearsal could not resolve the staging directory")
+		}
+		stopCtx, stopCancel := context.WithTimeout(migrationCtx, time.Minute)
+		defer stopCancel()
+		// Legacy port 15433 targets the shared staging container, so stop staging workers first.
+		if err := stopStagingServer(stopCtx, filepath.Join(homeDirectory, "dense-mem-stage")); err != nil {
+			t.Fatal("staging migration rehearsal could not stop the staging server; details suppressed")
+		}
 	}
 	rehearseStagingMigrations(t, migrationCtx, db, dsn)
 }
@@ -91,18 +101,39 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 		t.Fatal("staging migration rehearsal received an invalid private memory preflight report")
 	}
 	if report.Status == "complete" {
-		before := stagingEvidenceFingerprints(t, migrationCtx, db)
+		hasPending, err := migrator.HasPending(migrationCtx)
+		if err != nil {
+			t.Fatalf("staging migration rehearsal failed while checking pending migrations: %s", storagepostgres.MigrationFailureReason(err))
+		}
+		var before map[string]string
+		fingerprintsDisposition := "skipped_no_pending"
+		if hasPending {
+			fingerprintsDisposition = "verified_before_and_after"
+			before = stagingEvidenceFingerprints(t, migrationCtx, db)
+		}
+		t.Logf("staging migration rehearsal state: private_memory_status=%s has_pending=%t fingerprints=%s", report.Status, hasPending, fingerprintsDisposition)
 		connection, err := pgconn.ParseConfig(dsn)
 		require.NoError(t, err)
 		logger := observability.NewWithProtector(slog.LevelDebug, observability.NewCredentialProtector(dsn, connection.Password))
 		if err := migrationapp.RunUp(migrationCtx, db, 30*time.Minute, logger.Slog()); err != nil {
 			t.Fatalf("staging migration rehearsal failed while applying migrations: %s", storagepostgres.MigrationFailureReason(err))
 		}
-		require.Equal(t, before, stagingEvidenceFingerprints(t, migrationCtx, db), "Evidence identity/content/provenance changed through startup migration")
-	} else if err := serverapp.RunPrivateMemoryMigration(migrationCtx, []string{
-		"--maintenance-confirmed", "--source-fingerprint", report.SourceFingerprint,
-	}, io.Discard); err != nil {
-		t.Fatal("staging migration rehearsal failed private memory migration; database details suppressed")
+		if hasPending {
+			after := stagingEvidenceFingerprints(t, migrationCtx, db)
+			for _, table := range stagingEvidenceTables {
+				if before[table] != after[table] {
+					t.Fatalf("Evidence identity/content/provenance changed through startup migration: table=%s before=%s after=%s", table, before[table], after[table])
+				}
+			}
+			require.Equal(t, before, after, "Evidence identity/content/provenance changed through startup migration")
+		}
+	} else {
+		t.Logf("staging migration rehearsal state: private_memory_status=%s has_pending=true fingerprints=private_memory_migration", report.Status)
+		if err := serverapp.RunPrivateMemoryMigration(migrationCtx, []string{
+			"--maintenance-confirmed", "--source-fingerprint", report.SourceFingerprint,
+		}, io.Discard); err != nil {
+			t.Fatal("staging migration rehearsal failed private memory migration; database details suppressed")
+		}
 	}
 
 	validationCtx, validationCancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -124,25 +155,56 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 
 func stagingEvidenceFingerprints(t *testing.T, ctx context.Context, db *gorm.DB) map[string]string {
 	t.Helper()
-	result := map[string]string{}
+	if onStagingEvidenceFingerprint != nil {
+		onStagingEvidenceFingerprint()
+	}
+	result := make(map[string]string, len(stagingEvidenceTables))
+	var failedTable string
 	err := storagepostgres.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		for _, table := range stagingEvidenceTables {
-			var hash string
-			rowJSON := "to_jsonb(row_value)"
-			if table == "evidence_lifecycle_events" {
-				// The partition migration adds NULL replacement IDs without changing historical events.
-				rowJSON = `CASE WHEN to_jsonb(row_value)->'replacement_source_item_id' = 'null'::jsonb THEN to_jsonb(row_value) - 'replacement_source_item_id' ELSE to_jsonb(row_value) END`
-			}
-			query := fmt.Sprintf(`SELECT encode(sha256(convert_to(COALESCE(jsonb_agg(body ORDER BY body::text)::text,'[]'),'UTF8')),'hex') FROM (SELECT %s AS body FROM %s row_value) retained`, rowJSON, table)
-			if err := tx.Raw(query).Row().Scan(&hash); err != nil {
+			hash, err := stagingTableFingerprint(ctx, tx, table)
+			if err != nil {
+				failedTable = table
 				return err
 			}
 			result[table] = hash
 		}
 		return nil
 	})
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("staging evidence fingerprinting failed: table=%s reason=%s", failedTable, storagepostgres.MigrationFailureReason(err))
+	}
 	return result
+}
+
+func stagingTableFingerprint(ctx context.Context, tx *gorm.DB, table string) (string, error) {
+	rowJSON := "to_jsonb(row_value)"
+	if table == "evidence_lifecycle_events" {
+		// The partition migration adds NULL replacement IDs without changing historical events.
+		rowJSON = `CASE WHEN to_jsonb(row_value)->'replacement_source_item_id' = 'null'::jsonb THEN to_jsonb(row_value) - 'replacement_source_item_id' ELSE to_jsonb(row_value) END`
+	}
+	query := fmt.Sprintf(`SELECT sha256(convert_to(body::text, 'UTF8')) AS row_hash FROM (SELECT %s AS body FROM %s row_value) retained ORDER BY row_hash`, rowJSON, table)
+	rows, err := tx.WithContext(ctx).Raw(query).Rows()
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	hasher := sha256.New()
+	for rows.Next() {
+		var rowHash []byte
+		if err := rows.Scan(&rowHash); err != nil {
+			return "", err
+		}
+		if len(rowHash) != sha256.Size {
+			return "", fmt.Errorf("unexpected row hash length %d for table %s", len(rowHash), table)
+		}
+		_, _ = hasher.Write(rowHash)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func TestStagingEvidenceFingerprintsNullableLifecycleField(t *testing.T) {
@@ -206,6 +268,16 @@ func TestStagingEvidenceFingerprintsNullableLifecycleField(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("duplicate identical rows change fingerprint", func(t *testing.T) {
+		require.NoError(t, db.WithContext(ctx).Exec(`ALTER TABLE evidence_sources DROP CONSTRAINT evidence_sources_pkey`).Error)
+		require.NoError(t, db.WithContext(ctx).Exec(`TRUNCATE evidence_sources`).Error)
+		require.NoError(t, db.WithContext(ctx).Exec(`INSERT INTO evidence_sources(id,content,metadata) VALUES(10,'duplicate','{}')`).Error)
+		oneRow := stagingEvidenceFingerprints(t, ctx, db)
+		require.NoError(t, db.WithContext(ctx).Exec(`INSERT INTO evidence_sources(id,content,metadata) VALUES(10,'duplicate','{}')`).Error)
+		twoIdenticalRows := stagingEvidenceFingerprints(t, ctx, db)
+		require.NotEqual(t, oneRow["evidence_sources"], twoIdenticalRows["evidence_sources"], "duplicate identical rows must change the fingerprint")
+	})
 
 	require.NoError(t, db.WithContext(ctx).Exec(`TRUNCATE evidence_lifecycle_events,evidence_sources`).Error)
 	require.Equal(t, empty, stagingEvidenceFingerprints(t, ctx, db), "empty tables must remain stable across the schema addition")
@@ -309,15 +381,19 @@ func TestStopStagingServerWithoutImageSelection(t *testing.T) {
 	require.NoError(t, stopStagingServer(ctx, stagingDirectory))
 }
 
-func validateStagingDSN(connectionConfig *pgconn.Config) error {
-	if connectionConfig == nil {
+func isAllowedLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1"
+}
+
+func validateStagingDSN(connectionConfig *pgconn.Config, allowedPorts ...uint16) error {
+	if connectionConfig == nil || len(allowedPorts) == 0 {
 		return errors.New("staging migration rehearsal could not validate the PostgreSQL DSN")
 	}
-	if connectionConfig.Host != stagingPostgresHost || connectionConfig.Port != stagingPostgresPort {
+	if !isAllowedLoopbackHost(connectionConfig.Host) || !slices.Contains(allowedPorts, connectionConfig.Port) {
 		return errors.New("staging migration rehearsal refused a DSN for an unexpected PostgreSQL endpoint")
 	}
 	for _, fallback := range connectionConfig.Fallbacks {
-		if fallback == nil || fallback.Host != stagingPostgresHost || fallback.Port != stagingPostgresPort {
+		if fallback == nil || fallback.Host != connectionConfig.Host || fallback.Port != connectionConfig.Port {
 			return errors.New("staging migration rehearsal refused a PostgreSQL DSN with a fallback endpoint")
 		}
 	}
@@ -325,29 +401,85 @@ func validateStagingDSN(connectionConfig *pgconn.Config) error {
 }
 
 func TestValidateStagingDSN(t *testing.T) {
+	rehearsalPorts := []uint16{stagingPostgresPort, ephemeralRehearsalPostgresPort}
 	tests := []struct {
-		name    string
-		dsn     string
-		wantErr bool
+		name         string
+		dsn          string
+		allowedPorts []uint16
+		wantErr      bool
 	}{
 		{
-			name: "single endpoint",
-			dsn:  "postgres://user:password@localhost:15433/dense-mem",
+			name:         "ephemeral loopback ipv4",
+			dsn:          "postgres://user:password@127.0.0.1:15434/dense-mem?sslmode=disable",
+			allowedPorts: rehearsalPorts,
 		},
 		{
-			name:    "fallback endpoint",
-			dsn:     "postgres://user:password@localhost:15433,prod-db:5432/dense-mem?sslmode=disable",
-			wantErr: true,
+			name:         "ephemeral loopback localhost",
+			dsn:          "postgres://user:password@localhost:15434/dense-mem?sslmode=disable",
+			allowedPorts: rehearsalPorts,
 		},
 		{
-			name:    "production host",
-			dsn:     "postgres://user:password@prod-db:15433/dense-mem",
-			wantErr: true,
+			name:         "staging loopback ipv4",
+			dsn:          "postgres://user:password@127.0.0.1:15433/dense-mem",
+			allowedPorts: rehearsalPorts,
 		},
 		{
-			name:    "production port",
-			dsn:     "postgres://user:password@localhost:5432/dense-mem",
-			wantErr: true,
+			name:         "staging loopback localhost",
+			dsn:          "postgres://user:password@localhost:15433/dense-mem",
+			allowedPorts: rehearsalPorts,
+		},
+		{
+			name:         "staging image verification allows 15433",
+			dsn:          "postgres://user:password@localhost:15433/dense-mem",
+			allowedPorts: []uint16{stagingPostgresPort},
+		},
+		{
+			name:         "staging image verification rejects ephemeral 15434",
+			dsn:          "postgres://user:password@127.0.0.1:15434/dense-mem?sslmode=disable",
+			allowedPorts: []uint16{stagingPostgresPort},
+			wantErr:      true,
+		},
+		{
+			name:         "ipv6 loopback rejected",
+			dsn:          "postgres://user:password@[::1]:15434/dense-mem",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "mixed fallback host and port rejected",
+			dsn:          "postgres://user:password@127.0.0.1:15434,localhost:15433/dense-mem?sslmode=disable",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "mixed fallback port rejected",
+			dsn:          "postgres://user:password@127.0.0.1:15434,127.0.0.1:15433/dense-mem?sslmode=disable",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "fallback endpoint",
+			dsn:          "postgres://user:password@localhost:15433,prod-db:5432/dense-mem?sslmode=disable",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "production host",
+			dsn:          "postgres://user:password@prod-db:15433/dense-mem",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "production port 5432",
+			dsn:          "postgres://user:password@localhost:5432/dense-mem",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
+		},
+		{
+			name:         "production port 5433",
+			dsn:          "postgres://user:password@127.0.0.1:5433/dense-mem",
+			allowedPorts: rehearsalPorts,
+			wantErr:      true,
 		},
 	}
 
@@ -357,14 +489,19 @@ func TestValidateStagingDSN(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := validateStagingDSN(connectionConfig); (err != nil) != tt.wantErr {
+			if err := validateStagingDSN(connectionConfig, tt.allowedPorts...); (err != nil) != tt.wantErr {
 				t.Fatalf("validateStagingDSN() error = %v, want error: %t", err, tt.wantErr)
 			}
 		})
 	}
 
-	if err := validateStagingDSN(nil); err == nil {
+	if err := validateStagingDSN(nil, rehearsalPorts...); err == nil {
 		t.Fatal("validateStagingDSN(nil) should fail")
+	}
+	cfg, err := pgconn.ParseConfig("postgres://user:password@127.0.0.1:15434/dense-mem")
+	require.NoError(t, err)
+	if err := validateStagingDSN(cfg); err == nil {
+		t.Fatal("validateStagingDSN without allowedPorts should fail")
 	}
 }
 
@@ -483,18 +620,80 @@ func TestPrivateMemoryRehearsalFromDeployedSchema(t *testing.T) {
 }
 
 func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	db, dsn := stagingMigrationTestDatabase(t, ctx)
 	snapshot := filepath.Join(t.TempDir(), "fresh-image-evidence.json")
 	writeStagingEvidenceSnapshot(t, ctx, db, snapshot)
-	for range 2 {
-		rehearseStagingMigrations(t, ctx, db, dsn)
-	}
+
+	var fingerprintCalls int
+	onStagingEvidenceFingerprint = func() { fingerprintCalls++ }
+	t.Cleanup(func() { onStagingEvidenceFingerprint = nil })
+
+	rehearseStagingMigrations(t, ctx, db, dsn)
+	fingerprintCalls = 0
+	rehearseStagingMigrations(t, ctx, db, dsn)
+	require.Zero(t, fingerprintCalls, "second rehearsal pass with no pending migrations must skip Evidence fingerprinting")
 	require.NoError(t, compareStagingEvidenceSnapshot(t, ctx, db, snapshot))
+
+	t.Run("pending post-private-memory migrations verify fingerprints twice then skip", func(t *testing.T) {
+		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)
+		source := storagepostgres.MigrationsDir()
+		files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
+		require.NoError(t, err)
+
+		versions := make([]string, 0, len(files))
+		for _, file := range files {
+			version := strings.SplitN(filepath.Base(file), "_", 2)[0]
+			if version == "20260917010001" {
+				continue
+			}
+			versions = append(versions, version)
+		}
+		sort.Strings(versions)
+		require.NotEmpty(t, versions)
+		latestRuntimeVersion := versions[len(versions)-1]
+		require.Greater(t, latestRuntimeVersion, "20261108010000", "expected runtime migrations after evidence-only cutover")
+
+		priorRoot := t.TempDir()
+		for _, file := range files {
+			version := strings.SplitN(filepath.Base(file), "_", 2)[0]
+			if version == latestRuntimeVersion {
+				continue
+			}
+			relative, err := filepath.Rel(source, file)
+			require.NoError(t, err)
+			destination := filepath.Join(priorRoot, "migrations", "postgres", relative)
+			require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0o755))
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(destination, data, 0o600))
+		}
+
+		cwd, err := os.Getwd()
+		require.NoError(t, err)
+		t.Chdir(priorRoot)
+		rehearseStagingMigrations(t, ctx, pendingDB, pendingDSN)
+		t.Chdir(cwd)
+
+		require.True(t, stagingPrivateMemoryComplete(t, ctx, pendingDB))
+		migrator, err := storagepostgres.NewMigrator(pendingDB)
+		require.NoError(t, err)
+		hasPending, err := migrator.HasPending(ctx)
+		require.NoError(t, err)
+		require.True(t, hasPending)
+
+		fingerprintCalls = 0
+		rehearseStagingMigrations(t, ctx, pendingDB, pendingDSN)
+		require.Equal(t, 2, fingerprintCalls, "rehearsal with pending runtime migrations must fingerprint before and after RunUp")
+
+		fingerprintCalls = 0
+		rehearseStagingMigrations(t, ctx, pendingDB, pendingDSN)
+		require.Zero(t, fingerprintCalls, "subsequent rehearsal with no pending migrations must skip fingerprinting")
+	})
 }
 
-func openStagingDatabase(t *testing.T) (*gorm.DB, string) {
+func openStagingDatabase(t *testing.T, allowedPorts ...uint16) (*gorm.DB, string, uint16) {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("DENSE_MEM_STAGE_POSTGRES_DSN"))
 	if dsn == "" {
@@ -507,7 +706,7 @@ func openStagingDatabase(t *testing.T) (*gorm.DB, string) {
 	if connectionConfig.Database != stagingDatabaseName {
 		t.Fatalf("staging migration rehearsal refused a DSN for a database other than %q", stagingDatabaseName)
 	}
-	if err := validateStagingDSN(connectionConfig); err != nil {
+	if err := validateStagingDSN(connectionConfig, allowedPorts...); err != nil {
 		t.Fatal(err)
 	}
 
@@ -541,11 +740,11 @@ func openStagingDatabase(t *testing.T) (*gorm.DB, string) {
 		t.Fatal("staging migration rehearsal requires a writable single-primary PostgreSQL database")
 	}
 
-	return db, dsn
+	return db, dsn, connectionConfig.Port
 }
 
 func TestStagingImageMigrationVerification(t *testing.T) {
-	db, _ := openStagingDatabase(t)
+	db, _, _ := openStagingDatabase(t, stagingPostgresPort)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	snapshot := os.Getenv("DENSE_MEM_STAGE_EVIDENCE_SNAPSHOT")
