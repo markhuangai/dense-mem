@@ -1100,6 +1100,19 @@ async function evaluateEligibility({
   };
 }
 
+const RETIRED_CLEANUP_ENV_VARS = [
+  "CLEANUP_DRY_RUN",
+  "CLEANUP_ALLOW_LEGACY",
+  "CLEANUP_PACKAGE_MODE",
+];
+
+function assertNoRetiredCleanupEnv(environment = process.env) {
+  const present = RETIRED_CLEANUP_ENV_VARS.filter((name) => Object.hasOwn(environment || {}, name));
+  if (present.length > 0) {
+    throw new Error(`retired cleanup environment variables are not supported: ${present.join(", ")}`);
+  }
+}
+
 async function cleanupImages({
   api,
   registry,
@@ -1111,6 +1124,7 @@ async function cleanupImages({
   logger = null,
   state = null,
 }) {
+  assertNoRetiredCleanupEnv(environment);
   const emit = typeof logger === "function" ? logger : () => {};
   const manual = isManualRequest(environment);
   const maxActions = Number(environment.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT);
@@ -1451,6 +1465,7 @@ function outputSummary(summary) {
 }
 
 async function main() {
+  assertNoRetiredCleanupEnv(process.env);
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   const releasePackageName = repository?.split("/")[1]?.toLowerCase();
@@ -1541,6 +1556,7 @@ module.exports = {
   buildDeletionPlan,
   buildDetachedDeletionPlan,
   aggregateBatch,
+  assertNoRetiredCleanupEnv,
   assertPlanUnchanged,
   checkReleasedImage,
   cleanupEligibility,

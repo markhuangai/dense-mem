@@ -1167,11 +1167,49 @@ test("Resolve manual cleanup request step parses pr_number strictly and rejects 
 
   assert.deepEqual(await runParse({ pr_number: "" }), { pr_number: "" });
   assert.deepEqual(await runParse({ pr_number: "42" }), { pr_number: "42" });
-  for (const bad of [{ pr_number: null }, { pr_number: 42 }, { pr_number: false }, { pr_number: "0" }, { pr_number: "abc" }, {}, []]) {
+  for (const bad of [{ pr_number: null }, { pr_number: 42 }, { pr_number: false }, { pr_number: "0" }, { pr_number: "abc" }]) {
     await assert.rejects(
       runParse(bad),
       (error) => error.code !== 0 && /manual cleanup request has an invalid pull request number/.test(`${error.stdout}${error.stderr}`),
     );
+  }
+  for (const unsupported of [
+    { pr_number: "", dry_run: true },
+    { pr_number: "42", allow_legacy: true },
+    { pr_number: "", package: "legacy" },
+    { pr_number: "", dry_run: true, allow_legacy: false, package: "preview" },
+    {},
+    [],
+  ]) {
+    await assert.rejects(
+      runParse(unsupported),
+      (error) => error.code !== 0 && /manual cleanup request has unsupported fields/.test(`${error.stdout}${error.stderr}`),
+    );
+  }
+});
+
+test("retired cleanup environment flags fail closed before inventory or deletion", async () => {
+  const closedPull = { number: 42, state: "closed", merged_at: null };
+  for (const [key, value] of [
+    ["CLEANUP_DRY_RUN", "true"],
+    ["CLEANUP_DRY_RUN", ""],
+    ["CLEANUP_ALLOW_LEGACY", "true"],
+    ["CLEANUP_ALLOW_LEGACY", ""],
+    ["CLEANUP_PACKAGE_MODE", "legacy"],
+    ["CLEANUP_PACKAGE_MODE", "preview"],
+    ["CLEANUP_PACKAGE_MODE", ""],
+  ]) {
+    const fixture = cleanupFixture({
+      pulls: [closedPull],
+      history: [],
+      versions: [{ id: 1, digest: digest("a"), tags: ["test-42"], children: [] }],
+    });
+    await assert.rejects(
+      fixture.run("schedule", {}, { [key]: value }),
+      new RegExp(`retired cleanup environment variables are not supported:.*${key}`),
+    );
+    assert.equal(fixture.inventoryReads(), 0);
+    assert.deepEqual(fixture.deleted, []);
   }
 });
 
@@ -1611,4 +1649,12 @@ test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, a
   assert.doesNotMatch(failCombined, new RegExp(tokenCanary));
   assert.doesNotMatch(failCombined, new RegExp(bodyCanary));
   assert.doesNotMatch(failCombined, /Bearer\s+|Basic\s+/);
+
+  // 3. Retired cleanup environment flags fail closed in main() before any API request.
+  versionRequests = 0;
+  await assert.rejects(
+    execFileAsync(process.execPath, [cleanupScriptPath], { env: { ...baseEnv, CLEANUP_DRY_RUN: "true" } }),
+    (error) => error.code !== 0 && /retired cleanup environment variables are not supported: CLEANUP_DRY_RUN/.test(error.stderr),
+  );
+  assert.equal(versionRequests, 0);
 });
