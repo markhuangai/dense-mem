@@ -202,14 +202,14 @@ workspace:
   type: "UUID"
   from: "GET /ui/api/session"
   to: "Connect and workspace picker"
-  use: "The server returns the authorized selected team. Connect shows its full identifier and uses the session’s configured public MCP base when available."
+  use: "Connect shows the selected portal team and its UUID. Switching workspaces leaves the shared MCP URL unchanged."
   value: "30000000-0000-4000-8000-000000000001"
 mcp-base:
-  path: "MCP_PUBLIC_BASE_URL"
+  path: "PUBLIC_BASE_URL"
   type: "URL"
-  from: "Saved MCP public base setting"
+  from: "Saved public base URL"
   to: "User Portal · Connect"
-  use: "The configured public base supplies the address displayed for assistants. When absent, Connect identifies its browser-origin fallback."
+  use: "The saved base supplies the /mcp address and employee sign-in callback. With no configured base, Connect shows the local browser address for direct API-key clients."
   value: "https://memory.example.org"
 role:
   path: "membership.role"

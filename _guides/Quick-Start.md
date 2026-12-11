@@ -60,7 +60,7 @@ Startup applies pending migrations and verifies required dependencies before rea
 
 Open `http://127.0.0.1:8090/` privately with the control token. Create a team and credential, saving the one-time raw key. For a shared smoke test, grant read/write.
 
-Open `http://127.0.0.1:8080/ui`, sign in, and copy the team-scoped MCP URL from **Connect**. Configure the host using [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), or use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for Python/ADK/LangChain.
+For the pinned v2.9.2 release, a local client can connect to `http://127.0.0.1:8080/mcp` with the team key. For built-in browser sign-in on that release, configure **Settings → SSO runtime → MCP public base URL**. Images with the shared setting use **Public base URL** and show `<base>/mcp` in the user portal’s **Connect** dialog. Configure the host using [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), or use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for Python/ADK/LangChain.
 
 ## 4. Discover And Test Memory
 

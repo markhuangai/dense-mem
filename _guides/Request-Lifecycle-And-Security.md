@@ -69,7 +69,7 @@ sequenceDiagram
   C->>DM: Read RFC 9728 protected-resource metadata
   DM-->>C: Configured resource, issuer and external scopes
   C->>IdP: Obtain access token
-  C->>DM: Bearer JWT on team-scoped MCP path
+  C->>DM: Bearer JWT on /mcp
   DM->>IdP: Discovery/JWKS when refresh is needed
   DM->>DM: Validate algorithm, signature, issuer, audience and claims
   DM->>PG: Resolve active identity and entitled membership
@@ -79,9 +79,9 @@ sequenceDiagram
 
 Tokens require an allowlisted asymmetric algorithm, matching public key, exact issuer/audience, subject, expiry, configured identity claim, active identity, and active membership. MCP tokens cannot auto-provision membership. Dense-Mem does not acquire, refresh, issue, or persist these access tokens.
 
-Prefer `/teams/{team_id}/mcp`. A configured team claim and path must agree. Unscoped OAuth requires a unique active membership or the configured team claim. API-key teams must also match scoped paths.
+At `/mcp` or a named connection, Dense-Mem selects the single eligible membership or checks the issuer’s signed team claim against current membership. A multi-team employee without the claim receives HTTP 400 `team_required`. Obtain a fresh token from the issuer with an entitled Dense-Mem team UUID. A direct API key already identifies its team.
 
-RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the configured `MCP_PUBLIC_BASE_URL`; request Host/forwarded headers cannot choose the advertised origin. Disabled providers are not advertised. Endpoint paths are in [Technical Reference]({{ '/Technical-Reference/#http-surface' | relative_url }}).
+RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the configured `PUBLIC_BASE_URL`. The configured address determines the advertised origin and path. Disabled providers are not advertised. Endpoint paths are in [Technical Reference]({{ '/Technical-Reference/#http-surface' | relative_url }}).
 
 ### Built-In Authorization Server
 
@@ -111,10 +111,9 @@ sequenceDiagram
 
 | Rule | Behavior |
 | --- | --- |
-| Resource binding | Each grant has one canonical resource (`/mcp`, `/teams/{team_id}/mcp`, or `/mcp/c/{alias}`) and one team. The token resource must equal the request resource, and a team path must equal the grant team. |
+| Resource binding | Each grant binds one canonical resource (`<base>/mcp` or `<base>/mcp/c/<alias>`) and one team. The token resource must equal the request resource. Separate approvals can bind different teams at the same URL. |
 | Team API key consent | The browser submits the key for stateless verification; nothing is stored in the browser or client. The grant acts as that credential, with its team, role, scopes, rate limit, and private space. The grant records a fingerprint of the key hash. |
 | SSO consent | The signed-in identity picks one entitled team. The grant acts as that SSO membership and uses its private space. Consent does not change the portal's selected team. |
-| Locked team URL | `/teams/{team_id}/mcp` accepts only a key or SSO membership for that team. Before authentication, consent reveals neither the team's name nor whether it exists. |
 | Tokens | Opaque access tokens (`dmoa_`, one hour) and refresh tokens (`dmor_`, thirty days, rotated on each refresh). PostgreSQL stores only SHA-256 hashes under system-only forced RLS. When an SSO provider has no background group refresh, so only a new login can renew the user's entitlement, an SSO grant's tokens expire no later than that entitlement; refresh then fails with `invalid_grant` and the client signs in again. |
 | Browser binding | Each pending authorization sets its own HttpOnly `dense_mem_oauth_browser` cookie scoped to that request's consent path, so several connections can be authorized in one browser at the same time. Consent calls also require the per-request CSRF token. |
 | Live revalidation | Every MCP request and refresh rechecks the key's status, expiry, and fingerprint, or the SSO identity, membership, provider, and entitlement. Effective scopes are the intersection of grant scopes and current grants. |
