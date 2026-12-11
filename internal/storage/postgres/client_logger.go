@@ -110,7 +110,7 @@ func (l *sanitizingGORMLogger) Trace(
 				logWithContext(l.operatorLogger, ctx, slogLevelWarn, "slow postgres query", nil, attrs...)
 			}
 		} else {
-			logWithContext(l.operatorLogger, ctx, slogLevelDebug, "postgres query", nil, attrs...)
+			logWithContext(l.operatorLogger, observability.WithSinkSuppressed(ctx), slogLevelDebug, "postgres query", nil, attrs...)
 		}
 	}
 	if !suppressed {

@@ -332,6 +332,13 @@
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
+      "id": "repository/TestOntologyMaintenanceAttemptCommitCancellation",
+      "package": "./internal/topics/postgres",
+      "run": "^TestOntologyMaintenanceAttemptCommitCancellation$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/maintenance_integration_test.go"
+    },
+    {
       "id": "repository/TestOntologyMaintenanceConcurrentDecisionBatchAccounting",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceConcurrentDecisionBatchAccounting$",
