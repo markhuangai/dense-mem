@@ -85,7 +85,6 @@ console.log(JSON.stringify({
   status: "ok",
   scenario: "mcp_sdk_parity",
   tested_commit: requiredEnv("DENSE_MEM_E2E_COMMIT_SHA"),
-  official_sdk: "v1.7.0",
   shared_registry: true,
   local_differential_harness: true,
   live_public_boundary: true,

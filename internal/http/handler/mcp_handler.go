@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -20,11 +21,16 @@ import (
 
 // MCPHandler serves the MCP Streamable HTTP endpoint at /mcp.
 type MCPHandler struct {
+	streamKeepAlive      time.Duration
 	operationObserver    mcp.OperationObserver
 	reg                  registry.Registry
 	logger               *slog.Logger
 	lifecycle            sse.StreamLifecycle
 	recallFeedbackConfig registry.RecallFeedbackConfigProvider
+}
+
+func (h *MCPHandler) SetStreamKeepAlive(interval time.Duration) {
+	h.streamKeepAlive = interval
 }
 
 func (h *MCPHandler) SetOperationObserver(observer mcp.OperationObserver) {
@@ -95,7 +101,7 @@ func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal 
 	}
 	server := mcp.NewServerWithScopesTeamContextAndRuntimeConfig(h.reg, teamID.String(), principal.Grants, team, h.logger, h.recallFeedbackConfig)
 	server.SetOperationObserver(h.operationObserver)
-	serverHandler := server.NewSDKHTTPHandler(!acceptsEventStream(accept))
+	serverHandler := server.NewSDKHTTPHandlerWithKeepAlive(!acceptsEventStream(accept), h.streamKeepAlive)
 	work := func(workCtx context.Context) error {
 		serverHandler.ServeHTTP(c.Response(), request.WithContext(workCtx))
 		return nil

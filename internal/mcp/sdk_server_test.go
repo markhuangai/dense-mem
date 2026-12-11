@@ -241,17 +241,24 @@ func (sdkTestLogValuer) LogValue() slog.Value { return slog.StringValue("resolve
 
 func TestSDKRootLoggerRoutesContextAndSanitizesSDKFields(t *testing.T) {
 	var console bytes.Buffer
-	root := observability.NewWithHandler(slog.NewJSONHandler(&console, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	root := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &console)
+	sink := &recordingMCPLogSink{}
+	require.NoError(t, root.AttachSink(sink))
 	ctx := correlation.WithID(context.Background(), "trusted-correlation")
 	logger := newSDKLogger(root.ContextSlog()).With("ignored", "unexpected field").WithGroup("transport")
 
+	logger.LogAttrs(ctx, slog.LevelInfo, "server connecting")
 	logger.LogAttrs(ctx, slog.LevelError, "unexpected message",
 		slog.Any("session_id", sdkTestLogValuer{}),
 		slog.String("ignored", "provider content"),
 		slog.Any("error", errors.New("provider failure")))
 
 	records := decodeSDKLogRecords(t, console.Bytes())
-	require.Len(t, records, 1)
+	require.Len(t, records, 2)
+	require.Equal(t, "server connecting", records[0]["msg"])
+	records = records[1:]
+	require.Len(t, sink.records, 1)
+	require.Equal(t, "ERROR", sink.records[0].Severity)
 	require.Equal(t, "mcp_sdk_event", records[0]["msg"])
 	require.Equal(t, "trusted-correlation", records[0]["correlation_id"])
 	require.Equal(t, "resolved-session", records[0]["transport.session_id"])

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -19,6 +20,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -27,9 +31,125 @@ import (
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+type admissionCommitGate struct {
+	net.Conn
+	commit      []byte
+	intercepted *atomic.Bool
+	commitSent  chan struct{}
+	interrupted chan struct{}
+	release     <-chan struct{}
+	waiting     atomic.Bool
+}
+
+func (c *admissionCommitGate) Write(p []byte) (int, error) {
+	if !bytes.Equal(p, c.commit) || !c.intercepted.CompareAndSwap(false, true) {
+		return c.Conn.Write(p)
+	}
+	c.waiting.Store(true)
+	n, err := c.Conn.Write(p)
+	if err == nil {
+		close(c.commitSent)
+		<-c.release
+	}
+	return n, err
+}
+
+func (c *admissionCommitGate) Read(p []byte) (int, error) {
+	if c.waiting.Load() {
+		<-c.release
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *admissionCommitGate) SetDeadline(deadline time.Time) error {
+	err := c.Conn.SetDeadline(deadline)
+	if err == nil && !deadline.IsZero() && c.waiting.Load() {
+		select {
+		case c.interrupted <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
+	f := newOrganizationFixture(t)
+	f.organizationEvidence(t, 0, "PostgreSQL confirms the attempt.", nil)
+	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+	_, claim := maintenanceClaim(t, f, window)
+	assessmentID := uuid.NewString()
+	ctx := t.Context()
+	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessmentID, 1, 50, 20, time.Now()))
+
+	driverConfig, err := pgx.ParseConfig(f.app.Dialector.(*gormpostgres.Dialector).Config.DSN)
+	require.NoError(t, err)
+	commit, err := (&pgproto3.Query{String: "commit"}).Encode(nil)
+	require.NoError(t, err)
+	commitSent, interrupted, release := make(chan struct{}), make(chan struct{}, 1), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var intercepted atomic.Bool
+	dial := driverConfig.DialFunc
+	driverConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &admissionCommitGate{Conn: conn, commit: commit, intercepted: &intercepted, commitSent: commitSent, interrupted: interrupted, release: release}, nil
+	}
+	pool := stdlib.OpenDB(*driverConfig)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	db, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: pool}), &gorm.Config{})
+	require.NoError(t, err)
+	store := NewStore(db, f.rls)
+	dispatchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- store.AdmitMaintenanceAttempt(dispatchCtx, *claim, assessmentID, 2, 50, 20, time.Now())
+	}()
+	select {
+	case <-commitSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PostgreSQL did not receive the admission commit")
+	}
+	// Observe the commit from another connection before withholding its acknowledgement.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var count int
+		assert.NoError(c, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_attempts
+			WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=2 AND reconciled_at IS NULL`, claim.ID, assessmentID).Row().Scan(&count))
+		assert.Equal(c, 1, count)
+	}, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case <-interrupted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the database connection did not observe cancellation")
+	}
+	unblock()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(20 * time.Second):
+		t.Fatal("attempt admission did not finish after cancellation")
+	}
+	type attemptState struct {
+		Attempt       int
+		Reconciled    bool
+		ReportedUsage bool
+	}
+	var attempts []attemptState
+	require.NoError(t, f.admin.Raw(`SELECT attempt, reconciled_at IS NOT NULL AS reconciled,
+		reported_input IS NOT NULL OR reported_output IS NOT NULL OR reported_total IS NOT NULL AS reported_usage
+		FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND assessment_id=?::uuid ORDER BY attempt`, claim.ID, assessmentID).Scan(&attempts).Error)
+	require.Equal(t, []attemptState{{Attempt: 1}, {Attempt: 2, Reconciled: true}}, attempts)
+}
 
 func TestOntologyMaintenanceConcurrentDecisionBatchAccounting(t *testing.T) {
 	f := newOrganizationFixture(t)
