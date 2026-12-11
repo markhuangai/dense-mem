@@ -275,6 +275,10 @@ The example follows the exported [MCP output schema](https://github.com/markhuan
 
 A supporting host can display changing status while `remember` remains pending. See the [processing sequence]({{ '/Write-Pipeline/#atomic-commit-and-deadlines' | relative_url }}) and [protocol examples]({{ '/Technical-Reference/#optional-progress' | relative_url }}).
 
+Nginx response buffering can hold small MCP ready or progress frames while the response remains open, so a client may see no updates until completion. If your deployed Dense-Mem revision includes [proxy buffering control](https://github.com/markhuangai/dense-mem/blob/74f6d4234b3c83a08fe592f3530c04ef529f37ec/internal/http/handler/mcp_handler.go), successful GET and POST MCP event streams send `X-Accel-Buffering: no` before the first frame. Nginx honors this header by default and hides it from downstream clients. Ready and progress frames can then arrive while the call is pending.
+
+An explicit proxy policy that ignores or overrides this control may still require `proxy_buffering off;` in the MCP location. See the [Nginx buffering reference](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering).
+
 Illustrative text for a host that displays progress; each arrow replaces the running status:
 
 ~~~text
