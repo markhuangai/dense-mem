@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -66,7 +67,24 @@ func (h *MCPHandler) HandlePost(c *echo.Context) error {
 	if principal == nil {
 		return httperr.New(httperr.AUTH_MISSING, "authentication required")
 	}
+	if err := prepareMCPStreamResponse(c); err != nil {
+		return err
+	}
 	return h.handleSDKPost(c, teamID, principal)
+}
+
+func prepareMCPStreamResponse(c *echo.Context) error {
+	response, err := echo.UnwrapResponse(c.Response())
+	if err != nil {
+		return err
+	}
+	response.Before(func() {
+		mediaType, _, err := mime.ParseMediaType(response.Header().Get("Content-Type"))
+		if err == nil && response.Status == http.StatusOK && mediaType == "text/event-stream" {
+			response.Header().Set("X-Accel-Buffering", "no")
+		}
+	})
+	return nil
 }
 
 func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal *middleware.Principal) error {
@@ -192,6 +210,9 @@ func (h *MCPHandler) HandleGet(c *echo.Context) error {
 		return httperr.New(httperr.PROFILE_ID_REQUIRED, "team ID is required")
 	}
 
+	if err := prepareMCPStreamResponse(c); err != nil {
+		return err
+	}
 	writer, err := sse.NewSSEWriter(c.Response())
 	if err != nil {
 		return err

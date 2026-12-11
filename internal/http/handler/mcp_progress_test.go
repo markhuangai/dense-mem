@@ -105,6 +105,7 @@ func TestMCPHandlerRememberProgressArrivesBeforeCompletion(t *testing.T) {
 		return map[string]any{"completed": true}, nil
 	})
 	response := progressHTTPCall(t, server.URL, "2026-07-28", "text/event-stream", "0", "remember", "7")
+	require.Equal(t, "no", response.Header.Get("X-Accel-Buffering"))
 	reader := bufio.NewReader(response.Body)
 	line, err := reader.ReadString('\n')
 	require.NoError(t, err)
