@@ -81,7 +81,11 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   if (!released && (preview.trusted_revision !== main || pull.base.sha !== main)) throw new Error("Seed PR image must be validated against current main");
   const validation = { source_revision: sourceRevision, pull_number: pull.number, actor: pull.user.login, run_id: run.id, publisher_attempt: published.run_attempt, validation_attempt: run.run_attempt, ...(released ? { main_revision: main, release_revision: releaseRevision } : {}) };
   await requireSeedBuildValidation(github, validation);
-  const image = released ? `ghcr.io/${repository}:${baseRelease}` : `ghcr.io/${repository}@${preview.image.split("@")[1]}`;
+  const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
+  if (!validatedPreview.valid) throw new Error(validatedPreview.reason);
+  const image = released
+    ? `${imagePolicy.productionImageName(repository)}:${baseRelease}`
+    : `${validatedPreview.repository}@${preview.image.split("@")[1]}`;
   return { image, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
 }
 
@@ -231,7 +235,7 @@ export function restoreSeed(docker, postgres, directory) {
 export function dumpSeed(docker, postgres, directory) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(path.join(directory, "database.dump"), "wx", 0o600);
-  try { docker(["exec", postgres, "pg_dump", "--username=densemem", "--dbname=densemem", "--format=custom", "--no-owner", "--no-privileges", ...excludedSeedData.map((table) => `--exclude-table-data=public.${table}`)], { stdio: ["ignore", fd, "pipe"], timeout: 20 * 60_000 }); }
+  try { docker(["exec", postgres, "pg_dump", "--username=densemem", "--dbname=densemem", "--format=custom", "--no-owner", "--no-privileges", ...excludedSeedData.map((table) => `--exclude-table-data-and-children=public.${table}`)], { stdio: ["ignore", fd, "pipe"], timeout: 20 * 60_000 }); }
   catch (error) { preservePostgresFailure(directory, "dump", error); throw error; }
   finally { fs.closeSync(fd); }
 }

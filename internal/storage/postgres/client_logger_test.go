@@ -105,13 +105,17 @@ func TestSanitizeGORMErrorUsesBoundedCategories(t *testing.T) {
 }
 
 func TestGORMLoggerRoutesStructuredQueriesThroughRoot(t *testing.T) {
-	root := observability.New(slog.LevelDebug)
+	var console bytes.Buffer
+	root := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &console)
 	sink := &recordingPostgresLogSink{}
 	if err := root.AttachSink(sink); err != nil {
 		t.Fatal(err)
 	}
-	logger := newGORMLoggerWithRoot(root, time.Millisecond)
-	logger.Trace(context.Background(), time.Now().Add(-10*time.Millisecond), func() (string, int64) {
+	logger := newGORMLoggerWithRoot(root, time.Second)
+	logger.Trace(t.Context(), time.Now(), func() (string, int64) { return "SELECT 11", 1 }, nil)
+	require.Empty(t, sink.records)
+	require.Contains(t, console.String(), `"sql":"SELECT 11"`)
+	logger.Trace(context.Background(), time.Now().Add(-2*time.Second), func() (string, int64) {
 		return "SELECT $1", 1
 	}, nil)
 	require.Empty(t, sink.records, "a slow statement reaches the sink only through its window summary")
@@ -119,6 +123,9 @@ func TestGORMLoggerRoutesStructuredQueriesThroughRoot(t *testing.T) {
 	require.Len(t, sink.records, 1)
 	require.Equal(t, "slow_postgres_query_summary", sink.records[0].Message)
 	require.Equal(t, "SELECT $1", sink.records[0].Attrs["sql"])
+	logger.Trace(t.Context(), time.Now(), func() (string, int64) { return "SELECT 12", 0 }, &pgconn.PgError{Code: "57014"})
+	require.Len(t, sink.records, 2)
+	require.Equal(t, "ERROR", sink.records[1].Severity)
 }
 
 func TestGORMLoggerPersistsSlowQuerySummary(t *testing.T) {

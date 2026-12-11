@@ -181,6 +181,7 @@ func RunActiveServer(
 	}
 	// Keep the sink worker alive until lifecycle.shutdown reaches its first
 	// registered worker, after listeners and producers have drained.
+	operationLogService.MaintainAtStartup(startupCtx)
 	operationLogService.Start(context.Background())
 	// Every bootstrap return path after Start must stop the worker before the
 	// dedicated pool's close defer runs.
