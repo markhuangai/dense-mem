@@ -94,7 +94,7 @@ func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []dom
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[],
 				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
 				AS entry(id, timestamp, severity, severity_rank, message, source, team_id, profile_id, correlation_id, error, attrs)
-			ON CONFLICT (id) DO NOTHING
+			ON CONFLICT (id, timestamp) DO NOTHING
 		`, pq.Array(batch.ids), pq.Array(batch.timestamps), pq.Array(batch.severities), pq.Array(batch.ranks),
 			pq.Array(batch.messages), pq.Array(batch.sources), pq.Array(batch.teams), pq.Array(batch.profiles),
 			pq.Array(batch.correlations), pq.Array(batch.errors), pq.Array(batch.attrs)).Error
@@ -155,6 +155,28 @@ func (r *OperationLogRepositoryImpl) PruneBefore(ctx context.Context, cutoff tim
 		return 0, fmt.Errorf("failed to prune operation logs: %w", err)
 	}
 	return deleted, nil
+}
+
+func (r *OperationLogRepositoryImpl) MaintainOperationLogPartitions(ctx context.Context, days int, maxBytes int64) (operationscontract.OperationLogPartitionMaintenanceResult, error) {
+	var result operationscontract.OperationLogPartitionMaintenanceResult
+	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT * FROM public.dense_mem_maintain_operation_log_partitions(?, ?)", days, maxBytes).Row().Scan(
+			&result.LockAcquired, &result.CreatedPartitions, &result.DroppedExpiredPartitions, &result.DroppedBudgetPartitions,
+			&result.PrunedDefaultRows, &result.PrunedBoundaryRows, &result.ReclaimedBytes, &result.TotalBytes,
+			&result.ActiveDayBytes, &result.DefaultBytes, &result.DefaultNonempty, &result.DefaultConflictDays, &result.RetentionPending,
+		)
+	})
+	return result, err
+}
+
+func (r *OperationLogRepositoryImpl) MeasureOperationLogStorage(ctx context.Context) (operationscontract.OperationLogStorageUsage, error) {
+	var usage operationscontract.OperationLogStorageUsage
+	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT * FROM public.dense_mem_measure_operation_log_storage()").Row().Scan(
+			&usage.TotalBytes, &usage.ActiveDayBytes, &usage.DefaultBytes, &usage.DefaultNonempty,
+		)
+	})
+	return usage, err
 }
 
 func (r *OperationLogRepositoryImpl) withSystemTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
