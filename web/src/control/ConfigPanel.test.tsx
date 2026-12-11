@@ -77,7 +77,7 @@ describe("SSO runtime OAuth status", () => {
     expect(within(status).getByText("Dormant")).toBeInTheDocument();
     expect(within(status).getByText("Not configured")).toBeInTheDocument();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Public base URL", exact: true }), "https://memory.example.test");
+    await userEvent.type(screen.getByRole("textbox", { name: /^Public base URL$/ }), "https://memory.example.test");
     await userEvent.click(screen.getByRole("button", { name: "Save config" }));
 
     expect(await screen.findByText("Changes saved")).toBeInTheDocument();
