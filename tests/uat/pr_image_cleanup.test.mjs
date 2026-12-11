@@ -128,31 +128,7 @@ test("released image metadata permits cleanup when the release receipt is not av
     eligible: true,
     reason: "verified prerelease image metadata",
   });
-  assert.deepEqual(policy.cleanupEligibility({ pull, release: null, allowLegacy: true }), {
-    eligible: true,
-    reason: "explicit legacy cleanup override",
-  });
-  assert.equal(policy.cleanupEligibility({
-    pull,
-    release: {
-      run: releaseRun(pull.merge_commit_sha, { conclusion: "failure" }),
-      jobs: [],
-    },
-    allowLegacy: true,
-  }).eligible, false);
-});
-
-test("released-image detection requires a matching revision and prerelease tag", () => {
-  const revision = "a".repeat(40);
-  assert.equal(policy.hasReleasedImage([
-    { imageRevision: revision, tags: ["v2.6.4-rc.1"] },
-  ], revision), true);
-  assert.equal(policy.hasReleasedImage([
-    { imageRevision: "b".repeat(40), tags: ["v2.6.4-rc.1"] },
-  ], revision), false);
-  assert.equal(policy.hasReleasedImage([
-    { imageRevision: revision, tags: ["v2.6.4"] },
-  ], revision), false);
+  assert.equal(policy.cleanupEligibility({ pull, release: null, releasedImage: false }).eligible, false);
 });
 
 test("cleanup target resolution is fenced to the intended trigger", async () => {
@@ -876,7 +852,6 @@ function cleanupFixture({
   jobs = [],
   tags = [],
   packageName = "dense-mem-preview",
-  packageMode = "preview",
   releaseRegistry = null,
   registry = { scanVersions() {} },
 }) {
@@ -928,7 +903,6 @@ function cleanupFixture({
       registry,
       releaseRegistry,
       packageName,
-      packageMode,
       event,
       environment: { GITHUB_EVENT_NAME: eventName, ...environment },
       ...options,
@@ -1101,10 +1075,7 @@ test("the workflow gate accepts trusted completions and authorizes artifacts onl
     const admin = getStep("Require admin for destructive manual cleanup");
     assert.equal(expected && evaluateCondition(download.if, { env }), upstream === request);
     assert.equal(expected && evaluateCondition(parse.if, { env }), upstream === request);
-    for (const dry_run of ["true", "false"]) {
-      const steps = { request: { outputs: { dry_run } } };
-      assert.equal(expected && evaluateCondition(admin.if, { env, steps }), upstream === request && dry_run === "false");
-    }
+    assert.equal(expected && evaluateCondition(admin.if, { env }), upstream === request);
   }
 });
 
@@ -1128,7 +1099,7 @@ test("the release workflow only confirms an intentional no-release result", asyn
   }
 });
 
-test("workflow is trusted, event-fenced, dry-run capable, and registered in CI", async () => {
+test("workflow is trusted, event-fenced, preview-only, and registered in CI", async () => {
   const [workflow, request, release, ci] = await Promise.all([
     readFile(new URL("../../.github/workflows/pr-image-cleanup.yml", import.meta.url), "utf8"),
     readFile(new URL("../../.github/workflows/pr-image-cleanup-request.yml", import.meta.url), "utf8"),
@@ -1144,8 +1115,7 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(workflow, /queue: max/);
   assert.doesNotMatch(workflow, /^\s+workflow_dispatch:/m);
   assert.match(request, /workflow_dispatch:/);
-  assert.match(request, /default: true/);
-  assert.match(request, /allow_legacy:/);
+  assert.doesNotMatch(request, /\b(dry_run|allow_legacy|package):/);
   assert.match(request, /retention-days: 14/);
   assert.doesNotMatch(request, /packages: write/);
   assert.match(workflow, /packages: write/);
@@ -1154,8 +1124,7 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(workflow, /ref: \$\{\{ github\.workflow_sha \}\}/);
   assert.match(workflow, /bash \.ci-workflow\/\.github\/scripts\/install-regctl\.sh/);
   assert.match(workflow, /CLEANUP_BATCH_LIMIT: "200"/);
-  assert.match(workflow, /CLEANUP_ALLOW_LEGACY/);
-  assert.match(workflow, /CLEANUP_PACKAGE_MODE/);
+  assert.doesNotMatch(workflow, /CLEANUP_DRY_RUN|CLEANUP_ALLOW_LEGACY|CLEANUP_PACKAGE_MODE/);
   assert.match(workflow, /actions\/setup-node@v7/);
   assert.match(workflow, /node-version: 24/);
   assert.match(workflow, /package-manager-cache: false/);
@@ -1172,40 +1141,10 @@ test("workflow is trusted, event-fenced, dry-run capable, and registered in CI",
   assert.match(ci, /node --test tests\/uat\/pr_image_cleanup_registry\.test\.mjs/);
 
   const parsedRequest = await readWorkflow("pr-image-cleanup-request.yml");
-  const pkgInput = parsedRequest.on.workflow_dispatch.inputs.package;
-  assert.equal(pkgInput.type, "choice");
-  assert.equal(pkgInput.default, "preview");
-  assert.equal(pkgInput.required, true);
-  assert.deepEqual(pkgInput.options, ["preview", "legacy"]);
+  assert.deepEqual(Object.keys(parsedRequest.on.workflow_dispatch.inputs), ["pr_number"]);
 });
 
-test("package mode defaults to preview and restricts legacy cleanup to manual requests", () => {
-  assert.equal(policy.resolvePackageMode({ GITHUB_EVENT_NAME: "schedule" }), "preview");
-  assert.equal(policy.resolvePackageMode({ GITHUB_EVENT_NAME: "schedule", CLEANUP_PACKAGE_MODE: "preview" }), "preview");
-  assert.equal(
-    policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_run", CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" }),
-    "legacy",
-  );
-  assert.equal(
-    policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_dispatch", CLEANUP_PACKAGE_MODE: "legacy" }),
-    "legacy",
-  );
-  for (const env of [
-    { GITHUB_EVENT_NAME: "schedule", CLEANUP_PACKAGE_MODE: "legacy" },
-    { GITHUB_EVENT_NAME: "pull_request_target", CLEANUP_PACKAGE_MODE: "legacy" },
-    { GITHUB_EVENT_NAME: "workflow_run", CLEANUP_PACKAGE_MODE: "legacy" },
-  ]) {
-    assert.throws(() => policy.resolvePackageMode(env), /legacy package cleanup requires a manual cleanup request/);
-  }
-  for (const invalid of ["invalid", "all", "false"]) {
-    assert.throws(
-      () => policy.resolvePackageMode({ GITHUB_EVENT_NAME: "workflow_dispatch", CLEANUP_PACKAGE_MODE: invalid }),
-      /CLEANUP_PACKAGE_MODE must be preview or legacy/,
-    );
-  }
-});
-
-test("Resolve manual cleanup request step parses package strictly and rejects non-string JSON values", async (t) => {
+test("Resolve manual cleanup request step parses pr_number strictly and rejects invalid JSON values", async (t) => {
   const workflow = await readWorkflow("pr-image-cleanup.yml");
   const cleanup = workflowJob(workflow, "cleanup");
   const step = cleanup.steps.find((candidate) => candidate.name === "Resolve manual cleanup request");
@@ -1227,15 +1166,51 @@ test("Resolve manual cleanup request step parses package strictly and rejects no
     );
   };
 
-  const missingPackage = await runParse({ dry_run: true, pr_number: "", allow_legacy: false });
-  assert.equal(missingPackage.package, "preview");
-  const legacyPackage = await runParse({ dry_run: true, pr_number: "", allow_legacy: false, package: "legacy" });
-  assert.equal(legacyPackage.package, "legacy");
-  for (const bad of [false, null, 123, "dense-mem", "invalid"]) {
+  assert.deepEqual(await runParse({ pr_number: "" }), { pr_number: "" });
+  assert.deepEqual(await runParse({ pr_number: "42" }), { pr_number: "42" });
+  for (const bad of [{ pr_number: null }, { pr_number: 42 }, { pr_number: false }, { pr_number: "0" }, { pr_number: "abc" }]) {
     await assert.rejects(
-      runParse({ dry_run: true, pr_number: "", allow_legacy: false, package: bad }),
-      (error) => error.code !== 0 && /manual cleanup request has an invalid package value/.test(`${error.stdout}${error.stderr}`),
+      runParse(bad),
+      (error) => error.code !== 0 && /manual cleanup request has an invalid pull request number/.test(`${error.stdout}${error.stderr}`),
     );
+  }
+  for (const unsupported of [
+    { pr_number: "", dry_run: true },
+    { pr_number: "42", allow_legacy: true },
+    { pr_number: "", package: "legacy" },
+    { pr_number: "", dry_run: true, allow_legacy: false, package: "preview" },
+    {},
+    [],
+  ]) {
+    await assert.rejects(
+      runParse(unsupported),
+      (error) => error.code !== 0 && /manual cleanup request has unsupported fields/.test(`${error.stdout}${error.stderr}`),
+    );
+  }
+});
+
+test("retired cleanup environment flags fail closed before inventory or deletion", async () => {
+  const closedPull = { number: 42, state: "closed", merged_at: null };
+  for (const [key, value] of [
+    ["CLEANUP_DRY_RUN", "true"],
+    ["CLEANUP_DRY_RUN", ""],
+    ["CLEANUP_ALLOW_LEGACY", "true"],
+    ["CLEANUP_ALLOW_LEGACY", ""],
+    ["CLEANUP_PACKAGE_MODE", "legacy"],
+    ["CLEANUP_PACKAGE_MODE", "preview"],
+    ["CLEANUP_PACKAGE_MODE", ""],
+  ]) {
+    const fixture = cleanupFixture({
+      pulls: [closedPull],
+      history: [],
+      versions: [{ id: 1, digest: digest("a"), tags: ["test-42"], children: [] }],
+    });
+    await assert.rejects(
+      fixture.run("schedule", {}, { [key]: value }),
+      new RegExp(`retired cleanup environment variables are not supported:.*${key}`),
+    );
+    assert.equal(fixture.inventoryReads(), 0);
+    assert.deepEqual(fixture.deleted, []);
   }
 });
 
@@ -1300,7 +1275,7 @@ test("topological delete ordering and proactive final-version leaf retention pre
   const withoutRetention = policy.buildDeletionPlan({ versions: multiArchVersions, targetPr: 42, retainFinalVersion: false });
   assert.throws(() => policy.assertPlanUnchanged(plan, withoutRetention), /cleanup plan changed before deletion/);
 
-  // Full cleanupImages lifecycle across 3 sweeps: partially_cleaned -> retained (including dryRun) -> cleaned after PR 43 pushes.
+  // Full cleanupImages lifecycle across 3 sweeps: partially_cleaned -> retained -> cleaned after PR 43 pushes.
   const closedPull = { number: 42, state: "closed", merged_at: null };
   const openPull = { number: 43, state: "open", merged_at: null };
   const versions = multiArchVersions.map((v) => ({ ...v }));
@@ -1317,14 +1292,12 @@ test("topological delete ordering and proactive final-version leaf retention pre
   assert.equal(state1.finalVersionRetentions.length, 1);
   assert.equal(state1.finalVersionRetentions[0].trigger, "proactive_plan");
 
-  // Second sweep (both real and dryRun) reports retained with zero deletes.
-  for (const dryRun of ["false", "true"]) {
-    const [again] = await fixture.run("schedule", {}, { CLEANUP_DRY_RUN: dryRun }, { logger });
-    assert.equal(again.status, "retained");
-    assert.equal(again.reason, "final package version retained");
-    assert.equal(again.retainedFinalVersion.versionId, 12);
-    assert.deepEqual(fixture.deleted, [10, 11]);
-  }
+  // Second sweep reports retained with zero deletes.
+  const [again] = await fixture.run("schedule", {}, {}, { logger });
+  assert.equal(again.status, "retained");
+  assert.equal(again.reason, "final package version retained");
+  assert.equal(again.retainedFinalVersion.versionId, 12);
+  assert.deepEqual(fixture.deleted, [10, 11]);
 
   // Once a newer PR pushes a preview, PR 42's retained leaf is deleted cleanly.
   versions.push({ id: 20, digest: digest("d"), tags: ["test-43"], children: [] });
@@ -1392,17 +1365,15 @@ test("delete HTTP 400 retains only when live inventory proves the version is the
   const sourceDigest = digest("s");
   const detachedDigest = digest("t");
   const detachVersions = [
-    { id: 1, digest: sourceDigest, tags: ["test-42", "v2.9.0-rc.1"], children: [] },
+    { id: 1, digest: sourceDigest, tags: ["test-42", "test-43"], children: [] },
   ];
   let detachedCreated = false;
   const detachRace = cleanupFixture({
-    pulls: [closedPull],
+    pulls: [closedPull, { number: 43, state: "open", merged_at: null }],
     history: [],
     versions: detachVersions,
-    packageName: "dense-mem",
-    packageMode: "legacy",
     registry: {
-      image: "ghcr.io/markhuangai/dense-mem",
+      image: "ghcr.io/markhuangai/dense-mem-preview",
       scanVersions() {},
       head: async (ref) => {
         if (ref.endsWith(":test-42")) return sourceDigest;
@@ -1411,7 +1382,7 @@ test("delete HTTP 400 retains only when live inventory proves the version is the
       },
       detachTag: async () => {
         detachedCreated = true;
-        detachVersions[0] = { id: 1, digest: sourceDigest, tags: ["v2.9.0-rc.1"], children: [] };
+        detachVersions[0] = { id: 1, digest: sourceDigest, tags: ["test-43"], children: [] };
         detachVersions.push({ id: 2, digest: detachedDigest, tags: ["test-42"], children: [] });
         return detachedDigest;
       },
@@ -1422,12 +1393,12 @@ test("delete HTTP 400 retains only when live inventory proves the version is the
     throw badRequest;
   };
   await assert.rejects(
-    detachRace.run("workflow_run", {}, { CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" }),
-    /retained tag v2\.9\.0-rc\.1 no longer points to/,
+    detachRace.run("schedule"),
+    /retained tag test-43 no longer points to/,
   );
 });
 
-test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips when already eligible", async () => {
+test("lazy O(1) checkReleasedImage checks dense-mem releaseRegistry and skips when already eligible", async () => {
   const mergeSha = "a".repeat(40);
   const indexDigest = digest("i");
   const amd64Digest = digest("m");
@@ -1501,24 +1472,6 @@ test("lazy O(1) checkReleasedImage works for preview and legacy modes and skips 
   const [rogueRetained] = await roguePreviewTag.run("schedule");
   assert.equal(rogueRetained.status, "retained");
   assert.deepEqual(roguePreviewTag.deleted, []);
-
-  // Legacy mode: releaseRegistry defaults to registry (dense-mem), works even when skipProtectedConfig skipped release labels.
-  const legacyFixture = cleanupFixture({
-    pulls: [pull],
-    history: [mergeSha],
-    versions: [
-      { id: 1, digest: digest("p"), tags: ["test-42"], children: [] },
-      { id: 2, digest: indexDigest, tags: ["v2.9.0-rc.1"], imageRevision: null, children: [] },
-    ],
-    runs: [releaseRun(mergeSha, { conclusion: "failure" })],
-    tags: [{ name: "v2.9.0-rc.1", commit: { sha: mergeSha } }],
-    packageName: "dense-mem",
-    packageMode: "legacy",
-    registry: { ...makeReleaseRegistry(), scanVersions() {} },
-  });
-  const [legacyResult] = await legacyFixture.run("workflow_run", {}, { CLEANUP_MANUAL_SWEEP: "true", CLEANUP_PACKAGE_MODE: "legacy" });
-  assert.equal(legacyResult.status, "cleaned");
-  assert.equal(legacyResult.releasedImageTag, "v2.9.0-rc.1");
 
   // Mismatched platform revision, unlabeled normal platform child, or 404 retains the preview.
   for (const opts of [{ armRevision: "b".repeat(40) }, { armRevision: null }, { missing: true }]) {
@@ -1649,7 +1602,6 @@ test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, a
     GITHUB_RUN_ID: "9001",
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_STEP_SUMMARY: summaryPath,
-    CLEANUP_DRY_RUN: "false",
     CLEANUP_BATCH_LIMIT: "200",
   };
 
@@ -1658,11 +1610,12 @@ test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, a
   const ok = await execFileAsync(process.execPath, [cleanupScriptPath], { env: baseEnv });
   const okStderrLines = ok.stderr.trim().split("\n").filter((line) => line.startsWith("[pr-image-cleanup] "));
   const okEvents = okStderrLines.map((line) => JSON.parse(line.slice("[pr-image-cleanup] ".length)));
-  assert.ok(okEvents.some((e) => e.event === "run_start" && e.packageMode === "preview" && e.targetPackage === "dense-mem-preview"));
+  assert.ok(okEvents.some((e) => e.event === "run_start" && e.targetPackage === "dense-mem-preview" && e.packageMode === undefined && e.dryRun === undefined));
   assert.ok(okEvents.some((e) => e.event === "retry" && e.component === "github_api" && e.status === 503));
   assert.ok(okEvents.some((e) => e.event === "phase_complete" && e.phase === "initial_inventory" && e.packageAbsent === true));
   const okSummary = JSON.parse(ok.stdout);
-  assert.equal(okSummary.packageMode, "preview");
+  assert.equal(okSummary.packageMode, undefined);
+  assert.equal(okSummary.dryRun, undefined);
   assert.equal(okSummary.targetPackage, "dense-mem-preview");
   assert.equal(okSummary.releasePackage, "dense-mem");
   assert.equal(okSummary.packageAbsent, true);
@@ -1692,9 +1645,17 @@ test("CLI main() emits contracted stderr/stdout diagnostics on success, retry, a
     .map((line) => JSON.parse(line.slice("[pr-image-cleanup] ".length)));
   assert.ok(failEvents.some((e) => e.event === "run_failed" && e.status === 403 && e.phase === "initial_inventory"));
   const failSummary = JSON.parse(failure.stdout);
-  assert.equal(failSummary.packageMode, "preview");
+  assert.equal(failSummary.targetPackage, "dense-mem-preview");
   const failCombined = `${failure.stdout}\n${failure.stderr}\n${await readFile(summaryPath, "utf8")}`;
   assert.doesNotMatch(failCombined, new RegExp(tokenCanary));
   assert.doesNotMatch(failCombined, new RegExp(bodyCanary));
   assert.doesNotMatch(failCombined, /Bearer\s+|Basic\s+/);
+
+  // 3. Retired cleanup environment flags fail closed in main() before any API request.
+  versionRequests = 0;
+  await assert.rejects(
+    execFileAsync(process.execPath, [cleanupScriptPath], { env: { ...baseEnv, CLEANUP_DRY_RUN: "true" } }),
+    (error) => error.code !== 0 && /retired cleanup environment variables are not supported: CLEANUP_DRY_RUN/.test(error.stderr),
+  );
+  assert.equal(versionRequests, 0);
 });

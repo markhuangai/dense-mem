@@ -133,7 +133,7 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
   return { eligible: false, reason: "the release workflow has no complete publication decision" };
 }
 
-function cleanupEligibility({ pull, release, releasedImage = false, supersedingPull = null, allowLegacy = false }) {
+function cleanupEligibility({ pull, release, releasedImage = false, supersedingPull = null }) {
   if (!pull || String(pull.state).toLowerCase() !== "closed") {
     return { eligible: false, reason: "the pull request is not closed" };
   }
@@ -155,43 +155,16 @@ function cleanupEligibility({ pull, release, releasedImage = false, supersedingP
   if (supersedingPull) {
     return { eligible: true, reason: "superseded by a later pull request merged into main" };
   }
-  if (!release && allowLegacy) {
-    return { eligible: true, reason: "explicit legacy cleanup override" };
-  }
   return outcome;
-}
-
-function hasReleasedImage(versions, mergeCommitSha) {
-  return (versions || []).some((version) =>
-    version.imageRevision === mergeCommitSha &&
-    (version.tags || []).some((tag) => PRERELEASE_TAG_PATTERN.test(tag)),
-  );
-}
-
-function matchingReleasedImageTag(versions, mergeCommitSha) {
-  for (const version of versions || []) {
-    if (version.imageRevision !== mergeCommitSha) continue;
-    const tag = (version.tags || []).find((candidate) => PRERELEASE_TAG_PATTERN.test(candidate));
-    if (tag) return tag;
-  }
-  return null;
 }
 
 async function checkReleasedImage({
   api,
   releaseRegistry,
-  versions = [],
   mergeCommitSha,
-  inventoryIsReleasePackage = false,
 }) {
   if (!COMMIT_SHA.test(mergeCommitSha || "")) {
     return { releasedImage: false, releasedImageTag: null };
-  }
-  if (inventoryIsReleasePackage) {
-    const inventoryTag = matchingReleasedImageTag(versions, mergeCommitSha);
-    if (inventoryTag) {
-      return { releasedImage: true, releasedImageTag: inventoryTag };
-    }
   }
   if (!releaseRegistry || typeof api?.tags !== "function") {
     return { releasedImage: false, releasedImageTag: null };
@@ -872,18 +845,6 @@ function isManualRequest(environment) {
     (environment.GITHUB_EVENT_NAME === "workflow_run" && environment.CLEANUP_MANUAL_SWEEP === "true");
 }
 
-function resolvePackageMode(environment = process.env) {
-  const raw = environment.CLEANUP_PACKAGE_MODE ?? "";
-  if (raw === "") return "preview";
-  if (raw !== "preview" && raw !== "legacy") {
-    throw new Error("CLEANUP_PACKAGE_MODE must be preview or legacy");
-  }
-  if (raw === "legacy" && !isManualRequest(environment)) {
-    throw new Error("legacy package cleanup requires a manual cleanup request");
-  }
-  return raw;
-}
-
 async function inventoryTargets(api, versions, mergedClose = null) {
   const numbers = new Set();
   if (mergedClose) numbers.add(mergedClose.number);
@@ -1008,7 +969,7 @@ async function blockingActivity(api, target) {
   }
 }
 
-async function readVersions(api, registry, packageName, { skipProtectedConfig = false, allowInitialNotFound = false } = {}) {
+async function readVersions(api, registry, packageName, { allowInitialNotFound = false } = {}) {
   let rawVersions;
   try {
     rawVersions = await api.versions(packageName);
@@ -1019,7 +980,7 @@ async function readVersions(api, registry, packageName, { skipProtectedConfig = 
     throw error;
   }
   const versions = rawVersions.map(normalizeVersion);
-  await registry.scanVersions(versions, versions, { skipProtectedConfig });
+  await registry.scanVersions(versions, versions);
   return { packageAbsent: false, versions };
 }
 
@@ -1070,7 +1031,7 @@ async function deleteVersion(api, packageName, action, completed) {
   }
 }
 
-async function executePlan({ api, registry, packageName, versions, result, skipProtectedConfig = false }) {
+async function executePlan({ api, registry, packageName, versions, result }) {
   for (const action of result.actions.filter(({ type }) => type === "detach")) {
     const version = versions.find(({ id }) => id === action.versionId);
     const retainedTags = version.tags.filter((tag) => !action.tags.includes(tag));
@@ -1080,7 +1041,7 @@ async function executePlan({ api, registry, packageName, versions, result, skipP
         throw new Error(`cleanup tag ${tag} changed before detaching`);
       }
       const detachedDigest = await registry.detachTag(action.digest, tag, `${result.pr}-${Date.now()}`);
-      const { versions: refreshed } = await readVersions(api, registry, packageName, { skipProtectedConfig });
+      const { versions: refreshed } = await readVersions(api, registry, packageName);
       const detachedPlan = buildDetachedDeletionPlan({ versions: refreshed, detachedDigest, selectedTags: [tag] });
       if (detachedPlan.blocked.length > 0) {
         throw new Error(`detached manifest graph is unsafe to delete: ${JSON.stringify(detachedPlan.blocked)}`);
@@ -1122,26 +1083,34 @@ async function evaluateEligibility({
   api,
   releaseRegistry,
   target,
-  versions,
-  allowLegacy,
-  inventoryIsReleasePackage = false,
 }) {
-  const preliminary = cleanupEligibility({ ...target, allowLegacy, releasedImage: false });
+  const preliminary = cleanupEligibility({ ...target, releasedImage: false });
   if (preliminary.eligible || !target.pull?.merged_at) {
     return { eligibility: preliminary, releasedImage: false, releasedImageTag: null };
   }
   const checked = await checkReleasedImage({
     api,
     releaseRegistry,
-    versions,
     mergeCommitSha: target.pull.merge_commit_sha,
-    inventoryIsReleasePackage,
   });
   return {
-    eligibility: cleanupEligibility({ ...target, allowLegacy, releasedImage: checked.releasedImage }),
+    eligibility: cleanupEligibility({ ...target, releasedImage: checked.releasedImage }),
     releasedImage: checked.releasedImage,
     releasedImageTag: checked.releasedImageTag,
   };
+}
+
+const RETIRED_CLEANUP_ENV_VARS = [
+  "CLEANUP_DRY_RUN",
+  "CLEANUP_ALLOW_LEGACY",
+  "CLEANUP_PACKAGE_MODE",
+];
+
+function assertNoRetiredCleanupEnv(environment = process.env) {
+  const present = RETIRED_CLEANUP_ENV_VARS.filter((name) => Object.hasOwn(environment || {}, name));
+  if (present.length > 0) {
+    throw new Error(`retired cleanup environment variables are not supported: ${present.join(", ")}`);
+  }
 }
 
 async function cleanupImages({
@@ -1149,22 +1118,17 @@ async function cleanupImages({
   registry,
   releaseRegistry = null,
   packageName,
-  packageMode = null,
   event = {},
   environment = process.env,
   summaries = [],
   logger = null,
   state = null,
 }) {
+  assertNoRetiredCleanupEnv(environment);
   const emit = typeof logger === "function" ? logger : () => {};
-  const resolvedMode = packageMode || resolvePackageMode(environment);
-  const dryRun = environment.CLEANUP_DRY_RUN === "true";
   const manual = isManualRequest(environment);
-  const allowLegacy = manual && environment.CLEANUP_ALLOW_LEGACY === "true" && Boolean(environment.CLEANUP_PR_NUMBER);
   const maxActions = Number(environment.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT);
   if (!Number.isSafeInteger(maxActions) || maxActions < 1) throw new Error("CLEANUP_BATCH_LIMIT must be a positive integer");
-  const skipProtectedConfig = resolvedMode === "legacy";
-  const effectiveReleaseRegistry = releaseRegistry || (resolvedMode === "legacy" ? registry : null);
 
   const timingsMs = { total: 0, initialInventory: 0, resolveTargets: 0, quiescenceWait: 0, execution: 0 };
   const finalVersionRetentions = [];
@@ -1173,7 +1137,6 @@ async function cleanupImages({
     if (state && typeof state === "object") Object.assign(state, patch);
   };
   recordState({
-    packageMode: resolvedMode,
     targetPackage: packageName,
     packageAbsent: false,
     timingsMs,
@@ -1224,11 +1187,8 @@ async function cleanupImages({
     const single = targets[0];
     const initialEval = await evaluateEligibility({
       api,
-      releaseRegistry: effectiveReleaseRegistry,
+      releaseRegistry,
       target: single,
-      versions: [],
-      allowLegacy,
-      inventoryIsReleasePackage: resolvedMode === "legacy",
     });
     if (!initialEval.eligibility.eligible) {
       const result = {
@@ -1240,7 +1200,7 @@ async function cleanupImages({
       timingsMs.total = Math.round(performance.now() - runStarted);
       return summaries;
     }
-    if (!dryRun && scoped && single.pull?.state === "closed") {
+    if (scoped && single.pull?.state === "closed") {
       recordState({ currentPhase: "quiescence_wait" });
       const quiesceStarted = performance.now();
       const quiescence = await waitForPreviewQuiescence(api, [single.number]);
@@ -1257,7 +1217,7 @@ async function cleanupImages({
     }
     recordState({ currentPhase: "initial_inventory" });
     const invStarted = performance.now();
-    const read = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: true });
+    const read = await readVersions(api, registry, packageName, { allowInitialNotFound: true });
     timingsMs.initialInventory = Math.round(performance.now() - invStarted);
     emit("INFO", "phase_complete", {
       phase: "initial_inventory",
@@ -1277,7 +1237,7 @@ async function cleanupImages({
   } else {
     recordState({ currentPhase: "initial_inventory" });
     const invStarted = performance.now();
-    const read = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: true });
+    const read = await readVersions(api, registry, packageName, { allowInitialNotFound: true });
     timingsMs.initialInventory = Math.round(performance.now() - invStarted);
     emit("INFO", "phase_complete", {
       phase: "initial_inventory",
@@ -1308,7 +1268,7 @@ async function cleanupImages({
       waited: false,
     });
     scoped = targets.length === 1 && environment.GITHUB_EVENT_NAME !== "schedule" && !manual;
-    if (!dryRun && scoped && targets[0].pull?.state === "closed") {
+    if (scoped && targets[0].pull?.state === "closed") {
       recordState({ currentPhase: "quiescence_wait" });
       const quiesceStarted = performance.now();
       const quiescence = await waitForPreviewQuiescence(api, [targets[0].number]);
@@ -1322,7 +1282,7 @@ async function cleanupImages({
         polls: quiescence.polls,
         waited: quiescence.waited,
       });
-      ({ versions } = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: false }));
+      ({ versions } = await readVersions(api, registry, packageName, { allowInitialNotFound: false }));
     }
   }
 
@@ -1333,11 +1293,8 @@ async function cleanupImages({
   for (const target of targets) {
     const evaluated = await evaluateEligibility({
       api,
-      releaseRegistry: effectiveReleaseRegistry,
+      releaseRegistry,
       target,
-      versions,
-      allowLegacy,
-      inventoryIsReleasePackage: resolvedMode === "legacy",
     });
     const plan = evaluated.eligibility.eligible
       ? buildDeletionPlan({ versions, targetPr: target.number, maxActions, retainFinalVersion: true })
@@ -1389,7 +1346,7 @@ async function cleanupImages({
           remainingPackageVersions: versions.length,
         });
       } else {
-        Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+        Object.assign(result, { status: "cleaned", completed: [] });
       }
       continue;
     }
@@ -1398,20 +1355,16 @@ async function cleanupImages({
       let currentTarget = target;
       let currentVersions = versions;
       let currentPlan = plan;
-      if (!dryRun && plan.cost <= remaining) {
-        ({ versions: currentVersions } = await readVersions(api, registry, packageName, { skipProtectedConfig, allowInitialNotFound: false }));
+      if (plan.cost <= remaining) {
+        ({ versions: currentVersions } = await readVersions(api, registry, packageName, { allowInitialNotFound: false }));
         currentTarget = await refreshTarget(api, target);
         const refreshedEval = await evaluateEligibility({
           api,
-          releaseRegistry: effectiveReleaseRegistry,
+          releaseRegistry,
           target: currentTarget,
-          versions: currentVersions,
-          allowLegacy,
-          inventoryIsReleasePackage: resolvedMode === "legacy",
         });
         const currentEligibility = validateCleanupState({
           ...currentTarget,
-          allowLegacy,
           releasedImage: refreshedEval.releasedImage,
         });
         currentPlan = buildDeletionPlan({ versions: currentVersions, targetPr: target.number, maxActions, retainFinalVersion: true });
@@ -1451,7 +1404,7 @@ async function cleanupImages({
             remainingPackageVersions: currentVersions.length,
           });
         } else {
-          Object.assign(result, { status: dryRun ? "dry_run" : "cleaned", completed: [] });
+          Object.assign(result, { status: "cleaned", completed: [] });
         }
         continue;
       }
@@ -1460,32 +1413,27 @@ async function cleanupImages({
         Object.assign(result, { status: "deferred", ...activity });
         continue;
       }
-      if (!dryRun) {
-        result.completed = [];
-        const raceRetained = await executePlan({
-          api,
-          registry,
-          packageName,
-          versions: currentVersions,
-          result,
-          skipProtectedConfig,
+      result.completed = [];
+      const raceRetained = await executePlan({
+        api,
+        registry,
+        packageName,
+        versions: currentVersions,
+        result,
+      });
+      const retained = raceRetained?.retainedFinalVersion || currentPlan.retainedFinalVersion || null;
+      if (retained) {
+        result.retainedFinalVersion = retained;
+        result.status = result.completed.length > 0 ? "partially_cleaned" : "retained";
+        result.reason = "final package version retained";
+        recordRetention({
+          pr: target.number,
+          retainedFinalVersion: retained,
+          trigger: raceRetained ? raceRetained.trigger : "proactive_plan",
+          remainingPackageVersions: raceRetained ? raceRetained.remainingPackageVersions : 1,
         });
-        const retained = raceRetained?.retainedFinalVersion || currentPlan.retainedFinalVersion || null;
-        if (retained) {
-          result.retainedFinalVersion = retained;
-          result.status = result.completed.length > 0 ? "partially_cleaned" : "retained";
-          result.reason = "final package version retained";
-          recordRetention({
-            pr: target.number,
-            retainedFinalVersion: retained,
-            trigger: raceRetained ? raceRetained.trigger : "proactive_plan",
-            remainingPackageVersions: raceRetained ? raceRetained.remainingPackageVersions : 1,
-          });
-        } else {
-          result.status = "cleaned";
-        }
       } else {
-        result.status = "dry_run";
+        result.status = "cleaned";
       }
       remaining -= currentPlan.cost;
     } catch (error) {
@@ -1517,6 +1465,7 @@ function outputSummary(summary) {
 }
 
 async function main() {
+  assertNoRetiredCleanupEnv(process.env);
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   const releasePackageName = repository?.split("/")[1]?.toLowerCase();
@@ -1524,19 +1473,15 @@ async function main() {
     throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN, and a repository package are required");
   }
   const logger = createLogger();
-  const packageMode = resolvePackageMode(process.env);
-  const targetPackageName = packageMode === "legacy" ? releasePackageName : `${releasePackageName}-preview`;
-  const targetImage = packageMode === "legacy" ? productionImageName(repository) : previewImageName(repository);
+  const targetPackageName = `${releasePackageName}-preview`;
+  const targetImage = previewImageName(repository);
   const releaseImage = productionImageName(repository);
   const username = process.env.GITHUB_ACTOR || "";
   const api = new GitHubApi({ apiUrl: process.env.GITHUB_API_URL || "https://api.github.com", token, repository, logger });
   const registry = new RegistryClient({ image: targetImage, username, token, logger });
-  const releaseRegistry = packageMode === "legacy"
-    ? registry
-    : new RegistryClient({ image: releaseImage, username, token, logger });
+  const releaseRegistry = new RegistryClient({ image: releaseImage, username, token, logger });
   const summaries = [];
   const state = {
-    packageMode,
     targetPackage: targetPackageName,
     releasePackage: releasePackageName,
     packageAbsent: false,
@@ -1548,10 +1493,8 @@ async function main() {
     eventName: process.env.GITHUB_EVENT_NAME || "",
     runId: process.env.GITHUB_RUN_ID || "",
     runAttempt: process.env.GITHUB_RUN_ATTEMPT || "",
-    packageMode,
     targetPackage: targetPackageName,
     releasePackage: releasePackageName,
-    dryRun: process.env.CLEANUP_DRY_RUN === "true",
     batchLimit: Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT),
     targetPr: process.env.CLEANUP_PR_NUMBER ? Number(process.env.CLEANUP_PR_NUMBER) : null,
   });
@@ -1561,7 +1504,6 @@ async function main() {
       registry,
       releaseRegistry,
       packageName: targetPackageName,
-      packageMode,
       event: eventPayload(),
       summaries,
       logger,
@@ -1578,18 +1520,14 @@ async function main() {
     throw error;
   } finally {
     const ociDiagnostics = { ...registry.diagnostics };
-    if (releaseRegistry !== registry) {
-      for (const [key, value] of Object.entries(releaseRegistry.diagnostics)) {
-        ociDiagnostics[key] = (ociDiagnostics[key] || 0) + value;
-      }
+    for (const [key, value] of Object.entries(releaseRegistry.diagnostics)) {
+      ociDiagnostics[key] = (ociDiagnostics[key] || 0) + value;
     }
     outputSummary({
       event: process.env.GITHUB_EVENT_NAME,
       runId: process.env.GITHUB_RUN_ID,
       runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      dryRun: process.env.CLEANUP_DRY_RUN === "true",
       batchLimit: Number(process.env.CLEANUP_BATCH_LIMIT || DEFAULT_BATCH_LIMIT),
-      packageMode: state.packageMode,
       targetPackage: state.targetPackage,
       releasePackage: state.releasePackage,
       packageAbsent: state.packageAbsent,
@@ -1618,13 +1556,13 @@ module.exports = {
   buildDeletionPlan,
   buildDetachedDeletionPlan,
   aggregateBatch,
+  assertNoRetiredCleanupEnv,
   assertPlanUnchanged,
   checkReleasedImage,
   cleanupEligibility,
   cleanupImages,
   createLogger,
   GitHubApi,
-  hasReleasedImage,
   isTestTag,
   labelsPreviewPr,
   mapWithConcurrency,
@@ -1633,7 +1571,6 @@ module.exports = {
   releaseForPull,
   releaseOutcome,
   releaseTargetSha,
-  resolvePackageMode,
   resolveTargets,
   selectedTestTags,
   testPrFromTag,
