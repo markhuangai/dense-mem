@@ -331,7 +331,7 @@ func TestRememberPartitionPostgres(t *testing.T) {
 // 20261129020002: each submitted item is reconstructed once at commit, and
 // every adverse partition layout is still rejected.
 func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, 20261129020002)
 	t.Cleanup(cleanup)
 	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	service := remember.NewService(remember.Dependencies{Synchronous: remember.NewSynchronousProcessor(remember.ProcessorDependencies{

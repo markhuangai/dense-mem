@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi, type OAuthStatus, type SSOConfig } from "../api";
-import { jsonResponse } from "../App.test-helpers";
+import { jsonResponse, operationLogConfigSnapshot } from "../App.test-helpers";
 import { ConfigPanel } from "./ConfigPanel";
 
 const ssoConfig: SSOConfig = {
@@ -103,4 +103,10 @@ describe("SSO runtime OAuth status", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("MCP OAuth status unavailable: Status backend failed");
     expect(screen.getByRole("button", { name: "Save config" })).toBeEnabled();
   });
+});
+
+it("shows the effective storage threshold from control settings", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: operationLogConfigSnapshot })));
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="operation-logs" />);
+  expect(await screen.findByLabelText("Storage threshold (MiB)")).toHaveValue(1024);
 });

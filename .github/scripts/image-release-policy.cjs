@@ -4,6 +4,25 @@ const PREVIEW_LABEL = "deploy-test-image";
 const POLICY_STATUS_CONTEXT = "PR test image policy";
 const TRUSTED_LABEL_PERMISSIONS = new Set(["admin"]);
 const PRODUCTION_E2E_ACTOR = "Z-M-Huang";
+const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const PREVIEW_TAG_PATTERN = /^test-[1-9][0-9]*$/;
+const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+function isPreviewTag(tag) {
+  return typeof tag === "string" && PREVIEW_TAG_PATTERN.test(tag);
+}
+
+function productionImageName(repository) {
+  if (typeof repository !== "string" || repository.trim() !== repository || !REPOSITORY_PATTERN.test(repository)) {
+    throw new Error("the image repository is invalid");
+  }
+  return `ghcr.io/${repository.toLowerCase()}`;
+}
+
+function previewImageName(repository) {
+  return `${productionImageName(repository)}-preview`;
+}
 
 function formatPreviewReceipt(receipt, targetUrl) {
   if (receipt.version !== 1 || !Number.isSafeInteger(receipt.pr_number) || receipt.pr_number < 1 ||
@@ -25,10 +44,15 @@ function selectPreviewReceipt({ comments, pull, status, repository }) {
     let receipt;
     try { receipt = JSON.parse(marker[1]); } catch { continue; }
     if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) continue;
+    const imageDecision = validatePinnedProductionImageReference(receipt.image, repository);
     if (receipt.version !== 1 || receipt.pr_number !== pull.number || receipt.source_sha !== pull.head.sha ||
         String(receipt.run_id) !== status.runId || String(receipt.run_attempt) !== status.runAttempt ||
-        !/^[0-9a-f]{40}$/.test(receipt.trusted_revision || "") ||
-        !validatePinnedProductionImageReference(receipt.image, repository).valid) continue;
+        !/^[0-9a-f]{40}$/.test(receipt.trusted_revision || "") || !imageDecision.valid) continue;
+    const suffix = receipt.image.slice(imageDecision.repository.length);
+    if (suffix.startsWith(":")) {
+      const tag = suffix.slice(1, suffix.indexOf("@"));
+      if (tag !== `test-${pull.number}`) continue;
+    }
     if (String(comment.body).trim() !== formatPreviewReceipt(receipt, status.targetUrl)) continue;
     matches.push(receipt);
   }
@@ -45,27 +69,31 @@ function hasLabel(labels, name) {
 }
 
 function validateProductionImageReference(image, repository) {
-  if (typeof repository !== "string" || repository.trim() !== repository || repository.length === 0) {
+  if (typeof repository !== "string" || repository.trim() !== repository || !REPOSITORY_PATTERN.test(repository)) {
     return { valid: false, reason: "the image repository is invalid" };
   }
-  const expected = `ghcr.io/${repository.toLowerCase()}`;
+  const production = `ghcr.io/${repository.toLowerCase()}`;
+  const preview = `${production}-preview`;
   if (typeof image !== "string" || image.trim() !== image || image.length === 0) {
     return { valid: false, reason: "the image reference is empty or contains whitespace" };
   }
-  if (!image.startsWith(`${expected}:`) && !image.startsWith(`${expected}@`)) {
+  const isPreview = image.startsWith(`${preview}:`) || image.startsWith(`${preview}@`);
+  const isProduction = image.startsWith(`${production}:`) || image.startsWith(`${production}@`);
+  if (!isPreview && !isProduction) {
     return { valid: false, reason: "the image is outside the Dense-Mem GHCR repository" };
   }
+  const expected = isPreview ? preview : production;
   if (image.startsWith(`${expected}:`)) {
     const taggedReference = image.slice(expected.length + 1);
     const at = taggedReference.indexOf("@");
     const tag = at === -1 ? taggedReference : taggedReference.slice(0, at);
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tag)) {
+    if (!(isPreview ? PREVIEW_TAG_PATTERN : TAG_PATTERN).test(tag)) {
       return { valid: false, reason: "the image tag is invalid" };
     }
-    if (at !== -1 && !/^sha256:[0-9a-f]{64}$/.test(taggedReference.slice(at + 1))) {
+    if (at !== -1 && !DIGEST_PATTERN.test(taggedReference.slice(at + 1))) {
       return { valid: false, reason: "the image digest is invalid" };
     }
-  } else if (image.startsWith(`${expected}@`) && !/^sha256:[0-9a-f]{64}$/.test(image.slice(expected.length + 1))) {
+  } else if (image.startsWith(`${expected}@`) && !DIGEST_PATTERN.test(image.slice(expected.length + 1))) {
     return { valid: false, reason: "the image digest is invalid" };
   }
   return { valid: true, repository: expected, reference: image };
@@ -524,6 +552,9 @@ module.exports = {
 	selectPreviewReceipt,
   POLICY_STATUS_CONTEXT,
   PREVIEW_LABEL,
+  isPreviewTag,
+  previewImageName,
+  productionImageName,
   compareContainsMain,
   decideAutomaticPreview,
   decideLabelApproval,

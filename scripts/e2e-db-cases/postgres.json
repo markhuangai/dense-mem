@@ -1015,6 +1015,41 @@
       "run": "^TestActiveSemanticSpaceGenerationSemiJoinMatchesLegacy$",
       "phase": "precheck",
       "source": "internal/storage/postgres/space_generation_predicate_integration_test.go"
+    },
+    {
+      "id": "postgres/TestOperationLogPartitionMigrationFreshInstall",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOperationLogPartitionMigrationFreshInstall$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/operation_log_partition_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskReclaim",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskReclaim$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/operation_log_partition_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestOperationLogPartitionMigrationRecentDayCanCrossBudget",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOperationLogPartitionMigrationRecentDayCanCrossBudget$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/operation_log_partition_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety",
+      "package": "./internal/storage/postgres",
+      "run": "^TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/operation_log_partition_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestMigratorHasPending",
+      "package": "./internal/storage/postgres",
+      "run": "^TestMigratorHasPending$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/migrator_has_pending_integration_test.go"
     }
   ]
 }

@@ -569,7 +569,7 @@ describe("App", () => {
 
     const { unmount } = render(<App />);
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Remember history" }));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("section")).toBe("teams");
     expect(new URLSearchParams(window.location.search).get("remember_view")).toBe("attempts");
@@ -698,16 +698,22 @@ describe("App", () => {
     const retention = screen.getByLabelText("Retention days");
     await userEvent.clear(retention);
     await userEvent.type(retention, "45");
+    const threshold = screen.getByLabelText("Storage threshold (MiB)");
+    expect(threshold).toHaveAttribute("min", "16");
+    expect(threshold).toHaveAttribute("max", "1048576");
+    await userEvent.clear(threshold);
+    await userEvent.type(threshold, "512");
     await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/config/operation-logs"),
-        expect.objectContaining({
-          method: "PATCH",
-          body: expect.stringContaining(`"OPERATION_LOG_RETENTION_DAYS"`),
-        }),
+      const request = fetchMock.mock.calls.find(([url, init]) =>
+        String(url).endsWith("/config/operation-logs") && init?.method === "PATCH",
       );
+      expect(request).toBeDefined();
+      expect(JSON.parse(String(request?.[1]?.body)).items).toEqual(expect.arrayContaining([
+        { key: "OPERATION_LOG_RETENTION_DAYS", value: "45" },
+        { key: "OPERATION_LOG_MAX_MIB", value: "512" },
+      ]));
     });
   });
 

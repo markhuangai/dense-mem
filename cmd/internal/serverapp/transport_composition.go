@@ -102,6 +102,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		streamLifecycle,
 		deps.appConfig,
 	)
+	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
 	if deps.telemetry.Exports != nil {
 		mcpHandler.SetOperationObserver(deps.telemetry.Exports)
 	}
