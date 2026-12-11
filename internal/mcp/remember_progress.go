@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/observability"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -71,7 +72,7 @@ func (s *Server) withSDKRememberProgress(ctx context.Context, name string, req *
 		reason = "not_a_request"
 	}
 	if s.logger != nil {
-		s.logger.LogAttrs(ctx, slog.LevelDebug, "mcp_progress_eligibility",
+		s.logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "mcp_progress_eligibility",
 			slog.String("tool", name), slog.String("reason", reason), slog.String("protocol_version", transport.protocol),
 			slog.Bool("sse", transport.sse))
 	}
@@ -246,7 +247,7 @@ func (p *sdkRememberProgress) emitUpdate(ctx context.Context, update requestctx.
 	}
 	logger := p.server.logger
 	if logger != nil {
-		logger.LogAttrs(ctx, slog.LevelDebug, "mcp_progress_sending", attrs...)
+		logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "mcp_progress_sending", attrs...)
 	}
 	started := time.Now()
 	writeCtx, cancel := context.WithTimeout(ctx, rememberProgressWriteBudget)
@@ -273,6 +274,6 @@ func (p *sdkRememberProgress) emitUpdate(ctx context.Context, update requestctx.
 		return
 	}
 	if logger != nil {
-		logger.LogAttrs(ctx, slog.LevelDebug, "mcp_progress_delivered", attrs...)
+		logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "mcp_progress_delivered", attrs...)
 	}
 }

@@ -18,7 +18,8 @@ import (
 
 const DefaultAppConfigCacheCheckInterval = 5 * time.Second
 const DefaultAppTimezone = "Local"
-const DefaultOperationLogRetentionDays = 30
+const DefaultOperationLogRetentionDays = domain.DefaultOperationLogRetentionDays
+const DefaultOperationLogMaxMiB = domain.DefaultOperationLogMaxMiB
 const DefaultRecallFeedbackRetentionDays = 30
 
 const (
@@ -412,10 +413,12 @@ func operationLogRuntimeConfigFromEntries(entries map[string]domain.AppConfigEnt
 		return domain.OperationLogConfigSettings{}, err
 	}
 	retentionDays, retentionEffective := operationLogConfigInt(normalized[domain.AppConfigOperationLogRetentionDays], DefaultOperationLogRetentionDays)
-	runtime := domain.OperationLogRuntimeConfig{RetentionDays: retentionDays}
+	maxMiB, maxEffective := operationLogConfigInt(normalized[domain.AppConfigOperationLogMaxMiB], DefaultOperationLogMaxMiB)
+	runtime := domain.OperationLogRuntimeConfig{RetentionDays: retentionDays, MaxMiB: maxMiB}
 	updateTime := entries[domain.AppConfigUpdateTimeKey].Value
 	items := []domain.OperationLogConfigItem{
 		operationLogConfigItem(entries, domain.AppConfigOperationLogRetentionDays, retentionEffective),
+		operationLogConfigItem(entries, domain.AppConfigOperationLogMaxMiB, maxEffective),
 	}
 	return domain.OperationLogConfigSettings{UpdateTime: updateTime, Items: items, Effective: runtime}, nil
 }
@@ -434,18 +437,18 @@ func normalizeOperationLogConfigValues(values map[string]string) (map[string]str
 			return nil, fmt.Errorf("%w: unknown key %s", ErrInvalidAppConfig, key)
 		}
 		trimmed := strings.TrimSpace(value)
-		switch key {
-		case domain.AppConfigOperationLogRetentionDays:
-			if trimmed == "" {
-				trimmed = strconv.Itoa(DefaultOperationLogRetentionDays)
+		if trimmed == "" {
+			fallback := DefaultOperationLogRetentionDays
+			if key == domain.AppConfigOperationLogMaxMiB {
+				fallback = DefaultOperationLogMaxMiB
 			}
-			parsed, err := strconv.Atoi(trimmed)
-			if err != nil || parsed < 1 || parsed > 365 {
-				return nil, fmt.Errorf("%w: OPERATION_LOG_RETENTION_DAYS must be between 1 and 365", ErrInvalidAppConfig)
-			}
-			trimmed = strconv.Itoa(parsed)
+			trimmed = strconv.Itoa(fallback)
 		}
-		normalized[key] = trimmed
+		parsed, err := domain.ParseOperationLogSetting(key, trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAppConfig, err)
+		}
+		normalized[key] = strconv.Itoa(parsed)
 	}
 	return normalized, nil
 }
@@ -558,6 +561,7 @@ func editableGeneralConfigKeys() []string {
 func editableOperationLogConfigKeys() []string {
 	return []string{
 		domain.AppConfigOperationLogRetentionDays,
+		domain.AppConfigOperationLogMaxMiB,
 	}
 }
 

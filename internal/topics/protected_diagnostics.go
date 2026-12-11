@@ -227,12 +227,23 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 				}
 				return protected, nil
 			}
+			var sinkErr error
 			write := func(event string, attrs map[string]any, chunk *observability.DiagnosticBodyChunk) error {
 				protected, err := record(attrs, chunk)
 				if err != nil {
 					return err
 				}
-				return sink.WriteLog(ctx, observability.LogRecord{Timestamp: time.Now().UTC(), Severity: "DEBUG", Message: event, TeamID: claim.TeamID, Attrs: protected, Contextual: true})
+				if logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
+					fields := []slog.Attr{slog.String("team_id", claim.TeamID)}
+					for key, value := range protected {
+						fields = append(fields, slog.Any(key, value))
+					}
+					logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, event, fields...)
+				}
+				if sinkErr == nil {
+					sinkErr = sink.WriteLog(ctx, observability.LogRecord{Timestamp: time.Now().UTC(), Severity: "DEBUG", Message: event, TeamID: claim.TeamID, Attrs: protected, Contextual: true})
+				}
+				return nil
 			}
 			records := 0
 			for index, exchange := range exchanges {
@@ -284,17 +295,12 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 					if err := write("topic_freshness_payload", map[string]any{"check": result.FreshnessRejection.Check}, &chunk); err != nil {
 						return err
 					}
-					if logger != nil {
-						logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "topic_freshness_payload",
-							slog.String("team_id", claim.TeamID), slog.String("run_id", claim.RunID), slog.String("batch_id", claim.ID),
-							slog.String("assessment_id", result.AssessmentID), slog.Any("payload_chunk", chunk))
-					}
 				}
 				summary := *result.FreshnessRejection
 				summary.ExpectedContext, summary.ObservedContext, summary.Dependencies = nil, nil, nil
 				manifest["freshness_rejection"], manifest["freshness_record_count"] = summary, len(chunks)
 			}
-			return write("topic_failure_capture", manifest, nil)
+			return errors.Join(write("topic_failure_capture", manifest, nil), sinkErr)
 		},
 	}
 }

@@ -4,9 +4,14 @@ import imagePolicy from "./image-release-policy.cjs";
 export function manualEvaluationRequest({ image, mode = "live", repository, ref, runAttempt, actorPermission, triggeringPermission }) {
   if (ref !== "refs/heads/main" || Number(runAttempt) !== 1) throw new Error("Manual evaluation requires a fresh workflow dispatch from main");
   if (actorPermission !== "admin" || triggeringPermission !== "admin") throw new Error("Manual evaluation requires initiating and triggering repository admins");
-  const reference = typeof image === "string" && typeof repository === "string" && !image.includes("/")
-    ? `ghcr.io/${repository.toLowerCase()}:${image}`
-    : image;
+  let reference = image;
+  if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
+    const tag = image.includes("@") ? image.slice(0, image.indexOf("@")) : image;
+    const repoName = imagePolicy.isPreviewTag(tag)
+      ? imagePolicy.previewImageName(repository)
+      : imagePolicy.productionImageName(repository);
+    reference = image.startsWith("@") ? `${repoName}${image}` : `${repoName}:${image}`;
+  }
   const decision = imagePolicy.validateProductionImageReference(reference, repository);
   if (!decision.valid) throw new Error(decision.reason);
   if (!["fixtures", "live"].includes(mode)) throw new Error("Invalid evaluation mode");

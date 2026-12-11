@@ -1,6 +1,11 @@
 package domain
 
-import "time"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
 
 const (
 	AppConfigUpdateTimeKey = "update_time"
@@ -18,6 +23,11 @@ const (
 	AppConfigMCPPublicBaseURL              = "MCP_PUBLIC_BASE_URL"
 
 	AppConfigOperationLogRetentionDays  = "OPERATION_LOG_RETENTION_DAYS"
+	AppConfigOperationLogMaxMiB         = "OPERATION_LOG_MAX_MIB"
+	DefaultOperationLogRetentionDays    = 30
+	DefaultOperationLogMaxMiB           = 1024
+	MinOperationLogMaxMiB               = 16
+	MaxOperationLogMaxMiB               = 1048576
 	AppConfigPrivateMemoryRetentionDays = "PRIVATE_MEMORY_RETENTION_DAYS"
 
 	AppConfigRecallFeedbackEnabled       = "RECALL_FEEDBACK_ENABLED"
@@ -87,6 +97,23 @@ type OperationLogConfigItem struct {
 // OperationLogRuntimeConfig is the effective operation log runtime config.
 type OperationLogRuntimeConfig struct {
 	RetentionDays int `json:"retention_days"`
+	MaxMiB        int `json:"max_mib"`
+}
+
+func (cfg OperationLogRuntimeConfig) MaxBytes() int64 {
+	return int64(cfg.MaxMiB) << 20
+}
+
+func ParseOperationLogSetting(key, value string) (int, error) {
+	minValue, maxValue := 1, 365
+	if key == AppConfigOperationLogMaxMiB {
+		minValue, maxValue = MinOperationLogMaxMiB, MaxOperationLogMaxMiB
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || number < minValue || number > maxValue {
+		return 0, fmt.Errorf("%s must be between %d and %d", key, minValue, maxValue)
+	}
+	return number, nil
 }
 
 type PrivateMemoryConfigSettings struct {

@@ -162,6 +162,18 @@ func explainOperationLogFilter(t *testing.T, ctx context.Context, db *sql.DB, fi
 	require.NoError(t, tx.QueryRowContext(ctx, explain).Scan(&raw))
 	var documents []map[string]any
 	require.NoError(t, json.Unmarshal(raw, &documents))
+	rows, err := tx.QueryContext(ctx, `SELECT child.relname, parent.relname FROM pg_inherits
+		JOIN pg_class child ON child.oid=inhrelid JOIN pg_class parent ON parent.oid=inhparent
+		WHERE parent.relkind='I'`)
+	require.NoError(t, err)
+	parentIndexes := make(map[string]string)
+	for rows.Next() {
+		var child, parent string
+		require.NoError(t, rows.Scan(&child, &parent))
+		parentIndexes[child] = parent
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
 	result := operationLogExplainPlan{indexConditions: make(map[string]string)}
 	var visit func(map[string]any)
 	visit = func(node map[string]any) {
@@ -169,8 +181,13 @@ func explainOperationLogFilter(t *testing.T, ctx context.Context, db *sql.DB, fi
 			result.indexOnly = true
 		}
 		if name, ok := node["Index Name"].(string); ok {
+			if parent, ok := parentIndexes[name]; ok {
+				name = parent
+			}
 			condition, _ := node["Index Cond"].(string)
-			result.indexConditions[name] = condition
+			if previous, exists := result.indexConditions[name]; !exists || condition != "" {
+				result.indexConditions[name] = strings.TrimSpace(previous + " " + condition)
+			}
 		}
 		if removed, ok := node["Rows Removed by Filter"].(float64); ok {
 			loops, _ := node["Actual Loops"].(float64)
@@ -304,13 +321,13 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 }
 
 func dropOperationLogInvocationIndex(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+operationLogInvocationColumnIndex)
+	_, err := db.ExecContext(ctx, "DROP INDEX "+operationLogInvocationColumnIndex)
 	return err
 }
 
 func createOperationLogInvocationIndex(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, `
-		CREATE INDEX CONCURRENTLY `+operationLogInvocationColumnIndex+`
+		CREATE INDEX `+operationLogInvocationColumnIndex+`
 		    ON operation_logs(team_id, invocation_id, timestamp DESC, id DESC)
 		    WHERE invocation_id IS NOT NULL
 	`)
