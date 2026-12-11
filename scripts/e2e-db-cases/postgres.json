@@ -1043,6 +1043,13 @@
       "run": "^TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety$",
       "phase": "precheck",
       "source": "internal/storage/postgres/operation_log_partition_migration_integration_test.go"
+    },
+    {
+      "id": "postgres/TestMigratorHasPending",
+      "package": "./internal/storage/postgres",
+      "run": "^TestMigratorHasPending$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/migrator_has_pending_integration_test.go"
     }
   ]
 }
