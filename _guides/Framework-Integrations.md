@@ -26,7 +26,7 @@ client = DenseMemClient(endpoint, token=api_key)
 tools = await client.list_tools()
 ```
 
-`endpoint` is the authenticated team MCP URL copied from the portal. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
+`endpoint` is the public MCP URL from the portal’s **Connect** dialog, typically `https://memory.example.com/mcp`. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
 
 | Interface | Behavior |
 | --- | --- |

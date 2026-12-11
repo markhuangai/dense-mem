@@ -344,63 +344,57 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 
 | Runtime key | Default |
 | --- | --- |
-| `SSO_PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL`, `MCP_PUBLIC_BASE_URL` | Empty. |
+| `PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty. |
 | `SSO_ENTITLEMENT_CACHE_TTL_SECONDS` | `300`. |
 | `SSO_SESSION_TTL_SECONDS` | `28800`. |
 | `SSO_STATE_TTL_SECONDS` | `600`. |
 | `SSO_HTTP_TIMEOUT_SECONDS` | `10`. |
-| `SSO_COOKIE_SECURE` | Derived from SSO public URL; set true for public HTTPS. |
-| `PRIVATE_MEMORY_RETENTION_DAYS` | `0` disables scheduled retention; allowed 0–36500. |
+| `SSO_COOKIE_SECURE` | Derived from the public URL when unset. HTTPS enables secure cookies. An explicit value overrides that default. |
+| `PRIVATE_MEMORY_RETENTION_DAYS` | `0` disables scheduled retention. Allowed range is 0–36500. |
 
-Use canonical origins without credentials, queries, or fragments. The MCP base permits local HTTP for localhost/127.0.0.1. SCIM/control ingress uses HTTPS. Provider secrets are environment-backed references, not exposed runtime values. See [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}). A valid `MCP_PUBLIC_BASE_URL` can also activate built-in MCP sign-in; see [MCP OAuth authority](#mcp-oauth-authority).
+SCIM and Control retain their dedicated HTTPS ingress settings. Provider secret references resolve from the server environment. [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }})
 
 ## MCP OAuth Authority
 
-Release v2.9.2 introduces the built-in MCP OAuth authorization server; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Built-in MCP OAuth first shipped in v2.9.2. The shared setting below applies to images containing the public URL migration. Check the deployed image before following the upgrade steps. [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
-`MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash. The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) narrows the path: each segment may contain only letters, digits, `.`, `_`, `~` and `-`, both when the value is saved and when stored settings load. Run the [base path upgrade check](#base-path-upgrade-check) before upgrading to an image that includes it.
+In Control → **Settings → SSO runtime → Public base URL**, save the externally reachable address, for example `https://memory.example.com`. This writes the PostgreSQL runtime setting `PUBLIC_BASE_URL`. Dense-Mem derives its MCP resource at `<base>/mcp`, its built-in issuer at `<base>`, and the employee OIDC callback at `<base>/ui/api/sso/callback`. MCP clients such as Gemini supply their own registered callback to receive the authorization code.
 
-One resolver selects the OAuth authority for MCP discovery:
+Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback hosts such as `localhost`, `127.0.0.1`, or `[::1]`. Optional ports must be in the range 1–65535. Paths may contain literal letters, digits, `.`, `_`, `~`, and `-` in ordinary segments. A terminal slash is removed. Credentials, query and fragment delimiters, percent-escaped paths, empty interior segments and dot segments are rejected. Include any deployment prefix in the base. For an issuer at `https://memory.example.com/lab`, the public client resource is `https://memory.example.com/lab/mcp`.
 
-| Condition, checked in order | Authority | RFC 9728 / RFC 8414 discovery and `/oauth/*` |
+| Configuration | Authority | Discovery and built-in endpoints |
 | --- | --- | --- |
-| Provider list or configuration cannot be read | `unavailable` | `503` |
-| An enabled SSO provider enables **Accept OAuth JWTs on MCP** | `external` | Customer IdP issuers; built-in endpoints `404` |
-| An enabled protected-resource provider is invalid, including a blank issuer | `unavailable` | `503` |
-| `MCP_PUBLIC_BASE_URL` is non-empty and invalid | `unavailable` | `503` |
-| `MCP_PUBLIC_BASE_URL` is empty | `dormant` | `404`; API keys still work |
-| `MCP_PUBLIC_BASE_URL` is valid and no external provider applies | `builtin` | Built-in authorization server is active |
+| Provider list cannot be read | `unavailable` | HTTP 503 |
+| A valid enabled provider accepts OAuth JWTs on MCP | `external` | The resource advertises the configured external issuer with a valid public base. Built-in authorization endpoints return 404. |
+| External protected-resource configuration is unusable | `unavailable` | HTTP 503. Repair the provider configuration. |
+| No external authority and the runtime configuration cannot be read or has an invalid public base | `unavailable` | HTTP 503. Repair the saved settings. |
+| No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
+| No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
 
-An `unavailable` authority never falls back to built-in mode. Repair the invalid provider or base URL, or disable **Accept OAuth JWTs on MCP** on that provider when built-in mode is intended. External-provider settings are in [User Portal SSO]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}). The control portal reports the resolved mode; see [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
-
-| Deployment detail | Requirement |
-| --- | --- |
-| SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Use the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. The control status reports whether the origins match. |
-| Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. The `/ui` bundle still loads its assets from `/ui/` at the origin root, so a proxy that publishes Dense-Mem under a path must also serve `/ui/` at the root or rewrite it. Subpath-mounted `/ui` assets are not supported. |
+Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. The portal bundle in this revision loads assets at the origin’s `/ui/`. Ingress must serve or rewrite those assets. [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
 ### Base Path Upgrade Check
 
-The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) rejects a stored `MCP_PUBLIC_BASE_URL` whose path contains any other character, such as `:`, `@`, `;`, or a percent-escape. Such a path cannot be carried by the consent cookie or the consent page route. After an upgrade to an image that includes the change, loading app config fails until the value is repaired. With a decision provider configured, the server does not start.
+Before upgrading an installation with separate `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL` settings, verify a restore-tested database backup and read both complete values on the old version. Use Control → **Settings → SSO runtime** or its authenticated settings API. Check the scheme, host, explicit port and complete path against the rules above. Two paths on one host can identify different issuers.
 
-Run this check against the database before upgrading, and repair any returned value first. `app_config` uses forced row-level security, so the check sets system mode; without it a role that is not a superuser sees no rows.
-
-```sql
-BEGIN;
-SET LOCAL app.tx_mode = 'system';
-SELECT value FROM app_config
-WHERE key = 'MCP_PUBLIC_BASE_URL' AND value <> ''
-  AND value !~* '^https?://[^/]+(/[A-Za-z0-9._~-]+)*/?$';
-ROLLBACK;
-```
-
-If an upgrade skipped the check:
-
-| State | Repair |
+| Saved values on the old version | Result of the migration |
 | --- | --- |
-| The server starts (no decision provider configured) | Call `PATCH /control/api/config/sso` with `{"items":[{"key":"MCP_PUBLIC_BASE_URL","value":"<new URL>"}]}`. The control portal settings form cannot load in this state. Until the repair, built-in OAuth reports `unavailable` with `public_base_url_invalid`. |
-| The server does not start (decision provider configured) | Roll back to the previous image and repair the value there. This works only when the upgrade applied no migration newer than that image; #885 adds none. As a last resort, update the row with SQL under system mode, which skips validation and audit. Expect `UPDATE 1`; `UPDATE 0` means system mode was not set. |
+| Both empty | Saves an empty shared setting. Direct keys continue to work. |
+| Only MCP is valid | Preserves that issuer and its root and named grants. Employee sign-in uses the callback under that base. |
+| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically when no external authority owns discovery. Users approve fresh connections. |
+| Both valid and equal after trailing-slash normalization | Preserves the complete address. |
+| Two different nonempty values or either populated value is invalid | Stops before changing the settings or grants. Repair the old settings and retry. |
 
-The startup failure logs ERROR `decision.settings.unavailable` with `reason_code=no_valid_snapshot`. A running server logs WARN `oauth authority runtime config failed` with `stage=oauth_discovery`. Both `error` fields name `MCP_PUBLIC_BASE_URL` and the rule; see [MCP OAuth diagnostics]({{ '/Telemetry/#mcp-oauth-diagnostics' | relative_url }}).
+1. Drain public sign-in, OAuth and MCP traffic. If both saved addresses differ, **keep the original valid MCP issuer through migration**. On the running old version, change only the SSO base to that address. If the old MCP value cannot be repaired, clear it and set SSO to the intended valid address. The destination will require fresh consent.
+2. Stop all old instances and settings writers, then start the upgrade. Migration failure before the listener starts reports `public_base_url_conflict` or `public_base_url_invalid` in the server log. Follow the named repair on the old version. After a successful migration, writes must use `PUBLIC_BASE_URL`.
+3. Confirm the new public base and authority mode in Control. Register the displayed employee callback with the identity provider if it changed. Verify browser approval and an authenticated MCP read before restoring public traffic.
+4. Keep existing `/mcp` or named connections that use the original valid issuer. Replace each old `<old-base>/teams/<team-id>/mcp` client URL with `<base>/mcp`. Direct API-key clients can reuse their current key. Built-in OAuth clients must approve a fresh connection. The retired route and its metadata return 404. Migration expires pending team-scoped requests and identified codes and revokes their grant families. The original audience remains in retained history.
+
+If moving the issuer after migration, choose a destination with no live authorization material for its root or named resources. For example, moving from `https://memory.example.com` to `https://memory.example.com/teams/T` would make a former scoped audience look like the new root. Keep issuance closed, drain instances and in-flight requests, revoke all live families at a colliding audience, and wait for its pending requests and codes to expire before changing **Public base URL**. If historical authorization is ambiguous, require fresh approval at that audience. The update refuses a destination with live material. An **unchanged** issuer already mounted at `/teams/T` keeps its legitimate root and named grants.
+
+If the old settings page fails to load, a running old server still accepts an authenticated `PATCH /control/api/config/sso`. Both legacy keys can be repaired in one request. For example, to align SSO to an existing valid MCP issuer, submit `{"items":[{"key":"SSO_PUBLIC_BASE_URL","value":"https://memory.example.com"}]}`, substituting the full original MCP base. If the old service itself cannot start, restore a matching pre-upgrade backup and binary in isolation and correct the saved values before retrying. An older binary cannot run against a newer Goose history.
+
+The migration is forward-only. Before admitting new writes, a rollback requires the verified pre-upgrade backup and matching old binary. After new writes, recover forward to preserve them. [Migration operations]({{ '/Operations-Runbook/' | relative_url }})
 
 ## Private Session Ingestion
 

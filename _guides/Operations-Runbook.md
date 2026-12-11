@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8080/ready
 
 Migrations have no overall deadline by default (`POSTGRES_MIGRATION_TIMEOUT_SECONDS=0`); shutdown still cancels. Structured phase/count observations and liveness heartbeats are described in [Telemetry]({{ '/Telemetry/#migration-observations' | relative_url }}). Extend startup/healthcheck grace and rollout deadlines for a long migration instead of launching a competing migration process. See [Configuration]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}).
 
-Before upgrading to an image that includes the pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885), run the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}). A stored `MCP_PUBLIC_BASE_URL` path that the change rejects stops the server from starting when a decision provider is configured.
+Before the public URL migration, verify a restore-tested backup and inspect both legacy settings on the old release. A conflict or invalid URL stops migration before the listener opens. The repair and recovery sequence is in the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}).
 
 ### Destructive Migration Boundary
 
@@ -233,16 +233,16 @@ Release v2.9.2 introduces these controls; see [implementation status]({{ '/Docum
 
 | Control portal location | Purpose |
 | --- | --- |
-| **Settings → SSO runtime** | OAuth status: authority mode and reason, MCP and SSO public base URLs, whether their origins match, and the active grant count. |
+| **Settings → SSO runtime** | The public base URL used for MCP and the employee sign-in callback, the effective authority mode and reason, and the active grant count. |
 | **Identity & access → OAuth connections** | Active grants by team, client, sign-in source, subject, resource, scopes, and timestamps. **Revoke** asks for confirmation and is audited. |
 
 | Private control route | Purpose |
 | --- | --- |
-| `GET /control/api/oauth/status` | Resolved authority and origin check. |
+| `GET /control/api/oauth/status` | Resolved authority, reason, shared `public_base_url`, and active grant count. |
 | `GET /control/api/oauth/grants` | Active grants; optional `team_id`, `limit`, and `offset`. |
 | `DELETE /control/api/oauth/grants/{grantId}` | Revoke a grant and its tokens. |
 
-Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. `origins_match=false` blocks SSO consent; team-API-key consent still works.
+Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. To diagnose a connection, compare its recorded resource with the complete URL in the client and check the current key or membership for the recorded team.
 
 ### Leaked OAuth Token Or Key
 

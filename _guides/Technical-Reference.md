@@ -7,7 +7,7 @@ workflows: ["evidence","session","corrections","feedback"]
 
 # Technical Reference
 
-The current memory contract is `dense-mem.v2.8.0`. MCP at `/mcp`, `/teams/{team_id}/mcp`, or a named `/mcp/c/{alias}` connection is the external memory interface. Initialize the MCP session, discover with `tools/list`, and invoke with `tools/call`. Discovery and execution use the same authenticated registry.
+The current memory contract is `dense-mem.v2.8.0`. MCP at `/mcp` or a named `/mcp/c/{alias}` connection is the external memory interface. Initialize the MCP session, discover with `tools/list`, and invoke with `tools/call`. Discovery and execution use the same authenticated registry.
 
 Examples below are tool argument/result objects except where explicitly shown as complete JSON-RPC envelopes. Replace `<returned_...>` placeholders with authorized returned IDs, and generate and retain each `<new_..._key>` before sending a mutation.
 
@@ -395,14 +395,15 @@ MCP execution failures carry `isError: true` and bounded structured data/text. J
 
 | Surface | Purpose |
 | --- | --- |
-| `/mcp`, `/teams/{team_id}/mcp` | Streamable HTTP MCP, with API-key or configured OAuth bearer authentication. |
-| `/.well-known/oauth-protected-resource/mcp` | Configured unscoped protected-resource discovery. |
-| `/.well-known/oauth-protected-resource/teams/{team_id}/mcp` | Configured team resource discovery. |
+| `/mcp` | Streamable HTTP MCP, with API-key or configured OAuth bearer authentication. |
+| `/.well-known/oauth-protected-resource/mcp` | Protected-resource discovery for the default MCP address. |
 | `/mcp/c/{alias}`, `/.well-known/oauth-protected-resource/mcp/c/{alias}` | Named MCP connection and its resource discovery. `alias` matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. |
 | `/.well-known/oauth-authorization-server` | Built-in RFC 8414 authorization-server metadata. |
 | `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | Built-in dynamic registration, authorization, token, and revocation endpoints. They return raw RFC JSON, not the `{"data": ...}` envelope. |
 | `/oauth/requests/{request_id}` and its sub-routes | First-party browser consent for a pending authorization. |
 | `/ui/api/*` | First-party browser interfaces. |
 | `/control/api/*` | Separate private administration interfaces. |
+
+For an issuer with a prefix such as `/lab`, the advertised protected-resource metadata path is `/.well-known/oauth-protected-resource/lab/mcp` and built-in issuer metadata is at `/.well-known/oauth-authorization-server/lab`. The cutover retires the team-ID MCP route and its metadata. For existing clients, use the [public URL upgrade procedure]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}).
 
 There is no generic public REST memory API. Portal route details belong to their feature pages; authentication, OAuth challenges, and CSRF belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}). Release v2.9.2 introduces the named-connection and built-in authorization-server routes. Authorization-server routes respond only in built-in mode; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}) and [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
