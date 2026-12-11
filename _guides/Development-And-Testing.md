@@ -103,7 +103,7 @@ Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release id
 
 Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
 
-Once the pending dedicated preview-package change on `ci/dedicated-preview-image-package` (based on `main` revision `9b8e836c1076d424f70ae1c4d850bf4eae2dc81e`) reaches `main`, PR preview images (`test-<PR>`) publish to `ghcr.io/markhuangai/dense-mem-preview` rather than `ghcr.io/markhuangai/dense-mem`, isolating release images from automatic PR cleanup. Automatic cleanup targets only `dense-mem-preview` for version listing and deletion (inspecting `dense-mem` read-only only when verifying a merged PR's matching prerelease tag) and retains one untagged leaf manifest when draining the final package version because GHCR rejects deleting a package's last version; pre-cutover previews in `dense-mem` are drained manually with `package=legacy`. See [Clean PR preview images](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#clean-pr-preview-images).
+PR preview images (`test-<PR>`) publish to `ghcr.io/markhuangai/dense-mem-preview` rather than `ghcr.io/markhuangai/dense-mem` (landed on `main` at `fcefe8446661`), isolating release images from PR cleanup. Automatic cleanup targets only `dense-mem-preview` for version listing and deletion (inspecting `dense-mem` read-only only when verifying a merged PR's matching prerelease tag) and retains one untagged leaf manifest when draining the final package version because GHCR rejects deleting a package's last version. Once the pending cleanup simplification on `ci/remove-legacy-cleanup-and-patch-go` (based on `main` `fcefe8446661`) reaches `main`, manual **Request PR image cleanup** dispatches also target `dense-mem-preview` directly without legacy or dry-run modes. See [Clean PR preview images](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#clean-pr-preview-images).
 
 ## Data, Migrations, And Artifacts
 
@@ -189,9 +189,7 @@ E2E. The upstream repository never forwards its Cloudflare token to a fork.
    Workers AI access. Keep the token out of workflow inputs and PR comments.
 2. Ask a repository administrator to apply `deploy-test-image` to the upstream
    PR. After the preview finishes, its comment contains the approved source
-   SHA, image digest (in `ghcr.io/markhuangai/dense-mem-preview` once the
-   pending `ci/dedicated-preview-image-package` change based on `main` revision
-   `9b8e836c1076d424f70ae1c4d850bf4eae2dc81e` is merged to `main`, requiring
+   SHA, image digest (in `ghcr.io/markhuangai/dense-mem-preview`, requiring
    public package visibility for fork pulls), preview run ID/attempt, and
    trusted upstream revision.
 3. In your fork's Actions page, manually run **Contributor fork E2E request**
