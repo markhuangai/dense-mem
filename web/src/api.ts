@@ -357,6 +357,7 @@ export type GeneralRuntimeConfig = {
 
 export type OperationLogRuntimeConfig = {
   retention_days: number;
+  max_mib: number;
 };
 
 export type OperationLogConfigItem = SSOConfigItem;
