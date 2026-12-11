@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request, publishes `test-<PR>` previews to `ghcr.io/markhuangai/dense-mem-preview`, and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
-| Clean temporary images | `pr-image-cleanup-request.yml` records a manual request (`package: preview` or `legacy`). `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
+| Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
 | Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. |
 | Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. It asks the host `sync.sh` to reuse a recent copy that still matches production's migration version and to restore otherwise. |
 | Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
@@ -123,10 +123,7 @@ exists. Subsequent scheduled runs reconsider deferred PRs.
 
 Structured `[pr-image-cleanup]` stderr JSON logs and the Actions summary record
 timings, OCI/GitHub diagnostics, merge SHAs, release attempts, retained final
-versions, and actions behind each decision. For a read-only report, dispatch
-**Request PR image cleanup** from `main` with `dry_run=true` and `package=preview`
-(default). To drain pre-cutover `test-<PR>` previews or orphans from
-`ghcr.io/markhuangai/dense-mem`, dispatch **Request PR image cleanup** with
-`package=legacy` (first with `dry_run=true`, then `dry_run=false`). A
-destructive manual request requires repository-admin permission and a batch
-within the same 200-version budget.
+versions, and actions behind each decision. For an on-demand sweep (or a single
+closed PR via `pr_number`), dispatch **Request PR image cleanup** from `main`.
+Manual requests always execute live against `ghcr.io/markhuangai/dense-mem-preview`,
+require repository-admin permission, and stay within the same 200-version budget.

@@ -648,7 +648,7 @@ test("real OCI registry preview cleanup topologically deletes multi-arch preview
     assert.equal(indexBefore.manifests.length, 2, "index manifest must be readable before cleanup");
 
     const [first] = await cleanupImages({
-      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+      api, registry, packageName, environment: { GITHUB_EVENT_NAME: "schedule" },
     });
     assert.equal(first.status, "partially_cleaned");
     assert.equal(first.reason, "final package version retained");
@@ -662,7 +662,7 @@ test("real OCI registry preview cleanup topologically deletes multi-arch preview
     // Next sweep is idempotent with zero DELETE requests and zero HTTP 400 errors.
     const deletionsBeforeSecond = deletions.length;
     const [second] = await cleanupImages({
-      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+      api, registry, packageName, environment: { GITHUB_EVENT_NAME: "schedule" },
     });
     assert.equal(second.status, "retained");
     assert.equal(second.reason, "final package version retained");
@@ -672,7 +672,7 @@ test("real OCI registry preview cleanup topologically deletes multi-arch preview
     const pr43 = await pushMultiArchPreview(43);
     pulls.set(43, { number: 43, state: "open", merged_at: null });
     const [cleaned42, kept43] = await cleanupImages({
-      api, registry, packageName, packageMode: "preview", environment: { GITHUB_EVENT_NAME: "schedule" },
+      api, registry, packageName, environment: { GITHUB_EVENT_NAME: "schedule" },
     });
     assert.equal(cleaned42.pr, 42);
     assert.equal(cleaned42.status, "cleaned");
