@@ -4,7 +4,7 @@
 stdio MCP process. Use it for MCP clients that can run local stdio commands but
 do not reliably load Streamable HTTP MCP servers.
 
-Install/run with `npx`:
+For short calls, install/run with `npx`:
 
 ```bash
 npx -y dense-mem-mcp-proxy
@@ -72,14 +72,40 @@ Use a team-specific config key when one client connects to multiple Dense-Mem
 teams. Dense-Mem also returns the authenticated team name and description through
 MCP discovery, but many clients display or namespace tools by this local key.
 
+For long Remember calls, use the checked-out proxy source with its locked
+dependencies. From the repository root, install them first:
+
+```bash
+npm ci --prefix packages/mcp-proxy
+```
+
+Set absolute paths to your Node executable and checkout in the host configuration:
+
 ```toml
 [mcp_servers.dense_mem_primary_memory]
-command = "npx"
-args = ["-y", "dense-mem-mcp-proxy"]
+command = "/absolute/path/to/node"
+args = ["/absolute/path/to/dense-mem/packages/mcp-proxy/bin/dense-mem-mcp-proxy.js"]
 env = { DENSE_MEM_MCP_URL = "http://127.0.0.1:8080/mcp", DENSE_MEM_API_KEY = "dm_live_..." }
-tool_timeout_sec = 60
+tool_timeout_sec = 240
 enabled = true
 ```
+
+Use the authenticated MCP URL copied from the portal and your private credential.
+The host's 240-second timeout allows the server's 180-second Remember budget
+plus transport overhead; it does not extend server processing limits.
+
+Published npm `dense-mem-mcp-proxy@0.1.0` uses `supergateway` 3.4.3, whose
+upstream request deadline is 60 seconds. Increasing only the host timeout does
+not remove that limit. This checkout pins `supergateway` 4.2.2, which uses the
+upstream SDK's maximum timeout instead. Installing locked source dependencies
+does not update the published npm package. The `npx` examples remain suitable
+for short calls; hosts needing long calls must use the source route above or,
+where supported, [native Streamable HTTP with Codex](https://markhuang.ai/docs/dense-mem/guides/mcp-clients#h-codex).
+
+A timeout can lose the final receipt even if the write committed. Retain the
+exact original request and operation key; follow
+[write recovery guidance](https://markhuang.ai/docs/dense-mem/guides/write-pipeline#h-replay-and-recovery)
+before replaying.
 
 ## Claude Desktop
 
@@ -101,9 +127,10 @@ enabled = true
 ## Local Checkout
 
 For development before publishing or while testing local changes, run the proxy
-directly from the repository:
+directly from the repository after installing its locked dependencies:
 
 ```bash
+npm ci --prefix packages/mcp-proxy
 DENSE_MEM_MCP_URL=http://127.0.0.1:8080/mcp \
 DENSE_MEM_API_KEY=dm_live_... \
 node /path/to/dense-mem/packages/mcp-proxy/bin/dense-mem-mcp-proxy.js
