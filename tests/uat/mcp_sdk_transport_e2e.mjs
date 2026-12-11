@@ -23,8 +23,47 @@ const invalidContent = await rawRPC("tools/list", {}, { "MCP-Protocol-Version": 
 if (![400, 415].includes(invalidContent.status)) throw new Error("invalid content type was not rejected");
 const invalidNotificationContent = await rawNotification("tools/list", {}, { "MCP-Protocol-Version": "2025-11-25", "Content-Type": "text/plain" });
 if (![400, 415].includes(invalidNotificationContent.status)) throw new Error("invalid notification content type was not rejected");
-const initializedNotification = await rawNotification("notifications/initialized", {}, { "MCP-Protocol-Version": "2025-11-25" });
+const initializedNotification = await rawNotification("notifications/initialized", {}, { "MCP-Protocol-Version": "2025-11-25", Accept: "text/event-stream" });
 if (initializedNotification.status !== 202 || initializedNotification.body !== "") throw new Error("initialized notification returned a response");
+
+for (const path of ["/mcp", `/teams/${requiredEnv("DENSE_MEM_E2E_TEAM_ID")}/mcp`]) {
+  const stream = await fetch(`${userURL}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(10000),
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream", "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method: "tools/list", params: {} }),
+  });
+  requireStreamHeaders(stream);
+  if (!(await stream.text()).includes("event: message\n")) throw new Error("POST stream did not return an MCP frame");
+
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 10000);
+  let reader;
+  try {
+    const stream = await fetch(`${userURL}${path}`, {
+      signal: abort.signal,
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream" },
+    });
+    requireStreamHeaders(stream);
+    reader = stream.body.getReader();
+    const decoder = new TextDecoder();
+    let ready = "";
+    while (!ready.includes("\n\n")) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("GET stream ended before the ready frame");
+      ready += decoder.decode(chunk.value, { stream: true });
+      if (ready.length > 4096) throw new Error("GET ready frame exceeded its bound");
+    }
+    if (!ready.includes(": dense-mem MCP stream ready")) throw new Error("GET ready frame missing");
+  } finally {
+    try {
+      if (reader) await reader.cancel();
+    } finally {
+      abort.abort();
+      clearTimeout(timeout);
+    }
+  }
+}
 
 const controller = new AbortController();
 const pending = fetch(`${userURL}/mcp`, {
@@ -52,6 +91,9 @@ console.log(JSON.stringify({
   malformed_content_rejected: true,
   notification_response_suppressed: true,
   cancellation_observed: cancellationObserved,
+  event_stream_proxy_buffering_disabled: true,
+  get_ready_before_completion: true,
+  non_stream_proxy_buffering_unchanged: true,
 }, null, 2));
 
 async function rpc(method, params, headers) {
@@ -66,6 +108,7 @@ async function rawRPC(method, params, headers = {}) {
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json", "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method, params }),
   });
+  if (response.headers.has("X-Accel-Buffering")) throw new Error("non-stream RPC changed proxy buffering");
   return { status: response.status, body: await response.text() };
 }
 
@@ -75,7 +118,13 @@ async function rawNotification(method, params, headers = {}) {
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json", "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", method, params }),
   });
+  if (response.headers.has("X-Accel-Buffering")) throw new Error("notification changed proxy buffering");
   return { status: response.status, body: await response.text() };
+}
+
+function requireStreamHeaders(response) {
+  if (response.status !== 200 || response.headers.get("Content-Type")?.split(";")[0] !== "text/event-stream") throw new Error("expected successful MCP event stream");
+  if (response.headers.get("X-Accel-Buffering") !== "no") throw new Error("MCP event stream did not disable proxy buffering");
 }
 
 function requiredEnv(name) {
