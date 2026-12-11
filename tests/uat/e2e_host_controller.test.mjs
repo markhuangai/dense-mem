@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { devNull, tmpdir, userInfo } from "node:os";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { createRedactor, redactChunks, valueFromEnvFile } from "../../scripts/e2e-redact-diagnostics.mjs";
 import { actionStep, jobScripts, parseWorkflow, runStep, stringifyWorkflow, workflowJob } from "./workflow_helpers.mjs";
 
@@ -43,6 +43,70 @@ const [
   readFile(join(root, "tests/uat/e2e_host_controller_real.sh"), "utf8"),
   readFile(join(root, "packages/python/scripts/e2e.sh"), "utf8"),
 ]);
+
+test("loopback OAuth proxy preserves callbacks and fixes the upstream authority", { timeout: 10000 }, async (t) => {
+  const forwarded = [];
+  let otherRequests = 0;
+  const target = createServer(async (incoming, response) => {
+    let body = "";
+    for await (const chunk of incoming) body += chunk;
+    forwarded.push({ method: incoming.method, path: incoming.url, host: incoming.headers.host, body });
+    response.end("forwarded");
+  });
+  const other = createServer((_incoming, response) => {
+    otherRequests += 1;
+    response.end("unexpected destination");
+  });
+  t.after(async () => {
+    for (const server of [target, other]) server.closeAllConnections();
+    await Promise.all([target, other].map((server) => new Promise((resolve) => server.close(resolve))));
+  });
+  await new Promise((resolve) => target.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const targetHost = `127.0.0.1:${target.address().port}`;
+  const child = spawn(process.execPath, [join(root, "tests/uat/oauth_loopback_proxy.mjs"), `http://${targetHost}`], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const stopped = once(child, "close");
+  t.after(async () => {
+    child.kill("SIGTERM");
+    await stopped;
+  });
+  function send(path, method = "GET", body = "") {
+    return new Promise((resolve, reject) => {
+      const outgoing = request({ hostname: "127.0.0.1", port: 18080, path, method, agent: false, headers: { host: "untrusted.invalid" } }, (incoming) => {
+        let received = "";
+        incoming.on("data", (chunk) => { received += chunk; });
+        incoming.on("end", () => resolve({ status: incoming.statusCode, body: received }));
+        incoming.on("error", reject);
+      });
+      outgoing.on("error", reject);
+      outgoing.setTimeout(1000, () => outgoing.destroy(new Error("proxy request timed out")));
+      outgoing.end(body);
+    });
+  }
+  let ready = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    assert.equal(child.exitCode, null, stderr);
+    try {
+      assert.deepEqual(await send("/ready"), { status: 200, body: "forwarded" });
+      ready = true;
+      break;
+    } catch (error) {
+      if (error.code !== "ECONNREFUSED") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  assert.ok(ready, "loopback proxy did not become ready");
+  forwarded.length = 0;
+  assert.equal((await send("/ui/api/sso/callback?state=example", "POST", "fixture profile")).status, 200);
+  assert.deepEqual(forwarded, [{ method: "POST", path: "/ui/api/sso/callback?state=example", host: targetHost, body: "fixture profile" }]);
+  for (const path of [`http://127.0.0.1:${other.address().port}/unexpected`, `//127.0.0.1:${other.address().port}/unexpected`]) {
+    assert.equal((await send(path)).status, 400);
+  }
+  assert.equal(forwarded.length, 1);
+  assert.equal(otherRequests, 0);
+});
 
 async function executable(path, contents) {
   await writeFile(path, contents, { mode: 0o700 });

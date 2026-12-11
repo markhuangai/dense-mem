@@ -3,7 +3,12 @@ import { createServer, request } from "node:http";
 const target = new URL(process.argv[2]);
 if (target.protocol !== "http:" || target.username || target.password) throw new Error("expected the isolated HTTP application target");
 const server = createServer((incoming, response) => {
-  const upstream = request(new URL(incoming.url, target), {
+  if (!incoming.url.startsWith("/") || incoming.url.startsWith("//")) {
+    response.writeHead(400).end();
+    return;
+  }
+  const upstream = request(target, {
+    path: incoming.url,
     method: incoming.method,
     headers: { ...incoming.headers, host: target.host },
   }, (received) => {
