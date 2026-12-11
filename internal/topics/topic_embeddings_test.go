@@ -22,6 +22,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/embedding"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -39,9 +40,11 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 	for _, test := range []struct {
 		name, body string
 		status     int
+		shedding   bool
 	}{
-		{"HTTP 503", failureBody, http.StatusServiceUnavailable},
-		{"HTTP 200", `{"data":[{"index":1,"embedding":[0,1,0]},{"index":0,"embedding":[1,0,0]}]}`, http.StatusOK},
+		{"HTTP 503", failureBody, http.StatusServiceUnavailable, false},
+		{"HTTP 503 while database logs are shed", failureBody, http.StatusServiceUnavailable, true},
+		{"HTTP 200", `{"data":[{"index":1,"embedding":[0,1,0]},{"index":0,"embedding":[1,0,0]}]}`, http.StatusOK, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := observability.WithAuthenticationSecrets(t.Context(), scoped)
@@ -84,7 +87,13 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 			var output bytes.Buffer
 			sink := &captureLogSink{}
 			protector := observability.NewCredentialProtector(configured)
-			root := observability.NewConsoleWithProtector(slog.LevelInfo, protector, &output)
+			level := slog.LevelInfo
+			var diagnosticSink observability.LogSink = sink
+			if test.shedding {
+				level = slog.LevelDebug
+				diagnosticSink = sheddingTopicDiagnosticSink{}
+			}
+			root := observability.NewConsoleWithProtector(level, protector, &output)
 			require.NoError(t, root.AttachSink(sink))
 			client := observability.DiagnosticHTTPClient(server.Client(), root.ContextSlog(), protector)
 			provider := embedding.NewOpenAIEmbeddingProvider(&config.Config{
@@ -97,7 +106,7 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 				Config:       testConfig(true),
 				DefaultModel: model,
 				Logger:       root.ContextSlog(),
-				Diagnostics:  MaintenanceDiagnostics(sink, protector, root.ContextSlog()),
+				Diagnostics:  MaintenanceDiagnostics(diagnosticSink, protector, root.ContextSlog()),
 				Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *Service {
 					return NewService(nil, assessment.NewProvider(nil, model, assessor.DefaultSemanticAssessmentLimits(), int(contextWindowTokens)))
 				},
@@ -111,10 +120,20 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 			require.NotContains(t, output.String(), configured)
 			require.NotContains(t, output.String(), scoped)
 			events := make(map[string]map[string]any)
+			var consolePayloads, consoleManifests []observability.LogRecord
 			for line := range bytes.SplitSeq(bytes.TrimSpace(output.Bytes()), []byte{'\n'}) {
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(line, &fields))
-				events[fields["msg"].(string)] = fields
+				message := fields["msg"].(string)
+				events[message] = fields
+				if message == "topic_failure_payload" || message == "topic_failure_capture" {
+					record := observability.LogRecord{Message: message, Severity: fields["level"].(string), TeamID: fields["team_id"].(string), Attrs: fields}
+					if message == "topic_failure_payload" {
+						consolePayloads = append(consolePayloads, record)
+					} else {
+						consoleManifests = append(consoleManifests, record)
+					}
+				}
 			}
 
 			var manifests, payloads []observability.LogRecord
@@ -125,6 +144,15 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 				case "topic_failure_payload":
 					payloads = append(payloads, record)
 				}
+			}
+			if !test.shedding {
+				require.Empty(t, consoleManifests, "INFO filters protected DEBUG captures")
+			}
+			if test.shedding {
+				require.Empty(t, manifests)
+				require.Empty(t, payloads)
+				manifests, payloads = consoleManifests, consolePayloads
+				require.Contains(t, events, "topic_failure_diagnostics_unavailable")
 			}
 			event := events["topic_embedding.backfill_completed"]
 			if test.status == http.StatusOK {
@@ -267,4 +295,10 @@ func (r *topicEmbeddingTurnRecorder) RecordMaintenanceFailure(_ context.Context,
 func (r *topicEmbeddingTurnRecorder) ReleaseMaintenanceTurn(_ context.Context, turn contract.MaintenanceTurn) error {
 	r.released = append(r.released, turn)
 	return nil
+}
+
+type sheddingTopicDiagnosticSink struct{}
+
+func (sheddingTopicDiagnosticSink) WriteLog(context.Context, observability.LogRecord) error {
+	return operations.ErrOperationLogStorageBudget
 }

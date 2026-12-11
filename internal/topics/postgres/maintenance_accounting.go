@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -18,7 +19,8 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 	if _, err := uuid.Parse(assessmentID); err != nil || number < 1 || number > 3 || input < 1 || output < 1 {
 		return topic.ErrInvalid
 	}
-	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	insertReadyToCommit := false
+	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		paused, err := maintenanceStateShared(tx)
 		if err != nil {
 			return err
@@ -69,22 +71,45 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 		}
 		// Leased rows are addressed by primary key through the claim's Topic
 		// revisions; the batch fence keeps a row re-leased by a newer batch.
-		if claim.Kind == "community" && claim.AttemptLease > 0 {
-			return tx.Exec(`UPDATE topic_maintenance_community_work AS work SET lease_until=batch.lease_until
+		var renewalErr error
+		switch {
+		case claim.Kind == "community" && claim.AttemptLease > 0:
+			renewalErr = tx.Exec(`UPDATE topic_maintenance_community_work AS work SET lease_until=batch.lease_until
 				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid
 				AND work.team_id=batch.team_id AND work.shared_space_id=batch.shared_space_id AND work.space_generation=batch.space_generation
 				AND work.topic_id=ANY(?::uuid[]) AND work.lease_batch_id=batch.batch_id AND work.lease_until IS DISTINCT FROM batch.lease_until`,
 				claim.ID, pq.Array(claimTopicIDs(claim))).Error
-		}
-		if claim.Kind == "consolidation" && claim.AttemptLease > 0 {
-			return tx.Exec(`UPDATE topic_embeddings AS embedding SET consolidation_lease_until=batch.lease_until
+		case claim.Kind == "consolidation" && claim.AttemptLease > 0:
+			renewalErr = tx.Exec(`UPDATE topic_embeddings AS embedding SET consolidation_lease_until=batch.lease_until
 				FROM topic_maintenance_batches AS batch WHERE batch.batch_id=?::uuid
 				AND embedding.team_id=batch.team_id AND embedding.shared_space_id=batch.shared_space_id AND embedding.space_generation=batch.space_generation
 				AND embedding.topic_id=ANY(?::uuid[]) AND embedding.consolidation_batch_id=batch.batch_id
 				AND embedding.consolidation_lease_until IS DISTINCT FROM batch.lease_until`,
 				claim.ID, pq.Array(claimTopicIDs(claim))).Error
 		}
-		return nil
+		insertReadyToCommit = renewalErr == nil
+		return renewalErr
+	})
+	if err == nil || !insertReadyToCommit {
+		return err
+	}
+	if recoveryErr := s.closeUnacknowledgedMaintenanceAdmission(ctx, claim, assessmentID, number, now); recoveryErr != nil {
+		return errors.Join(err, fmt.Errorf("%w: close unacknowledged admission: %w", topic.ErrAccounting, recoveryErr))
+	}
+	return err
+}
+
+func (s *Store) closeUnacknowledgedMaintenanceAdmission(ctx context.Context, claim topic.MaintenanceClaim, assessmentID string, number int, admittedAt time.Time) error {
+	recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	return s.withMaintenanceSystem(recoveryCtx, func(tx *gorm.DB) error {
+		// Wait for the admission transaction's batch lock before checking for its insert.
+		if err := tx.Exec(`SELECT 1 FROM topic_maintenance_batches WHERE batch_id=?::uuid AND window_id=?::uuid FOR UPDATE`, claim.ID, claim.WindowID).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp()
+			WHERE batch_id=?::uuid AND window_id=?::uuid AND assessment_id=?::uuid AND attempt=? AND admitted_at=? AND reconciled_at IS NULL`,
+			claim.ID, claim.WindowID, assessmentID, number, admittedAt).Error
 	})
 }
 
