@@ -247,6 +247,14 @@ func newMigrationProviderWithFilesystem(
 	}
 	var excludedNames []string
 	var goMigrations []*goose.Migration
+	if _, ok := filesystem[operationLogPartitionFile]; ok {
+		excludedNames = append(excludedNames, operationLogPartitionFile)
+		goMigrations = append(goMigrations, goose.NewGoMigration(
+			OperationLogPartitionVersion,
+			&goose.GoFunc{RunDB: operationLogPartitionUp, Mode: goose.TransactionDisabled},
+			&goose.GoFunc{RunDB: operationLogPartitionDown, Mode: goose.TransactionDisabled},
+		))
+	}
 	if _, ok := filesystem[operationLogCorrelationIndexFile]; ok {
 		excludedNames = append(excludedNames, operationLogCorrelationIndexFile)
 		goMigrations = append(goMigrations, goose.NewGoMigration(

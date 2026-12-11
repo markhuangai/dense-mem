@@ -47,7 +47,11 @@ inputs and authorization. A scenario named `full` is one scenario; `all` selects
 the whole registry.
 
 Retain the tested source SHA, image digest, run URL/attempt, selected cases, their
-results, and run-owned image-cleanup receipt. A passing build alone does not
+results, and run-owned image-cleanup receipt. `mcp_transport_cancellation` uses
+an isolated one-second `SSE_HEARTBEAT_SECONDS` interval and the provider hold
+control to prove an idle authenticated POST flushes a comment before its single
+terminal result, and that disconnect still cancels work with correlated logs.
+A passing build alone does not
 prove execution. Follow the delivery workflow's timeout investigation and retry
 rules; do not substitute local full CI when the remote route fails.
 

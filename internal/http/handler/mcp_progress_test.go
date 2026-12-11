@@ -236,10 +236,24 @@ func (b *progressLogBuffer) String() string {
 	return b.body.String()
 }
 
+type progressOperationSink struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (s *progressOperationSink) WriteLog(_ context.Context, record observability.LogRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = append(s.messages, record.Message)
+	return nil
+}
+
 func TestMCPHandlerRememberProgressUsesProtectedLeveledLogging(t *testing.T) {
 	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
 		var logs progressLogBuffer
-		logger := observability.NewWithHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: level}))
+		logger := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &logs)
+		sink := &progressOperationSink{}
+		require.NoError(t, logger.AttachSink(sink))
 		server := newProgressHTTPServer(t, logger, func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
 			rememberapp.ReportProgress(ctx, rememberapp.ProgressAssessingEvidence)
 			return nil, registry.NewToolResultError(map[string]any{"code": "provider_unavailable"})
@@ -253,6 +267,13 @@ func TestMCPHandlerRememberProgressUsesProtectedLeveledLogging(t *testing.T) {
 		require.NotContains(t, body, "actual-key")
 		require.Contains(t, body, "mcp_tool_outcome")
 		require.Contains(t, body, "tool_error")
+		sink.mu.Lock()
+		messages := append([]string(nil), sink.messages...)
+		sink.mu.Unlock()
+		require.Contains(t, messages, "mcp_tool_outcome")
+		for _, message := range messages {
+			require.NotContains(t, message, "mcp_progress_")
+		}
 		if level == slog.LevelDebug {
 			require.Contains(t, body, "mcp_progress_delivered")
 			require.Contains(t, body, "admitted password token secret [REDACTED]")
@@ -410,7 +431,9 @@ func TestMCPHandlerRememberProgressStopsBeforeTerminalResponse(t *testing.T) {
 
 func TestMCPHandlerRememberProgressUnsupportedWriterKeepsRequiredFailure(t *testing.T) {
 	var logs progressLogBuffer
-	logger := observability.NewWithHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &logs)
+	sink := &progressOperationSink{}
+	require.NoError(t, logger.AttachSink(sink))
 	reg := registry.New()
 	require.NoError(t, reg.Register(registry.Tool{Name: "remember", InputSchema: map[string]any{"type": "object"},
 		Invoke: func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
@@ -434,6 +457,7 @@ func TestMCPHandlerRememberProgressUnsupportedWriterKeepsRequiredFailure(t *test
 	require.Contains(t, logs.String(), "write_deadline_unsupported")
 	require.Contains(t, logs.String(), `"level":"WARN"`)
 	require.Equal(t, 1, strings.Count(logs.String(), "mcp_progress_delivery_failed"))
+	require.Contains(t, sink.messages, "mcp_progress_delivery_failed")
 }
 
 func progressRequest(t *testing.T, url, version, accept, token, name, id string) *http.Request {
