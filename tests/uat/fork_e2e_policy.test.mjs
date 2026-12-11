@@ -10,7 +10,7 @@ import { actionSteps, readWorkflow, runStep, workflowJob } from "./workflow_help
 const registry = JSON.parse(await readFile(new URL("../../scripts/e2e-scenarios.json", import.meta.url), "utf8"));
 const scenarios = registry.scenarios.map((entry) => entry.name);
 const approved = { version: 1, pr_number: 42, source_sha: "a".repeat(40), source_repository: "contributor/dense-mem",
-  image: `ghcr.io/markhuangai/dense-mem:test-42@sha256:${"b".repeat(64)}`, trusted_revision: "c".repeat(40),
+  image: `ghcr.io/markhuangai/dense-mem-preview:test-42@sha256:${"b".repeat(64)}`, trusted_revision: "c".repeat(40),
   run_id: "100", run_attempt: "2", approved_at: "2026-10-01T00:00:00Z" };
 const run = { id: 200, run_attempt: 1, repository: { full_name: approved.source_repository }, head_sha: approved.source_sha,
   event: "workflow_dispatch", path: policy.REQUEST_WORKFLOW, status: "completed", conclusion: "success",

@@ -62,7 +62,12 @@ type runnerServiceFixture struct {
 
 func newRunnerServiceFixture(t *testing.T) *runnerServiceFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
+	return newRunnerServiceFixtureAtMigration(t, 0)
+}
+
+func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServiceFixture {
+	t.Helper()
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
 	t.Cleanup(cleanup)
 	ctx := context.Background()
 	teamID, ownerID := uuid.New(), uuid.New()
