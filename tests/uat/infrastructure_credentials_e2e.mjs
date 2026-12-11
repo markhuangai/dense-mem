@@ -2,6 +2,9 @@
 
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { proveComposeStopGrace } from "./compose_stop_grace.mjs";
+
+proveComposeStopGrace();
 
 const project = requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT");
 const composeFile = requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE");
@@ -34,6 +37,7 @@ console.log(JSON.stringify({
   postgres_dsn_file_connected: true,
   postgres_dsn_file_missing_rejected: true,
   postgres_dsn_file_cleanup_complete: true,
+  example_stop_grace_verified: true,
 }, null, 2));
 
 function proveMountedPostgresDSN(serverContainer) {

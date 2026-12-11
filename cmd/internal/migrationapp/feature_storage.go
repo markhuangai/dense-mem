@@ -12,6 +12,9 @@ func migrateFeatureStorage(ctx context.Context, migrator *postgres.Migrator, log
 	})
 	detach := attachProgress(ctx, progress)
 	defer detach()
+	ctx = postgres.WithOperationLogPartitionMigrationObserver(ctx, func(summary postgres.OperationLogPartitionMigrationSummary) {
+		reportOperationLogPartitionMigration(ctx, logger, summary)
+	})
 	return migrator.RunUp(ctx)
 }
 

@@ -111,10 +111,14 @@ func TestAppConfigServiceOperationLogSettingsDefaultsAndUpdate(t *testing.T) {
 	runtime, err := svc.OperationLogRuntimeConfig(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, DefaultOperationLogRetentionDays, runtime.RetentionDays)
+	assert.Equal(t, DefaultOperationLogMaxMiB, runtime.MaxMiB)
+	assert.EqualValues(t, 1<<30, runtime.MaxBytes())
+	assert.Equal(t, "1024", operationLogConfigItemForTest(settings, domain.AppConfigOperationLogMaxMiB).EffectiveValue)
 
 	now = now.Add(time.Minute)
 	updated, err := svc.UpdateOperationLogSettings(ctx, map[string]string{
 		domain.AppConfigOperationLogRetentionDays: "45",
+		domain.AppConfigOperationLogMaxMiB:        "256",
 	}, "control", "127.0.0.1", "corr")
 	require.NoError(t, err)
 	assert.Equal(t, "45", operationLogConfigItemForTest(updated, domain.AppConfigOperationLogRetentionDays).EffectiveValue)
@@ -122,6 +126,11 @@ func TestAppConfigServiceOperationLogSettingsDefaultsAndUpdate(t *testing.T) {
 	runtime, err = svc.OperationLogRuntimeConfig(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 45, runtime.RetentionDays)
+	assert.EqualValues(t, 256<<20, runtime.MaxBytes())
+	for _, value := range []string{"15", "1048577", "bad"} {
+		_, err := svc.UpdateOperationLogSettings(ctx, map[string]string{domain.AppConfigOperationLogMaxMiB: value}, "control", "", "")
+		require.ErrorIs(t, err, ErrInvalidAppConfig)
+	}
 }
 
 func TestAppConfigServicePrivateMemorySettingsDefaultsAndUpdate(t *testing.T) {

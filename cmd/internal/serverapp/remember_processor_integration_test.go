@@ -528,6 +528,10 @@ func rememberProcessorActorContext(t *testing.T, ctx context.Context, db *gorm.D
 }
 
 func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+	return setupRememberProcessorIntegrationDBAtMigration(t, 0)
+}
+
+func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
 	dsn := strings.TrimSpace(storagepostgres.GetTestDSN())
 	if dsn == "" {
@@ -538,11 +542,18 @@ func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *sto
 	} else if os.Getenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") != "1" {
 		t.Skip("set DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS=1 to test an existing DATABASE_URL")
 	}
+	if version != 0 {
+		dsn = rememberLegacyFixtureDatabase(t, dsn)
+	}
 	adminDB, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	migrator, err := storagepostgres.NewMigrator(adminDB)
 	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(context.Background()))
+	if version == 0 {
+		require.NoError(t, migrator.RunUp(t.Context()))
+	} else {
+		require.NoError(t, migrator.RunUpTo(t.Context(), version))
+	}
 	rls := storagepostgres.NewRLS()
 	require.NoError(t, rls.WithSystemTx(context.Background(), adminDB, func(tx *gorm.DB) error {
 		return tx.Exec(fmt.Sprintf(`
@@ -584,4 +595,25 @@ func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *sto
 		}
 	}
 	return adminDB, appDB, rls, cleanup
+}
+
+func rememberLegacyFixtureDatabase(t *testing.T, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	require.NotEmpty(t, parsed.Host, "legacy fixture requires a PostgreSQL URL")
+	parent, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	parentDB, err := parent.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, parentDB.Close()) })
+	name := "legacy_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = parentDB.ExecContext(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := parentDB.Exec("DROP DATABASE " + name + " WITH (FORCE)")
+		require.NoError(t, err)
+	})
+	parsed.Path, parsed.RawPath = "/"+name, ""
+	return parsed.String()
 }
