@@ -22,7 +22,7 @@ import (
 
 const (
 	oauthConsentBodyMaxBytes = 8 << 10
-	// oauthConsentDeniedMessage never reveals whether a locked team exists.
+	// Keep the existence of other teams private when consent fails.
 	oauthConsentDeniedMessage = "This sign-in cannot authorize the requested connection."
 )
 
@@ -97,7 +97,6 @@ type oauthConsentResponse struct {
 	Resource        string                            `json:"resource"`
 	ResourceKind    string                            `json:"resource_kind"`
 	ConnectionAlias *string                           `json:"connection_alias"`
-	LockedTeamID    *string                           `json:"locked_team_id"`
 	RequestedScopes []string                          `json:"requested_scopes"`
 	ExpiresAt       string                            `json:"expires_at"`
 	CSRFToken       string                            `json:"csrf_token"`
@@ -148,10 +147,6 @@ func (h *oauthASHandler) loadConsent(c *echo.Context) error {
 	if view.ConnectionAlias != "" {
 		alias := view.ConnectionAlias
 		body.ConnectionAlias = &alias
-	}
-	if view.LockedTeamID != nil {
-		locked := view.LockedTeamID.String()
-		body.LockedTeamID = &locked
 	}
 	return response.SuccessOK(c, body)
 }

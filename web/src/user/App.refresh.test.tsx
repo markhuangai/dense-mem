@@ -16,7 +16,7 @@ beforeEach(() => {
 it.each(["unchanged", "changed", "failed"])("discards a confirmed user team draft before a %s session refresh", async (outcome) => {
   const memoryAccess = { private: { read: true, write: true }, team_shared: { read: true, write: true } };
   const session: UserSession = {
-    team: profileA, mcp_public_base_url: "", teams: [], personal_credentials: [],
+    team: profileA, public_base_url: "", teams: [], personal_credentials: [],
     credential: {
       id: "22222222-2222-4222-8222-222222222222", team_id: profileA.id, name: "Manager",
       key_suffix: "abc123", scopes: ["read", "write"], role: "manager", rate_limit: 120,

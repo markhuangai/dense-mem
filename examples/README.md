@@ -67,6 +67,11 @@ curl -fsS http://127.0.0.1:8080/ready
 The server applies pending migrations before serving. Existing databases need
 the backup and compatibility checks in the
 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
+Before upgrading from separate SSO and MCP public URLs, verify a backup, drain
+public traffic and check both saved values on the old version. Preserve the
+original valid MCP issuer through migration. On the new version, confirm the
+merged value in **Settings → SSO runtime → Public base URL**. Clients connect at
+`<base>/mcp`. Follow the [public URL upgrade procedure](https://markhuang.ai/docs/dense-mem/guides/configuration#h-base-path-upgrade-check).
 The control portal stays private. Use the
 [portals guide](https://markhuang.ai/docs/dense-mem/guides/portals-and-api-keys)
 for team/credential administration and the

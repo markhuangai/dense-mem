@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const controlURL = requiredURL("DENSE_MEM_CONTROL_URL");
 const userURL = requiredURL("DENSE_MEM_USER_URL");
@@ -34,6 +34,7 @@ await assertLogoutCSRF(
   await completeControlOIDCLogin(provider.id),
 );
 
+await verifyMCPGroupRemoval(connector.id, scimToken, user.id, managerGroup, unassignedGroup, userSession);
 await deactivateDirectoryUser(connector.id, scimToken, user.id);
 await verifySessionsRevoked(userSession.session, controlSession.session);
 
@@ -44,7 +45,7 @@ async function configureRuntimeIngress() {
     method: "PATCH",
     body: {
       items: [
-        { key: "SSO_PUBLIC_BASE_URL", value: userURL },
+        { key: "PUBLIC_BASE_URL", value: userURL },
         { key: "SCIM_PUBLIC_BASE_URL", value: "https://scim.example.test" },
         { key: "CONTROL_PUBLIC_BASE_URL", value: "https://control.example.test" },
         { key: "SSO_COOKIE_SECURE", value: "false" },
@@ -337,6 +338,69 @@ async function verifyUserSession(sessionCookie) {
 async function verifyControlSession(sessionCookie) {
   const session = await envelope(`${controlURL}/control/api/session`, { headers: { Cookie: sessionCookie } });
   assert(session.auth_method === "sso", "control session did not authenticate through SSO");
+}
+
+async function verifyMCPGroupRemoval(connectorID, scimToken, userID, researchGroup, operationsGroup, session) {
+  await scimRequest(connectorID, scimToken, `/Groups/${operationsGroup.id}`, {
+    method: "PATCH",
+    body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "members", value: [{ value: userID, type: "User" }] }] },
+  });
+  const current = await envelope(`${userURL}/ui/api/session`, { headers: { Cookie: session.session } });
+  const research = current.teams.find((item) => item.team.name === "Research");
+  const operations = current.teams.find((item) => item.team.name === "Operations");
+  assert(research && operations, "SCIM did not grant both team memberships");
+  const redirect = "http://127.0.0.1:47613/callback";
+  const client = await jsonResponse(`${userURL}/oauth/register`, {
+    method: "POST", body: { client_name: "SCIM employee MCP", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
+  }, 201);
+  const tokenRequest = (values, expected = 200) => jsonResponse(`${userURL}/oauth/token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: client.client_id, ...values }).toString(),
+  }, expected);
+  const authorize = async (teamID) => {
+    const verifier = randomBytes(32).toString("base64url");
+    const state = randomBytes(16).toString("base64url");
+    const query = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: "code", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"), state, resource: `${userURL}/mcp` });
+    const started = await expectResponse(`${userURL}/oauth/authorize?${query}`, { redirect: "manual" }, 302);
+    const location = new URL(requireLocation(started, "MCP authorization"), userURL);
+    const requestID = location.searchParams.get("request");
+    requireString(requestID, "MCP request ID");
+    const binding = cookieFromResponse(started, "dense_mem_oauth_browser");
+    const headers = { Cookie: `${binding}; ${session.session}; ${session.csrf}`, "Sec-Fetch-Site": "same-origin" };
+    const view = await envelope(`${userURL}/oauth/requests/${requestID}`, { headers });
+    const approved = await envelope(`${userURL}/oauth/requests/${requestID}/approve`, {
+      method: "POST", headers: { ...headers, "X-Dense-Mem-OAuth-CSRF": view.csrf_token, "X-Dense-Mem-CSRF": cookieValue(session.csrf) },
+      body: { method: "sso", team_id: teamID },
+    });
+    const callback = new URL(approved.redirect_url);
+    assert(callback.searchParams.get("state") === state && callback.searchParams.get("iss") === userURL, "MCP callback did not preserve state and issuer");
+    return tokenRequest({ grant_type: "authorization_code", code: callback.searchParams.get("code"), code_verifier: verifier, redirect_uri: redirect, resource: `${userURL}/mcp` });
+  };
+  const first = await authorize(research.team.id);
+  let second = await authorize(operations.team.id);
+  assert(first.access_token !== second.access_token, "SCIM team connections shared a token");
+  const mcp = (token, expected = 200) => jsonResponse(`${userURL}/mcp`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "MCP-Protocol-Version": "2025-11-25" },
+    body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+  }, expected);
+  assert((await mcp(first.access_token)).result?.tools?.length > 0, "Research MCP connection did not list tools");
+  assert((await mcp(second.access_token)).result?.tools?.length > 0, "Operations MCP connection did not list tools");
+  const switched = await envelope(`${userURL}/ui/api/sso/team`, {
+    method: "POST", headers: { Cookie: `${session.session}; ${session.csrf}`, "X-Dense-Mem-CSRF": cookieValue(session.csrf) },
+    body: { team_id: operations.team.id },
+  });
+  assert(switched.team?.id === operations.team.id, "portal session did not select the surviving team");
+  await scimRequest(connectorID, scimToken, `/Groups/${researchGroup.id}`, {
+    method: "PATCH", body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "members", value: [] }] },
+  });
+  await mcp(first.access_token, [401, 403]);
+  const rejected = await tokenRequest({ grant_type: "refresh_token", refresh_token: first.refresh_token }, 400);
+  assert(rejected.error === "invalid_grant", "Removed SCIM team refreshed its MCP grant");
+  assert((await mcp(second.access_token)).result?.tools?.length > 0, "Removing Research denied Operations");
+  second = await tokenRequest({ grant_type: "refresh_token", refresh_token: second.refresh_token });
+  assert((await mcp(second.access_token)).result?.tools?.length > 0, "Operations MCP refresh lost access");
+  const surviving = await envelope(`${userURL}/ui/api/session`, { headers: { Cookie: session.session } });
+  assert(surviving.team?.id === operations.team.id, "session was already inactive before SCIM deactivation");
 }
 
 async function deactivateDirectoryUser(connectorID, token, userID) {

@@ -8,7 +8,7 @@ const secondTeamID = requiredEnv("DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID");
 const sessionToken = requiredEnv("DENSE_MEM_E2E_SSO_SESSION_TOKEN");
 const csrfToken = requiredEnv("DENSE_MEM_E2E_SSO_CSRF_TOKEN");
 
-test("SSO workspace shows and copies the canonical team-scoped MCP URL after a team switch", async ({ context, page }) => {
+test("SSO workspace keeps the shared MCP URL when the portal team changes", async ({ context, page }) => {
   test.setTimeout(60_000);
   await context.addCookies([
     { name: "dense_mem_sso_session", value: sessionToken, url: userURL, httpOnly: true, sameSite: "Lax" },
@@ -30,11 +30,11 @@ test("SSO workspace shows and copies the canonical team-scoped MCP URL after a t
   await connect.click();
   const connection = page.getByRole("dialog");
   const copyValue = connection.locator('input[aria-hidden="true"]');
-  const firstMCPURL = `${mcpPublicBaseURL}/teams/${firstTeamID}/mcp`;
+  const mcpURL = `${mcpPublicBaseURL}/mcp`;
   await expect(connection.getByText(firstTeamID, { exact: true })).toBeVisible();
-  await expect(connection.getByText(firstMCPURL, { exact: true })).toBeVisible();
-  await expect(copyValue).toHaveValue(firstMCPURL);
-  await expect(connection.getByText("Using this browser origin because MCP_PUBLIC_BASE_URL is not configured.")).toHaveCount(0);
+  await expect(connection.getByText(mcpURL, { exact: true })).toBeVisible();
+  await expect(copyValue).toHaveValue(mcpURL);
+  await expect(connection.getByText(/directly configured API key/)).toHaveCount(0);
 
   await connection.getByRole("button", { name: "Copy MCP URL" }).click();
   await expect(connection.getByRole("button", { name: "MCP URL copied" })).toBeVisible();
@@ -70,12 +70,10 @@ test("SSO workspace shows and copies the canonical team-scoped MCP URL after a t
   await expect(page.locator(".mobile-navigation")).toBeHidden();
   await connect.click();
 
-  const secondMCPURL = `${mcpPublicBaseURL}/teams/${secondTeamID}/mcp`;
   await expect(connection.getByText(secondTeamID, { exact: true })).toBeVisible();
-  await expect(connection.getByText(secondMCPURL, { exact: true })).toBeVisible();
-  await expect(copyValue).toHaveValue(secondMCPURL);
+  await expect(connection.getByText(mcpURL, { exact: true })).toBeVisible();
+  await expect(copyValue).toHaveValue(mcpURL);
   await expect(connection.getByText(firstTeamID, { exact: true })).toHaveCount(0);
-  await expect(connection.getByText(firstMCPURL, { exact: true })).toHaveCount(0);
 
   await connection.getByRole("button", { name: "Copy MCP URL" }).click();
   await expect(connection.getByRole("button", { name: "MCP URL copied" })).toBeVisible();
