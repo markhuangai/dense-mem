@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
+	"github.com/markhuangai/dense-mem/internal/http/response"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
@@ -46,11 +47,7 @@ func publicIPRateLimitMiddleware(subjectNamespace string, svc accessservice.Rate
 			c.Response().Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 			c.Response().Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
 			if !allowed {
-				retryAfter := int(time.Until(resetAt).Seconds())
-				if retryAfter < 0 {
-					retryAfter = 0
-				}
-				c.Response().Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				c.Response().Header().Set("Retry-After", response.RetryAfter(resetAt))
 				return httperr.New(httperr.RATE_LIMITED, "rate limit exceeded")
 			}
 			return next(c)
