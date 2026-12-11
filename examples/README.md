@@ -104,6 +104,14 @@ for team/credential administration and the
 [logging reference](https://markhuang.ai/docs/dense-mem/guides/telemetry#h-operation-logs-and-protected-captures)
 for diagnostics.
 
+The base, expert, and demo templates give only Dense-Mem a
+`stop_grace_period: 60s` maximum before forced termination; clean exits can
+finish sooner and completion is not guaranteed. Copied deployment files keep
+their old settings until updated and recreated. An explicit command timeout
+or later Compose override can shorten the allowance. See
+[Routine Maintenance And Shutdown](https://markhuang.ai/docs/dense-mem/guides/operations-runbook#h-routine-maintenance-and-shutdown)
+for effective-configuration checks and shutdown diagnosis.
+
 ## PostgreSQL tuning
 
 The Compose `postgres` service sets `shared_buffers`, `effective_cache_size`,

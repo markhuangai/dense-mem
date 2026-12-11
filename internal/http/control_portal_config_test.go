@@ -352,7 +352,7 @@ func TestControlPortalOperationLogConfigFlows(t *testing.T) {
 				EffectiveValue: "30",
 				UpdatedAt:      now,
 			}},
-			Effective: domain.OperationLogRuntimeConfig{RetentionDays: 30},
+			Effective: domain.OperationLogRuntimeConfig{RetentionDays: 30, MaxMiB: 1024},
 		},
 	}
 	e, err := NewControlPortalServerWithServices(&config.Config{
@@ -376,10 +376,12 @@ func TestControlPortalOperationLogConfigFlows(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"update_time":"2026-06-14T12:00:00Z"`)
 	require.Contains(t, rec.Body.String(), `"retention_days":30`)
+	require.Contains(t, rec.Body.String(), `"max_mib":1024`)
 
-	rec = do(http.MethodPatch, "/control/api/config/operation-logs", `{"items":[{"key":"OPERATION_LOG_RETENTION_DAYS","value":"45"}]}`)
+	rec = do(http.MethodPatch, "/control/api/config/operation-logs", `{"items":[{"key":"OPERATION_LOG_RETENTION_DAYS","value":"45"},{"key":"OPERATION_LOG_MAX_MIB","value":"512"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "45", appConfig.operationLogValues[domain.AppConfigOperationLogRetentionDays])
+	require.Equal(t, "512", appConfig.operationLogValues[domain.AppConfigOperationLogMaxMiB])
 
 	rec = do(http.MethodPatch, "/control/api/config/operation-logs", "{")
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)

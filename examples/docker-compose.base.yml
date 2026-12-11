@@ -54,6 +54,7 @@ services:
     restart: unless-stopped
 
   server:
+    stop_grace_period: 60s
     image: ${DENSE_MEM_IMAGE:-ghcr.io/markhuangai/dense-mem:latest}
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-trace}
