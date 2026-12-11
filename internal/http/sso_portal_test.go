@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -514,33 +515,37 @@ func TestUserPortalSSORoutesAndCookies(t *testing.T) {
 }
 
 func TestUserPortalPublicSSOStartIsRateLimited(t *testing.T) {
-	cfg := &config.Config{
-		HTTPMaxBodyBytes:   1048576,
-		RateLimitPerMinute: 1,
-	}
-	e := NewServer(*cfg, nil, HealthConfig{})
-	RegisterUserPortal(e, UserPortalDeps{
-		CredentialRepo: &userPortalAuthRepo{},
-		RateLimitSvc:   accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()),
-		SSOService:     accessservice.NewSSOService(&httpSSORepoStub{}, accessservice.SSOConfig{PublicBaseURL: "https://portal.example.com"}),
-		Config:         cfg,
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(49200 * time.Millisecond)
+		cfg := &config.Config{
+			HTTPMaxBodyBytes:   1048576,
+			RateLimitPerMinute: 1,
+		}
+		e := NewServer(*cfg, nil, HealthConfig{})
+		RegisterUserPortal(e, UserPortalDeps{
+			CredentialRepo: &userPortalAuthRepo{},
+			RateLimitSvc:   accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()),
+			SSOService:     accessservice.NewSSOService(&httpSSORepoStub{}, accessservice.SSOConfig{PublicBaseURL: "https://portal.example.com"}),
+			Config:         cfg,
+		})
+
+		target := "/ui/api/sso/start/" + uuid.NewString()
+		req := httptest.NewRequest(nethttp.MethodGet, target, nil)
+		req.RemoteAddr = "198.51.100.10:1234"
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		require.NotEqual(t, nethttp.StatusTooManyRequests, rec.Code)
+		require.Empty(t, rec.Header().Get("Retry-After"))
+		require.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
+
+		req = httptest.NewRequest(nethttp.MethodGet, target, nil)
+		req.RemoteAddr = "198.51.100.10:1234"
+		rec = httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		require.Equal(t, nethttp.StatusTooManyRequests, rec.Code)
+		require.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
+		require.Equal(t, "11", rec.Header().Get("Retry-After"))
 	})
-
-	target := "/ui/api/sso/start/" + uuid.NewString()
-	req := httptest.NewRequest(nethttp.MethodGet, target, nil)
-	req.RemoteAddr = "198.51.100.10:1234"
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.NotEqual(t, nethttp.StatusTooManyRequests, rec.Code)
-	require.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
-
-	req = httptest.NewRequest(nethttp.MethodGet, target, nil)
-	req.RemoteAddr = "198.51.100.10:1234"
-	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.Equal(t, nethttp.StatusTooManyRequests, rec.Code)
-	require.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
-	require.NotEmpty(t, rec.Header().Get("Retry-After"))
 }
 
 func controlPortalSSOServer(t *testing.T, repo *httpSSORepoStub, now time.Time) nethttp.Handler {
