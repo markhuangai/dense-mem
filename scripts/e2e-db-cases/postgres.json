@@ -1050,6 +1050,13 @@
       "run": "^TestMigratorHasPending$",
       "phase": "precheck",
       "source": "internal/storage/postgres/migrator_has_pending_integration_test.go"
+    },
+    {
+      "id": "postgres/TestPublicBaseURLCutoverMigration",
+      "package": "./internal/storage/postgres",
+      "run": "^TestPublicBaseURLCutoverMigration$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/public_base_url_migration_integration_test.go"
     }
   ]
 }

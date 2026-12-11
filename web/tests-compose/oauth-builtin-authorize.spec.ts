@@ -7,24 +7,23 @@ import { expect, test, type APIRequestContext, type Browser, type BrowserContext
 // switched the stack to built-in mode and handed off the team fixtures.
 const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
 const mcpPublicBaseURL = requiredEnv("DENSE_MEM_E2E_MCP_PUBLIC_BASE_URL").replace(/\/$/, "");
+const rootResource = `${mcpPublicBaseURL}/mcp`;
 const firstTeamID = requiredEnv("DENSE_MEM_E2E_TEAM_ID");
 const firstTeamName = requiredEnv("DENSE_MEM_E2E_TEAM_NAME");
 const firstTeamKey = requiredEnv("DENSE_MEM_E2E_API_KEY");
-const secondTeamID = requiredEnv("DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID");
 const secondTeamName = requiredEnv("DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME");
-const thirdTeamID = requiredEnv("DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID");
 const sessionToken = requiredEnv("DENSE_MEM_E2E_SSO_SESSION_TOKEN");
 const csrfToken = requiredEnv("DENSE_MEM_E2E_SSO_CSRF_TOKEN");
 // Private mktemp file read by the post-Playwright secret scan in oauth_mcp_e2e.mjs.
 const secretFile = requiredEnv("DENSE_MEM_E2E_OAUTH_SECRET_FILE");
 const redirectURI = "http://127.0.0.1:47631/callback";
-const uniformDenial = "This sign-in cannot authorize the requested connection.";
 
 type Authorization = { clientID: string; verifier: string; state: string; resource: string; requestID: string };
+type Connection = { url: string; access: string; refresh: string };
 
-test("team key consent verifies the key and connects an alias without portal cookies", async ({ browser, context, page, request }) => {
+test("team key consent selects the key’s team at the shared URL without portal cookies", async ({ browser, context, page, request }) => {
   test.setTimeout(60_000);
-  const flow = await beginAuthorization(page, request, `${mcpPublicBaseURL}/mcp/c/pw-key-${randomBytes(4).toString("hex")}`);
+  const flow = await beginAuthorization(page, await registerClient(request), rootResource);
   await expect(page.getByRole("heading", { name: "Authorize with a team key" })).toBeVisible();
   await expect(page.getByText(flow.resource, { exact: true })).toBeVisible();
   const binding = (await context.cookies(`${userURL}/oauth/requests/${flow.requestID}`)).find((cookie) => cookie.name === "dense_mem_oauth_browser");
@@ -36,10 +35,9 @@ test("team key consent verifies the key and connects an alias without portal coo
   await page.getByLabel("Team key", { exact: true }).fill(firstTeamKey);
   await page.getByRole("button", { name: "Verify key", exact: true }).click();
   await expect(page.getByLabel("Access preview")).toContainText(firstTeamName);
+  await expect(page.getByRole("radio")).toHaveCount(0);
   const code = await connectAndCaptureCode(page, flow);
-  const accessToken = await expectMCPConnection(request, flow, code);
-  // Mirror of the SSO test: this grant acts for the key's team, Team A.
-  await expectGrantTeam(request, accessToken, firstTeamID, secondTeamID);
+  await expectMCPConnection(request, flow, code, firstTeamName);
   // Every cookie in the context, whatever its path: portal cookies use Path=/ui.
   expect(portalCookieNames(await context.cookies())).toEqual([]);
   await expectCookieQueryCoversScopedPaths(browser);
@@ -49,8 +47,9 @@ test("concurrent authorizations in one browser keep independent bindings", async
   test.setTimeout(90_000);
   const firstPage = await context.newPage();
   const secondPage = await context.newPage();
-  const first = await beginAuthorization(firstPage, request, `${mcpPublicBaseURL}/mcp/c/pw-first-${randomBytes(4).toString("hex")}`);
-  const second = await beginAuthorization(secondPage, request, `${mcpPublicBaseURL}/mcp/c/pw-second-${randomBytes(4).toString("hex")}`);
+  const clientID = await registerClient(request);
+  const first = await beginAuthorization(firstPage, clientID, `${mcpPublicBaseURL}/mcp/c/pw-first-${randomBytes(4).toString("hex")}`);
+  const second = await beginAuthorization(secondPage, clientID, `${mcpPublicBaseURL}/mcp/c/pw-second-${randomBytes(4).toString("hex")}`);
   const bindings = (await context.cookies()).filter((cookie) => cookie.name === "dense_mem_oauth_browser");
   expect(bindings.map((cookie) => cookie.path).sort()).toEqual([`/oauth/requests/${first.requestID}`, `/oauth/requests/${second.requestID}`].sort());
 
@@ -60,23 +59,40 @@ test("concurrent authorizations in one browser keep independent bindings", async
     await page.getByLabel("Team key", { exact: true }).fill(firstTeamKey);
     await page.getByRole("button", { name: "Verify key", exact: true }).click();
     await expect(page.getByLabel("Access preview")).toContainText(firstTeamName);
-    await expectMCPConnection(request, flow, await connectAndCaptureCode(page, flow));
+    await expectMCPConnection(request, flow, await connectAndCaptureCode(page, flow), firstTeamName);
   }
 });
 
-test("SSO consent picks one entitled team without switching the portal team", async ({ context, page, request }) => {
-  test.setTimeout(60_000);
+test("one SSO user can approve two independent teams for the same client and URL", async ({ context, page, request }) => {
+  test.setTimeout(90_000);
   await addSSOCookies(context);
   const reset = await context.request.post(`${userURL}/ui/api/sso/team`, { headers: { "X-Dense-Mem-CSRF": csrfToken }, data: { team_id: firstTeamID } });
   expect(reset.status()).toBe(200);
 
-  const flow = await beginAuthorization(page, request, `${mcpPublicBaseURL}/mcp/c/pw-sso-${randomBytes(4).toString("hex")}`);
-  await expect(page.getByRole("heading", { name: "Choose a team" })).toBeVisible();
-  await expect(page.getByRole("radio")).toHaveCount(2);
-  await page.getByRole("radio", { name: secondTeamName }).check();
-  const code = await connectAndCaptureCode(page, flow);
-  const accessToken = await expectMCPConnection(request, flow, code);
-  await expectGrantTeam(request, accessToken, secondTeamID, firstTeamID);
+  const clientID = await registerClient(request);
+  const approveTeam = async (teamName: string): Promise<Connection> => {
+    const flow = await beginAuthorization(page, clientID, rootResource);
+    await expect(page.getByRole("heading", { name: "Choose a team" })).toBeVisible();
+    await expect(page.getByRole("radio")).toHaveCount(2);
+    await page.getByRole("radio", { name: teamName }).check();
+    return expectMCPConnection(request, flow, await connectAndCaptureCode(page, flow), teamName);
+  };
+  const first = await approveTeam(firstTeamName);
+  const second = await approveTeam(secondTeamName);
+  const firstEvidenceID = await privateEvidenceID(request, first);
+  const secondEvidenceID = await privateEvidenceID(request, second);
+  expect(firstEvidenceID).not.toBe(secondEvidenceID);
+  await expectPrivateRead(request, first, firstEvidenceID, true);
+  await expectPrivateRead(request, first, secondEvidenceID, false);
+  await expectPrivateRead(request, second, secondEvidenceID, true);
+  await expectPrivateRead(request, second, firstEvidenceID, false);
+
+  const revoked = await request.post(`${userURL}/oauth/revoke`, {
+    form: { token: first.refresh, token_type_hint: "refresh_token", client_id: clientID },
+  });
+  expect(revoked.status()).toBe(200);
+  expect((await mcpRequest(request, first, "tools/list", {})).status()).toBe(401);
+  await expectPrivateRead(request, second, secondEvidenceID, true);
 
   const session = await context.request.get(`${userURL}/ui/api/session`);
   expect(session.status()).toBe(200);
@@ -89,38 +105,15 @@ test("SSO consent picks one entitled team without switching the portal team", as
   expect(portalCookieNames(cookies).filter((name) => name.startsWith("dense_mem_ui_"))).toEqual([]);
 });
 
-test("locked team URLs show the uniform denial before any code is issued", async ({ context, page, request }) => {
-  test.setTimeout(60_000);
-  let callbacks = 0;
-  page.on("request", (sent) => {
-    if (sent.url().startsWith(redirectURI)) callbacks += 1;
-  });
-
-  await beginAuthorization(page, request, `${mcpPublicBaseURL}/teams/${secondTeamID}/mcp`);
-  await expect(page.getByText(secondTeamID, { exact: true })).toBeVisible();
-  await expect(page.getByText(secondTeamName)).toHaveCount(0);
-  recordSecrets(firstTeamKey);
-  await page.getByLabel("Team key", { exact: true }).fill(firstTeamKey);
-  await page.getByRole("button", { name: "Verify key", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(uniformDenial);
-  await expect(page.getByLabel("Access preview")).toHaveCount(0);
-  await expect(page.getByText(firstTeamName)).toHaveCount(0);
-
-  // The signed-in SSO identity has no Team C entitlement: the page must show the
-  // uniform denial inline and offer no team to approve.
-  await addSSOCookies(context);
-  await beginAuthorization(page, request, `${mcpPublicBaseURL}/teams/${thirdTeamID}/mcp`);
-  await expect(page.getByRole("alert")).toContainText(uniformDenial);
-  await expect(page.getByRole("radio")).toHaveCount(0);
-  expect(callbacks).toBe(0);
-});
-
-async function beginAuthorization(page: Page, request: APIRequestContext, resource: string): Promise<Authorization> {
+async function registerClient(request: APIRequestContext): Promise<string> {
   const registered = await request.post(`${userURL}/oauth/register`, {
     data: { client_name: "Dense-Mem Playwright", redirect_uris: [redirectURI], token_endpoint_auth_method: "none" },
   });
   expect(registered.status()).toBe(201);
-  const clientID = String((await registered.json()).client_id);
+  return (await registered.json()).client_id;
+}
+
+async function beginAuthorization(page: Page, clientID: string, resource: string): Promise<Authorization> {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(16).toString("base64url");
   const query = new URLSearchParams({
@@ -184,7 +177,7 @@ function recordSecrets(...secrets: string[]) {
 
 async function connectAndCaptureCode(page: Page, flow: Authorization): Promise<string> {
   // The loopback client is not running; fulfil its callback inside the browser.
-  await page.route((url) => url.href.startsWith(redirectURI), (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Callback</title>" }));
+  await page.route((url) => url.href.startsWith(redirectURI), (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Callback</title>" }), { times: 1 });
   const callback = page.waitForRequest((sent) => sent.url().startsWith(`${redirectURI}?`));
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   const response = new URL((await callback).url());
@@ -197,7 +190,7 @@ async function connectAndCaptureCode(page: Page, flow: Authorization): Promise<s
   return code;
 }
 
-async function expectMCPConnection(request: APIRequestContext, flow: Authorization, code: string): Promise<string> {
+async function expectMCPConnection(request: APIRequestContext, flow: Authorization, code: string, teamName: string): Promise<Connection> {
   const exchanged = await request.post(`${userURL}/oauth/token`, {
     form: { grant_type: "authorization_code", code, code_verifier: flow.verifier, client_id: flow.clientID, redirect_uri: redirectURI, resource: flow.resource },
   });
@@ -205,29 +198,49 @@ async function expectMCPConnection(request: APIRequestContext, flow: Authorizati
   const tokens = await exchanged.json();
   expect(/^dmoa_/.test(String(tokens.access_token)) && /^dmor_/.test(String(tokens.refresh_token))).toBe(true);
   recordSecrets(String(tokens.access_token), String(tokens.refresh_token));
-  const listed = await request.post(`${userURL}${new URL(flow.resource).pathname}`, {
-    headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
-    data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+  const connection: Connection = { url: userURL + new URL(flow.resource).pathname, access: tokens.access_token, refresh: tokens.refresh_token };
+  const initialized = await mcpRequest(request, connection, "initialize", {
+    protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "Dense-Mem Playwright", version: "1" },
   });
+  expect(initialized.status()).toBe(200);
+  expect((await initialized.json()).result?.serverInfo?.title).toBe(teamName);
+  const listed = await mcpRequest(request, connection, "tools/list", {});
   expect(listed.status()).toBe(200);
   const names = ((await listed.json()).result?.tools ?? []).map((tool: { name: string }) => tool.name);
-  expect(names).toContain("remember");
-  return String(tokens.access_token);
+  expect(names).toEqual(expect.arrayContaining(["remember", "trace_memory"]));
+  return connection;
 }
 
-// The bearer check compares a team URL's team with the grant team before the
-// resource, so another team answers 403 team_path_mismatch and the grant's own
-// team answers 401 resource_mismatch (the grant's resource is its alias).
-async function expectGrantTeam(request: APIRequestContext, accessToken: string, actsFor: string, other: string) {
-  const probe = async (teamID: string) => {
-    const response = await request.post(`${userURL}/teams/${teamID}/mcp`, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-      data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
-    });
-    return [response.status(), (await response.json()).code];
-  };
-  expect(await probe(other), "another team's URL").toEqual([403, "FORBIDDEN"]);
-  expect(await probe(actsFor), "the grant team's URL").toEqual([401, "AUTH_INVALID"]);
+async function expectPrivateRead(request: APIRequestContext, connection: Connection, evidenceID: string, visible: boolean) {
+  const traced = await mcpRequest(request, connection, "tools/call", {
+    name: "trace_memory", arguments: { evidence_id: evidenceID, include_evidence_content: false },
+  });
+  expect(traced.status()).toBe(200);
+  const { result } = await traced.json();
+  if (visible) {
+    expect(result?.structuredContent?.evidence?.evidence_id).toBe(evidenceID);
+  } else {
+    expect(result?.isError).toBe(true);
+    expect(result?.structuredContent?.reason_code).toBe("reference_not_found");
+  }
+}
+
+async function privateEvidenceID(request: APIRequestContext, connection: Connection): Promise<string> {
+  const listed = await mcpRequest(request, connection, "tools/call", {
+    name: "list_evidence", arguments: { space: "private", page_size: 1 },
+  });
+  expect(listed.status()).toBe(200);
+  const inventory = (await listed.json()).result?.structuredContent;
+  expect(inventory?.space).toBe("private");
+  expect(inventory.evidence).toHaveLength(1);
+  return inventory.evidence[0].evidence_id;
+}
+
+function mcpRequest(request: APIRequestContext, connection: Connection, method: string, params: Record<string, unknown>) {
+  return request.post(connection.url, {
+    headers: { Authorization: `Bearer ${connection.access}`, Accept: "application/json" },
+    data: { jsonrpc: "2.0", id: 1, method, params },
+  });
 }
 
 function portalCookieNames(cookies: { name: string }[]): string[] {

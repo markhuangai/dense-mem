@@ -22,14 +22,15 @@ The core installs neither framework.
 ~~~python
 from densemem import DenseMemClient
 
-client = DenseMemClient("https://memory.example.com/teams/TEAM_UUID/mcp", token=api_key)
+client = DenseMemClient("https://memory.example.com/mcp", token=api_key)
 tools = await client.list_tools()
 ~~~
 
 Pass exactly one of token or token_provider. A provider is an async callable
 returning a caller-owned access token. The client resolves it once per operation;
-it does not acquire or refresh OAuth credentials. Use an authenticated team URL
-or /mcp. Credentials belong only in the bearer header, never the URL. Configure
+it does not acquire or refresh OAuth credentials. Use the URL from the portal’s
+**Connect** dialog. An OAuth token must match the exact URL approved by the user.
+The API key or grant supplies the team. Keep credentials in the bearer header. Configure
 transport trust through the environment's certificate store when using a private CA.
 
 Each call owns its SDK session, initialization and transport cleanup. The default

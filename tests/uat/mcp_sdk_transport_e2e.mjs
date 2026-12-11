@@ -26,7 +26,7 @@ if (![400, 415].includes(invalidNotificationContent.status)) throw new Error("in
 const initializedNotification = await rawNotification("notifications/initialized", {}, { "MCP-Protocol-Version": "2025-11-25", Accept: "text/event-stream" });
 if (initializedNotification.status !== 202 || initializedNotification.body !== "") throw new Error("initialized notification returned a response");
 
-for (const path of ["/mcp", `/teams/${requiredEnv("DENSE_MEM_E2E_TEAM_ID")}/mcp`]) {
+for (const path of ["/mcp", "/mcp/c/stream-check"]) {
   const stream = await fetch(`${userURL}${path}`, {
     method: "POST",
     signal: AbortSignal.timeout(10000),
@@ -61,6 +61,15 @@ for (const path of ["/mcp", `/teams/${requiredEnv("DENSE_MEM_E2E_TEAM_ID")}/mcp`
     } finally {
       abort.abort();
       clearTimeout(timeout);
+    }
+  }
+}
+
+for (const method of ["GET", "POST"]) {
+  for (const headers of [{}, { Authorization: `Bearer ${apiKey}` }]) {
+    const response = await fetch(`${userURL}/teams/${requiredEnv("DENSE_MEM_E2E_TEAM_ID")}/mcp`, { method, headers, redirect: "manual" });
+    if (response.status !== 404 || response.headers.has("location") || response.headers.has("www-authenticate")) {
+      throw new Error("Retired MCP team route still responds");
     }
   }
 }

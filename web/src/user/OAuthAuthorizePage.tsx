@@ -292,7 +292,7 @@ function ConsentDetails({ request }: { request: OAuthConsentRequest }) {
       {request.connection_alias && <div><dt>Connection alias</dt><dd><code>{request.connection_alias}</code></dd></div>}
       <div>
         <dt>Team</dt>
-        <dd>{request.locked_team_id ? <>A specific team<br /><code>{request.locked_team_id}</code></> : "Chosen when you approve"}</dd>
+        <dd>From your team key or SSO selection</dd>
       </div>
       <div><dt>Requested access</dt><dd>{request.requested_scopes.length > 0 ? request.requested_scopes.join(", ") : "Your available access"}</dd></div>
     </dl>

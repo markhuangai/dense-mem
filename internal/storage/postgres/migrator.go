@@ -247,6 +247,11 @@ func newMigrationProviderWithFilesystem(
 	}
 	var excludedNames []string
 	var goMigrations []*goose.Migration
+	if _, ok := filesystem[publicBaseURLCutoverFile]; ok {
+		excludedNames = append(excludedNames, publicBaseURLCutoverFile)
+		goMigrations = append(goMigrations, goose.NewGoMigration(PublicBaseURLCutoverVersion,
+			&goose.GoFunc{RunTx: publicBaseURLCutoverUp}, &goose.GoFunc{RunTx: publicBaseURLCutoverDown}))
+	}
 	if _, ok := filesystem[operationLogPartitionFile]; ok {
 		excludedNames = append(excludedNames, operationLogPartitionFile)
 		goMigrations = append(goMigrations, goose.NewGoMigration(

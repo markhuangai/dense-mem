@@ -95,10 +95,6 @@ async def main():
         DenseMemClient(USER_URL + "/mcp", token="invalid-bearer").initialize(),
         DenseMemAuthenticationError,
     )
-    await rejected(
-        DenseMemClient(USER_URL + f"/teams/{team_c}/mcp", token=token_a).initialize(),
-        DenseMemAuthenticationError,
-    )
     result = await example("remember").run(client, str(uuid4()))
     assert result["processing_state"] == "completed" and evidence_ids(result)
     request = example("remember").make_request(str(uuid4()))
@@ -171,7 +167,7 @@ async def main():
         count += 1
         return oauth
 
-    signed = DenseMemClient(USER_URL + f"/teams/{TEAM}/mcp", token_provider=provider)
+    signed = DenseMemClient(USER_URL + "/mcp", token_provider=provider)
     assert "ingest_session" in {t.name for t in (await signed.list_tools()).tools}
     assert count == 1
     signed_result = await example("remember").run(signed, str(uuid4()))

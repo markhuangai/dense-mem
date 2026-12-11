@@ -359,11 +359,11 @@ def assert_fidelity(documents, raw, team):
 async def faults(token, foreign_team, all_visible):
     invalid = DenseMemRetriever(ENDPOINT, token="invalid-bearer")
     await rejected(invalid.ainvoke(QUERY), DenseMemAuthenticationError)
-    foreign_endpoint = USER_URL + f"/teams/{foreign_team}/mcp"
-    wrong_team = DenseMemRetriever(foreign_endpoint, token=token)
+    foreign_endpoint = ENDPOINT
+    wrong_team = DenseMemRetriever(foreign_endpoint, token="invalid-bearer")
     mapped = await rejected(wrong_team.ainvoke(QUERY), DenseMemAuthenticationError)
     direct = await rejected(
-        DenseMemClient(foreign_endpoint, token=token).recall_memory({"query": QUERY}),
+        DenseMemClient(foreign_endpoint, token="invalid-bearer").recall_memory({"query": QUERY}),
         DenseMemAuthenticationError,
     )
     assert type(mapped) is type(direct)
