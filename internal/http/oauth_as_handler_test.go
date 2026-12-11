@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 )
 
 const oauthTestIssuer = "https://memory.example.test/base"
@@ -663,4 +665,33 @@ func TestOAuthASTokenSecretsAreRegisteredBeforeLogging(t *testing.T) {
 	for _, secret := range []string{"query-code", "form-code", "form-verifier", "form-client-secret", "basic-secret"} {
 		require.Contains(t, record.secrets, secret)
 	}
+}
+
+func TestOAuthASRealFixedWindowRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(49200 * time.Millisecond)
+		e := echo.New()
+		e.HTTPErrorHandler = httperr.ErrorHandler
+		service := &fakeOAuthAS{authority: domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: oauthTestIssuer}}
+		logs := &oauthLogRecorder{}
+		RegisterOAuthAuthorizationServerRoutes(e, OAuthASRouteDeps{Service: service, RateLimitSvc: accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()), Config: oauthTestConfig{limit: 1}, Logger: logs})
+		for i := 0; i < 2; i++ {
+			req := httptest.NewRequest(nethttp.MethodPost, "/oauth/register", strings.NewReader(`{}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if i == 0 {
+				require.Equal(t, nethttp.StatusCreated, rec.Code)
+				require.Empty(t, rec.Header().Get("Retry-After"))
+			} else {
+				requireRawOAuthError(t, rec, nethttp.StatusTooManyRequests, "temporarily_unavailable")
+				require.Equal(t, "11", rec.Header().Get("Retry-After"))
+			}
+		}
+		require.Equal(t, 1, service.calls)
+		record := logs.find("warn", "stage", "oauth_dcr")
+		require.NotNil(t, record, logs.dump())
+		require.Equal(t, "rate_limited", record.attrs["reason_code"])
+		require.Equal(t, "/oauth/register", record.attrs["route"])
+	})
 }

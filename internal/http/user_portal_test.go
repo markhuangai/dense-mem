@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -753,4 +755,49 @@ func userPortalEchoContext(t *testing.T, method, target, body string, principal 
 	}
 	rec := httptest.NewRecorder()
 	return e.NewContext(req, rec)
+}
+
+func TestPublicIPRateLimitRetryAfterRounding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		want    string
+	}{
+		{"fractional", 49200 * time.Millisecond, "11"},
+		{"subsecond", 59800 * time.Millisecond, "1"},
+		{"exact", 50 * time.Second, "10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(tc.elapsed)
+				e := echo.New()
+				e.HTTPErrorHandler = httperr.ErrorHandler
+				limit := publicIPRateLimitMiddleware("public-sso", accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()), &config.Config{RateLimitPerMinute: 1})
+				e.GET("/public", func(c *echo.Context) error { return c.NoContent(http.StatusOK) }, limit)
+				e.GET("/other", func(c *echo.Context) error { return c.NoContent(http.StatusOK) }, limit)
+				e.GET("/busy", func(c *echo.Context) error { return httperr.New(httperr.RATE_LIMITED, "independent concurrency limit") }, limit)
+				for i := 0; i < 2; i++ {
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/public", nil))
+					require.Equal(t, "1", rec.Header().Get("X-RateLimit-Limit"))
+					require.Equal(t, "0", rec.Header().Get("X-RateLimit-Remaining"))
+					require.Equal(t, strconv.FormatInt(time.Now().Truncate(time.Minute).Add(time.Minute).Unix(), 10), rec.Header().Get("X-RateLimit-Reset"))
+					if i == 0 {
+						require.Equal(t, http.StatusOK, rec.Code)
+						require.Empty(t, rec.Header().Get("Retry-After"))
+					} else {
+						require.Equal(t, http.StatusTooManyRequests, rec.Code)
+						require.Equal(t, tc.want, rec.Header().Get("Retry-After"))
+						require.Contains(t, rec.Body.String(), "RATE_LIMITED")
+					}
+				}
+				for path, status := range map[string]int{"/other": http.StatusOK, "/busy": http.StatusTooManyRequests} {
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+					require.Equal(t, status, rec.Code)
+					require.Empty(t, rec.Header().Get("Retry-After"))
+				}
+			})
+		})
+	}
 }

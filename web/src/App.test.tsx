@@ -569,7 +569,7 @@ describe("App", () => {
 
     const { unmount } = render(<App />);
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Remember history" }));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("section")).toBe("teams");
     expect(new URLSearchParams(window.location.search).get("remember_view")).toBe("attempts");

@@ -30,6 +30,7 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     outputs:
+      is_latest_main: ${{ steps.policy.outputs.is_latest_main }}
       should_release: ${{ steps.policy.outputs.should_release }}
 
     steps:
@@ -49,7 +50,9 @@ jobs:
           set -euo pipefail
 
           test "$(git rev-parse HEAD)" = "${HEAD_SHA}"
-          git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
+          git fetch --tags --force origin \
+            '+refs/tags/*:refs/tags/*' \
+            '+refs/heads/main:refs/remotes/origin/main'
           should_release="$(.github/scripts/prerelease-version.sh should-release "${HEAD_SHA}")"
           case "${should_release}" in
             true | false) ;;
@@ -58,7 +61,31 @@ jobs:
               exit 1
               ;;
           esac
+          current_main="$(git rev-parse refs/remotes/origin/main)"
+          if [[ "${current_main}" == "${HEAD_SHA}" ]]; then
+            is_latest_main=true
+            skip_reason="none"
+          else
+            is_latest_main=false
+            skip_reason="stale_main_head"
+          fi
+          echo "classify-release head_sha=${HEAD_SHA} origin_main=${current_main} should_release=${should_release} is_latest_main=${is_latest_main} skip_reason=${skip_reason}"
           echo "should_release=${should_release}" >> "${GITHUB_OUTPUT}"
+          echo "is_latest_main=${is_latest_main}" >> "${GITHUB_OUTPUT}"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "## Release classification"
+              echo "- Head SHA: \`${HEAD_SHA}\`"
+              echo "- Current origin/main: \`${current_main}\`"
+              echo "- Should release: \`${should_release}\`"
+              echo "- Is latest main: \`${is_latest_main}\`"
+              if [[ "${is_latest_main}" != "true" && "${should_release}" == "true" ]]; then
+                echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal; preview retention preserved)"
+              elif [[ "${is_latest_main}" != "true" ]]; then
+                echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal)"
+              fi
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
   staging-migration-rehearsal:
     name: Rehearse migrations on staging data
@@ -67,12 +94,12 @@ jobs:
       ${{
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
-        needs.classify-release.outputs.should_release == 'true'
+        needs.classify-release.outputs.should_release == 'true' &&
+        needs.classify-release.outputs.is_latest_main == 'true'
       }}
     uses: ./.github/workflows/staging-migration-rehearsal.yml
     with:
       revision: ${{ github.event.workflow_run.head_sha }}
-    secrets: inherit
 
   prepare-prerelease:
     name: Prepare prerelease

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -357,67 +358,68 @@ func TestDirectorySCIMRejectsMalformedOrUnauthorizedRequestsWithoutLeakingState(
 }
 
 func TestDirectorySCIMRoutesAreRateLimited(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(49200 * time.Millisecond)
 
-	connectorID := uuid.New()
-	repo := &directorySCIMRepositoryStub{
-		connector: &domain.DirectoryConnector{ID: connectorID, ProviderID: uuid.New(), Status: domain.DirectoryConnectorObserve},
-		users:     make(map[uuid.UUID]*domain.DirectoryUser),
-		groups:    make(map[uuid.UUID]*domain.DirectoryGroup),
-	}
-	directory := accessservice.NewDirectoryIdentityService(repo, accessservice.DirectoryIdentityConfig{})
-	e := echo.New()
-	e.HTTPErrorHandler = httperr.ErrorHandler
-	require.NoError(t, RegisterDirectorySCIM(e, directory, DirectorySCIMConfig{
-		RateLimitSvc: accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()),
-		Config:       &config.Config{RateLimitPerMinute: 1},
-	}))
+		connectorID := uuid.New()
+		repo := &directorySCIMRepositoryStub{
+			connector: &domain.DirectoryConnector{ID: connectorID, ProviderID: uuid.New(), Status: domain.DirectoryConnectorObserve},
+			users:     make(map[uuid.UUID]*domain.DirectoryUser),
+			groups:    make(map[uuid.UUID]*domain.DirectoryGroup),
+		}
+		directory := accessservice.NewDirectoryIdentityService(repo, accessservice.DirectoryIdentityConfig{})
+		e := echo.New()
+		e.HTTPErrorHandler = httperr.ErrorHandler
+		require.NoError(t, RegisterDirectorySCIM(e, directory, DirectorySCIMConfig{
+			RateLimitSvc: accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()),
+			Config:       &config.Config{RateLimitPerMinute: 1},
+		}))
 
-	for _, path := range []string{"/scim/v2/" + connectorID.String(), "/scim/v2/" + connectorID.String() + "/Users"} {
-		response := httptest.NewRecorder()
-		e.ServeHTTP(response, httptest.NewRequest("SEARCH", path, nil))
-		require.Equal(t, nethttp.StatusMethodNotAllowed, response.Code)
-		require.Contains(t, response.Header().Get("Allow"), nethttp.MethodGet)
-		require.Empty(t, response.Header().Get("X-RateLimit-Limit"))
-	}
+		for _, path := range []string{"/scim/v2/" + connectorID.String(), "/scim/v2/" + connectorID.String() + "/Users"} {
+			response := httptest.NewRecorder()
+			e.ServeHTTP(response, httptest.NewRequest("SEARCH", path, nil))
+			require.Equal(t, nethttp.StatusMethodNotAllowed, response.Code)
+			require.Contains(t, response.Header().Get("Allow"), nethttp.MethodGet)
+			require.Empty(t, response.Header().Get("X-RateLimit-Limit"))
+		}
 
-	for _, testCase := range []struct {
-		name    string
-		method  string
-		path    string
-		request func(*nethttp.Request)
-	}{
-		{
-			name:   "token",
-			method: nethttp.MethodPost,
-			path:   "/scim/oauth/token",
-			request: func(request *nethttp.Request) {
-				request.SetBasicAuth("missing", "wrong")
+		for _, testCase := range []struct {
+			name    string
+			method  string
+			path    string
+			request func(*nethttp.Request)
+		}{
+			{
+				name:   "token",
+				method: nethttp.MethodPost,
+				path:   "/scim/oauth/token",
+				request: func(request *nethttp.Request) {
+					request.SetBasicAuth("missing", "wrong")
+				},
 			},
-		},
-		{
-			name:    "protocol",
-			method:  nethttp.MethodGet,
-			path:    "/scim/v2/" + connectorID.String() + "/Users",
-			request: func(*nethttp.Request) {},
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
+			{
+				name:    "protocol",
+				method:  nethttp.MethodGet,
+				path:    "/scim/v2/" + connectorID.String() + "/Users",
+				request: func(*nethttp.Request) {},
+			},
+		} {
 			request := httptest.NewRequest(testCase.method, testCase.path, nil)
 			testCase.request(request)
 			response := httptest.NewRecorder()
 			e.ServeHTTP(response, request)
-			require.NotEqual(t, nethttp.StatusTooManyRequests, response.Code, response.Body.String())
-			require.Equal(t, "1", response.Header().Get("X-RateLimit-Limit"))
+			require.NotEqual(t, nethttp.StatusTooManyRequests, response.Code, "%s: %s", testCase.name, response.Body.String())
+			require.Empty(t, response.Header().Get("Retry-After"), testCase.name)
+			require.Equal(t, "1", response.Header().Get("X-RateLimit-Limit"), testCase.name)
 
 			request = httptest.NewRequest(testCase.method, testCase.path, nil)
 			testCase.request(request)
 			response = httptest.NewRecorder()
 			e.ServeHTTP(response, request)
-			require.Equal(t, nethttp.StatusTooManyRequests, response.Code, response.Body.String())
-			require.NotEmpty(t, response.Header().Get("Retry-After"))
-		})
-	}
+			require.Equal(t, nethttp.StatusTooManyRequests, response.Code, "%s: %s", testCase.name, response.Body.String())
+			require.Equal(t, "11", response.Header().Get("Retry-After"), testCase.name)
+		}
+	})
 }
 
 type scimContextCapturingVerifier struct {
