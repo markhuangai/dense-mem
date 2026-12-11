@@ -5,8 +5,8 @@
 | Task | Entry point | Shared work |
 | --- | --- | --- |
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
-| Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
-| Clean temporary images | `pr-image-cleanup-request.yml` records a manual request. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages and verify run or PR ownership before deletion. |
+| Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request, publishes `test-<PR>` previews to `ghcr.io/markhuangai/dense-mem-preview`, and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
+| Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
 | Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. |
 | Release and deploy | `release-rc.yml` follows successful main CI. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` verifies migrations on a production copy before prerelease publication. It asks the host `sync.sh` to reuse a recent copy that still matches production's migration version and to restore otherwise. |
 | Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
@@ -76,8 +76,10 @@ GitHub Pages is retired; the repository owner disables it after cutover.
 ## Publish a prerelease image
 
 The automatic prerelease workflow publishes the demo image and either promotes
-the verified production preview or rebuilds production. To rebuild an existing
-tag manually, dispatch **Publish prerelease Docker image** from `main`.
+the verified production preview from `ghcr.io/markhuangai/dense-mem-preview:test-<PR>`
+into `ghcr.io/markhuangai/dense-mem:<prerelease-tag>` or rebuilds production.
+To rebuild an existing tag manually, dispatch **Publish prerelease Docker image**
+from `main`.
 
 ```bash
 gh workflow run publish-image.yml --repo markhuangai/dense-mem --ref main \
@@ -94,16 +96,34 @@ For validation and staging procedures, see [Development And Testing](https://mar
 
 ## Clean PR preview images
 
-The latest merged PR keeps its `test-<PR>` image for retry until its production
-prerelease publishes, the workflow confirms no prerelease is needed, or a
-later PR merge into `main` contains its merge commit. A later PR can retire
-the older preview even if the newer rehearsal fails. A direct push leaves
-the older PR's retry window open. Cleanup defers a target while its preview
-publisher or prerelease workflow is active or its activity is unverified.
+PR preview images live in the dedicated `ghcr.io/markhuangai/dense-mem-preview`
+package. Automatic triggers (`schedule`, `pull_request_target`, and
+`release-rc.yml` `workflow_run`) target only `dense-mem-preview` for version
+listing and deletion using direct OCI Distribution v2 HTTP reads (inspecting
+`dense-mem` read-only only when verifying a merged PR's matching prerelease
+tag), keeping release images in `ghcr.io/markhuangai/dense-mem` isolated from
+automatic deletion. If `dense-mem-preview` has not been created yet, cleanup
+exits cleanly without error.
 
-Automatic runs process whole PRs within the 200-version budget. Subsequent
-scheduled runs reconsider deferred PRs. The Actions summary records the merge
-SHAs, release attempts, and actions behind each decision. For a read-only
-report, dispatch **Request PR image cleanup** from `main` with `dry_run=true`.
-A destructive manual request requires repository-admin permission and a batch
-within the same budget.
+The latest merged PR keeps its `test-<PR>` image for retry until its production
+prerelease publishes in `ghcr.io/markhuangai/dense-mem`, the workflow confirms
+no prerelease is needed, or a later PR merge into `main` contains its merge
+commit. A later PR can retire the older preview even if the newer rehearsal
+fails. A direct push leaves the older PR's retry window open. Cleanup defers a
+target while its preview publisher or prerelease workflow is active or its
+activity is unverified.
+
+Automatic runs process whole PRs within the 200-version budget and delete
+parent indexes before platform child manifests. When a cleanup would delete
+every remaining version in `dense-mem-preview`, it removes the `test-<PR>` tag
+and parent manifests but retains one untagged leaf platform manifest
+(`status: "partially_cleaned"` or `"retained"`) so GHCR does not reject
+deleting the package's final version; that leaf is cleaned once a newer preview
+exists. Subsequent scheduled runs reconsider deferred PRs.
+
+Structured `[pr-image-cleanup]` stderr JSON logs and the Actions summary record
+timings, OCI/GitHub diagnostics, merge SHAs, release attempts, retained final
+versions, and actions behind each decision. For an on-demand sweep (or a single
+closed PR via `pr_number`), dispatch **Request PR image cleanup** from `main`.
+Manual requests always execute live against `ghcr.io/markhuangai/dense-mem-preview`,
+require repository-admin permission, and stay within the same 200-version budget.

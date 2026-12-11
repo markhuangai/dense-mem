@@ -64,7 +64,11 @@ test("production seed exporter preserves data, excludes payloads and protects re
       IF result IS NULL THEN RAISE EXCEPTION 'team shared memory space is not initialized'; END IF; RETURN result; END $$;
     CREATE TABLE topic_maintenance_markers (team_id uuid NOT NULL, space_id uuid NOT NULL, CHECK(space_id=dense_mem_team_shared_space(team_id)));
     INSERT INTO topic_maintenance_markers VALUES ('${team}', '${space}');
-    ${excludedSeedData.map((table) => `CREATE TABLE ${table} (payload text); INSERT INTO ${table} VALUES ('${canary}');`).join("\n")}`);
+    CREATE TABLE operation_logs (logged_at date, payload text) PARTITION BY RANGE (logged_at);
+    CREATE TABLE operation_logs_p20260101 PARTITION OF operation_logs FOR VALUES FROM ('2026-01-01') TO ('2026-01-02');
+    CREATE TABLE operation_logs_pdefault PARTITION OF operation_logs DEFAULT;
+    INSERT INTO operation_logs VALUES ('2026-01-01', '${canary}'), ('2026-02-01', '${canary}');
+    ${excludedSeedData.filter((table) => table !== "operation_logs").map((table) => `CREATE TABLE ${table} (payload text); INSERT INTO ${table} VALUES ('${canary}');`).join("\n")}`);
   fs.writeFileSync(path.join(seedDir, "mapping.json"), "{}\n");
   fs.writeFileSync(path.join(seedDir, "NOTICE.md"), "# Synthetic PostgreSQL seed\n");
   const registryHash = sha256(fs.readFileSync("tests/eval/fixtures/datasets.json"));

@@ -43,7 +43,8 @@ import (
 )
 
 func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
-	f := newRunnerServiceFixture(t)
+	const legacyOperationLogVersion int64 = 20261201010001
+	f := newRunnerServiceFixtureAtMigration(t, legacyOperationLogVersion)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	require.NoError(t, f.native.Control(ctx, http.MethodPatch, "/config/topic-maintenance", map[string]any{"items": []map[string]string{{"key": domain.AppConfigTopicMaintenanceEnabled, "value": "false"}}}, nil))
@@ -109,25 +110,9 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
-	migrator := storagepostgres.NewMigratorWithDB(f.native.DB)
-	const validationVersion int64 = 20261201010001
-	const forwardRecoveryVersion int64 = 20261128010001
-	require.Equal(t, validationVersion, seed.SchemaVersion)
-	// Each reversible migration above the operation-log filter projections,
-	// including the built-in OAuth migration (a seed has no OAuth clients or
-	// grants), rolls back one per call; rollback stops at that irreversible one.
-	var downErr error
-	for range 20 {
-		if downErr = migrator.RunDown(ctx); downErr != nil {
-			break
-		}
-	}
-	require.ErrorContains(t, downErr, "operation log filter projection migration requires forward recovery")
+	const validationVersion = storagepostgres.OperationLogPartitionVersion
+	require.Equal(t, legacyOperationLogVersion, seed.SchemaVersion)
 	var applied bool
-	require.NoError(t, f.native.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
-	require.False(t, applied)
-	require.NoError(t, f.native.DB.QueryRowContext(ctx, "SELECT COALESCE(max(version_id),0) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied").Scan(&seed.SchemaVersion))
-	require.Equal(t, forwardRecoveryVersion, seed.SchemaVersion)
 	_, err = f.native.DB.ExecContext(ctx, "INSERT INTO operation_logs(severity,severity_rank,message) VALUES ('DEBUG',10,$1)", "seed-provider-credential-canary-782")
 	require.NoError(t, err)
 	config, err := pgx.ParseConfig(f.admin.Dialector.(*gormpostgres.Dialector).Config.DSN)
@@ -202,7 +187,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, rehearsalDB.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index WHERE indexrelid='public.operation_logs_correlation_timestamp_idx'::regclass`).Scan(&correlationIndex))
 	require.True(t, correlationIndex)
 
-	runPostgres("pg_dump", "--file=/tmp/seed.dump", "--format=custom", "--no-owner", "--no-privileges", "--exclude-table-data=public.operation_logs", "--exclude-table-data=public.remember_attempt_diagnostics", "--exclude-table-data=public.remember_invocation_diagnostics", "--exclude-table-data=public.remember_failure_artifacts")
+	runPostgres("pg_dump", "--file=/tmp/seed.dump", "--format=custom", "--no-owner", "--no-privileges", "--exclude-table-data-and-children=public.operation_logs", "--exclude-table-data=public.remember_attempt_diagnostics", "--exclude-table-data=public.remember_invocation_diagnostics", "--exclude-table-data=public.remember_failure_artifacts")
 	dump, err := client.CopyFileFromContainer(ctx, "/tmp/seed.dump")
 	require.NoError(t, err)
 	dumpPath := filepath.Join(manifest.SeedDir, "database.dump")
