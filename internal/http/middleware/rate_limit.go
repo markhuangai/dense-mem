@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
+	"github.com/markhuangai/dense-mem/internal/http/response"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
@@ -57,12 +58,7 @@ func RateLimitMiddleware(svc accessservice.RateLimitServiceInterface, cfg httpco
 			c.Response().Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
 
 			if !allowed {
-				// Calculate retry-after seconds
-				retryAfter := int(time.Until(resetAt).Seconds())
-				if retryAfter < 0 {
-					retryAfter = 0
-				}
-				c.Response().Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				c.Response().Header().Set("Retry-After", response.RetryAfter(resetAt))
 
 				// Log and audit rate limit hit
 				logRateLimit(c, auditSvc, ownerID, routePath, limit, remaining, resetAt)

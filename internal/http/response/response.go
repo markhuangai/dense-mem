@@ -1,7 +1,10 @@
 package response
 
 import (
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/labstack/echo/v5"
 )
@@ -48,4 +51,9 @@ func SuccessCreated(c *echo.Context, data interface{}) error {
 // SuccessNoContent writes a 204 No Content response.
 func SuccessNoContent(c *echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
+}
+
+// RetryAfter formats the whole seconds needed to reach a fixed-window reset.
+func RetryAfter(resetAt time.Time) string {
+	return strconv.FormatFloat(math.Max(0, math.Ceil(time.Until(resetAt).Seconds())), 'f', 0, 64)
 }
