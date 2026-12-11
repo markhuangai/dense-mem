@@ -13,17 +13,19 @@ compiles its Go helper in Docker from the checked-out commit.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `--pr` | Current main release | Use the trusted image for your own open, non-draft same-repository PR |
+| `--pr` | Current main release | Use the trusted preview image (`ghcr.io/markhuangai/dense-mem-preview`) for your own open, non-draft same-repository PR |
 | `--dataset` | `all` | All five complete public packs, or one named pack |
 | `--workers` | `20` | Concurrent Remember requests per dataset, from 1–100 |
 | `--skip-ai-security-check` | Off | Skip contextual AI review for the pinned public rows in this build |
 | `--resume <build-id>` | New build | Continue a saved local build with its original settings and dated tags |
 
-For a PR, check out the exact head and wait for the trusted production image,
-Repository CI, CodeQL analysis, CodeQL and Production image E2E. On current
-main, omit `--pr` to use its published release after main CI and the release's
-merged-PR checks pass. The builder requires repository-admin access and checks
-the source and validation again before public pushes.
+For a PR, check out the exact head and wait for the trusted production preview
+image (resolved to its pinned digest in `ghcr.io/markhuangai/dense-mem-preview`,
+with transitional support for pre-cutover `dense-mem` receipts), Repository CI,
+CodeQL analysis, CodeQL and Production image E2E. On current main, omit `--pr`
+to use its published release in `ghcr.io/markhuangai/dense-mem` after main CI
+and the release's merged-PR checks pass. The builder requires repository-admin
+access and checks the source and validation again before public pushes.
 
 ```bash
 node --env-file=eval.env tests/eval/scripts/local-seeds.mjs --pr 777
@@ -132,13 +134,15 @@ connections. Each Dense-Mem runtime generates its own control token.
 ## Run an evaluation
 
 Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
-Dense-Mem production image tag such as `test-777`, `v2.8.1-rc.6`, or `v2.8.1`.
-You can also enter a full GHCR tag or digest reference. In `mode=live`, the five
-public datasets are checked by default. Select any of HotpotQA, MuSiQue,
-2WikiMultiHopQA, NQ Rear, and PopQA. Each selected dataset runs one job with
-Topic maintenance disabled. `seed_version` defaults to `latest`. Use a UTC
-timestamp/release suffix to select a dated seed available for each selected
-dataset.
+Dense-Mem image tag such as `test-777` (resolved to
+`ghcr.io/markhuangai/dense-mem-preview:test-777`) or a release/prerelease tag
+such as `v2.8.1-rc.6` or `v2.8.1` (resolved to `ghcr.io/markhuangai/dense-mem`).
+You can also enter a full GHCR tag or digest reference for either repository. In
+`mode=live`, the five public datasets are checked by default. Select any of
+HotpotQA, MuSiQue, 2WikiMultiHopQA, NQ Rear, and PopQA. Each selected dataset
+runs one job with Topic maintenance disabled. `seed_version` defaults to
+`latest`. Use a UTC timestamp/release suffix to select a dated seed available
+for each selected dataset.
 
 Set `answer_workers` to an integer from 4 to 10. The default is 4. Both manual
 workflows limit parallel dataset jobs to `floor(20 / answer_workers)`.

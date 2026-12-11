@@ -242,7 +242,7 @@ test("public seed preparation and scored runs have separate runtime entry points
   await assert.rejects(setup({ ...local, GITHUB_ACTIONS: "true" }, { operation: "prepare" }), /Invalid local seed runtime identity/);
 });
 
-function seedGitHubFixture() {
+function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   const repository = "markhuangai/dense-mem", source = "b".repeat(40), main = "c".repeat(40);
   const target = `https://github.com/${repository}/actions/runs/100`;
   const digest = `sha256:${"a".repeat(64)}`;
@@ -256,7 +256,8 @@ function seedGitHubFixture() {
   const latest = { id: 100, head_sha: source, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", status: "completed", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
   const jobs = { jobs: [{ name: "Publish trusted preview", conclusion: "success" }] };
-  const receipt = { version: 1, pr_number: 42, source_sha: source, image: `ghcr.io/${repository}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
+  const previewRepo = legacyPreviewReceipt ? `ghcr.io/${repository}` : `ghcr.io/${repository}-preview`;
+  const receipt = { version: 1, pr_number: 42, source_sha: source, image: `${previewRepo}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
   const checks = { check_runs: ["CodeQL", "CodeQL analysis"].map((name, id) => ({ id, name, head_sha: source, status: "completed", conclusion: "success", app: { slug: name === "CodeQL" ? "github-advanced-security" : "github-actions" } })) };
   const permission = { permission: "admin" };
@@ -292,11 +293,15 @@ test("local seed builds require current-head checks and a verified publisher att
   const f = seedGitHubFixture();
   const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
   const source = await resolve();
-  assert.equal(source.image, `ghcr.io/${f.repository}@${f.digest}`);
+  assert.equal(source.image, `ghcr.io/${f.repository}-preview@${f.digest}`);
   assert.equal(source.sourceRevision, f.source);
   assert.equal(source.baseRelease, "v2.8.1-rc.5");
   assert.equal(source.validation.publisher_attempt, 1);
   assert.equal(source.validation.validation_attempt, 2);
+
+  const legacy = seedGitHubFixture({ legacyPreviewReceipt: true });
+  const legacySource = await resolveSeedBuildSource(legacy.github, 42, legacy.source);
+  assert.equal(legacySource.image, `ghcr.io/${legacy.repository}@${legacy.digest}`);
 
   f.permission.permission = "write";
   await assert.rejects(resolve(), /repository admin/);
@@ -323,18 +328,20 @@ test("local seed builds require current-head checks and a verified publisher att
 });
 
 test("main seed checkout selects a published release after main and merge-source validation", async () => {
-  const f = seedGitHubFixture();
-  Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
-  const source = await resolveSeedBuildSource(f.github, undefined, f.main);
-  assert.equal(source.image, `ghcr.io/${f.repository}:v2.8.1-rc.5`);
-  assert.equal(source.sourceRevision, f.main);
-  assert.equal(source.validation.source_revision, f.source);
-  await assert.rejects(resolveSeedBuildSource(f.github, undefined, f.source), /must match current main/);
-  f.mainCI.conclusion = "failure";
-  await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /validation failed/);
-  f.mainCI.conclusion = "success";
-  f.pull.merge_commit_sha = "d".repeat(40);
-  await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /PR head or ownership changed/);
+  for (const legacyPreviewReceipt of [false, true]) {
+    const f = seedGitHubFixture({ legacyPreviewReceipt });
+    Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
+    const source = await resolveSeedBuildSource(f.github, undefined, f.main);
+    assert.equal(source.image, `ghcr.io/${f.repository}:v2.8.1-rc.5`);
+    assert.equal(source.sourceRevision, f.main);
+    assert.equal(source.validation.source_revision, f.source);
+    await assert.rejects(resolveSeedBuildSource(f.github, undefined, f.source), /must match current main/);
+    f.mainCI.conclusion = "failure";
+    await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /validation failed/);
+    f.mainCI.conclusion = "success";
+    f.pull.merge_commit_sha = "d".repeat(40);
+    await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /PR head or ownership changed/);
+  }
 });
 
 test("seed checks bind public source counts, scope and real file checksums", async (t) => {
