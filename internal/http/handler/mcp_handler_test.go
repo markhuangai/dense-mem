@@ -33,6 +33,7 @@ func TestMCPHandlerPostInitializeJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get(echo.HeaderContentType))
+	require.Empty(t, rec.Result().Header.Get("X-Accel-Buffering"))
 
 	var resp map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -117,6 +118,7 @@ func TestMCPHandlerPostSSE(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "text/event-stream", rec.Header().Get(echo.HeaderContentType))
+	require.Equal(t, "no", rec.Result().Header.Get("X-Accel-Buffering"))
 	require.Contains(t, rec.Body.String(), "event: message\n")
 	require.Contains(t, rec.Body.String(), "data: {")
 }
@@ -135,7 +137,42 @@ func TestMCPHandlerPostNotificationAcceptedWithSSEAccept(t *testing.T) {
 	err := h.HandlePost(c)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusAccepted, rec.Code)
+	require.Empty(t, rec.Result().Header.Get("X-Accel-Buffering"))
 	require.Empty(t, rec.Body.String())
+}
+
+func TestMCPHandlerRejectedStreamsDoNotDisableProxyBuffering(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		version     string
+		contentType string
+		lifecycle   sse.StreamLifecycle
+	}{
+		{name: "protocol", version: "2099-01-01", contentType: "application/json"},
+		{name: "content type", contentType: "text/plain"},
+		{name: "capacity", contentType: "application/json", lifecycle: &mockStreamLifecycle{
+			startFunc: func(context.Context, string, sse.SSEWriter, func(context.Context) error) error {
+				return sse.ErrTooManyStreams
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewMCPHandlerWithLifecycle(registry.New(), testMCPLogger(), tc.lifecycle)
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("Content-Type", tc.contentType)
+			req.Header.Set("MCP-Protocol-Version", tc.version)
+			req = req.WithContext(mcpTestContext(req.Context(), uuid.New(), []string{"read"}))
+			rec := httptest.NewRecorder()
+			c := echo.New().NewContext(req, rec)
+			if err := h.HandlePost(c); err != nil {
+				require.Contains(t, err.Error(), "RATE_LIMITED")
+				c.Response().WriteHeader(http.StatusTooManyRequests)
+			}
+			require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest)
+			require.Empty(t, rec.Result().Header.Get("X-Accel-Buffering"))
+		})
+	}
 }
 
 func TestMCPHandlerToolsListFiltersByScope(t *testing.T) {
@@ -388,6 +425,8 @@ func TestMCPHandlerGetBranches(t *testing.T) {
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "RATE_LIMITED")
+		c.Response().WriteHeader(http.StatusTooManyRequests)
+		require.Empty(t, rec.Result().Header.Get("X-Accel-Buffering"))
 	})
 
 	t.Run("stream terminated is clean", func(t *testing.T) {
@@ -421,6 +460,8 @@ func TestMCPHandlerGetBranches(t *testing.T) {
 
 		require.NoError(t, h.HandleGet(c))
 		require.Contains(t, rec.Body.String(), ": dense-mem MCP stream ready")
+		require.Equal(t, "no", rec.Result().Header.Get("X-Accel-Buffering"))
+		require.True(t, rec.Flushed)
 	})
 }
 

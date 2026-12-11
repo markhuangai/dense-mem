@@ -4,10 +4,16 @@ run-name: Staging migration rehearsal · ${{ inputs.revision || github.ref_name 
 
 on:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: "Optional same-repository branch, tag, or 40-character commit SHA (on main or a branch tip) supporting ephemeral rehearsal (defaults to main HEAD)."
+        required: false
+        default: ""
+        type: string
   workflow_call:
     inputs:
       revision:
-        description: "Commit, branch, or tag to rehearse."
+        description: "40-character commit SHA to rehearse."
         required: true
         type: string
     outputs:
@@ -24,12 +30,214 @@ concurrency:
   queue: max
 
 jobs:
+  authorize:
+    name: Authorize rehearsal revision
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.authorize.outputs.revision }}
+
+    steps:
+      - name: Authorize trigger and resolve same-repository commit
+        id: authorize
+        uses: actions/github-script@v9
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+          REQUESTED_REVISION: ${{ inputs.revision }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            const ownerActor = "Z-M-Huang";
+            const { owner, repo } = context.repo;
+            const eventName = context.eventName || "";
+            const workflowName = context.workflow || "";
+            const actor = context.actor || "";
+            const triggeringActor = process.env.TRIGGERING_ACTOR || "";
+            const dispatchRef = process.env.DISPATCH_REF || "";
+            const rawRequested = process.env.REQUESTED_REVISION ?? "";
+
+            const isHex40 = (value) => /^[0-9a-f]{40}$/i.test(value);
+            const hasUnsafeRefSyntax = (value) =>
+              /[\x00-\x1f\x7f\s~^:?*[\\]/.test(value) ||
+              value.includes("..") ||
+              value.includes("@{") ||
+              value.startsWith("-") ||
+              value.startsWith("/") ||
+              value.endsWith("/") ||
+              value.endsWith(".") ||
+              value.endsWith(".lock") ||
+              value.includes("//") ||
+              /^refs\/pull(\/|$)/i.test(value);
+
+            const reject = (revisionClass, reason) => {
+              core.error(
+                `authorize event=${eventName} workflow=${workflowName} actor=${actor} ref=${dispatchRef} revision_class=${revisionClass} result=rejected reason=${reason}`,
+              );
+              core.setFailed(reason);
+            };
+            const accept = (revisionClass, sha) => {
+              core.info(
+                `authorize event=${eventName} workflow=${workflowName} actor=${actor} ref=${dispatchRef} revision_class=${revisionClass} resolved_sha=${sha} result=authorized`,
+              );
+              core.setOutput("revision", sha);
+            };
+
+            async function proveSameRepoCommit(sha) {
+              try {
+                const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner,
+                  repo,
+                  basehead: `main...${sha}`,
+                });
+                if (data?.status === "behind" || data?.status === "identical") {
+                  return true;
+                }
+              } catch (error) {
+                if (error?.status !== 404 && error?.status !== 422) {
+                  throw error;
+                }
+              }
+              try {
+                const { data: branches } = await github.rest.repos.listBranchesForHeadCommit({
+                  owner,
+                  repo,
+                  commit_sha: sha,
+                });
+                return Array.isArray(branches) && branches.length > 0;
+              } catch (error) {
+                if (error?.status === 404 || error?.status === 422) {
+                  return false;
+                }
+                throw error;
+              }
+            }
+
+            async function resolveExactRef(kind, name) {
+              const refPath = `${kind}/${name}`;
+              const expectedRef = `refs/${refPath}`;
+              let data;
+              try {
+                ({ data } = await github.rest.git.getRef({ owner, repo, ref: refPath }));
+              } catch (error) {
+                if (error?.status === 404) {
+                  return null;
+                }
+                throw error;
+              }
+              if (Array.isArray(data) || data?.ref !== expectedRef || !data?.object) {
+                return null;
+              }
+              let obj = data.object;
+              for (let depth = 0; obj.type === "tag" && depth < 10; depth += 1) {
+                const { data: tagObj } = await github.rest.git.getTag({
+                  owner,
+                  repo,
+                  tag_sha: obj.sha,
+                });
+                obj = tagObj?.object;
+                if (!obj) {
+                  return null;
+                }
+              }
+              if (obj.type !== "commit" || !isHex40(obj.sha)) {
+                return null;
+              }
+              return obj.sha.toLowerCase();
+            }
+
+            if (eventName === "workflow_dispatch" && workflowName === "Staging migration rehearsal") {
+              if (actor !== ownerActor || triggeringActor !== ownerActor) {
+                reject("unauthorized", "Only Z-M-Huang may manually dispatch staging migration rehearsal.");
+                return;
+              }
+              if (dispatchRef !== "refs/heads/main") {
+                reject("invalid_dispatch_ref", "Manual staging migration rehearsal must be dispatched from refs/heads/main.");
+                return;
+              }
+              if (rawRequested === "") {
+                if (!isHex40(context.sha || "")) {
+                  reject("default_main", "Default main commit SHA is invalid.");
+                  return;
+                }
+                accept("default_main", context.sha.toLowerCase());
+                return;
+              }
+              if (hasUnsafeRefSyntax(rawRequested)) {
+                reject("invalid", "Requested revision contains disallowed reference syntax.");
+                return;
+              }
+              if (isHex40(rawRequested)) {
+                const sha = rawRequested.toLowerCase();
+                if (!(await proveSameRepoCommit(sha))) {
+                  reject("commit_sha", "Requested commit is not proven to belong to this repository.");
+                  return;
+                }
+                accept("commit_sha", sha);
+                return;
+              }
+              if (rawRequested.startsWith("refs/heads/")) {
+                const branch = rawRequested.slice("refs/heads/".length);
+                const sha = branch ? await resolveExactRef("heads", branch) : null;
+                if (!sha) {
+                  reject("branch", "Requested branch was not found in this repository.");
+                  return;
+                }
+                accept("branch", sha);
+                return;
+              }
+              if (rawRequested.startsWith("refs/tags/")) {
+                const tag = rawRequested.slice("refs/tags/".length);
+                const sha = tag ? await resolveExactRef("tags", tag) : null;
+                if (!sha) {
+                  reject("tag", "Requested tag was not found in this repository.");
+                  return;
+                }
+                accept("tag", sha);
+                return;
+              }
+              if (rawRequested.startsWith("refs/")) {
+                reject("invalid", "Only branch, tag, or commit revisions in this repository are allowed.");
+                return;
+              }
+              const branchSha = await resolveExactRef("heads", rawRequested);
+              if (branchSha) {
+                accept("branch", branchSha);
+                return;
+              }
+              const tagSha = await resolveExactRef("tags", rawRequested);
+              if (tagSha) {
+                accept("tag", tagSha);
+                return;
+              }
+              reject("invalid", "Requested revision did not resolve to a branch or tag in this repository.");
+              return;
+            }
+
+            if (eventName === "workflow_run" && workflowName === "Release prerelease") {
+              if (!isHex40(rawRequested)) {
+                reject("invalid", "Release prerelease must pass a 40-character commit SHA.");
+                return;
+              }
+              const sha = rawRequested.toLowerCase();
+              if (!(await proveSameRepoCommit(sha))) {
+                reject("commit_sha", "Release prerelease commit is not proven to belong to this repository.");
+                return;
+              }
+              accept("commit_sha", sha);
+              return;
+            }
+
+            reject("unexpected_event", "Unsupported workflow event or caller for staging migration rehearsal.");
+
   staging-migration-rehearsal:
     name: Rehearse migrations on staging data
+    needs: authorize
     permissions:
       contents: read
     runs-on: [home-server, bash, non-root]
-    timeout-minutes: 130
+    timeout-minutes: 95
     environment: staging-migration
     outputs:
       revision: ${{ steps.rehearsal.outputs.revision }}
@@ -37,59 +245,64 @@ jobs:
     steps:
       - name: Checkout selected revision
         uses: actions/checkout@v7
+        timeout-minutes: 2
         with:
-          ref: ${{ inputs.revision || github.sha }}
+          ref: ${{ needs.authorize.outputs.revision }}
           persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
+        timeout-minutes: 5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
-      - name: Prepare production copy and rehearse migrations
+      - name: Rehearse migrations on ephemeral production copy
         id: rehearsal
         shell: bash
         env:
-          DENSE_MEM_STAGE_POSTGRES_DSN: ${{ secrets.PGVECTOR_STAGE_DSN }}
+          EXPECTED_REVISION: ${{ needs.authorize.outputs.revision }}
         run: |
           set -euo pipefail
 
-          sync_script="${HOME}/dense-mem-stage/sync.sh"
-          if [[ -z "${DENSE_MEM_STAGE_POSTGRES_DSN}" ]]; then
-            echo "::error::The staging-migration environment is missing PGVECTOR_STAGE_DSN"
+          if [[ ! "${EXPECTED_REVISION}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::An exact 40-character commit SHA is required"
             exit 1
           fi
-          stage_postgres_dsn="${DENSE_MEM_STAGE_POSTGRES_DSN}"
-          unset DENSE_MEM_STAGE_POSTGRES_DSN
-          if [[ ! -f "${sync_script}" || ! -x "${sync_script}" ]]; then
-            echo "::error::${sync_script} is missing or not executable"
+          checked_out_revision="$(git rev-parse HEAD)"
+          if [[ "${checked_out_revision}" != "${EXPECTED_REVISION}" ]]; then
+            echo "::error::Checked-out revision ${checked_out_revision} does not match authorized ${EXPECTED_REVISION}"
             exit 1
           fi
 
-          exec 9>"${HOME}/dense-mem-stage/migration-rehearsal.lock"
-          if ! flock --wait 600 9; then
-            echo "::error::Timed out waiting for the staging migration lock"
+          rehearsal_script="${HOME}/dense-mem-stage/rehearsal-db.sh"
+          if [[ ! -f "${rehearsal_script}" || ! -x "${rehearsal_script}" ]]; then
+            echo "::error::${rehearsal_script} is missing or not executable"
             exit 1
           fi
 
           {
-            echo "## Shared staging database"
+            echo "## Ephemeral migration rehearsal"
             echo "- Started (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-            echo "- Source: production copy. A recent copy that still matches production is reused; the job log records the decision."
-            echo "- Otherwise a restore replaces staging-only Remember calls, attempts, and test records."
+            echo "- Target: ephemeral loopback instance on 127.0.0.1:15434 cloned from the sanitized physical base (persistent staging on 15433 is untouched)."
             echo "- Workflow: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-          timeout --signal=TERM --kill-after=30s 60m "${sync_script}" --reuse
-          echo "- Production copy ready (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
-          DENSE_MEM_STAGE_POSTGRES_DSN="${stage_postgres_dsn}" \
+          rehearsal_log="$(mktemp)"
+          trap 'rm -f -- "${rehearsal_log}"' EXIT
+
+          timeout --signal=TERM --kill-after=60s 85m "${rehearsal_script}" -- \
             go test -tags=staging_rehearsal ./cmd/internal/migrationapp \
+            -v \
             -run '^TestStagingMigrationRehearsal$' \
             -count=1 \
-            -timeout=40m
-          # The host script restores before the next rehearsal while this marker remains.
-          rm -f -- "${HOME}/dense-mem-stage/rehearsal-pending"
+            -timeout=40m | tee "${rehearsal_log}"
+
+          if ! grep -Eq '^--- PASS: TestStagingMigrationRehearsal \(' "${rehearsal_log}"; then
+            echo "::error::TestStagingMigrationRehearsal did not execute and pass for ${checked_out_revision}"
+            exit 1
+          fi
+
           echo "- Migration rehearsal completed (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "${GITHUB_STEP_SUMMARY}"
           revision="$(git rev-parse HEAD)"
           echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
