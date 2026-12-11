@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: Dense-Mem production image tag (for example test-777) or full GHCR reference
+        description: Dense-Mem production image tag (test-<PR> uses dense-mem-preview; releases use dense-mem) or full GHCR reference
         required: true
         type: string
       mode:
