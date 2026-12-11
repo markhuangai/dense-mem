@@ -36,6 +36,7 @@ const CONFIG_LABELS: Record<string, string> = {
   SSO_HTTP_TIMEOUT_SECONDS: "OIDC HTTP timeout",
   SSO_COOKIE_SECURE: "Secure browser cookies",
   OPERATION_LOG_RETENTION_DAYS: "Retention days",
+  OPERATION_LOG_MAX_MIB: "Storage threshold (MiB)",
   RECALL_FEEDBACK_ENABLED: "Enable recall feedback",
   RECALL_FEEDBACK_RETENTION_DAYS: "Investigation retention days",
   DECISION_DEDUPLICATION_ENABLED: "Evidence deduplication",
@@ -62,6 +63,7 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
   APP_TIMEZONE: "Timezone used to display service activity.",
   OPERATION_LOG_RETENTION_DAYS: "Days to retain operational records.",
+  OPERATION_LOG_MAX_MIB: "Pause database logging if pruning completed days cannot bring storage below this threshold.",
   RECALL_FEEDBACK_RETENTION_DAYS: "Days to retain recall investigations.",
 };
 
@@ -81,6 +83,7 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   SSO_STATE_TTL_SECONDS: "600",
   SSO_HTTP_TIMEOUT_SECONDS: "10",
   OPERATION_LOG_RETENTION_DAYS: "30",
+  OPERATION_LOG_MAX_MIB: "1024",
   RECALL_FEEDBACK_RETENTION_DAYS: "30",
   TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS: "Leave blank to mark as unpriced",
   TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS: "Leave blank to mark as unpriced",
@@ -444,7 +447,7 @@ function configGroup(key: string): string {
   if (key.endsWith("BASE_URL")) return "Public endpoints";
   if (key.startsWith("SSO_")) return "Sessions and security";
   if (key.startsWith("TELEMETRY_COST_")) return key.endsWith("_JSON") ? "Additional models" : "Model pricing";
-  if (key.endsWith("RETENTION_DAYS")) return "Retention";
+  if (key.endsWith("RETENTION_DAYS") || key === "OPERATION_LOG_MAX_MIB") return "Retention";
   if (key.endsWith("_ENABLED")) return "Availability";
   return "General";
 }
@@ -542,9 +545,12 @@ function ConfigField({
 
   const pricing = item.key.startsWith("TELEMETRY_COST_");
   const topicNumber = ["TOPIC_MAINTENANCE_CADENCE_HOURS", "TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"].includes(item.key);
-  const numeric = pricing || item.key.endsWith("_SECONDS") || item.key === "OPERATION_LOG_RETENTION_DAYS" || item.key === "RECALL_FEEDBACK_RETENTION_DAYS";
+  const storageThreshold = item.key === "OPERATION_LOG_MAX_MIB";
+  const retentionDays = item.key === "OPERATION_LOG_RETENTION_DAYS" || item.key === "RECALL_FEEDBACK_RETENTION_DAYS";
+  const numeric = pricing || item.key.endsWith("_SECONDS") || storageThreshold || retentionDays;
   const time = item.key === "TOPIC_MAINTENANCE_START_TIME_LOCAL";
-  const min = numeric && !pricing ? 1 : undefined;
+  const min = storageThreshold ? 16 : numeric && !pricing ? 1 : undefined;
+  const max = storageThreshold ? 1048576 : retentionDays ? 365 : undefined;
   return (
     <>
       <div className="setting-row">
@@ -555,7 +561,7 @@ function ConfigField({
         inputMode={pricing ? "decimal" : topicNumber ? "numeric" : undefined}
         {...(time ? { "data-field-size": "time" } : {})}
         min={min}
-        max={item.key === "OPERATION_LOG_RETENTION_DAYS" || item.key === "RECALL_FEEDBACK_RETENTION_DAYS" ? 365 : undefined}
+        max={max}
         placeholder={CONFIG_PLACEHOLDERS[item.key] ?? ""}
         value={value}
         onChange={(event) => onChange(event.target.value)}

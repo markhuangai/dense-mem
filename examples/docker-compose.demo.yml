@@ -64,6 +64,7 @@ services:
     restart: unless-stopped
 
   demo:
+    stop_grace_period: 60s
     image: ${DENSE_MEM_DEMO_IMAGE:-ghcr.io/markhuangai/dense-mem:demo-latest}
     environment:
       USER_PORTAL_BASE_PATH: ${USER_PORTAL_BASE_PATH:-}

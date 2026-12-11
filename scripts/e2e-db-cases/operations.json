@@ -155,6 +155,20 @@
       "run": "^TestFeatureStoragePostgresRetentionCountsAndConfigurationFailure$",
       "phase": "precheck",
       "source": "internal/operations/postgres/feature_storage_retention_integration_test.go"
+    },
+    {
+      "id": "repository/TestOperationLogPartitionsPruneAndProbeRealStorage",
+      "package": "./internal/operations/postgres",
+      "run": "^TestOperationLogPartitionsPruneAndProbeRealStorage$",
+      "phase": "precheck",
+      "source": "internal/operations/postgres/operation_log_partition_maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestOperationLogActiveDayBudgetSheddingAndRecovery",
+      "package": "./internal/operations/postgres",
+      "run": "^TestOperationLogActiveDayBudgetSheddingAndRecovery$",
+      "phase": "precheck",
+      "source": "internal/operations/postgres/operation_log_partition_maintenance_integration_test.go"
     }
   ]
 }

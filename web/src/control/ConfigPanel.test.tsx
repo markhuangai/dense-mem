@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi, type OAuthStatus, type SSOConfig } from "../api";
-import { jsonResponse } from "../App.test-helpers";
+import { jsonResponse, operationLogConfigSnapshot } from "../App.test-helpers";
 import { ConfigPanel } from "./ConfigPanel";
 
 const ssoConfig: SSOConfig = {
@@ -109,4 +109,10 @@ it("warns when equal public bases do not match the configured portal mount", asy
   mockConfigFetch([() => jsonResponse({ data: { ...activeStatus, mcp_public_base_url: "https://memory.example.test/other", sso_public_base_url: "https://memory.example.test/other", origins_match: false } })]);
   render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
   expect(await screen.findByText(ORIGIN_WARNING)).toBeInTheDocument();
+});
+
+it("shows the effective storage threshold from control settings", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: operationLogConfigSnapshot })));
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="operation-logs" />);
+  expect(await screen.findByLabelText("Storage threshold (MiB)")).toHaveValue(1024);
 });
