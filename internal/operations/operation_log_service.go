@@ -14,7 +14,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
-	settings "github.com/markhuangai/dense-mem/internal/settings"
 )
 
 const (
@@ -31,6 +30,7 @@ var (
 	ErrOperationLogQueueFull         = errors.New("operation log queue full")
 	ErrOperationLogAdmissionCanceled = errors.New("operation log admission canceled")
 	ErrOperationLogShutdown          = errors.New("operation log service is shutting down")
+	ErrOperationLogStorageBudget     = errors.New("operation log storage threshold exceeded")
 	ErrOperationLogSinkUnavailable   = errors.New("operation log sink unavailable")
 )
 
@@ -80,9 +80,17 @@ type OperationLogServiceImpl struct {
 	gapMarker      *domain.OperationLog
 	gapMarkerCount int64
 	probeMu        sync.Mutex
-	probeID        uuid.UUID
 	minimumLevel   slog.Level
 	pruneLogger    *slog.Logger
+	budgetShedding bool
+	budgetDropped  int64
+	budgetStarted  time.Time
+
+	// The flush lock serializes measurements, maintenance and marker writes.
+	budgetChecked    time.Time
+	budgetBatches    int
+	retentionPending bool
+	budgetMarker     *domain.OperationLog
 	// persistFailing and dropping mark the current sink failure and drop
 	// episodes, which are reported to the console once each.
 	persistFailing bool
@@ -104,7 +112,7 @@ func NewOperationLogService(repo operationscontract.OperationLogRepository, rete
 	}
 }
 
-// SetMinimumLevel keeps service-generated readiness records aligned with the
+// SetMinimumLevel keeps service-generated gap records aligned with the
 // root's shared console and operation-log level policy.
 func (s *OperationLogServiceImpl) SetMinimumLevel(level slog.Level) {
 	if s == nil {
@@ -132,6 +140,9 @@ func (s *OperationLogServiceImpl) WriteLog(ctx context.Context, record observabi
 		return ErrOperationLogShutdown
 	}
 	defer s.admissionWG.Done()
+	if s.shedOperationLogs(1) {
+		return ErrOperationLogStorageBudget
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -297,13 +308,17 @@ func (s *OperationLogServiceImpl) ListOperationLogs(ctx context.Context, filter 
 	if err != nil {
 		return nil, err
 	}
-	if flushErr != nil {
+	s.stateMu.RLock()
+	shedding, logger := s.budgetShedding, s.pruneLogger
+	s.stateMu.RUnlock()
+	if flushErr != nil || shedding {
 		page.RecentEventsMayBeMissing = true
-		s.stateMu.RLock()
-		logger := s.pruneLogger
-		s.stateMu.RUnlock()
+		reason := "storage_budget_exceeded"
+		if flushErr != nil {
+			reason = "pending_write_failed"
+		}
 		if logger != nil {
-			logger.Log(observability.WithSinkSuppressed(ctx), slog.LevelWarn, "operation_log_read_degraded", "reason", "pending_write_failed")
+			logger.Log(sinkSuppressedLogContext(ctx), slog.LevelWarn, "operation_log_read_degraded", "reason", reason)
 		}
 	}
 	return page, nil
@@ -333,6 +348,13 @@ func (s *OperationLogServiceImpl) flush(ctx context.Context, force bool) error {
 		ctx = context.Background()
 	}
 
+	if err := s.flushBudgetMarker(ctx); err != nil {
+		return err
+	}
+	s.checkOperationLogBudget(ctx)
+	if err := s.flushBudgetMarker(ctx); err != nil {
+		return err
+	}
 	if err := s.flushFailed(ctx); err != nil {
 		return err
 	}
@@ -381,11 +403,11 @@ func (s *OperationLogServiceImpl) flushFailed(ctx context.Context) error {
 	}
 	s.failed = nil
 	s.markHealthy()
-	return nil
+	return s.afterOperationLogBatch(ctx)
 }
 
 func (s *OperationLogServiceImpl) appendOrRetain(ctx context.Context, batch []domain.OperationLog) error {
-	if len(batch) == 0 {
+	if len(batch) == 0 || s.shedOperationLogs(len(batch)) {
 		return nil
 	}
 	if err := s.persist(ctx, batch); err != nil {
@@ -394,7 +416,7 @@ func (s *OperationLogServiceImpl) appendOrRetain(ctx context.Context, batch []do
 		return err
 	}
 	s.markHealthy()
-	return nil
+	return s.afterOperationLogBatch(ctx)
 }
 
 func (s *OperationLogServiceImpl) discardRetainedAfterShutdownFailure() {
@@ -481,6 +503,8 @@ func sinkSuppressedLogContext(ctx context.Context) context.Context {
 
 func operationLogGapLogLevel(severity string) slog.Level {
 	switch severity {
+	case "FATAL":
+		return observability.LevelFatal
 	case "ERROR":
 		return slog.LevelError
 	case "WARN":
@@ -546,7 +570,7 @@ func (s *OperationLogServiceImpl) markFailure(err error, batchSize, retainedRows
 	logger := s.pruneLogger
 	s.stateMu.Unlock()
 	if first && logger != nil {
-		attrs := []any{"event", "operation_log_persist_failed", "error", err, "batch_size", batchSize,
+		attrs := []any{"event", "operation_log_persist_failed", "error", err, "db_sqlstate", operationLogSQLState(err), "batch_size", batchSize,
 			"queued", len(s.queue), "retry_after_ms", operationLogRetryInterval.Milliseconds()}
 		if retainedRows >= 0 {
 			attrs = append(attrs, "retained_rows", retainedRows)
@@ -627,33 +651,7 @@ func (s *OperationLogServiceImpl) CheckReadiness(ctx context.Context) error {
 func (s *OperationLogServiceImpl) probe(ctx context.Context) error {
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
-	if s.probeID == uuid.Nil {
-		s.probeID = uuid.New()
-	}
-	s.stateMu.RLock()
-	minimumLevel := s.minimumLevel
-	s.stateMu.RUnlock()
-	if minimumLevel > slog.LevelInfo {
-		if prober, ok := s.repo.(operationscontract.OperationLogSinkProber); ok {
-			if err := prober.ProbeOperationLogSink(ctx); err != nil {
-				s.markFailure(err, 1, retainedRowsUnknown)
-				return err
-			}
-			s.markHealthy()
-		}
-		return nil
-	}
-	probe := domain.OperationLog{
-		ID:           s.probeID,
-		Timestamp:    time.Now().UTC(),
-		Severity:     "INFO",
-		SeverityRank: 20,
-		Message:      "operation log sink readiness probe",
-		Attrs: map[string]any{
-			"event": "operation_log_sink_readiness_probe",
-		},
-	}
-	if err := s.persist(ctx, []domain.OperationLog{probe}); err != nil {
+	if err := s.repo.ProbeOperationLogSink(ctx); err != nil {
 		s.markFailure(err, 1, retainedRowsUnknown)
 		return err
 	}
@@ -670,45 +668,6 @@ func (s *OperationLogServiceImpl) DroppedEvents() int64 {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return s.dropped
-}
-
-func (s *OperationLogServiceImpl) Prune(ctx context.Context) (err error) {
-	if s == nil || s.repo == nil {
-		return nil
-	}
-	started := time.Now()
-	s.stateMu.RLock()
-	logger := s.pruneLogger
-	s.stateMu.RUnlock()
-	var deleted int64
-	days := settings.DefaultOperationLogRetentionDays
-	var cutoff time.Time
-	defer func() {
-		if logger == nil {
-			return
-		}
-		attrs := []any{"retention_days", days, "retention_available", days > 0, "cutoff", cutoff, "deleted_rows", deleted, "duration_ms", time.Since(started).Milliseconds()}
-		logCtx := observability.WithSinkSuppressed(context.WithoutCancel(ctx))
-		if err != nil {
-			logger.ErrorContext(logCtx, "operation_log_prune_failed", append(attrs, "error", err)...)
-			return
-		}
-		logger.InfoContext(logCtx, "operation_log_prune_completed", attrs...)
-	}()
-	if s.retention != nil {
-		days = 0
-		cfg, configErr := s.retention.OperationLogRuntimeConfig(ctx)
-		if configErr != nil {
-			return fmt.Errorf("read operation log retention: %w", configErr)
-		}
-		if cfg.RetentionDays <= 0 {
-			return errors.New("operation log retention must be positive")
-		}
-		days = cfg.RetentionDays
-	}
-	cutoff = time.Now().UTC().AddDate(0, 0, -days)
-	deleted, err = s.repo.PruneBefore(observability.WithSinkSuppressed(ctx), cutoff)
-	return err
 }
 
 func (s *OperationLogServiceImpl) Start(ctx context.Context) {
@@ -782,7 +741,6 @@ func (s *OperationLogServiceImpl) Shutdown(ctx context.Context) error {
 
 func (s *OperationLogServiceImpl) run(ctx context.Context, done chan struct{}) {
 	defer close(done)
-	_ = s.Prune(ctx)
 	flushTicker := time.NewTicker(operationLogFlushInterval)
 	pruneTicker := time.NewTicker(operationLogPruneInterval)
 	defer flushTicker.Stop()

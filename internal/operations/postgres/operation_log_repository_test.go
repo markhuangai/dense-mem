@@ -143,7 +143,7 @@ func TestOperationLogRepositoryAppendBatchEncodesOneStatement(t *testing.T) {
 	defer sqlDB.Close()
 	first, second, teamID := uuid.New(), uuid.New(), uuid.New()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 123456000, time.FixedZone("offset", 3600))
-	mock.ExpectExec(`INSERT INTO operation_logs \(.*\)\s+SELECT .*NULLIF\(entry\.team_id, ''\)::uuid.*FROM unnest\(.*ON CONFLICT \(id\) DO NOTHING`).WithArgs(
+	mock.ExpectExec(`INSERT INTO operation_logs \(.*\)\s+SELECT .*NULLIF\(entry\.team_id, ''\)::uuid.*FROM unnest\(.*ON CONFLICT \(id, timestamp\) DO NOTHING`).WithArgs(
 		`{"`+first.String()+`","`+second.String()+`"}`,
 		`{"2026-11-29T11:00:00.123456Z","2026-11-29T11:00:00.123456Z"}`,
 		`{"INFO","ERROR"}`, `{20,50}`, `{"started","failed"}`, `{"worker",""}`,

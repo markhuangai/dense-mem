@@ -340,7 +340,7 @@ jobs:
             --platform linux/amd64,linux/arm64/v8 \
             --provenance=false \
             --cache-from "type=gha,scope=dense-mem-preview-${PR_NUMBER}" \
-            --output "type=oci,dest=${RUNNER_TEMP}/preview-oci,tar=false,name=dense-mem:test-${PR_NUMBER}" \
+            --output "type=oci,dest=${RUNNER_TEMP}/preview-oci,tar=false,name=dense-mem-preview:test-${PR_NUMBER}" \
             --build-arg "IMAGE_VERSION=test-${PR_NUMBER}" \
             --build-arg "IMAGE_REVISION=${HEAD_SHA}" \
             --build-arg "IMAGE_CREATED=${HEAD_CREATED}" \
@@ -445,7 +445,7 @@ jobs:
           REGCTL_BIN: ${{ runner.temp }}/regctl
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:test-${PR_NUMBER}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-preview:test-${PR_NUMBER}"
           digest="$(.github/scripts/oci-image.sh publish-preview \
             "${RUNNER_TEMP}/preview-oci" \
             "${image}" \
