@@ -54,7 +54,12 @@ test("evaluation requires an image supporting configurable import admission", ()
 test("manual evaluation needs only an image and defaults to the full benchmark", () => {
   assert.deepEqual(manualEvaluationRequest(manualRequest), { image: taggedImage, mode: "live" });
   assert.equal(manualEvaluationRequest({ ...manualRequest, mode: "fixtures" }).mode, "fixtures");
-  for (const tag of ["test-777", "v2.8.1-rc.6", "v2.8.1"]) {
+  const previewTagged = `ghcr.io/${repository}-preview:test-777`;
+  const previewPinned = `ghcr.io/${repository}-preview@sha256:${"a".repeat(64)}`;
+  assert.equal(manualEvaluationRequest({ ...manualRequest, image: "test-777" }).image, previewTagged);
+  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewTagged }).image, previewTagged);
+  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewPinned }).image, previewPinned);
+  for (const tag of ["v2.8.1-rc.6", "v2.8.1"]) {
     const image = `ghcr.io/${repository}:${tag}`;
     assert.equal(manualEvaluationRequest({ ...manualRequest, image: tag }).image, image);
     assert.equal(manualEvaluationRequest({ ...manualRequest, image }).image, image);
@@ -63,15 +68,24 @@ test("manual evaluation needs only an image and defaults to the full benchmark",
   for (const change of [
     { ref: "refs/heads/untrusted" }, { ref: "refs/tags/main" }, { runAttempt: 2 },
     { actorPermission: "write" }, { triggeringPermission: "maintain" },
-    { image: "ghcr.io/other/project:latest" }, { image: `${taggedImage}\ncommand` },
+    { image: "ghcr.io/other/project:latest" }, { image: `ghcr.io/${repository}-e2e:run-1-1` },
+    { image: `ghcr.io/${repository}-preview:latest` }, { image: `${taggedImage}\ncommand` },
     { mode: "none" }, { mode: "unknown" }, { mode: "replay" },
   ]) assert.throws(() => manualEvaluationRequest({ ...manualRequest, ...change }));
 });
 
-test("image resolution freezes a production digest and rejects changed or unrelated metadata", () => {
+test("image resolution freezes a production or preview digest and rejects changed or unrelated metadata", () => {
   for (const reference of [taggedImage, pinnedImage, `${taggedImage}@${pinnedImage.split("@")[1]}`]) {
     assert.deepEqual(resolveEvaluationImage(reference, repository, inspectedImage), { image: pinnedImage, revision });
   }
+  const previewTagged = `ghcr.io/${repository}-preview:test-777`;
+  const previewPinned = `ghcr.io/${repository}-preview@sha256:${"a".repeat(64)}`;
+  const previewInspected = { ...inspectedImage, RepoDigests: [previewPinned] };
+  for (const reference of [previewTagged, previewPinned, `${previewTagged}@${previewPinned.split("@")[1]}`]) {
+    assert.deepEqual(resolveEvaluationImage(reference, repository, previewInspected), { image: previewPinned, revision });
+  }
+  assert.throws(() => resolveEvaluationImage(previewTagged, repository, inspectedImage), /digest/);
+  assert.throws(() => resolveEvaluationImage(`ghcr.io/${repository}-e2e:run-1-1`, repository, inspectedImage), /Dense-Mem GHCR repository/);
   for (const change of [
     { Os: "windows" }, { Architecture: "arm64" }, { Config: {} },
     { RepoDigests: [] }, { RepoDigests: ["ghcr.io/other/project@sha256:" + "a".repeat(64)] },
@@ -82,6 +96,44 @@ test("image resolution freezes a production digest and rejects changed or unrela
     assert.throws(() => resolveEvaluationImage(taggedImage, repository, { ...inspectedImage, Config: { Labels: labels } }));
   }
   assert.throws(() => resolveEvaluationImage(`ghcr.io/${repository}@sha256:${"c".repeat(64)}`, repository, inspectedImage), /digest/);
+});
+
+test("evaluation runner setup accepts pinned production and preview images and rejects non-preview or E2E repositories", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "eval-image-validation-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const digest = `sha256:${"a".repeat(64)}`;
+  const baseEnv = {
+    ...valid,
+    EVAL_MODE: "live",
+    EVAL_DATASET: "hotpotqa",
+    EVAL_LOCAL_SEED_ID: `local-${"a".repeat(32)}`,
+    EVAL_LOCAL_SEED_ROOT: root,
+    EVAL_SOURCE_REVISION: revision,
+    EVAL_SEED_IMAGE: `ghcr.io/markhuangai/dense-mem-eval-postgres@${digest}`,
+    EVAL_MODEL_DEADLINE_EPOCH: "0",
+  };
+  for (const accepted of [
+    `ghcr.io/${repository}@${digest}`,
+    `ghcr.io/${repository}-preview@${digest}`,
+    `ghcr.io/${repository}-preview:test-42@${digest}`,
+  ]) {
+    await assert.rejects(
+      setup({ ...baseEnv, EVAL_IMAGE: accepted }, { operation: "verify-seed" }),
+      /Runner model deadline is invalid/,
+      `expected ${accepted} to pass image validation`,
+    );
+  }
+  for (const rejected of [
+    `ghcr.io/${repository}-e2e@${digest}`,
+    `ghcr.io/${repository}-preview:latest@${digest}`,
+    `ghcr.io/${repository}-preview:test-42`,
+  ]) {
+    await assert.rejects(
+      setup({ ...baseEnv, EVAL_IMAGE: rejected }, { operation: "verify-seed" }),
+      /Immutable runner source and image are required/,
+      `expected ${rejected} to fail image validation`,
+    );
+  }
 });
 
 test("manual workflow accepts an image without PR inputs and keeps credentials in the reusable job", async () => {
@@ -157,7 +209,8 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   const latest = { id: 100, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
   const jobs = [{ name: "Publish trusted preview", conclusion: "success" }];
-  const receipt = { version: 1, pr_number: 42, source_sha: revision, image: pinnedImage, run_id: "100", run_attempt: "1", trusted_revision: "c".repeat(40) };
+  const previewPinnedImage = `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`;
+  const receipt = { version: 1, pr_number: 42, source_sha: revision, image: previewPinnedImage, run_id: "100", run_attempt: "1", trusted_revision: "c".repeat(40) };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
   const github = { paginate: (method, args) => method(args), rest: {
     repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "admin" } }), listCommitStatusesForRef: async () => statuses }, pulls: { get: async () => ({ data: pull }) }, issues: { listComments: async () => comments },
@@ -169,7 +222,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
     outputs = {};
     return execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, (file) => { assert.equal(file, "./.ci-policy/.github/scripts/image-release-policy.cjs"); return imagePolicy; }, { env });
   };
-  for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, pinnedImage); }
+  for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, previewPinnedImage); }
   env.INPUT_EVALUATION = "intake";
   await assert.rejects(run(), /invalid evaluation mode/);
   env.INPUT_EVALUATION = "live";
@@ -190,7 +243,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   comments[0].body = imagePolicy.formatPreviewReceipt({ ...receipt, run_attempt: "2" }, target);
   await assert.rejects(run(), /preview receipt is missing/); comments[0].body = imagePolicy.formatPreviewReceipt(receipt, target);
   env.INPUT_EVALUATION = "none"; latest.conclusion = "failure";
-  await run(); assert.equal(outputs.image, pinnedImage);
+  await run(); assert.equal(outputs.image, previewPinnedImage);
 });
 
 test("isolated server admits configured import workers while preserving other limits and private routing", () => {

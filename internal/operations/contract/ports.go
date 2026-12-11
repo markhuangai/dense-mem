@@ -17,6 +17,7 @@ type OperationLogRepository interface {
 	AppendBatch(context.Context, []domain.OperationLog) error
 	List(context.Context, domain.OperationLogFilter) (*domain.OperationLogPage, error)
 	PruneBefore(context.Context, time.Time) (int64, error)
+	ProbeOperationLogSink(context.Context) error
 }
 
 func NormalizeOperationLogFilter(filter domain.OperationLogFilter) domain.OperationLogFilter {
@@ -65,10 +66,29 @@ func NormalizeOperationLogSeverity(severity string) string {
 	return severity
 }
 
-// OperationLogSinkProber verifies the required operation-log write path
-// without committing a readiness probe row.
-type OperationLogSinkProber interface {
-	ProbeOperationLogSink(context.Context) error
+type OperationLogPartitionMaintainer interface {
+	MaintainOperationLogPartitions(context.Context, int, int64) (OperationLogPartitionMaintenanceResult, error)
+	MeasureOperationLogStorage(context.Context) (OperationLogStorageUsage, error)
+}
+
+type OperationLogStorageUsage struct {
+	TotalBytes      int64
+	ActiveDayBytes  int64
+	DefaultBytes    int64
+	DefaultNonempty bool
+}
+
+type OperationLogPartitionMaintenanceResult struct {
+	OperationLogStorageUsage
+	LockAcquired             bool
+	RetentionPending         bool
+	CreatedPartitions        int
+	DroppedExpiredPartitions int
+	DroppedBudgetPartitions  int
+	PrunedDefaultRows        int64
+	PrunedBoundaryRows       int64
+	ReclaimedBytes           int64
+	DefaultConflictDays      int
 }
 
 // UsageMetricsRepository persists bounded runtime usage aggregates.
