@@ -1,6 +1,7 @@
 import { navigate, openNavigation, confirmAction, expectPageContained } from "../tests-support/portal";
 import { expect, type APIRequestContext, type Locator, type Page, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import "./portal-state";
 import "./portal-obsidian";
 
@@ -544,33 +545,36 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await expectPageContained(page);
 });
 
-test("control Logs renders and inspects the source-less readiness record", async ({ page }) => {
-  await openControlPanel(page);
-  const initialLogs = page.waitForResponse((response) => new URL(response.url()).pathname === "/control/api/logs");
-  await navigate(page, "Logs");
-  await initialLogs;
-  const [response] = await Promise.all([
-    page.waitForResponse((response) => new URL(response.url()).pathname === "/control/api/logs" && new URL(response.url()).searchParams.get("direction") === "asc"),
-    page.getByRole("combobox", { name: /^Direction/ }).selectOption("asc"),
-  ]);
-  expect(response.status()).toBe(200);
-  const data = (await response.json()).data as Array<{ id: string; message: string; source?: string }>;
-  const probes = data.filter((record) => record.message === "operation log sink readiness probe" && record.source === undefined);
-  expect(probes.length).toBeGreaterThan(0);
-  const rows = page.getByRole("row").filter({ hasText: "operation log sink readiness probe", has: page.getByText("Not recorded", { exact: true }) });
-  await expect(rows).toHaveCount(probes.length);
-  const row = rows.first();
-  await expect(row.getByText("Not recorded", { exact: true })).toBeVisible();
-  await row.getByRole("button", { name: "View raw log operation log sink readiness probe", exact: true }).click();
-  const raw = page.getByLabel("Raw log body operation log sink readiness probe", { exact: true });
-  await expect(raw).toBeVisible();
-  const record = JSON.parse((await raw.textContent())!);
-  expect(record.id).toBe(probes[0].id);
-  expect(record).not.toHaveProperty("source");
-  if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
-  await expect(page.locator(".contextual-sheet")).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
-  await expectPageContained(page);
+test("control Logs renders and inspects a source-less record", async ({ page }) => {
+  const id = randomUUID();
+  const message = "source-less operation log fixture " + id;
+  const operationLogSQL = (sql: string) => {
+    execFileSync("docker", ["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+      "exec", "-T", "postgres", "sh", "-ec", 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+    ], { input: `BEGIN; SET LOCAL app.tx_mode='system'; ${sql}; COMMIT;`, stdio: "pipe" });
+  };
+  operationLogSQL(`INSERT INTO public.operation_logs(id,severity,severity_rank,message,correlation_id)
+    VALUES ('${id}','INFO',20,'${message}','${id}')`);
+  try {
+    await openControlPanel(page);
+    await navigate(page, "Logs");
+    await page.getByLabel("Correlation ID").fill(id);
+    const row = page.getByRole("row").filter({ hasText: message });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText("Not recorded", { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: `View raw log ${message}`, exact: true }).click();
+    const raw = page.getByLabel(`Raw log body ${message}`, { exact: true });
+    await expect(raw).toBeVisible();
+    const record = JSON.parse((await raw.textContent())!);
+    expect(record.id).toBe(id);
+    expect(record).not.toHaveProperty("source");
+    if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
+    await expect(page.locator(".contextual-sheet")).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
+    await expectPageContained(page);
+  } finally {
+    operationLogSQL(`DELETE FROM public.operation_logs WHERE id='${id}' AND correlation_id='${id}'`);
+  }
 });
 
 

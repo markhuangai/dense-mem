@@ -121,9 +121,11 @@ export const operationLogConfigSnapshot: OperationLogConfig = {
   update_time: "2026-06-14T12:00:00Z",
   items: [
     { key: "OPERATION_LOG_RETENTION_DAYS", value: "30", effective_value: "30", updated_at: "2026-06-14T12:00:00Z" },
+    { key: "OPERATION_LOG_MAX_MIB", value: "1024", effective_value: "1024", updated_at: "2026-06-14T12:00:00Z" },
   ],
   effective: {
     retention_days: 30,
+    max_mib: 1024,
   },
 };
 
