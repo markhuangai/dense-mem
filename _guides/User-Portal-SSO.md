@@ -32,7 +32,7 @@ sequenceDiagram
   end
 ```
 
-Register `https://<dense-mem-host>/ui/api/sso/callback` with the OIDC provider. It is derived from the configured `SSO_PUBLIC_BASE_URL`. Use `GET /ui/api/sso/providers` to inspect login availability, and `GET /ui/api/sso/start/{providerId}` to start login.
+Register `<base>/ui/api/sso/callback` with your employee OIDC provider. Control shows the full callback derived from `PUBLIC_BASE_URL`, including its path prefix. After MCP consent, Dense-Mem returns an authorization code to the MCP client’s own registered callback. Use `GET /ui/api/sso/providers` to inspect login availability, and `GET /ui/api/sso/start/{providerId}` to start login.
 
 One SSO identity can have memberships in several teams. Each membership has its own permanent owner alias and private space. Team selection never creates API-key material. Owned API credentials have separate private spaces; their administration is in [Portals And API Keys]({{ '/Portals-And-API-Keys/#sso-owned-credentials' | relative_url }}).
 
@@ -42,7 +42,7 @@ Provider setup is version-sensitive: match the deployed release and the provider
 
 ### Knowledge portal behind a path prefix
 
-This opt-in setup requires an application image containing [the shared-mount implementation](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the existing root portal and split-root setup with a prefixed MCP issuer remain supported.
+This opt-in setup requires an application image containing [the shared-mount implementation](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the portal stays at the origin’s `/ui/`; a prefixed MCP issuer still requires the proxy to serve or rewrite those root assets.
 
 For a public base of `https://memory.example.com/lab`:
 
@@ -56,19 +56,19 @@ For a public base of `https://memory.example.com/lab`:
    ```
 
    The path is at most 1024 characters, absolute, and contains only nonempty segments of letters, digits, `.`, `_`, `~`, or `-`; whole `.` and `..` segments and trailing slashes are rejected. Forwarded headers cannot select the mount.
-2. In the private Control portal, set runtime **SSO public base URL** (`SSO_PUBLIC_BASE_URL`) to `https://memory.example.com/lab`. For built-in SSO-assisted OAuth consent, set **MCP public base URL** (`MCP_PUBLIC_BASE_URL`) to that same complete canonical base. These runtime keys are not startup environment overrides.
+2. In the private Control portal, open **Settings → SSO runtime → Public base URL** and set `PUBLIC_BASE_URL` to `https://memory.example.com/lab`. This one runtime key supplies both the employee callback and MCP public base; it is not a startup environment override. For an older installation with separate SSO and MCP bases, follow the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}) first.
 3. Configure the public proxy using the routes below. Strip only `/lab` from ordinary application requests, preserving their query strings. Forward standards-defined metadata paths unchanged, including the issuer suffix after `/.well-known/`.
-4. Register `https://memory.example.com/lab/ui/api/sso/callback` as the IdP's Web redirect URI. The Control provider form shows the actual callback derived from the runtime SSO base. Keep Control on its separate private listener or dedicated administrative ingress; `/lab/control/...` on the public listener does not expose it.
+4. Register `https://memory.example.com/lab/ui/api/sso/callback` as the IdP's Web redirect URI. The Control provider form shows the actual callback derived from `PUBLIC_BASE_URL`. Keep Control on its separate private listener or dedicated administrative ingress; `/lab/control/...` on the public listener does not expose it.
 
 | Public path | Application path after proxy routing |
 | --- | --- |
 | `/lab/ui`, `/lab/ui/`, `/lab/ui/assets/...`, `/lab/ui/api/...` | `/ui`, `/ui/`, `/ui/assets/...`, `/ui/api/...` |
 | `/lab/ui/oauth/authorize` (consent page) | `/ui/oauth/authorize` |
 | `/lab/oauth/authorize`, `/lab/oauth/register`, `/lab/oauth/token`, `/lab/oauth/revoke`, `/lab/oauth/requests/...` | `/oauth/authorize`, `/oauth/register`, `/oauth/token`, `/oauth/revoke`, `/oauth/requests/...` |
-| `/lab/mcp`, `/lab/teams/<team-id>/mcp` | `/mcp`, `/teams/<team-id>/mcp` |
+| `/lab/mcp`, `/lab/mcp/c/<alias>` | `/mcp`, `/mcp/c/<alias>` |
 | `GET /.well-known/oauth-authorization-server/lab` | Unchanged |
 | `GET /.well-known/oauth-protected-resource/lab/mcp` | Unchanged |
-| `GET /.well-known/oauth-protected-resource/lab/teams/<team-id>/mcp` | Unchanged |
+| `GET /.well-known/oauth-protected-resource/lab/mcp/c/<alias>` | Unchanged |
 
 ```mermaid
 flowchart LR
@@ -79,7 +79,7 @@ flowchart LR
   Operator -->|separate private ingress| Control[Control listener]
 ```
 
-A runtime SSO base whose path differs from `USER_PORTAL_BASE_PATH` blocks portal SSO start with `503`. For SSO-assisted built-in consent, both canonical public bases must also match in origin and path. A mismatch blocks that SSO flow and removes its provider choices from consent; protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/internal/service/access/sso_service.go#L1006-L1074).
+A `PUBLIC_BASE_URL` whose path differs from `USER_PORTAL_BASE_PATH` blocks portal SSO start with `503`. SSO-assisted built-in consent also requires an active built-in issuer at that public base. A mismatch blocks that SSO flow and removes its provider choices from consent; Control reports `portal_base_mismatch`, and protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/internal/service/access/sso_service.go#L1003-L1067).
 
 | Browser state | Set, refresh, and clear scope at this mount |
 | --- | --- |
@@ -89,13 +89,13 @@ A runtime SSO base whose path differs from `USER_PORTAL_BASE_PATH` blocks portal
 
 New portal session and CSRF cookie names append a deterministic mount suffix (the first 12 hexadecimal characters of SHA-256 of `/lab`). Session cookies are HttpOnly; CSRF cookies are readable by the portal. They use SameSite=Lax; use secure cookies for public HTTPS. Switching between key and SSO login clears the other login's cookies at the current mount. Scoped logout expires the current mount's browser cookies and attempts best-effort server-side SSO session revocation, leaving root and sibling-mount sessions alone. The OAuth binding retains its request-specific name/path policy.
 
-Sign in again after moving the portal: the new mount issues separate session names and ignores legacy root cookies and root session-storage keys. An old root cookie cannot sign the prefixed portal back in after logout. Sign out from the old portal before retiring it to clear its browser cookies and attempt revocation of its SSO session. See [cookie policy](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/internal/service/access/user_portal_cookie_policy.go) and the [production-browser scenario](https://github.com/markhuangai/dense-mem/blob/13ba1620d8c121632c0fcb32df331d7d8118efba/web/tests-compose/user-portal-prefix.spec.ts), which exercises assets, reloads, actual OIDC callback and OAuth code exchange, scoped logout, legacy cookies, sibling exclusion, and mismatch diagnostics. The scenario is verification coverage; its presence alone is not evidence that a deployment has passed it.
+Sign in again after moving the portal: the new mount issues separate session names and ignores legacy root cookies and root session-storage keys. An old root cookie cannot sign the prefixed portal back in after logout. Sign out from the old portal before retiring it to clear its browser cookies and attempt revocation of its SSO session. See [cookie policy](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/internal/service/access/user_portal_cookie_policy.go) and the [production-browser scenario](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/web/tests-compose/user-portal-prefix.spec.ts), which exercises assets, reloads, actual OIDC callback and OAuth code exchange, scoped logout, legacy cookies, sibling exclusion, and mismatch diagnostics. The scenario is verification coverage; its presence alone is not evidence that a deployment has passed it.
 
 ## SSO Login Visibility
 
 The user portal shows SSO login only when public SSO is ready:
 
-- `SSO_PUBLIC_BASE_URL` is an absolute `http` or `https` URL.
+- `PUBLIC_BASE_URL` is configured and valid. [Public URL requirements]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
 - At least one SSO provider is enabled.
 - The provider has a valid issuer URL and client ID.
 - If the provider uses `Client secret env`, that environment variable exists
@@ -134,7 +134,7 @@ settings are complete:
 | JWKS URL | Absolute HTTPS public-key endpoint, required only for `static`. |
 | Signature algorithms | Explicit asymmetric allowlist; `RS256` is the initial default. |
 | Scope claim | Token claim containing a space-delimited string or string array, commonly `scope` or `scp`. |
-| Team claim | Optional claim containing a Dense-Mem team UUID. A team-scoped MCP URL is preferred for multi-team users. |
+| Team claim | Signed claim containing an entitled Dense-Mem team UUID. Required for an employee with multiple eligible memberships using a token issued by this provider. A single eligible membership can be resolved without the claim. |
 | Scope mappings | Maps each external OAuth scope to bounded Dense-Mem grants. Effective access is the intersection with the selected membership. |
 
 Dense-Mem matches the token subject through the provider's configured identity
@@ -145,8 +145,7 @@ Enabling **Accept OAuth JWTs on MCP** on any enabled provider makes that
 customer IdP the MCP OAuth authority and turns off built-in MCP sign-in. An
 invalid protected-resource provider makes discovery fail closed. See
 [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
-In built-in mode, the consent page offers the enabled login providers for
-[SSO sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
+With external authority, HTTP 400 `team_required` means the issuer must supply a fresh token carrying the configured team claim for an eligible team. With built-in authority, employees choose an entitled team in the browser and Dense-Mem issues the client’s access and refresh tokens. [Browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }})
 
 Group mappings connect provider group values to Dense-Mem teams:
 
@@ -165,7 +164,7 @@ These Control Portal instructions apply to builds that include [the Entra setup 
 In the Control Portal, open **Identity & access → Providers** and select
 **Azure AD** for Microsoft Entra. The provider form shows the exact **User
 Portal callback URL** for this deployment. If it is missing, set the public
-User Portal address in **Settings → SSO runtime → Public base URL** (`SSO_PUBLIC_BASE_URL`).
+deployment address in **Settings → SSO runtime → Public base URL** (`PUBLIC_BASE_URL`).
 
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open
    **App registrations → New registration**. Choose **Accounts in this
@@ -190,8 +189,7 @@ User Portal address in **Settings → SSO runtime → Public base URL** (`SSO_PU
    to ask an administrator to check their group and team mapping. Sign-in from
    a different tenant is denied.
 
-Directory provisioning can stay inactive for this flow. Configure MCP token
-issuance separately if clients need OAuth access. Entra can omit the group
+Directory provisioning can stay inactive for this flow. The same employee sign-in supplies the team choices for built-in MCP consent. Enable **Accept OAuth JWTs on MCP** only when the company identity provider should issue MCP access tokens itself. Entra can omit the group
 list from a JWT for users with more than 200 groups. See Microsoft’s guidance
 for [redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
 and [group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims).
@@ -261,9 +259,7 @@ The lifecycle is deliberate:
 While a connector is active, the OIDC login proves the user identity only.
 Dense-Mem does not grant user-portal teams from OIDC group claims, UserInfo, or
 a configured Graph/groups endpoint. It requires an active SCIM user and a
-current durable SCIM membership that matches the selected team membership. Existing user
-sessions and SSO-owned API keys perform that same durable check, so removing a
-membership or deactivating a SCIM user denies access on the next request.
+current durable SCIM membership for the selected team. Once loss of the employee’s last group granting a team has synced, that team’s next MCP request or token refresh is denied. Other entitled teams remain usable. Portal sessions and SSO-owned API keys also check current directory membership.
 
 The connector treats the external group ID as durable. A later display-name
 rename never rebinds a group, moves a team, renames a team, or changes a role.
@@ -316,9 +312,9 @@ be an IdP group name, a role key, an application role, or any stable entitlement
 string your provider emits.
 
 For claim-only providers, leave `Groups endpoint` and `Groups scopes` empty.
-Claim-derived entitlements are cached for the browser SSO session lifetime. For
-providers that do not emit usable group or role claims, configure
-`Groups endpoint` and the delegated or client-credential scopes it needs.
+Claim-derived entitlements are cached for the browser SSO session lifetime. A new sign-in can update them sooner. Built-in grants based on sign-in-only claims are capped at the entitlement’s expiry and then require sign-in again.
+
+For background group refresh, configure `Groups endpoint` and its required scopes. Once cached groups expire, a successful lookup refreshes the employee’s groups for all memberships. Each grant checks the mappings for its own team. Losing the final mapping for one team denies that connection while the employee’s other entitled teams continue to work. A failed provider lookup is reported separately.
 
 Examples:
 

@@ -26,11 +26,11 @@ client = DenseMemClient(endpoint, token=api_key)
 tools = await client.list_tools()
 ```
 
-`endpoint` is the authenticated team MCP URL copied from the portal. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
+`endpoint` is the public MCP URL from the portal’s **Connect** dialog, typically `https://memory.example.com/mcp`. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
 
 | Interface | Behavior |
 | --- | --- |
-| `DenseMemClient` | Async initialize, list_tools, remember, ingest_session, recall_memory, and trace_memory. |
+| `DenseMemClient` | Async initialize, list_tools, remember, ingest_session, recall_memory, trace_memory, and retract_evidence. |
 | `SyncDenseMemClient` | Same core methods; rejects use inside an active event loop. |
 | Typed requests/results | Typed dictionaries with `py.typed`; server discovery/validation remains authoritative. |
 | Default deadline | 190 seconds total; a shorter positive finite timeout is configurable. |
@@ -57,6 +57,23 @@ result = await client.remember(request)
 
 Inspect Evidence dispositions, processing/search state, errors, and warnings. Trace takes an `evidence_id`; recall preserves server order, equivalent IDs, Evidence conflicts, topic hints, and degradations. The full protocol and lifecycle rules live in [Technical Reference]({{ '/Technical-Reference/' | relative_url }}) and [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
 
+### Per-Call Progress
+
+To display progress for the request above, replace the terminal-only call with:
+
+```python
+def display_progress(progress: float, total: float | None, message: str | None) -> None:
+    print(progress, total, message)
+
+result = await client.remember(request, progress_callback=display_progress)
+```
+
+The keyword-only `progress_callback` is supported by `remember`, `ingest_session`, `recall_memory`, and `trace_memory` on both async and sync clients. It receives a progress number, optional total, and optional message. Observers may be short regular functions or return an awaitable. They must return promptly within the existing operation deadline; synchronous work blocks the event loop. Omitting the callback preserves terminal-only behavior.
+
+Progress is nonterminal: a displayed stage can precede a later tool failure and does not confirm a write. Only the final response establishes the outcome. An ordinary observer exception disables that observer for the call and emits one content-free warning containing the operation name; the terminal receipt remains authoritative. Caller cancellation still interrupts the operation.
+
+This API is implemented in [application source commit `602b0a0`](https://github.com/markhuangai/dense-mem/blob/602b0a02f96e5f8349e319fabccb4bc22f0b6681/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
+
 ## Exact Private Session Ingestion
 
 ```python
@@ -79,6 +96,29 @@ result = await client.ingest_session(request)
 
 Keep exact immutable event text and timestamps. Authentication selects the private space; external IDs are provenance. The server must enable intake. Inspect `memory_outcome`: `no_memory` explicitly means no excerpts were selected, not a failed or pending write.
 
+## Retract Incorrect Evidence
+
+Select an Evidence ID you own and retain a distinct retraction key before sending:
+
+```python
+from densemem import RetractEvidenceRequest
+
+retraction: RetractEvidenceRequest = {
+    "evidence_ids": [incorrect_evidence_id],
+    "reason": "This statement was attributed to the wrong person.",
+    "idempotency_key": retained_retraction_key,
+}
+retracted = await client.retract_evidence(retraction)
+```
+
+`SyncDenseMemClient.retract_evidence(retraction)` uses the same request and result shape without `await`. A completed receipt contains `decision_id`, `processing_state` (`completed`), and `retracted_evidence_ids`. The server validates current authenticated ownership and write permission; read access alone does not grant retraction authority.
+
+Retracted Evidence is excluded from future eligible recall. Authorized trace retains original content, provenance, and lifecycle history: retraction is not physical erasure. See [Evidence lifecycle]({{ '/Evidence-Model-And-Lifecycle/#lifecycle' | relative_url }}) for the lifecycle contract.
+
+After an unknown outcome, reconcile using exactly the original request and key. The client does not automatically retry or generate a new key. Follow typed server guidance if authorization or authoritative state has changed.
+
+The Python binding is available in [application source commit `d752b60`](https://github.com/markhuangai/dense-mem/blob/d752b609b9602277677e1bf456e73982fcabad73/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
+
 ## Failures And Unknown Outcomes
 
 ```mermaid
@@ -98,6 +138,10 @@ flowchart LR
 | `DenseMemOperationError` | Actionable public failure or failed receipt, retained in `result`. |
 | `DenseMemTimeoutError` | Deadline expired. |
 | `DenseMemCancelledError` | Async cancellation; subclasses `asyncio.CancelledError`, preserving a returned cancellation receipt when available. |
+
+On a caught `DenseMemError`, inspect `exc.retry_after_seconds`: an optional integer delay. A valid HTTP 429/503 `Retry-After` takes precedence over nonnegative integer timing in the primary structured public error. Zero is meaningful; absent or unusable hints yield `None`. A delay does not grant retry permission: inspect `retryable`, `next_action`, and any terminal receipt. The client never sleeps or replays automatically; callers own any wait and permitted replay of the unchanged original request/key.
+
+This property is available in [Python client source at revision `2c751eddfa68`](https://github.com/markhuangai/dense-mem/blob/2c751eddfa6811d66cd570714ea2e65bbcc7d98f/packages/python/README.md#failures-and-unknown-outcomes). Use a verified wheel containing that change; source availability does not establish availability in an already published wheel.
 
 A disconnect/cancellation can lose delivery after commit. With MCP SDK 1.30's protocol behavior, closing the client does not prove that server processing stopped. The core never automatically retries, rotates operation keys, or polls a status tool. Preserve the exact request and follow [replay guidance]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
@@ -145,9 +189,26 @@ The adapter does not cache credentials or own OAuth refresh. Different external 
 
 ## LangChain Core 1.5.4
 
+The LangChain extra supports **`langchain-core>=1.5.4,<2`**. Install a verified wheel built from the linked source revision or a release containing it. Older wheels can still require exactly Core 1.5.4. See the [package metadata and adapter source](https://github.com/markhuangai/dense-mem/tree/195243df2bb3d5d412ba7db8a61bab0e8f46efdf/packages/python).
+
+For an existing LangChain 1.x application, install the source-matched wheel extra together with the full `langchain` distribution. The following clean-environment example resolves current LangChain `>=1.5.2,<2` and its compatible Core version together.
+
+```bash
+python3 -m venv .venv-langchain
+. .venv-langchain/bin/activate
+python -m pip install '/path/to/densemem-VERSION-py3-none-any.whl[langchain]' 'langchain>=1.5.2,<2'
+python -m pip check
+```
+
+In an existing environment, use the same co-install command with the application's other dependency constraints. A conflicting application pin still needs to be reconciled; do not bypass dependency resolution with `--no-deps`.
+
+For the retriever and Core interfaces alone, install the extra without the full LangChain distribution.
+
 ```bash
 python -m pip install 'densemem[langchain]'
 ```
+
+The adapter checks the installed Core version against the requirement in the installed Dense-Mem package metadata. Keep the wheel and source revision matched when diagnosing an import error.
 
 ```python
 from densemem.langchain import DenseMemRetriever
@@ -348,4 +409,4 @@ This recipe targets [Pydantic AI source at `2f7048fc`](https://github.com/pydant
 
 ## Build And Validation
 
-Framework extras pin `google-adk==2.14.1` and `langchain-core==1.5.4`, with `opentelemetry-api>=1.45.2` required by the ADK extra; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).
+The ADK extra pins `google-adk==2.14.1` and requires `opentelemetry-api>=1.45.2`. The LangChain extra uses the Core range documented above and requires `packaging>=23.2`; missing/incompatible extras fail with actionable imports while the core remains usable. Installed-wheel checks, Python/MCP matrices, real server scenarios, artifact provenance, and shared-release publication are documented in [Development And Testing]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}).

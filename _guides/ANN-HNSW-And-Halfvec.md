@@ -56,7 +56,7 @@ Exact-query paths are bounded and must be permitted by the active contract.
 | Provider/model/dimensions or vector-space definition | Existing vectors cannot simply be relabeled; a compatible embedding contract and derived generation are required. |
 | Source-kind document renderer | Affected documents and vectors need reconciliation under the correct projection format. |
 | Physical index definition | Validate/rebuild the index against the existing contract; unchanged vectors do not require provider regeneration solely for an index build. |
-| Ranking or candidate policy | Verify retrieval quality and cost with the deterministic comparison. |
+| Ranking or candidate policy | Verify retrieval quality and cost through the [remote live evaluation gate]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
 A normal environment edit is not an online embedding-model migration API.
 Startup fails on incompatible persisted contracts.

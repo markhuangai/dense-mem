@@ -49,6 +49,12 @@ Correlation searches use an indexed exact lookup. If pending operation logs cann
 
 One process logger supplies structured console output and the PostgreSQL operation-log sink. The sink is required for readiness; gaps and recovery remain visible. Startup/pre-attachment output is console-only and is not claimed as persisted history.
 
+With operation-log maintenance enabled by the deployed build, routine PostgreSQL queries and routine MCP lifecycle and progress events go to the console at DEBUG. Query errors, slow-query summaries, and progress delivery warnings continue to reach the database at eligible levels. Protected Topic failure chunks and manifests remain available at DEBUG on the private console during a database logging gap.
+
+PostgreSQL checks the size of operation-log partitions, including indexes and TOAST, every minute or 50 committed batches. Maintenance drops expired UTC days, prunes rows at the rolling cutoff, and reclaims the oldest completed days if storage exceeds the threshold. A burst can cross the threshold between checks. The measurement excludes WAL and temporary migration storage. If pruning cannot bring usage below the threshold, database logging pauses while console logs continue. The Logs panel reports the gap. Readiness continues to verify that a probe insert can run and roll back.
+
+Use `operation_log_storage_budget_exceeded` to check measured bytes against the effective threshold. Raise `OPERATION_LOG_MAX_MIB` if the current log volume needs more storage. Database logging resumes once measured usage is at or below 95% of the threshold and reports the dropped event count in `operation_log_gap_recovered`. [Application PR #983](https://github.com/markhuangai/dense-mem/pull/983)
+
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
@@ -85,6 +91,21 @@ Remember progress uses the process logger and configured level policy. [MCP Clie
 
 Collect the complete server console operation window, including `remember_request_payload` and `ai_exchange_payload` at DEBUG. Reconstruct protected chunks by exchange/direction and verify counts/hashes. Required provider bodies are console-only and remain available with optional telemetry disabled; the control log summary alone cannot prove complete capture. Use existing phase, processing-failure and invocation events for cause, retry eligibility, canonical attempt, request hash and final outcome. Initial security rejection remains content-free.
 
+Assessment and embedding HTTP response records can include `provider_request_id` in builds containing [application revision 1df2bd29](https://github.com/markhuangai/dense-mem/blob/1df2bd292c9ab5848266a436eae945d1fd5fb83f/internal/observability/diagnostic_http.go). This optional field comes from one safe `X-Request-Id` response header, bounded to 128 ASCII bytes. Missing, ambiguous, unsafe, or credential-bearing values are omitted. Capture uses the existing DEBUG console events at DEBUG or TRACE, including with optional telemetry disabled.
+
+For provider support, set `LOCAL_ID` to the trusted Dense-Mem `invocation_id` or `exchange_id` for the failed call. Select its failed HTTP responses from the retained JSONL server console window:
+
+~~~bash
+jq -c --arg id "$LOCAL_ID" '
+  select(.msg == "ai_exchange_payload" and .direction == "response"
+    and (.status_code // 0) >= 400
+    and (.invocation_id == $id or .exchange_id == $id))
+  | {invocation_id, exchange_id, status_code, provider_request_id}
+' server-console.jsonl
+~~~
+
+Give provider support the `provider_request_id` when present. Dense-Mem's `invocation_id` and `exchange_id` identify the local call and HTTP exchange. A `null` provider ID in this selection means the field was absent from the log record. The selection prints correlation fields, HTTP status, and the upstream ID only.
+
 ### MCP OAuth Diagnostics
 
 Release v2.9.2 introduces these records; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each built-in OAuth step logs `correlation_id`, `stage`, and `reason_code`, with `team_id`, `grant_id`, and `oauth_client_id` when known. INFO is enough to identify every failure; DEBUG and TRACE add timings and decision details. Logs never contain raw team keys, codes, verifiers, `dmoa_`/`dmor_` tokens, client secrets, or browser cookies.
@@ -95,12 +116,12 @@ Release v2.9.2 introduces these records; see [implementation status]({{ '/Docume
 | `oauth_dcr` | INFO / WARN | `invalid_redirect_uri`, `invalid_client_metadata`, `body_too_large`, `client_limit_reached`, `rate_limited` |
 | `oauth_cimd` | INFO / WARN | `ssrf_blocked` (IP literal, `localhost`, or a non-global address at connect time), `redirect_blocked`, `invalid_client_id_url`, `fetch_failed`, `body_too_large`, `content_type_invalid`, `client_id_mismatch` |
 | `oauth_authorize_init` | DEBUG / WARN | `client_unverified`, `invalid_redirect_uri`, `pkce_required`, `pkce_plain_rejected`, `invalid_target`, `invalid_scope`, `duplicate_parameter`, `malformed_query` (#885), `rate_limited` |
-| `oauth_consent_auth` | WARN | `key_invalid`, `key_revoked`, `key_expired`, `sso_key_entitlement_denied`, `team_mismatch`, `team_not_entitled`, `sso_session_invalid`, `sso_csrf_invalid`, `sso_identity_inactive`, `csrf_invalid`, `cross_site_blocked`, `request_unknown`, `request_expired`, `request_consumed`, `browser_mismatch`, `scope_unsatisfiable`, `rate_limited` |
+| `oauth_consent_auth` | WARN | `key_invalid`, `key_revoked`, `key_expired`, `sso_key_entitlement_denied`, `team_not_entitled`, `sso_session_invalid`, `sso_csrf_invalid`, `sso_identity_inactive`, `csrf_invalid`, `cross_site_blocked`, `request_unknown`, `request_expired`, `request_consumed`, `browser_mismatch`, `scope_unsatisfiable`, `rate_limited` |
 | `oauth_consent_approve`, `oauth_consent_deny` | INFO | None; records team, profile, method, scopes, and resource. |
-| `oauth_token_exchange`, `oauth_token_refresh` | INFO / WARN | `pkce_mismatch`, `pkce_verifier_invalid`, `code_invalid`, `code_expired`, `code_replayed`, `refresh_invalid`, `refresh_expired`, `refresh_replayed`, `client_mismatch`, `resource_mismatch`, `redirect_mismatch`, `invalid_scope`, `grant_revoked`, `key_rotated`, `underlying_auth_revoked`, `sso_entitlement_lost`, `sso_entitlement_stale`, `sso_entitlement_refresh_failed`, `sso_provider_disabled` (#885); `revoked_family=true` marks a replay revocation. |
+| `oauth_token_exchange`, `oauth_token_refresh` | INFO / WARN | `pkce_mismatch`, `pkce_verifier_invalid`, `code_invalid`, `code_expired`, `code_replayed`, `refresh_invalid`, `refresh_expired`, `refresh_replayed`, `client_mismatch`, `resource_mismatch`, `resource_retired`, `redirect_mismatch`, `invalid_scope`, `grant_revoked`, `key_rotated`, `underlying_auth_revoked`, `sso_entitlement_lost`, `sso_entitlement_stale`, `sso_entitlement_refresh_failed`, `sso_provider_disabled` (#885); `revoked_family=true` marks a replay revocation. |
 | `oauth_protocol` | WARN / ERROR | `rate_limited` on `/oauth/token`, `internal_error` |
 | `oauth_revoke` | INFO | No `reason_code`; `revocation_reason` is `client_revocation`, `user_revocation`, `operator_revocation`, `key_rotated`, `key_revoked`, `key_retired`, `team_deleted`, or `sso_provider_disabled`. A rate-limited `/oauth/revoke` logs WARN `rate_limited`. |
-| `mcp_oauth_auth` | WARN | `token_expired`, `token_unknown`, `grant_revoked`, `resource_mismatch`, `team_path_mismatch`, `key_rotated`, `subject_mismatch`, `scope_lost`, `sso_entitlement_lost`, `refresh_token_as_bearer`, `surface_forbidden` |
+| `mcp_oauth_auth` | WARN | `token_expired`, `token_unknown`, `grant_revoked`, `resource_mismatch`, `team_required` (external token with multiple memberships and no signed team claim), `key_rotated`, `subject_mismatch`, `scope_lost`, `sso_entitlement_lost`, `refresh_token_as_bearer`, `surface_forbidden` |
 | `oauth_prune` | DEBUG / INFO / WARN | `store_unavailable` |
 
 Entries marked #885 come from the pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885). With it:
@@ -117,6 +138,8 @@ docker compose -f examples/docker-compose.base.yml logs --no-color --no-log-pref
   jq -Rc --arg id "$CORRELATION_ID" \
     'fromjson? | select(.correlation_id == $id and ((.stage // "") | test("oauth")))'
 ~~~
+
+During the public URL upgrade, a pre-listener error identifies `public_base_url_conflict` or `public_base_url_invalid`. A retained scoped grant may show the revocation reason `public_base_url_cutover`. For a client still using a retired audience, check its full resource, the OAuth stage and the rejection reason. [Upgrade and repair]({{ '/Configuration/#base-path-upgrade-check' | relative_url }})
 
 Replay and operator revocations also write audit events. Interpretation and response steps are in [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 

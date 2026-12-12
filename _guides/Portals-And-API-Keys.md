@@ -34,18 +34,18 @@ A user credential does not grant control access. Keep the control listener priva
 
 1. Open `/ui` and sign in with an API key or an available SSO provider.
 2. Select an entitled team when using SSO.
-3. Open **Connect** and copy the full team UUID and MCP endpoint.
-4. Configure your MCP host with a bearer API key or supported OAuth token, or use [browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}); a browser cookie is not an MCP credential.
+3. Open **Connect** and copy the MCP URL. The dialog also lists your current portal team and its UUID.
+4. Paste the URL into the host and complete browser sign-in. Hosts that accept a directly configured API key can use it at the same URL. [MCP sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }})
 
 The API-key login can opt into **Keep me signed in for 7 days**. The portal exchanges the validated key for an opaque session. Logout clears that session. Cookie/CSRF behavior is defined in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#browser-session-and-csrf' | relative_url }}).
 
 | First-party session route | Purpose |
 | --- | --- |
 | `POST /ui/api/session` | Exchange direct bearer authentication, with exactly `{"remember":true}` or `{"remember":false}`. |
-| `GET /ui/api/session` | Current team, membership, optional credential, entitled teams, personal credentials, `memory_access`, and configured MCP base. |
+| `GET /ui/api/session` | Current team, membership, optional credential, entitled teams, personal credentials, `memory_access`, and `public_base_url`. |
 | `POST /ui/api/session/logout` | End the API-key portal session. |
 
-The connection URL uses `MCP_PUBLIC_BASE_URL` when configured. Otherwise the UI labels a browser-origin fallback. An SSO team switch refreshes team and endpoint together. Configure the canonical HTTPS origin in production; see [Configuration]({{ '/Configuration/#runtime-sso-oauth-and-private-memory' | relative_url }}).
+The `<base>/mcp` address comes from the shared public base. With no configured base, the dialog labels the browser address for direct API-key clients. Switching workspaces updates the portal team and leaves the copied MCP URL unchanged. [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
 
 ## Credentials And API Keys
 
@@ -67,9 +67,15 @@ Credentials issued by one SSO user have independent private spaces. The issuing 
 4. Rotate the selected credential when needed, then replace its key in clients.
 5. Verify client access before revoking an unrelated credential.
 
+In Control's team **Credentials** view and an authorized manager's **Team** panel, **Expiration (UTC, optional)** accepts a future UTC date and time when creating a credential. Leave it empty to create a credential without an expiration. The **Expires (UTC)** column shows the stored timestamp or **Never**. These controls require deployment of the [implementing application source](https://github.com/markhuangai/dense-mem/blob/0339955c279be37fcd1ad05783e9de403b9542ca/web/src/credentialExpiry.ts).
+
 Rotation replaces key material in place, preserving identity and private-space ownership. The previous raw key becomes invalid. An existing API-key portal session follows the stable credential ID and survives rotation, subject to current authorization. Built-in OAuth connections approved with the key do not survive: rotation, revocation, deletion, or expiry ends them, and their hosts must sign in again with a current key. See [Connected apps](#connected-apps).
 
 Team managers use `/ui/api/team/credentials` and its per-credential routes. A current API-key credential can rotate through `POST /ui/api/credential/rotate`. Control administration uses `/control/api/teams/{teamId}/credentials` and per-credential routes.
+
+Team managers can open **Team** in the user portal; control administrators can open a team's **Credentials** view. Enter part of a stored display name in **Filter credential names**, such as `production billing` to find `Production Billing Worker`. Matching trims surrounding spaces, ignores case, and finds the literal text within stored names in the authorized team. Clear the field to show all entries again.
+
+These instructions describe [source revision `0904d84`](https://github.com/markhuangai/dense-mem/tree/0904d849aac174f672eb8dfd8843ce62dad930a2/web/src). Check that your release or deployed build includes the change.
 
 ## SSO-Owned Credentials
 

@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "control-settings"
 area: "control-portal"
 order: 5
@@ -11,13 +10,13 @@ frames:
   - id: general
     title: "Choose how activity is displayed"
     behavior: "An operator chooses the time zone for service activity."
-    mechanics: "General settings and SSO runtime settings are saved under separate scoped settings contracts. SSO runtime also reports the MCP OAuth status and the active grant count."
+    mechanics: "In Settings → General, the operator sets the display time zone. Under SSO runtime, one Public base URL supplies the MCP address and employee callback. The same tab shows that callback, the OAuth authority and the active grant count."
     story:
       - ["operator", "Control Portal · General", "Select time zone", ""]
       - ["display", "Activity display", "Use saved time zone", "result"]
     flow:
       - ["operator", "Settings request", "Validated value", ""]
-      - ["display", "Runtime setting", "Current time zone or SSO origin", "result"]
+      - ["display", "Runtime setting", "Current time zone or public base URL", "result"]
     fields: ["timezone", "mcp-base"]
   - id: retention
     title: "Set what diagnostics to keep"
@@ -41,5 +40,5 @@ frames:
       - ["decision", "Decision task policy", "Read the task switch", ""]
       - ["provider", "Recall service", "Use optional decision when configured", "gate"]
     fields: ["decision-task"]
-sources: [["Control settings sections", "web/src/control/ConfigPanel.tsx#L116"]]
+sources: [["Control settings sections", "web/src/control/ConfigPanel.tsx#L119"], ["Employee callback and authority", "web/src/control/ConfigPanel.tsx#L229"]]
 ---
