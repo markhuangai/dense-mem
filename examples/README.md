@@ -17,7 +17,7 @@ setup, client connection, and a first memory workflow.
 
 Use matching application images and example files from the same release. Keep
 the exported `DENSE_MEM_IMAGE` pin for subsequent starts. Required base-stack
-settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY`, and
+settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY` (or `AI_API_KEY_FILE`), and
 `AI_VERIFIER_MODEL`; [the template](.env.example) contains the remaining options.
 
 ## Provider and local-model setup
@@ -28,6 +28,55 @@ Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
 ingestion.
 The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
 page owns setting meanings and bounds, including optional typed decisions.
+
+For mounted credentials, use the matching `AI_API_KEY_FILE`,
+`AI_VERIFIER_API_KEY_FILE`, or `AI_DECISION_API_KEY_FILE` instead of its direct
+value. Each file holds one nonempty credential, up to 8192 bytes, with an
+optional final LF or CRLF and no surrounding whitespace. Each process reads
+the file once at startup. An explicit verifier URL needs its own credential;
+decisions never inherit another role's key. Disabled decisions ignore their file.
+
+Copy this override to `examples/docker-compose.provider-secret.yml` and replace
+the host filename with your operator-provided credential file. Compose resolves
+this relative filename from `examples/`. Grant read access to the container's
+unprivileged `densemem` user on the host file; file-backed Compose secrets use
+bind mounts, so host ownership and permissions apply. Do not commit the file.
+
+```yaml
+services:
+  server:
+    environment:
+      AI_API_KEY: ""
+      AI_API_KEY_FILE: /run/secrets/model_api_key
+    secrets:
+      - model_api_key
+secrets:
+  model_api_key:
+    file: ./private/model-api-key
+```
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml config --quiet
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml up -d
+```
+
+After rotating the host credential file, recreate only the application service
+with the same environment, image pin, and Compose files. Atomic file replacement
+can leave an existing single-file mount attached to the old inode, so starting
+a new process inside that container may still read the old credential. For base:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml up -d --force-recreate --no-deps server
+```
+
+For expert, replace the base file with `examples/docker-compose.expert.yml` and
+keep `server`. For demo, use `examples/docker-compose.demo.yml` and change both
+the override service and the command target to `demo`. Add separately named secrets
+for an explicit verifier or enabled decisions. Conflicting sources or malformed
+files fail startup with the variable name and corrective action.
 
 For Ollama on the Docker host, use the OpenAI-compatible endpoint
 `http://host.docker.internal:11434/v1`, supply the provider-required API-key
