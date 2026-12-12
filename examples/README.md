@@ -24,6 +24,11 @@ settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY` (or `AI_A
 
 The base example supplies OpenAI embedding defaults. Change the embedding
 endpoint, model, and dimensions together when selecting another provider.
+Set `AI_API_EMBEDDING_OMIT_DIMENSIONS=true` only when the endpoint rejects the
+optional `dimensions` request field and `AI_API_EMBEDDING_DIMENSIONS` matches
+the provider model's documented native width. The default is false; response
+width validation still applies. Do not switch embedding models under an existing
+index or assume equal widths imply compatible vectors.
 Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
 ingestion.
 The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)

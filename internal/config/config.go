@@ -78,6 +78,16 @@ type aiEmbeddingConcurrencyConfig interface {
 	GetAIEmbeddingMaxConcurrency() int
 }
 
+type aiEmbeddingOmitDimensionsConfig interface {
+	GetAIEmbeddingOmitDimensions() bool
+}
+
+// AIEmbeddingOmitDimensions preserves explicit dimensions for older config providers.
+func AIEmbeddingOmitDimensions(cfg ConfigProvider) bool {
+	omitConfig, ok := cfg.(aiEmbeddingOmitDimensionsConfig)
+	return ok && omitConfig.GetAIEmbeddingOmitDimensions()
+}
+
 type aiEmbeddingBatchItemsConfig interface {
 	GetAIEmbeddingMaxBatchItems() int
 }
@@ -151,6 +161,7 @@ type Config struct {
 	AIAPIKey                        string `json:"-"`
 	AIEmbeddingModel                string
 	AIEmbeddingDimensions           int
+	AIEmbeddingOmitDimensions       bool
 	AIEmbeddingTimeoutSeconds       int
 	AIEmbeddingMaxConcurrency       int
 	AIEmbeddingMaxBatchItems        int
@@ -215,16 +226,17 @@ func (c *Config) GetRedisTLSEnabled() bool { return c.RedisTLSEnabled }
 func (c *Config) GetDistributedCoordinationRequired() bool {
 	return c.DistributedCoordinationRequired
 }
-func (c Config) GetHTTPMaxBodyBytes() int           { return c.HTTPMaxBodyBytes }
-func (c *Config) GetRateLimitPerMinute() int        { return c.RateLimitPerMinute }
-func (c *Config) GetSSEHeartbeatSeconds() int       { return c.SSEHeartbeatSeconds }
-func (c *Config) GetSSEMaxDurationSeconds() int     { return c.SSEMaxDurationSeconds }
-func (c *Config) GetEmbeddingDimensions() int       { return c.EmbeddingDimensions }
-func (c *Config) GetAIAPIURL() string               { return c.AIAPIURL }
-func (c *Config) GetAIAPIKey() string               { return c.AIAPIKey }
-func (c *Config) GetAIEmbeddingModel() string       { return c.AIEmbeddingModel }
-func (c *Config) GetAIEmbeddingDimensions() int     { return c.AIEmbeddingDimensions }
-func (c *Config) GetAIEmbeddingTimeoutSeconds() int { return c.AIEmbeddingTimeoutSeconds }
+func (c Config) GetHTTPMaxBodyBytes() int            { return c.HTTPMaxBodyBytes }
+func (c *Config) GetRateLimitPerMinute() int         { return c.RateLimitPerMinute }
+func (c *Config) GetSSEHeartbeatSeconds() int        { return c.SSEHeartbeatSeconds }
+func (c *Config) GetSSEMaxDurationSeconds() int      { return c.SSEMaxDurationSeconds }
+func (c *Config) GetEmbeddingDimensions() int        { return c.EmbeddingDimensions }
+func (c *Config) GetAIAPIURL() string                { return c.AIAPIURL }
+func (c *Config) GetAIAPIKey() string                { return c.AIAPIKey }
+func (c *Config) GetAIEmbeddingModel() string        { return c.AIEmbeddingModel }
+func (c *Config) GetAIEmbeddingOmitDimensions() bool { return c.AIEmbeddingOmitDimensions }
+func (c *Config) GetAIEmbeddingDimensions() int      { return c.AIEmbeddingDimensions }
+func (c *Config) GetAIEmbeddingTimeoutSeconds() int  { return c.AIEmbeddingTimeoutSeconds }
 func (c *Config) GetAIEmbeddingMaxConcurrency() int {
 	if c.AIEmbeddingMaxConcurrency <= 0 {
 		return DefaultAIEmbeddingMaxConcurrency
@@ -498,6 +510,10 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 		{"AI_API_EMBEDDING_MAX_BATCH_ITEMS", DefaultAIEmbeddingMaxBatchItems, func(c *Config, value int) { c.AIEmbeddingMaxBatchItems = value }},
 	}); err != nil {
 		return cfg, err
+	}
+	cfg.AIEmbeddingOmitDimensions, err = parseBoolOrDefault("AI_API_EMBEDDING_OMIT_DIMENSIONS", false)
+	if err != nil {
+		return cfg, &ValidationError{Field: "AI_API_EMBEDDING_OMIT_DIMENSIONS", Message: "must be a boolean"}
 	}
 	cfg.RedisTLSEnabled, err = parseBoolOrDefault("REDIS_TLS_ENABLED", false)
 	if err != nil {

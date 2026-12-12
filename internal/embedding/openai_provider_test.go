@@ -1077,3 +1077,134 @@ func TestOpenAIProvider_EmbedBatchWaitHonorsContextCancellation(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	require.NoError(t, <-firstDone)
 }
+
+func TestOpenAIProvider_OmitDimensions(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		for _, wrongWidth := range []bool{false, true} {
+			t.Run(strconv.FormatBool(omit)+"/wrongWidth="+strconv.FormatBool(wrongWidth), func(t *testing.T) {
+				calls := 0
+				recorder := &embeddingExchangeRecorder{}
+				client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					require.Equal(t, "/v1/embeddings", req.URL.Path)
+					var body map[string]json.RawMessage
+					require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+					dimensions, present := body["dimensions"]
+					require.Equal(t, !omit, present)
+					if present {
+						require.JSONEq(t, "2", string(dimensions))
+					}
+					require.JSONEq(t, `"native-model"`, string(body["model"]))
+					var inputs []string
+					require.NoError(t, json.Unmarshal(body["input"], &inputs))
+					data := make([]map[string]any, len(inputs))
+					for i := range inputs {
+						vector := []float32{float32(calls), float32(i)}
+						if wrongWidth {
+							vector = vector[:1]
+						}
+						data[len(inputs)-1-i] = map[string]any{"index": i, "embedding": vector}
+					}
+					response, err := json.Marshal(map[string]any{"data": data})
+					require.NoError(t, err)
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(response)))}, nil
+				})}
+				cfg := &config.Config{AIAPIURL: "http://embedding.test/v1", AIAPIKey: "fixture-key", AIEmbeddingModel: "native-model", AIEmbeddingDimensions: 2, AIEmbeddingOmitDimensions: omit, AIEmbeddingMaxBatchItems: 2}
+				provider := NewOpenAIEmbeddingProvider(cfg, client)
+				ctx := modelprovider.WithExchangeRecorder(context.Background(), recorder)
+				vector, model, err := provider.Embed(ctx, "single")
+				if wrongWidth {
+					require.Error(t, err)
+					require.Nil(t, vector)
+					require.Empty(t, model)
+					require.Equal(t, "provider_response_invalid", embeddingcontract.ClassifyFailure(err).Code)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, []float32{1, 0}, vector)
+					require.Equal(t, "native-model", model)
+				}
+				vectors, _, err := provider.EmbedBatch(ctx, []string{"first", "second", "third"})
+				if wrongWidth {
+					require.Error(t, err)
+					require.Nil(t, vectors)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, [][]float32{{2, 0}, {2, 1}, {3, 0}}, vectors)
+					require.Equal(t, 3, calls)
+				}
+				require.Equal(t, 2, provider.Dimensions())
+				require.Equal(t, "native-model", provider.ModelName())
+				require.NotEmpty(t, recorder.exchanges)
+				for _, exchange := range recorder.exchanges {
+					require.Equal(t, http.StatusOK, exchange.StatusCode)
+					require.NotContains(t, string(exchange.RequestBody), "fixture-key")
+					var body map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(exchange.RequestBody, &body))
+					_, present := body["dimensions"]
+					require.Equal(t, !omit, present)
+					var projection struct {
+						Data []struct {
+							Dimensions int `json:"embedding_dimensions"`
+						} `json:"data"`
+					}
+					require.NoError(t, json.Unmarshal(exchange.ResponseBodyProjection, &projection))
+					require.NotEmpty(t, projection.Data)
+					for _, item := range projection.Data {
+						expectedWidth := 2
+						if wrongWidth {
+							expectedWidth = 1
+						}
+						require.Equal(t, expectedWidth, item.Dimensions)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIProvider_FixedWidthEndpoint(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		t.Run(strconv.FormatBool(omit), func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var body map[string]json.RawMessage
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				status, response := http.StatusOK, `{"data":[{"index":0,"embedding":[0.25,0.5]}]}`
+				if _, present := body["dimensions"]; present {
+					status, response = http.StatusBadRequest, `{"error":{"code":"invalid_request_error","type":"invalid_request_error"}}`
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(response))}, nil
+			})}
+			provider := NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: "http://embedding.test/v1", AIAPIKey: "fixture", AIEmbeddingModel: "native-model", AIEmbeddingDimensions: 2, AIEmbeddingOmitDimensions: omit}, client)
+			recorder := observability.NewProviderExchangeRecorder(observability.NewCredentialProtector("fixture"))
+			vector, _, err := provider.Embed(modelprovider.WithExchangeRecorder(context.Background(), recorder), "native text")
+			if omit {
+				require.NoError(t, err)
+				require.Equal(t, []float32{0.25, 0.5}, vector)
+			} else {
+				require.Error(t, err)
+				require.Nil(t, vector)
+				require.Equal(t, "provider_contract_rejected", embeddingcontract.ClassifyFailure(err).Code)
+			}
+			exchanges := recorder.Snapshot()
+			require.Len(t, exchanges, 1)
+			exchange := exchanges[0]
+			require.Equal(t, "embedding", exchange.Component)
+			require.Equal(t, "native-model", exchange.Model)
+			require.NotContains(t, string(exchange.RequestBody), `"fixture"`)
+			var captured map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(exchange.RequestBody, &captured))
+			require.NotContains(t, captured, "authorization")
+			require.NotContains(t, captured, "api_key")
+			require.JSONEq(t, `["native text"]`, string(captured["input"]))
+			if omit {
+				require.Equal(t, http.StatusOK, exchange.StatusCode)
+				require.NotContains(t, captured, "dimensions")
+				require.JSONEq(t, `{"data":[{"index":0,"embedding":[0.25,0.5]}]}`, string(exchange.ResponseBody))
+			} else {
+				require.Equal(t, http.StatusBadRequest, exchange.StatusCode)
+				require.JSONEq(t, "2", string(captured["dimensions"]))
+				require.JSONEq(t, `{"error":{"code":"invalid_request_error","type":"invalid_request_error"}}`, string(exchange.ResponseBody))
+			}
+		})
+	}
+}
