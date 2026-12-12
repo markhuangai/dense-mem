@@ -280,7 +280,7 @@ func TestControlPortalSSOConfigFlows(t *testing.T) {
 		settings: &domain.SSOConfigSettings{
 			UpdateTime: now.Format(time.RFC3339Nano),
 			Items: []domain.SSOConfigItem{{
-				Key:            domain.AppConfigSSOPublicBaseURL,
+				Key:            domain.AppConfigPublicBaseURL,
 				Value:          "",
 				EffectiveValue: "",
 				UpdatedAt:      now,
@@ -325,9 +325,9 @@ func TestControlPortalSSOConfigFlows(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"user_portal_callback_url":""`)
 
-	rec = do(http.MethodPatch, "/control/api/config/sso", `{"items":[{"key":"SSO_PUBLIC_BASE_URL","value":"https://portal.example.com"}]}`)
+	rec = do(http.MethodPatch, "/control/api/config/sso", `{"items":[{"key":"PUBLIC_BASE_URL","value":"https://portal.example.com"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "https://portal.example.com", appConfig.values[domain.AppConfigSSOPublicBaseURL])
+	require.Equal(t, "https://portal.example.com", appConfig.values[domain.AppConfigPublicBaseURL])
 
 	rec = do(http.MethodPatch, "/control/api/config/sso", "{")
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)

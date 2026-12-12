@@ -2,6 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { proveComposeStopGrace } from "./compose_stop_grace.mjs";
+import { verifyProviderKeyFiles } from "./provider_key_files.mjs";
 
 proveComposeStopGrace();
 
@@ -26,11 +27,14 @@ if (inspect.status !== 0 || !inspect.stdout.includes("docker-entrypoint.sh")) {
   throw new Error("server does not use the exec-only Docker entrypoint");
 }
 
+const providerFiles = await verifyProviderKeyFiles(project, container.stdout.trim());
+
 console.log(JSON.stringify({
   status: "ok",
   docker_socket_mount_absent: true,
   redis_healthcheck_authenticated: true,
   exec_entrypoint_configured: true,
+  ...providerFiles,
   example_stop_grace_verified: true,
 }, null, 2));
 

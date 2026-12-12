@@ -30,18 +30,19 @@ const (
 	OAuthAuthorizationCodeTTL = 60 * time.Second
 	OAuthAuthRequestTTL       = 10 * time.Minute
 
-	OAuthMaxRedirectURILength = 2048
-	OAuthMaxDCRRedirectURIs   = 8
-	OAuthMaxCIMDRedirectURIs  = 32
-	OAuthMaxDCRClients        = 10000
-	OAuthConnectionAliasMax   = 64
+	OAuthMaxRedirectURILength   = 2048
+	OAuthMaxDCRRedirectURIs     = 8
+	OAuthMaxCIMDRedirectURIs    = 32
+	OAuthMaxDCRClients          = 10000
+	OAuthConnectionAliasMax     = 64
+	OAuthConnectionAliasPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`
 )
 
 // OAuthAuthorityMode is the computed discovery authority for MCP OAuth.
 type OAuthAuthorityMode string
 
 const (
-	// OAuthAuthorityDormant: MCP_PUBLIC_BASE_URL is empty and no external
+	// OAuthAuthorityDormant: PUBLIC_BASE_URL is empty and no external
 	// protected-resource provider is enabled. Discovery and /oauth/* are 404.
 	OAuthAuthorityDormant OAuthAuthorityMode = "dormant"
 	// OAuthAuthorityExternal: at least one enabled external SSO provider owns
@@ -57,27 +58,25 @@ const (
 // OAuthAuthority is the resolved authority plus the canonical public base.
 type OAuthAuthority struct {
 	Mode OAuthAuthorityMode
-	// BaseURL is the canonical MCP_PUBLIC_BASE_URL without a trailing slash.
+	// BaseURL is the canonical PUBLIC_BASE_URL without a trailing slash.
 	// It is set only for OAuthAuthorityBuiltin and OAuthAuthorityExternal.
 	BaseURL string
 	// ReasonCode explains OAuthAuthorityUnavailable or OAuthAuthorityDormant.
 	ReasonCode string
 }
 
-// OAuthResourceKind distinguishes the three supported MCP resource URLs.
+// OAuthResourceKind distinguishes the supported MCP resource URLs.
 type OAuthResourceKind string
 
 const (
 	OAuthResourceDefault OAuthResourceKind = "default" // <base>/mcp
-	OAuthResourceTeam    OAuthResourceKind = "team"    // <base>/teams/<uuid>/mcp
 	OAuthResourceAlias   OAuthResourceKind = "alias"   // <base>/mcp/c/<alias>
 )
 
 // OAuthResourceTarget identifies the MCP resource a request is addressed to.
 type OAuthResourceTarget struct {
-	Kind   OAuthResourceKind
-	TeamID *uuid.UUID
-	Alias  string
+	Kind  OAuthResourceKind
+	Alias string
 }
 
 // OAuthClient is a registered public client (DCR) or a cached CIMD document.
@@ -99,8 +98,8 @@ type OAuthClient struct {
 	UpdatedAt               time.Time
 }
 
-// OAuthAuthRequest is a pending browser authorization. RequestedTeamID has no
-// foreign key so an unauthenticated caller cannot probe team existence.
+// OAuthAuthRequest is a pending browser authorization. RequestedTeamID identifies
+// a legacy team-scoped request and disqualifies it from consent.
 type OAuthAuthRequest struct {
 	RequestHash         string
 	BrowserBindingHash  string

@@ -462,15 +462,6 @@ func groupsFromArray(values []any) []string {
 	return dedupeStrings(groups)
 }
 
-func hasMappingForTeam(mappings []*domain.SSOGroupMapping, teamID uuid.UUID) bool {
-	for _, mapping := range mappings {
-		if mapping != nil && mapping.Enabled && mapping.TeamID == teamID {
-			return true
-		}
-	}
-	return false
-}
-
 type teamEntitlement struct {
 	Scopes  []string
 	Role    string
@@ -619,8 +610,8 @@ func ssoKeyRequiresEntitlementValidation(key *domain.Credential) bool {
 }
 
 func ssoRuntimeReadyForPublicLogin(runtime SSORuntimeConfig) bool {
-	parsed, err := url.Parse(strings.TrimSpace(runtime.PublicBaseURL))
-	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
+	base, err := domain.NormalizePublicBaseURL(runtime.PublicBaseURL)
+	return err == nil && base != ""
 }
 
 func ssoProviderReadyForPublicLogin(provider *domain.SSOProvider) bool {

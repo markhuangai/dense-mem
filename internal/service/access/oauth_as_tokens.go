@@ -61,7 +61,7 @@ func oauthTokenResource(baseURL string, values []string) (string, *OAuthProtocol
 	if len(values) == 0 {
 		return "", nil
 	}
-	resource, _, ok := oauthRequestedResource(baseURL, values)
+	resource, ok := oauthRequestedResource(baseURL, values)
 	if !ok {
 		return "", oauthInvalidTarget("invalid_target")
 	}
@@ -175,6 +175,7 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 
 	verifierChallenge := oauth2.S256ChallengeFromVerifier(req.CodeVerifier)
 	checkCode := func(code domain.OAuthAuthorizationCode) error {
+		_, supported := ParseOAuthResource(authority.BaseURL, code.Resource)
 		switch {
 		case code.ClientID != req.ClientID:
 			return oauthInvalidGrant("authorization code was not issued to this client", "client_mismatch")
@@ -183,6 +184,8 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 			return oauthInvalidGrant("code_verifier does not match the code challenge", "pkce_mismatch")
 		case req.RedirectURIPresent && req.RedirectURI != code.RedirectURI:
 			return oauthInvalidGrant("redirect_uri does not match the authorization request", "redirect_mismatch")
+		case !supported:
+			return oauthInvalidGrant("the authorized resource is no longer available", "resource_retired")
 		case requestedResource != "" && requestedResource != code.Resource:
 			return oauthInvalidTarget("resource_mismatch")
 		case !code.Subject.Valid() || len(code.Scopes) == 0:
@@ -275,9 +278,12 @@ func (s *OAuthASService) refreshTokens(ctx context.Context, authority domain.OAu
 	}
 	tokenHash := HashSSOToken(req.RefreshToken)
 	checkGrant := func(grant domain.OAuthGrant) error {
+		_, supported := ParseOAuthResource(authority.BaseURL, grant.Resource)
 		switch {
 		case grant.ClientID != req.ClientID:
 			return oauthInvalidGrant("refresh token was not issued to this client", "client_mismatch")
+		case !supported:
+			return oauthInvalidGrant("the authorized resource is no longer available", "resource_retired")
 		case requestedResource != "" && requestedResource != grant.Resource:
 			return oauthInvalidTarget("resource_mismatch")
 		case !oauthScopesSubset(requestedScopes, grant.Scopes):
@@ -425,7 +431,7 @@ func (s *OAuthASService) rejectToken(ctx context.Context, stage string, req OAut
 		observability.ClientIP(req.ClientIP),
 	}
 	if grant != nil {
-		attrs = append(attrs, oauthGrantLogAttrs(grant)...)
+		attrs = append(attrs, oauthRejectedGrantLogAttrs(grant)...)
 	} else {
 		attrs = append(attrs, oauthClientLogID(req.ClientID))
 	}
@@ -547,10 +553,7 @@ func (s *OAuthASService) AuthenticateBuiltinOAuthBearer(ctx context.Context, raw
 			oauthReasonAttr(reason),
 			observability.String("resource_kind", string(target.Kind)),
 		}
-		attrs = append(attrs, oauthOptionalUUIDAttrs("path_team_id", target.TeamID)...)
-		if grant != nil {
-			attrs = append(attrs, oauthGrantLogAttrs(grant)...)
-		}
+		attrs = append(attrs, oauthRejectedGrantLogAttrs(grant)...)
 		s.log(ctx, slog.LevelWarn, "oauth_bearer_rejected", oauthStageBearer, attrs...)
 	}()
 
@@ -581,9 +584,6 @@ func (s *OAuthASService) AuthenticateBuiltinOAuthBearer(ctx context.Context, raw
 	now := s.now()
 	if !token.ExpiresAt.After(now) || !grant.ExpiresAt.After(now) {
 		return nil, uuid.Nil, oauthReason(ErrOAuthTokenExpired, "token_expired")
-	}
-	if target.Kind == domain.OAuthResourceTeam && grant.Subject.TeamID != *target.TeamID {
-		return nil, uuid.Nil, oauthReason(ErrOAuthAccessDenied, "team_path_mismatch")
 	}
 	if grant.Resource != expected {
 		return nil, uuid.Nil, oauthReason(ErrOAuthTokenInvalid, "resource_mismatch")

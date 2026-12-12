@@ -50,7 +50,6 @@ type SSORuntimeConfigProvider interface {
 
 type SSORuntimeConfig struct {
 	PublicBaseURL        string
-	MCPPublicBaseURL     string
 	SCIMPublicBaseURL    string
 	ControlPublicBaseURL string
 	EntitlementCacheTTL  time.Duration
@@ -147,7 +146,7 @@ func (s *SSOService) PublicBaseURL(ctx context.Context) (string, error) {
 		s.debugSSOFailure("sso public base url runtime config failed", err)
 		return "", err
 	}
-	return strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"), nil
+	return domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
 }
 
 func (s *SSOService) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
@@ -951,8 +950,6 @@ func (s *SSOService) runtimeConfig(ctx context.Context) (SSORuntimeConfig, error
 }
 
 func normalizeSSORuntimeConfig(cfg SSORuntimeConfig) SSORuntimeConfig {
-	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
-	cfg.MCPPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.MCPPublicBaseURL), "/")
 	cfg.SCIMPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.SCIMPublicBaseURL), "/")
 	cfg.ControlPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.ControlPublicBaseURL), "/")
 	if cfg.EntitlementCacheTTL <= 0 {

@@ -1,3 +1,6 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { validateHeaderValue } from "node:http";
+
 const DEFAULT_URL = "http://127.0.0.1:8080/mcp";
 
 const FLAG_ALIASES = new Map([
@@ -25,7 +28,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
 
   const headers = {};
   applyHeaders(headers, parseEnvHeaders(env.DENSE_MEM_MCP_HEADERS));
-  applyAuth(headers, authFromAPIKey(env.DENSE_MEM_API_KEY));
+  applyAuth(headers, env.DENSE_MEM_API_KEY_FILE
+    ? authFromAPIKeyFile(env.DENSE_MEM_API_KEY_FILE)
+    : authFromAPIKey(env.DENSE_MEM_API_KEY));
   applyAuth(headers, env.DENSE_MEM_MCP_AUTHORIZATION);
   applyHeaders(headers, parsed.headers);
   const cliHeaderAuthorization = getHeader(parsed.headers, "Authorization");
@@ -37,7 +42,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
 
   if (!getHeader(headers, "Authorization")) {
     throw new ConfigError(
-      "Dense-Mem MCP authorization is required. Set DENSE_MEM_API_KEY, DENSE_MEM_MCP_AUTHORIZATION, --api-key, --authorization, or an Authorization --header.",
+      "Dense-Mem MCP authorization is required. Set DENSE_MEM_API_KEY_FILE, DENSE_MEM_API_KEY, DENSE_MEM_MCP_AUTHORIZATION, --api-key, --authorization, or an Authorization --header.",
     );
   }
 
@@ -185,9 +190,38 @@ Options:
 Environment:
   DENSE_MEM_MCP_URL
   DENSE_MEM_API_KEY
+  DENSE_MEM_API_KEY_FILE      Raw API key file (startup only; overrides DENSE_MEM_API_KEY).
   DENSE_MEM_MCP_AUTHORIZATION
   DENSE_MEM_MCP_HEADERS       JSON object or array of "Name: value" strings.
 `;
+}
+
+function authFromAPIKeyFile(path) {
+  const maxBytes = 16 * 1024;
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) {
+      throw new Error();
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    let count;
+    while ((count = readSync(fd, buffer, length, buffer.length - length, null)) > 0) {
+      length += count;
+      if (length > maxBytes) throw new Error();
+    }
+    const key = buffer.subarray(0, length).toString("utf8").replace(/\r?\n$/, "");
+    if (!key.trim()) throw new Error();
+    const authorization = authFromAPIKey(key);
+    validateHeaderValue("Authorization", authorization);
+    return authorization;
+  } catch {
+    throw new ConfigError("DENSE_MEM_API_KEY_FILE must name a readable regular file containing one non-empty API key line of at most 16 KiB.");
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function splitFlag(raw) {
