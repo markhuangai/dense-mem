@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { ControlApi } from "../api";
 import { jsonResponse, keyA, mockPortalFetch, profileA, telemetrySnapshot } from "../App.test-helpers";
 import { TeamOverviewPanel } from "./TeamWorkspace";
 import { TeamCredentialsPanel } from "./TeamCredentialsPanel";
 import { TeamManagementPanel } from "../user/TeamManagementPanel";
-import type { UserApi, UserSession } from "../user/api";
+import { UserApi, type UserSession } from "../user/api";
+import { PortalEnvironment, usePortalNavigation } from "../ui/navigation";
 
 function renderOverview() {
   return render(<TeamOverviewPanel api={new ControlApi("test-control-token")} team={profileA} />);
@@ -149,5 +151,113 @@ describe("Team overview credentials", () => {
     renderOverview();
     const summary = within(screen.getByRole("generic", { name: "Summary" }));
     expect(await summary.findByText("21")).toBeVisible();
+  });
+});
+
+
+function FilterNavigationTrigger() {
+  const { transition } = usePortalNavigation();
+  return <button onClick={() => void transition(() => {})}>Leave inventory</button>;
+}
+
+describe("Team credential name filters", () => {
+  it.each(["control", "user"] as const)("filters all pages and preserves drafts, guards and key disclosure in %s", async (surface) => {
+    const user = userEvent.setup();
+    const credential = { ...keyA(), name: "Production Billing Worker", role: "member" as const };
+    const other = { ...credential, id: "other-credential", name: "Archive Worker" };
+    let records = [other, credential];
+    let switched = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), location.origin);
+      if (init?.method === "PATCH") {
+        const updated = { ...credential, ...JSON.parse(String(init.body)) };
+        records = records.map((item) => item.id === credential.id ? updated : item);
+        return jsonResponse({ data: updated });
+      }
+      if (init?.method === "POST") return jsonResponse({ data: { credential, api_key: "synthetic-test-key" } });
+      const offset = Number(url.searchParams.get("offset"));
+      return jsonResponse({ data: switched ? [] : records.slice(offset, offset + 1), pagination: { total: switched ? 0 : records.length, offset, limit: 1 } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = surface === "control" ? new ControlApi("test-control-token") : new UserApi("test-user-token");
+    const session = { team: profileA, membership: { role: "manager", grants: ["read", "write"] } } as unknown as UserSession;
+    const panel = (teamID: string) => <PortalEnvironment><FilterNavigationTrigger />{surface === "control"
+      ? <TeamCredentialsPanel api={api as ControlApi} team={{ ...profileA, id: teamID }} />
+      : <TeamManagementPanel api={api as UserApi} session={{ ...session, team: { ...session.team, id: teamID } }} onTeamUpdated={() => {}} />}</PortalEnvironment>;
+    const view = render(panel(profileA.id));
+    const name = await screen.findByRole("textbox", { name: `Credential name ${credential.name}` });
+    expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), location.origin).searchParams.get("offset") === "1")).toBe(true);
+    const filter = screen.getByRole("searchbox", { name: "Filter credential names" });
+    expect(screen.queryByText(/credentials shown/)).not.toBeInTheDocument();
+    await user.clear(name);
+    await user.type(name, "Unfinished rename");
+    await user.type(filter, "  PRODUCTION BILLING  ");
+    expect(name).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: `Credential name ${other.name}` })).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 2 credentials shown")).toBeVisible();
+    const requestsBeforeFiltering = fetchMock.mock.calls.length;
+    for (const query of ["Unfinished rename", credential.id, credential.key_suffix!, credential.role]) {
+      await user.clear(filter);
+      await user.type(filter, query);
+      expect(screen.getByText("No matching credentials")).toBeVisible();
+      expect(screen.getByText("0 of 2 credentials shown")).toBeVisible();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(requestsBeforeFiltering);
+    await user.click(screen.getByRole("button", { name: "Leave inventory" }));
+    const guard = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+    await user.click(within(guard).getByRole("button", { name: "Cancel" }));
+    await user.clear(filter);
+    expect(screen.getByRole("textbox", { name: `Credential name ${credential.name}` })).toBe(name);
+    expect(name).toHaveValue("Unfinished rename");
+    await user.type(filter, "production billing");
+    await user.click(screen.getByRole("button", { name: `Regenerate API key for credential ${credential.name}` }));
+    const rotation = await screen.findByRole("alertdialog", { name: "Regenerate API key?" });
+    await user.click(within(rotation).getByRole("button", { name: "Regenerate API key" }));
+    expect(await screen.findByRole("textbox", { name: "Generated API key" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: `Save credential ${credential.name}` })).toBeEnabled());
+    expect(filter).toHaveValue("production billing");
+    expect(name).toHaveValue("Unfinished rename");
+    if (surface === "user") {
+      await user.click(screen.getByRole("button", { name: "Refresh credentials" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Refresh credentials" })).toBeEnabled());
+      expect(filter).toHaveValue("production billing");
+      expect(name).toHaveValue("Unfinished rename");
+    }
+    await user.clear(filter);
+    await user.type(filter, "no match");
+    expect(screen.getByRole("textbox", { name: "Generated API key" })).toBeVisible();
+    await user.clear(filter);
+    await user.click(screen.getByRole("button", { name: `Save credential ${credential.name}` }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input), location.origin).pathname.endsWith(`/credentials/${credential.id}`) && init?.method === "PATCH" && String(init.body) === JSON.stringify({ name: "Unfinished rename" }))).toBe(true));
+    const [savedURL] = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH")!;
+    expect(new URL(String(savedURL), location.origin).pathname).toBe(surface === "control" ? `/control/api/teams/${profileA.id}/credentials/${credential.id}` : `/ui/api/team/credentials/${credential.id}`);
+    switched = true;
+    await user.type(filter, "worker");
+    view.rerender(panel("another-team"));
+    expect(screen.getByRole("searchbox", { name: "Filter credential names" })).toHaveValue("");
+    expect(screen.queryByRole("textbox", { name: "Generated API key" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: `Credential name ${credential.name}` })).not.toBeInTheDocument();
+    expect(await screen.findByText("No credentials")).toBeVisible();
+    expect(screen.queryByText("No matching credentials")).not.toBeInTheDocument();
+  });
+
+  it.each(["control", "user"] as const)("withholds unknown inventory counts and empty states in %s", async (surface) => {
+    let reject!: (error: Error) => void;
+    const listTeamCredentials = vi.fn(() => new Promise<never>((_, rejectLoad) => { reject = rejectLoad; }));
+    const api = { listTeamCredentials };
+    const session = { team: profileA, membership: { role: "manager" } } as unknown as UserSession;
+    render(surface === "control"
+      ? <TeamCredentialsPanel api={api as unknown as ControlApi} team={profileA} />
+      : <TeamManagementPanel api={api as unknown as UserApi} session={session} onTeamUpdated={() => {}} />);
+    await userEvent.type(screen.getByRole("searchbox", { name: "Filter credential names" }), "worker");
+    expect(screen.getByText("Loading credentials")).toBeVisible();
+    expect(screen.queryByText(/credentials shown/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No matching credentials")).not.toBeInTheDocument();
+    expect(screen.queryByText("No credentials")).not.toBeVisible();
+    await act(async () => reject(new Error("Inventory unavailable")));
+    expect(screen.getByRole("alert")).toHaveTextContent("Inventory unavailable");
+    expect(screen.queryByText(/credentials shown/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No matching credentials")).not.toBeInTheDocument();
+    expect(screen.queryByText("No credentials")).not.toBeVisible();
   });
 });

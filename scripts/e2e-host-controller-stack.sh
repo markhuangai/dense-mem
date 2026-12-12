@@ -250,9 +250,10 @@ if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", 
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
 }
-if (scenario === "oauth_provider_compatibility") {
+if (["oauth_provider_compatibility", "user_portal_prefix"].includes(scenario)) {
   serverEnvironment.set("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", "entra-claims-fixture-secret");
 }
+if (scenario === "user_portal_prefix") serverEnvironment.set("USER_PORTAL_BASE_PATH", "/lab");
 if (scenario === "full") {
   for (const [key, value] of Object.entries({
     AI_API_URL: "http://synchronous-write-provider:8787/v1",
@@ -292,6 +293,7 @@ if (scenario === "decision_providers") {
   })) serverEnvironment.set(key, value);
 }
 if (fixtureEmbeddingProvider) {
+  serverEnvironment.set("AI_API_EMBEDDING_OMIT_DIMENSIONS", String(scenario === "synchronous_write_telemetry_disabled"));
   const providerService = [
     "    command: [\"sh\", \"-c\", \"sleep infinity\"]",
     "    environment:",
@@ -299,6 +301,7 @@ if (fixtureEmbeddingProvider) {
     `      DENSE_MEM_E2E_EMBEDDING_API_KEY: ${fromEnv("AI_API_KEY")}`,
     `      DENSE_MEM_E2E_EMBEDDING_MODEL: ${fromEnv("AI_API_EMBEDDING_MODEL")}`,
     `      DENSE_MEM_E2E_EMBEDDING_DIMENSIONS: ${fromEnv("AI_API_EMBEDDING_DIMENSIONS")}`,
+    `      DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "${scenario === "synchronous_write_telemetry_disabled"}"`,
     `      DENSE_MEM_E2E_EMBEDDING_MAX_BATCH_ITEMS: ${fromEnv("AI_API_EMBEDDING_MAX_BATCH_ITEMS", "256")}`,
   ];
   if (has("synchronous_write")) {

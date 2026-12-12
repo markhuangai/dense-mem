@@ -182,6 +182,13 @@ DenseMemTransportError reports network/HTTP failure. DenseMemProtocolError
 reports MCP/response failure. DenseMemOperationError preserves actionable public
 errors and failed receipts in result, with code, reason_code, retryable,
 next_action, remediation, correlation_id and submission_id when returned.
+All DenseMemError subclasses expose retry_after_seconds as an integer or None.
+HTTP 429/503 Retry-After takes precedence when valid; delta-seconds and HTTP-date
+values are supported, future dates round up and past dates yield zero. Otherwise,
+a nonnegative integer from the primary structured public error is retained.
+Missing or invalid hints yield None. Zero is a valid delay. The result receipt and
+retryable guidance remain unchanged; callers own any wait and replay of the same
+request/key. The client never sleeps or retries automatically.
 DenseMemTimeoutError reports deadlines. DenseMemCancelledError subclasses
 asyncio.CancelledError and preserves a returned cancellation receipt if present.
 

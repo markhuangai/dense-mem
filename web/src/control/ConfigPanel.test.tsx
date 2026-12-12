@@ -17,7 +17,7 @@ const activeStatus: OAuthStatus = {
   active_grant_count: 3,
 };
 
-function mockConfigFetch(statuses: Array<() => Response>, initialConfig = ssoConfig) {
+function mockConfigFetch(statuses: Array<() => Response | Promise<Response>>, initialConfig = ssoConfig) {
   let config = initialConfig;
   let statusCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -103,6 +103,22 @@ describe("SSO runtime OAuth status", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("MCP OAuth status unavailable: Status backend failed");
     expect(screen.getByRole("button", { name: "Save config" })).toBeEnabled();
   });
+});
+
+it("announces a portal path mismatch when OAuth status arrives after saving", async () => {
+  const base = "https://memory.example.test/other";
+  let resolveStatus!: (response: Response) => void;
+  const refreshed = new Promise<Response>((resolve) => { resolveStatus = resolve; });
+  mockConfigFetch([() => jsonResponse({ data: activeStatus }), () => refreshed]);
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
+  const group = await screen.findByRole("group", { name: "MCP OAuth status" });
+  const warning = within(group).getByRole("status");
+  await userEvent.type(screen.getByRole("textbox", { name: "Public base URL" }), base);
+  await userEvent.click(screen.getByRole("button", { name: "Save config" }));
+  expect(await screen.findByText("Changes saved")).toBeInTheDocument();
+  expect(warning).toBeEmptyDOMElement();
+  resolveStatus(jsonResponse({ data: { ...activeStatus, public_base_url: base, portal_base_mismatch: true } }));
+  expect(await within(warning).findByText(/must use the configured portal path/)).toBeInTheDocument();
 });
 
 it("shows the effective storage threshold from control settings", async () => {

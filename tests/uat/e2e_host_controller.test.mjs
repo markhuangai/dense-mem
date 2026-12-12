@@ -245,12 +245,12 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
     const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", ...traceWithoutTelemetry]) {
+    for (const hosted of ["0", "1"]) for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
         generator, destination, "synchronous_write", "", "", "fixture-model", "1536",
         name, "adk-overlay-test", "30",
-      ], { env: { DENSE_MEM_CI_HOSTED: "1", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
+      ], { env: { DENSE_MEM_CI_HOSTED: hosted, AI_API_EMBEDDING_OMIT_DIMENSIONS: "true", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
       const overlay = await readFile(destination, "utf8");
       if (["google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
         assert.match(overlay, /SESSION_INGEST_ENABLED: "true"/);
@@ -272,6 +272,9 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
       } else {
         assert.doesNotMatch(overlay, /LOG_LEVEL/);
       }
+      const omitDimensions = String(name === "synchronous_write_telemetry_disabled");
+      assert(overlay.includes(`      AI_API_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
+      assert(overlay.includes(`      DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
       if (name === "ontology_organization") assert.match(overlay, /AI_VERIFIER_MAX_CONCURRENCY: "12"/);
       else assert.doesNotMatch(overlay, /AI_VERIFIER_MAX_CONCURRENCY/);
       if (name === "enterprise_exports") {
@@ -1560,12 +1563,13 @@ test("diagnostics retain exact redaction across split and overlapping secrets", 
   assert.equal(output, "xx[REDACTED]yy");
 });
 
-test("diagnostics preserve typed public configuration values in measurement JSON", async () => {
+for (const omitDimensions of ["true", "false"]) test(`diagnostics preserve typed public configuration values with omit dimensions ${omitDimensions}`, async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-public-diagnostics-"));
   try {
     const envFile = join(fixture, ".env");
     await writeFile(envFile, [
       "TELEMETRY_ENABLED=false", "AI_VERIFIER_DISABLE_TEMPERATURE=true",
+      `AI_API_EMBEDDING_OMIT_DIMENSIONS=${omitDimensions}`,
       "AI_API_EMBEDDING_DIMENSIONS=1024", "AI_API_EMBEDDING_MAX_BATCH_ITEMS=100",
       "AI_API_EMBEDDING_MAX_CONCURRENCY=12", "POSTGRES_PASSWORD=fixture-database-secret",
     ].join("\n") + "\n");
@@ -1588,6 +1592,7 @@ test("diagnostics retain credential collisions, unknown settings and malformed p
     const envFile = join(fixture, ".env");
     await writeFile(envFile, [
       "TELEMETRY_ENABLED=true", "AI_API_EMBEDDING_MAX_BATCH_ITEMS=100",
+      "AI_API_EMBEDDING_OMIT_DIMENSIONS=true",
       "POSTGRES_PASSWORD=true", "AI_API_KEY=100", "CUSTOM_SETTING=unknown-protected-value",
       "AI_VERIFIER_DISABLE_TEMPERATURE=invalid-boolean-secret", "AI_API_EMBEDDING_DIMENSIONS=invalid-integer-secret",
       "AI_API_EMBEDDING_MAX_CONCURRENCY=999999999999999999999999",

@@ -4,9 +4,12 @@ import inspect
 import json
 import logging
 import math
+import re
 import traceback
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -301,6 +304,52 @@ async def _inspect_response(response: httpx.Response) -> None:
     response.raise_for_status()
 
 
+_HTTP_DATE = re.compile(
+    r"(?:"
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} "
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?P<imf_year>[0-9]{4}) "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} GMT"
+    r"|(?P<rfc850>(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [0-9]{2}-"
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{2} "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} GMT)"
+    r"|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) "
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[0-9]{2}| [0-9]) "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} (?P<asctime_year>[0-9]{4})"
+    r")"
+)
+
+
+def _retry_after_seconds(response: httpx.Response) -> int | None:
+    if response.status_code not in (429, 503):
+        return None
+    value = response.headers.get("Retry-After")
+    if value is None:
+        return None
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return int(value)
+        shape = _HTTP_DATE.fullmatch(value)
+        if shape is None:
+            return None
+        deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if shape.group("rfc850") is not None:
+            # HTTP uses a rolling 50-year window instead of the email parser's fixed pivot.
+            year = (now.year + 50) // 100 * 100 + deadline.year % 100
+            if (year, *deadline.timetuple()[1:6]) > (now.year + 50, *now.timetuple()[1:6]):
+                year -= 100
+        else:
+            # The email parser expands even zero-padded four-digit years below 0100.
+            year = int(shape.group("imf_year") or shape.group("asctime_year"))
+        deadline = deadline.replace(year=year)
+        return max(0, math.ceil((deadline - now).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _translate_error(exc: Exception, token: str) -> DenseMemError:
     if isinstance(exc, ExceptionGroup):
         return _translate_error(exc.exceptions[0], token)
@@ -317,6 +366,7 @@ def _translate_error(exc: Exception, token: str) -> DenseMemError:
             if fields
             else f"Dense-Mem HTTP request failed ({status})",
             status_code=status,
+            retry_after_seconds=_retry_after_seconds(exc.response),
             result=fields,
         )
     if isinstance(exc, httpx.TransportError):

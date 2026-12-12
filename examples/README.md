@@ -24,6 +24,11 @@ settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY` (or `AI_A
 
 The base example supplies OpenAI embedding defaults. Change the embedding
 endpoint, model, and dimensions together when selecting another provider.
+Set `AI_API_EMBEDDING_OMIT_DIMENSIONS=true` only when the endpoint rejects the
+optional `dimensions` request field and `AI_API_EMBEDDING_DIMENSIONS` matches
+the provider model's documented native width. The default is false; response
+width validation still applies. Do not switch embedding models under an existing
+index or assume equal widths imply compatible vectors.
 Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
 ingestion.
 The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
@@ -166,6 +171,54 @@ or later Compose override can shorten the allowance. See
 [Routine Maintenance And Shutdown](https://markhuang.ai/docs/dense-mem/guides/operations-runbook#h-routine-maintenance-and-shutdown)
 for effective-configuration checks and shutdown diagnosis.
 
+## Mounted PostgreSQL connection string
+
+For a self-managed server using an existing PostgreSQL database with pgvector,
+mount a file containing the full pgx connection string and set
+`POSTGRES_DSN_FILE` to its container path. This minimal Compose service grants
+only the server access to that secret; supply the other application settings
+through your usual private configuration:
+
+```yaml
+services:
+  server:
+    image: ${DENSE_MEM_IMAGE:?Set a release image supporting POSTGRES_DSN_FILE}
+    environment:
+      POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
+      CONTROL_PORTAL_TOKEN: ${CONTROL_PORTAL_TOKEN:?required}
+      AI_API_URL: ${AI_API_URL:?required}
+      AI_API_KEY: ${AI_API_KEY:?required}
+      AI_API_EMBEDDING_MODEL: ${AI_API_EMBEDDING_MODEL:?required}
+      AI_API_EMBEDDING_DIMENSIONS: ${AI_API_EMBEDDING_DIMENSIONS:?required}
+      AI_VERIFIER_MODEL: ${AI_VERIFIER_MODEL:?required}
+    secrets:
+      - postgres_dsn
+secrets:
+  postgres_dsn:
+    file: ./secrets/postgres-dsn
+```
+
+Keep the source file private, out of Git, and readable by the container's server
+user. Read-only mounts and symlinked secret files are supported. The connection
+string must be at most 8,192 bytes, matching the existing operational credential
+protection limit, plus an optional trailing LF or CRLF (8,194 raw bytes maximum).
+It must contain one nonempty connection-string line; other bytes, including
+significant spaces in pgx keyword values, are preserved. Set the connection's TLS parameters
+for your PostgreSQL deployment; file input adds no TLS defaults.
+
+Do not set both `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. A selected file that is
+unavailable, empty, oversized, or invalid stops startup instead of falling back
+to component settings. The file is read during configuration loading at startup;
+restart the server after changing it. Explicit operator-resolved DSN overrides
+retain precedence. The resolved DSN and password use the existing credential
+protection in server diagnostics.
+
+The stock base and expert Compose examples use component environment settings
+and a bundled `postgres` service with its own database configuration. Setting
+`POSTGRES_DSN_FILE` on your host does not grant or mount the file into those
+services. The standalone service above uses an existing external database; it
+does not reconfigure the bundled database.
+
 ## PostgreSQL tuning
 
 The Compose `postgres` service sets `shared_buffers`, `effective_cache_size`,
@@ -197,3 +250,44 @@ own the full tuning and diagnosis guidance.
 
 When changing an example, update this guide and its canonical documentation
 in the same feature delivery. Keep generated data and credentials out of Git.
+
+## Knowledge portal behind a path prefix
+
+Set `USER_PORTAL_BASE_PATH=/lab` in the server environment and recreate the
+server to serve the production Knowledge app externally at `/lab/ui`.
+Use an absolute path with unreserved segments, no dot or empty segments, and
+no trailing slash. Empty and `/` retain the existing root deployment.
+The setting is trusted startup configuration; forwarded headers cannot override it.
+
+```mermaid
+flowchart LR
+ Browser -->|/lab/ui and /lab/oauth| Proxy
+ Proxy -->|strip /lab| PublicServer
+ PublicServer -->|assets, API, login callback| Browser
+ Operator -->|separate private ingress| Control
+```
+
+The proxy must strip `/lab` from ordinary inbound paths and preserve query
+strings. Keep standards-defined `/.well-known/` discovery routing at the origin
+root, including its issuer suffix; do not prepend `/lab` to those metadata
+paths. Keep the Control listener on its existing separate private ingress.
+A `/lab/control/...` route on the public listener does not expose Control.
+
+Set `PUBLIC_BASE_URL=https://memory.example/lab` in Control for employee
+sign-in and built-in OAuth. The callback is `/lab/ui/api/sso/callback` and
+the MCP endpoint is `/lab/mcp`. A different public path blocks SSO login
+and consent. Control shows a warning and the protected diagnostic names both
+settings. Team-key consent still works at a valid built-in issuer. An external
+protected-resource provider continues to own OAuth when enabled.
+
+Remembered-key cookies use `/lab/ui`; shared SSO cookies use `/lab`. Their
+names have a deterministic mount suffix, and the OAuth browser binding retains
+its narrower `/lab/oauth/requests/<request-id>` path. Changing the mount starts
+a separate browser session. Legacy root cookies and root session-storage keys
+are ignored by the prefixed portal. Scoped logout expires the current mount's
+browser cookies and attempts best-effort server-side SSO session revocation.
+The `signed_out` response carries the cookie-expiry headers even if server-side
+session deletion fails. An old root cookie cannot sign that portal back in;
+root deployments and other mounts
+retain their own sessions. Sign out from the old portal before retiring it to
+clear its browser cookies and attempt revocation of its SSO session.
