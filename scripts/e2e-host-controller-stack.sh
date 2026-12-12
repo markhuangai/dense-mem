@@ -1,6 +1,55 @@
 #!/usr/bin/env bash
 # Sourced by e2e-host-controller.sh.
 
+compose_image_ref() {
+	local ref="$1" digest="$2" source_dir="${3:-$PWD}" alias="${DENSE_MEM_CI_CANDIDATE_ALIAS:-}"
+	if [[ -n "$alias" ]]; then
+		[[ "$alias" =~ ^dense-mem-candidate-[1-9][0-9]*-[1-9][0-9]*:production$ ]] || fail "invalid preloaded candidate alias"
+		[[ "${DENSE_MEM_CI_CANDIDATE_INDEX:-}" == "$digest" ]] || fail "candidate index does not match requested image"
+		[[ "$(git -C "$source_dir" rev-parse HEAD)" == "${DENSE_MEM_CI_CANDIDATE_SOURCE:-}" ]] || fail "candidate source differs from checkout"
+		[[ "${DENSE_MEM_CI_CANDIDATE_CONFIG:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "candidate config is missing"
+		[[ "$(docker image inspect "$alias" --format '{{.Id}}')" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "preloaded candidate changed"
+		printf '%s\n' "$alias"
+	elif [[ "${DENSE_MEM_CI_LOCAL:-0}" == 1 ]]; then
+		printf '%s\n' "$ref"
+	else
+		printf '%s@%s\n' "$ref" "$digest"
+	fi
+}
+
+ci_compose() {
+  local -a compose_args=(--env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" --file "$COMPOSE_FILE")
+  if [[ -n "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" ]]; then
+    compose_args+=(--file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE")
+  fi
+  local -a arguments=("$@")
+  local candidate_start=0 index status
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    for index in "${!arguments[@]}"; do
+      if [[ "${arguments[index]}" == up ]]; then
+        arguments=("${arguments[@]:0:index+1}" --pull never "${arguments[@]:index+1}")
+        candidate_start=1
+        break
+      elif [[ "${arguments[index]}" == start || "${arguments[index]}" == restart ]]; then
+        candidate_start=1
+        break
+      fi
+    done
+  fi
+  if docker compose "${compose_args[@]}" "${arguments[@]}"; then status=0; else status=$?; fi
+  if (( candidate_start )); then
+    local container actual container_ids
+    container_ids="$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.service=server)" || return 1
+    while IFS= read -r container; do
+      [[ -n "$container" ]] || continue
+      actual="$(docker inspect "$container" --format '{{.Image}}')" || return 1
+      printf 'candidate_container project=%s container=%s expected=%s actual=%s source=%s\n' "$COMPOSE_PROJECT_NAME" "$container" "$DENSE_MEM_CI_CANDIDATE_CONFIG" "$actual" "$DENSE_MEM_CI_CANDIDATE_SOURCE" >&2
+      [[ "$actual" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "started server differs from verified candidate"
+    done <<< "$container_ids"
+  fi
+  return "$status"
+}
+
 run_go_source_container() (
   local source_dir="$1" image="$2" project="$3" run_id="$4" attempt="$5" phase="$6" scenario="$7" digest="$8" network="$9" docker_socket="${10}" redact_env_file="${11}"
   shift 11
