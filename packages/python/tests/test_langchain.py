@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 
 from densemem import (
+    CloudflareAccess,
     DenseMemAuthenticationError,
     DenseMemCancelledError,
     DenseMemOperationError,
@@ -367,3 +368,18 @@ async def test_concurrent_native_batch_keeps_invocation_results_separate(wire_se
     ]
     sync = await asyncio.to_thread(retriever.batch, ["third", "fourth"])
     assert [documents[0].page_content for documents in sync] == ["third", "fourth"]
+
+
+async def test_cloudflare_access_is_private_and_forwards_to_existing_client(wire_server, recall):
+    endpoint, state = wire_server
+    access = CloudflareAccess(client_id="langchain-edge-id", client_secret="langchain-edge-secret")
+    state["access"] = (access.client_id, access.client_secret)
+    state["bearers"] = {b"Bearer langchain-user-token"}
+    state["result"] = recall
+    retriever = DenseMemRetriever(endpoint, token="langchain-user-token", cloudflare_access=access)
+    documents = await retriever.ainvoke("Ari")
+    assert len(documents) == 2
+    assert documents[0].page_content == recall["results"][0]["context"]
+    assert "cloudflare_access" not in retriever.model_dump()
+    assert access.client_id not in repr(retriever) + retriever.model_dump_json()
+    assert access.client_secret not in repr(retriever) + retriever.model_dump_json()

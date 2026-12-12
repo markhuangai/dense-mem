@@ -7,6 +7,7 @@ from email.utils import format_datetime
 import pytest
 
 from densemem import (
+    CloudflareAccess,
     DenseMemAuthenticationError,
     DenseMemCancelledError,
     DenseMemClient,
@@ -302,11 +303,13 @@ async def test_malformed_response_fails_without_retry(wire_server):
         await DenseMemClient(endpoint, token="token", timeout=2).initialize()
 
 
-async def test_cross_origin_redirect_is_not_followed(wire_server):
+async def test_cross_origin_redirect_is_not_followed(wire_server, second_wire_server):
     endpoint, state = wire_server
-    state["redirect"] = "http://127.0.0.1:1/credential-sink"
+    destination, destination_state = second_wire_server
+    state["redirect"] = destination
     with pytest.raises(DenseMemTransportError):
         await DenseMemClient(endpoint, token="token").initialize()
+    assert destination_state["headers"] == []
 
 
 async def test_evidence_only_timeout_closes_sdk_tasks_and_preserves_unknown_receipt(wire_server):
@@ -369,6 +372,356 @@ async def test_evidence_only_retired_contract_preserves_original_outcome(wire_se
     assert raised.value.result == result
     assert raised.value.submission_id == "original-submission"
     assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("value", ["", "space value", "line\nbreak", "a/b", "a=b", "é", None])
+def test_cloudflare_access_validates_without_disclosing_values(value):
+    with pytest.raises(ValueError) as raised:
+        CloudflareAccess(client_id="fixture-id", client_secret=value)
+    assert str(raised.value) == "Cloudflare Access credentials must be nonempty HTTP tokens"
+
+
+def test_cloudflare_access_is_immutable_and_safe_to_repr():
+    from dataclasses import FrozenInstanceError
+
+    access = CloudflareAccess(client_id="fixture-id", client_secret="fixture-secret")
+    assert repr(access) == "CloudflareAccess()"
+    with pytest.raises(FrozenInstanceError):
+        access.client_id = "Authorization"
+    with pytest.raises(TypeError):
+        CloudflareAccess(client_id="id", client_secret="secret", Authorization="other")
+
+
+@pytest.mark.parametrize("host", ["memory.example.com", "192.0.2.1", "localhost"])
+def test_cloudflare_access_rejects_plaintext_without_a_loopback_ip(host):
+    access = CloudflareAccess(client_id="fixture-id", client_secret="fixture-secret")
+    with pytest.raises(ValueError, match="Cloudflare Access requires HTTPS"):
+        DenseMemClient(f"http://{host}/mcp", token="fixture-bearer", cloudflare_access=access)
+
+
+async def test_cloudflare_access_revalidates_changed_endpoint_before_loading_credentials():
+    access = CloudflareAccess(client_id="fixture-id", client_secret="fixture-secret")
+
+    async def provider():
+        raise AssertionError("Access endpoint validation must precede credential retrieval")
+
+    client = DenseMemClient(
+        "https://memory.example.com/mcp", token_provider=provider, cloudflare_access=access
+    )
+    client.endpoint = "http://memory.example.com/mcp"
+    with pytest.raises(ValueError, match="Cloudflare Access requires HTTPS"):
+        await client.initialize()
+
+
+def access_client(endpoint, state, *, suffix="one", **kwargs):
+    access = CloudflareAccess(client_id="edge-id-" + suffix, client_secret="edge-secret-" + suffix)
+    state["access"] = (access.client_id, access.client_secret)
+    state["bearers"] = {b"Bearer densemem-bearer"}
+    return DenseMemClient(endpoint, token="densemem-bearer", cloudflare_access=access, **kwargs)
+
+
+async def test_cloudflare_access_loopback_bypasses_proxy_and_preserves_success(
+    wire_server, second_wire_server, monkeypatch
+):
+    endpoint, state = wire_server
+    proxy, proxy_state = second_wire_server
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    client = access_client(endpoint, state)
+    state["result"] = {"context": "edge-secret-one", "client_secret": "legitimate Evidence"}
+    assert await client.remember({}) == state["result"]
+    assert proxy_state["http_methods"] == []
+    assert {item[1]["method"] for item in state["requests"]} >= {
+        "initialize", "notifications/initialized", "tools/call"
+    }
+    assert all(headers[b"cf-access-client-id"] == b"edge-id-one" for headers in state["headers"])
+    assert all(headers[b"cf-access-client-secret"] == b"edge-secret-one"
+               for headers in state["headers"])
+    assert all(headers[b"authorization"] == b"Bearer densemem-bearer"
+               for headers in state["headers"])
+
+
+def test_cloudflare_access_sync_uses_same_transport(wire_server):
+    endpoint, state = wire_server
+    access_client(endpoint, state)
+    client = SyncDenseMemClient(
+        endpoint, token="densemem-bearer", cloudflare_access=CloudflareAccess(
+            client_id="edge-id-one", client_secret="edge-secret-one"
+        )
+    )
+    assert len(client.list_tools().tools) == 4
+
+
+async def test_cloudflare_access_missing_pair_is_typed_403_without_fallback(wire_server):
+    endpoint, state = wire_server
+    access_client(endpoint, state)
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await DenseMemClient(endpoint, token="densemem-bearer").initialize()
+    assert raised.value.status_code == 403
+    assert state["calls"] == []
+    assert len(state["headers"]) == 1
+
+
+async def test_cloudflare_access_failure_fields_and_sdk_logs_are_operation_local(
+    wire_server, second_wire_server, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    async def reject(server, suffix):
+        endpoint, state = server
+        client = access_client(endpoint, state, suffix=suffix)
+        state["status_after_initialize"] = 403
+        state["http_error"] = {
+            "message": "Rejected edge-id-" + suffix + " edge-secret-" + suffix + " densemem-bearer",
+            "details": [{"echo": "edge-secret-" + suffix}],
+            "correlation_id": "fixture-correlation-" + suffix,
+            "remediation": "Keep this unaffected advice",
+            "client_secret": "unrelated diagnostic",
+        }
+        with pytest.raises(DenseMemAuthenticationError) as raised:
+            await client.remember({"edge": "edge-secret-" + suffix})
+        error = raised.value
+        assert error.correlation_id == "fixture-correlation-" + suffix
+        assert error.remediation == "Keep this unaffected advice"
+        assert error.result["client_secret"] == "unrelated diagnostic"
+        assert error.result["details"] == [{"echo": "[REDACTED]"}]
+        assert "edge-secret-" + suffix not in repr(error.result) + str(error)
+        assert "edge-id-" + suffix not in repr(error.result) + str(error)
+        assert "densemem-bearer" not in repr(error.result) + str(error)
+    await asyncio.gather(reject(wire_server, "one"), reject(second_wire_server, "two"))
+    assert all(value not in caplog.text for value in (
+        "edge-id-one", "edge-id-two", "edge-secret-one", "edge-secret-two", "densemem-bearer"
+    ))
+    logging.getLogger("mcp.client.streamable_http").debug("Outside operation edge-secret-one")
+    assert "Outside operation edge-secret-one" in caplog.text
+
+
+async def test_cloudflare_access_redirect_does_not_reach_second_origin(
+    wire_server, second_wire_server
+):
+    endpoint, state = wire_server
+    other_endpoint, other_state = second_wire_server
+    client = access_client(endpoint, state)
+    state["redirect"] = other_endpoint
+    with pytest.raises(DenseMemTransportError):
+        await client.initialize()
+    assert other_state["headers"] == []
+
+
+@pytest.mark.parametrize("depth", [10, 600])
+@pytest.mark.parametrize("container", ["dict", "list"])
+async def test_cloudflare_access_deep_http_errors_remain_typed_and_redacted(
+    wire_server, depth, container
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    credentials = ("edge-id-one", "edge-secret-one", "densemem-bearer")
+    nested = {"echo": " ".join(credentials), "safe": "retain this diagnostic"}
+    for _ in range(depth):
+        nested = {"nested": nested} if container == "dict" else [nested]
+    state.update(status=403, http_error={
+        "message": "Denied", "correlation_id": "deep-denial", "details": nested,
+    })
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await client.initialize()
+    error = raised.value
+    assert error.status_code == 403
+    assert error.correlation_id == "deep-denial"
+    redacted = error.result["details"]
+    for _ in range(depth):
+        redacted = redacted["nested"] if container == "dict" else redacted[0]
+    assert redacted == {
+        "echo": "[REDACTED] [REDACTED] [REDACTED]", "safe": "retain this diagnostic",
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+async def test_cloudflare_access_http_error_has_no_credential_bearing_exception_context(
+    wire_server, status
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    state.update(status=status, http_error={"message": "Denied"}, http_headers={
+        "Retry-After": "12", "X-Correlation-ID": "safe-denial",
+    })
+    error_class = DenseMemAuthenticationError if status in (401, 403) else DenseMemTransportError
+    with pytest.raises(error_class) as raised:
+        await client.initialize()
+    error = raised.value
+    assert error.status_code == status
+    assert error.correlation_id == "safe-denial"
+    assert error.retry_after_seconds == (12 if status in (429, 503) else None)
+    assert error.__context__ is None
+    assert error.__cause__ is None
+
+
+async def test_cloudflare_access_keeps_bearer_provider_rotation_separate(wire_server):
+    endpoint, state = wire_server
+    access_client(endpoint, state)
+    state["bearers"] = {b"Bearer user-one", b"Bearer user-two"}
+    tokens = iter(("user-one", "user-two"))
+
+    async def provider():
+        return next(tokens)
+
+    client = DenseMemClient(endpoint, token_provider=provider, cloudflare_access=CloudflareAccess(
+        client_id="edge-id-one", client_secret="edge-secret-one"
+    ))
+    await client.list_tools()
+    before = len(state["headers"])
+    await client.list_tools()
+    assert all(item[b"authorization"] == b"Bearer user-one" for item in state["headers"][:before])
+    assert all(item[b"authorization"] == b"Bearer user-two" for item in state["headers"][before:])
+
+
+@pytest.mark.parametrize("code,error_type", [
+    ("request_cancelled", DenseMemCancelledError),
+    ("request_timeout", DenseMemTimeoutError),
+    ("provider_failed", DenseMemOperationError),
+])
+async def test_cloudflare_access_failed_receipt_redacts_configured_values_only(
+    wire_server, code, error_type, caplog
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    caplog.set_level(logging.DEBUG)
+    credentials = ("edge-id-one", "edge-secret-one", "densemem-bearer")
+    diagnostic = "cloudflare-active-log-witness " + " ".join(credentials)
+    state["result"] = {
+        "processing_state": "failed", "correlation_id": "fixture-correlation",
+        "errors": [{"code": code, "message": "edge-id-one edge-secret-one densemem-bearer"}],
+        "unrelated": "edge-secret-two", "client_secret": "ordinary field",
+    }
+    state["is_error"] = True
+    with pytest.raises(error_type) as raised:
+        await client.remember({"diagnostic": diagnostic})
+    sdk_messages = [
+        record.getMessage() for record in caplog.records
+        if record.name == "mcp.client.streamable_http"
+        and record.getMessage().startswith("Sending client message:")
+        and "cloudflare-active-log-witness" in record.getMessage()
+    ]
+    assert len(sdk_messages) == 1
+    assert "cloudflare-active-log-witness [REDACTED] [REDACTED] [REDACTED]" in sdk_messages[0]
+    assert all(credential not in caplog.text for credential in credentials)
+    assert state["calls"][0] == ("remember", {"diagnostic": diagnostic})
+    assert raised.value.correlation_id == "fixture-correlation"
+    assert raised.value.result["unrelated"] == "edge-secret-two"
+    assert raised.value.result["client_secret"] == "ordinary field"
+    assert raised.value.result["errors"][0] == {
+        "code": code, "message": "[REDACTED] [REDACTED] [REDACTED]"
+    }
+    logging.getLogger("mcp.client.streamable_http").debug(
+        "Outside operation: %s", " ".join(credentials)
+    )
+    assert "Outside operation: " + " ".join(credentials) in caplog.text
+
+
+@pytest.mark.parametrize("token", ["token", "id"])
+async def test_without_cloudflare_access_retains_exact_server_error_fields(wire_server, token):
+    endpoint, state = wire_server
+    state["status"] = 401
+    state["http_error"] = {
+        "code": "expired_token", "reason_code": "expired_token",
+        "message": "Obtain a new token", "submission_id": "server-id",
+        "correlation_id": "correlation-id", "details": [{"token": "token"}],
+    }
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await DenseMemClient(endpoint, token=token).initialize()
+    assert raised.value.result == state["http_error"]
+    assert raised.value.reason_code == "expired_token"
+    assert raised.value.submission_id == "server-id"
+
+
+async def test_cloudflare_access_never_rewrites_error_protocol_keys(wire_server):
+    endpoint, state = wire_server
+    state["status"] = 403
+    state["http_error"] = {"message": "Rejected id secret", "submission_id": "receipt"}
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await DenseMemClient(endpoint, token="bearer", cloudflare_access=CloudflareAccess(
+            client_id="id", client_secret="secret"
+        )).initialize()
+    assert raised.value.submission_id == "receipt"
+    assert raised.value.result == {
+        "message": "Rejected [REDACTED] [REDACTED]", "submission_id": "receipt"
+    }
+
+
+async def test_cloudflare_access_is_present_on_stateful_cleanup(stateful_wire_server):
+    endpoint, state = stateful_wire_server
+    client = access_client(endpoint, state)
+    assert len((await client.list_tools()).tools) == 4
+    assert "DELETE" in state["http_methods"]
+    assert all(item[b"cf-access-client-id"] == b"edge-id-one" for item in state["headers"])
+    assert all(item[b"cf-access-client-secret"] == b"edge-secret-one" for item in state["headers"])
+    assert all(item[b"authorization"] == b"Bearer densemem-bearer" for item in state["headers"])
+
+
+async def test_cloudflare_access_omits_credential_named_gateway_entries_without_collisions(
+    wire_server,
+):
+    endpoint, state = wire_server
+    access = CloudflareAccess(
+        client_id="fixture-edge-client-id", client_secret="fixture-edge-client-secret"
+    )
+    state["status"] = 403
+    state["http_error"] = {
+        "message": "denied",
+        "failed_clients": {
+            access.client_id: "denied",
+            "prefix-" + access.client_secret: {"reason": "denied"},
+            "fixture-densemem-bearer": "denied",
+            "[REDACTED]": "keep this unrelated entry",
+            "safe-client": {"reason": "retain this diagnostic"},
+        },
+        "correlation_id": "fixture-correlation",
+    }
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await DenseMemClient(
+            endpoint, token="fixture-densemem-bearer", cloudflare_access=access
+        ).initialize()
+    assert raised.value.status_code == 403
+    assert raised.value.correlation_id == "fixture-correlation"
+    assert raised.value.result == {
+        "message": "denied",
+        "failed_clients": {
+            "[REDACTED]": "keep this unrelated entry",
+            "safe-client": {"reason": "retain this diagnostic"},
+        },
+        "correlation_id": "fixture-correlation",
+    }
+    assert all(credential not in repr(raised.value.result) for credential in (
+        access.client_id, access.client_secret, "fixture-densemem-bearer"
+    ))
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_cloudflare_access_preserves_retry_hint_and_redacts_error_credentials(
+    wire_server, status, caplog
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    caplog.set_level(logging.DEBUG)
+    credentials = ("edge-id-one", "edge-secret-one", "densemem-bearer")
+    state.update(
+        status_after_initialize=status,
+        http_error={"code": "busy", "message": " ".join(credentials), "retryable": False},
+        http_headers={"Retry-After": "12", "X-Correlation-ID": "retry-correlation"},
+    )
+    with pytest.raises(DenseMemTransportError) as raised:
+        await client.remember({})
+    error = raised.value
+    assert error.status_code == status
+    assert error.retry_after_seconds == 12
+    assert not error.retryable
+    assert error.result == {
+        "code": "busy", "message": "[REDACTED] [REDACTED] [REDACTED]",
+        "retryable": False, "correlation_id": "retry-correlation",
+    }
+    assert all(credential not in str(error) + repr(error.result) + caplog.text
+               for credential in credentials)
+    assert not state["calls"]
+    assert sum(request["method"] == "initialize" for _, request in state["requests"]) == 1
 
 
 async def test_recall_metadata_request_typing_and_wire_payload(wire_server):
