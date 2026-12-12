@@ -371,11 +371,11 @@ docker pull alpine:3.24 >/dev/null
 candidate_alias="dense-mem-candidate-${run_one}-${fixture_attempt}:production"
 docker image tag alpine:3.24 "$candidate_alias"
 export DENSE_MEM_CI_CANDIDATE_ALIAS="$candidate_alias"
-export DENSE_MEM_CI_CANDIDATE_CONFIG="$(docker image inspect "$candidate_alias" --format '{{.Id}}')"
+export DENSE_MEM_CI_CANDIDATE_IMAGE_ID="$(docker image inspect "$candidate_alias" --format '{{.Id}}')"
 export DENSE_MEM_CI_CANDIDATE_INDEX="$digest"
 export DENSE_MEM_CI_CANDIDATE_SOURCE="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 write_compose normal
-DENSE_MEM_CI_CANDIDATE_CONFIG="sha256:$(printf '%064d' 0)" expect_failure "$CONTROLLER" start "$run_one" "$fixture_attempt" shared shared "${image}@${digest}" "$ROOT_DIR"
+DENSE_MEM_CI_CANDIDATE_IMAGE_ID="sha256:$(printf '%064d' 0)" expect_failure "$CONTROLLER" start "$run_one" "$fixture_attempt" shared shared "${image}@${digest}" "$ROOT_DIR"
 project_one="$("$CONTROLLER" start "$run_one" "$fixture_attempt" shared shared "${image}@${digest}" "$ROOT_DIR")"
 network_one="${project_one}_ci"
 check_dns "$network_one"
@@ -547,10 +547,10 @@ if [[ "${DENSE_MEM_CI_RELEASE_VALIDATION:-false}" != true ]]; then
   docker build --file "$ROOT_DIR/Dockerfile.demo" --tag "$demo_alias" \
     --build-arg IMAGE_VERSION=demo-controller-acceptance \
     --build-arg "IMAGE_REVISION=$(git -C "$ROOT_DIR" rev-parse HEAD)" "$ROOT_DIR" >/dev/null
-  demo_config="$(docker image inspect "$demo_alias" --format '{{.Id}}')"
-  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_CONFIG="sha256:$(printf '%064d' 0)" \
+  demo_image_id="$(docker image inspect "$demo_alias" --format '{{.Id}}')"
+  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_IMAGE_ID="sha256:$(printf '%064d' 0)" \
     expect_failure bash "$ROOT_DIR/scripts/e2e-demo-candidate.sh"
-  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_CONFIG="$demo_config" \
+  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_IMAGE_ID="$demo_image_id" \
     GITHUB_RUN_ID="$run_one" GITHUB_RUN_ATTEMPT="$fixture_attempt" bash "$ROOT_DIR/scripts/e2e-demo-candidate.sh"
 fi
 printf '%s\n' 'real rootless Docker controller tests passed'

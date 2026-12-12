@@ -266,16 +266,19 @@ candidate_receipt() {
 }
 
 load_candidate() {
-	local layout="$1" tag="$2" revision="$3" variant="$4" run="$5" attempt="$6" digest="$7" receipt alias config loaded
+	local layout="$1" tag="$2" revision="$3" variant="$4" run="$5" attempt="$6" digest="$7" receipt alias config child loaded
 	receipt="$(candidate_receipt "$layout" "$tag" "$revision" "$variant" "$run" "$attempt" "$digest")"
 	[[ "$(jq -cS . "$layout/candidate.json")" == "$(jq -cS . <<<"$receipt")" ]] || fail "candidate platform receipt differs"
 	alias="dense-mem-candidate-${run}-${attempt}:${variant}"
 	config="$(jq -er '.platforms[] | select(.platform == "linux/amd64") | .config' <<<"$receipt")"
+	child="$(jq -er '.platforms[] | select(.platform == "linux/amd64") | .child' <<<"$receipt")"
 	"${REGCTL_BIN}" image export --platform linux/amd64 --name "$alias" "ocidir://${layout}@${digest}" | docker load >/dev/null
 	loaded="$(docker image inspect "$alias" --format '{{.Id}}')"
-	[[ "$loaded" == "$config" ]] || fail "loaded candidate config differs expected=${config} actual=${loaded} source=${revision}"
+	# Docker uses config IDs in the classic store and manifest IDs in the containerd store.
+	[[ "$loaded" == "$config" || "$loaded" == "$child" ]] || fail "loaded candidate identity differs expected_config=${config} expected_manifest=${child} actual=${loaded} source=${revision}"
+	printf 'candidate_loaded source=%s index=%s platform=linux/amd64 child=%s config=%s image_id=%s run_id=%s run_attempt=%s\n' "$revision" "$digest" "$child" "$config" "$loaded" "$run" "$attempt" >&2
 	if [[ -n "${GITHUB_ENV:-}" ]]; then
-		printf 'DENSE_MEM_CI_CANDIDATE_ALIAS=%s\nDENSE_MEM_CI_CANDIDATE_CONFIG=%s\nDENSE_MEM_CI_CANDIDATE_INDEX=%s\nDENSE_MEM_CI_CANDIDATE_SOURCE=%s\n' "$alias" "$config" "$digest" "$revision" >> "$GITHUB_ENV"
+		printf 'DENSE_MEM_CI_CANDIDATE_ALIAS=%s\nDENSE_MEM_CI_CANDIDATE_IMAGE_ID=%s\nDENSE_MEM_CI_CANDIDATE_INDEX=%s\nDENSE_MEM_CI_CANDIDATE_SOURCE=%s\n' "$alias" "$loaded" "$digest" "$revision" >> "$GITHUB_ENV"
 	fi
 	printf '%s\n' "$receipt"
 }

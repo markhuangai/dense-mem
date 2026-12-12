@@ -7,8 +7,8 @@ compose_image_ref() {
 		[[ "$alias" =~ ^dense-mem-candidate-[1-9][0-9]*-[1-9][0-9]*:production$ ]] || fail "invalid preloaded candidate alias"
 		[[ "${DENSE_MEM_CI_CANDIDATE_INDEX:-}" == "$digest" ]] || fail "candidate index does not match requested image"
 		[[ "$(git -C "$source_dir" rev-parse HEAD)" == "${DENSE_MEM_CI_CANDIDATE_SOURCE:-}" ]] || fail "candidate source differs from checkout"
-		[[ "${DENSE_MEM_CI_CANDIDATE_CONFIG:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "candidate config is missing"
-		[[ "$(docker image inspect "$alias" --format '{{.Id}}')" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "preloaded candidate changed"
+		[[ "${DENSE_MEM_CI_CANDIDATE_IMAGE_ID:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "candidate image ID is missing"
+		[[ "$(docker image inspect "$alias" --format '{{.Id}}')" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "preloaded candidate changed"
 		printf '%s\n' "$alias"
 	elif [[ "${DENSE_MEM_CI_LOCAL:-0}" == 1 ]]; then
 		printf '%s\n' "$ref"
@@ -43,8 +43,8 @@ ci_compose() {
     while IFS= read -r container; do
       [[ -n "$container" ]] || continue
       actual="$(docker inspect "$container" --format '{{.Image}}')" || return 1
-      printf 'candidate_container project=%s container=%s expected=%s actual=%s source=%s\n' "$COMPOSE_PROJECT_NAME" "$container" "$DENSE_MEM_CI_CANDIDATE_CONFIG" "$actual" "$DENSE_MEM_CI_CANDIDATE_SOURCE" >&2
-      [[ "$actual" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "started server differs from verified candidate"
+      printf 'candidate_container project=%s container=%s expected=%s actual=%s source=%s\n' "$COMPOSE_PROJECT_NAME" "$container" "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" "$actual" "$DENSE_MEM_CI_CANDIDATE_SOURCE" >&2
+      [[ "$actual" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "started server differs from verified candidate"
     done <<< "$container_ids"
   fi
   return "$status"

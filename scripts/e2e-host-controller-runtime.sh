@@ -151,7 +151,7 @@ run_scenario() {
   if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
     local server_container
     server_container="$(ci_compose ps -q server)"
-    [[ "$(docker inspect "$server_container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "running server differs from verified candidate"
+    [[ "$(docker inspect "$server_container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "running server differs from verified candidate"
   fi
 
   docker_cli_paths

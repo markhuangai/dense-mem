@@ -827,7 +827,7 @@ test("real OCI registry promotes a multi-arch preview across repositories with r
   }
 });
 
-test('real candidate OCI load and publication preserve index and Docker config identity', { timeout: 180000 }, async t => {
+test('real candidate OCI load and publication preserve OCI and Docker runtime identity', { timeout: 180000 }, async t => {
   const temporary = await mkdtemp(join(tmpdir(), 'dense-mem-candidate-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const layout = join(temporary, 'oci');
@@ -862,7 +862,9 @@ test('real candidate OCI load and publication preserve index and Docker config i
   const container = runDocker(['run', '--rm', '-d', '-p', `127.0.0.1:${port}:5000`, 'registry:2']);
   t.after(() => runDocker(['rm', '-f', container]));
   const alias = 'dense-mem-candidate-999901-1:production';
+  let candidateContainer;
   t.after(() => {
+    if (candidateContainer) runDocker(['rm', '-f', candidateContainer]);
     if (runDocker(['image', 'ls', '-q', alias])) runDocker(['image', 'rm', alias]);
   });
   {
@@ -875,8 +877,11 @@ test('real candidate OCI load and publication preserve index and Docker config i
     await writeFile(join(layout, 'candidate.json'), JSON.stringify(receipt));
     assert.equal(receipt.digest, index.digest);
     assert.deepEqual(receipt.platforms.map(value => value.config), configs);
-    invoke('load-candidate', layout, tag, revision, 'production', '999901', '1', index.digest);
-    assert.equal(runDocker(['image', 'inspect', alias, '--format', '{{.Id}}']), configs[0]);
+    assert.deepEqual(JSON.parse(invoke('load-candidate', layout, tag, revision, 'production', '999901', '1', index.digest)), receipt);
+    const imageId = runDocker(['image', 'inspect', alias, '--format', '{{.Id}}']);
+    assert.ok([configs[0], manifests[0].digest].includes(imageId));
+    candidateContainer = runDocker(['create', alias, '/not-executed']);
+    assert.equal(runDocker(['inspect', candidateContainer, '--format', '{{.Image}}']), imageId);
     const target = `127.0.0.1:${port}/candidate:${tag}`;
     assert.equal(invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), index.digest);
     assert.equal(invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), index.digest);
@@ -890,6 +895,6 @@ test('real candidate OCI load and publication preserve index and Docker config i
       args[field] = value;
       assert.throws(() => invoke('load-candidate', ...args));
     }
-    assert.match(await readFile(env.GITHUB_ENV, 'utf8'), new RegExp(configs[0]));
+    assert.match(await readFile(env.GITHUB_ENV, 'utf8'), new RegExp('^DENSE_MEM_CI_CANDIDATE_IMAGE_ID=' + imageId + '$', 'm'));
   }
 });

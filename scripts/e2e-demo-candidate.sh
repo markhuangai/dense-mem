@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${DENSE_MEM_CI_CANDIDATE_ALIAS:?verified demo candidate required}"
-: "${DENSE_MEM_CI_CANDIDATE_CONFIG:?verified demo config required}"
+: "${DENSE_MEM_CI_CANDIDATE_IMAGE_ID:?verified demo image ID required}"
 [[ "$DENSE_MEM_CI_CANDIDATE_ALIAS" =~ ^dense-mem-candidate-[1-9][0-9]*-[1-9][0-9]*:demo$ ]]
-actual_config="$(docker image inspect "$DENSE_MEM_CI_CANDIDATE_ALIAS" --format '{{.Id}}')"
-printf 'demo_candidate_identity expected=%s actual=%s\n' "$DENSE_MEM_CI_CANDIDATE_CONFIG" "$actual_config"
-[[ "$actual_config" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]]
+actual_image_id="$(docker image inspect "$DENSE_MEM_CI_CANDIDATE_ALIAS" --format '{{.Id}}')"
+printf 'demo_candidate_identity expected=%s actual=%s\n' "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" "$actual_image_id"
+[[ "$actual_image_id" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]]
 [[ "$(docker info --format '{{json .SecurityOptions}}')" == *rootless* ]]
 project="densemem-demo-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 directory="${RUNNER_TEMP:?}/demo-candidate"
@@ -38,7 +38,7 @@ cleanup_demo() {
   for kind in container network volume; do
     [[ -z "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")" ]] || { status=1; cleanup_state=failed; }
   done
-  printf 'demo_candidate project=%s config=%s outcome=%s cleanup=%s\n' "$project" "$DENSE_MEM_CI_CANDIDATE_CONFIG" "$status" "$cleanup_state"
+  printf 'demo_candidate project=%s image_id=%s outcome=%s cleanup=%s\n' "$project" "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" "$status" "$cleanup_state"
   exit "$status"
 }
 trap cleanup_demo EXIT
@@ -46,5 +46,5 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 "${compose[@]}" up -d --wait --wait-timeout 300
 container="$("${compose[@]}" ps -q demo)"
-[[ "$(docker inspect "$container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]]
+[[ "$(docker inspect "$container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]]
 "${compose[@]}" exec -T demo /app/demo-server healthcheck
