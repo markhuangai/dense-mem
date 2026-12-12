@@ -49,6 +49,17 @@ Promotion preserves the executable: RC, stable, `latest`, and demo aliases can d
 
 The build identifier, separately maintained release label, Dense-Mem tool contract version, and negotiated MCP protocol revision serve different purposes. Use authenticated `tools/list` for the current schemas and available tools; version strings do not establish feature or scope access. This behavior is documented at the [implementation revision](https://github.com/markhuangai/dense-mem/blob/ee8d1333ca4cc6a4f07bd4b1ad224e8ada4c20d4/internal/mcp/sdk_server.go); source availability does not establish deployment availability.
 
+For desktop or stdio-only hosts with an already mounted raw API key, use the Node stdio bridge from source revision [`091d22d66c5e`](https://github.com/markhuangai/dense-mem/tree/091d22d66c5e753bf69aecb27299e6aed15562da). Published npm `0.1.0` lacks file-backed keys. From that source repository root:
+
+```bash
+npm ci --prefix packages/mcp-proxy
+DENSE_MEM_MCP_URL="https://memory.example.com/teams/<team-id>/mcp" \
+DENSE_MEM_API_KEY_FILE=/run/secrets/dense_mem_api_key \
+node packages/mcp-proxy/bin/dense-mem-mcp-proxy.js
+```
+
+Replace the example URL with your actual scoped endpoint from **Connect**, and the file path with a readable mounted file in the bridge host. Configure the host to launch that checkout entrypoint with these environment settings. Store only the key’s path in host configuration; keep its contents out of environment variables and command arguments. The bridge reads the key once at startup; restart it after replacing or rotating the secret. An invalid file stops startup before any request. See the [pinned package README](https://github.com/markhuangai/dense-mem/blob/091d22d66c5e753bf69aecb27299e6aed15562da/packages/mcp-proxy/README.md#mounted-api-key-source-checkout) for file format and credential precedence, and [implementation #965](https://github.com/markhuangai/dense-mem/pull/965). Source availability does not establish an installed package or deployed server revision.
+
 ## Browser Sign-In
 
 Use these steps for a custom MCP app in Gemini on Windows when Dense-Mem owns MCP sign-in. The shared `PUBLIC_BASE_URL` setting applies to images containing the public URL migration. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
