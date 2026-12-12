@@ -7,13 +7,13 @@ workflows: ["client","access"]
 
 # MCP Clients
 
-Connect an MCP Streamable HTTP host to the team-scoped URL copied from `/ui` → **Connect**:
+Paste the public MCP URL from the user portal’s **Connect** dialog into your client. Every team can use the same address.
 
 ```text
-https://memory.example.com/teams/<team-id>/mcp
+https://memory.example.com/mcp
 ```
 
-For local use, the main listener is `http://127.0.0.1:8080`. `/mcp` also supports authenticated unscoped access where team resolution permits it. Named `/mcp/c/<name>` URLs let one host keep a separate connection per team; see [Browser Sign-In](#browser-sign-in). Exact identity, token, and cookie rules belong to [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
+For a local client on the server machine, use `http://127.0.0.1:8080/mcp`. Keep any configured public path prefix. Switching the active workspace in the portal leaves the MCP address unchanged.
 
 ## Credentials And Discovery
 
@@ -30,23 +30,24 @@ sequenceDiagram
   Server-->>Host: Terminal result or actionable error
 ```
 
-Supply an API key or configured customer-IdP OAuth access token in the bearer header, or let an OAuth-capable host [sign in through the browser](#browser-sign-in). Browser SSO/portal cookies do not authenticate MCP. Configure credentials privately and allow the server's bounded synchronous operation time.
+Use browser sign-in for OAuth-capable clients. Direct API-key configuration is supported for legacy clients. Both a directly configured key and an OAuth access token travel in the standard `Authorization: Bearer` header. Browser cookies are for the portal and consent page. [Browser sign-in](#browser-sign-in)
 
-OAuth-aware hosts can use the RFC 9728 resource metadata and `401` challenge link. Those require configured `MCP_PUBLIC_BASE_URL`; the portal's explicitly labeled browser-origin fallback is only a manual connection aid. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
+When a public base is configured, the MCP server returns a `401` challenge with a link to RFC 9728 resource metadata. With no configured base, **Connect** labels the browser address for direct API-key clients. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
 ## Browser Sign-In
 
-Release v2.9.2 introduces built-in sign-in; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). It works when the operator has set `MCP_PUBLIC_BASE_URL` and no customer IdP owns MCP OAuth; see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). The host opens a Dense-Mem consent page in the browser, then stores and refreshes its own tokens. No key is written to the host configuration.
+Use these steps for a custom MCP app in Gemini on Windows when Dense-Mem owns MCP sign-in. The shared `PUBLIC_BASE_URL` setting applies to images containing the public URL migration. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
-Choose one URL per connection:
+1. In Gemini’s custom app configuration, enter the complete `https://memory.example.com/mcp` URL for your deployment and start the OAuth connection.
+2. In the browser, enter your team API key on Dense-Mem’s consent page and select **Verify key**. The key belongs in this page’s **Team key** field. Built-in OAuth registers public clients and uses PKCE without a client secret. The preview shows the team assigned to that key. For company SSO, sign in with your identity provider and choose one of your eligible teams.
+3. Select **Connect** to approve. Dense-Mem returns the browser to Gemini’s registered callback with a single-use code. Gemini exchanges it for tokens. Ask Gemini to use Dense-Mem and verify the selected team’s tools.
 
 | URL | Use |
 | --- | --- |
-| `<base>/mcp` | One connection. Sign-in selects the team: the key's team or the SSO team you pick. |
-| `<base>/teams/<team-id>/mcp` | Locked to one team. The consent page denies a key or SSO membership for another team. |
-| `<base>/mcp/c/<name>` | Named connection. The name only distinguishes connections; sign-in still selects the team. |
+| `<base>/mcp` | Default. Each approval binds one team to one grant. The same client can hold independent approvals for different teams if it accepts duplicate URLs. |
+| `<base>/mcp/c/<name>` | Use a distinct name for each connection when the host requires unique URLs. The name conveys no team or permissions. |
 
-A name has 1–64 letters, digits, `_`, or `-`, and starts with a letter or digit. Claude Desktop rejects a second connector with an identical URL (`A server with this URL already exists`), so use a different name for each team, such as `/mcp/c/research` and `/mcp/c/support`. Each URL receives its own grant. A token issued for one URL is rejected on every other URL. Signing in to one connection does not affect another connection or the portal's selected team.
+A name starts with a letter or digit and contains up to 64 letters, digits, underscores, or hyphens. For example, use `/mcp/c/research` and `/mcp/c/support` if the host reports `A server with this URL already exists`. Access and refresh tokens are bound to the exact approved resource. Approving or revoking one connection leaves other grants and the active portal workspace independent.
 
 The consent page offers two sign-in methods:
 
@@ -57,7 +58,7 @@ The consent page offers two sign-in methods:
 | Private memory | The credential's private space. | Your membership's private space. |
 | Ends when | The key is revoked, rotated, retired, or expires. | The identity, membership, entitlement, or provider is disabled. |
 
-Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-And-API-Keys/#connected-apps' | relative_url }}), when an operator revokes it, or after thirty days without a token refresh. An SSO connection can end sooner when the provider cannot renew group membership without a new login. Sign in again to reconnect. SSO consent also depends on the operator's [origin setup]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). Token and revocation rules are in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#built-in-authorization-server' | relative_url }}).
+Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-And-API-Keys/#connected-apps' | relative_url }}), when an operator revokes it, or after thirty days without a token refresh. An SSO connection can end sooner when the provider cannot renew group membership without a new login. Sign in again to reconnect. Token and revocation rules are in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#built-in-authorization-server' | relative_url }}).
 
 | Host | Browser sign-in setup |
 | --- | --- |
@@ -69,7 +70,7 @@ The CLI commands were checked against the help output of Claude Code 2.1.331 and
 
 ## OpenClaw: Two Trusted Agents
 
-For OpenClaw `2026.12.2`, merge this fragment into your existing configuration for two mutually trusted agents, `research` and `clinic`. Supply the scoped team URL copied from Dense-Mem **Connect** as `DENSE_MEM_MCP_URL`, and two separately created API credentials through the gateway's private environment. Do not reuse one credential under two aliases: that reuses the same Dense-Mem private space.
+For OpenClaw `2026.12.2`, merge this fragment into your existing configuration for two mutually trusted agents, `research` and `clinic`. Supply the shared MCP URL copied from Dense-Mem **Connect** as `DENSE_MEM_MCP_URL`, and two separately created API credentials through the gateway's private environment. Do not reuse one credential under two aliases: that reuses the same Dense-Mem private space.
 
 ```json
 {
@@ -121,10 +122,10 @@ The version-specific sources are OpenClaw [transport configuration](https://gith
 The installed Claude CLI exposes the HTTP transport/header form:
 
 ~~~bash
-claude mcp add --transport http dense-mem   "http://127.0.0.1:8080/teams/$DENSE_MEM_TEAM_ID/mcp"   --header "Authorization: Bearer $DENSE_MEM_API_KEY"
+claude mcp add --transport http dense-mem   "http://127.0.0.1:8080/mcp"   --header "Authorization: Bearer $DENSE_MEM_API_KEY"
 ~~~
 
-Set `DENSE_MEM_TEAM_ID` to the full UUID shown in `/ui`. Run
+Point the command at the URL shown in **Connect**. Run
 `claude mcp add --help` on the installed version before scripting the command
 across machines.
 
@@ -150,7 +151,7 @@ For OpenCode `v2.4.4`, merge this native MCP configuration into your project's `
 }
 ```
 
-Supply `DENSE_MEM_MCP_URL` as the team-scoped URL copied from **Connect**, and make `DENSE_MEM_API_KEY` available privately to the OpenCode process. Keep the literal `{env:NAME}` references in JSON; `$NAME` is not substituted there. An unset variable becomes an empty string. `oauth: false` selects this static bearer setup. The default execution timeout already accommodates Dense-Mem's bounded calls.
+Supply `DENSE_MEM_MCP_URL` as the shared MCP URL copied from **Connect**, and make `DENSE_MEM_API_KEY` available privately to the OpenCode process. Keep the literal `{env:NAME}` references in JSON; `$NAME` is not substituted there. An unset variable becomes an empty string. `oauth: false` selects this static bearer setup. The default execution timeout already accommodates Dense-Mem's bounded calls.
 
 Run from the configured project:
 
@@ -176,13 +177,13 @@ Codex uses config.toml for Streamable HTTP MCP servers:
 
 ~~~toml
 [mcp_servers.dense_mem]
-url = "http://127.0.0.1:8080/teams/00000000-0000-0000-0000-000000000000/mcp"
+url = "http://127.0.0.1:8080/mcp"
 bearer_token_env_var = "DENSE_MEM_API_KEY"
 tool_timeout_sec = 240
 enabled = true
 ~~~
 
-Replace the zero UUID and base URL with the value copied from `/ui`. User
+Replace the example URL with the value copied from **Connect**. User
 configuration normally lives at ~/.codex/config.toml; a trusted project can
 use .codex/config.toml. Restart or refresh the host after changing
 configuration, then use `codex mcp list` or `/mcp`.
@@ -204,7 +205,7 @@ npm install --save-exact @modelcontextprotocol/sdk@1.32.2
 node recall.mjs
 ```
 
-Before running, supply `DENSE_MEM_MCP_URL` (the team URL from **Connect**) and `DENSE_MEM_API_KEY` through your private process environment or secret manager. Keep the key out of URLs, source files, and shell history.
+Before running, supply `DENSE_MEM_MCP_URL` (the MCP URL from **Connect**) and `DENSE_MEM_API_KEY` through your private process environment or secret manager. Keep the key out of URLs, source files, and shell history.
 
 If your HTTPS Dense-Mem endpoint requires an authorized HTTP forward proxy, run this same module with Node.js 24.x (checked on 24.22.3), enabling native environment-proxy support at process startup:
 
@@ -275,6 +276,10 @@ The example follows the exported [MCP output schema](https://github.com/markhuan
 
 A supporting host can display changing status while `remember` remains pending. See the [processing sequence]({{ '/Write-Pipeline/#atomic-commit-and-deadlines' | relative_url }}) and [protocol examples]({{ '/Technical-Reference/#optional-progress' | relative_url }}).
 
+Nginx response buffering can hold small MCP ready or progress frames while the response remains open, so a client may see no updates until completion. If your deployed Dense-Mem revision includes [proxy buffering control](https://github.com/markhuangai/dense-mem/blob/74f6d4234b3c83a08fe592f3530c04ef529f37ec/internal/http/handler/mcp_handler.go), successful GET and POST MCP event streams send `X-Accel-Buffering: no` before the first frame. Nginx honors this header by default and hides it from downstream clients. Ready and progress frames can then arrive while the call is pending.
+
+An explicit proxy policy that ignores or overrides this control may still require `proxy_buffering off;` in the MCP location. See the [Nginx buffering reference](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering).
+
 Illustrative text for a host that displays progress; each arrow replaces the running status:
 
 ~~~text
@@ -330,10 +335,11 @@ Use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) fo
 | Invalid parameters | Refresh schemas; remove retired graph fields and old trace handles. |
 | Timeout or lost response | Preserve request/key and follow [unchanged-request recovery]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}). |
 | Browser works, MCP fails | Configure a bearer credential; browser cookies are deliberately separate. |
-| No browser sign-in; discovery returns `404` | Built-in mode is inactive: `MCP_PUBLIC_BASE_URL` is empty or a customer IdP owns MCP OAuth. See [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). |
+| No browser sign-in; discovery returns `404` | Check the public base and authority mode in Control. A customer IdP handles the login when it owns MCP OAuth. See [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). |
 | Discovery returns `503` | An operator setting is invalid and discovery fails closed. Report it to the operator. |
 | `A server with this URL already exists` | Use a different `/mcp/c/<name>` URL for each connection. |
-| Consent denies the key or SSO team | The URL is locked to another team, or the key or membership lacks access to it. |
+| Consent denies the key or SSO team | Verify the key is active or ask your administrator to check the SSO group mapping for the intended team. |
+| Old team URL returns `404` after upgrade | Switch the client to `<base>/mcp`. A direct-key client can keep its key. For OAuth, approve the new resource in the browser. |
 | A signed-in connection starts returning `401` | The grant was revoked, its key rotated or revoked, or its refresh expired. Sign in again. |
 
 Host CLI/config syntax can change independently of Dense-Mem. Verify the installed host's help when automating configuration.

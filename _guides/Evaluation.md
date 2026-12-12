@@ -15,7 +15,10 @@ The hosted workflow is available on `main`. [PR #794](https://github.com/markhua
 
 ## Image Boundary And Tool Surface
 
-The hosted runner uses a digest-pinned Dense-Mem production image. Each dataset
+The hosted runner uses a digest-pinned Dense-Mem production image. On `main`
+(since `fcefe8446661`), bare PR preview tags (`test-<PR>`) in **Run evaluation**
+resolve to `ghcr.io/markhuangai/dense-mem-preview`, while release and prerelease
+tags resolve to `ghcr.io/markhuangai/dense-mem`. Each dataset
 job boots its own pinned PostgreSQL seed in fresh writable storage. The runner
 verifies authenticated scope, source mappings, canonical Evidence, and search
 state before and after scoring. Topic organization stays disabled and drained during the
