@@ -281,5 +281,5 @@ func validateRecallEvidenceInput(input recallcontract.RecallEvidenceInput) error
 			return errors.New("known_evidence_ids must contain UUIDs")
 		}
 	}
-	return validateRecallRequest(RecallRequest{Query: input.Query, TopicIDs: input.TopicIDs})
+	return validateRecallRequest(RecallRequest{Query: input.Query, TopicIDs: input.TopicIDs, MetadataFilter: input.MetadataFilter})
 }

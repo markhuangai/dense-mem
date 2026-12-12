@@ -78,3 +78,14 @@ per tool at the same cadence around admissions. The precheck uses one-minute
 ticks. Direct Go runs use accelerated ticks to check correctness. Reports
 include foreground p95, correction-to-topic time through Recall, and backlog
 drain time.
+
+Recall metadata equality uses the shared PostgreSQL occurrence predicate before
+assignment discovery limits and again during Recall hydration. A single visible
+occurrence must contain every requested literal string equality. Alias identity
+is resolved as of `known_at`; active generation, source freshness, lifecycle and
+RLS still govern. Unfiltered discovery retains its existing SQL path. Filtered HNSW Recall enables
+transaction-local relaxed iterative scanning and retains exact outer reranking;
+if the bounded scan returns fewer than the requested shortlist, the existing
+scoped exact-vector path completes it. The previous iterative setting is restored
+before another query uses the transaction. Unfiltered HNSW behavior is unchanged.
+The registered `TestRecallMetadata*` cases cover the affected retrieval paths.

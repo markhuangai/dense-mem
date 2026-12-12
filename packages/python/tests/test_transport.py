@@ -371,6 +371,25 @@ async def test_evidence_only_retired_contract_preserves_original_outcome(wire_se
     assert len(state["calls"]) == 1
 
 
+async def test_recall_metadata_request_typing_and_wire_payload(wire_server):
+    from typing import get_type_hints
+
+    from densemem import RecallRequest
+
+    assert get_type_hints(RecallRequest)["metadata_filter"] == dict[str, str]
+    endpoint, state = wire_server
+    state["result"] = {"results": [], "related_topics": [], "topics_truncated": False}
+    request: RecallRequest = {
+        "query": "needle",
+        "metadata_filter": {"π.dot/[]": "  Café 🧭  ", "": ""},
+    }
+    original = copy.deepcopy(request)
+    client = DenseMemClient(endpoint, token="synthetic-token")
+    assert await client.recall_memory(request) == state["result"]
+    assert state["calls"] == [("recall_memory", original)]
+    assert request == original
+
+
 @pytest.mark.parametrize("status", [429, 503])
 @pytest.mark.parametrize(
     "hint,expected",

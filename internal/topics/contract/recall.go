@@ -7,9 +7,10 @@ import (
 )
 
 type RecallReadInput struct {
-	SpaceID     string
-	Query       string
-	EvidenceIDs []string
+	MetadataFilter map[string]string
+	SpaceID        string
+	Query          string
+	EvidenceIDs    []string
 	// A non-nil slice preloads groups for candidates and discovered Evidence, including an empty initial pool.
 	CandidateEvidenceIDs []string
 	Limit                int

@@ -129,7 +129,7 @@ func (s *recallService) relatedTopics(ctx context.Context, req RecallRequest, re
 		return nil
 	}
 	actor, _ := requestctx.ActorFromContext(ctx)
-	input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), Query: req.Query, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, ValidAt: req.ValidAt, KnownAt: req.KnownAt, SpaceKind: string(domain.MemorySpaceTeamShared)}
+	input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), Query: req.Query, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, MetadataFilter: req.MetadataFilter, ValidAt: req.ValidAt, KnownAt: req.KnownAt, SpaceKind: string(domain.MemorySpaceTeamShared)}
 	shared := false
 	for _, space := range actor.AllowedSpaces {
 		if space.Kind == domain.MemorySpaceTeamShared {

@@ -123,6 +123,26 @@ async def main():
     conflict = await rejected(client.remember(changed), DenseMemOperationError)
     assert conflict.code == "idempotency_conflict"
     assert await client.remember(request) == retained
+    metadata_request = {
+        "target_space": "private", "idempotency_key": str(uuid4()),
+        "evidence": [{"content": "Python metadatacompass records the eastern archive.",
+                      "metadata": {"project.id": "  Café 🧭  ", "region": "east"},
+                      "force_insert": True}],
+    }
+    metadata_stored = await client.remember(metadata_request)
+    matched = await client.recall_memory({
+        "query": "metadatacompass",
+        "metadata_filter": {"project.id": "  Café 🧭  ", "region": "east"},
+    })
+    assert any(item["evidence_id"] in evidence_ids(metadata_stored) for item in matched["results"])
+    absent = await client.recall_memory({
+        "query": "metadatacompass", "metadata_filter": {"region": "west"},
+    })
+    assert not absent["results"]
+    await rejected(
+        client.recall_memory({"query": "metadatacompass", "metadata_filter": {"region": 1}}),
+        DenseMemProtocolError,
+    )
     missing = {"idempotency_key": str(uuid4()), "evidence": [{"content": "Ari uses Go."}]}
     await rejected(client.remember(missing), DenseMemProtocolError)
     no_canonical_write(missing["idempotency_key"])

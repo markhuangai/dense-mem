@@ -351,6 +351,48 @@
       "run": "^TestInventoryExcludesAliasesQuarantineLifecycleAndOldSources$",
       "phase": "precheck",
       "source": "internal/recall/postgres/inventory_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataBeforeCandidateLimits",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataBeforeCandidateLimits$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataSameOccurrenceAndHistoricalAlias",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataSameOccurrenceAndHistoricalAlias$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataOccurrenceIsolationAndObservation",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataOccurrenceIsolationAndObservation$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataKeepsAuthorizedConflictContext",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataKeepsAuthorizedConflictContext$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
+    },
+    {
+      "id": "repository/TestRecallMetadataEquivalenceAndKnownEvidence",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallMetadataEquivalenceAndKnownEvidence$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     }
   ]
 }
