@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from e2e_cloudflare_access import verify_cloudflare_access
 from e2e_support import (
     SECRETS,
     TEAM,
@@ -86,6 +87,7 @@ async def main():
     } <= tools
     assert not {"correct_relationship", "query_graph", "list_dreams", "export_memory_pack"} & tools
     assert "get_submission_status" not in tools
+    await verify_cloudflare_access(USER_URL + "/mcp", token_a, tools)
     for token in (shared, readonly):
         private_client = DenseMemClient(USER_URL + "/mcp", token=token)
         assert "ingest_session" in {t.name for t in (await private_client.list_tools()).tools}
@@ -284,6 +286,7 @@ async def main():
         "credential_redaction": True,
         "typed_rate_limit_delay": True,
         "fidelity": True,
+        "cloudflare_access_service_auth": True,
         "owner_scoped_evidence_retraction": True,
         "retraction_replay_and_recall_exclusion": True,
         "correlated_retraction_failure_diagnostic": True,
