@@ -257,6 +257,7 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 | --- | --- | --- |
 | `AI_VERIFIER_API_URL` | Embedding base URL when unset | An explicitly set URL requires an explicitly supplied verifier credential, even when its text equals `AI_API_URL`. |
 | `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE` | Embedding key only when verifier URL and both verifier credential sources are unset | Direct assessment credential or [mounted file](#mounted-provider-credentials). Either source can override the key while inheriting the embedding URL. |
+| `AI_VERIFIER_HEADERS_FILE` | Unset | Server-visible JSON file of additional structured-chat gateway headers, read once at startup. |
 | `AI_VERIFIER_MODEL` | Required | Assessment model. |
 | `AI_REMEMBER_MODEL` | Verifier model | Optional Remember/session model override. |
 | `AI_VERIFIER_DISABLE_TEMPERATURE` | `false` | Omit the temperature argument. |
@@ -268,6 +269,24 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 | `AI_VERIFIER_TOKENIZER` | `o200k_base` | Accounting tokenizer. |
 
 Set limits that the configured model supports. Bounds include schema, instructions, context, and regeneration history. Processing order and complete-response retries are defined in [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
+
+For a gateway that needs additional credentials, set `AI_VERIFIER_API_URL` explicitly and supply the verifier key through `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE`. The client uses that key for bearer authorization. Mount a separate private JSON file for the gateway headers and set `AI_VERIFIER_HEADERS_FILE` to its path **inside the server container**. Only structured `/chat/completions` requests use these headers, including Remember/session model overrides. Embeddings and typed Decisions use separate clients.
+
+For example, select the headers your gateway actually requires; the values below are credential placeholders:
+
+```dotenv
+AI_VERIFIER_API_URL=https://gateway.example/v1
+AI_VERIFIER_API_KEY=REPLACE_WITH_PROVIDER_KEY
+AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers
+```
+
+```json
+{"Helicone-Auth":"Bearer REPLACE_WITH_GATEWAY_KEY","Ocp-Apim-Subscription-Key":"REPLACE_WITH_SUBSCRIPTION_KEY"}
+```
+
+The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
+
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/c7c3463b2b965c78d65068d956f7a525c6b5451f/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
 ## Typed Decision Providers
 
