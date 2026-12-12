@@ -30,7 +30,7 @@ tools = await client.list_tools()
 
 | Interface | Behavior |
 | --- | --- |
-| `DenseMemClient` | Async initialize, list_tools, remember, ingest_session, recall_memory, and trace_memory. |
+| `DenseMemClient` | Async initialize, list_tools, remember, ingest_session, recall_memory, trace_memory, and retract_evidence. |
 | `SyncDenseMemClient` | Same core methods; rejects use inside an active event loop. |
 | Typed requests/results | Typed dictionaries with `py.typed`; server discovery/validation remains authoritative. |
 | Default deadline | 190 seconds total; a shorter positive finite timeout is configurable. |
@@ -95,6 +95,29 @@ result = await client.ingest_session(request)
 ```
 
 Keep exact immutable event text and timestamps. Authentication selects the private space; external IDs are provenance. The server must enable intake. Inspect `memory_outcome`: `no_memory` explicitly means no excerpts were selected, not a failed or pending write.
+
+## Retract Incorrect Evidence
+
+Select an Evidence ID you own and retain a distinct retraction key before sending:
+
+```python
+from densemem import RetractEvidenceRequest
+
+retraction: RetractEvidenceRequest = {
+    "evidence_ids": [incorrect_evidence_id],
+    "reason": "This statement was attributed to the wrong person.",
+    "idempotency_key": retained_retraction_key,
+}
+retracted = await client.retract_evidence(retraction)
+```
+
+`SyncDenseMemClient.retract_evidence(retraction)` uses the same request and result shape without `await`. A completed receipt contains `decision_id`, `processing_state` (`completed`), and `retracted_evidence_ids`. The server validates current authenticated ownership and write permission; read access alone does not grant retraction authority.
+
+Retracted Evidence is excluded from future eligible recall. Authorized trace retains original content, provenance, and lifecycle history: retraction is not physical erasure. See [Evidence lifecycle]({{ '/Evidence-Model-And-Lifecycle/#lifecycle' | relative_url }}) for the lifecycle contract.
+
+After an unknown outcome, reconcile using exactly the original request and key. The client does not automatically retry or generate a new key. Follow typed server guidance if authorization or authoritative state has changed.
+
+The Python binding is available in [application source commit `d752b60`](https://github.com/markhuangai/dense-mem/blob/d752b609b9602277677e1bf456e73982fcabad73/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
 
 ## Failures And Unknown Outcomes
 
