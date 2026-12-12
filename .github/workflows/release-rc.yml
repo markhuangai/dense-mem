@@ -3,12 +3,9 @@ run-name: "Release prerelease: ${{ github.event.workflow_run.head_sha }}"
 
 on:
   workflow_run:
-    workflows:
-      - CI Push
-    types:
-      - completed
-    branches:
-      - main
+    workflows: [CI Push]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -21,18 +18,19 @@ concurrency:
 jobs:
   classify-release:
     name: Classify release changes
-    if: >-
-      ${{
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push'
-      }}
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+      actions: read
+      pull-requests: read
+      security-events: read
     outputs:
-      is_latest_main: ${{ steps.policy.outputs.is_latest_main }}
       should_release: ${{ steps.policy.outputs.should_release }}
-
+      is_latest_main: ${{ steps.policy.outputs.is_latest_main }}
+      tag: ${{ steps.policy.outputs.tag }}
+      plan_artifact: ${{ steps.plan.outputs.artifact-id }}
     steps:
       - name: Checkout release candidate
         uses: actions/checkout@v7
@@ -40,589 +38,371 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Classify release changes
+      - name: Checkout trusted release policy
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: .ci-workflow
+          sparse-checkout: .github/scripts
+      - name: Fetch release ancestry and tags
+        run: git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main'
+      - name: Verify combined main and resolve publication range
         id: policy
-        shell: bash
-        env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { loggedGate } = require('./.ci-workflow/.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'prerelease_classification', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const fs = require('node:fs');
+              const { execFileSync } = require('node:child_process');
+              const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
+              const source = context.payload.workflow_run.head_sha;
+              const log = eventLog;
+              await history.verifyMainCI({ github, repository: context.repo, upstream: context.payload.workflow_run, source });
+              const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
+              const current = main.commit.sha === source;
+              core.setOutput('is_latest_main', String(current));
+              if (!current) {
+                log({ event: 'release_classification', source, main: main.commit.sha, reason: 'stale_main_head' });
+                core.setOutput('should_release', 'false');
+                return;
+              }
+              const baseline = await history.lastSuccessfulPrerelease({ github, repository: context.repo, candidate: source, log });
+              const stable = execFileSync('git', ['tag', '--points-at', source], { encoding: 'utf8' }).split('\n').some(tag => /^v\d+\.\d+\.\d+$/.test(tag));
+              const decision = execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'should-release', source, baseline.source], { encoding: 'utf8' }).trim();
+              const shouldRelease = !stable && baseline.source !== source && decision === 'true';
+              if (!['true', 'false'].includes(decision)) throw new Error('invalid release decision');
+              core.setOutput('should_release', String(shouldRelease));
+              if (!shouldRelease) { log({ event: 'release_classification', source, baseline, reason: 'no_release_required' }); return; }
+              await history.verifyMainCodeQL({ github, repository: context.repo, source, log });
+              const existing = execFileSync('git', ['tag', '--points-at', source], { encoding: 'utf8' }).trim().split('\n').filter(tag => /^v\d+\.\d+\.\d+-rc\.\d+$/.test(tag));
+              if (existing.length > 1) throw new Error('multiple reserved candidate tags at this source');
+              const tag = existing[0] || execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
+              const body = await history.renderNotes({ github, repository: context.repo, baseline, candidate: source, tag, log });
+              fs.mkdirSync(`${process.env.RUNNER_TEMP}/rc-plan`, { recursive: true });
+              fs.writeFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, JSON.stringify({ source, tag, body, baseline, upstream_run: context.payload.workflow_run.id, upstream_attempt: context.payload.workflow_run.run_attempt }));
+              core.setOutput('tag', tag);
+              log({ event: 'release_classification', source, baseline, tag, reason: 'candidate_validation_required' });
+            } });
+      - name: Retain resolved release plan
+        id: plan
+        if: steps.policy.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rc-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-plan
+          retention-days: 7
+          if-no-files-found: error
 
-          test "$(git rev-parse HEAD)" = "${HEAD_SHA}"
-          git fetch --tags --force origin \
-            '+refs/tags/*:refs/tags/*' \
-            '+refs/heads/main:refs/remotes/origin/main'
-          should_release="$(.github/scripts/prerelease-version.sh should-release "${HEAD_SHA}")"
-          case "${should_release}" in
-            true | false) ;;
-            *)
-              echo "::error::invalid release classification: ${should_release}"
-              exit 1
-              ;;
-          esac
-          current_main="$(git rev-parse refs/remotes/origin/main)"
-          if [[ "${current_main}" == "${HEAD_SHA}" ]]; then
-            is_latest_main=true
-            skip_reason="none"
-          else
-            is_latest_main=false
-            skip_reason="stale_main_head"
-          fi
-          echo "classify-release head_sha=${HEAD_SHA} origin_main=${current_main} should_release=${should_release} is_latest_main=${is_latest_main} skip_reason=${skip_reason}"
-          echo "should_release=${should_release}" >> "${GITHUB_OUTPUT}"
-          echo "is_latest_main=${is_latest_main}" >> "${GITHUB_OUTPUT}"
-          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-            {
-              echo "## Release classification"
-              echo "- Head SHA: \`${HEAD_SHA}\`"
-              echo "- Current origin/main: \`${current_main}\`"
-              echo "- Should release: \`${should_release}\`"
-              echo "- Is latest main: \`${is_latest_main}\`"
-              if [[ "${is_latest_main}" != "true" && "${should_release}" == "true" ]]; then
-                echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal; preview retention preserved)"
-              elif [[ "${is_latest_main}" != "true" ]]; then
-                echo "- Skip reason: \`${skip_reason}\` (skipping staging migration rehearsal)"
-              fi
-            } >> "${GITHUB_STEP_SUMMARY}"
-          fi
+  no-release:
+    name: No prerelease required
+    needs: classify-release
+    if: needs.classify-release.outputs.is_latest_main == 'true' && needs.classify-release.outputs.should_release == 'false'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Record confirmed no-release decision
+        run: echo 'The latest main revision has no pending releasable changes.'
 
   staging-migration-rehearsal:
     name: Rehearse migrations on staging data
     needs: classify-release
-    if: >-
-      ${{
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        needs.classify-release.outputs.should_release == 'true' &&
-        needs.classify-release.outputs.is_latest_main == 'true'
-      }}
+    if: needs.classify-release.outputs.should_release == 'true'
     uses: ./.github/workflows/staging-migration-rehearsal.yml
     with:
       revision: ${{ github.event.workflow_run.head_sha }}
 
-  prepare-prerelease:
-    name: Prepare prerelease
-    needs:
-      - classify-release
-      - staging-migration-rehearsal
-    if: >-
-      ${{
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        needs.classify-release.outputs.should_release == 'true' &&
-        needs.staging-migration-rehearsal.result == 'success'
-      }}
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      should_publish: ${{ steps.version.outputs.is_prerelease }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          fetch-depth: 0
-
-      - name: Resolve next prerelease tag
-        id: version
-        shell: bash
-        env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-
-          git fetch --tags --force origin \
-            '+refs/tags/*:refs/tags/*' \
-            '+refs/heads/main:refs/remotes/origin/main'
-          git rev-parse --verify "${HEAD_SHA}^{commit}" >/dev/null
-
-          current_main="$(git rev-parse refs/remotes/origin/main)"
-          if [[ "${current_main}" != "${HEAD_SHA}" ]]; then
-            echo "main advanced to ${current_main}; skipping stale CI head ${HEAD_SHA}"
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          existing_tag="$(
-            git tag --points-at "${HEAD_SHA}" -l 'v*.*.*' |
-              grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' |
-              sort -V |
-              tail -n 1 || true
-          )"
-          if [[ -n "${existing_tag}" ]]; then
-            is_prerelease=false
-            if [[ "${existing_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-              is_prerelease=true
-            fi
-
-            echo "tag=${existing_tag}" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          next_tag="$(.github/scripts/prerelease-version.sh next)"
-          git tag "${next_tag}" "${HEAD_SHA}"
-          git push origin "refs/tags/${next_tag}"
-
-          echo "tag=${next_tag}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-
-      - name: Write prerelease notes
-        if: steps.version.outputs.is_prerelease == 'true'
-        shell: bash
-        env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: git log -1 --format=%B "${HEAD_SHA}" > prerelease-notes.md
-
-      - name: Checkout pinned prerelease helper
-        if: steps.version.outputs.is_prerelease == 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          path: .ci-workflow
-          sparse-checkout: .github/scripts/github-prerelease.cjs
-          sparse-checkout-cone-mode: false
-
-      - name: Ensure GitHub prerelease
-        if: steps.version.outputs.is_prerelease == 'true'
-        uses: actions/github-script@v9
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const { ensureGitHubPrerelease } = require("./.ci-workflow/.github/scripts/github-prerelease.cjs");
-            const tag = process.env.TAG;
-            const body = fs.readFileSync("prerelease-notes.md", "utf8").trim() || tag;
-            await ensureGitHubPrerelease({
-              github, core, repository: context.repo, tag, targetSha: process.env.HEAD_SHA, body,
-            });
-
-  no-release:
-    name: No prerelease required
-    needs:
-      - classify-release
-      - prepare-prerelease
-    if: >-
-      ${{
-        always() &&
-        needs.classify-release.result == 'success' &&
-        (
-          needs.classify-release.outputs.should_release == 'false' ||
-          (
-            needs.prepare-prerelease.result == 'success' &&
-            needs.prepare-prerelease.outputs.should_publish == 'false' &&
-            needs.prepare-prerelease.outputs.tag != ''
-          )
-        )
-      }}
-    permissions: {}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Record confirmed no-release decision
-        run: echo "The release classifier or an existing stable tag establishes that no prerelease is needed."
-
-  resolve-production-source:
-    name: Resolve production image source
-    needs: prepare-prerelease
-    if: needs.prepare-prerelease.outputs.should_publish == 'true'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-      pull-requests: read
-      statuses: read
-    runs-on: ubuntu-latest
-    outputs:
-      preview_base: ${{ steps.export.outputs.preview_base }}
-      preview_digest: ${{ steps.export.outputs.preview_digest }}
-      preview_head: ${{ steps.preview.outputs.preview_head }}
-      preview_pr: ${{ steps.preview.outputs.preview_pr }}
-      preview_run_attempt: ${{ steps.preview.outputs.preview_run_attempt }}
-      preview_run_id: ${{ steps.preview.outputs.preview_run_id }}
-      reuse_preview: ${{ steps.export.outputs.reuse_preview }}
-
-    steps:
-      - name: Checkout trusted release policy
-        id: policy_checkout
-        continue-on-error: true
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha }}
-          sparse-checkout: .github/scripts
-
-      - name: Resolve eligible pull request preview
-        id: preview
-        if: steps.policy_checkout.outcome == 'success'
-        continue-on-error: true
-        uses: actions/github-script@v9
-        env:
-          MAIN_COMMIT: ${{ github.event.workflow_run.head_sha }}
-        with:
-          script: |
-            const policy = require("./.github/scripts/image-release-policy.cjs");
-            const mainCommit = process.env.MAIN_COMMIT;
-            const { data: commit } = await github.rest.repos.getCommit({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: mainCommit,
-            });
-            if (commit.parents.length !== 1) {
-              core.info("The main commit does not have exactly one parent; rebuilding production.");
-              core.setOutput("reuse_preview", "false");
-              return;
-            }
-
-            const resolved = await policy.resolveRcPreview({
-              github,
-              context,
-              mainCommit,
-            });
-            if (!resolved.eligible) {
-              core.info(`Rebuilding production: ${resolved.reason}.`);
-              core.setOutput("reuse_preview", "false");
-              return;
-            }
-
-            core.setOutput("preview_head", resolved.headSha);
-            core.setOutput("preview_pr", String(resolved.pullNumber));
-            core.setOutput("preview_run_attempt", resolved.runAttempt);
-            core.setOutput("preview_run_id", resolved.runId);
-            core.setOutput("reuse_preview", "true");
-
-      - name: Verify Git ancestry and tree identity
-        id: git
-        if: steps.preview.outputs.reuse_preview == 'true'
-        continue-on-error: true
-        shell: bash
-        env:
-          MAIN_COMMIT: ${{ github.event.workflow_run.head_sha }}
-          PREVIEW_HEAD: ${{ steps.preview.outputs.preview_head }}
-          PREVIEW_PR: ${{ steps.preview.outputs.preview_pr }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin \
-            "+${MAIN_COMMIT}:refs/remotes/release/main" \
-            "+refs/pull/${PREVIEW_PR}/head:refs/remotes/preview/head"
-          if [[ "$(git rev-parse refs/remotes/preview/head)" != "${PREVIEW_HEAD}" ]]; then
-            echo "preview_eligible=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          previous_main="$(git rev-parse "${MAIN_COMMIT}^")"
-          if ! git merge-base --is-ancestor "${previous_main}" "${PREVIEW_HEAD}"; then
-            echo "preview_eligible=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          if [[ "$(git rev-parse "${PREVIEW_HEAD}^{tree}")" != "$(git rev-parse "${MAIN_COMMIT}^{tree}")" ]]; then
-            echo "preview_eligible=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          echo "preview_eligible=true" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout pinned regctl installer
-        id: installer_checkout
-        if: steps.git.outputs.preview_eligible == 'true'
-        continue-on-error: true
-        uses: actions/checkout@v7
-        with: &regctl-installer
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          path: .ci-workflow
-          sparse-checkout: .github/scripts/install-regctl.sh
-          sparse-checkout-cone-mode: false
-
-      - name: Install pinned regctl
-        id: regctl
-        if: steps.installer_checkout.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        run: bash .ci-workflow/.github/scripts/install-regctl.sh "${RUNNER_TEMP}/regctl" "${RUNNER_TEMP}/regctl-config.json"
-
-      - name: Log in to GHCR for preview validation
-        id: registry-login
-        if: steps.regctl.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: echo "${GITHUB_TOKEN}" | "${RUNNER_TEMP}/regctl" registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
-
-      - name: Validate preview receipt for reuse
-        id: image
-        if: >-
-          ${{
-            steps.git.outputs.preview_eligible == 'true' &&
-            steps.regctl.outcome == 'success' &&
-            steps.registry-login.outcome == 'success'
-          }}
-        continue-on-error: true
-        shell: bash
-        env:
-          PREVIEW_HEAD: ${{ steps.preview.outputs.preview_head }}
-          PREVIEW_PR: ${{ steps.preview.outputs.preview_pr }}
-          PREVIEW_RUN_ATTEMPT: ${{ steps.preview.outputs.preview_run_attempt }}
-          PREVIEW_RUN_ID: ${{ steps.preview.outputs.preview_run_id }}
-          REGCTL_BIN: ${{ runner.temp }}/regctl
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-preview:test-${PREVIEW_PR}"
-          receipt="$(
-            .github/scripts/oci-image.sh preview-receipt \
-              "${image}" \
-              "${PREVIEW_PR}" \
-              "${PREVIEW_HEAD}" \
-              "${PREVIEW_RUN_ID}" \
-              "${PREVIEW_RUN_ATTEMPT}"
-          )"
-          IFS=$'\t' read -r preview_digest preview_base <<<"${receipt}"
-          [[ "${preview_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "${preview_base}" =~ ^[0-9a-f]{40}$ ]]
-          echo "preview_base=${preview_base}" >> "${GITHUB_OUTPUT}"
-          echo "preview_digest=${preview_digest}" >> "${GITHUB_OUTPUT}"
-
-      - name: Check tested main ancestry
-        id: base
-        if: steps.image.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        env:
-          MAIN_COMMIT: ${{ github.event.workflow_run.head_sha }}
-          PREVIEW_BASE: ${{ steps.image.outputs.preview_base }}
-        run: |
-          set -euo pipefail
-          previous_main="$(git rev-parse "${MAIN_COMMIT}^")"
-          if [[ ! "${PREVIEW_BASE}" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "preview_eligible=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          git fetch --no-tags origin "+${PREVIEW_BASE}:refs/remotes/preview/base"
-          if git merge-base --is-ancestor "${PREVIEW_BASE}" "${previous_main}"; then
-            echo "preview_eligible=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "preview_eligible=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Finalize preview decision
-        id: final
-        if: always()
-        shell: bash
-        env:
-          API_ELIGIBLE: ${{ steps.preview.outputs.reuse_preview }}
-          BASE_ELIGIBLE: ${{ steps.base.outputs.preview_eligible }}
-          GIT_ELIGIBLE: ${{ steps.git.outputs.preview_eligible }}
-          IMAGE_ELIGIBLE: ${{ steps.image.outcome }}
-        run: |
-          set -euo pipefail
-          if [[ \
-            "${API_ELIGIBLE}" == "true" && \
-            "${GIT_ELIGIBLE}" == "true" && \
-            "${IMAGE_ELIGIBLE}" == "success" && \
-            "${BASE_ELIGIBLE}" == "true" \
-          ]]; then
-            echo "reuse_preview=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "reuse_preview=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Export final decision
-        id: export
-        if: always()
-        shell: bash
-        env:
-          PREVIEW_BASE: ${{ steps.image.outputs.preview_base }}
-          PREVIEW_DIGEST: ${{ steps.image.outputs.preview_digest }}
-          REUSE_PREVIEW: ${{ steps.final.outputs.reuse_preview }}
-        run: |
-          set -euo pipefail
-          echo "preview_base=${PREVIEW_BASE}" >> "${GITHUB_OUTPUT}"
-          echo "preview_digest=${PREVIEW_DIGEST}" >> "${GITHUB_OUTPUT}"
-          echo "reuse_preview=${REUSE_PREVIEW}" >> "${GITHUB_OUTPUT}"
-
-  publish-image:
-    name: Publish prerelease image
-    needs:
-      - prepare-prerelease
-      - resolve-production-source
-    if: >-
-      ${{
-        needs.prepare-prerelease.outputs.should_publish == 'true' &&
-        needs.resolve-production-source.outputs.reuse_preview != 'true'
-      }}
+  build-production:
+    name: Build production candidate
+    needs: classify-release
+    if: needs.classify-release.outputs.should_release == 'true'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-image.yml
     with:
-      tag: ${{ needs.prepare-prerelease.outputs.tag }}
+      tag: ${{ needs.classify-release.outputs.tag }}
+      candidate-source: ${{ github.event.workflow_run.head_sha }}
+      variant: production
 
-  promote-preview-image:
-    name: Promote preview image
-    needs:
-      - prepare-prerelease
-      - resolve-production-source
-    if: >-
-      ${{
-        needs.prepare-prerelease.outputs.should_publish == 'true' &&
-        needs.resolve-production-source.outputs.reuse_preview == 'true'
-      }}
-    permissions:
-      actions: read
-      contents: read
-      packages: write
-      pull-requests: read
-      statuses: read
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout release helpers
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha }}
-          sparse-checkout: .github/scripts
-
-      - name: Revalidate preview receipt
-        uses: actions/github-script@v9
-        env:
-          EXPECTED_HEAD: ${{ needs.resolve-production-source.outputs.preview_head }}
-          EXPECTED_PR: ${{ needs.resolve-production-source.outputs.preview_pr }}
-          EXPECTED_RUN_ATTEMPT: ${{ needs.resolve-production-source.outputs.preview_run_attempt }}
-          EXPECTED_RUN_ID: ${{ needs.resolve-production-source.outputs.preview_run_id }}
-          MAIN_COMMIT: ${{ github.event.workflow_run.head_sha }}
-        with:
-          script: |
-            const policy = require("./.github/scripts/image-release-policy.cjs");
-            const resolved = await policy.resolveRcPreview({
-              github,
-              context,
-              mainCommit: process.env.MAIN_COMMIT,
-            });
-            if (
-              !resolved.eligible ||
-              resolved.pullNumber !== Number(process.env.EXPECTED_PR) ||
-              resolved.headSha !== process.env.EXPECTED_HEAD ||
-              resolved.runId !== process.env.EXPECTED_RUN_ID ||
-              resolved.runAttempt !== process.env.EXPECTED_RUN_ATTEMPT
-            ) {
-              core.setFailed(`The preview receipt changed before promotion: ${resolved.reason}.`);
-            }
-
-      - name: Checkout pinned regctl installer
-        uses: actions/checkout@v7
-        with: *regctl-installer
-
-      - name: Install pinned regctl
-        shell: bash
-        run: bash .ci-workflow/.github/scripts/install-regctl.sh "${RUNNER_TEMP}/regctl" "${RUNNER_TEMP}/regctl-config.json"
-
-      - name: Log in to GHCR
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: echo "${GITHUB_TOKEN}" | "${RUNNER_TEMP}/regctl" registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
-
-      - name: Validate and promote preview layers
-        shell: bash
-        env:
-          MAIN_COMMIT: ${{ github.event.workflow_run.head_sha }}
-          PREVIEW_BASE: ${{ needs.resolve-production-source.outputs.preview_base }}
-          PREVIEW_DIGEST: ${{ needs.resolve-production-source.outputs.preview_digest }}
-          PREVIEW_HEAD: ${{ needs.resolve-production-source.outputs.preview_head }}
-          PREVIEW_PR: ${{ needs.resolve-production-source.outputs.preview_pr }}
-          PREVIEW_RUN_ATTEMPT: ${{ needs.resolve-production-source.outputs.preview_run_attempt }}
-          PREVIEW_RUN_ID: ${{ needs.resolve-production-source.outputs.preview_run_id }}
-          REGCTL_BIN: ${{ runner.temp }}/regctl
-          RC_TAG: ${{ needs.prepare-prerelease.outputs.tag }}
-        run: |
-          set -euo pipefail
-          preview_image="ghcr.io/${GITHUB_REPOSITORY,,}-preview"
-          release_image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          source_ref="${preview_image}:test-${PREVIEW_PR}"
-          target_ref="${release_image}:${RC_TAG}"
-          current_digest="$("${REGCTL_BIN}" manifest head "${source_ref}")"
-          if [[ "${current_digest}" != "${PREVIEW_DIGEST}" ]]; then
-            echo "::error::${source_ref} moved from ${PREVIEW_DIGEST} to ${current_digest}"
-            exit 1
-          fi
-          source_pinned="${source_ref}@${PREVIEW_DIGEST}"
-          .github/scripts/oci-image.sh validate-preview \
-            "${source_pinned}" \
-            "${PREVIEW_PR}" \
-            "${PREVIEW_HEAD}" \
-            "${PREVIEW_BASE}" \
-            "${PREVIEW_RUN_ID}" \
-            "${PREVIEW_RUN_ATTEMPT}"
-          created="$(git show -s --format=%cI "${MAIN_COMMIT}")"
-          .github/scripts/oci-image.sh promote-preview \
-            "${source_pinned}" \
-            "${target_ref}" \
-            "${RC_TAG}" \
-            "${MAIN_COMMIT}" \
-            "${created}"
-
-  publish-demo-image:
-    name: Publish demo image
-    needs: prepare-prerelease
-    if: needs.prepare-prerelease.outputs.should_publish == 'true'
+  build-demo:
+    name: Build demo candidate
+    needs: classify-release
+    if: needs.classify-release.outputs.should_release == 'true'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-image.yml
     with:
-      tag: ${{ needs.prepare-prerelease.outputs.tag }}
+      tag: ${{ needs.classify-release.outputs.tag }}
+      candidate-source: ${{ github.event.workflow_run.head_sha }}
       variant: demo
+
+  verify-production:
+    name: Verify complete production candidate
+    needs: [classify-release, build-production]
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      packages: read
+      pull-requests: write
+      statuses: read
+    uses: ./.github/workflows/production-image-e2e.yml
+    with:
+      candidate: ${{ needs.build-production.outputs.receipt }}
+      image: ghcr.io/${{ github.repository }}:${{ needs.classify-release.outputs.tag }}@${{ fromJSON(needs.build-production.outputs.receipt).digest }}
+      source_repository: ${{ github.repository }}
+      source_revision: ${{ github.event.workflow_run.head_sha }}
+      cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  verify-demo:
+    name: Verify demo startup and cleanup
+    outputs:
+      candidate: ${{ steps.verified.outputs.candidate }}
+    needs: [classify-release, build-demo]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Authorize demo artifact
+        id: candidate
+        uses: actions/github-script@v9
+        env:
+          CANDIDATE: ${{ needs.build-demo.outputs.receipt }}
+        with:
+          script: |
+            const { loggedGate } = require('./.ci-workflow/.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'demo_candidate_authorization', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
+              const receipt = await history.authorizeCandidate({ github, context, raw: process.env.CANDIDATE, variant: 'demo' });
+              for (const key of ['artifact_id', 'tag', 'source', 'run_id', 'run_attempt', 'digest']) core.setOutput(key, receipt[key]);
+            } });
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - uses: docker/setup-docker-action@v5
+        with:
+          rootless: true
+          set-host: true
+          daemon-config: '{"exec-opts":["native.cgroupdriver=cgroupfs"]}'
+      - name: Load exact demo candidate
+        env:
+          TAG: ${{ steps.candidate.outputs.tag }}
+          SOURCE: ${{ steps.candidate.outputs.source }}
+          RUN_ID: ${{ steps.candidate.outputs.run_id }}
+          ATTEMPT: ${{ steps.candidate.outputs.run_attempt }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+        run: |
+          set -euo pipefail
+          bash .ci-workflow/.github/scripts/install-regctl.sh "$RUNNER_TEMP/regctl" "$RUNNER_TEMP/regctl-config.json"
+          .ci-workflow/.github/scripts/oci-image.sh load-candidate "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" demo "$RUN_ID" "$ATTEMPT" "$DIGEST"
+      - name: Run demo Compose startup and adverse identity checks
+        id: verified
+        env:
+          CANDIDATE: ${{ needs.build-demo.outputs.receipt }}
+        run: |
+          set -euo pipefail
+          bash scripts/e2e-demo-candidate.sh
+          printf 'candidate=%s\n' "$CANDIDATE" >> "$GITHUB_OUTPUT"
 
   verify-python:
     name: Verify changed Python prerelease
-    needs:
-      - prepare-prerelease
-      - publish-image
-      - promote-preview-image
-      - publish-demo-image
-    if: >-
-      ${{
-        always() && !cancelled() &&
-        needs.prepare-prerelease.outputs.should_publish == 'true' &&
-        (needs.publish-image.result == 'success' || needs.promote-preview-image.result == 'success') &&
-        needs.publish-demo-image.result == 'success'
-      }}
+    needs: classify-release
+    if: needs.classify-release.outputs.should_release == 'true'
     permissions:
       contents: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/publish-python.yml
     with:
-      tag: ${{ needs.prepare-prerelease.outputs.tag }}
+      tag: ${{ needs.classify-release.outputs.tag }}
       source-sha: ${{ github.event.workflow_run.head_sha }}
+      candidate: true
+
+  prepare-prerelease:
+    name: Fence and reserve verified prerelease
+    needs: [classify-release, build-production, build-demo, verify-production, verify-demo, verify-python, staging-migration-rehearsal]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+      security-events: read
+    outputs:
+      should_publish: ${{ steps.fence.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.classify-release.outputs.plan_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/rc-plan
+      - name: Recheck before first public write
+        id: fence
+        uses: actions/github-script@v9
+        env:
+          REHEARSAL_SOURCE: ${{ needs.staging-migration-rehearsal.outputs.revision }}
+          PRODUCTION: ${{ needs.build-production.outputs.receipt }}
+          DEMO: ${{ needs.build-demo.outputs.receipt }}
+          VERIFIED_PRODUCTION: ${{ needs.verify-production.outputs.candidate }}
+          VERIFIED_DEMO: ${{ needs.verify-demo.outputs.candidate }}
+          PYTHON_DECISION: ${{ needs.verify-python.outputs.should_publish }}
+          PYTHON_SOURCE: ${{ needs.verify-python.outputs.source_sha }}
+          PYTHON_DECISION_ATTEMPT: ${{ needs.verify-python.outputs.decision_attempt }}
+          PYTHON_ARTIFACT: ${{ needs.verify-python.outputs.artifact_id }}
+          PYTHON_HASH: ${{ needs.verify-python.outputs.artifact_hash }}
+          PYTHON_PRODUCER_ATTEMPT: ${{ needs.verify-python.outputs.producer_attempt }}
+        with:
+          script: |
+            const { loggedGate } = require('./.ci-workflow/.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'prerelease_reservation', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const fs = require('node:fs');
+              const { execFileSync } = require('node:child_process');
+              const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
+              const plan = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, 'utf8'));
+              if (plan.source !== context.payload.workflow_run.head_sha || plan.source !== process.env.REHEARSAL_SOURCE) throw new Error('candidate or rehearsal source changed');
+              await history.verifyPublicationFence({ github, context, core, source: plan.source, tag: plan.tag,
+                upstream: context.payload.workflow_run, production: process.env.PRODUCTION, demo: process.env.DEMO,
+                verifiedProduction: process.env.VERIFIED_PRODUCTION, verifiedDemo: process.env.VERIFIED_DEMO,
+                registry: JSON.parse(fs.readFileSync('scripts/e2e-scenarios.json', 'utf8')),
+                python: { should_publish: process.env.PYTHON_DECISION, source_sha: process.env.PYTHON_SOURCE,
+                  decision_attempt: process.env.PYTHON_DECISION_ATTEMPT, artifact_id: process.env.PYTHON_ARTIFACT,
+                  artifact_hash: process.env.PYTHON_HASH, producer_attempt: process.env.PYTHON_PRODUCER_ATTEMPT },
+              });
+              for (const [variant, raw] of [['production', process.env.PRODUCTION], ['demo', process.env.DEMO]]) {
+                const receipt = await history.authorizeCandidate({ github, context, raw, variant });
+                if (receipt.tag !== plan.tag) throw new Error('candidate tag changed');
+              }
+              execFileSync('git', ['fetch', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+              const existing = execFileSync('git', ['tag', '--list', plan.tag], { encoding: 'utf8' }).trim();
+              if (existing && execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim() !== plan.source) throw new Error('candidate tag identifies another source');
+              const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
+              if (!existing && main.commit.sha !== plan.source) {
+                core.info(JSON.stringify({ event: 'release_superseded', source: plan.source, main: main.commit.sha }));
+                core.setOutput('should_publish', 'false');
+                return;
+              }
+              const baseline = await history.lastSuccessfulPrerelease({ github, repository: context.repo, candidate: plan.source });
+              if (baseline.tag !== plan.baseline.tag || baseline.source !== plan.baseline.source ||
+                  await history.renderNotes({ github, repository: context.repo, baseline, candidate: plan.source, tag: plan.tag }) !== plan.body) throw new Error('publication range changed');
+              if (!existing) {
+                const tag = execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
+                if (tag !== plan.tag) throw new Error('candidate version allocation changed');
+                execFileSync('git', ['tag', plan.tag, plan.source]);
+                execFileSync('git', ['push', 'origin', `refs/tags/${plan.tag}`]);
+              }
+              core.info(JSON.stringify({ event: 'release_reserved', source: plan.source, tag: plan.tag, baseline }));
+              core.setOutput('should_publish', 'true');
+            } });
+  publish-candidates:
+    name: Publish tested ${{ matrix.variant }} image
+    needs: [prepare-prerelease, build-production, build-demo]
+    if: needs.prepare-prerelease.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [production, demo]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify publication handoff
+        id: candidate
+        uses: actions/github-script@v9
+        env:
+          CANDIDATE: ${{ matrix.variant == 'demo' && needs.build-demo.outputs.receipt || needs.build-production.outputs.receipt }}
+          VARIANT: ${{ matrix.variant }}
+        with:
+          script: |
+            const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'prerelease_image_publication', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const history = require('./.github/scripts/prerelease-history.cjs');
+              const receipt = await history.authorizeCandidate({ github, context, raw: process.env.CANDIDATE, variant: process.env.VARIANT });
+              for (const key of ['artifact_id', 'tag', 'source', 'run_id', 'run_attempt', 'digest']) core.setOutput(key, receipt[key]);
+            } });
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Copy tested OCI content and verify readback
+        env:
+          TAG: ${{ steps.candidate.outputs.tag }}
+          SOURCE: ${{ steps.candidate.outputs.source }}
+          RUN_ID: ${{ steps.candidate.outputs.run_id }}
+          ATTEMPT: ${{ steps.candidate.outputs.run_attempt }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+          VARIANT: ${{ matrix.variant }}
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/install-regctl.sh "$RUNNER_TEMP/regctl" "$RUNNER_TEMP/regctl-config.json"
+          echo "$GITHUB_TOKEN" | "$REGCTL_BIN" registry login ghcr.io -u "$GITHUB_ACTOR" --pass-stdin
+          version="$TAG"
+          [[ "$VARIANT" != demo ]] || version="demo-$TAG"
+          .github/scripts/oci-image.sh publish-candidate "$RUNNER_TEMP/candidate" "ghcr.io/${GITHUB_REPOSITORY,,}:$version" "$TAG" "$SOURCE" "$VARIANT" "$RUN_ID" "$ATTEMPT" "$DIGEST"
 
   publish-python:
     name: Publish changed Python prerelease
-    needs: verify-python
-    if: >-
-      always() && !cancelled() &&
-      needs.verify-python.result == 'success' &&
-      needs.verify-python.outputs.should_publish == 'true'
+    needs: [prepare-prerelease, verify-python, publish-candidates]
+    if: needs.prepare-prerelease.outputs.should_publish == 'true' && needs.verify-python.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
-          name: python-release
+          artifact-ids: ${{ needs.verify-python.outputs.artifact_id }}
+          merge-multiple: true
           path: release
+      - name: Verify real tag before publication
+        run: python release/policy.py verify-tag --receipt release/source.json
       - name: Verify existing files immediately before publication
         run: python release/policy.py verify --receipt release/source.json --dist release/dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
@@ -630,6 +410,45 @@ jobs:
           packages-dir: release/dist
           skip-existing: true
       - name: Require complete matching wheel and sdist on PyPI
-        run: |
-          python release/policy.py verify --receipt release/source.json \
-            --dist release/dist --complete
+        run: python release/policy.py verify --receipt release/source.json --dist release/dist --complete
+
+  complete:
+    name: Publish complete prerelease ${{ needs.classify-release.outputs.tag }}
+    needs: [classify-release, prepare-prerelease, publish-candidates, verify-python, publish-python]
+    if: >-
+      always() && !cancelled() && needs.prepare-prerelease.outputs.should_publish == 'true' &&
+      needs.publish-candidates.result == 'success' && needs.verify-python.result == 'success' &&
+      ((needs.verify-python.outputs.should_publish == 'true' && needs.publish-python.result == 'success') ||
+      (needs.verify-python.outputs.should_publish == 'false' && needs.publish-python.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.classify-release.outputs.plan_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/rc-plan
+      - name: Create and read back complete public prerelease
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'prerelease_completion', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const fs = require('node:fs');
+              const { execFileSync } = require('node:child_process');
+              const { ensureGitHubPrerelease } = require('./.github/scripts/github-prerelease.cjs');
+              const plan = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, 'utf8'));
+              const source = execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim();
+              if (source !== plan.source || source !== context.payload.workflow_run.head_sha) throw new Error('published tag does not match candidate');
+              await ensureGitHubPrerelease({ github, core, repository: context.repo, tag: plan.tag, targetSha: source, body: plan.body, strict: true });
+              const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: plan.tag });
+              if (!release.prerelease || release.draft || release.body !== plan.body) throw new Error('public prerelease readback differs');
+              core.info(JSON.stringify({ event: 'prerelease_complete', source, tag: plan.tag, release_id: release.id, baseline: plan.baseline }));
+            } });

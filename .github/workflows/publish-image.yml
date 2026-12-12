@@ -13,7 +13,15 @@ on:
         options: [production, demo]
         default: production
   workflow_call:
+    outputs:
+      receipt:
+        value: ${{ jobs.candidate.outputs.receipt }}
     inputs:
+      candidate-source:
+        required: false
+        default: ""
+        type: string
+
       tag:
         description: "Existing prerelease Git tag to publish, without refs/tags/ (example: v1.0.0-rc.0)"
         required: true
@@ -30,8 +38,14 @@ permissions:
 env:
   REGISTRY: ghcr.io
 
+concurrency:
+  group: ${{ github.workflow == 'Publish prerelease Docker image' && 'release-version-tags' || format('image-{0}-{1}', github.run_id, inputs.variant) }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   publish:
+    if: inputs.candidate-source == ''
     name: ${{ inputs.variant == 'demo' && 'Build and push demo image' || 'Build and push prerelease image' }}
     runs-on: ubuntu-latest
 
@@ -138,3 +152,80 @@ jobs:
             IMAGE_CREATED=${{ steps.source.outputs.created }}
           cache-from: type=gha,scope=${{ steps.version.outputs.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ steps.version.outputs.cache_scope }}
+
+  candidate:
+    name: Build stamped ${{ inputs.variant }} candidate
+    if: inputs.candidate-source != '' && github.event_name == 'workflow_run' && github.workflow == 'Release prerelease'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      receipt: ${{ steps.receipt.outputs.receipt }}
+    steps:
+      - name: Check candidate source
+        env:
+          SOURCE: ${{ inputs.candidate-source }}
+          TAG: ${{ inputs.tag }}
+          VARIANT: ${{ inputs.variant }}
+          UPSTREAM: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$SOURCE" == "$UPSTREAM" ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          [[ "$VARIANT" == production || "$VARIANT" == demo ]]
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.candidate-source }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Install pinned regctl
+        run: bash .ci-workflow/.github/scripts/install-regctl.sh "$RUNNER_TEMP/regctl" "$RUNNER_TEMP/regctl-config.json"
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - uses: crazy-max/ghaction-github-runtime@v4
+      - name: Build complete candidate layout
+        id: build
+        env:
+          SOURCE: ${{ inputs.candidate-source }}
+          TAG: ${{ inputs.tag }}
+          VARIANT: ${{ inputs.variant }}
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          options=(--file Dockerfile --target production)
+          version="$TAG"
+          [[ "$VARIANT" != demo ]] || { options=(--file Dockerfile.demo); version="demo-$TAG"; }
+          docker buildx build "${options[@]}" --platform linux/amd64,linux/arm64/v8 --provenance=false \
+            --cache-from "type=gha,scope=dense-mem-release-$VARIANT" \
+            --cache-to "type=gha,mode=max,scope=dense-mem-release-$VARIANT" \
+            --label "io.dense-mem.release.run-id=$GITHUB_RUN_ID" --label "io.dense-mem.release.run-attempt=$GITHUB_RUN_ATTEMPT" \
+            --build-arg "IMAGE_VERSION=$version" --build-arg "IMAGE_REVISION=$SOURCE" \
+            --build-arg "IMAGE_CREATED=$(git show -s --format=%cI HEAD)" \
+            --output "type=oci,dest=$RUNNER_TEMP/candidate,tar=false,name=$VARIANT" .
+          .ci-workflow/.github/scripts/oci-image.sh candidate-receipt "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" "$VARIANT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/candidate/candidate.json"
+          echo "digest=$(jq -er .digest "$RUNNER_TEMP/candidate/candidate.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: rc-${{ inputs.variant }}-${{ inputs.candidate-source }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Record immutable candidate handoff
+        id: receipt
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_HASH: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          jq -ce --argjson id "$ARTIFACT_ID" --arg hash "${ARTIFACT_HASH#sha256:}" '. + {artifact_id:$id, artifact_hash:("sha256:" + $hash)}' "$RUNNER_TEMP/candidate/candidate.json" | sed 's/^/receipt=/' >> "$GITHUB_OUTPUT"

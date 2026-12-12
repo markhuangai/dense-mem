@@ -1,9 +1,11 @@
+import { readPreviewWorkflow } from "../../uat/workflow_helpers.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, ownedResource, manualEvaluationRequest, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
@@ -198,6 +200,27 @@ test("manual authorization executes both modes without PR or historical-run look
   }
 });
 
+test("production authorization rejects candidate artifacts on every non-release caller", async () => {
+  const workflow = await readWorkflow("production-image-e2e.yml");
+  const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "resolve").with.script;
+  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", script);
+  for (const eventName of ["pull_request_target", "pull_request", "workflow_dispatch", "push"]) {
+    const logs = [];
+    const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, eventName, runId: 100, runAttempt: 1, actor: "owner" };
+    const core = { info: line => logs.push(JSON.parse(line)), error: line => logs.push(JSON.parse(line)),
+      setOutput: () => assert.fail("Rejected candidate must not publish outputs") };
+    const requirePolicy = file => {
+      if (file.endsWith("workflow-events.cjs")) return workflowEvents;
+      if (file.endsWith("image-release-policy.cjs")) return imagePolicy;
+      assert.fail(`Unexpected helper: ${file}`);
+    };
+    await assert.rejects(execute({}, context, core, requirePolicy, { env: { INPUT_CANDIDATE: "{}" } }), /candidate artifacts require the automatic release caller/);
+    assert.equal(logs.at(-1).event, "production_authorization");
+    assert.equal(logs.at(-1).outcome, "failure");
+    assert.equal(logs.at(-1).run_id, 100);
+  }
+});
+
 test("own-PR evaluation executes authorization against the publishing attempt after validation retries", async () => {
   const workflow = await readWorkflow("production-image-e2e.yml");
   const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "resolve").with.script;
@@ -208,7 +231,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   const statuses = [{ id: 2, context: "PR test image policy", state: "success", description: "Published test-42 (run 100, attempt 1).", target_url: target }, { id: 3, context: "Production image E2E", state: "success", creator: { login: "github-actions[bot]" }, target_url: target }];
   const latest = { id: 100, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
-  const jobs = [{ name: "Publish trusted preview", conclusion: "success" }];
+  const jobs = [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }];
   const previewPinnedImage = `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`;
   const receipt = { version: 1, pr_number: 42, source_sha: revision, image: previewPinnedImage, run_id: "100", run_attempt: "1", trusted_revision: "c".repeat(40) };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
@@ -220,7 +243,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   const env = { INPUT_PR_NUMBER: "42", INPUT_EVALUATION: "fixtures", TRIGGERING_ACTOR: "owner" };
   const run = () => {
     outputs = {};
-    return execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, (file) => { assert.equal(file, "./.ci-policy/.github/scripts/image-release-policy.cjs"); return imagePolicy; }, { env });
+    return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : imagePolicy, { env });
   };
   for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, previewPinnedImage); }
   env.INPUT_EVALUATION = "intake";
@@ -609,7 +632,7 @@ test("production report summary shows evaluation status and propagates failure",
 test("only the complete own-PR workflow path can write and reconcile the evaluation comment", async () => {
   const caller = await readWorkflow("production-image-e2e.yml");
   const reusable = await readWorkflow("evaluation.yml");
-  const controller = await readWorkflow("pr-test-image.yml");
+  const controller = await readPreviewWorkflow();
   const job = workflowJob(caller, "evaluation-comment");
   assert.deepEqual(job.permissions, { actions: "read", "pull-requests": "write" });
   assert.deepEqual(job.needs, ["authorize", "evaluation"]);

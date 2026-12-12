@@ -124,6 +124,22 @@ resolve_image_ref() {
   DENSE_MEM_CI_RESOLVED_DIGEST="$digest"
 }
 
+compose_image_ref() {
+	local ref="$1" digest="$2" source_dir="${3:-$PWD}" alias="${DENSE_MEM_CI_CANDIDATE_ALIAS:-}"
+	if [[ -n "$alias" ]]; then
+		[[ "$alias" =~ ^dense-mem-candidate-[1-9][0-9]*-[1-9][0-9]*:production$ ]] || fail "invalid preloaded candidate alias"
+		[[ "${DENSE_MEM_CI_CANDIDATE_INDEX:-}" == "$digest" ]] || fail "candidate index does not match requested image"
+		[[ "$(git -C "$source_dir" rev-parse HEAD)" == "${DENSE_MEM_CI_CANDIDATE_SOURCE:-}" ]] || fail "candidate source differs from checkout"
+		[[ "${DENSE_MEM_CI_CANDIDATE_CONFIG:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "candidate config is missing"
+		[[ "$(docker image inspect "$alias" --format '{{.Id}}')" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "preloaded candidate changed"
+		printf '%s\n' "$alias"
+	elif [[ "${DENSE_MEM_CI_LOCAL:-0}" == 1 ]]; then
+		printf '%s\n' "$ref"
+	else
+		printf '%s@%s\n' "$ref" "$digest"
+	fi
+}
+
 validate_bundle() {
   [[ -f "$COMPOSE_FILE" ]] || fail "missing Compose bundle: $COMPOSE_FILE"
   [[ -f "$ENV_FILE" ]] || fail "missing CI environment file: $ENV_FILE"
@@ -299,7 +315,32 @@ ci_compose() {
   if [[ -n "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" ]]; then
     compose_args+=(--file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE")
   fi
-  docker compose "${compose_args[@]}" "$@"
+  local -a arguments=("$@")
+  local candidate_start=0 index status
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    for index in "${!arguments[@]}"; do
+      if [[ "${arguments[index]}" == up ]]; then
+        arguments=("${arguments[@]:0:index+1}" --pull never "${arguments[@]:index+1}")
+        candidate_start=1
+        break
+      elif [[ "${arguments[index]}" == start || "${arguments[index]}" == restart ]]; then
+        candidate_start=1
+        break
+      fi
+    done
+  fi
+  if docker compose "${compose_args[@]}" "${arguments[@]}"; then status=0; else status=$?; fi
+  if (( candidate_start )); then
+    local container actual container_ids
+    container_ids="$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.service=server)" || return 1
+    while IFS= read -r container; do
+      [[ -n "$container" ]] || continue
+      actual="$(docker inspect "$container" --format '{{.Image}}')" || return 1
+      printf 'candidate_container project=%s container=%s expected=%s actual=%s source=%s\n' "$COMPOSE_PROJECT_NAME" "$container" "$DENSE_MEM_CI_CANDIDATE_CONFIG" "$actual" "$DENSE_MEM_CI_CANDIDATE_SOURCE" >&2
+      [[ "$actual" == "$DENSE_MEM_CI_CANDIDATE_CONFIG" ]] || fail "started server differs from verified candidate"
+    done <<< "$container_ids"
+  fi
+  return "$status"
 }
 
 report_phase() {
@@ -829,8 +870,8 @@ start_stack() (
   resolve_image_ref "$image_ref"
   image_ref="$DENSE_MEM_CI_RESOLVED_IMAGE"
   local digest="$DENSE_MEM_CI_RESOLVED_DIGEST"
-  local compose_image="${image_ref}@${digest}"
-  [[ "${DENSE_MEM_CI_LOCAL:-0}" == "1" ]] && compose_image="$image_ref"
+  local compose_image
+  compose_image="$(compose_image_ref "$image_ref" "$digest" "$source_dir")"
   [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "stack source directory must be absolute"
   validate_bundle
 
@@ -910,7 +951,16 @@ start_stack() (
   fi
   report_phase fixture_preparation "$phase_started" 0
   current_phase=""
-  pull_images ci_compose "${profiles[@]}" pull --policy missing
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    local service_names
+    local -a candidate_dependencies
+    service_names="$(ci_compose "${profiles[@]}" config --services)" || fail "candidate dependency discovery failed"
+    mapfile -t candidate_dependencies < <(printf '%s\n' "$service_names" | grep -vx server)
+    ((${#candidate_dependencies[@]} > 0)) || fail "candidate dependencies are unavailable"
+    pull_images ci_compose "${profiles[@]}" pull --policy missing "${candidate_dependencies[@]}"
+  else
+    pull_images ci_compose "${profiles[@]}" pull --policy missing
+  fi
   phase_started=$SECONDS
   current_phase=fixture_preparation
   seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"

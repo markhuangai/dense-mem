@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
 import { expect, type Page, test } from "@playwright/test";
-import type { TopicDraft } from "../src/user/topic-types";
+import type { SaveTopicEdits, TopicDraft } from "../src/user/topic-types";
 
 const team = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -114,7 +114,7 @@ for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as c
     await expectPageContained(page);
     expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("knowledge-search.png"), fullPage: true });
-    await page.getByRole("option").first().focus();
+    await page.getByRole("listbox", { name: "Recall result list" }).getByRole("option").first().focus();
     await page.keyboard.press("Enter");
     await expect(page.getByText("Evidence details", { exact: true })).toBeVisible();
     if (await page.getByRole("dialog").isVisible()) await page.keyboard.press("Escape");
@@ -132,7 +132,7 @@ for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as c
     const coverage = page.getByRole("region", { name: "Team topic coverage" });
     await expect(coverage).toContainText("no eligible shared records discovered");
     await expect(coverage.getByRole("progressbar")).toHaveCount(0);
-    await page.getByRole("tab", { name: "Drafts", exact: true }).click();
+    await page.getByRole("tab", { name: "Edit", exact: true }).click();
     await expect(page.getByLabel("Audit reason")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("knowledge-topic.png"), fullPage: true });
     await page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -153,64 +153,73 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as c
     const records = [{ id: "people", version: 1, kind: "topic", current: true, definition: { key: "people", label: "People", description: "People vocabulary" } }, { id: "researchers", version: 1, kind: "topic", current: true, definition: { key: "researchers", label: "Researchers", description: "Researcher vocabulary", parent_id: "people" } }];
     const publication = { id: "publication-long", revision: 1, origin: "manager", reason, records: [], record_views: records };
     const otherPublication = { ...publication, id: "publication-other", revision: 2, reason: "Another reviewed publication" };
-    let draft: TopicDraft | null = null;
+    const draft: TopicDraft = { id: "draft-long", version: 1, state: "open", base_revision: 1,
+      reason, updated_at: "2026-10-18T00:00:00Z", edits: [{ action: "define", kind: "topic", expected_version: 0,
+        definition: { key: "previous", label: "Vocabulary ".padEnd(128, "y"), description: "Previous correction", parent_id: "people" } }] };
+    const saved: SaveTopicEdits[] = [];
     await page.route("**/ui/api/topics/**", async (route) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.endsWith("/drafts")) {
-        draft = { ...request.postDataJSON(), id: "draft-long", version: 1, state: "open", base_revision: 1, updated_at: "2026-10-18T00:00:00Z" };
-        await route.fulfill({ json: { data: draft } });
+      if (request.method() === "POST" && path.endsWith("/edits")) {
+        saved.push(request.postDataJSON() as SaveTopicEdits);
+        await route.fulfill({ json: { data: publication } });
         return;
       }
-      if (request.method() === "POST" && path.endsWith("/discard")) {
-        draft = { ...draft!, version: 2, state: "discarded" };
-        await route.fulfill({ json: { data: draft } });
+      if (request.method() !== "GET") {
+        await route.fulfill({ status: 410, json: { message: "Legacy topic mutations are retired" } });
         return;
       }
       const data = path.endsWith("/status") ? { observed_at: "2026-10-18T12:00:00Z", revision: 1, coverage_complete: true, discovery_complete: true, pending_markers: 0, counts: { eligible: 0, organized: 0, pending: 0, ambiguous: 0, failed: 0 } }
         : path.endsWith("/publications/publication-long") ? publication
           : path.endsWith("/publications/publication-other") ? otherPublication
-          : { records, sources: [], drafts: draft ? [draft] : [], publications: [publication, otherPublication] };
+          : { records, sources: [], drafts: [draft], publications: [publication, otherPublication] };
       await route.fulfill({ json: { data } });
     });
     await openUserPortal(page, "dm_manager");
     await navigate(page, "Topics");
-    await page.getByRole("tab", { name: "Drafts", exact: true }).click();
+    await page.getByRole("tab", { name: "Edit", exact: true }).click();
     await page.getByLabel("Definition key").fill("browser-long");
-    await page.getByLabel("Definition label").fill("Vocabulary ".padEnd(256, "y"));
+    await page.getByLabel("Definition label").fill("Vocabulary ".padEnd(128, "y"));
     await page.getByLabel("Definition description").fill("Review a saved correction on a narrow screen.");
     await page.getByLabel("Definition parent").fill("people");
     await page.getByLabel("Audit reason").fill(reason);
-    await page.getByRole("button", { name: "Add topic to draft" }).click();
-    await page.getByRole("button", { name: "Save draft", exact: true }).click();
-    await expect(page.getByRole("status")).toContainText("Draft saved");
-    await page.screenshot({ path: testInfo.outputPath("topic-semantic-draft.png"), fullPage: true });
-    await expectPageContained(page);
-    await expect(page.getByRole("button", { name: `${reason} · open · revision 1`, exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Discard draft", exact: true }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(page.getByRole("alertdialog")).toBeHidden();
-    await expect(page.getByRole("button", { name: "Discard draft", exact: true })).toBeEnabled();
-    await page.getByRole("button", { name: "Discard draft", exact: true }).click();
-    await confirmAction(page, "Discard draft");
-    await expect(page.getByRole("status")).toContainText("Draft discarded");
+    await page.getByRole("button", { name: "Add topic change" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("Topic changes saved.");
+    expect(saved).toHaveLength(1);
+    expect(saved[0].operation_key).toMatch(/^topics-/);
+    expect(saved[0].reason).toBe(reason);
+    expect(saved[0].edits).toEqual([{ action: "define", kind: "topic", expected_version: 0,
+      definition: { key: "browser-long", label: "Vocabulary ".padEnd(128, "y"),
+        description: "Review a saved correction on a narrow screen.", aliases: [], parent_id: "people" } }]);
+    await page.screenshot({ path: testInfo.outputPath("topic-semantic-save.png"), fullPage: true });
     await expectPageContained(page);
     await page.getByRole("tab", { name: "History", exact: true }).click();
+    const previous = page.getByRole("region", { name: "Previous drafts" });
+    await previous.locator("summary").filter({ hasText: reason }).click();
+    await expect(previous).toContainText("Previous correction");
+    await expect(previous).toContainText("Parent: People (people)");
+    await expect(previous.getByRole("button")).toHaveCount(0);
     await expectPageContained(page);
     await page.getByRole("button", { name: `Revision 1 · manager · ${reason}`, exact: true }).click();
     await expect(page.getByRole("heading", { name: "Publication revision 1", exact: true })).toBeVisible();
     await expect(page.locator('[aria-label="Publication detail"]')).toContainText("Parent: People (people)");
     await page.screenshot({ path: testInfo.outputPath("topic-semantic-history.png"), fullPage: true });
-    await page.getByLabel("Rollback reason", { exact: true }).fill("Keep this unsaved reason");
     const other = page.getByRole("button", { name: "Revision 2 · manager · Another reviewed publication", exact: true });
     await other.click();
-    await confirmAction(page, "Cancel");
-    await expect(page.getByRole("heading", { name: "Publication revision 1", exact: true })).toBeVisible();
-    await expect(page.getByLabel("Rollback reason", { exact: true })).toHaveValue("Keep this unsaved reason");
-    await other.click();
-    await confirmAction(page, "Discard reason");
     await expect(page.getByRole("heading", { name: "Publication revision 2", exact: true })).toBeVisible();
-    await expect(page.getByLabel("Rollback reason", { exact: true })).toHaveValue("");
+    await expect(page.getByLabel("Rollback reason", { exact: true })).toHaveCount(0);
+    await page.getByRole("tab", { name: "Edit", exact: true }).click();
+    await page.getByLabel("Audit reason", { exact: true }).fill("Keep this unsaved reason");
+    await navigate(page, "My credentials");
+    await confirmAction(page, "Cancel");
+    await expect(page.getByLabel("Audit reason", { exact: true })).toHaveValue("Keep this unsaved reason");
+    await navigate(page, "My credentials");
+    await confirmAction(page, "Discard changes");
+    await expect(page.getByRole("heading", { name: "My credentials", exact: true })).toBeVisible();
+    await navigate(page, "Topics");
+    await page.getByRole("tab", { name: "Edit", exact: true }).click();
+    await expect(page.getByLabel("Audit reason", { exact: true })).toHaveValue("");
     await expectPageContained(page);
     expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
   });
@@ -332,7 +341,8 @@ test("SSO member can create and operate on a selected second credential", async 
   expect(calls.rotatePaths).toEqual([`/ui/api/sso/credentials/${secondCredentialID}/rotate`]);
 
   await page.getByRole("button", { name: /Revoke key/i }).click();
-  await confirmAction(page, "Revoke key");
+  await expect(page.getByRole("alertdialog")).toContainText("permanent erasure of only this key’s private memory");
+  await confirmAction(page, "Revoke key and erase memory");
   await expect(page.getByRole("button", { name: /Profile key/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Second key/ })).toBeHidden();
   expect(calls.revokePaths).toEqual([`/ui/api/sso/credentials/${secondCredentialID}`]);

@@ -127,7 +127,11 @@ async function runCases(args) {
       let compose = originalCompose.replace("  redis:\n    image: alpine:3.24", `  redis:\n    image: ${reference}`);
       assert.notEqual(compose, originalCompose);
       compose = compose.replace("  prometheus:\n", `  local-built-helper:\n    image: ${builtImage}\n    command: ["sh", "-c", "sleep infinity"]\n    networks: [ci]\n    labels: *ci_labels\n  prometheus:\n`);
-      if (mode === "partial") compose = compose.replace('  server:\n    image: alpine:3.24\n    command: ["sh","-c","while :; do sleep 3600; done"]', '  server:\n    image: alpine:3.24\n    command: ["sh","-c","exit 1"]');
+      if (mode === "partial") {
+        const failedServer = compose.replace(/(  server:\n    image: [^\n]+\n)    command: \["sh","-c","while :; do sleep 3600; done"\]/, '$1    command: ["sh","-c","exit 1"]');
+        assert.notEqual(failedServer, compose, "partial-start fixture must replace the server command");
+        compose = failedServer;
+      }
       await writeFile(composePath, compose, { mode: 0o600 });
       await setStatus(mode === "denied" ? 401 : ["recover", "exhaust"].includes(mode) ? 500 : 200);
       let recovered = false, signalled = false;

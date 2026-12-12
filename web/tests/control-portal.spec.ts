@@ -548,6 +548,9 @@ test("team delete flow", async ({ page }) => {
 });
 
 test("auth token failure", async ({ page }) => {
+  await page.route("**/control/auth/session", async (route) => {
+    await route.fulfill({ status: 401, json: { message: "invalid token" } });
+  });
   await page.route("**/control/api/session", async (route) => {
     await route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "invalid token" }) });
   });
@@ -717,6 +720,23 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
   let teams = [...state.teams];
   let keys = [...state.keys];
   let bans = [...(state.bans ?? [])];
+  let authenticated = false;
+  await page.route("**/control/auth/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/control/auth/providers") return route.fulfill({ json: { data: [] } });
+    if (path === "/control/auth/session" && route.request().method() === "POST") {
+      if (route.request().headers()["x-control-portal-token"] !== "secret") {
+        return route.fulfill({ status: 401, json: { message: "invalid token" } });
+      }
+      authenticated = true;
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/control/auth/logout" && route.request().method() === "POST") {
+      authenticated = false;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 404, json: { message: "Not Found" } });
+  });
   const topicPolicy = { enabled: true, cadence_hours: 12 as const, start_time_local: "03:00", timezone: "UTC", model: "maintenance-model", max_concurrency: 1, context_window_tokens: 300000, settings_version: "1" };
   let topicConfig: TopicMaintenanceConfig = {
     update_time: "2026-10-18T12:00:00Z", effective: topicPolicy,
@@ -755,11 +775,10 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
     if (url.includes("/topic-maintenance/runs?")) return route.fulfill({ json: { data: { runs: [] } } });
 
     if (url.endsWith("/session")) {
-      const authorization = route.request().headers().authorization ?? "";
-      if (authorization !== "Bearer secret") {
+      if (!authenticated) {
         return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "missing token" }) });
       }
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { authenticated: true } }) });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { authenticated: true, auth_method: "token" } }) });
     }
     if (url.includes("/telemetry") && method === "GET") {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: telemetry }) });

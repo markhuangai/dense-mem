@@ -53,7 +53,8 @@ LABEL org.opencontainers.image.title="Dense-Mem Demo" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
-      org.opencontainers.image.created="${IMAGE_CREATED}"
+      org.opencontainers.image.created="${IMAGE_CREATED}" \
+      org.opencontainers.image.variant="demo"
 
 RUN apk add --no-cache ca-certificates tzdata wget && \
     addgroup -S densemem && \

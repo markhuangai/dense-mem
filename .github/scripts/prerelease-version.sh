@@ -108,6 +108,7 @@ release_path_is_ignored() {
 
 resolve_should_release() {
 	local target="${1:-}"
+	local published_baseline="${2:-}"
 	local parent
 	local baseline
 	local path
@@ -115,7 +116,7 @@ resolve_should_release() {
 	[[ "${target}" =~ ^[0-9a-f]{40}$ ]] || fail "target must be a 40-character commit SHA"
 	git rev-parse --verify "${target}^{commit}" >/dev/null 2>&1 || fail "target commit does not exist: ${target}"
 
-	if commit_has_version_tag "${target}"; then
+	if [[ -z "${published_baseline}" ]] && commit_has_version_tag "${target}"; then
 		printf 'true\n'
 		return
 	fi
@@ -124,7 +125,11 @@ resolve_should_release() {
 		printf 'true\n'
 		return
 	fi
-	if ! baseline="$(nearest_version_commit "${parent}")"; then
+	if [[ -n "${published_baseline}" ]]; then
+		[[ "${published_baseline}" =~ ^[0-9a-f]{40}$ ]] || fail "invalid published baseline"
+		git merge-base --is-ancestor "${published_baseline}" "${target}" || fail "published baseline is outside candidate ancestry"
+		baseline="${published_baseline}"
+	elif ! baseline="$(nearest_version_commit "${parent}")"; then
 		printf 'true\n'
 		return
 	fi
@@ -208,7 +213,7 @@ usage() {
 	printf '%s\n' \
 		"usage:" \
 		"  $0 next" \
-		"  $0 should-release TARGET_SHA" \
+		"  $0 should-release TARGET_SHA [PUBLISHED_BASELINE_SHA]" \
 		"  $0 start RELEASE_BASE TARGET_SHA" >&2
 	exit 2
 }
@@ -219,8 +224,8 @@ next)
 	resolve_next
 	;;
 should-release)
-	[[ "$#" -eq 2 ]] || usage
-	resolve_should_release "$2"
+	[[ "$#" -eq 2 || "$#" -eq 3 ]] || usage
+	resolve_should_release "$2" "${3:-}"
 	;;
 start)
 	[[ "$#" -eq 3 ]] || usage

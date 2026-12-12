@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import events from "../../.github/scripts/workflow-events.cjs";
 import policy from "../../.github/scripts/image-release-policy.cjs";
 import { actionStep, parseWorkflow } from "./workflow_helpers.mjs";
 
@@ -252,7 +253,7 @@ test("repository CI aggregate rejects absent and non-successful mandatory jobs",
 });
 
 function workflowJob(workflow, name) {
-  const job = workflow.split(`  ${name}:\n`)[1]?.split(/^  [a-z][a-z-]+:/m)[0];
+  const job = workflow.split(`  ${name}:\n`)[1]?.split(/^  [a-z][a-z0-9-]+:/m)[0];
   assert.ok(job, `${name} job must exist`);
   return job;
 }
@@ -264,17 +265,18 @@ function workflowValue(block, name, context) {
 }
 
 function evaluateExpression(expression, context) {
-  const javascript = expression.replace(/inputs\.([a-z][a-z-]*)/g, 'inputs["$1"]');
+  const javascript = expression.replace(/inputs\.([a-z][a-z0-9_-]*)/g, 'inputs["$1"]');
   return new Function(...Object.keys(context), `return (${javascript});`)(...Object.values(context));
 }
 
 function workflowScript(workflow, name) {
-  const step = workflow.split(`      - name: ${name}\n`)[1]?.split(/^      - |^  [a-z][a-z-]+:/m)[0];
+  const step = workflow.split(`      - name: ${name}\n`)[1]?.split(/^      - |^  [a-z][a-z0-9-]+:/m)[0];
   const script = step?.split("          script: |\n")[1]?.replace(/^            /gm, "");
   assert.ok(script, `${name} script must exist`);
   return new (Object.getPrototypeOf(async function () {}).constructor)("github", "context", "core", "process", "require", script);
 }
 
+const validationWorkflow = await readFile(new URL("../../.github/workflows/pr-validation.yml", import.meta.url), "utf8");
 const previewWorkflow = await readFile(new URL("../../.github/workflows/pr-test-image.yml", import.meta.url), "utf8");
 const ownerPull = { ...pull, user: { login: "Z-M-Huang" } };
 const forkPull = { ...pull, head: { ...pull.head, repo: { full_name: "contributor/dense-mem" } } };
@@ -284,14 +286,14 @@ function previewFixture({ current = ownerPull, action = "labeled", triggerHead =
   const writes = [], removedLabels = [], outputs = {};
   const env = { REVIEW_GATED_CI: gated, ACTOR_PERMISSION: "admin", AUTHOR_PERMISSION: "admin", PREVIEW_LABEL: "deploy-test-image",
     POLICY_STATUS_CONTEXT: "PR test image policy", E2E_STATUS_CONTEXT: "Production image E2E", CI_STATUS_CONTEXT: "Repository CI",
-    DEFERRED_VALIDATION_DESCRIPTION: deferredDescription };
+    DEFERRED_VALIDATION_DESCRIPTION: deferredDescription, GITHUB_RUN_NUMBER: "10" };
   const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, serverUrl: "https://github.com", runId: 10,
     payload: { action, label: { name: "deploy-test-image" }, pull_request: { ...current, head: { ...current.head, sha: triggerHead } } } };
   const repos = {
     getBranch: async () => ({ data: { commit: { sha: pull.base.sha } } }),
     compareCommitsWithBasehead: async () => ({ data: { status: "ahead" } }),
     getCommit: async () => ({ data: { commit: { committer: { date: "2026-09-16T00:00:00Z" } } } }),
-    createCommitStatus: async (status) => { writes.push(status); },
+    createCommitStatus: async (status) => { writes.push(status); statuses.push({ ...status, id: statuses.length + 1, creator: { login: "github-actions[bot]" } }); },
     listCommitStatusesForRef: "statuses",
   };
   if (failAt) repos[failAt] = async () => { throw new Error(`failed ${failAt}`); };
@@ -304,7 +306,7 @@ function previewFixture({ current = ownerPull, action = "labeled", triggerHead =
   } };
   const core = { info() {}, setOutput: (name, value) => { outputs[name] = value; } };
   const run = (name, extraEnv = {}) => workflowScript(previewWorkflow, name)(github, context, core, { env: { ...env, ...extraEnv } },
-    (path) => { assert.equal(path, "./.github/scripts/image-release-policy.cjs"); return policy; });
+    (path) => path.endsWith("workflow-events.cjs") ? events : policy);
   return { run, writes, removedLabels, outputs, context };
 }
 
@@ -324,27 +326,27 @@ test("controller failure reports deferred CI without replacing another author's 
         needs: { resolve: { outputs: { report_ci: report } } },
       });
       await fixture.run("Publish controller failure", { REPORT_CI: reportEnv });
-      assert.deepEqual(fixture.writes.map((status) => status.context), [
+      assert.deepEqual(fixture.writes.filter(status => status.state === "failure").map((status) => status.context), [
         "PR test image policy", "Production image E2E", ...(deferred ? ["Repository CI"] : []),
       ]);
-      assert.ok(fixture.writes.every((status) => status.sha === head && status.state === "failure"));
+      assert.ok(fixture.writes.filter(status => status.state === "failure").every((status) => status.sha === head));
     }
   }
 });
 
 test("both repository CI publishers require success and the reusable passed receipt on the expected head", async () => {
   const ciWorkflow = await readFile(new URL("../../.github/workflows/ci-pr.yml", import.meta.url), "utf8");
-  for (const [workflow, job] of [[ciWorkflow, "report"], [previewWorkflow, "report-ci"]]) {
+  for (const [workflow, job] of [[ciWorkflow, "report"], [validationWorkflow, "report-ci"]]) {
     const reporter = workflowJob(workflow, job);
     const run = workflowScript(reporter, "Publish repository CI result");
     for (const result of ["success", "failure", "skipped", "cancelled", ""]) {
       for (const passed of ["true", "false", ""]) {
-        const values = { needs: { resolve: { outputs: { head_sha: head } }, ci: { result, outputs: { passed } } } };
+        const values = { inputs: { head_sha: head }, needs: { resolve: { outputs: { head_sha: head } }, ci: { result, outputs: { passed } } } };
         const env = { CI_STATUS_CONTEXT: "Repository CI" };
         for (const name of ["EXPECTED_HEAD", "CI_RESULT", "CI_PASSED"]) env[name] = workflowValue(reporter, name, values);
         const writes = [];
-        await run({ rest: { repos: { createCommitStatus: async (status) => { writes.push(status); } } } },
-          { repo: { owner: "markhuangai", repo: "dense-mem" }, runId: 10, serverUrl: "https://github.com" }, {}, { env });
+        await run(ownedGithub(writes),
+          { repo: { owner: "markhuangai", repo: "dense-mem" }, runId: 10, serverUrl: "https://github.com" }, {}, { env }, () => policy);
         assert.equal(writes.length, 1);
         assert.equal(writes[0].sha, head);
         assert.equal(writes[0].context, "Repository CI");
@@ -385,16 +387,16 @@ test("deferred placeholders preserve the latest started and terminal validation 
 
 test("approved owner and fork CI handoffs preserve the resolved source through every shared checkout", async () => {
   const shared = parseWorkflow(await readFile(new URL("../../.github/workflows/ci-shared.yml", import.meta.url), "utf8"));
-  const caller = workflowJob(previewWorkflow, "ci");
+  const caller = workflowJob(validationWorkflow, "ci");
   const condition = caller.match(/^    if: (.+)$/m)[1];
-  const shouldRun = new Function("needs", `return (${condition});`);
+  const shouldRun = new Function("inputs", `return (${condition});`);
   for (const current of [ownerPull, forkPull, pull]) {
     const fixture = previewFixture({ current });
     await fixture.run("Resolve current pull request state");
     const needs = { resolve: { outputs: fixture.outputs } };
-    assert.equal(shouldRun(needs), current !== pull);
+    assert.equal(shouldRun(fixture.outputs), current !== pull);
     const inputs = Object.fromEntries(["source-repository", "source-revision", "migration-base-ref"]
-      .map((name) => [name, workflowValue(caller, name, { needs })]));
+      .map((name) => [name, workflowValue(caller, name, { needs, inputs: fixture.outputs })]));
     assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": pull.base.sha });
     for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python"]) {
       const checkout = actionStep(shared.jobs[name], "actions/checkout");
@@ -405,7 +407,7 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
     }
     const stale = previewFixture({ current, triggerHead: "f".repeat(40) });
     await stale.run("Resolve current pull request state");
-    assert.equal(shouldRun({ resolve: { outputs: stale.outputs } }), false);
+    assert.equal(shouldRun(stale.outputs), false);
     assert.deepEqual(stale.writes, []);
     assert.deepEqual(stale.removedLabels, []);
   }
@@ -414,22 +416,21 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
 });
 
 test("fork previews withhold the upstream Cloudflare token and require a verified contributor result", async () => {
-  const e2e = workflowJob(previewWorkflow, "production-e2e");
+  const e2e = workflowJob(validationWorkflow, "production-e2e");
   const condition = e2e.split("    if: >-\n")[1]?.split("    permissions:")[0]
     ?.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   assert.ok(condition);
-  const shouldRun = new Function("needs", "github", `return (${condition});`);
+  const shouldRun = new Function("needs", "github", "inputs", `return (${condition});`);
   const needs = {
     resolve: { outputs: { should_build: "true", head_repository: repository } },
     build: { result: "success" }, publish: { result: "success" },
   };
-  assert.equal(shouldRun(needs, { repository }), true);
-  assert.equal(shouldRun({ ...needs, resolve: { outputs: { ...needs.resolve.outputs,
-    head_repository: "contributor/dense-mem" } } }, { repository }), false);
+  assert.equal(shouldRun({ ...needs, admit: { result: "success" } }, { repository }, { head_repository: repository }), true);
+  assert.equal(shouldRun({ ...needs, admit: { result: "success" } }, { repository }, { head_repository: "contributor/dense-mem" }), false);
 
   const report = workflowScript(previewWorkflow, "Publish production E2E result");
   const writes = [];
-  const github = { rest: { repos: { createCommitStatus: async (status) => { writes.push(status); } } } };
+  const github = ownedGithub(writes);
   const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, serverUrl: "https://github.com", runId: 10 };
   for (const [source, e2eResult, forkResult, expected] of [
     [repository, "success", "failure", "success"],
@@ -438,9 +439,9 @@ test("fork previews withhold the upstream Cloudflare token and require a verifie
     ["contributor/dense-mem", "success", "failure", "failure"],
     ["contributor/dense-mem", "skipped", "success", "success"],
   ]) {
-    const env = { BUILD_RESULT: "success", PUBLISH_RESULT: "success", E2E_RESULT: e2eResult, FORK_E2E_RESULT: forkResult,
+    const env = { IMAGE_PUBLISHED: "true", E2E_PASSED: String(e2eResult === "success"), FORK_E2E_RESULT: forkResult,
       EXPECTED_HEAD: head, SOURCE_REPOSITORY: source, E2E_STATUS_CONTEXT: "Production image E2E" };
-    await report(github, context, {}, { env });
+    await report(github, context, {}, { env }, () => policy);
     const status = writes.at(-1);
     assert.equal(status.state, expected);
     assert.equal(status.sha, head);
@@ -450,4 +451,26 @@ test("fork previews withhold the upstream Cloudflare token and require a verifie
     }
   }
   assert.equal(writes.length, 5);
+});
+
+function ownedGithub(writes) {
+  return { rest: { repos: { listCommitStatusesForRef: 'statuses', createCommitStatus: async status => { writes.push(status); } } },
+    paginate: async () => ['Repository CI', 'PR test image policy', 'Production image E2E'].map(context => ({
+      id: 1, context, state: 'pending', creator: { login: 'github-actions[bot]' },
+      target_url: `https://github.com/${repository}/actions/runs/10`,
+    })) };
+}
+
+test('incomplete queued validation closes only its owned pending contexts', async () => {
+  const step = workflowScript(previewWorkflow, 'Report incomplete validation');
+  const writes = [];
+  const context = { repo: { owner: 'markhuangai', repo: 'dense-mem' }, serverUrl: 'https://github.com', runId: 10 };
+  const github = ownedGithub(writes);
+  github.paginate = async () => [
+    { id: 1, context: 'PR test image policy', state: 'pending', creator: { login: 'github-actions[bot]' }, target_url: `https://github.com/${repository}/actions/runs/10` },
+    { id: 2, context: 'Repository CI', state: 'success', creator: { login: 'github-actions[bot]' }, target_url: `https://github.com/${repository}/actions/runs/10` },
+  ];
+  await step(github, context, {}, { env: { EXPECTED_HEAD: head, REPORT_CI: 'true' } }, () => policy);
+  assert.deepEqual(writes.map(value => value.context), ['PR test image policy']);
+  assert.equal(writes[0].state, 'failure');
 });

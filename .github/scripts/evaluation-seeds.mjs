@@ -75,7 +75,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   const published = await get(`actions/runs/${receipt.status.runId}/attempts/${receipt.status.runAttempt}`);
   if (run.head_sha !== sourceRevision || published.head_sha !== sourceRevision || published.id !== run.id || published.run_attempt !== Number(receipt.status.runAttempt) || run.run_attempt < published.run_attempt || run.event !== "pull_request_target" || run.path !== ".github/workflows/pr-test-image.yml") throw new Error("Seed building requires a valid trusted publisher workflow receipt");
   const jobs = await seedGitHubPages(github, `${base}/actions/runs/${run.id}/attempts/${published.run_attempt}/jobs`, "jobs");
-  if (!jobs.some((job) => job.name === "Publish trusted preview" && job.conclusion === "success")) throw new Error("Seed building requires successful trusted preview publication");
+  if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) throw new Error("Seed building requires successful trusted preview publication");
   const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
   if (!released && (preview.trusted_revision !== main || pull.base.sha !== main)) throw new Error("Seed PR image must be validated against current main");

@@ -192,3 +192,22 @@ test("the trusted registry can grow without changing receipt policy and every ad
   }
   assert.throws(() => policy.successReceipt(approved, run, []), /unique trusted scenario names/);
 });
+
+test('fork approval accepts the exact queued publisher path with completed producer attempts', async () => {
+  const previewPolicy = await import('../../.github/scripts/image-release-policy.cjs');
+  const pull = { number: 42, state: 'open', draft: false, base: { ref: 'main', repo: { full_name: 'markhuangai/dense-mem' } },
+    head: { sha: approved.source_sha, repo: { full_name: approved.source_repository, private: false } } };
+  const target = 'https://github.com/markhuangai/dense-mem/actions/runs/100';
+  let publisherJobs = ['Publish trusted preview', 'Report preview attempt'].map(name => ({ name: 'Validate approved PR / ' + name,
+    status: 'completed', conclusion: 'success', run_attempt: 2 }));
+  const github = { rest: { pulls: { get: async () => ({ data: pull }) }, repos: { listCommitStatusesForRef: 'statuses' },
+    actions: { getWorkflowRun: async () => ({ data: { id: 100, event: 'pull_request_target', path: '.github/workflows/pr-test-image.yml', run_attempt: 2, display_title: 'PR test image: PR #42' } }) },
+    issues: { listComments: 'comments' } }, paginate: async endpoint => endpoint === 'statuses' ? [{ id: 1, context: 'PR test image policy', state: 'success',
+      creator: { login: 'github-actions[bot]' }, description: 'Published test-42 (run 100, attempt 2).', target_url: target, created_at: approved.approved_at }] : endpoint === 'comments' ? [{
+        user: { login: 'github-actions[bot]' }, body: previewPolicy.formatPreviewReceipt(approved, target),
+      }] : publisherJobs };
+  const result = await policy.approvedForkPreview({ github, pullNumber: 42, sourceSha: approved.source_sha, runId: 100, runAttempt: 2 });
+  assert.equal(result.source_sha, approved.source_sha);
+  publisherJobs.push({ ...publisherJobs[0], name: 'Publish trusted preview' });
+  await assert.rejects(policy.approvedForkPreview({ github, pullNumber: 42, sourceSha: approved.source_sha, runId: 100, runAttempt: 2 }), /trusted preview job/);
+});

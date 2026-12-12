@@ -15,6 +15,14 @@ export async function readWorkflow(name) {
   return parseWorkflow(await readFile(new URL("../../.github/workflows/" + name, import.meta.url), "utf8"));
 }
 
+export async function readPreviewWorkflow() {
+  const controller = await readWorkflow("pr-test-image.yml");
+  const validation = await readWorkflow("pr-validation.yml");
+  assert.equal(controller.jobs.validation.uses, "./.github/workflows/pr-validation.yml");
+  for (const name of Object.keys(validation.jobs)) assert.equal(controller.jobs[name], undefined);
+  return { ...controller, jobs: { ...controller.jobs, ...validation.jobs } };
+}
+
 export function workflowJob(workflow, name) {
   const job = workflow.jobs?.[name];
   assert.ok(job, `workflow job ${name} is missing`);

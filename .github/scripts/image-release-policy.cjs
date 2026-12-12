@@ -9,6 +9,74 @@ const TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const PREVIEW_TAG_PATTERN = /^test-[1-9][0-9]*$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
+function validationLane(runNumber) {
+  if (!/^[1-9][0-9]*$/.test(String(runNumber)) || !Number.isSafeInteger(Number(runNumber))) {
+    throw new Error("validation requires a trusted workflow run number");
+  }
+  return Number(runNumber) % 2;
+}
+
+function previewJobNames(name) {
+  return [name, `Validate approved PR / ${name}`];
+}
+
+function successfulPreviewJob(jobs, name, expectedAttempt) {
+  const matches = jobs.filter(job => previewJobNames(name).includes(job.name));
+  return matches.length === 1 && matches[0].status === "completed" && matches[0].conclusion === "success" &&
+    Number.isSafeInteger(matches[0].run_attempt) && matches[0].run_attempt > 0 &&
+    Number.isSafeInteger(Number(expectedAttempt)) && matches[0].run_attempt <= Number(expectedAttempt);
+}
+
+async function publishOwnedStatus({ github, context, status, pendingOnly = false }) {
+  const { owner, repo } = context.repo;
+  const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+    owner, repo, ref: status.sha, per_page: 100,
+  });
+  const latest = statuses.filter(value => value.context === status.context).sort((a, b) => b.id - a.id)[0];
+  const url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+  if (latest?.creator?.login !== "github-actions[bot]" || latest.target_url !== url ||
+      (pendingOnly && latest.state !== "pending")) return false;
+  await github.rest.repos.createCommitStatus({ owner, repo, ...status });
+  return true;
+}
+
+async function admitValidation({ github, context, core, head, repository, base, runCI, reviewGatedCI }) {
+  const { loggedGate } = require('./workflow-events.cjs');
+  const observed = { head_repository: repository, head, approved_base: base };
+  return loggedGate({ context, core, name: 'validation_admission', fields: observed, operation: async log => {
+    if (context.eventName !== 'pull_request_target' || !/^[0-9a-f]{40}$/.test(base)) throw new Error('validation requires the trusted PR controller');
+    const permissionFor = async username => {
+      try { return (await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username })).data.permission; }
+      catch (error) { if (error.status === 404) return 'none'; throw error; }
+    };
+    const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
+    if (run.path !== '.github/workflows/pr-test-image.yml' || run.event !== 'pull_request_target' ||
+        !Number.isFinite(Date.parse(run.created_at))) throw new Error('queued controller identity or creation time is unavailable');
+    observed.queue_ms = Math.max(0, Date.now() - Date.parse(run.created_at));
+    observed.lane = validationLane(context.runNumber ?? process.env.GITHUB_RUN_NUMBER);
+    const actorPermission = await permissionFor(context.actor);
+    const authorPermission = await permissionFor(context.payload.pull_request?.user?.login);
+    observed.actor_permission = actorPermission;
+    const decision = await resolvePreviewAttempt({ github, context, actorPermission, authorPermission, reviewGatedCI });
+    observed.current_head = decision.headSha || context.payload.pull_request?.head?.sha;
+    if (decision.mode !== 'attempt' || decision.headSha !== head || decision.headRepository !== repository ||
+        (reviewGatedCI && decision.runCI !== runCI)) throw new Error('queued approval no longer matches the PR');
+    const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
+    observed.current_main = main.commit.sha;
+    const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${main.commit.sha}...${head}` });
+    if (!compareContainsMain(comparison.status)) throw new Error('update the queued PR with current main');
+    const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, { ...context.repo, ref: head, per_page: 100 });
+    const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+    for (const name of [POLICY_STATUS_CONTEXT, 'Production image E2E', ...(runCI ? ['Repository CI'] : [])]) {
+      const latest = statuses.filter(status => status.context === name).sort((a, b) => b.id - a.id)[0];
+      if (latest?.creator?.login !== 'github-actions[bot]' || latest.target_url !== url) throw new Error(`queued request no longer owns ${name}`);
+      await publishOwnedStatus({ github, context, status: { sha: head, context: name, state: 'pending',
+        description: 'Approved full validation is running.', target_url: url } });
+    }
+    log('validation_admitted', { ...observed, reason: 'approved_current_head', outcome: 'running' });
+  } });
+}
+
 function isPreviewTag(tag) {
   return typeof tag === "string" && PREVIEW_TAG_PATTERN.test(tag);
 }
@@ -548,6 +616,11 @@ async function resolveRcPreview({ github, context, mainCommit }) {
 }
 
 module.exports = {
+	validationLane,
+	previewJobNames,
+	successfulPreviewJob,
+	publishOwnedStatus,
+	admitValidation,
 	formatPreviewReceipt,
 	selectPreviewReceipt,
   POLICY_STATUS_CONTEXT,

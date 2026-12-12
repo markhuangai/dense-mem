@@ -2,6 +2,9 @@ name: Production image E2E
 
 on:
   workflow_call:
+    outputs:
+      candidate:
+        value: ${{ jobs.report.outputs.candidate }}
     inputs:
       image:
         description: Immutable production image reference pinned by digest
@@ -12,6 +15,11 @@ on:
         type: string
       source_revision:
         required: true
+        type: string
+      candidate:
+        description: Verified same-run automatic prerelease artifact receipt
+        required: false
+        default: ""
         type: string
       cloudflare_account_id:
         required: true
@@ -95,6 +103,7 @@ jobs:
       source_repository: ${{ steps.resolve.outputs.source_repository }}
       source_revision: ${{ steps.resolve.outputs.source_revision }}
       scenario_matrix: ${{ steps.matrix.outputs.scenario_matrix }}
+      candidate: ${{ steps.resolve.outputs.candidate }}
       migration_base_ref: ${{ steps.resolve.outputs.migration_base_ref }}
     steps:
       - name: Checkout trusted policy and registry
@@ -103,7 +112,7 @@ jobs:
           clean: true
           fetch-depth: 1
           persist-credentials: false
-          ref: main
+          ref: ${{ github.workflow_sha }}
           path: .ci-policy
           sparse-checkout: |
             .github/scripts
@@ -114,6 +123,7 @@ jobs:
         id: resolve
         uses: actions/github-script@v9
         env:
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
           INPUT_IMAGE: ${{ inputs.image }}
           INPUT_REPOSITORY: ${{ inputs.source_repository }}
           INPUT_REVISION: ${{ inputs.source_revision }}
@@ -122,94 +132,105 @@ jobs:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
-            const policy = require("./.ci-policy/.github/scripts/image-release-policy.cjs");
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const fullName = `${owner}/${repo}`;
-            let image = process.env.INPUT_IMAGE;
-            let sourceRepository = process.env.INPUT_REPOSITORY;
-            let sourceRevision = process.env.INPUT_REVISION;
+            const { loggedGate } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'production_authorization', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+              const policy = require("./.ci-policy/.github/scripts/image-release-policy.cjs");
+              const owner = context.repo.owner;
+              const repo = context.repo.repo;
+              const fullName = `${owner}/${repo}`;
+              let image = process.env.INPUT_IMAGE;
+              let sourceRepository = process.env.INPUT_REPOSITORY;
+              let sourceRevision = process.env.INPUT_REVISION;
+              if (process.env.INPUT_CANDIDATE && context.eventName !== 'workflow_run') throw new Error('candidate artifacts require the automatic release caller');
 
-            if (context.eventName === "workflow_dispatch") {
-              const number = Number(process.env.INPUT_PR_NUMBER);
-              if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
-              const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
-                owner, repo, username: context.actor,
-              });
-              if (permission.permission !== "admin") throw new Error("manual E2E trials require a repository admin");
-              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-              if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
-                  pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
-                  pull.head.repo.full_name.toLowerCase() !== fullName.toLowerCase() ||
-                  context.ref !== `refs/heads/${pull.head.ref}` || context.sha !== pull.head.sha) {
-                throw new Error("manual trial must target the actor's own current same-repository PR head");
-              }
-              const evaluation = process.env.INPUT_EVALUATION || "none";
-              if (!["none", "fixtures", "live"].includes(evaluation)) throw new Error("invalid evaluation mode");
-              if (evaluation !== "none") {
-                if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
-                const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
-                if (triggeringPermission.permission !== "admin") throw new Error("evaluation requires initiating and triggering admins");
-              }
-              core.setOutput("migration_base_ref", pull.base.sha);
-              const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-                owner, repo, ref: pull.head.sha, per_page: 100,
-              });
-              const receipt = policy.parseSuccessfulPolicyStatus({
-                statuses, pullNumber: number, serverUrl: context.serverUrl, repository: fullName,
-              });
-              if (!receipt.status) throw new Error(receipt.reason);
-              const { data: workflowRun } = await github.rest.actions.getWorkflowRun({
-                owner, repo, run_id: Number(receipt.status.runId),
-              });
-              const { data: publishedRun } = await github.rest.actions.getWorkflowRunAttempt({
-                owner, repo, run_id: Number(receipt.status.runId), attempt_number: Number(receipt.status.runAttempt),
-              });
-              if (workflowRun.id !== Number(receipt.status.runId) ||
-                  publishedRun.id !== workflowRun.id || publishedRun.run_attempt !== Number(receipt.status.runAttempt) ||
-                  workflowRun.run_attempt < publishedRun.run_attempt ||
-                  workflowRun.event !== "pull_request_target" ||
-                  workflowRun.path !== ".github/workflows/pr-test-image.yml" ||
-                  workflowRun.display_title !== `PR test image: PR #${pull.number}`) {
-                throw new Error("the trusted preview workflow receipt is invalid");
-              }
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-                owner, repo, run_id: publishedRun.id, attempt_number: publishedRun.run_attempt, per_page: 100,
-              });
-              if (!jobs.some((job) => job.name === "Publish trusted preview" && job.conclusion === "success")) {
-                throw new Error("the trusted preview publish job did not pass");
-              }
-              const comments = await github.paginate(github.rest.issues.listComments, {
-                owner, repo, issue_number: number, per_page: 100,
-              });
-              if (evaluation !== "none") {
-                const full = statuses.find((status) => status.context === "Production image E2E");
-                if (!full || full.state !== "success" || full.creator?.login !== "github-actions[bot]" ||
-                    workflowRun.conclusion !== "success" ||
-                    full.target_url !== `${context.serverUrl}/${fullName}/actions/runs/${workflowRun.id}`) {
-                  throw new Error("evaluation requires the successful current-head production-image receipt");
+              if (context.eventName === "workflow_run") {
+                const history = require('./.ci-policy/.github/scripts/prerelease-history.cjs');
+                const candidate = await history.authorizeCandidate({ github, context, raw: process.env.INPUT_CANDIDATE });
+                if (sourceRevision !== candidate.source || sourceRepository !== fullName ||
+                    image !== `ghcr.io/${fullName.toLowerCase()}:${candidate.tag}@${candidate.digest}`) {
+                  throw new Error('release candidate source or image does not match its receipt');
+                }
+                core.setOutput('candidate', JSON.stringify(candidate));
+              } else if (context.eventName === "workflow_dispatch") {
+                const number = Number(process.env.INPUT_PR_NUMBER);
+                if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
+                const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner, repo, username: context.actor,
+                });
+                if (permission.permission !== "admin") throw new Error("manual E2E trials require a repository admin");
+                const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+                if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
+                    pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
+                    pull.head.repo.full_name.toLowerCase() !== fullName.toLowerCase() ||
+                    context.ref !== `refs/heads/${pull.head.ref}` || context.sha !== pull.head.sha) {
+                  throw new Error("manual trial must target the actor's own current same-repository PR head");
+                }
+                const evaluation = process.env.INPUT_EVALUATION || "none";
+                if (!["none", "fixtures", "live"].includes(evaluation)) throw new Error("invalid evaluation mode");
+                if (evaluation !== "none") {
+                  if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
+                  const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
+                  if (triggeringPermission.permission !== "admin") throw new Error("evaluation requires initiating and triggering admins");
+                }
+                core.setOutput("migration_base_ref", pull.base.sha);
+                const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+                  owner, repo, ref: pull.head.sha, per_page: 100,
+                });
+                const receipt = policy.parseSuccessfulPolicyStatus({
+                  statuses, pullNumber: number, serverUrl: context.serverUrl, repository: fullName,
+                });
+                if (!receipt.status) throw new Error(receipt.reason);
+                const { data: workflowRun } = await github.rest.actions.getWorkflowRun({
+                  owner, repo, run_id: Number(receipt.status.runId),
+                });
+                const { data: publishedRun } = await github.rest.actions.getWorkflowRunAttempt({
+                  owner, repo, run_id: Number(receipt.status.runId), attempt_number: Number(receipt.status.runAttempt),
+                });
+                if (workflowRun.id !== Number(receipt.status.runId) ||
+                    publishedRun.id !== workflowRun.id || publishedRun.run_attempt !== Number(receipt.status.runAttempt) ||
+                    workflowRun.run_attempt < publishedRun.run_attempt ||
+                    workflowRun.event !== "pull_request_target" ||
+                    workflowRun.path !== ".github/workflows/pr-test-image.yml" ||
+                    workflowRun.display_title !== `PR test image: PR #${pull.number}`) {
+                  throw new Error("the trusted preview workflow receipt is invalid");
+                }
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                  owner, repo, run_id: publishedRun.id, attempt_number: publishedRun.run_attempt, per_page: 100,
+                });
+                if (!policy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
+                  throw new Error("the trusted preview publish job did not pass");
+                }
+                const comments = await github.paginate(github.rest.issues.listComments, {
+                  owner, repo, issue_number: number, per_page: 100,
+                });
+                if (evaluation !== "none") {
+                  const full = statuses.find((status) => status.context === "Production image E2E");
+                  if (!full || full.state !== "success" || full.creator?.login !== "github-actions[bot]" ||
+                      workflowRun.conclusion !== "success" ||
+                      full.target_url !== `${context.serverUrl}/${fullName}/actions/runs/${workflowRun.id}`) {
+                    throw new Error("evaluation requires the successful current-head production-image receipt");
+                  }
+                }
+                const imageReceipt = policy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository: fullName });
+                image = imageReceipt.image;
+                sourceRepository = pull.head.repo.full_name;
+                sourceRevision = pull.head.sha;
+              } else {
+                const number = context.payload.pull_request?.number;
+                if (!Number.isSafeInteger(number)) throw new Error("workflow call requires a pull request");
+                const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+                if (pull.state !== "open" || pull.base.ref !== "main" ||
+                    pull.head.repo.full_name !== sourceRepository || pull.head.sha !== sourceRevision) {
+                  throw new Error("the supplied source is not the current PR head");
                 }
               }
-              const imageReceipt = policy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository: fullName });
-              image = imageReceipt.image;
-              sourceRepository = pull.head.repo.full_name;
-              sourceRevision = pull.head.sha;
-            } else {
-              const number = context.payload.pull_request?.number;
-              if (!Number.isSafeInteger(number)) throw new Error("workflow call requires a pull request");
-              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-              if (pull.state !== "open" || pull.base.ref !== "main" ||
-                  pull.head.repo.full_name !== sourceRepository || pull.head.sha !== sourceRevision) {
-                throw new Error("the supplied source is not the current PR head");
-              }
-            }
-            if (!/^[0-9a-f]{40}$/.test(sourceRevision)) throw new Error("invalid source revision");
-            const imageDecision = policy.validatePinnedProductionImageReference(image, fullName);
-            if (!imageDecision.valid) throw new Error(imageDecision.reason);
-            core.setOutput("image", image);
-            core.setOutput("source_repository", sourceRepository);
-            core.setOutput("source_revision", sourceRevision);
-
+              if (!/^[0-9a-f]{40}$/.test(sourceRevision)) throw new Error("invalid source revision");
+              const imageDecision = policy.validatePinnedProductionImageReference(image, fullName);
+              if (!imageDecision.valid) throw new Error(imageDecision.reason);
+              core.setOutput("image", image);
+              core.setOutput("source_repository", sourceRepository);
+              core.setOutput("source_revision", sourceRevision);
+            } });
       - name: Checkout exact tested scenario registry
         uses: actions/checkout@v7
         with:
@@ -263,6 +284,7 @@ jobs:
     timeout-minutes: 30
     env:
       DENSE_MEM_CI_REPOSITORY: ${{ github.repository }}
+      DENSE_MEM_CI_RELEASE_VALIDATION: ${{ github.event_name == 'workflow_run' && inputs.candidate != '' }}
     steps:
       - &checkout-source
         name: Checkout exact pull request source
@@ -342,6 +364,7 @@ jobs:
       matrix: ${{ fromJSON(needs.authorize.outputs.scenario_matrix) }}
     uses: ./.github/workflows/production-e2e-scenario.yml
     with:
+      candidate: ${{ needs.authorize.outputs.candidate }}
       image: ${{ needs.authorize.outputs.image }}
       source_repository: ${{ needs.authorize.outputs.source_repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
@@ -387,6 +410,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      candidate: ${{ steps.membership.outputs.candidate }}
     steps:
       - name: Publish workflow summary
         shell: bash
@@ -431,6 +456,30 @@ jobs:
           if [[ "${EVENT_NAME}" == workflow_dispatch ]]; then
             [[ "${CI_TRIAL_RESULT}" == success ]] || exit 1
           fi
+
+      - name: Checkout trusted aggregate policy
+        if: inputs.evaluation == '' || inputs.evaluation == 'none'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Require exact successful scenario and database membership
+        id: membership
+        if: inputs.evaluation == '' || inputs.evaluation == 'none'
+        uses: actions/github-script@v9
+        env:
+          SCENARIO_MATRIX: ${{ needs.authorize.outputs.scenario_matrix }}
+          CANDIDATE: ${{ needs.authorize.outputs.candidate }}
+        with:
+          script: |
+            const history = require('./.github/scripts/prerelease-history.cjs');
+            const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'production_aggregate', operation: log => history.verifyProductionJobs({
+              github, context, matrix: process.env.SCENARIO_MATRIX,
+              minimumAttempt: process.env.CANDIDATE ? Number(JSON.parse(process.env.CANDIDATE).run_attempt) : 1, log,
+            }) });
+            core.setOutput('candidate', process.env.CANDIDATE || '');
 
   evaluation-comment:
     name: Publish completed public evaluation to PR
