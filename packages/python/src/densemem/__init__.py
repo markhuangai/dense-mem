@@ -1,4 +1,10 @@
-from .client import CloudflareAccess, DenseMemClient, SyncDenseMemClient, TokenProvider
+from .client import (
+    CloudflareAccess,
+    DenseMemClient,
+    ProgressCallback,
+    SyncDenseMemClient,
+    TokenProvider,
+)
 from .errors import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
@@ -12,11 +18,12 @@ from .requests import (
     Evidence,
     RecallRequest,
     RememberRequest,
+    RetractEvidenceRequest,
     SessionEvent,
     SessionRequest,
     TraceRequest,
 )
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
 
 __all__ = [
     "CloudflareAccess",
@@ -29,10 +36,13 @@ __all__ = [
     "DenseMemTimeoutError",
     "DenseMemTransportError",
     "Evidence",
+    "ProgressCallback",
     "RecallRequest",
     "RecallResult",
     "RememberRequest",
     "RememberResult",
+    "RetractEvidenceRequest",
+    "RetractEvidenceResult",
     "SessionEvent",
     "SessionRequest",
     "SessionResult",

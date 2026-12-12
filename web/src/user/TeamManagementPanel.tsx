@@ -1,3 +1,4 @@
+import { credentialExpiryInput, formatCredentialExpiry } from "../credentialExpiry";
 import { useConfirmation } from "../ui/confirmation";
 import { useUnsavedChanges } from "../ui/navigation";
 import { Input } from "../ui/primitives/input";
@@ -6,7 +7,7 @@ import { Button } from "../ui/primitives/button";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { CreatedCredential, UserApi, UserCredential, UserSession, UserTeam } from "./api";
+import { CreateCredentialInput, CreatedCredential, UserApi, UserCredential, UserSession, UserTeam } from "./api";
 import { isAbortError } from "../http";
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { CredentialPermissionCheckboxes, normalizeCredentialScopes } from "../credentialPermissions";
@@ -245,15 +246,16 @@ function ManagedCredentialCreateForm({
   onCreate,
 }: {
   disabled: boolean;
-  onCreate: (input: { name: string; scopes: string[]; rate_limit: number }) => Promise<void>;
+  onCreate: (input: CreateCredentialInput) => Promise<void>;
 }) {
   const [name, setName] = useState("member credential");
   const [scopes, setScopes] = useState<string[]>(["read", "write"]);
   const [rateLimit, setRateLimit] = useState("120");
+  const [expiresAt, setExpiresAt] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useUnsavedChanges(name !== "member credential" || rateLimit !== "120" || scopes.join(",") !== "read,write");
+  useUnsavedChanges(expiresAt !== "" || name !== "member credential" || rateLimit !== "120" || scopes.join(",") !== "read,write");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -270,12 +272,14 @@ function ManagedCredentialCreateForm({
     setBusy(true);
     setError("");
     try {
+      const expiry = credentialExpiryInput(expiresAt);
       await onCreate({
         name: trimmedName,
         scopes: normalizeCredentialScopes(scopes),
         rate_limit: parsedRateLimit,
+        ...(expiry ? { expires_at: expiry } : {}),
       });
-      setName("member credential"); setRateLimit("120"); setScopes(["read", "write"]);
+      setName("member credential"); setRateLimit("120"); setExpiresAt(""); setScopes(["read", "write"]);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -298,6 +302,9 @@ function ManagedCredentialCreateForm({
       </FieldRow>
       <FieldRow label="Rate limit" htmlFor="managed-credential-rate-limit">
         <Input id="managed-credential-rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
+      </FieldRow>
+      <FieldRow label="Expiration (UTC, optional)" htmlFor="managed-credential-expiry">
+        <Input id="managed-credential-expiry" type="datetime-local" value={expiresAt} disabled={busy || disabled} onChange={(event) => setExpiresAt(event.target.value)} />
       </FieldRow>
       {error && <p className="field-error span" role="alert">{error}</p>}
       <Button variant="default" className="primary-button span" type="submit" disabled={busy || disabled}>
@@ -342,6 +349,7 @@ function ManagedCredentialTable({
             <TableHead>Key</TableHead>
             <TableHead>Permission</TableHead>
             <TableHead>Role</TableHead>
+            <TableHead>Expires (UTC)</TableHead>
             <TableHead>Last used</TableHead>
             <TableHead className="actions-cell">Actions</TableHead>
           </TableRow>
@@ -433,6 +441,7 @@ function ManagedCredentialRow({
         />
       </TableCell>
       <TableCell>{credentialRoleLabel(credential.role)}</TableCell>
+      <TableCell>{formatCredentialExpiry(credential.expires_at)}</TableCell>
       <TableCell>{credential.last_used_at ? formatDate(credential.last_used_at) : "Never"}</TableCell>
       <TableCell className="actions-cell">
         <div className="table-actions">

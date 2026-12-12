@@ -41,7 +41,7 @@ const oauthIntegrationRedirectURI = "http://127.0.0.1:33418/callback"
 // way the server composition does, then drives go-sdk discovery, real dynamic
 // registration, browser consent, token exchange, MCP bearer use, refresh
 // rotation, and replay handling over HTTP for a root and a path-prefixed
-// MCP_PUBLIC_BASE_URL. The container connects as a superuser, so this proves
+// PUBLIC_BASE_URL. The container connects as a superuser, so this proves
 // wiring and the service/repository contract; RLS is covered by
 // internal/access/postgres.
 func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
@@ -58,7 +58,7 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
 			issuer := env.server.URL + test.basePath
-			env.runtime.setMCPPublicBaseURL(issuer)
+			env.runtime.setPublicBaseURL(issuer)
 			teamID, teamKey := env.createTeamKey(t, ctx)
 			client := newOAuthIntegrationClient(t, env.server, test.basePath)
 			const alias = "team-a"
@@ -124,10 +124,13 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 			tokens := client.exchangeCode(t, metadata.TokenEndpoint, registered.ClientID, code, verifier)
 
 			require.Equal(t, teamID.String(), client.mcpTeam(t, resource, tokens.accessToken))
-			for _, other := range []string{issuer + "/mcp/c/" + alias + "-other", issuer + "/mcp", issuer + "/teams/" + teamID.String() + "/mcp"} {
+			for _, other := range []string{issuer + "/mcp/c/" + alias + "-other", issuer + "/mcp"} {
 				rejected := client.mcp(t, other, tokens.accessToken)
 				require.Equalf(t, nethttp.StatusUnauthorized, rejected.status, "%s: %s", other, rejected.body)
 			}
+			retired := client.mcp(t, issuer+"/teams/"+teamID.String()+"/mcp", tokens.accessToken)
+			require.Equal(t, nethttp.StatusNotFound, retired.status)
+			require.Empty(t, retired.header.Get(echo.HeaderWWWAuthenticate))
 			refreshAsBearer := client.mcp(t, resource, tokens.refreshToken)
 			require.Equal(t, nethttp.StatusUnauthorized, refreshAsBearer.status, string(refreshAsBearer.body))
 
@@ -169,6 +172,66 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 			client.requireInvalidGrant(t, metadata.TokenEndpoint, oauthIntegrationCodeForm(registered.ClientID, pkceCode, wrongVerifier))
 		})
 	}
+}
+
+func TestMCPConnectionCutoverHistoricalOAuthStateIntegration(t *testing.T) {
+	ctx := t.Context()
+	env := newOAuthIntegrationEnv(t, setupSSOHTTPIntegrationDB(t))
+	issuer := env.server.URL
+	env.runtime.setPublicBaseURL(issuer)
+	client := newOAuthIntegrationClient(t, env.server, "")
+	registered, err := oauthex.RegisterClient(ctx, issuer+"/oauth/register", &oauthex.ClientRegistrationMetadata{
+		RedirectURIs: []string{oauthIntegrationRedirectURI},
+	}, client.discovery)
+	require.NoError(t, err)
+	teamID, key := env.createTeamKey(t, ctx)
+	root := issuer + "/mcp"
+	alias := root + "/c/work"
+	retired := issuer + "/teams/" + teamID.String() + "/mcp"
+	tokenEndpoint := issuer + "/oauth/token"
+	in := oauthIntegrationAuthorization{issuer: issuer, clientID: registered.ClientID, resource: alias, teamID: teamID, teamKey: key}
+
+	pending := client.beginConsent(t, in)
+	code, verifier := client.authorizeWithTeamKey(t, in)
+	redeemed, redeemedVerifier := client.authorizeWithTeamKey(t, in)
+	old := client.exchangeCode(t, tokenEndpoint, in.clientID, redeemed, redeemedVerifier)
+	require.Equal(t, teamID.String(), client.mcpTeam(t, alias, old.accessToken))
+	_, oldGrant, err := env.oauthStore.GetAccessTokenGrant(ctx, accessservice.HashSSOToken(old.accessToken))
+	require.NoError(t, err)
+	require.NotNil(t, oldGrant)
+	in.resource = root
+	rootCode, rootVerifier := client.authorizeWithTeamKey(t, in)
+	current := client.exchangeCode(t, tokenEndpoint, in.clientID, rootCode, rootVerifier)
+
+	// Restore the resource and team binding written by the former scoped route, keeping the real browser, PKCE and token bindings.
+	require.NoError(t, env.rls.WithSystemTx(ctx, env.db, func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE oauth_auth_requests SET resource = ?, requested_team_id = ? WHERE request_hash = ?`,
+			retired, teamID, accessservice.HashSSOToken(pending.id)).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE oauth_authorization_codes SET resource = ? WHERE code_hash = ?`,
+			retired, accessservice.HashSSOToken(code)).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`UPDATE oauth_grants SET resource = ? WHERE id = ?`, retired, oldGrant.ID).Error
+	}))
+
+	require.Equal(t, nethttp.StatusBadRequest, client.do(t, nethttp.MethodGet, pending.path, nil, nil).status)
+	approval := client.consentJSON(t, pending.path+"/approve", pending.csrf,
+		map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": key})
+	require.Equal(t, nethttp.StatusBadRequest, approval.status)
+	client.requireInvalidGrant(t, tokenEndpoint, oauthIntegrationCodeForm(in.clientID, code, verifier))
+	client.requireInvalidGrant(t, tokenEndpoint, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {old.refreshToken}, "client_id": {in.clientID},
+	})
+	require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, root, old.accessToken).status)
+	require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, alias, old.accessToken).status)
+	retiredResponse := client.mcp(t, retired, old.accessToken)
+	require.Equal(t, nethttp.StatusNotFound, retiredResponse.status)
+	require.Empty(t, retiredResponse.header.Get(echo.HeaderWWWAuthenticate))
+	require.Equal(t, teamID.String(), client.mcpTeam(t, root, current.accessToken))
+	rotated := client.refresh(t, tokenEndpoint, in.clientID, current.refreshToken)
+	require.Equal(t, teamID.String(), client.mcpTeam(t, root, rotated.accessToken))
 }
 
 type oauthIntegrationEnv struct {
@@ -273,20 +336,20 @@ func (env *oauthIntegrationEnv) createTeamKey(t *testing.T, ctx context.Context)
 }
 
 type oauthIntegrationRuntimeConfig struct {
-	mu               sync.RWMutex
-	mcpPublicBaseURL string
+	mu            sync.RWMutex
+	publicBaseURL string
 }
 
 func (c *oauthIntegrationRuntimeConfig) SSORuntimeConfig(context.Context) (accessservice.SSORuntimeConfig, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return accessservice.SSORuntimeConfig{MCPPublicBaseURL: c.mcpPublicBaseURL}, nil
+	return accessservice.SSORuntimeConfig{PublicBaseURL: c.publicBaseURL}, nil
 }
 
-func (c *oauthIntegrationRuntimeConfig) setMCPPublicBaseURL(value string) {
+func (c *oauthIntegrationRuntimeConfig) setPublicBaseURL(value string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.mcpPublicBaseURL = value
+	c.publicBaseURL = value
 }
 
 // oauthIntegrationProxy emulates a reverse proxy that publishes the server
@@ -383,9 +446,11 @@ type oauthIntegrationAuthorization struct {
 	preview  bool
 }
 
-// authorizeWithTeamKey runs /oauth/authorize and the browser consent API with
-// a team API key and returns the authorization code and PKCE verifier.
-func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthIntegrationAuthorization) (string, string) {
+type oauthIntegrationConsent struct {
+	id, path, csrf, state, verifier string
+}
+
+func (c *oauthIntegrationClient) beginConsent(t *testing.T, in oauthIntegrationAuthorization) oauthIntegrationConsent {
 	t.Helper()
 	verifier, challenge := oauthIntegrationPKCE(t)
 	state := "state-" + uuid.NewString()
@@ -439,11 +504,23 @@ func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthInte
 	require.Equal(t, requestID, consent.Data.RequestID)
 	require.Equal(t, in.resource, consent.Data.Resource)
 	require.Equal(t, in.clientID, consent.Data.Client.ClientID)
-	require.NotNil(t, consent.Data.ConnectionAlias)
+	if alias, ok := strings.CutPrefix(in.resource, in.issuer+"/mcp/c/"); ok {
+		require.NotNil(t, consent.Data.ConnectionAlias)
+		require.Equal(t, alias, *consent.Data.ConnectionAlias)
+	} else {
+		require.Nil(t, consent.Data.ConnectionAlias)
+	}
 	require.NotEmpty(t, consent.Data.CSRFToken)
+	return oauthIntegrationConsent{id: requestID, path: requestPath, csrf: consent.Data.CSRFToken, state: state, verifier: verifier}
+}
 
+// authorizeWithTeamKey runs /oauth/authorize and the browser consent API with
+// a team API key and returns the authorization code and PKCE verifier.
+func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthIntegrationAuthorization) (string, string) {
+	t.Helper()
+	pending := c.beginConsent(t, in)
 	if in.preview {
-		preview := c.consentJSON(t, requestPath+"/preview-key", consent.Data.CSRFToken, map[string]string{"team_key": in.teamKey})
+		preview := c.consentJSON(t, pending.path+"/preview-key", pending.csrf, map[string]string{"team_key": in.teamKey})
 		require.Equal(t, nethttp.StatusOK, preview.status, string(preview.body))
 		var previewBody struct {
 			Data struct {
@@ -456,7 +533,7 @@ func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthInte
 		require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}, previewBody.Data.Scopes)
 	}
 
-	approved := c.consentJSON(t, requestPath+"/approve", consent.Data.CSRFToken, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey})
+	approved := c.consentJSON(t, pending.path+"/approve", pending.csrf, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey})
 	require.Equal(t, nethttp.StatusOK, approved.status, string(approved.body))
 	var approval struct {
 		Data struct {
@@ -467,11 +544,11 @@ func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthInte
 	redirect, err := url.Parse(approval.Data.RedirectURL)
 	require.NoError(t, err)
 	require.Equal(t, oauthIntegrationRedirectURI, redirect.Scheme+"://"+redirect.Host+redirect.Path)
-	require.Equal(t, state, redirect.Query().Get("state"))
+	require.Equal(t, pending.state, redirect.Query().Get("state"))
 	require.Equal(t, in.issuer, redirect.Query().Get("iss"))
 	code := redirect.Query().Get("code")
 	require.NotEmpty(t, code)
-	return code, verifier
+	return code, pending.verifier
 }
 
 type oauthIntegrationTokens struct {

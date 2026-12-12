@@ -153,7 +153,7 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 			s.debugSSOProviderFailure("sso entitlement mapping lookup failed", err, provider, append(attrs, observability.Int("group_count", len(groups)))...)
 			return nil, err
 		}
-		if !hasMappingForTeam(mappings, subject.TeamID) {
+		if len(mappings) == 0 {
 			cache.Status = "denied"
 		}
 		if err := s.repo.SetEntitlementCache(ctx, *cache); err != nil {

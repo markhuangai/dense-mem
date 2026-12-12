@@ -12,6 +12,16 @@ if (process.env.DENSE_MEM_E2E_SDK_PARITY_GO_TESTED !== "1") {
 
 const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
 const apiKey = requiredEnv("DENSE_MEM_E2E_API_KEY");
+const serverContainer = dockerOutput(["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
+  "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), "ps", "-q", "server"]);
+if (!/^[a-f0-9]{12,64}$/.test(serverContainer)) throw new Error("expected exactly one running Compose server");
+const serverImage = dockerOutput(["inspect", "--format", "{{.Image}}", serverContainer]);
+if (!/^sha256:[a-f0-9]{64}$/.test(serverImage)) throw new Error("running server image identity missing");
+// Official E2E harnesses build this image's label and binary from the same IMAGE_VERSION before promotion.
+const expectedBuildVersion = dockerOutput(["image", "inspect", "--format", '{{index .Config.Labels "org.opencontainers.image.version"}}', serverImage]);
+if (!/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/.test(expectedBuildVersion)) {
+  throw new Error("harness image build identity missing or invalid");
+}
 let rpcID = 0;
 for (const version of ["2025-11-25", "2026-07-28"]) {
   const method = version === "2026-07-28" ? "server/discover" : "initialize";
@@ -21,10 +31,48 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
   if (negotiated.error || (version === "2026-07-28" ? !negotiated.result?.supportedVersions?.includes(version) : negotiated.result?.protocolVersion !== version)) {
     throw new Error(`live SDK protocol negotiation failed for ${version}`);
   }
+  const identity = version === "2026-07-28"
+    ? negotiated.result?._meta?.["io.modelcontextprotocol/serverInfo"]
+    : negotiated.result?.serverInfo;
+  if (identity?.version !== expectedBuildVersion) {
+    throw new Error(`live SDK compiled build identity disagrees with harness image label for ${version}`);
+  }
+  const unauthenticated = await fetch(`${userURL}/mcp`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method, params: initializeParams(version) }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (unauthenticated.status !== 401) throw new Error(`unauthenticated SDK discovery must be rejected for ${version}`);
   if (version === "2025-11-25") {
     const capabilities = negotiated.result?.capabilities ?? {};
     if (!capabilities.tools || Object.hasOwn(capabilities, "prompts")) {
       throw new Error("live SDK initialize must advertise tools and no prompts");
+    }
+  }
+  const catalogParams = version === "2026-07-28"
+    ? { _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} } }
+    : {};
+  const catalog = await rpc("tools/list", catalogParams, {
+    "MCP-Protocol-Version": version,
+    ...(version === "2026-07-28" ? { "Mcp-Method": "tools/list" } : {}),
+  });
+  if (catalog.error || !Array.isArray(catalog.result?.tools)) {
+    throw new Error(`live SDK catalog failed for ${version}`);
+  }
+  const tools = catalog.result.tools;
+  for (const name of ["remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback"]) {
+    const tool = tools.find((entry) => entry.name === name);
+    if (!tool) {
+      if (name === "ingest_session" || name === "submit_recall_session_feedback") continue;
+      throw new Error(`live SDK catalog missing ${name}`);
+    }
+    if (name === "trace_memory") {
+      if (stableJSON(tool.annotations) !== stableJSON({ readOnlyHint: true, idempotentHint: false })) {
+        throw new Error("live SDK Trace read-only discovery metadata differed");
+      }
+    } else if (Object.hasOwn(tool, "annotations")) {
+      throw new Error(`live SDK must leave ${name} annotations absent`);
     }
   }
 }
@@ -66,8 +114,12 @@ console.log(JSON.stringify({
   local_differential_harness: true,
   live_public_boundary: true,
   trace_failure_structured: true,
+  trace_read_only_hint: true,
+  mutating_tools_unmarked: true,
   protocol_2025: true,
   protocol_2026: true,
+  compiled_build_identity_matches_harness_image_label: true,
+  unauthenticated_discovery_rejected: true,
   bounded_errors: true,
   prompts_retired: true,
 }, null, 2));
@@ -98,4 +150,10 @@ function stableJSON(value) {
   if (Array.isArray(value)) return `[${value.map(stableJSON).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJSON(value[key])}`).join(",")}}`;
   return JSON.stringify(value);
+}
+
+function dockerOutput(args) {
+  const result = spawnSync("docker", args, { encoding: "utf8", timeout: 10_000 });
+  if (result.status !== 0) throw new Error("running server build identity lookup failed; output redacted");
+  return result.stdout.trim();
 }

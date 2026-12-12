@@ -27,6 +27,14 @@ type OAuthGrantRevocationObserver interface {
 	ObserveOAuthGrantsRevoked(context.Context, []domain.OAuthGrantRevocation)
 }
 
+const oauthFamilyTokenRevocationsSQL = `, revoked_access AS (
+	UPDATE oauth_access_tokens t SET revoked_at = g.revoked_at
+	FROM revoked g WHERE t.grant_id = g.id AND t.revoked_at IS NULL
+), revoked_refresh AS (
+	UPDATE oauth_refresh_tokens t SET revoked_at = g.revoked_at
+	FROM revoked g WHERE t.grant_id = g.id AND t.revoked_at IS NULL
+)`
+
 // RevokeOAuthGrantFamiliesTx revokes matching active grants and every access
 // and refresh token in those families, returning the revoked grants. The
 // transaction must be in system mode because oauth_* tables are system-only
@@ -47,16 +55,8 @@ func RevokeOAuthGrantFamiliesTx(tx *gorm.DB, selector OAuthGrantSelector, reason
 			  AND ($4::uuid IS NULL OR team_id = $4)
 			  AND ($5::uuid IS NULL OR credential_id = $5)
 			  AND ($6::uuid IS NULL OR sso_provider_id = $6)
-			RETURNING id, client_id, team_id
-		), revoked_access AS (
-			UPDATE oauth_access_tokens
-			SET revoked_at = $1
-			WHERE revoked_at IS NULL AND grant_id IN (SELECT id FROM revoked)
-		), revoked_refresh AS (
-			UPDATE oauth_refresh_tokens
-			SET revoked_at = $1
-			WHERE revoked_at IS NULL AND grant_id IN (SELECT id FROM revoked)
-		)
+			RETURNING id, client_id, team_id, revoked_at
+		)`+oauthFamilyTokenRevocationsSQL+`
 		SELECT id, client_id, team_id FROM revoked
 	`, now, reason, selector.GrantID, selector.TeamID, selector.CredentialID, selector.SSOProviderID).Rows()
 	if err != nil {

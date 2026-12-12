@@ -182,7 +182,7 @@ func TestControlPortalOAuthRoutes(t *testing.T) {
 	grant := teamKeyGrant(teamID, uuid.New())
 	store := &fakeOAuthGrantStore{
 		grants: []*domain.OAuthGrant{grant},
-		status: accessservice.OAuthASStatus{AuthorityMode: "builtin", MCPPublicBaseURL: "https://memory.example.test", SSOPublicBaseURL: "https://memory.example.test", OriginsMatch: true, ActiveGrantCount: 1},
+		status: accessservice.OAuthASStatus{AuthorityMode: "builtin", PublicBaseURL: "https://memory.example.test", ActiveGrantCount: 1},
 	}
 	e, err := NewControlPortalServerWithServices(&config.Config{ControlHTTPAddr: "127.0.0.1:8090", ControlPortalToken: "secret"},
 		&controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{OAuth: store}, HealthConfig{}, nil)
@@ -190,7 +190,7 @@ func TestControlPortalOAuthRoutes(t *testing.T) {
 
 	rec := serveControlSSO(e, nethttp.MethodGet, "/control/api/oauth/status", "")
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
-	require.JSONEq(t, `{"data":{"authority_mode":"builtin","reason_code":"","mcp_public_base_url":"https://memory.example.test","sso_public_base_url":"https://memory.example.test","origins_match":true,"active_grant_count":1}}`, rec.Body.String())
+	require.JSONEq(t, `{"data":{"authority_mode":"builtin","reason_code":"","public_base_url":"https://memory.example.test","active_grant_count":1}}`, rec.Body.String())
 
 	rec = serveControlSSO(e, nethttp.MethodGet, "/control/api/oauth/grants?team_id="+teamID.String()+"&limit=5&offset=2", "")
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())

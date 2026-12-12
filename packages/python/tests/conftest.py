@@ -16,7 +16,7 @@ from starlette.routing import Mount
 
 
 @contextmanager
-def _wire_server(*, stateless=True):
+def _wire_server(*, stateless=True, json_response=True):
     state = {
         "requests": [],
         "headers": [],
@@ -36,7 +36,8 @@ def _wire_server(*, stateless=True):
                 outputSchema={"type": "object"},
             )
             for name in (
-                "remember", "ingest_session", "recall_memory", "trace_memory"
+                "remember", "ingest_session", "recall_memory", "trace_memory",
+                *state.get("extra_tools", []),
             )
         ]
 
@@ -44,6 +45,15 @@ def _wire_server(*, stateless=True):
     async def call(name, arguments):
         state["calls"].append((name, arguments))
         state["called"].set()
+        context = server.request_context
+        token = context.meta.progressToken if context.meta is not None else None
+        if state.get("progress") and token is not None:
+            for progress in (1.0, 2.0):
+                await context.session.send_progress_notification(
+                    token, progress, state.get("progress_total", 2.0), arguments.get("label", name),
+                    related_request_id=str(context.request_id),
+                )
+                await asyncio.sleep(0.01)
         if state.get("delay"):
             await asyncio.sleep(state["delay"])
         result = (
@@ -59,7 +69,9 @@ def _wire_server(*, stateless=True):
             isError=state.get("is_error", False),
         )
 
-    manager = StreamableHTTPSessionManager(server, json_response=True, stateless=stateless)
+    manager = StreamableHTTPSessionManager(
+        server, json_response=json_response, stateless=stateless
+    )
 
     class Endpoint:
         async def __call__(self, scope, receive, send):
@@ -142,8 +154,8 @@ def _wire_server(*, stateless=True):
 
 
 @pytest.fixture
-def wire_server():
-    with _wire_server() as server:
+def wire_server(request):
+    with _wire_server(json_response=getattr(request, "param", True)) as server:
         yield server
 
 

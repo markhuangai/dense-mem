@@ -186,10 +186,9 @@ func TestOAuthRedirectURILoopbackMatchIgnoresOnlyThePort(t *testing.T) {
 func TestOAuthResourceCanonicalization(t *testing.T) {
 	teamID := uuid.New()
 	cases := map[string]domain.OAuthResourceTarget{
-		oauthTestBase + "/mcp":                               {Kind: domain.OAuthResourceDefault},
-		oauthTestBase + "/teams/" + teamID.String() + "/mcp": {Kind: domain.OAuthResourceTeam, TeamID: &teamID},
-		oauthTestBase + "/mcp/c/team-a_1":                    {Kind: domain.OAuthResourceAlias, Alias: "team-a_1"},
-		oauthTestBase + "/mcp/c/" + strings.Repeat("a", 64):  {Kind: domain.OAuthResourceAlias, Alias: strings.Repeat("a", 64)},
+		oauthTestBase + "/mcp":                              {Kind: domain.OAuthResourceDefault},
+		oauthTestBase + "/mcp/c/team-a_1":                   {Kind: domain.OAuthResourceAlias, Alias: "team-a_1"},
+		oauthTestBase + "/mcp/c/" + strings.Repeat("a", 64): {Kind: domain.OAuthResourceAlias, Alias: strings.Repeat("a", 64)},
 	}
 	for raw, want := range cases {
 		got, ok := ParseOAuthResource(oauthTestBase+"/", raw)
@@ -200,6 +199,7 @@ func TestOAuthResourceCanonicalization(t *testing.T) {
 	}
 	for _, raw := range []string{
 		oauthTestBase + "/mcp/",
+		oauthTestBase + "/teams/" + teamID.String() + "/mcp",
 		oauthTestBase + "/teams/" + strings.ToUpper(teamID.String()) + "/mcp",
 		oauthTestBase + "/teams/{" + teamID.String() + "}/mcp",
 		oauthTestBase + "/teams/" + uuid.Nil.String() + "/mcp",
@@ -213,7 +213,7 @@ func TestOAuthResourceCanonicalization(t *testing.T) {
 		_, ok := ParseOAuthResource(oauthTestBase, raw)
 		require.False(t, ok, raw)
 	}
-	require.Empty(t, OAuthCanonicalResource(oauthTestBase, domain.OAuthResourceTarget{Kind: domain.OAuthResourceTeam}))
+	require.Empty(t, OAuthCanonicalResource(oauthTestBase, domain.OAuthResourceTarget{Kind: "unsupported"}))
 	require.Empty(t, OAuthCanonicalResource("", domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}))
 	require.True(t, IsBuiltinOAuthAccessToken("dmoa_x"))
 	require.False(t, IsBuiltinOAuthAccessToken("dmor_x"))
