@@ -70,7 +70,7 @@ This recipe describes application revision `ecb645f65f46`: [base](https://github
 
 | Setting | Requirement |
 | --- | --- |
-| `POSTGRES_DSN` or PostgreSQL components | Writable single-primary database. |
+| `POSTGRES_DSN`, `POSTGRES_DSN_FILE`, or PostgreSQL components | Writable single-primary database. |
 | `AI_API_URL`, `AI_API_KEY` or `AI_API_KEY_FILE` | Embedding endpoint and direct or mounted-file credential. |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Explicit model and positive compatible dimensions. |
 | `AI_VERIFIER_MODEL` | Explicit assessment model. |
@@ -103,7 +103,8 @@ Both sources set, unavailable/nonregular files, and malformed contents fail star
 
 | Variable | Application default | Meaning |
 | --- | --- | --- |
-| `POSTGRES_DSN` | Empty | Full DSN; otherwise construct from components. |
+| `POSTGRES_DSN` | Empty | Full DSN; mutually exclusive with `POSTGRES_DSN_FILE`. |
+| `POSTGRES_DSN_FILE` | Empty | Read the full DSN from this application-visible file at startup. |
 | `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Required for component configuration | Connection components. |
 | `POSTGRES_PORT` | `5432` | Database connection port. Expert Compose uses it as the PostgreSQL host port on loopback. |
 | `POSTGRES_SSLMODE` | `disable` | Driver TLS mode; configure for deployment. |
@@ -147,6 +148,27 @@ The example Compose files pass these PostgreSQL server settings to the `postgres
 Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. These settings arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
+
+`POSTGRES_DSN_FILE` loads once at startup. Choose at most one nonempty setting from `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. Setting both fails configuration. When neither is set, Dense-Mem builds the DSN from components as before. Direct DSN behavior stays unchanged. An explicit caller-supplied `LoadWithPostgresDSN` override takes precedence over both environment settings.
+
+The file must contain one nonempty pgx connection-string line, at most 8,192 bytes plus an optional trailing LF or CRLF. Dense-Mem removes that one line terminator and preserves other bytes, including significant spaces in keyword values. NUL and embedded line breaks are invalid. An unreadable, empty, oversized, or invalid selected file stops startup without falling back to components. File errors name `POSTGRES_DSN_FILE` with a bounded reason.
+
+This Compose fragment grants only the server access to a local secret file. It assumes you have configured the server's other required environment, image tag or digest, network, CA mounts, and a reachable external writable PostgreSQL primary. Store the full connection string in `./secrets/postgres-dsn`, outside the manifest and process environment.
+
+```yaml
+services:
+  server:
+    image: ${DENSE_MEM_IMAGE:?Set a production image with POSTGRES_DSN_FILE support}
+    environment:
+      POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
+    secrets:
+      - postgres_dsn
+secrets:
+  postgres_dsn:
+    file: ./secrets/postgres-dsn
+```
+
+The bundled base and expert Compose stacks configure their own PostgreSQL service and require component variables. Adding `POSTGRES_DSN_FILE` to their host-side `.env` does not forward it or grant the server a secret mount. Use an operator-managed server configuration for this fragment. Check that your deployed image includes the [implementing source](https://github.com/markhuangai/dense-mem/blob/5fae4b5c569f4002ada4521ba6fc126f5b4d2574/internal/config/config.go).
 
 ## Embedding Provider And Contract
 
