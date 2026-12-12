@@ -177,6 +177,7 @@ The bundled base and expert Compose stacks configure their own PostgreSQL servic
 | `AI_API_URL` | Required | OpenAI-compatible embedding endpoint. |
 | `AI_API_KEY` or `AI_API_KEY_FILE` | Required | Direct credential or [mounted credential file](#mounted-provider-credentials). |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Required | Model and response dimensions. |
+| `AI_API_EMBEDDING_OMIT_DIMENSIONS` | `false` | When `true`, omit the optional `dimensions` request field; configured response dimensions remain required. Unset or `false` sends the configured positive integer. |
 | `AI_API_EMBEDDING_TIMEOUT_SECONDS` | `30` | Provider ceiling within operation deadline. |
 | `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
 | `AI_API_EMBEDDING_MAX_BATCH_ITEMS` | `256` | Texts per upstream HTTP request. |
@@ -201,6 +202,20 @@ This describes the [embedding transport](https://github.com/markhuangai/dense-me
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
+
+For a fixed-width endpoint that rejects the optional `dimensions` field, set `AI_API_EMBEDDING_OMIT_DIMENSIONS=true` only after checking the provider model's documented native width. Keep `AI_API_EMBEDDING_DIMENSIONS` equal to that width. This illustrative example assumes an endpoint serving `nomic-embed-text` at 768 dimensions. Replace the URL, key, model, and width with your provider's values and documented native width:
+
+```dotenv
+AI_API_URL=https://embeddings.example.com/v1
+AI_API_KEY=replace-with-provider-key
+AI_API_EMBEDDING_MODEL=nomic-embed-text
+AI_API_EMBEDDING_DIMENSIONS=768
+AI_API_EMBEDDING_OMIT_DIMENSIONS=true
+```
+
+Use image and base, expert, or demo Compose files that include this setting, then recreate the Dense-Mem server container to apply the startup environment. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
+
+Check your deployment revision for this option before using it. Source at application revision `2f1820bd5558`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/config/config.go#L512-L515), [request serialization](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/embedding/openai_provider.go#L177-L187), [response validation](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/embedding/openai_provider.go#L299-L306), and [base Compose forwarding](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/examples/docker-compose.base.yml#L81-L82).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed. See the [base Compose server](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L56).
 
