@@ -200,6 +200,7 @@ func RunActiveServer(
 	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger)
 	usageMetricsService := buildUsageMetricsApplication(usageMetricsRepo, logger)
 	accessApplication := buildAccessApplication(accessApplicationDependencies{
+		UserPortalBasePath:    cfg.UserPortalBasePath,
 		TeamRepo:              teamRepo,
 		CredentialRepo:        credentialRepo,
 		ActiveCredentialRepo:  credentialRepo,

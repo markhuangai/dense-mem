@@ -191,10 +191,11 @@ type OAuthTokenResponse struct {
 
 // OAuthASStatus is the Control Portal readiness projection.
 type OAuthASStatus struct {
-	AuthorityMode    string
-	ReasonCode       string
-	PublicBaseURL    string
-	ActiveGrantCount int64
+	AuthorityMode      string
+	ReasonCode         string
+	PublicBaseURL      string
+	PortalBaseMismatch bool
+	ActiveGrantCount   int64
 }
 
 // OAuthAuditActor identifies who performs a portal revocation.
@@ -231,11 +232,13 @@ type OAuthAuthorizationServer interface {
 type OAuthASAuthorityResolver interface {
 	ResolveOAuthAuthority(context.Context) domain.OAuthAuthority
 	PublicBaseURL(context.Context) (string, error)
+	PortalBaseMatches(string) bool
 }
 
 // OAuthASSSOAuthority is the SSO policy (SSOService) used for SSO consent and
 // for live revalidation of SSO-backed grants and SSO-owned team keys.
 type OAuthASSSOAuthority interface {
+	ValidateOAuthSSOPortal(context.Context) error
 	CurrentSession(ctx context.Context, sessionToken string) (*SSOSessionInfo, error)
 	AuthenticateSession(ctx context.Context, sessionToken, csrfToken string, requireCSRF bool) (*domain.AuthenticatedActor, error)
 	ValidateMembership(ctx context.Context, membership *domain.Membership) (*domain.Membership, error)
@@ -922,6 +925,9 @@ func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserB
 // verifySSOSession loads the signed-in SSO identity without changing the
 // portal session's selected team.
 func (s *OAuthASService) verifySSOSession(ctx context.Context, sessionToken string) (*SSOSessionInfo, error) {
+	if err := s.validateSSOPortal(ctx); err != nil {
+		return nil, err
+	}
 	if s.sso == nil || strings.TrimSpace(sessionToken) == "" {
 		return nil, oauthReason(ErrOAuthSSOSessionRequired, "sso_session_invalid")
 	}
@@ -1001,6 +1007,9 @@ func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, brows
 // ssoApprovalMembership proves the SSO session with its CSRF token and
 // revalidates the chosen team's membership. It never switches the session team.
 func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, approval OAuthApproval) (*domain.Membership, error) {
+	if err := s.validateSSOPortal(ctx); err != nil {
+		return nil, err
+	}
 	if approval.TeamID == nil || *approval.TeamID == uuid.Nil {
 		return nil, oauthReason(ErrOAuthRequestInvalid, "team_required")
 	}
@@ -1378,10 +1387,11 @@ func (s *OAuthASService) Status(ctx context.Context) (OAuthASStatus, error) {
 		return OAuthASStatus{}, fmt.Errorf("count active oauth grants: %w", err)
 	}
 	return OAuthASStatus{
-		AuthorityMode:    string(authority.Mode),
-		ReasonCode:       authority.ReasonCode,
-		PublicBaseURL:    base,
-		ActiveGrantCount: count,
+		AuthorityMode:      string(authority.Mode),
+		ReasonCode:         authority.ReasonCode,
+		PublicBaseURL:      base,
+		PortalBaseMismatch: !s.authority.PortalBaseMatches(base),
+		ActiveGrantCount:   count,
 	}, nil
 }
 
@@ -1410,4 +1420,18 @@ func (s *OAuthASService) Prune(ctx context.Context) (domain.OAuthPruneResult, er
 		observability.LogAttr{Key: "clients_retained_for_history", Value: result.ClientsRetainedForHistory},
 		oauthDurationAttr(started))
 	return result, nil
+}
+
+func (s *OAuthASService) validateSSOPortal(ctx context.Context) error {
+	if s.sso != nil {
+		if err := s.sso.ValidateOAuthSSOPortal(ctx); err != nil {
+			if errors.Is(err, ErrSSOPortalBaseMismatch) {
+				return oauthReason(ErrOAuthASUnavailable, "sso_portal_base_mismatch")
+			}
+			s.log(ctx, slog.LevelWarn, "oauth sso portal runtime config failed", oauthStageConsentAuth,
+				oauthReasonAttr("sso_runtime_config_unavailable"), observability.String("error", err.Error()))
+			return oauthReason(ErrOAuthASUnavailable, "sso_runtime_config_unavailable")
+		}
+	}
+	return nil
 }

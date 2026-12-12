@@ -250,3 +250,44 @@ own the full tuning and diagnosis guidance.
 
 When changing an example, update this guide and its canonical documentation
 in the same feature delivery. Keep generated data and credentials out of Git.
+
+## Knowledge portal behind a path prefix
+
+Set `USER_PORTAL_BASE_PATH=/lab` in the server environment and recreate the
+server to serve the production Knowledge app externally at `/lab/ui`.
+Use an absolute path with unreserved segments, no dot or empty segments, and
+no trailing slash. Empty and `/` retain the existing root deployment.
+The setting is trusted startup configuration; forwarded headers cannot override it.
+
+```mermaid
+flowchart LR
+ Browser -->|/lab/ui and /lab/oauth| Proxy
+ Proxy -->|strip /lab| PublicServer
+ PublicServer -->|assets, API, login callback| Browser
+ Operator -->|separate private ingress| Control
+```
+
+The proxy must strip `/lab` from ordinary inbound paths and preserve query
+strings. Keep standards-defined `/.well-known/` discovery routing at the origin
+root, including its issuer suffix; do not prepend `/lab` to those metadata
+paths. Keep the Control listener on its existing separate private ingress.
+A `/lab/control/...` route on the public listener does not expose Control.
+
+Set `PUBLIC_BASE_URL=https://memory.example/lab` in Control for employee
+sign-in and built-in OAuth. The callback is `/lab/ui/api/sso/callback` and
+the MCP endpoint is `/lab/mcp`. A different public path blocks SSO login
+and consent. Control shows a warning and the protected diagnostic names both
+settings. Team-key consent still works at a valid built-in issuer. An external
+protected-resource provider continues to own OAuth when enabled.
+
+Remembered-key cookies use `/lab/ui`; shared SSO cookies use `/lab`. Their
+names have a deterministic mount suffix, and the OAuth browser binding retains
+its narrower `/lab/oauth/requests/<request-id>` path. Changing the mount starts
+a separate browser session. Legacy root cookies and root session-storage keys
+are ignored by the prefixed portal. Scoped logout expires the current mount's
+browser cookies and attempts best-effort server-side SSO session revocation.
+The `signed_out` response carries the cookie-expiry headers even if server-side
+session deletion fails. An old root cookie cannot sign that portal back in;
+root deployments and other mounts
+retain their own sessions. Sign out from the old portal before retiring it to
+clear its browser cookies and attempt revocation of its SSO session.

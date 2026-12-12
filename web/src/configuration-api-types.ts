@@ -28,6 +28,7 @@ export type OAuthStatus = {
   authority_mode: OAuthAuthorityMode;
   reason_code: string;
   public_base_url: string;
+  portal_base_mismatch?: boolean;
   active_grant_count: number;
 };
 

@@ -344,10 +344,11 @@ type controlOAuthHandler struct {
 }
 
 type controlOAuthStatusResponse struct {
-	AuthorityMode    string `json:"authority_mode"`
-	ReasonCode       string `json:"reason_code"`
-	PublicBaseURL    string `json:"public_base_url"`
-	ActiveGrantCount int64  `json:"active_grant_count"`
+	AuthorityMode      string `json:"authority_mode"`
+	ReasonCode         string `json:"reason_code"`
+	PublicBaseURL      string `json:"public_base_url"`
+	PortalBaseMismatch bool   `json:"portal_base_mismatch,omitempty"`
+	ActiveGrantCount   int64  `json:"active_grant_count"`
 }
 
 type controlOAuthGrantResponse struct {
@@ -376,10 +377,11 @@ func (h *controlOAuthHandler) status(c *echo.Context) error {
 		return err
 	}
 	return c.JSON(200, map[string]any{"data": controlOAuthStatusResponse{
-		AuthorityMode:    status.AuthorityMode,
-		ReasonCode:       status.ReasonCode,
-		PublicBaseURL:    status.PublicBaseURL,
-		ActiveGrantCount: status.ActiveGrantCount,
+		AuthorityMode:      status.AuthorityMode,
+		ReasonCode:         status.ReasonCode,
+		PublicBaseURL:      status.PublicBaseURL,
+		PortalBaseMismatch: status.PortalBaseMismatch,
+		ActiveGrantCount:   status.ActiveGrantCount,
 	}})
 }
 

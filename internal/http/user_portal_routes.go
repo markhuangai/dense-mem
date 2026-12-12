@@ -15,6 +15,7 @@ import (
 // RegisterUserPortal registers the API-key user portal under /ui on the main API server.
 func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	portal := &userPortalHandler{
+		basePath:      strings.TrimSuffix(deps.UserPortalBasePath, "/"),
 		teams:         deps.TeamSvc,
 		credentials:   deps.CredentialSvc,
 		recall:        handler.NewRecallHandler(deps.RecallSvc),
@@ -38,7 +39,7 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	portalSessionAPI.Use(publicIPRateLimitMiddleware("public-user-session", deps.RateLimitSvc, deps.Config))
 	portalSessionAPI.POST("/logout", portal.logoutPortalSession)
 
-	authOpts := httpmw.AuthOptions{CredentialVerifier: deps.CredentialVerifier, CredentialLookupPrefixes: deps.CredentialLookupPrefixes}
+	authOpts := httpmw.AuthOptions{UserPortalBasePath: portal.basePath, CredentialVerifier: deps.CredentialVerifier, CredentialLookupPrefixes: deps.CredentialLookupPrefixes}
 	if deps.SSOService != nil {
 		authOpts.SSOEntitlementValidator = deps.SSOService
 		authOpts.SSOSessionAuthenticator = deps.SSOService
@@ -101,7 +102,7 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	if staticDir == "" {
 		staticDir = defaultUserPortalStaticDir()
 	}
-	registerUserPortalStatic(e, staticDir)
+	registerUserPortalStatic(e, staticDir, portal.basePath)
 }
 
 func useUserPortalMiddleware(api *echo.Group, deps UserPortalDeps, authOpts httpmw.AuthOptions) {

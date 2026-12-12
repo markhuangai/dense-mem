@@ -67,6 +67,7 @@ services:
     stop_grace_period: 60s
     image: ${DENSE_MEM_DEMO_IMAGE:-ghcr.io/markhuangai/dense-mem:demo-latest}
     environment:
+      USER_PORTAL_BASE_PATH: ${USER_PORTAL_BASE_PATH:-}
       LOG_LEVEL: ${LOG_LEVEL:-trace}
       POSTGRES_SLOW_QUERY_THRESHOLD_MS: ${POSTGRES_SLOW_QUERY_THRESHOLD_MS:-200}
       DEMO_PUBLIC_BASE_URL: ${DEMO_PUBLIC_BASE_URL:-}

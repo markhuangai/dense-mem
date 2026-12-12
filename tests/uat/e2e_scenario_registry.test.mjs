@@ -235,7 +235,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     readWorkflow("pr-test-image.yml"),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
-  assert.equal(matrixFor(registry, "all").include.length, 31);
+  assert.equal(matrixFor(registry, "all").include.length, 32);
   const loggingBrowser = classifyScenario(registry, "operation_logging_browser");
   assert.equal(loggingBrowser.isolation, "exclusive");
   assert.equal(loggingBrowser.playwright, true);

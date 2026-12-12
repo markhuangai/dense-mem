@@ -209,7 +209,9 @@
       "name": "operation_logging_browser",
       "isolation": "exclusive",
       "runtime": "production",
-      "helper_profiles": ["playwright"],
+      "helper_profiles": [
+        "playwright"
+      ],
       "timeout_minutes": 35,
       "playwright": true
     },
@@ -296,6 +298,17 @@
       ],
       "timeout_minutes": 30,
       "playwright": false
+    },
+    {
+      "name": "user_portal_prefix",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "oauth_compatibility",
+        "playwright"
+      ],
+      "timeout_minutes": 35,
+      "playwright": true
     }
   ]
 }

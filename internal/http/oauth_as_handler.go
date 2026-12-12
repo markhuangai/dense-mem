@@ -69,20 +69,22 @@ type OAuthASTransportService interface {
 // offered on the consent page (implemented by SSOService).
 type OAuthASBrowserSupport interface {
 	CookieSecure(context.Context) bool
-	ListEnabledProviders(context.Context) ([]*domain.SSOProvider, error)
+	ListOAuthSSOProviders(context.Context) ([]*domain.SSOProvider, error)
 }
 
 // OAuthASRouteDeps wires the built-in authorization server routes.
 type OAuthASRouteDeps struct {
-	Service      OAuthASTransportService
-	Browser      OAuthASBrowserSupport
-	Security     httpmw.SecurityBanService
-	RateLimitSvc accessservice.RateLimitServiceInterface
-	Config       httpcontract.ConfigProvider
-	Logger       httpcontract.LogProvider
+	UserPortalBasePath string
+	Service            OAuthASTransportService
+	Browser            OAuthASBrowserSupport
+	Security           httpmw.SecurityBanService
+	RateLimitSvc       accessservice.RateLimitServiceInterface
+	Config             httpcontract.ConfigProvider
+	Logger             httpcontract.LogProvider
 }
 
 type oauthASHandler struct {
+	basePath string
 	service  OAuthASTransportService
 	browser  OAuthASBrowserSupport
 	security httpmw.SecurityBanService
@@ -106,7 +108,7 @@ func RegisterOAuthAuthorizationServerRoutes(e *echo.Echo, deps OAuthASRouteDeps)
 	if e == nil || deps.Service == nil {
 		return
 	}
-	h := &oauthASHandler{service: deps.Service, browser: deps.Browser, security: deps.Security, logger: deps.Logger}
+	h := &oauthASHandler{basePath: deps.UserPortalBasePath, service: deps.Service, browser: deps.Browser, security: deps.Security, logger: deps.Logger}
 	envelopeGate := h.authorityGate(oauthEnvelopeErrors)
 	protocolGate := h.authorityGate(oauthProtocolErrors)
 	protocolLimit := oauthProtocolRateLimit(h.loggedRateLimit(publicIPRateLimitMiddleware(oauthProtocolNamespace, deps.RateLimitSvc, deps.Config)))
