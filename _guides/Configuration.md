@@ -71,13 +71,23 @@ This recipe describes application revision `ecb645f65f46`: [base](https://github
 | Setting | Requirement |
 | --- | --- |
 | `POSTGRES_DSN`, `POSTGRES_DSN_FILE`, or PostgreSQL components | Writable single-primary database. |
-| `AI_API_URL`, `AI_API_KEY` | Embedding endpoint and credential. |
+| `AI_API_URL`, `AI_API_KEY` or `AI_API_KEY_FILE` | Embedding endpoint and direct or mounted-file credential. |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Explicit model and positive compatible dimensions. |
 | `AI_VERIFIER_MODEL` | Explicit assessment model. |
 | `CONTROL_PORTAL_TOKEN` | Control access in the bundled setup. |
 
 Use the environment example from the same release as your image. The
-[application source example at revision `f786f023`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/examples/.env.example) shows the updated settings. Keep credentials private.
+[application source example at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/.env.example) shows the updated settings. Keep credentials private.
+
+### Mounted Provider Credentials
+
+`AI_API_KEY_FILE`, `AI_VERIFIER_API_KEY_FILE`, and `AI_DECISION_API_KEY_FILE` are alternatives to their corresponding direct variables. Each process reads each applicable file once at startup; direct-only configurations retain their existing behavior. The [implementation at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/internal/config/credential_file.go) establishes source support, not availability in an older release or deployed image. Use an image containing that revision and matching Compose files before choosing file-only credentials.
+
+1. Follow the [worked Compose secret override at that revision](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/README.md#provider-and-local-model-setup). Supply your own host credential file, mount it as the named secret, and set the corresponding `_FILE` variable to its container path. The example targets `server` in base/expert; use `demo` for demo. Grant the non-root `densemem` user read access through the host file's ownership and permissions; file-backed Compose secrets use bind mounts.
+2. Leave the corresponding direct variable empty. Store one nonempty credential of at most 8192 bytes, optionally followed by one LF or CRLF. Surrounding whitespace, embedded line breaks, NUL, and other HTTP-invalid control bytes are rejected. Mounted/projected symlinks must resolve to a readable regular file.
+3. Render the override using the example's `config --quiet` command, then start the service. After rotating the host file, follow that example's service-scoped recreation command with the same environment, image pin, and Compose files: `server` for base/expert, `demo` for demo. Atomic replacement can leave an existing single-file bind mount referencing the old inode; starting a new process inside that container may still read the old credential until the application service is recreated and remounts the source.
+
+Both sources set, unavailable/nonregular files, and malformed contents fail startup without fallback. Errors identify the variable and corrective action: choose one source, mount a readable regular file, or correct the single credential line. They omit the raw credential and file path. Role-specific requirements and inheritance are listed below; a disabled Decision provider ignores `AI_DECISION_API_KEY_FILE`.
 
 ## Listeners
 
@@ -164,7 +174,8 @@ The bundled base and expert Compose stacks configure their own PostgreSQL servic
 
 | Variable | Application default | Meaning |
 | --- | --- | --- |
-| `AI_API_URL`, `AI_API_KEY` | Required | OpenAI-compatible embedding endpoint/key. |
+| `AI_API_URL` | Required | OpenAI-compatible embedding endpoint. |
+| `AI_API_KEY` or `AI_API_KEY_FILE` | Required | Direct credential or [mounted credential file](#mounted-provider-credentials). |
 | `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Required | Model and response dimensions. |
 | `AI_API_EMBEDDING_TIMEOUT_SECONDS` | `30` | Provider ceiling within operation deadline. |
 | `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
@@ -266,8 +277,9 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 
 | Variable | Application default | Meaning |
 | --- | --- | --- |
-| `AI_VERIFIER_API_URL` | Embedding base URL | Assessment endpoint; explicitly separate URLs do not inherit the embedding key. |
-| `AI_VERIFIER_API_KEY` | Embedding key when using its endpoint | Assessment credential. |
+| `AI_VERIFIER_API_URL` | Embedding base URL when unset | An explicitly set URL requires an explicitly supplied verifier credential, even when its text equals `AI_API_URL`. |
+| `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE` | Embedding key only when verifier URL and both verifier credential sources are unset | Direct assessment credential or [mounted file](#mounted-provider-credentials). Either source can override the key while inheriting the embedding URL. |
+| `AI_VERIFIER_HEADERS_FILE` | Unset | Server-visible JSON file of additional structured-chat gateway headers, read once at startup. |
 | `AI_VERIFIER_MODEL` | Required | Assessment model. |
 | `AI_REMEMBER_MODEL` | Verifier model | Optional Remember/session model override. |
 | `AI_VERIFIER_DISABLE_TEMPERATURE` | `false` | Omit the temperature argument. |
@@ -280,6 +292,24 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 
 Set limits that the configured model supports. Bounds include schema, instructions, context, and regeneration history. Processing order and complete-response retries are defined in [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
 
+For a gateway that needs additional credentials, set `AI_VERIFIER_API_URL` explicitly and supply the verifier key through `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE`. The client uses that key for bearer authorization. Mount a separate private JSON file for the gateway headers and set `AI_VERIFIER_HEADERS_FILE` to its path **inside the server container**. Only structured `/chat/completions` requests use these headers, including Remember/session model overrides. Embeddings and typed Decisions use separate clients.
+
+For example, select the headers your gateway actually requires; the values below are credential placeholders:
+
+```dotenv
+AI_VERIFIER_API_URL=https://gateway.example/v1
+AI_VERIFIER_API_KEY=REPLACE_WITH_PROVIDER_KEY
+AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers
+```
+
+```json
+{"Helicone-Auth":"Bearer REPLACE_WITH_GATEWAY_KEY","Ocp-Apim-Subscription-Key":"REPLACE_WITH_SUBSCRIPTION_KEY"}
+```
+
+The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
+
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/c7c3463b2b965c78d65068d956f7a525c6b5451f/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
+
 ## Typed Decision Providers
 
 These startup settings are independent; enabled decision providers never inherit credentials:
@@ -287,7 +317,8 @@ These startup settings are independent; enabled decision providers never inherit
 | Variable | Default or requirement |
 | --- | --- |
 | `AI_DECISION_PROVIDER` | `disabled`; supported enabled values are `openai` and `typesafe`. |
-| `AI_DECISION_API_URL`, `AI_DECISION_API_KEY`, `AI_DECISION_MODEL` | Required when enabled. |
+| `AI_DECISION_API_URL`, `AI_DECISION_MODEL` | Required when enabled. |
+| `AI_DECISION_API_KEY` or `AI_DECISION_API_KEY_FILE` | Independent direct credential or [mounted file](#mounted-provider-credentials), required when enabled. The file is not opened when disabled. |
 | `AI_DECISION_MAX_INPUT_TOKENS` | Explicit positive per-request limit when enabled. |
 | `AI_DECISION_MAX_QUESTION_INPUT_TOKENS` | Explicit positive limit; OpenAI defaults it to the configured input limit. Cannot exceed request limit. |
 | `AI_DECISION_TIMEOUT_SECONDS` | `10`; maximum 86400. |
@@ -366,63 +397,57 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 
 | Runtime key | Default |
 | --- | --- |
-| `SSO_PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL`, `MCP_PUBLIC_BASE_URL` | Empty. |
+| `PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty. |
 | `SSO_ENTITLEMENT_CACHE_TTL_SECONDS` | `300`. |
 | `SSO_SESSION_TTL_SECONDS` | `28800`. |
 | `SSO_STATE_TTL_SECONDS` | `600`. |
 | `SSO_HTTP_TIMEOUT_SECONDS` | `10`. |
-| `SSO_COOKIE_SECURE` | Derived from SSO public URL; set true for public HTTPS. |
-| `PRIVATE_MEMORY_RETENTION_DAYS` | `0` disables scheduled retention; allowed 0–36500. |
+| `SSO_COOKIE_SECURE` | Derived from the public URL when unset. HTTPS enables secure cookies. An explicit value overrides that default. |
+| `PRIVATE_MEMORY_RETENTION_DAYS` | `0` disables scheduled retention. Allowed range is 0–36500. |
 
-Use canonical origins without credentials, queries, or fragments. The MCP base permits local HTTP for localhost/127.0.0.1. SCIM/control ingress uses HTTPS. Provider secrets are environment-backed references, not exposed runtime values. See [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}). A valid `MCP_PUBLIC_BASE_URL` can also activate built-in MCP sign-in; see [MCP OAuth authority](#mcp-oauth-authority).
+SCIM and Control retain their dedicated HTTPS ingress settings. Provider secret references resolve from the server environment. [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }})
 
 ## MCP OAuth Authority
 
-Release v2.9.2 introduces the built-in MCP OAuth authorization server; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Built-in MCP OAuth first shipped in v2.9.2. The shared setting below applies to images containing the public URL migration. Check the deployed image before following the upgrade steps. [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
-`MCP_PUBLIC_BASE_URL` is a runtime `app_config` key, not a startup environment variable. Edit it in the control portal under **Settings → SSO runtime → MCP public base URL**. It accepts an absolute `https` URL of up to 2048 characters, or `http` for a loopback host, with an optional canonical literal path and no credentials, query, or fragment. The saved value drops a trailing slash. The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) narrows the path: each segment may contain only letters, digits, `.`, `_`, `~` and `-`, both when the value is saved and when stored settings load. Run the [base path upgrade check](#base-path-upgrade-check) before upgrading to an image that includes it.
+In Control → **Settings → SSO runtime → Public base URL**, save the externally reachable address, for example `https://memory.example.com`. This writes the PostgreSQL runtime setting `PUBLIC_BASE_URL`. Dense-Mem derives its MCP resource at `<base>/mcp`, its built-in issuer at `<base>`, and the employee OIDC callback at `<base>/ui/api/sso/callback`. MCP clients such as Gemini supply their own registered callback to receive the authorization code.
 
-One resolver selects the OAuth authority for MCP discovery:
+Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback hosts such as `localhost`, `127.0.0.1`, or `[::1]`. Optional ports must be in the range 1–65535. Paths may contain literal letters, digits, `.`, `_`, `~`, and `-` in ordinary segments. A terminal slash is removed. Credentials, query and fragment delimiters, percent-escaped paths, empty interior segments and dot segments are rejected. Include any deployment prefix in the base. For an issuer at `https://memory.example.com/lab`, the public client resource is `https://memory.example.com/lab/mcp`.
 
-| Condition, checked in order | Authority | RFC 9728 / RFC 8414 discovery and `/oauth/*` |
+| Configuration | Authority | Discovery and built-in endpoints |
 | --- | --- | --- |
-| Provider list or configuration cannot be read | `unavailable` | `503` |
-| An enabled SSO provider enables **Accept OAuth JWTs on MCP** | `external` | Customer IdP issuers; built-in endpoints `404` |
-| An enabled protected-resource provider is invalid, including a blank issuer | `unavailable` | `503` |
-| `MCP_PUBLIC_BASE_URL` is non-empty and invalid | `unavailable` | `503` |
-| `MCP_PUBLIC_BASE_URL` is empty | `dormant` | `404`; API keys still work |
-| `MCP_PUBLIC_BASE_URL` is valid and no external provider applies | `builtin` | Built-in authorization server is active |
+| Provider list cannot be read | `unavailable` | HTTP 503 |
+| A valid enabled provider accepts OAuth JWTs on MCP | `external` | The resource advertises the configured external issuer with a valid public base. Built-in authorization endpoints return 404. |
+| External protected-resource configuration is unusable | `unavailable` | HTTP 503. Repair the provider configuration. |
+| No external authority and the runtime configuration cannot be read or has an invalid public base | `unavailable` | HTTP 503. Repair the saved settings. |
+| No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
+| No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
 
-An `unavailable` authority never falls back to built-in mode. Repair the invalid provider or base URL, or disable **Accept OAuth JWTs on MCP** on that provider when built-in mode is intended. External-provider settings are in [User Portal SSO]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}). The control portal reports the resolved mode; see [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
-
-| Deployment detail | Requirement |
-| --- | --- |
-| SSO sign-in during consent | The consent page is served under the MCP origin and reads the SSO browser session. Use the same origin for `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL`; otherwise only team-API-key consent works. The control status reports whether the origins match. |
-| Base path | A path such as `https://memory.example.com/dense-mem` applies to discovery, `/oauth/*`, the consent redirect, and cookie paths. The `/ui` bundle still loads its assets from `/ui/` at the origin root, so a proxy that publishes Dense-Mem under a path must also serve `/ui/` at the root or rewrite it. Subpath-mounted `/ui` assets are not supported. |
+Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. The portal bundle in this revision loads assets at the origin’s `/ui/`. Ingress must serve or rewrite those assets. [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
 ### Base Path Upgrade Check
 
-The pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885) rejects a stored `MCP_PUBLIC_BASE_URL` whose path contains any other character, such as `:`, `@`, `;`, or a percent-escape. Such a path cannot be carried by the consent cookie or the consent page route. After an upgrade to an image that includes the change, loading app config fails until the value is repaired. With a decision provider configured, the server does not start.
+Before upgrading an installation with separate `SSO_PUBLIC_BASE_URL` and `MCP_PUBLIC_BASE_URL` settings, verify a restore-tested database backup and read both complete values on the old version. Use Control → **Settings → SSO runtime** or its authenticated settings API. Check the scheme, host, explicit port and complete path against the rules above. Two paths on one host can identify different issuers.
 
-Run this check against the database before upgrading, and repair any returned value first. `app_config` uses forced row-level security, so the check sets system mode; without it a role that is not a superuser sees no rows.
-
-```sql
-BEGIN;
-SET LOCAL app.tx_mode = 'system';
-SELECT value FROM app_config
-WHERE key = 'MCP_PUBLIC_BASE_URL' AND value <> ''
-  AND value !~* '^https?://[^/]+(/[A-Za-z0-9._~-]+)*/?$';
-ROLLBACK;
-```
-
-If an upgrade skipped the check:
-
-| State | Repair |
+| Saved values on the old version | Result of the migration |
 | --- | --- |
-| The server starts (no decision provider configured) | Call `PATCH /control/api/config/sso` with `{"items":[{"key":"MCP_PUBLIC_BASE_URL","value":"<new URL>"}]}`. The control portal settings form cannot load in this state. Until the repair, built-in OAuth reports `unavailable` with `public_base_url_invalid`. |
-| The server does not start (decision provider configured) | Roll back to the previous image and repair the value there. This works only when the upgrade applied no migration newer than that image; #885 adds none. As a last resort, update the row with SQL under system mode, which skips validation and audit. Expect `UPDATE 1`; `UPDATE 0` means system mode was not set. |
+| Both empty | Saves an empty shared setting. Direct keys continue to work. |
+| Only MCP is valid | Preserves that issuer and its root and named grants. Employee sign-in uses the callback under that base. |
+| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically when no external authority owns discovery. Users approve fresh connections. |
+| Both valid and equal after trailing-slash normalization | Preserves the complete address. |
+| Two different nonempty values or either populated value is invalid | Stops before changing the settings or grants. Repair the old settings and retry. |
 
-The startup failure logs ERROR `decision.settings.unavailable` with `reason_code=no_valid_snapshot`. A running server logs WARN `oauth authority runtime config failed` with `stage=oauth_discovery`. Both `error` fields name `MCP_PUBLIC_BASE_URL` and the rule; see [MCP OAuth diagnostics]({{ '/Telemetry/#mcp-oauth-diagnostics' | relative_url }}).
+1. Drain public sign-in, OAuth and MCP traffic. If both saved addresses differ, **keep the original valid MCP issuer through migration**. On the running old version, change only the SSO base to that address. If the old MCP value cannot be repaired, clear it and set SSO to the intended valid address. The destination will require fresh consent.
+2. Stop all old instances and settings writers, then start the upgrade. Migration failure before the listener starts reports `public_base_url_conflict` or `public_base_url_invalid` in the server log. Follow the named repair on the old version. After a successful migration, writes must use `PUBLIC_BASE_URL`.
+3. Confirm the new public base and authority mode in Control. Register the displayed employee callback with the identity provider if it changed. Verify browser approval and an authenticated MCP read before restoring public traffic.
+4. Keep existing `/mcp` or named connections that use the original valid issuer. Replace each old `<old-base>/teams/<team-id>/mcp` client URL with `<base>/mcp`. Direct API-key clients can reuse their current key. Built-in OAuth clients must approve a fresh connection. The retired route and its metadata return 404. Migration expires pending team-scoped requests and identified codes and revokes their grant families. The original audience remains in retained history.
+
+If moving the issuer after migration, choose a destination with no live authorization material for its root or named resources. For example, moving from `https://memory.example.com` to `https://memory.example.com/teams/T` would make a former scoped audience look like the new root. Keep issuance closed, drain instances and in-flight requests, revoke all live families at a colliding audience, and wait for its pending requests and codes to expire before changing **Public base URL**. If historical authorization is ambiguous, require fresh approval at that audience. The update refuses a destination with live material. An **unchanged** issuer already mounted at `/teams/T` keeps its legitimate root and named grants.
+
+If the old settings page fails to load, a running old server still accepts an authenticated `PATCH /control/api/config/sso`. Both legacy keys can be repaired in one request. For example, to align SSO to an existing valid MCP issuer, submit `{"items":[{"key":"SSO_PUBLIC_BASE_URL","value":"https://memory.example.com"}]}`, substituting the full original MCP base. If the old service itself cannot start, restore a matching pre-upgrade backup and binary in isolation and correct the saved values before retrying. An older binary cannot run against a newer Goose history.
+
+The migration is forward-only. Before admitting new writes, a rollback requires the verified pre-upgrade backup and matching old binary. After new writes, recover forward to preserve them. [Migration operations]({{ '/Operations-Runbook/' | relative_url }})
 
 ## Private Session Ingestion
 
@@ -447,7 +472,16 @@ Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative
 | `TELEMETRY_QUERY_TIMEOUT_SECONDS` | `5`. |
 | `TELEMETRY_SCRAPE_TOKEN` | Required when telemetry is enabled. |
 
-`fatal` records severity without exiting. `OPERATION_LOG_RETENTION_DAYS` is a runtime key, default 30, range 1–365. Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
+`fatal` records severity without exiting. Edit these runtime settings under **Settings → Operation Logs**.
+
+| Runtime key | Default | Range |
+| --- | --- | --- |
+| `OPERATION_LOG_RETENTION_DAYS` | 30 days | 1–365 |
+| `OPERATION_LOG_MAX_MIB` | 1,024 MiB | 16–1,048,576 |
+
+The storage threshold is available in builds containing the operation-log maintenance change. [Application PR #983](https://github.com/markhuangai/dense-mem/pull/983)
+
+Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
 
 ## Enterprise Exports
 

@@ -32,7 +32,7 @@ sequenceDiagram
   end
 ```
 
-Register `https://<dense-mem-host>/ui/api/sso/callback` with the OIDC provider. It is derived from the configured `SSO_PUBLIC_BASE_URL`. Use `GET /ui/api/sso/providers` to inspect login availability, and `GET /ui/api/sso/start/{providerId}` to start login.
+Register `<base>/ui/api/sso/callback` with your employee OIDC provider. Control shows the full callback derived from `PUBLIC_BASE_URL`, including its path prefix. After MCP consent, Dense-Mem returns an authorization code to the MCP client’s own registered callback. Use `GET /ui/api/sso/providers` to inspect login availability, and `GET /ui/api/sso/start/{providerId}` to start login.
 
 One SSO identity can have memberships in several teams. Each membership has its own permanent owner alias and private space. Team selection never creates API-key material. Owned API credentials have separate private spaces; their administration is in [Portals And API Keys]({{ '/Portals-And-API-Keys/#sso-owned-credentials' | relative_url }}).
 
@@ -44,7 +44,7 @@ Provider setup is version-sensitive: match the deployed release and the provider
 
 The user portal shows SSO login only when public SSO is ready:
 
-- `SSO_PUBLIC_BASE_URL` is an absolute `http` or `https` URL.
+- `PUBLIC_BASE_URL` is configured and valid. [Public URL requirements]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
 - At least one SSO provider is enabled.
 - The provider has a valid issuer URL and client ID.
 - If the provider uses `Client secret env`, that environment variable exists
@@ -83,7 +83,7 @@ settings are complete:
 | JWKS URL | Absolute HTTPS public-key endpoint, required only for `static`. |
 | Signature algorithms | Explicit asymmetric allowlist; `RS256` is the initial default. |
 | Scope claim | Token claim containing a space-delimited string or string array, commonly `scope` or `scp`. |
-| Team claim | Optional claim containing a Dense-Mem team UUID. A team-scoped MCP URL is preferred for multi-team users. |
+| Team claim | Signed claim containing an entitled Dense-Mem team UUID. Required for an employee with multiple eligible memberships using a token issued by this provider. A single eligible membership can be resolved without the claim. |
 | Scope mappings | Maps each external OAuth scope to bounded Dense-Mem grants. Effective access is the intersection with the selected membership. |
 
 Dense-Mem matches the token subject through the provider's configured identity
@@ -94,8 +94,7 @@ Enabling **Accept OAuth JWTs on MCP** on any enabled provider makes that
 customer IdP the MCP OAuth authority and turns off built-in MCP sign-in. An
 invalid protected-resource provider makes discovery fail closed. See
 [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
-In built-in mode, the consent page offers the enabled login providers for
-[SSO sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
+With external authority, HTTP 400 `team_required` means the issuer must supply a fresh token carrying the configured team claim for an eligible team. With built-in authority, employees choose an entitled team in the browser and Dense-Mem issues the client’s access and refresh tokens. [Browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }})
 
 Group mappings connect provider group values to Dense-Mem teams:
 
@@ -114,7 +113,7 @@ These Control Portal instructions apply to builds that include [the Entra setup 
 In the Control Portal, open **Identity & access → Providers** and select
 **Azure AD** for Microsoft Entra. The provider form shows the exact **User
 Portal callback URL** for this deployment. If it is missing, set the public
-User Portal address in **Settings → SSO runtime → Public base URL** (`SSO_PUBLIC_BASE_URL`).
+deployment address in **Settings → SSO runtime → Public base URL** (`PUBLIC_BASE_URL`).
 
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open
    **App registrations → New registration**. Choose **Accounts in this
@@ -139,8 +138,7 @@ User Portal address in **Settings → SSO runtime → Public base URL** (`SSO_PU
    to ask an administrator to check their group and team mapping. Sign-in from
    a different tenant is denied.
 
-Directory provisioning can stay inactive for this flow. Configure MCP token
-issuance separately if clients need OAuth access. Entra can omit the group
+Directory provisioning can stay inactive for this flow. The same employee sign-in supplies the team choices for built-in MCP consent. Enable **Accept OAuth JWTs on MCP** only when the company identity provider should issue MCP access tokens itself. Entra can omit the group
 list from a JWT for users with more than 200 groups. See Microsoft’s guidance
 for [redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
 and [group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims).
@@ -210,9 +208,7 @@ The lifecycle is deliberate:
 While a connector is active, the OIDC login proves the user identity only.
 Dense-Mem does not grant user-portal teams from OIDC group claims, UserInfo, or
 a configured Graph/groups endpoint. It requires an active SCIM user and a
-current durable SCIM membership that matches the selected team membership. Existing user
-sessions and SSO-owned API keys perform that same durable check, so removing a
-membership or deactivating a SCIM user denies access on the next request.
+current durable SCIM membership for the selected team. Once loss of the employee’s last group granting a team has synced, that team’s next MCP request or token refresh is denied. Other entitled teams remain usable. Portal sessions and SSO-owned API keys also check current directory membership.
 
 The connector treats the external group ID as durable. A later display-name
 rename never rebinds a group, moves a team, renames a team, or changes a role.
@@ -265,9 +261,9 @@ be an IdP group name, a role key, an application role, or any stable entitlement
 string your provider emits.
 
 For claim-only providers, leave `Groups endpoint` and `Groups scopes` empty.
-Claim-derived entitlements are cached for the browser SSO session lifetime. For
-providers that do not emit usable group or role claims, configure
-`Groups endpoint` and the delegated or client-credential scopes it needs.
+Claim-derived entitlements are cached for the browser SSO session lifetime. A new sign-in can update them sooner. Built-in grants based on sign-in-only claims are capped at the entitlement’s expiry and then require sign-in again.
+
+For background group refresh, configure `Groups endpoint` and its required scopes. Once cached groups expire, a successful lookup refreshes the employee’s groups for all memberships. Each grant checks the mappings for its own team. Losing the final mapping for one team denies that connection while the employee’s other entitled teams continue to work. A failed provider lookup is reported separately.
 
 Examples:
 

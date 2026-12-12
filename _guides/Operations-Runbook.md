@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8080/ready
 
 Migrations have no overall deadline by default (`POSTGRES_MIGRATION_TIMEOUT_SECONDS=0`); shutdown still cancels. Structured phase/count observations and liveness heartbeats are described in [Telemetry]({{ '/Telemetry/#migration-observations' | relative_url }}). Extend startup/healthcheck grace and rollout deadlines for a long migration instead of launching a competing migration process. See [Configuration]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}).
 
-Before upgrading to an image that includes the pending [application change #885](https://github.com/markhuangai/dense-mem/pull/885), run the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}). A stored `MCP_PUBLIC_BASE_URL` path that the change rejects stops the server from starting when a decision provider is configured.
+Before the public URL migration, verify a restore-tested backup and inspect both legacy settings on the old release. A conflict or invalid URL stops migration before the listener opens. The repair and recovery sequence is in the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}).
 
 ### Destructive Migration Boundary
 
@@ -52,6 +52,16 @@ For a database that still needs the Evidence-only cutover, use the released v2.8
 Before destructive commit, transaction rollback preserves the prior state. After commit, restoration requires the matching backup; after new accepted writes, use forward recovery unless separately authorized. Ordinary rolling changes must remain compatible with the previous supported binary.
 
 For legacy attribution diagnostics and migration, use the commands and procedure shipped with released v2.8.0. Bring the database through that version before starting the current application.
+
+### Operation-Log Partition Upgrade
+
+For an image containing the operation-log maintenance change, stop all application services and verify an offline backup by restoring it in isolation. The old relation stays on disk until the copy has been reconciled and the swap commits. Leave room for the retained copy with its indexes, temporary work, and WAL. [Application PR #983](https://github.com/markhuangai/dense-mem/pull/983)
+
+Follow `operation_log_partition_migration_started`, `operation_log_partition_migration_progress`, and `operation_log_partition_migration_completed` in private stdout using their `migration_execution_id`. Compare `legacy_bytes`, `retained_bytes`, and `reclaimed_bytes`. If a restart finds the swap already committed, it measures retained storage again and reports the unavailable historical sizes as null. The migration copies the newest rows within retention and budget. It can keep a current-day batch that crosses the threshold and reports that overage. The committed swap drops the old heap and returns its relation space to PostgreSQL's volume.
+
+If the migration owner and application login are separate PostgreSQL roles, grant `EXECUTE` on `public.dense_mem_maintain_operation_log_partitions(integer, bigint, integer, integer)` and `public.dense_mem_measure_operation_log_storage()` to the application's maintenance role after the offline migration and before restarting the service. A role that only appends operation logs needs its existing table privileges.
+
+If the copy stops, keep writers offline and resume using the same compatible image. When reconciliation fails, investigate the reported phase and keep the source fenced. Recovery after the swap requires the verified backup before reopening writes or a forward repair afterward.
 
 ### Evidence-Only Cutover
 
@@ -89,13 +99,18 @@ flowchart TB
   Migrate -->|"Failure"| Stop
 ~~~
 
-Install `deploy-staging-copy.sh` and its `sync.sh` dependency beside the staging Compose configuration before dispatching **Deploy staging**. The workflow runs through the protected `staging-migration` environment and passes the selected image revision and migration inventory to that host helper.
+Install the host staging bundle (`setup-rehearsal-dir.sh`, `refresh-base.sh`, `rehearsal-db.sh`, `sync.sh`, `deploy-staging-copy.sh`, and the updated `pgvector-stage` Compose file) beside the staging Compose directory before dispatching **Deploy staging** or relying on ephemeral physical rehearsals. Source updates in the repository take effect on the staging host only after those host files are installed and the updated `pgvector-stage` mount is active. On `main` (since `fcefe8446661`), configure the staging server image in host Compose as `${DENSE_MEM_IMAGE_REPOSITORY:-ghcr.io/markhuangai/dense-mem}:${DENSE_MEM_IMAGE:?image required}`: release and prerelease tags stay on `dense-mem`, while `test-<PR>` preview tags export `DENSE_MEM_IMAGE_REPOSITORY=ghcr.io/markhuangai/dense-mem-preview` and fail closed if Compose does not honor it.
+
+- **Physical base storage (`pg-pool/`)**: `setup-rehearsal-dir.sh` creates plain `ext4` directories under `dense-mem-stage/pg-pool/{base,clones,stage}` (`999:999`) with zero fixed disk preallocation, plus host-only `dense-mem-stage/state/` (`0700`, never mounted into containers) for lock files and `0600` staging SCRAM/HBA fallbacks.
+- **Nightly sanitized base (`refresh-base.sh`)**: Captures a throttled `pg_basebackup` from production `pgvector` without altering production configuration, then runs one offline `--network none` container to strip production TLS keys, recovery signals, `postgresql.auto.conf`, and `pg_ident.conf`, drop `demo-dense-mem`, close copied Topic maintenance work, scrub every password in `pg_authid`, verify a clean shutdown, and atomically publish `pg-pool/base/current` with `mv -T --exchange`. Schedule only `refresh-base.sh --scheduled` under `state/rehearsal.lock` in the nightly cron job.
+- **Ephemeral CI rehearsals (`rehearsal-db.sh`)**: Copies `base/current/pgdata` with `ionice -c 2 -n 7 cp -a --reflink=auto` into an isolated ephemeral PostgreSQL 18 container on loopback `127.0.0.1:15434` (`--memory=2g --cpus=2 --shm-size=512m`), sets a per-run random SCRAM-SHA-256 password on `denseMemService` (leaving `mark` passwordless), validates `pg_hba.conf` before reloading and probing `127.0.0.1:15434`, and removes both container and clone on exit. CI rehearsals receive no `PGVECTOR_STAGE_DSN` secret and leave persistent `pgvector-stage` (`15433`) running and untouched.
+- **Persistent staging refresh (`sync.sh` and `deploy-staging-copy.sh`)**: `deploy-staging-copy.sh` runs through the protected `staging-migration` environment, acquires `state/stage.lock`, and invokes `sync.sh` (45-minute budget for cold-base refreshes). `sync.sh` preserves `pgvector-stage`'s SCRAM hashes and `pg_hba.conf` (falling back to the validated `0600` copies in `state/` if `pgvector-stage` is stopped), prepares a fresh physical copy offline, stops `pgvector-stage` (`shared_buffers=512MB`, mounted at `/var/lib/postgresql` with `PGDATA=/var/lib/postgresql/pgdata`), atomically exchanges `stage/pgdata`, verifies readiness, and clears old storage only after recovery succeeds.
 
 Validation checks migration state, catalog compatibility, and Evidence preservation. The source database must have reached v2.8.0. Validate retained attribution with its recorded fingerprints. A failed migration or deployment does not restart an older fallback image.
 
-Prerelease publication performs its separate source-based production-copy rehearsal before publishing images. It does not start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries.
+Prerelease publication performs its separate source-based ephemeral rehearsal before publishing images and does not stop or start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries and pre-merge dispatch authorization rules.
 
-Use the workflow guide to rebuild a production or demo image from an existing prerelease tag. [Publish a prerelease image](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-a-prerelease-image)
+Use the workflow guide to rebuild a production or demo image from an existing prerelease tag or to run manual preview-package cleanup. [Publish a prerelease image](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-a-prerelease-image) · [Clean PR preview images](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#clean-pr-preview-images)
 
 ## Health Triage
 
@@ -218,16 +233,16 @@ Release v2.9.2 introduces these controls; see [implementation status]({{ '/Docum
 
 | Control portal location | Purpose |
 | --- | --- |
-| **Settings → SSO runtime** | OAuth status: authority mode and reason, MCP and SSO public base URLs, whether their origins match, and the active grant count. |
+| **Settings → SSO runtime** | The public base URL used for MCP and the employee sign-in callback, the effective authority mode and reason, and the active grant count. |
 | **Identity & access → OAuth connections** | Active grants by team, client, sign-in source, subject, resource, scopes, and timestamps. **Revoke** asks for confirmation and is audited. |
 
 | Private control route | Purpose |
 | --- | --- |
-| `GET /control/api/oauth/status` | Resolved authority and origin check. |
+| `GET /control/api/oauth/status` | Resolved authority, reason, shared `public_base_url`, and active grant count. |
 | `GET /control/api/oauth/grants` | Active grants; optional `team_id`, `limit`, and `offset`. |
 | `DELETE /control/api/oauth/grants/{grantId}` | Revoke a grant and its tokens. |
 
-Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. `origins_match=false` blocks SSO consent; team-API-key consent still works.
+Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. To diagnose a connection, compare its recorded resource with the complete URL in the client and check the current key or membership for the recorded team.
 
 ### Leaked OAuth Token Or Key
 
@@ -310,3 +325,21 @@ Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-lev
 Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backups, provider failures, search/organization convergence, diagnostic retention, and coordination health. More application replicas increase database/provider pressure.
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
+
+The [Compose examples at this source revision](https://github.com/markhuangai/dense-mem/tree/c687fbf2b82edf655734517a1921da74d22f1ce2/examples) set `stop_grace_period: 60s` on `server` in the base and expert templates and `demo` in the demo template. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
+
+Check the effective allowance using the deployment's Compose files, environment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the base or expert service. Replace `server` with `demo` for the demo template.
+
+```bash
+docker compose config --format json | jq '.services.server.stop_grace_period'
+```
+
+Inspect the stopped container with `docker inspect CONTAINER_ID | jq '.[0].State | {ExitCode, OOMKilled, FinishedAt}'` for `ExitCode`, `OOMKilled`, and `FinishedAt`. Correlate those fields with the application info log `shutting down server` and retained Docker events for the same container and stop interval. A stop signal followed by `SIGKILL` near the effective timeout supports timeout escalation. Exit code `137` alone leaves the cause unconfirmed. Check OOM state and host diagnostics for memory pressure or other external kills. Log filtering can hide the application's shutdown message.
+
+An explicit CLI timeout such as `docker compose stop --timeout 10 server` or a later Compose override file can shorten the window and force termination while work is draining. For example, merge this override after the main file for the base or expert service. Use `demo` for the demo template and preserve the deployment's file order when checking the effective configuration.
+
+```yaml
+services:
+  server:
+    stop_grace_period: 15s
+```

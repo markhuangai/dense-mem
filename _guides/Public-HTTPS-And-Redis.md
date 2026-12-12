@@ -80,7 +80,7 @@ IP rather than a changing pod or proxy address.
 
 | Surface | Public? |
 | --- | --- |
-| `/mcp`, `/teams/{team_id}/mcp`, `/mcp/c/{alias}` | only intentionally over HTTPS |
+| `/mcp`, `/mcp/c/{alias}` | only intentionally over HTTPS |
 | `/.well-known/oauth-protected-resource*`, `/.well-known/oauth-authorization-server*`, `/oauth/*` | when MCP OAuth discovery or built-in sign-in is used |
 | `/scim/*` | only for a configured directory connector |
 | `/ui` and its first-party browser handlers | only for authenticated users when intended |
@@ -91,7 +91,7 @@ IP rather than a changing pod or proxy address.
 | PostgreSQL/Redis | no |
 
 Ingress allowlists should expose only the selected MCP, user-portal, and probe
-surfaces. The private control listener is never part of the main wildcard.
+surfaces. Publish both the resources below the configured public base and their advertised well-known discovery URLs at the origin. During upgrade, remove the retired team-ID MCP path from ingress after clients move. Keep the control listener private. [Public URL upgrade procedure]({{ '/Configuration/#base-path-upgrade-check' | relative_url }})
 
 ## Redis Decision
 
