@@ -62,7 +62,12 @@ export function SearchPanel({ api }: { api: UserApi }) {
   const sources = useMemo(() => [...new Set((payload?.results ?? []).map(sourceLabel))].sort(), [payload]);
   const results = useMemo(() => {
     const items = (payload?.results ?? []).filter((item) => source === "all" || sourceLabel(item) === source);
-    return sort === "date" ? [...items].sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? "")) : items;
+    return sort === "date" ? items.sort((a, b) => {
+      // Recall emits UTC timestamps with optional fractional seconds, so retain every digit.
+      const first = a.created_at?.replace(/Z$/, "") ?? "";
+      const second = b.created_at?.replace(/Z$/, "") ?? "";
+      return first < second ? 1 : first > second ? -1 : 0;
+    }) : items;
   }, [payload, source, sort]);
   const selected = results.find((item) => item.evidence_id === selectedID) ?? results[0];
 
