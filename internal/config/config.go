@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -460,12 +463,9 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	// String fields with defaults
 	cfg.PostgresDSN = postgresDSN
 	if cfg.PostgresDSN == "" {
-		cfg.PostgresDSN = os.Getenv("POSTGRES_DSN")
-		if cfg.PostgresDSN == "" {
-			cfg.PostgresDSN, err = buildPostgresDSNFromComponents()
-			if err != nil {
-				return cfg, err
-			}
+		cfg.PostgresDSN, err = loadPostgresDSN()
+		if err != nil {
+			return cfg, err
 		}
 	}
 	if strings.TrimSpace(os.Getenv("POSTGRES_READ_DSN")) != "" {
@@ -778,6 +778,42 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func loadPostgresDSN() (string, error) {
+	dsn, path := os.Getenv("POSTGRES_DSN"), os.Getenv("POSTGRES_DSN_FILE")
+	if dsn != "" && path != "" {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "cannot be combined with POSTGRES_DSN"}
+	}
+	if path == "" {
+		if dsn != "" {
+			return dsn, nil
+		}
+		return buildPostgresDSNFromComponents()
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "connection file is unavailable"}
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, observability.MaxCredentialSecretBytes+3))
+	if err != nil {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "connection file could not be read"}
+	}
+	dsn = string(raw)
+	if strings.HasSuffix(dsn, "\n") {
+		dsn = strings.TrimSuffix(strings.TrimSuffix(dsn, "\n"), "\r")
+	}
+	if len(dsn) > observability.MaxCredentialSecretBytes {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: fmt.Sprintf("connection string exceeds %d bytes", observability.MaxCredentialSecretBytes)}
+	}
+	if strings.TrimSpace(dsn) == "" || strings.ContainsAny(dsn, "\x00\r\n") {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "must contain one nonempty connection-string line"}
+	}
+	if _, err := pgconn.ParseConfig(dsn); err != nil {
+		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "invalid connection configuration"}
+	}
+	return dsn, nil
 }
 
 func buildPostgresDSNFromComponents() (string, error) {

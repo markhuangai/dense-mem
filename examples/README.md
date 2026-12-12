@@ -166,6 +166,54 @@ or later Compose override can shorten the allowance. See
 [Routine Maintenance And Shutdown](https://markhuang.ai/docs/dense-mem/guides/operations-runbook#h-routine-maintenance-and-shutdown)
 for effective-configuration checks and shutdown diagnosis.
 
+## Mounted PostgreSQL connection string
+
+For a self-managed server using an existing PostgreSQL database with pgvector,
+mount a file containing the full pgx connection string and set
+`POSTGRES_DSN_FILE` to its container path. This minimal Compose service grants
+only the server access to that secret; supply the other application settings
+through your usual private configuration:
+
+```yaml
+services:
+  server:
+    image: ${DENSE_MEM_IMAGE:?Set a release image supporting POSTGRES_DSN_FILE}
+    environment:
+      POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
+      CONTROL_PORTAL_TOKEN: ${CONTROL_PORTAL_TOKEN:?required}
+      AI_API_URL: ${AI_API_URL:?required}
+      AI_API_KEY: ${AI_API_KEY:?required}
+      AI_API_EMBEDDING_MODEL: ${AI_API_EMBEDDING_MODEL:?required}
+      AI_API_EMBEDDING_DIMENSIONS: ${AI_API_EMBEDDING_DIMENSIONS:?required}
+      AI_VERIFIER_MODEL: ${AI_VERIFIER_MODEL:?required}
+    secrets:
+      - postgres_dsn
+secrets:
+  postgres_dsn:
+    file: ./secrets/postgres-dsn
+```
+
+Keep the source file private, out of Git, and readable by the container's server
+user. Read-only mounts and symlinked secret files are supported. The connection
+string must be at most 8,192 bytes, matching the existing operational credential
+protection limit, plus an optional trailing LF or CRLF (8,194 raw bytes maximum).
+It must contain one nonempty connection-string line; other bytes, including
+significant spaces in pgx keyword values, are preserved. Set the connection's TLS parameters
+for your PostgreSQL deployment; file input adds no TLS defaults.
+
+Do not set both `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. A selected file that is
+unavailable, empty, oversized, or invalid stops startup instead of falling back
+to component settings. The file is read during configuration loading at startup;
+restart the server after changing it. Explicit operator-resolved DSN overrides
+retain precedence. The resolved DSN and password use the existing credential
+protection in server diagnostics.
+
+The stock base and expert Compose examples use component environment settings
+and a bundled `postgres` service with its own database configuration. Setting
+`POSTGRES_DSN_FILE` on your host does not grant or mount the file into those
+services. The standalone service above uses an existing external database; it
+does not reconfigure the bundled database.
+
 ## PostgreSQL tuning
 
 The Compose `postgres` service sets `shared_buffers`, `effective_cache_size`,
