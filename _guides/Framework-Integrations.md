@@ -139,6 +139,10 @@ flowchart LR
 | `DenseMemTimeoutError` | Deadline expired. |
 | `DenseMemCancelledError` | Async cancellation; subclasses `asyncio.CancelledError`, preserving a returned cancellation receipt when available. |
 
+On a caught `DenseMemError`, inspect `exc.retry_after_seconds`: an optional integer delay. A valid HTTP 429/503 `Retry-After` takes precedence over nonnegative integer timing in the primary structured public error. Zero is meaningful; absent or unusable hints yield `None`. A delay does not grant retry permission: inspect `retryable`, `next_action`, and any terminal receipt. The client never sleeps or replays automatically; callers own any wait and permitted replay of the unchanged original request/key.
+
+This property is available in [Python client source at revision `2c751eddfa68`](https://github.com/markhuangai/dense-mem/blob/2c751eddfa6811d66cd570714ea2e65bbcc7d98f/packages/python/README.md#failures-and-unknown-outcomes). Use a verified wheel containing that change; source availability does not establish availability in an already published wheel.
+
 A disconnect/cancellation can lose delivery after commit. With MCP SDK 1.30's protocol behavior, closing the client does not prove that server processing stopped. The core never automatically retries, rotates operation keys, or polls a status tool. Preserve the exact request and follow [replay guidance]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
 ## Google ADK 2.14.1
