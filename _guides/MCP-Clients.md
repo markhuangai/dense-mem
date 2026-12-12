@@ -34,6 +34,21 @@ Use browser sign-in for OAuth-capable clients. Direct API-key configuration is s
 
 When a public base is configured, the MCP server returns a `401` challenge with a link to RFC 9728 resource metadata. With no configured base, **Connect** labels the browser address for direct API-key clients. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
+### Check The Server Build
+
+After authenticating, inspect the server identity in your host's protocol response:
+
+| MCP protocol | Compiled build identifier |
+| --- | --- |
+| `2025-11-25` | `initialize` response: `result.serverInfo.version` |
+| `2026-07-28` | `server/discover` response: `result._meta["io.modelcontextprotocol/serverInfo"].version` |
+
+This identifier uses the same bounded build-version resolver as operator diagnostics. A directly built image records its compiled build label; development/PR images can report `run-*` or `test-<PR>`. Without a valid explicit stamp, the resolver uses a valid Go module version, then `development`.
+
+Promotion preserves the executable: RC, stable, `latest`, and demo aliases can differ from its compiled identifier. A promoted preview can still report `test-<PR>` even after its OCI version label changes. For support, record the reported version and deployed image digest or source revision; two pushes to one PR can share the same compiled identifier.
+
+The build identifier, separately maintained release label, Dense-Mem tool contract version, and negotiated MCP protocol revision serve different purposes. Use authenticated `tools/list` for the current schemas and available tools; version strings do not establish feature or scope access. This behavior is documented at the [implementation revision](https://github.com/markhuangai/dense-mem/blob/ee8d1333ca4cc6a4f07bd4b1ad224e8ada4c20d4/internal/mcp/sdk_server.go); source availability does not establish deployment availability.
+
 ## Browser Sign-In
 
 Use these steps for a custom MCP app in Gemini on Windows when Dense-Mem owns MCP sign-in. The shared `PUBLIC_BASE_URL` setting applies to images containing the public URL migration. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
@@ -315,6 +330,7 @@ Server progress emission requires no extra model inference. A host that only upd
 | Check | Expected behavior |
 | --- | --- |
 | Initialize and discover | Host negotiates protocol and reads the authenticated catalog. |
+| Server build | Read the protocol-specific version above; retain the image digest or revision when distinguishing deployments. |
 | Remember schema | Exact Evidence, explicit destination, retained key; retired graph fields absent. |
 | Mutation outcome | Complete terminal receipt or typed failure, without required polling. |
 | Recall | Eligible Evidence, current topic hints, conflicts, and explicit degradations. |
