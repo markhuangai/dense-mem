@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -153,11 +154,13 @@ const server = createServer(async (request, response) => {
   }
   const requestFault = fixtureFault(payload, route) || fault;
   const routeFault = faultForRoute(requestFault, route);
+  const providerRequestID = routeFault === "status-429" ? `fixture-provider-429-${randomUUID()}` : "";
   if (route === "assessment" && chatRequests.length < 2048) {
     chatRequests.push({
       model: typeof payload.model === "string" ? payload.model : "",
       schema_name: typeof payload.response_format?.json_schema?.name === "string" ? payload.response_format.json_schema.name : "",
       fault: routeFault,
+      ...(providerRequestID ? { provider_request_id: providerRequestID } : {}),
       generated_fields: Object.keys(payload.response_format?.json_schema?.schema?.properties || {}),
       source_kinds: ["ontology_evidence_organization_v4", "evidence_equivalence_v1"].includes(payload.response_format?.json_schema?.name)
         ? [...new Set((assessmentInput(payload).items || []).map((item) => item.kind))] : [],
@@ -184,6 +187,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (routeFault === "status-429") {
+    response.setHeader("X-Request-Id", providerRequestID);
     sendJSON(response, 429, { error: { message: "fixture rate limited", code: "rate_limit" } });
     return;
   }
