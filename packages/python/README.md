@@ -39,8 +39,8 @@ A shorter positive finite timeout is supported through the timeout constructor
 argument. The synchronous SyncDenseMemClient exposes the same methods and rejects
 use inside an active event loop.
 
-Methods are initialize, list_tools, remember, ingest_session, recall_memory and
-trace_memory. Requests/results are typed dictionaries with py.typed. Server
+Methods are initialize, list_tools, remember, ingest_session, recall_memory,
+trace_memory and retract_evidence. Requests/results are typed dictionaries with py.typed. Server
 validation and authenticated discovery remain authoritative. Current-server
 compatibility is dense-mem.v2.8.0. Refresh tool discovery after upgrading.
 Retired proposal fields fail validation before provider work.
@@ -102,6 +102,31 @@ shared write.
 Inspect Evidence outcomes, search states, and explicit warnings. Recall preserves
 server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
 Trace takes an evidence_id.
+
+## Retract incorrect Evidence
+
+```python
+from densemem import RetractEvidenceRequest, RetractEvidenceResult
+
+retraction: RetractEvidenceRequest = {
+    "evidence_ids": [incorrect_evidence_id],
+    "reason": "This statement was attributed to the wrong person.",
+    "idempotency_key": retained_retraction_key,
+}
+retracted: RetractEvidenceResult = await client.retract_evidence(retraction)
+```
+
+SyncDenseMemClient exposes the same method. A completed result contains
+`decision_id`, `processing_state` (`completed`) and `retracted_evidence_ids`.
+The server validates the request and current authenticated ownership and write
+permission. The client preserves IDs, reason and key exactly; it does not fetch
+state first, generate a key or automatically retry.
+
+Retraction removes Evidence from eligible future recall while preserving its
+original content, provenance and lifecycle history. It is not physical erasure.
+Retain the complete request and key before sending. After an unknown outcome,
+replay only that unchanged request/key to recover the same decision. Follow typed
+server guidance if authorization or authoritative state has changed.
 
 ## Exact private session ingestion
 

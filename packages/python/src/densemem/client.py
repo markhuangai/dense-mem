@@ -26,8 +26,14 @@ from .errors import (
     DenseMemTimeoutError,
     DenseMemTransportError,
 )
-from .requests import RecallRequest, RememberRequest, SessionRequest, TraceRequest
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .requests import (
+    RecallRequest,
+    RememberRequest,
+    RetractEvidenceRequest,
+    SessionRequest,
+    TraceRequest,
+)
+from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
 
 ProgressCallback = Callable[[float, float | None, str | None], Awaitable[None] | None]
 
@@ -245,6 +251,12 @@ class DenseMemClient:
             )
         return token
 
+    async def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return cast(
+            RetractEvidenceResult,
+            await self._execute("retract_evidence", cast(dict[str, Any], request)),
+        )
+
 
 def _valid_token(token: str) -> bool:
     return isinstance(token, str) and bool(token) and "\r" not in token and "\n" not in token
@@ -335,6 +347,9 @@ class SyncDenseMemClient:
         self._async = DenseMemClient(
             endpoint, token=token, token_provider=token_provider, timeout=timeout
         )
+
+    def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return self._run(lambda: self._async.retract_evidence(request))
 
     @staticmethod
     def _run(operation: Callable[[], Coroutine[Any, Any, T]]) -> T:
