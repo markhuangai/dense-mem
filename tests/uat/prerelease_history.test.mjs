@@ -30,7 +30,7 @@ function fixture(t) {
   process.chdir(directory);
   t.after(() => { process.chdir(prior); rmSync(directory, { recursive: true, force: true }); });
   const commit = title => { git('commit', '--quiet', '--allow-empty', '-m', title); return git('rev-parse', 'HEAD'); };
-  return { directory, git, commit };
+  return { directory, git, commit, env };
 }
 
 test('history uses the trusted triggering SHA and excludes stale workflow head identity', () => {
@@ -505,46 +505,51 @@ test('reserved full reruns fail visibly before rebuilding, even after main advan
   assert.equal(outputs.is_latest_main, 'false');
 });
 
-test('candidate checkout exports a canonical API commit only for the bound automatic source', async () => {
+test('candidate source selection uses merged local history and rejects an unmerged commit before checkout', async t => {
   const workflow = await readWorkflow('publish-image.yml');
   const job = workflow.jobs.candidate;
-  const execute = githubScript(job, 'Check candidate source');
-  const outputs = {};
-  let commit = source;
-  const github = { rest: { repos: { getCommit: async args => { assert.equal(args.ref, source); return { data: { sha: commit } }; } } } };
-  const context = { repo: repository, eventName: 'workflow_run', workflow: 'Release prerelease', payload: { workflow_run: { head_sha: source } } };
-  const env = { SOURCE: source, TAG: 'v2.9.5-rc.3', VARIANT: 'production' };
-  const core = { setOutput: (name, value) => { outputs[name] = value; } };
-  await execute(github, context, core, { env });
-  assert.equal(outputs.sha, source);
-  assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout')).with.ref, '${{ steps.source.outputs.sha }}');
-  commit = 'b'.repeat(40);
-  await assert.rejects(execute(github, context, core, { env }), /identity changed/);
-  commit = source; env.SOURCE = 'c'.repeat(40);
-  await assert.rejects(execute(github, context, core, { env }), /invalid automatic/);
-  env.SOURCE = source; context.eventName = 'workflow_dispatch';
-  await assert.rejects(execute(github, context, core, { env }), /invalid automatic/);
+  const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout'));
+  assert.equal(checkout.with.ref, '${{ github.workflow_sha }}');
+  assert.equal(checkout.with['fetch-depth'], 0);
+  const selection = runStep(job, 'git switch --quiet --detach');
+  const { git, commit, directory, env } = fixture(t);
+  const source = commit('merged candidate');
+  const main = commit('main advanced');
+  git('update-ref', 'refs/remotes/origin/main', main);
+  git('switch', '--quiet', '-c', 'unmerged');
+  const unmerged = commit('unmerged source');
+  git('switch', '--quiet', '--detach', main);
+  const invoke = source => spawnSync('bash', ['-c', selection.run], { cwd: directory, env: { ...env, SOURCE: source }, encoding: 'utf8' });
+  const admission = runStep(job, '"$SOURCE" == "$UPSTREAM"');
+  const approved = { ...env, SOURCE: source, UPSTREAM: source, TAG: 'v2.9.5-rc.3', VARIANT: 'production' };
+  assert.equal(spawnSync('bash', ['-c', admission.run], { env: approved }).status, 0);
+  for (const changes of [{ UPSTREAM: main }, { TAG: 'v2.9.5' }, { VARIANT: 'other' }]) {
+    assert.notEqual(spawnSync('bash', ['-c', admission.run], { env: { ...approved, ...changes } }).status, 0);
+  }
+  for (const valid of [source, main]) {
+    const result = invoke(valid);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git('rev-parse', 'HEAD'), valid);
+  }
+  for (const invalid of [unmerged, 'HEAD', '']) {
+    assert.notEqual(invoke(invalid).status, 0);
+    assert.equal(git('rev-parse', 'HEAD'), main);
+  }
+  assert.ok(job.steps.indexOf(selection) < job.steps.findIndex(step => step.name === 'Build complete candidate layout'));
 });
 
-test('Python checkout uses the canonical commit from the verified policy receipt', async t => {
+test('Python matrix and artifact build select receipt-owned merged source before stamping', async () => {
   const workflow = await readWorkflow('publish-python.yml');
-  const execute = githubScript(workflow.jobs.source, 'Export verified source receipt');
-  const { directory } = fixture(t);
-  mkdirSync(join(directory, 'python-source'));
-  const receiptPath = join(directory, 'python-source/source.json');
-  const receipt = { source_sha: source, should_publish: true };
-  writeFileSync(receiptPath, JSON.stringify(receipt));
-  let sha = source;
-  const github = { rest: { repos: { getCommit: async args => { assert.equal(args.ref, source); return { data: { sha } }; } } } };
-  const outputs = {};
-  const core = { setOutput: (name, value) => { outputs[name] = value; } };
-  const invoke = () => execute(github, { repo: repository }, core, { env: { RUNNER_TEMP: directory } }, requireModule);
-  await invoke();
-  assert.deepEqual(outputs, { sha: source, should_publish: 'true' });
   for (const name of ['matrix', 'build']) {
-    assert.equal(workflow.jobs[name].steps.find(step => step.uses?.startsWith('actions/checkout')).with.ref, '${{ needs.source.outputs.sha }}');
+    const job = workflow.jobs[name];
+    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout'));
+    assert.equal(checkout.with.ref, '${{ github.workflow_sha }}');
+    assert.equal(checkout.with['fetch-depth'], 0);
+    assert.equal(checkout.with['persist-credentials'], false);
+    const select = runStep(job, 'policy.py" checkout --receipt');
+    const stamp = runStep(job, 'policy.py" stamp --receipt');
+    assert.ok(job.steps.indexOf(select) < job.steps.indexOf(stamp));
+    if (name === 'build') assert.equal(select.if, "needs.source.outputs.should_publish == 'true'");
   }
-  sha = 'b'.repeat(40); await assert.rejects(invoke(), /identity changed/);
-  sha = source; receipt.should_publish = 'true'; writeFileSync(receiptPath, JSON.stringify(receipt));
-  await assert.rejects(invoke(), /invalid Python source receipt/);
+  assert.equal(workflow.on.workflow_call.outputs.source_sha.value, '${{ jobs.source.outputs.source_sha }}');
 });

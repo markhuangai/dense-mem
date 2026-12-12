@@ -196,7 +196,7 @@ def verify_artifacts(receipt: dict, dist: Path, complete: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["prepare", "stamp", "verify", "verify-tag"])
+    parser.add_argument("command", choices=["prepare", "checkout", "stamp", "verify", "verify-tag"])
     parser.add_argument("--tag")
     parser.add_argument("--workflow-ref")
     parser.add_argument("--source-sha", default="")
@@ -218,7 +218,11 @@ def main() -> None:
         print(receipt["reason"])
     else:
         receipt = json.loads(args.receipt.read_text())
-        if args.command == "verify-tag":
+        if args.command == "checkout":
+            require_merged(receipt["source_sha"])
+            git("switch", "--quiet", "--detach", receipt["source_sha"])
+            print(f"Selected merged Python source {receipt['source_sha']}")
+        elif args.command == "verify-tag":
             require_merged(receipt["source_sha"])
             if git("rev-parse", f"refs/tags/{receipt['tag']}^{{commit}}") != receipt["source_sha"]:
                 raise ValueError("published tag does not match verified Python source")

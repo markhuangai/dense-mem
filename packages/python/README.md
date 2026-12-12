@@ -301,7 +301,9 @@ The server prerelease and stable-release workflows call publish-python to build
 and verify artifacts with five parallel version and SDK jobs, then upload through their own
 top-level publishing jobs. Manual recovery uploads directly from publish-python;
 the reusable invocation never uploads to PyPI. Only tags whose exact source belongs
-to merged main are eligible. Automatic RC verification may stamp a proposed
+to merged main are eligible. Each verification job checks out the trusted workflow
+revision, then selects the exact receipt source after rechecking its main ancestry.
+Automatic RC verification may stamp a proposed
 version before its tag exists. Upload requires that the immutable real tag
 resolve to the exact verified source. PR branches cannot publish. Python shares the server release version: v2.6.6-rc.10
 becomes 2.6.6rc10 and v2.6.6 becomes 2.6.6. The checkout's 0.0.0 version is for local

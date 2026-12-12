@@ -6,7 +6,7 @@ on:
       should_publish:
         value: ${{ jobs.source.outputs.should_publish }}
       source_sha:
-        value: ${{ jobs.source.outputs.sha }}
+        value: ${{ jobs.source.outputs.source_sha }}
       decision_attempt:
         value: ${{ jobs.source.outputs.attempt }}
       artifact_id:
@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_publish: ${{ steps.source.outputs.should_publish }}
-      sha: ${{ steps.source.outputs.sha }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
       attempt: ${{ github.run_attempt }}
       artifact: python-source-${{ github.run_attempt }}
     steps:
@@ -62,7 +62,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify selected source and detect unpublished package changes
-        id: prepare
+        id: source
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_SHA: ${{ inputs.source-sha }}
@@ -73,19 +73,7 @@ jobs:
           cp packages/python/scripts/release.py "$RUNNER_TEMP/python-source/policy.py"
           options=()
           [[ "$CANDIDATE" != true ]] || options+=(--candidate)
-          python "$RUNNER_TEMP/python-source/policy.py" prepare --tag "$RELEASE_TAG"             --workflow-ref "$GITHUB_REF" --source-sha "$SOURCE_SHA" "${options[@]}"             --receipt "$RUNNER_TEMP/python-source/source.json"
-      - name: Export verified source receipt
-        id: source
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const fs = require('node:fs');
-            const receipt = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/python-source/source.json`, 'utf8'));
-            if (!/^[0-9a-f]{40}$/.test(receipt.source_sha || '') || typeof receipt.should_publish !== 'boolean') throw new Error('invalid Python source receipt');
-            const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: receipt.source_sha });
-            if (commit.sha !== receipt.source_sha) throw new Error('Python source commit identity changed');
-            core.setOutput('sha', commit.sha);
-            core.setOutput('should_publish', String(receipt.should_publish));
+          python "$RUNNER_TEMP/python-source/policy.py" prepare --tag "$RELEASE_TAG"             --workflow-ref "$GITHUB_REF" --source-sha "$SOURCE_SHA" "${options[@]}"             --receipt "$RUNNER_TEMP/python-source/source.json" --output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: python-source-${{ github.run_attempt }}
@@ -110,7 +98,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.sha }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -119,6 +108,8 @@ jobs:
         with:
           name: ${{ needs.source.outputs.artifact }}
           path: ${{ runner.temp }}/python-source
+      - name: Select verified merged source
+        run: python "$RUNNER_TEMP/python-source/policy.py" checkout --receipt "$RUNNER_TEMP/python-source/source.json"
       - name: Stamp exact verified package
         run: python "$RUNNER_TEMP/python-source/policy.py" stamp --receipt "$RUNNER_TEMP/python-source/source.json"
       - name: Check Python version and SDK combination
@@ -148,7 +139,8 @@ jobs:
       - uses: actions/checkout@v7
         if: needs.source.outputs.should_publish == 'true'
         with:
-          ref: ${{ needs.source.outputs.sha }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         if: needs.source.outputs.should_publish == 'true'
@@ -159,6 +151,9 @@ jobs:
         with:
           name: ${{ needs.source.outputs.artifact }}
           path: ${{ runner.temp }}/python-source
+      - name: Select verified merged source
+        if: needs.source.outputs.should_publish == 'true'
+        run: python "$RUNNER_TEMP/python-source/policy.py" checkout --receipt "$RUNNER_TEMP/python-source/source.json"
       - name: Stamp shared release version and source metadata
         if: needs.source.outputs.should_publish == 'true'
         run: python "$RUNNER_TEMP/python-source/policy.py" stamp --receipt "$RUNNER_TEMP/python-source/source.json"
