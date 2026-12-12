@@ -412,7 +412,8 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 
 | Runtime key | Default |
 | --- | --- |
-| `PUBLIC_BASE_URL`, `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty. |
+| `PUBLIC_BASE_URL` | Empty runtime key; shared public base for SSO and MCP. For an opt-in portal mount, use the same path as `USER_PORTAL_BASE_PATH`; see [path-prefix setup]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
+| `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty runtime keys; dedicated ingress bases. |
 | `SSO_ENTITLEMENT_CACHE_TTL_SECONDS` | `300`. |
 | `SSO_SESSION_TTL_SECONDS` | `28800`. |
 | `SSO_STATE_TTL_SECONDS` | `600`. |
@@ -439,7 +440,7 @@ Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback
 | No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
 | No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
 
-Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. The portal bundle in this revision loads assets at the origin’s `/ui/`. Ingress must serve or rewrite those assets. [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
+Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. With `USER_PORTAL_BASE_PATH` unconfigured (empty or `/`), the portal loads assets at the origin’s `/ui/`; ingress must serve or rewrite those assets. To mount the portal under the same prefix, set `USER_PORTAL_BASE_PATH` and recreate the server; see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
 ### Base Path Upgrade Check
 
