@@ -1,6 +1,8 @@
 import asyncio
 import copy
 import logging
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import pytest
 
@@ -367,3 +369,142 @@ async def test_evidence_only_retired_contract_preserves_original_outcome(wire_se
     assert raised.value.result == result
     assert raised.value.submission_id == "original-submission"
     assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize(
+    "hint,expected",
+    [("12", 12), ("0", 0), ("+4", None), ("-1", None), ("1.5", None),
+     ("²", None), ("invalid", None), (None, None), ("9" * 5000, None)],
+)
+async def test_http_retry_after_hint_is_typed_and_preserves_receipt(
+    wire_server, status, hint, expected
+):
+    endpoint, state = wire_server
+    state["status_after_initialize"] = status
+    state["http_error"] = {"code": "busy", "message": "Try later", "retryable": False}
+    state["http_headers"] = {"X-Correlation-ID": "retry-correlation"}
+    if hint is not None:
+        state["http_headers"]["Retry-After"] = hint
+    with pytest.raises(DenseMemTransportError) as raised:
+        await DenseMemClient(endpoint, token="token", timeout=3).remember({})
+    error = raised.value
+    assert error.retry_after_seconds == expected
+    assert error.retry_after_seconds is None or type(error.retry_after_seconds) is int
+    assert error.status_code == status and not error.retryable
+    assert error.correlation_id == "retry-correlation"
+    assert error.result == {**state["http_error"], "correlation_id": "retry-correlation"}
+    assert not state["calls"]
+    assert sum(request["method"] == "initialize" for _, request in state["requests"]) == 1
+
+
+@pytest.mark.parametrize("offset", [-60, 60])
+async def test_http_retry_after_date_rounds_up_in_utc(wire_server, offset):
+    endpoint, state = wire_server
+    deadline = (datetime.now(UTC) + timedelta(seconds=offset)).replace(microsecond=0)
+    state.update(status=503, http_headers={"Retry-After": format_datetime(deadline, usegmt=True)})
+    before = datetime.now(UTC)
+    with pytest.raises(DenseMemTransportError) as raised:
+        await DenseMemClient(endpoint, token="token").initialize()
+    after = datetime.now(UTC)
+    delay = raised.value.retry_after_seconds
+    assert type(delay) is int
+    assert max(0, (deadline - after).total_seconds()) <= delay
+    assert delay < max(0, (deadline - before).total_seconds()) + 1
+
+
+@pytest.mark.parametrize("status,hint,expected", [(429, "5", 5), (503, "0", 0),
+    (503, "invalid", 7), (429, None, 7), (400, "5", 7)])
+async def test_http_retry_after_prefers_eligible_header_over_structured_fallback(
+    wire_server, status, hint, expected
+):
+    endpoint, state = wire_server
+    receipt = {"errors": [{"code": "busy", "retry_after_seconds": 7}]}
+    state.update(status=status, http_error=receipt,
+                 http_headers={} if hint is None else {"Retry-After": hint})
+    with pytest.raises(DenseMemTransportError) as raised:
+        await DenseMemClient(endpoint, token="token").initialize()
+    assert raised.value.retry_after_seconds == expected
+    assert raised.value.result == receipt
+
+
+@pytest.mark.parametrize("value,expected", [(0, 0), (8, 8), (True, None),
+    (-1, None), ("8", None), (1.5, None), (None, None)])
+async def test_tool_retry_after_uses_primary_public_error_without_retry(
+    wire_server, value, expected
+):
+    endpoint, state = wire_server
+    receipt = {"processing_state": "failed", "correlation_id": "tool-correlation",
+               "errors": [{"code": "busy", "retry_after_seconds": value},
+                          {"retry_after_seconds": 99}]}
+    state.update(result=receipt, is_error=True)
+    with pytest.raises(DenseMemOperationError) as raised:
+        await DenseMemClient(endpoint, token="token").remember({})
+    assert raised.value.retry_after_seconds == expected
+    assert raised.value.result == receipt
+    assert raised.value.correlation_id == "tool-correlation"
+    assert len(state["calls"]) == 1
+
+
+def test_sync_retry_after_uses_shared_transport(wire_server):
+    endpoint, state = wire_server
+    state.update(status=429, http_headers={"Retry-After": "0"})
+    with pytest.raises(DenseMemTransportError) as raised:
+        SyncDenseMemClient(endpoint, token="token").initialize()
+    assert raised.value.retry_after_seconds == 0
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+async def test_retry_after_header_is_ignored_on_unrelated_status(wire_server, status):
+    endpoint, state = wire_server
+    state.update(status=status, http_headers={"Retry-After": "12"})
+    cls = DenseMemAuthenticationError if status in (401, 403) else DenseMemTransportError
+    with pytest.raises(cls) as raised:
+        await DenseMemClient(endpoint, token="token").initialize()
+    assert raised.value.retry_after_seconds is None
+    assert raised.value.status_code == status
+
+
+@pytest.mark.parametrize(
+    "hint,expected",
+    [
+        ("Sun, 06 Nov 1994 08:49:37 GMT", 0),
+        ("Sun, 06 Nov 0050 08:49:37 GMT", 0),
+        ("Sunday, 06-Nov-94 08:49:37 GMT", 0),
+        ("Sun Nov  6 08:49:37 1994", 0),
+        ("Sun Nov  6 08:49:37 0050", 0),
+        ("Wed, 21 Oct 2026 07:28:00 GMT junk", None),
+        ("Wed, 21 Oct 2026 07:28:00 GMT, 30", None),
+        ("30, 40", None),
+        ("Sun, 06 Nov 1994 08:49:37 GMT, Sun, 06 Nov 1994 08:49:37 GMT", None),
+        ("Sun, 06 Xxx 1994 08:49:37 GMT", None),
+        ("Sun, 06 Nov 1994 08:49:37 UTC", None),
+    ],
+)
+async def test_http_retry_after_date_shape_rejects_trailing_and_combined_values(
+    wire_server, hint, expected
+):
+    endpoint, state = wire_server
+    state.update(status=503, http_headers={"Retry-After": hint})
+    with pytest.raises(DenseMemTransportError) as raised:
+        await DenseMemClient(endpoint, token="token").initialize()
+    assert raised.value.retry_after_seconds == expected
+
+
+async def test_http_retry_after_rfc850_uses_rolling_fifty_year_window(wire_server):
+    endpoint, state = wire_server
+    now = datetime.now(UTC)
+    deadline = datetime(now.year + 49, 1, 1, tzinfo=UTC)
+    # Format from the locale-independent IMF date rather than localized strftime labels.
+    imf = format_datetime(deadline, usegmt=True)
+    weekday = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+               "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}[imf[:3]]
+    hint = f"{weekday}, {imf[5:7]}-{imf[8:11]}-{imf[14:16]} {imf[17:]}"
+    state.update(status=503, http_headers={"Retry-After": hint})
+    before = datetime.now(UTC)
+    with pytest.raises(DenseMemTransportError) as raised:
+        await DenseMemClient(endpoint, token="token").initialize()
+    after = datetime.now(UTC)
+    delay = raised.value.retry_after_seconds
+    assert type(delay) is int
+    assert (deadline - after).total_seconds() <= delay < (deadline - before).total_seconds() + 1
