@@ -163,7 +163,7 @@ Required foreground embeddings finish before Remember success. Later source or c
 | Missing topic follow-up | Organization enablement, current memberships, dependencies, and unseen eligible counts. |
 | Slow provider phase | Model, request/context size, concurrency, and provider diagnostics. |
 | Slow database phase | Scoped full-text/vector plans, active index definition, connection pressure, and slow-query logs. |
-| Quality changed | Same-identity deterministic comparison; see [Evaluation]({{ '/Evaluation/' | relative_url }}). |
+| Quality changed | Compare remote live evaluation results with matched inputs under the [evaluation gate]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
 Use trace for individual Evidence state. Metrics cannot establish the lifecycle or truth of a source.
 
