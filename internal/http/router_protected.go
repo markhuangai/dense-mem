@@ -89,14 +89,6 @@ func RegisterProtectedRoutesWithHandlers(e *echo.Echo, deps ProtectedDeps, handl
 		mcpGroup.GET("", handlers.MCPGet)
 	}
 
-	scopedMCPGroup := protectedGroup("/teams/:teamId/mcp")
-	if handlers.MCPPost != nil {
-		scopedMCPGroup.POST("", handlers.MCPPost)
-	}
-	if handlers.MCPGet != nil {
-		scopedMCPGroup.GET("", handlers.MCPGet)
-	}
-
 	// Opaque per-connection aliases give each MCP client connector its own
 	// RFC 8707 resource URL; the team still comes only from authentication.
 	aliasMCPGroup := protectedGroup(middleware.MCPAliasRoute, middleware.MCPAliasMiddleware())

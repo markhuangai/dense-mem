@@ -168,7 +168,7 @@ func TestUserPortalSSOHandlers(t *testing.T) {
 			Now:           func() time.Time { return now },
 		}),
 		appConfig: &controlAppConfigSvc{ssoRuntime: accessservice.SSORuntimeConfig{
-			MCPPublicBaseURL: "https://memory.example.test",
+			PublicBaseURL: "https://memory.example.test",
 		}},
 	}
 
@@ -186,7 +186,7 @@ func TestUserPortalSSOHandlers(t *testing.T) {
 	require.Equal(t, ownerOneID, repo.teamProfiles[0].Membership.OwnerID)
 	require.Equal(t, "Team One", session.Team.Name)
 	require.Equal(t, "SSO Team One", session.Membership.Name)
-	require.Equal(t, "https://memory.example.test", session.MCPPublicBaseURL)
+	require.Equal(t, "https://memory.example.test", session.PublicBaseURL)
 
 	c, rec = userSSOContext(nethttp.MethodPost, "/ui/api/sso/team", `{"team_id":"`+teamTwoID.String()+`"}`, sessionToken)
 	setUserSSOPrincipal(c, ownerOneID, teamOneID)

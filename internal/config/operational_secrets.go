@@ -1,6 +1,9 @@
 package config
 
-import "github.com/jackc/pgx/v5/pgconn"
+import (
+	"github.com/jackc/pgx/v5/pgconn"
+	"strings"
+)
 
 // OperationalSecrets supplies the same resolved credentials to server logging and operator diagnostics.
 func (cfg Config) OperationalSecrets() ([]string, error) {
@@ -17,6 +20,12 @@ func (cfg Config) OperationalSecrets() ([]string, error) {
 		cfg.Decision.APIKey,
 		cfg.ControlPortalToken,
 		cfg.TelemetryScrapeToken,
+	}
+	for _, value := range cfg.AIVerifierHeaders {
+		secrets = append(secrets, value)
+		if parts := strings.Fields(value); len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			secrets = append(secrets, parts[1])
+		}
 	}
 	return append(secrets, cfg.ExportHeaderSecrets()...), nil
 }

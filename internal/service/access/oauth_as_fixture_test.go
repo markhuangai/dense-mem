@@ -654,7 +654,7 @@ func newOAuthTestFixtureWithTransport(t *testing.T, transport http.RoundTripper)
 		},
 	}
 	f.sso = NewSSOService(f.ssoRepo, SSOConfig{
-		RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: oauthTestBase, PublicBaseURL: "https://memory.example.test"}},
+		RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: oauthTestBase}},
 		Now:           clock.Now,
 	})
 	logger := observability.NewConsoleWithProtector(observability.LevelTrace, nil, f.logs)
@@ -840,6 +840,6 @@ func (f *oauthTestFixture) requireNoSecretsLogged() {
 	require.NotContains(f.t, output, "dmor_")
 }
 
-func (f *oauthTestFixture) resource(kind domain.OAuthResourceKind, teamID *uuid.UUID, alias string) string {
-	return OAuthCanonicalResource(oauthTestBase, domain.OAuthResourceTarget{Kind: kind, TeamID: teamID, Alias: alias})
+func (f *oauthTestFixture) aliasResource(alias string) string {
+	return OAuthCanonicalResource(oauthTestBase, domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias})
 }

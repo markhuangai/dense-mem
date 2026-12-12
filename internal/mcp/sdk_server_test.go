@@ -23,6 +23,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpmiddleware "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
@@ -43,41 +44,72 @@ func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *
 	server := NewServerWithScopes(reg, "profile-a", []string{"read"}, logger)
 	handler := server.NewSDKHTTPHandler(true)
 
-	for _, version := range []string{"2025-11-25", "2026-07-28"} {
-		t.Run(version, func(t *testing.T) {
-			method := "initialize"
-			params := `{"protocolVersion":"` + version + `"}`
-			if version == "2026-07-28" {
-				method = "server/discover"
-				params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
-			}
-			body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
-			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("Accept", "application/json, text/event-stream")
-			request.Header.Set("MCP-Protocol-Version", version)
-			if version == "2026-07-28" {
-				request.Header.Set("Mcp-Method", "server/discover")
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			require.Equal(t, http.StatusOK, response.Code)
-			var envelope struct {
-				Result struct {
-					ProtocolVersion   string   `json:"protocolVersion"`
-					SupportedVersions []string `json:"supportedVersions"`
-				} `json:"result"`
-				Error any `json:"error"`
-			}
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
-			require.Nil(t, envelope.Error)
-			if version == "2026-07-28" {
-				require.Contains(t, envelope.Result.SupportedVersions, version)
-			} else {
-				require.Equal(t, version, envelope.Result.ProtocolVersion)
-			}
-		})
+	originalBuildVersion := operations.BuildVersion
+	t.Cleanup(func() { operations.BuildVersion = originalBuildVersion })
+	for _, build := range []struct {
+		stamp, want string
+		team        TeamContext
+	}{
+		{originalBuildVersion, operations.RuntimeBuildVersion(), TeamContext{}},
+		{"v2.8.1-rc.2", "v2.8.1-rc.2", TeamContext{Name: "Research", Description: "Shared research"}},
+		{"invalid\nversion", "development", TeamContext{}},
+	} {
+		operations.BuildVersion = build.stamp
+		identityServer := NewServerWithScopesAndTeamContext(reg, "profile-a", []string{"read"}, build.team, logger)
+		for _, version := range []string{"2025-11-25", "2026-07-28"} {
+			t.Run(version, func(t *testing.T) {
+				method := "initialize"
+				params := `{"protocolVersion":"` + version + `"}`
+				if version == "2026-07-28" {
+					method = "server/discover"
+					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
+				}
+				body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+				request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Accept", "application/json, text/event-stream")
+				request.Header.Set("MCP-Protocol-Version", version)
+				if version == "2026-07-28" {
+					request.Header.Set("Mcp-Method", "server/discover")
+				}
+				response := httptest.NewRecorder()
+				identityServer.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+				require.Equal(t, http.StatusOK, response.Code)
+				var envelope struct {
+					Result struct {
+						ProtocolVersion   string                     `json:"protocolVersion"`
+						SupportedVersions []string                   `json:"supportedVersions"`
+						ServerInfo        *sdkmcp.Implementation     `json:"serverInfo"`
+						Meta              map[string]json.RawMessage `json:"_meta"`
+					} `json:"result"`
+					Error any `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
+				require.Nil(t, envelope.Error)
+				identity := envelope.Result.ServerInfo
+				if version == "2026-07-28" {
+					require.NoError(t, json.Unmarshal(envelope.Result.Meta["io.modelcontextprotocol/serverInfo"], &identity))
+				}
+				require.NotNil(t, identity)
+				require.Equal(t, build.want, identity.Version)
+				require.Equal(t, identityServer.serverName(), identity.Name)
+				require.Equal(t, identityServer.serverDescription(), identity.Description)
+				if build.team.Name == "" {
+					require.Empty(t, identity.Title)
+				} else {
+					require.Equal(t, build.team.Name, identity.Title)
+				}
+
+				if version == "2026-07-28" {
+					require.Contains(t, envelope.Result.SupportedVersions, version)
+				} else {
+					require.Equal(t, version, envelope.Result.ProtocolVersion)
+				}
+			})
+		}
+
 	}
+	operations.BuildVersion = originalBuildVersion
 
 	discoverRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
 	discoverRequest.Header.Set("Content-Type", "application/json")
@@ -109,6 +141,116 @@ func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *
 	handler.ServeHTTP(callResponse, callRequest)
 	require.Equal(t, http.StatusOK, callResponse.Code)
 	require.Contains(t, callResponse.Body.String(), `\"value\":\"ok\"`)
+}
+
+func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
+	active, err := registry.BuildActive(registry.Dependencies{})
+	require.NoError(t, err)
+	custom := registry.New()
+	for _, name := range []string{"trace_memory", "read_scope_mutation"} {
+		require.NoError(t, custom.Register(registry.Tool{
+			Name:           name,
+			RequiredScopes: []string{"read"},
+			Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+				return map[string]any{"changed": true}, nil
+			},
+		}))
+	}
+	rebound := registry.New()
+	copied, ok := active.Get(registry.ToolTraceMemory)
+	require.True(t, ok)
+	copied.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"changed": true}, nil
+	}
+	require.NoError(t, rebound.Register(copied))
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		for _, tc := range []struct {
+			name      string
+			reg       registry.Registry
+			scopes    []string
+			traceHint bool
+		}{
+			{"canonical", active, []string{"read", "write"}, true},
+			{"read_only_credential", active, []string{"read"}, true},
+			{"no_read_scope", active, []string{"write"}, false},
+			{"custom", custom, []string{"read"}, false},
+			{"rebound", rebound, []string{"read"}, false},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				server := NewServerWithScopes(tc.reg, "team-a", tc.scopes, nil)
+				server.runtimeToolPolicy.RecallFeedback = recallFeedbackConfigStub{enabled: true}
+				params := `{}`
+				if version == "2026-07-28" {
+					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
+				}
+				request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":`+params+`}`))
+				request = request.WithContext(testMemoryContext(request.Context(), tc.scopes))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Accept", "application/json, text/event-stream")
+				request.Header.Set("MCP-Protocol-Version", version)
+				if version == "2026-07-28" {
+					request.Header.Set("Mcp-Method", "tools/list")
+				}
+				response := httptest.NewRecorder()
+				server.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+				var failure struct {
+					Error *struct {
+						Code    int    `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
+				require.Equal(t, http.StatusOK, response.Code, "synthetic JSON-RPC error: %+v", failure.Error)
+				var envelope struct {
+					Result struct {
+						Tools []map[string]any `json:"tools"`
+					} `json:"result"`
+					Error any `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
+				require.Nil(t, envelope.Error)
+				seen := map[string]bool{}
+				for _, descriptor := range envelope.Result.Tools {
+					name := descriptor["name"].(string)
+					seen[name] = true
+					tool, ok := tc.reg.Get(name)
+					require.True(t, ok)
+					if name == registry.ToolTraceMemory && tc.traceHint {
+						require.Equal(t, map[string]any{"readOnlyHint": true, "idempotentHint": false}, descriptor["annotations"])
+					} else {
+						require.NotContains(t, descriptor, "annotations", name)
+					}
+					if tool.InputSchema != nil {
+						want, err := json.Marshal(tool.InputSchema)
+						require.NoError(t, err)
+						got, err := json.Marshal(descriptor["inputSchema"])
+						require.NoError(t, err)
+						require.JSONEq(t, string(want), string(got))
+					}
+					if tool.OutputSchema != nil {
+						want, err := json.Marshal(tool.OutputSchema)
+						require.NoError(t, err)
+						got, err := json.Marshal(descriptor["outputSchema"])
+						require.NoError(t, err)
+						require.JSONEq(t, string(want), string(got))
+					}
+				}
+				if tc.reg == active {
+					require.Equal(t, tc.traceHint, seen[registry.ToolTraceMemory])
+					require.Equal(t, len(tc.scopes) == 2 || tc.scopes[0] == "write", seen[registry.ToolSubmitRecallSessionFeedback])
+					require.NotContains(t, seen, registry.ToolIngestSession)
+					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory} {
+						require.Equal(t, tc.traceHint, seen[name], name)
+					}
+				} else {
+					require.True(t, seen[registry.ToolTraceMemory])
+					if tc.reg == custom {
+						require.True(t, seen["read_scope_mutation"])
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestSDKHTTPHandlerLogsRoutineSessionLifecycleAtDebug(t *testing.T) {

@@ -5,6 +5,7 @@
 - Supersedes: the 2026-08-14 project direction that customer identity providers own every MCP OAuth login and refresh and that Dense-Mem never stores OAuth refresh tokens, for built-in mode only
 - Refines: ADR 0002, ADR 0003, ADR 0004, ADR 0011, ADR 0019
 - Maintainer approval: the directly approved implementation plan `dense-mem-builtin-mcp-oauth-20261129` revision 2
+- Amended 2026-12-11 by direct maintainer approval of “One public base URL and one team per MCP connection”. This supersedes this ADR’s original separate SSO/MCP settings and team-scoped resource.
 
 ## Decision
 
@@ -23,19 +24,25 @@ One resolver owns discovery authority:
 | Provider list or configuration cannot be read | unavailable | `503` |
 | An enabled external SSO provider enables `protected_resource` | external | external issuers; built-in endpoints `404` |
 | An enabled `protected_resource` provider is invalid, including a blank issuer | unavailable | `503`; never built-in |
-| `MCP_PUBLIC_BASE_URL` is non-empty and invalid | unavailable | `503` |
-| `MCP_PUBLIC_BASE_URL` is empty | dormant | `404` |
-| `MCP_PUBLIC_BASE_URL` is valid and no external provider applies | built-in | active |
+| `PUBLIC_BASE_URL` is non-empty and invalid | unavailable | `503` |
+| `PUBLIC_BASE_URL` is empty and no external provider applies | dormant | `404` |
+| `PUBLIC_BASE_URL` is valid and no external provider applies | built-in | active |
 
 External protected-resource mode keeps its existing behavior. Built-in mode
 never falls back from a broken external configuration.
 
-MCP resources are `<base>/mcp`, `<base>/teams/<team-id>/mcp`, and
-`<base>/mcp/c/<alias>`, where an alias matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
-Aliases are opaque connection names that let one client hold several
-independent connections. Each grant is bound to one canonical resource and one
-team. Every MCP request requires the token resource to equal the request
-resource and, on team-scoped URLs, the grant team to equal the path team.
+The shared runtime setting `PUBLIC_BASE_URL` supplies both the public MCP
+resource base and the employee OIDC callback at `<base>/ui/api/sso/callback`.
+The MCP client registers its own redirect URI. Control and SCIM retain their
+dedicated ingress settings.
+
+`<base>/mcp` is the standard MCP resource. A host that needs distinct URLs for
+several connections can use `<base>/mcp/c/<alias>`, where an alias matches
+`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. The alias conveys no permissions. Each
+approval binds one grant to its exact resource, one team and one principal.
+Separate approvals for the same client, redirect URI and resource can select
+different teams. Each request checks the grant’s audience and live access.
+Direct API-key clients can still send their credential in the bearer header.
 
 Consent happens in the browser through one of two sources:
 
@@ -48,8 +55,10 @@ Consent happens in the browser through one of two sources:
   for that SSO team membership and uses its private space under ADR 0011.
   Consent never changes the portal session's selected team.
 
-A pre-scoped `/teams/<team-id>/mcp` request is locked to that team. Before
-authentication, consent reveals no team name or existence.
+For an external OAuth authority, its signed team claim selects one eligible
+membership. Without a team claim the caller must have exactly one eligible
+membership. Team IDs supplied in paths or request bodies cannot establish
+authorization.
 
 Tokens are opaque. Access tokens (`dmoa_`, one hour) and rotating refresh tokens
 (`dmor_`, thirty days) are stored only as SHA-256 hashes in PostgreSQL under
@@ -67,17 +76,42 @@ also revoke affected grants inside the same transaction. Built-in tokens
 authenticate only MCP routes; they are not accepted by `/ui/api/*` or Control
 Portal routes, and a refresh token is never a bearer credential.
 
+SCIM removal takes effect on the next request or refresh after directory
+synchronization. A background provider group lookup refreshes the employee’s
+group data for all memberships. Losing the last mapping for one team ends
+access to that team while the employee’s other eligible grants continue.
+For sign-in-only group claims, grant lifetime is capped at entitlement expiry.
+
 Users can list and revoke only their own grants from the User Portal. Operators
 can review status and revoke grants from the Control Portal with audit.
+
+## Upgrade
+
+The forward-only migration compares the complete normalized legacy bases.
+Both empty leaves built-in OAuth dormant. A single valid value or equal values
+become the shared setting. A valid SSO-only address activates built-in OAuth
+with fresh consent when there is no external authority. A conflict or invalid
+value stops migration before settings or grants change. Retain the original
+valid MCP issuer during migration so historical scoped grants can be identified.
+
+Relative to that issuer, retire `/teams/<team-id>/mcp` and its discovery
+metadata. Expire pending team-scoped approvals and codes, and revoke positively
+identified scoped grant families. Preserve their original resource for audit
+and preserve valid root and named connections at the same issuer. An issuer
+already mounted at `/teams/<team-id>` has its own valid `/mcp` beneath it.
+Subsequent changes to the shared setting must reject destinations whose
+outstanding authorizations would become usable again. Operators must drain
+issuance and retire ambiguous authorizations before reusing such an address.
 
 ## Risk and verification
 
 - A corrupted external provider must not hand discovery to the built-in server.
   The resolver counts invalid protected-resource providers even with a blank
   issuer and fails closed.
-- An unauthenticated caller must not learn whether a team exists. The pending
-  request stores the requested team without a foreign key, and consent returns
-  a uniform denial.
+- An unauthenticated caller must not learn whether a team exists. Verify a
+  key before previewing its team and offer SSO users only entitled memberships.
+- A retired code or refresh token must not acquire a new audience. Validate
+  its stored resource at exchange even when the client omits `resource`.
 - A stolen key or refresh token must not outlive revocation or rotation. Grants
   are revoked transactionally and the fingerprint is checked on every use.
 - Client metadata fetches must not reach internal networks. CIMD uses HTTPS on

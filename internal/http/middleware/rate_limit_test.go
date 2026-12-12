@@ -122,7 +122,7 @@ func TestRateLimitMiddlewareSharesMCPRouteAliasBucket(t *testing.T) {
 	e.Use(RateLimitMiddleware(accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()), &testRateLimitConfig{rateLimitPerMinute: 1}, nil))
 	handler := func(c *echo.Context) error { return c.NoContent(http.StatusOK) }
 	e.GET("/mcp", handler)
-	e.GET("/teams/:teamId/mcp", handler)
+	e.GET(MCPAliasRoute, handler)
 	e.GET("/ui/api/other", handler)
 
 	principal := &Principal{CredentialID: testUUIDPtr(uuid.New()), OwnerID: uuid.New()}
@@ -135,7 +135,7 @@ func TestRateLimitMiddlewareSharesMCPRouteAliasBucket(t *testing.T) {
 	}
 
 	assert.Equal(t, http.StatusOK, request("/mcp").Code)
-	assert.Equal(t, http.StatusTooManyRequests, request("/teams/"+uuid.NewString()+"/mcp").Code)
+	assert.Equal(t, http.StatusTooManyRequests, request("/mcp/c/second").Code)
 	assert.Equal(t, http.StatusOK, request("/ui/api/other").Code)
 }
 

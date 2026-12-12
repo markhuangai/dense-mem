@@ -289,7 +289,7 @@ func toControlSSOConfig(settings *domain.SSOConfigSettings) controlSSOConfigResp
 		Items:      make([]controlSSOConfigItemResponse, 0, len(settings.Items)),
 	}
 	for _, item := range settings.Items {
-		if item.Key == domain.AppConfigSSOPublicBaseURL {
+		if item.Key == domain.AppConfigPublicBaseURL {
 			response.UserPortalCallbackURL = userPortalSSOCallbackURL(item.EffectiveValue)
 		}
 		response.Items = append(response.Items, controlSSOConfigItemResponse{
