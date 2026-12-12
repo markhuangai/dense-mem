@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,4 +79,28 @@ func TestDiagnosticBundleRetainsUnavailableSectionsOnInternalDeadline(t *testing
 	defer cancel()
 	_, err = service.Bundle(caller)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestRuntimeBuildVersionAndDiagnosticBundle(t *testing.T) {
+	original := BuildVersion
+	t.Cleanup(func() { BuildVersion = original })
+	for _, test := range []struct{ name, stamp, want string }{
+		{"release", "v2.8.1-rc.2", "v2.8.1-rc.2"},
+		{"preview", "test-956", "test-956"},
+		{"maximum", strings.Repeat("a", 128), strings.Repeat("a", 128)},
+		{"empty", "", "development"},
+		{"control", "v2.8.1\n", "development"},
+		{"oversized", strings.Repeat("a", 129), "development"},
+		{"development", "development", "development"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			BuildVersion = test.stamp
+			require.Equal(t, test.want, RuntimeBuildVersion())
+			raw, err := NewDiagnosticService(DiagnosticPresence{}, nil, nil, nil, AuthorityBootstrap{}).Bundle(context.Background())
+			require.NoError(t, err)
+			var bundle DiagnosticBundle
+			require.NoError(t, json.Unmarshal(raw, &bundle))
+			require.Equal(t, test.want, bundle.BuildVersion)
+		})
+	}
 }
