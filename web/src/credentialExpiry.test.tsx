@@ -52,7 +52,7 @@ for (const portal of ["Control", "Knowledge"] as const) {
           credential,
           teams: [],
           personal_credentials: [],
-          mcp_public_base_url: "https://memory.example.test",
+          public_base_url: "https://memory.example.test",
         };
         render(<PortalEnvironment><LeaveForm /><TeamManagementPanel api={new UserApi("test-key")} session={session} onTeamUpdated={() => {}} /></PortalEnvironment>);
       }
