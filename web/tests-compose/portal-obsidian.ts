@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import type { RecallPayload } from "../src/user/api";
 import type { TelemetrySnapshot } from "../src/telemetry/types";
 import { expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
 
@@ -127,13 +128,37 @@ for (const theme of ["Light", "Dark"] as const) {
     await checkAccess(page, "Settings");
 
     const searchTerm = await rememberEvidence(request);
+    const checkDateSort = theme === "Light" && !mobile;
+    if (checkDateSort) await rememberEvidence(request, searchTerm);
     await page.goto(`${userURL}/ui/`);
     await pickTheme(page, theme);
     await page.getByLabel("API key", { exact: true }).fill(apiKey);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByLabel("Keyword", { exact: true }).fill(searchTerm);
+    const recallResponse = checkDateSort ? page.waitForResponse((response) => response.url().includes("/ui/api/recall?") && response.request().method() === "GET") : undefined;
     await page.getByRole("button", { name: "Search", exact: true }).click();
-    const result = page.getByRole("option").filter({ hasText: searchTerm });
+    if (recallResponse) {
+      const { data: recalled } = await (await recallResponse).json() as { data: RecallPayload };
+      const older = recalled.results.find((item) => item.context.includes(`The portal verification marker is ${searchTerm}.`));
+      const newer = recalled.results.find((item) => item.context.includes(`The ${searchTerm} verification deployment uses PostgreSQL.`));
+      expect(older).toBeDefined();
+      expect(newer).toBeDefined();
+      expect(older!.evidence_id).not.toBe(newer!.evidence_id);
+      expect(older!.created_at).toBeTruthy();
+      expect(newer!.created_at).toBeTruthy();
+      expect(older!.created_at).not.toBe(newer!.created_at);
+      const options = page.getByRole("listbox", { name: "Recall result list" }).getByRole("option");
+      const contexts = options.locator(":scope > p");
+      await expect(contexts).toHaveText(recalled.results.map((item) => item.context));
+      await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("date");
+      await expect.poll(async () => {
+        const rendered = await contexts.allTextContents();
+        return rendered.filter((context) => context === older!.context || context === newer!.context);
+      }).toEqual([newer!.context, older!.context]);
+      await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("relevance");
+      await expect(contexts).toHaveText(recalled.results.map((item) => item.context));
+    }
+    const result = page.getByRole("option").filter({ hasText: searchTerm }).first();
     await expect(result).toBeVisible();
     await expect(page.locator(".knowledge-results-panel")).toHaveCSS("border-radius", "6px");
     await checkAccess(page, "Knowledge Search");
@@ -291,15 +316,16 @@ async function waitForTeamSamples(request: APIRequestContext) {
   }, { timeout: 90_000, intervals: [1_000, 3_000, 5_000], message: "team Prometheus samples" }).toBeGreaterThan(0);
 }
 
-async function rememberEvidence(request: APIRequestContext) {
-  const term = `obsidian-${randomUUID()}`;
+async function rememberEvidence(request: APIRequestContext, existingTerm?: string) {
+  const term = existingTerm ?? `obsidian-${randomUUID()}`;
+  const operationKey = randomUUID();
   const response = await request.post(`${userURL}/mcp`, {
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json", "MCP-Protocol-Version": "2025-11-25" },
     data: {
       jsonrpc: "2.0", id: term, method: "tools/call",
       params: { name: "remember", arguments: {
-        target_space: "team_shared", idempotency_key: term,
-        evidence: [{ source_type: "manual", content: `The portal verification marker is ${term}.` }],
+        target_space: "team_shared", idempotency_key: operationKey,
+        evidence: [{ source_type: "manual", content: existingTerm ? `The ${term} verification deployment uses PostgreSQL.` : `The portal verification marker is ${term}.` }],
       } },
     },
   });

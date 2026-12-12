@@ -231,6 +231,13 @@ function OAuthStatusSummary({ status, error, callbackURL }: { status: OAuthStatu
         <div><dt>Employee sign-in callback</dt><dd>{callbackURL ? <code>{callbackURL}</code> : "Not configured"}</dd></div>
       </dl>
       {mode.detail && <p className="form-meta">{mode.detail}</p>}
+      <div role="status">
+        {status.portal_base_mismatch && (
+          <div className="banner warning">
+            The public base URL must use the configured portal path for employee sign-in and SSO consent. Check PUBLIC_BASE_URL and USER_PORTAL_BASE_PATH.
+          </div>
+        )}
+      </div>
     </div>
   );
 }

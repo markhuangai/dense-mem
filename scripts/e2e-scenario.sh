@@ -154,6 +154,7 @@ run_playwright() {
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
+    user_portal_prefix) specs=("tests-compose/user-portal-prefix.spec.ts") ;;
     oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
     mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
     operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
@@ -191,6 +192,9 @@ case "$SCENARIO" in
   session_ingest) run_node_case tests/uat/session_ingest_e2e.mjs ;;
   decision_providers) run_node_case tests/uat/decision_providers/runner.mjs ;;
   mcp_boundaries|mcp_transport_cancellation) run_node_case tests/uat/mcp_boundaries_e2e.mjs ;;
+  user_portal_prefix)
+    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+    ;;
   oauth_provider_compatibility)
     run_node_case tests/uat/oauth_provider_compatibility_e2e.mjs
     : "${DENSE_MEM_ENTRA_MOCK_URL:?Entra OIDC fixture is required}"

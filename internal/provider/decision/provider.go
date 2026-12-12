@@ -559,13 +559,8 @@ func attr(key string, value any) observability.LogAttr {
 }
 
 func boundedIdentity(value string) string {
-	if len(value) > 128 {
+	if value != "" && !modelprovider.ValidProviderRequestID(value) {
 		return "unavailable"
-	}
-	for _, r := range value {
-		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/", r) {
-			return "unavailable"
-		}
 	}
 	return value
 }

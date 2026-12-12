@@ -165,6 +165,10 @@ func ProtectDiagnosticText(ctx context.Context, protector DiagnosticProtector, b
 }
 
 func LogDiagnosticBody(ctx context.Context, logger *slog.Logger, protector DiagnosticProtector, event string, body []byte, maxBytes int, attrs ...slog.Attr) {
+	logDiagnosticBody(ctx, logger, protector, event, body, maxBytes, nil, attrs...)
+}
+
+func logDiagnosticBody(ctx context.Context, logger *slog.Logger, protector DiagnosticProtector, event string, body []byte, maxBytes int, eventAttrs []slog.Attr, attrs ...slog.Attr) {
 	if logger == nil || !logger.Enabled(ctx, slog.LevelDebug) {
 		return
 	}
@@ -173,6 +177,7 @@ func LogDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Diagn
 	chunks := CaptureDiagnosticBody(ctx, protector, body, maxBytes)
 	for _, chunk := range chunks {
 		fields := append(append([]slog.Attr{}, attrs...), slog.Any("payload_chunk", chunk))
+		fields = append(fields, eventAttrs...)
 		logger.LogAttrs(ctx, slog.LevelDebug, event, fields...)
 		if chunk.State == "unavailable" {
 			fields := append(append([]slog.Attr{}, attrs...), slog.String("capture_event", event),

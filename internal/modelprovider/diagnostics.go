@@ -209,3 +209,16 @@ func marshalProviderProjection(value map[string]any) []byte {
 	}
 	return encoded
 }
+
+// ValidProviderRequestID reports whether an identity fits the bounded provider request ID grammar.
+func ValidProviderRequestID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/", r) {
+			return false
+		}
+	}
+	return true
+}

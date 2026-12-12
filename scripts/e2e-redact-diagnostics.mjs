@@ -18,6 +18,7 @@ function publicConfigurationValue(name, value) {
       return /^[A-Za-z0-9@][A-Za-z0-9_./:@+-]{0,255}$/.test(value);
     case "TELEMETRY_ENABLED":
     case "AI_VERIFIER_DISABLE_TEMPERATURE":
+    case "AI_API_EMBEDDING_OMIT_DIMENSIONS":
       return /^(true|false)$/.test(value);
     case "AI_API_EMBEDDING_DIMENSIONS":
     case "AI_API_EMBEDDING_MAX_BATCH_ITEMS":

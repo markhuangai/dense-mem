@@ -94,6 +94,22 @@ describe("UserPortalApp MCP context", () => {
     expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
   });
 
+  it("includes the portal mount in the browser fallback for a direct API key", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "dense-mem-portal-base";
+    meta.content = "/lab";
+    document.head.append(meta);
+    try {
+      mockUserSession({ ...baseSession, public_base_url: "" }, "/lab");
+      render(<UserPortalApp />);
+      await expectCurrentWorkspace("Research Team");
+      await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+      expect(screen.getByText(`${window.location.origin}/lab/mcp`)).toBeInTheDocument();
+    } finally {
+      meta.remove();
+    }
+  });
+
   it("preserves the configured base path when rendering and copying", async () => {
     mockUserSession({ ...baseSession, public_base_url: "  https://memory.example.test/lab/  " });
 
@@ -108,14 +124,14 @@ describe("UserPortalApp MCP context", () => {
   });
 });
 
-function mockUserSession(session: UserSession) {
+function mockUserSession(session: UserSession, mount = "") {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
-    if (url === "/ui/api/sso/providers" && method === "GET") {
+    if (url === `${mount}/ui/api/sso/providers` && method === "GET") {
       return jsonResponse({ data: [] });
     }
-    if (url === "/ui/api/session" && method === "GET") {
+    if (url === `${mount}/ui/api/session` && method === "GET") {
       return jsonResponse({ data: session });
     }
     return jsonResponse({ message: "not found" }, 404);

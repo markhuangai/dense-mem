@@ -22,6 +22,8 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
+const userPortalCookiePolicyKey = "dense-mem.user-portal-cookie-policy"
+
 const authFailurePrefixKey = "dense-mem.auth-failure-prefix"
 
 type authFailureBody struct {
@@ -108,7 +110,7 @@ func CaptureAuthFailureRequest(c *echo.Context, message string) *domain.Security
 	}
 	for _, cookie := range req.Cookies() {
 		secrets = append(secrets, cookie.Value)
-		if result.AuthScheme == "missing" && (cookie.Name == accessservice.ControlSessionCookieName || cookie.Name == accessservice.SSOSessionCookieName || cookie.Name == accessservice.UserPortalSessionCookieName) {
+		if result.AuthScheme == "missing" && (cookie.Name == accessservice.ControlSessionCookieName || IsActiveUserPortalSessionCookie(c, cookie.Name)) {
 			result.AuthScheme, credential = "cookie", cookie.Value
 		}
 	}
@@ -273,4 +275,12 @@ func captureAuthFailureBody(c *echo.Context) (string, domain.SecurityRequestCapt
 		return unavailable("binary_body")
 	}
 	return string(body.bytes), state
+}
+
+func IsActiveUserPortalSessionCookie(c *echo.Context, name string) bool {
+	policy, ok := c.Get(userPortalCookiePolicyKey).(accessservice.UserPortalCookiePolicy)
+	if !ok {
+		policy = accessservice.NewUserPortalCookiePolicy("")
+	}
+	return name == policy.SessionName || name == policy.SSOSessionName
 }

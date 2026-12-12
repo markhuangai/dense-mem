@@ -95,6 +95,7 @@ type BuiltinOAuthAuthenticator interface {
 }
 
 type AuthOptions struct {
+	UserPortalBasePath             string
 	CredentialVerifier             httpcontract.CredentialVerifier
 	CredentialLookupPrefixes       httpcontract.CredentialLookupPrefixes
 	SSOEntitlementValidator        SSOEntitlementValidator
@@ -109,15 +110,17 @@ type AuthOptions struct {
 
 func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc accessservice.AuditService, securitySvc SecurityBanService, opts AuthOptions) echo.MiddlewareFunc {
 	verifier := opts.CredentialVerifier
+	cookies := accessservice.NewUserPortalCookiePolicy(opts.UserPortalBasePath)
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
+			c.Set(userPortalCookiePolicyKey, cookies)
 			// Extract Authorization header
 			authHeader := c.Request().Header.Get("Authorization")
 
 			// Missing header
 			if authHeader == "" {
 				if opts.UserPortalSessionAuthenticator != nil {
-					if err := authenticateUserPortalSession(c, opts.UserPortalSessionAuthenticator, opts.SSOEntitlementValidator); err != nil {
+					if err := authenticateUserPortalSession(c, opts.UserPortalSessionAuthenticator, opts.SSOEntitlementValidator, cookies.SessionName); err != nil {
 						if err != errNoUserPortalSession {
 							logAuthFailure(c, auditSvc, securitySvc, nil, "UI_SESSION_AUTH_INVALID", "user portal session authentication failed")
 							return err
@@ -127,7 +130,7 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 					}
 				}
 				if opts.SSOSessionAuthenticator != nil {
-					if err := authenticateSSOSession(c, opts.SSOSessionAuthenticator); err != nil {
+					if err := authenticateSSOSession(c, opts.SSOSessionAuthenticator, cookies.SSOSessionName, cookies.SSOCSRFName); err != nil {
 						if err == errNoSSOSession {
 							if opts.AllowMissingCredentials {
 								return next(c)
@@ -437,15 +440,19 @@ func oauthAuthError(err error) error {
 var errNoSSOSession = errors.New("no sso session")
 var errNoUserPortalSession = errors.New("no user portal session")
 
-func authenticateSSOSession(c *echo.Context, authenticator SSOSessionAuthenticator) error {
-	cookie, err := c.Request().Cookie(accessservice.SSOSessionCookieName)
+func authenticateSSOSession(c *echo.Context, authenticator SSOSessionAuthenticator, names ...string) error {
+	sessionName, csrfName := accessservice.SSOSessionCookieName, accessservice.SSOCSRFCookieName
+	if len(names) == 2 {
+		sessionName, csrfName = names[0], names[1]
+	}
+	cookie, err := c.Request().Cookie(sessionName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return errNoSSOSession
 	}
 	requireCSRF := requestRequiresCSRF(c.Request().Method)
 	csrfToken := c.Request().Header.Get(accessservice.SSOCSRFHeaderName)
 	if csrfToken == "" && !requireCSRF {
-		if csrfCookie, err := c.Request().Cookie(accessservice.SSOCSRFCookieName); err == nil {
+		if csrfCookie, err := c.Request().Cookie(csrfName); err == nil {
 			csrfToken = csrfCookie.Value
 		}
 	}
@@ -462,8 +469,12 @@ func authenticateSSOSession(c *echo.Context, authenticator SSOSessionAuthenticat
 	return setSessionPrincipal(c, actor, "sso_session", cookie.Value, csrfToken)
 }
 
-func authenticateUserPortalSession(c *echo.Context, authenticator UserPortalSessionAuthenticator, entitlementValidator SSOEntitlementValidator) error {
-	cookie, err := c.Request().Cookie(accessservice.UserPortalSessionCookieName)
+func authenticateUserPortalSession(c *echo.Context, authenticator UserPortalSessionAuthenticator, entitlementValidator SSOEntitlementValidator, names ...string) error {
+	sessionName := accessservice.UserPortalSessionCookieName
+	if len(names) == 1 {
+		sessionName = names[0]
+	}
+	cookie, err := c.Request().Cookie(sessionName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return errNoUserPortalSession
 	}
