@@ -158,6 +158,17 @@ func oauthGrantLogAttrs(grant *domain.OAuthGrant) []observability.LogAttr {
 	return attrs
 }
 
+func oauthRejectedGrantLogAttrs(grant *domain.OAuthGrant) []observability.LogAttr {
+	if grant == nil {
+		return nil
+	}
+	attrs := oauthGrantLogAttrs(grant)
+	if grant.RevokedAt != nil && grant.RevokedReason != "" {
+		attrs = append(attrs, observability.String("revocation_reason", grant.RevokedReason))
+	}
+	return attrs
+}
+
 // oauthExpiryCapAttr records the SSO entitlement expiry that bounded issued
 // tokens, or "" when the standard TTLs applied.
 func oauthExpiryCapAttr(expiryCap time.Time) observability.LogAttr {

@@ -15,7 +15,7 @@ import (
 func TestAuthenticateOAuthBearerValidatesBeforeFixingMembershipContext(t *testing.T) {
 	fixture := newSSOOAuthFixture(t)
 
-	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), &fixture.teamID)
+	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.NoError(t, err)
 	require.Equal(t, fixture.teamID, actor.Team.ID)
 	require.Equal(t, fixture.identity.ID, actor.Identity.ID)
@@ -26,12 +26,13 @@ func TestAuthenticateOAuthBearerValidatesBeforeFixingMembershipContext(t *testin
 
 	claims := fixture.claims(true)
 	claims["aud"] = "wrong-audience"
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 	require.Equal(t, 1, fixture.repo.identityLookupCalls, "invalid bearer material must not reach identity lookup")
 
-	otherTeamID := uuid.New()
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), &otherTeamID)
+	claims = fixture.claims(true)
+	claims["tenant"] = uuid.NewString()
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims))
 	require.ErrorIs(t, err, ErrOAuthAccessDenied)
 }
 
@@ -46,7 +47,7 @@ func TestAuthenticateOAuthBearerSupportsSubAndEntraOIDIdentityClaims(t *testing.
 				fixture.repo.cache.Subject = fixture.identity.Subject
 			}
 
-			actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+			actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 			require.NoError(t, err)
 			require.Equal(t, fixture.identity.ID, actor.Identity.ID)
 		})
@@ -56,21 +57,20 @@ func TestAuthenticateOAuthBearerSupportsSubAndEntraOIDIdentityClaims(t *testing.
 func TestAuthenticateOAuthBearerRequiresUnambiguousVerifiedTeam(t *testing.T) {
 	fixture := newSSOOAuthFixture(t)
 
-	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, false), nil)
+	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, false))
 	require.NoError(t, err)
 	require.Equal(t, fixture.teamID, actor.Team.ID)
 
 	otherTeamID := uuid.New()
 	other := fixture.addMembership(otherTeamID)
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, false), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, false))
 	require.ErrorIs(t, err, ErrOAuthTeamRequired)
 
-	actor, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, false), &otherTeamID)
+	claims := fixture.claims(true)
+	claims["tenant"] = otherTeamID.String()
+	actor, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims))
 	require.NoError(t, err)
 	require.Equal(t, other.Team.ID, actor.Team.ID)
-
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), &otherTeamID)
-	require.ErrorIs(t, err, ErrOAuthAccessDenied)
 }
 
 func TestAuthenticateOAuthBearerFailsClosedForIdentityAndMembershipMismatch(t *testing.T) {
@@ -116,7 +116,7 @@ func TestAuthenticateOAuthBearerFailsClosedForIdentityAndMembershipMismatch(t *t
 			fixture := newSSOOAuthFixture(t)
 			test.mutate(fixture)
 
-			_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+			_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 			require.ErrorIs(t, err, ErrOAuthAccessDenied)
 		})
 	}
@@ -127,14 +127,14 @@ func TestAuthenticateOAuthBearerRevalidatesDirectoryMembership(t *testing.T) {
 	fixture.repo.directoryAuthorityActive = true
 	fixture.repo.directoryProfileEntitled = map[uuid.UUID]bool{fixture.identity.ID: false}
 
-	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, ErrOAuthAccessDenied)
 	require.Equal(t, []uuid.UUID{fixture.identity.ID}, fixture.repo.directoryProfileEntitledCalls)
 
 	fixture.repo.directoryProfileEntitled[fixture.identity.ID] = true
 	claims := fixture.claims(true)
 	claims["scp"] = "memory.read"
-	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims), nil)
+	actor, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims))
 	require.NoError(t, err)
 	require.Equal(t, []string{CredentialScopeRead}, actor.Membership.Grants)
 }
@@ -174,18 +174,18 @@ func TestOAuthProtectedResourceMetadataIsDormantAndSorted(t *testing.T) {
 func TestAuthenticateOAuthBearerReconfiguresWithoutDiscardingCompatibleJWKS(t *testing.T) {
 	fixture := newSSOOAuthFixture(t)
 
-	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.NoError(t, err)
 	initialRequests := fixture.compatibility.jwksRequests("entra")
 
 	fixture.provider.ProtectedResource.ScopeMappings[0].InternalScopes = []string{CredentialScopeRead, CredentialScopeFeedbackRead}
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.NoError(t, err)
 	require.Equal(t, initialRequests, fixture.compatibility.jwksRequests("entra"))
 
 	fixture.provider.ProtectedResource.JWKSSource = "static"
 	fixture.provider.ProtectedResource.JWKSURI = fixture.compatibility.server.URL + "/entra/alternate-jwks"
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.NoError(t, err)
 	require.Equal(t, initialRequests+1, fixture.compatibility.jwksRequests("entra"))
 }
@@ -193,20 +193,20 @@ func TestAuthenticateOAuthBearerReconfiguresWithoutDiscardingCompatibleJWKS(t *t
 func TestOAuthProtectedResourcePublicURLAndErrors(t *testing.T) {
 	repo := &ssoRepositoryStub{t: t}
 	service := NewSSOService(repo, SSOConfig{
-		RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: "https://memory.example.test/base/"}},
+		RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test/base/"}},
 	})
 
-	publicURL, err := service.MCPPublicBaseURL(t.Context())
+	publicURL, err := service.PublicBaseURL(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "https://memory.example.test/base", publicURL)
 
-	publicURL, err = (*SSOService)(nil).MCPPublicBaseURL(t.Context())
+	publicURL, err = (*SSOService)(nil).PublicBaseURL(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, publicURL)
 
 	runtimeErr := errors.New("runtime unavailable")
 	service = NewSSOService(repo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{err: runtimeErr}})
-	_, err = service.MCPPublicBaseURL(t.Context())
+	_, err = service.PublicBaseURL(t.Context())
 	require.ErrorIs(t, err, runtimeErr)
 	require.Equal(t, "oauth membership access denied", ErrOAuthAccessDenied.Error())
 	require.Equal(t, "oauth team selection required", ErrOAuthTeamRequired.Error())
@@ -229,17 +229,17 @@ func TestValidateOAuthBearerHonorsCanceledContextBeforeReconfiguration(t *testin
 func TestOAuthProtectedResourceFailsClosedBeforeIdentityResolution(t *testing.T) {
 	fixture := newSSOOAuthFixture(t)
 
-	_, err := (*SSOService)(nil).AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err := (*SSOService)(nil).AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
-	_, err = NewSSOService(nil, SSOConfig{}).AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = NewSSOService(nil, SSOConfig{}).AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), "not-a-jwt", nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), "not-a-jwt")
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 	require.Zero(t, fixture.repo.identityLookupCalls)
 
 	backendErr := errors.New("provider list unavailable")
 	fixture.repo.listProvidersErr = backendErr
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
 	metadata, err := fixture.service.OAuthProtectedResourceMetadata(t.Context())
 	require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
@@ -255,29 +255,29 @@ func TestAuthenticateOAuthBearerPropagatesAuthoritativeLookupFailures(t *testing
 
 	fixture := newSSOOAuthFixture(t)
 	fixture.repo.getIdentityErr = backendErr
-	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err := fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, backendErr)
 
 	fixture = newSSOOAuthFixture(t)
 	fixture.repo.listTeamProfilesErr = backendErr
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, backendErr)
 
 	fixture = newSSOOAuthFixture(t)
 	claims := fixture.claims(false)
 	claims["tenant"] = "not-a-team-id"
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.compatibility.token(t, "entra", "primary", claims))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 
 	fixture = newSSOOAuthFixture(t)
 	fixture.repo.cache = nil
 	fixture.service.groupResolver = &ssoGroupResolverStub{t: t, err: backendErr}
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
 
 	fixture = newSSOOAuthFixture(t)
 	fixture.repo.getProviderErr = backendErr
-	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true), nil)
+	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.ErrorIs(t, err, backendErr)
 }
 

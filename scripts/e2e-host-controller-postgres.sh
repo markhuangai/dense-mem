@@ -541,6 +541,53 @@ collect_feature_storage_logs() {
   printf '%s\n' "$output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" "$outcome" >&2 || fail "feature storage log-only diagnosis failed"
 }
 
+verify_public_base_url_cutover_startup() {
+  local source_dir="$1" project="$2" fixture_database=mcp_public_url_probe
+  local probe_compose="${DENSE_MEM_CI_PRIVATE_DIR}/public-url-probe.yml" rows container exit_code canonical
+  load_identity_postgres_config
+  [[ "$fixture_database" != "$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" ]] || fail "public URL probe requires a separate database"
+  ontology_backup_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
+    --template=template0 --owner=densemem_e2e_database_owner "$fixture_database" || fail "public URL probe database creation failed"
+  provision_postgres_runtime_role "$fixture_database"
+  DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE="$fixture_database" seed_ontology_upgrade_database "$source_dir" "$project" v2.8.1 ||
+    fail "pre-cutover public URL fixture seed failed"
+  rows="$(identity_postgres_scalar "WITH changed AS (
+    UPDATE app_config SET value=CASE key
+      WHEN 'SSO_PUBLIC_BASE_URL' THEN 'https://employee.public-url-fixture.invalid'
+      ELSE 'https://memory.public-url-fixture.invalid' END
+    WHERE key IN ('SSO_PUBLIC_BASE_URL','MCP_PUBLIC_BASE_URL') RETURNING key
+  ) SELECT count(*) FROM changed" "$fixture_database")" || fail "legacy public URL fixture setup failed"
+  [[ "$rows" == "2" ]] || fail "the legacy public URL fixture is missing a setting"
+
+  cat >"$probe_compose" <<YAML
+services:
+  server:
+    restart: "no"
+    environment:
+      POSTGRES_DSN: ""
+      POSTGRES_DB: "$fixture_database"
+      LOG_LEVEL: "info"
+YAML
+  ci_compose --file "$probe_compose" up -d --no-deps server >/dev/null || fail "public URL conflict probe did not start"
+  container="$(ci_compose ps --all --quiet server)" || fail "public URL conflict probe container lookup failed"
+  [[ -n "$container" ]] || fail "public URL conflict probe container missing"
+  exit_code="$(timeout 300 docker wait "$container")" || fail "public URL conflict probe did not exit within five minutes"
+  [[ "$exit_code" == "1" ]] || fail "public URL conflict probe did not stop with a startup failure"
+  ci_compose logs --no-color --no-log-prefix server 2>&1 | node "$source_dir/scripts/verify-public-url-cutover-logs.mjs" >&2 ||
+    fail "public URL conflict log-only diagnosis failed"
+
+  identity_postgres_scalar "UPDATE app_config SET value=(SELECT value FROM app_config WHERE key='MCP_PUBLIC_BASE_URL')
+    WHERE key='SSO_PUBLIC_BASE_URL'" "$fixture_database" >/dev/null || fail "legacy public URL fixture repair failed"
+  ci_compose --file "$probe_compose" up -d --wait --wait-timeout 300 redis prometheus server >/dev/null ||
+    fail "public URL recovery failed to start the server"
+  canonical="$(identity_postgres_scalar "SELECT value FROM app_config WHERE key='PUBLIC_BASE_URL'" "$fixture_database")" ||
+    fail "repaired public URL lookup failed"
+  [[ "$canonical" == "https://memory.public-url-fixture.invalid" ]] || fail "public URL recovery changed the prior MCP issuer"
+  ci_compose --file "$probe_compose" stop server >/dev/null || fail "recovered public URL probe failed to stop"
+  ontology_backup_command dropdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" "$fixture_database" ||
+    fail "public URL probe database cleanup failed"
+}
+
 run_feature_storage_startup_matrix() {
   local source_dir="$1" project="$2" before state observed=0
   reset_identity_cleanup_database

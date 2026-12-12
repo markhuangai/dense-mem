@@ -142,7 +142,7 @@ func (s *Store) ReadRecall(ctx context.Context, tx *gorm.DB, teamID string, inpu
 			return result, err
 		}
 	}
-	records, err := recallDiscoveryRecordsFiltered(tx, fence, names, input.CandidateEvidenceIDs, input.Limit, input.MetadataFilter)
+	records, err := recallDiscoveryRecords(tx, fence, names, input.CandidateEvidenceIDs, input.Limit, input.MetadataFilter)
 	if err != nil {
 		return result, err
 	}
@@ -311,11 +311,7 @@ func recallRecords(tx *gorm.DB, fence scope, predicate string, args []any, limit
 	return result, rows.Err()
 }
 
-func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []string, limit int) ([]topic.Record, error) {
-	return recallDiscoveryRecordsFiltered(tx, fence, names, evidenceIDs, limit, nil)
-}
-
-func recallDiscoveryRecordsFiltered(tx *gorm.DB, fence scope, names, evidenceIDs []string, limit int, metadata map[string]string) ([]topic.Record, error) {
+func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []string, limit int, metadata map[string]string) ([]topic.Record, error) {
 	metadataSQL, metadataArgs := storagepostgres.RecallMetadataPredicate("metadata_fragment", metadata, nil)
 	assignmentFilter := ""
 	if metadataSQL != "" {

@@ -40,6 +40,10 @@ func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 		return c, nil
 	}
 	var err error
+	c.APIKey, err = loadCredentialFile("AI_DECISION_API_KEY", c.APIKey)
+	if err != nil {
+		return c, err
+	}
 	for _, field := range []struct {
 		name     string
 		fallback int

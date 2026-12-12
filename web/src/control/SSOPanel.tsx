@@ -277,7 +277,7 @@ function EntraSetup({ api }: { api: ControlApi }) {
     let active = true;
     void api.getSSOConfig().then((config) => {
       if (!active) return;
-      const baseURL = config.items.find(({ key }) => key === "SSO_PUBLIC_BASE_URL")?.effective_value ?? "";
+      const baseURL = config.items.find(({ key }) => key === "PUBLIC_BASE_URL")?.effective_value ?? "";
       setSetup({ callback: config.user_portal_callback_url ?? "", portal: baseURL.replace(/\/$/, "") + "/ui" });
     }).catch((err: unknown) => {
       if (active) setError(readError(err));

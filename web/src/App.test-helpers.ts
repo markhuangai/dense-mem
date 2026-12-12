@@ -97,7 +97,7 @@ export const telemetrySnapshot: TelemetrySnapshot = {
 export const ssoConfigSnapshot: SSOConfig = {
   update_time: "2026-06-09T12:00:00Z",
   items: [
-    { key: "SSO_PUBLIC_BASE_URL", value: "", effective_value: "", updated_at: "2026-06-09T12:00:00Z" },
+    { key: "PUBLIC_BASE_URL", value: "", effective_value: "", updated_at: "2026-06-09T12:00:00Z" },
     { key: "SSO_ENTITLEMENT_CACHE_TTL_SECONDS", value: "", effective_value: "300", updated_at: "2026-06-09T12:00:00Z" },
     { key: "SSO_SESSION_TTL_SECONDS", value: "", effective_value: "28800", updated_at: "2026-06-09T12:00:00Z" },
     { key: "SSO_STATE_TTL_SECONDS", value: "", effective_value: "600", updated_at: "2026-06-09T12:00:00Z" },

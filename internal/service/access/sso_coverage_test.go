@@ -70,8 +70,8 @@ func TestSSOEntitlementMappingAndRuntimeHelpers(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("provider context did not preserve canceled parent")
 	}
-	runtime := normalizeSSORuntimeConfig(SSORuntimeConfig{PublicBaseURL: " https://portal.example/ "})
-	if runtime.PublicBaseURL != "https://portal.example" || runtime.SessionTTL <= 0 || runtime.HTTPTimeout <= 0 {
+	runtime := normalizeSSORuntimeConfig(SSORuntimeConfig{ControlPublicBaseURL: " https://control.example/ "})
+	if runtime.ControlPublicBaseURL != "https://control.example" || runtime.SessionTTL <= 0 || runtime.HTTPTimeout <= 0 {
 		t.Fatalf("normalized runtime = %+v", runtime)
 	}
 	if boundedSSOHTTPClient(nil, 0).Timeout != DefaultSSOHTTPTimeout {

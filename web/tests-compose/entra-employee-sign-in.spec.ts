@@ -28,7 +28,7 @@ test("Control Portal configures Entra claims-only login and employees see their 
   const providerName = `Entra employee sign-in ${testInfo.project.name}`;
   const configResponse = await request.patch(`${controlURL}/control/api/config/sso`, {
     headers: { Authorization: `Bearer ${controlToken}` },
-    data: { items: [{ key: "SSO_PUBLIC_BASE_URL", value: userURL }, { key: "SSO_COOKIE_SECURE", value: "false" }] },
+    data: { items: [{ key: "PUBLIC_BASE_URL", value: userURL }, { key: "SSO_COOKIE_SECURE", value: "false" }] },
   });
   expect(configResponse.status()).toBe(200);
 

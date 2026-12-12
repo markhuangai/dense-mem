@@ -11,6 +11,7 @@ func bindTraceTool(tool Tool, deps Dependencies) Tool {
 	if tool.Name != ToolTraceMemory {
 		return tool
 	}
+	tool.readOnly = true
 	tool.Invoke = func(ctx context.Context, _ string, input map[string]any) (map[string]any, error) {
 		if deps.TraceBindings.Service == nil {
 			return nil, ErrToolUnavailable
