@@ -14,7 +14,7 @@ For an unpublished revision, build and verify its wheel using the development
 checks below, then run `python -m pip install /path/to/densemem-VERSION-py3-none-any.whl`.
 
 The optional adk extra provides the Google ADK 2.14.1 memory service.
-The langchain extra provides a read-only LangChain Core 1.5.4 retriever.
+The langchain extra provides a read-only LangChain Core 1.x retriever.
 The core installs neither framework.
 
 ## Authentication and operations
@@ -304,7 +304,7 @@ publishers or change account settings. Release builds retain the
 installed-wheel/version matrix, reproducibility,
 vulnerability scan, SBOM and provenance gates.
 
-## LangChain Core 1.5.4
+## LangChain Core 1.x
 
 Install the published client with the langchain extra:
 
@@ -360,11 +360,16 @@ without partial documents. The adapter performs no reranking, deduplication,
 semantic writes, trace calls or automatic retry. It provides no BaseStore, chat
 history, cache, checkpointer or session-ingestion API.
 
-The extra is pinned to langchain-core==1.5.4. An absent or incompatible dependency
-raises an actionable ImportError; the framework-free core remains usable.
+The extra supports langchain-core>=1.5.4,<2 and declares packaging>=23.2 for its
+PEP 440 compatibility check. It installs neither the top-level langchain package
+nor ADK. Existing LangChain 1.x applications can install the verified wheel
+alongside their framework. An absent or incompatible dependency raises an
+actionable ImportError based on the installed wheel's declared requirement;
+the framework-free core remains usable.
 The runnable examples/langchain_retriever.py uses DENSEMEM_ENDPOINT and
 DENSEMEM_TOKEN. Package checks cover core, each isolated extra and combined-extra
 compatibility, installed artifacts, Python 3.11–3.14, the existing MCP SDK matrix,
-reproducibility, vulnerability scans and SBOMs. The registered production scenario
+minimum/current Core and current full LangChain compatibility, reproducibility,
+vulnerability scans and SBOMs. The registered production scenario
 is scripts/e2e.sh langchain_retriever. Publication uses the existing shared server
 release version and publishing gates.

@@ -1,9 +1,9 @@
-"""Read-only LangChain Core 1.5.4 integration, installed with densemem[langchain]."""
+"""Read-only LangChain Core integration, installed with densemem[langchain]."""
 
 import copy
 import warnings
 from collections.abc import Mapping
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, requires, version
 from typing import Any, cast
 
 from pydantic import ConfigDict, Field, PrivateAttr
@@ -14,6 +14,28 @@ from .requests import RecallRequest
 from .results import RecallEvidence, RecallResult
 
 try:
+    from packaging.requirements import Requirement
+except ImportError:
+    raise ImportError("Install densemem[langchain] with its optional dependencies") from None
+
+try:
+    _core_requirement = next(
+        requirement for value in requires("densemem") or []
+        if (requirement := Requirement(value)).name == "langchain-core"
+    )
+    _core_version = version("langchain-core")
+except (PackageNotFoundError, StopIteration):
+    raise ImportError(
+        "Install densemem[langchain] with its declared langchain-core dependency"
+    ) from None
+
+if not _core_requirement.specifier.contains(_core_version):
+    raise ImportError(
+        f"densemem[langchain] requires langchain-core{_core_requirement.specifier}; "
+        f"installed {_core_version}"
+    )
+
+try:
     from langchain_core.callbacks.manager import (
         AsyncCallbackManagerForRetrieverRun,
         CallbackManagerForRetrieverRun,
@@ -21,13 +43,9 @@ try:
     from langchain_core.documents import Document
     from langchain_core.retrievers import BaseRetriever
 except ImportError:
-    raise ImportError("Install densemem[langchain] with langchain-core==1.5.4") from None
-
-try:
-    if version("langchain-core") != "1.5.4":
-        raise ImportError("densemem[langchain] requires langchain-core==1.5.4")
-except PackageNotFoundError:
-    raise ImportError("Install densemem[langchain] with langchain-core==1.5.4") from None
+    raise ImportError(
+        f"Install densemem[langchain] with langchain-core{_core_requirement.specifier}"
+    ) from None
 
 
 class DenseMemRecallWarning(UserWarning):

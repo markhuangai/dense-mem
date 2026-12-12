@@ -422,7 +422,6 @@ async def faults(token, foreign_team, all_visible):
 
 
 async def main():
-    assert importlib.metadata.version("langchain-core") == "1.5.4"
     assert "/site-packages/" in __import__("densemem").__file__
     control(
         "/config/recall-feedback",
@@ -510,7 +509,8 @@ async def main():
         "status": "ok",
         "scenario": "langchain_retriever",
         "tested_commit": os.environ["DENSE_MEM_E2E_COMMIT_SHA"],
-        "langchain-core": "1.5.4",
+        "langchain-core": importlib.metadata.version("langchain-core"),
+        "langchain": importlib.metadata.version("langchain"),
         "installed_wheel": True,
         "sync_and_native_async": True,
         "exact_order_content_and_public_metadata": True,
