@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	nethttp "net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
 func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
@@ -44,31 +44,14 @@ func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
 		require.Equal(t, "no-store", recorder.Header().Get(echo.HeaderCacheControl))
 	})
 
-	t.Run("team scoped", func(t *testing.T) {
-		teamID := uuid.New()
-		recorder := httptest.NewRecorder()
-		e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "/.well-known/oauth-protected-resource/teams/"+teamID.String()+"/mcp", nil))
-		require.Equal(t, nethttp.StatusOK, recorder.Code)
-		var body oauthProtectedResourceDocument
-		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-		require.Equal(t, "https://memory.example.test/teams/"+teamID.String()+"/mcp", body.Resource)
-	})
-
-	t.Run("invalid team", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "/.well-known/oauth-protected-resource/teams/not-a-uuid/mcp", nil))
-		require.Equal(t, nethttp.StatusBadRequest, recorder.Code)
-	})
-
 	t.Run("configured base path", func(t *testing.T) {
 		provider.baseURL = "https://memory.example.test/base/"
-		teamID := uuid.New()
 		for _, test := range []struct {
 			path     string
 			resource string
 		}{
 			{path: "/.well-known/oauth-protected-resource/base/mcp", resource: "https://memory.example.test/base/mcp"},
-			{path: "/.well-known/oauth-protected-resource/base/teams/" + teamID.String() + "/mcp", resource: "https://memory.example.test/base/teams/" + teamID.String() + "/mcp"},
+			{path: "/.well-known/oauth-protected-resource/base/mcp/c/work", resource: "https://memory.example.test/base/mcp/c/work"},
 		} {
 			recorder := httptest.NewRecorder()
 			e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, test.path, nil))
@@ -82,6 +65,53 @@ func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
 		e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "/.well-known/oauth-protected-resource/wrong/mcp", nil))
 		require.Equal(t, nethttp.StatusNotFound, recorder.Code)
 	})
+}
+
+func TestMCPConnectionCutoverDiscoveryRetiresScopedResource(t *testing.T) {
+	const origin = "https://memory.example.test"
+	teamPath := "/teams/" + uuid.NewString()
+	for _, mount := range []string{"", "/base", teamPath} {
+		t.Run("mounted_at_"+mount, func(t *testing.T) {
+			provider := &oauthMetadataStub{baseURL: origin + mount}
+			e := echo.New()
+			e.HTTPErrorHandler = httperr.ErrorHandler
+			RegisterOAuthProtectedResourceRoutes(e, provider, nil)
+			protected := func(c *echo.Context) error { return c.NoContent(nethttp.StatusOK) }
+			RegisterProtectedRoutesWithHandlers(e, ProtectedDeps{OAuthMetadata: provider}, ProtectedHandlers{MCPGet: protected, MCPPost: protected})
+			for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityBuiltin, domain.OAuthAuthorityExternal, domain.OAuthAuthorityUnavailable} {
+				provider.authority = domain.OAuthAuthority{Mode: mode, BaseURL: origin + mount}
+				if mode == domain.OAuthAuthorityUnavailable {
+					provider.authority.BaseURL = ""
+				}
+				provider.metadata.AuthorizationServers = []string{"https://idp.example.test"}
+				for _, method := range []string{nethttp.MethodGet, nethttp.MethodOptions} {
+					retired := oauthProtectedResourceMetadataPrefix + mount + teamPath + "/mcp"
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, httptest.NewRequest(method, retired, nil))
+					require.Equal(t, nethttp.StatusNotFound, rec.Code, method+" "+retired)
+					require.Empty(t, rec.Header().Get(echo.HeaderWWWAuthenticate))
+					require.Empty(t, rec.Header().Get(echo.HeaderLocation))
+				}
+				root := oauthProtectedResourceMetadataPrefix + mount + "/mcp"
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, httptest.NewRequest(nethttp.MethodGet, root, nil))
+				if mode == domain.OAuthAuthorityUnavailable {
+					require.Equal(t, nethttp.StatusServiceUnavailable, rec.Code)
+				} else {
+					require.Equal(t, nethttp.StatusOK, rec.Code)
+					var document oauthProtectedResourceDocument
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &document))
+					require.Equal(t, origin+mount+"/mcp", document.Resource)
+				}
+			}
+			for _, method := range []string{nethttp.MethodGet, nethttp.MethodPost} {
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, httptest.NewRequest(method, teamPath+"/mcp", nil))
+				require.Equal(t, nethttp.StatusNotFound, rec.Code)
+				require.Empty(t, rec.Header().Get(echo.HeaderWWWAuthenticate))
+			}
+		})
+	}
 }
 
 func TestControlPortalRejectsInvalidOAuthProviderAlgorithm(t *testing.T) {
@@ -148,9 +178,7 @@ func TestOAuthProtectedResourceChallengeUsesMatchingMetadataDocument(t *testing.
 		challenge string
 	}{
 		{name: "root unscoped", baseURL: "https://memory.example.test", path: "/mcp", challenge: `Bearer resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource/mcp"`},
-		{name: "root team scoped", baseURL: "https://memory.example.test", path: "/teams/11111111-1111-4111-8111-111111111111/mcp", challenge: `Bearer resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource/teams/11111111-1111-4111-8111-111111111111/mcp"`},
 		{name: "prefixed unscoped", baseURL: "https://memory.example.test/base", path: "/mcp", challenge: `Bearer resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource/base/mcp"`},
-		{name: "prefixed team scoped", baseURL: "https://memory.example.test/base", path: "/teams/11111111-1111-4111-8111-111111111111/mcp", challenge: `Bearer resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource/base/teams/11111111-1111-4111-8111-111111111111/mcp"`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -235,7 +263,7 @@ func TestOAuthProtectedResourceChallengeSkipsNonOAuthFailureSurfaces(t *testing.
 			next:     func(*echo.Context) error { return httperr.New(httperr.FORBIDDEN, "forbidden") },
 		},
 		{
-			name:     "invalid scoped team",
+			name:     "unregistered resource",
 			provider: provider,
 			path:     "/teams/:teamId/mcp",
 			next:     func(*echo.Context) error { return echo.ErrUnauthorized },
@@ -305,12 +333,9 @@ func TestOAuthProtectedResourceMetadataBuiltinAuthority(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
 	RegisterOAuthProtectedResourceRoutes(e, provider, logs)
-	teamID := uuid.New()
-
 	for _, test := range []struct{ path, resource string }{
 		{path: "/.well-known/oauth-protected-resource/base/mcp", resource: "https://memory.example.test/base/mcp"},
 		{path: "/.well-known/oauth-protected-resource/base/mcp/c/team-a", resource: "https://memory.example.test/base/mcp/c/team-a"},
-		{path: "/.well-known/oauth-protected-resource/base/teams/" + teamID.String() + "/mcp", resource: "https://memory.example.test/base/teams/" + teamID.String() + "/mcp"},
 		{path: "/.well-known/oauth-protected-resource/mcp/c/team_b-2", resource: "https://memory.example.test/base/mcp/c/team_b-2"},
 	} {
 		recorder := httptest.NewRecorder()
@@ -406,6 +431,12 @@ func (s *oauthMetadataStub) OAuthProtectedResourceMetadata(context.Context) (acc
 	return s.metadata, s.metadataErr
 }
 
-func (s *oauthMetadataStub) MCPPublicBaseURL(context.Context) (string, error) {
-	return s.baseURL, s.baseErr
+func (s *oauthMetadataStub) PublicBaseURL(context.Context) (string, error) {
+	if s.baseErr != nil {
+		return "", s.baseErr
+	}
+	if s.authority.BaseURL != "" {
+		return s.authority.BaseURL, nil
+	}
+	return s.baseURL, nil
 }

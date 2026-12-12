@@ -21,7 +21,10 @@ defines the ownership and dependency rules used in design review.
 RLS, migrations, transactions, constraints, idempotency, vector execution, and
 concurrency require real PostgreSQL-backed proof. Provider transport fixtures
 do not replace domain-policy or database assertions. Registered production-entry
-scenarios live in [e2e-scenarios.json](e2e-scenarios.json).
+scenarios live in [e2e-scenarios.json](e2e-scenarios.json). The `synchronous_write`
+scenario alone mounts a disposable synthetic `AI_VERIFIER_HEADERS_FILE` and
+requires chat gateway authentication. Its `gateway_headers` case proves a
+committed Remember receipt, embedding isolation, and protected refusal diagnostics.
 
 For the Dense-Mem delivery workflow, local execution is selective. Complete
 suites, coverage, browser builds, vulnerability scans, and repository checks run

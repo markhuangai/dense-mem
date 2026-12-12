@@ -102,3 +102,9 @@ class TraceResult(TypedDict):
     search_documents: list[dict[str, Any]]
     omissions: list[str]
     truncated: bool
+
+
+class RetractEvidenceResult(TypedDict):
+    decision_id: str
+    processing_state: Literal["completed"]
+    retracted_evidence_ids: list[str]

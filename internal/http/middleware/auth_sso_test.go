@@ -1,10 +1,11 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
-	settings "github.com/markhuangai/dense-mem/internal/settings"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,7 +18,11 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/settings"
 )
 
 type stubCredentialVerifier struct {
@@ -30,20 +35,15 @@ func (s stubCredentialVerifier) Verify(context.Context, string, string) (bool, e
 }
 
 type stubOAuthBearerAuthenticator struct {
-	actor      *domain.AuthenticatedActor
-	err        error
-	rawToken   string
-	pathTeamID *uuid.UUID
-	calls      int
+	actor    *domain.AuthenticatedActor
+	err      error
+	rawToken string
+	calls    int
 }
 
-func (s *stubOAuthBearerAuthenticator) AuthenticateOAuthBearer(_ context.Context, rawToken string, pathTeamID *uuid.UUID) (*domain.AuthenticatedActor, error) {
+func (s *stubOAuthBearerAuthenticator) AuthenticateOAuthBearer(_ context.Context, rawToken string) (*domain.AuthenticatedActor, error) {
 	s.calls++
 	s.rawToken = rawToken
-	if pathTeamID != nil {
-		teamID := *pathTeamID
-		s.pathTeamID = &teamID
-	}
 	return s.actor, s.err
 }
 
@@ -202,65 +202,6 @@ func TestAuthMiddleware_OptionalMissingCredentialsHasNoFailureSideEffects(t *tes
 	assert.False(t, mockSecurity.recordAuthFailureCalled)
 }
 
-func TestAuthMiddleware_MalformedScopedTeamRecordsAuthFailure(t *testing.T) {
-	e := newTestEcho()
-	mockAudit := &mockAuditService{}
-	mockSecurity := &mockSecurityService{}
-	e.Use(AuthMiddlewareWithOptions(&mockCredentialRepository{}, mockAudit, mockSecurity, AuthOptions{}))
-	e.GET("/teams/:teamId/mcp", func(c *echo.Context) error {
-		return c.NoContent(http.StatusOK)
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/teams/not-a-uuid/mcp", nil)
-	req.Header.Set("Authorization", "Bearer header.payload.signature")
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "INVALID_UUID")
-	assert.True(t, mockAudit.authFailureCalled)
-	assert.True(t, mockSecurity.recordAuthFailureCalled)
-	assert.Equal(t, "TEAM_PATH_INVALID", mockSecurity.recordAuthFailureReason)
-}
-
-func TestAuthMiddlewareAttachesVerifiedSecretBeforeScopedTeamDenial(t *testing.T) {
-	teamID := uuid.New()
-	requestedTeamID := uuid.New()
-	rawKey := "testprefix12345678901234567890"
-	credential := testCredential(uuid.New(), teamID)
-	credential.KeyHash = "encoded-hash"
-
-	repo := &mockCredentialRepository{getActiveByPrefixFunc: func(context.Context, string) (*domain.Credential, error) {
-		copy := *credential
-		return &copy, nil
-	}}
-	e := newTestEcho()
-	var observed context.Context
-	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c *echo.Context) error {
-			err := next(c)
-			observed = c.Request().Context()
-			return err
-		}
-	})
-	e.Use(AuthMiddlewareWithOptions(repo, nil, nil, AuthOptions{
-		CredentialVerifier:       stubCredentialVerifier{valid: true},
-		CredentialLookupPrefixes: crypto.GetLookupPrefixes,
-	}))
-	e.GET("/teams/:teamId/mcp", func(c *echo.Context) error {
-		return c.NoContent(http.StatusOK)
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/teams/"+requestedTeamID.String()+"/mcp", nil)
-	req.Header.Set("Authorization", "Bearer "+rawKey)
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-	require.NotNil(t, observed)
-	assert.Equal(t, []string{rawKey}, requestctx.AuthenticationSecretsFromContext(observed))
-}
-
 func TestAuthMiddlewareOAuthBearerSetsImmutablePrincipal(t *testing.T) {
 	teamID := uuid.New()
 	identityID := uuid.New()
@@ -276,7 +217,7 @@ func TestAuthMiddlewareOAuthBearerSetsImmutablePrincipal(t *testing.T) {
 	e.Use(AuthMiddlewareWithOptions(&mockCredentialRepository{}, nil, nil, AuthOptions{
 		OAuthBearerAuthenticator: authenticator,
 	}))
-	e.GET("/teams/:teamId/mcp", func(c *echo.Context) error {
+	e.GET("/mcp", func(c *echo.Context) error {
 		principal := GetPrincipal(c.Request().Context())
 		assert.NotNil(t, principal)
 		assert.Equal(t, teamID, principal.TeamID)
@@ -295,7 +236,7 @@ func TestAuthMiddlewareOAuthBearerSetsImmutablePrincipal(t *testing.T) {
 		return c.NoContent(http.StatusOK)
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/teams/"+teamID.String()+"/mcp", nil)
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
 	req.Header.Set("Authorization", "Bearer "+rawToken)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
@@ -303,9 +244,6 @@ func TestAuthMiddlewareOAuthBearerSetsImmutablePrincipal(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, 1, authenticator.calls)
 	assert.Equal(t, rawToken, authenticator.rawToken)
-	if assert.NotNil(t, authenticator.pathTeamID) {
-		assert.Equal(t, teamID, *authenticator.pathTeamID)
-	}
 }
 
 func TestAuthMiddlewareOAuthBearerMapsBoundedErrors(t *testing.T) {
@@ -361,6 +299,41 @@ func TestAuthMiddlewareOAuthBearerMapsBoundedErrors(t *testing.T) {
 	}
 }
 
+func TestMCPConnectionCutoverExternalBearerRequiresTeamClaim(t *testing.T) {
+	for _, test := range []struct {
+		route, path, kind string
+	}{
+		{"/mcp", "/mcp", "default"},
+		{MCPAliasRoute, "/mcp/c/second", "alias"},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			var logs bytes.Buffer
+			e := newTestEcho()
+			e.Logger = observability.NewConsoleWithProtector(slog.LevelWarn, observability.NewCredentialProtector(), &logs).ContextSlog()
+			e.Use(AuthMiddlewareWithOptions(lookupForbiddenRepository(t), nil, nil, AuthOptions{
+				OAuthBearerAuthenticator: &stubOAuthBearerAuthenticator{err: accessservice.ErrOAuthTeamRequired},
+			}))
+			e.POST(test.route, func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
+			req := httptest.NewRequest(http.MethodPost, test.path, nil)
+			req.Header.Set("Authorization", "Bearer header.payload.signature")
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var response httperr.APIError
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			require.Equal(t, "team_required", string(response.Code))
+			require.Equal(t, "obtain a new access token with the configured team claim for an entitled team", response.Message)
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+			require.Subset(t, record, map[string]any{
+				"level": "WARN", "stage": "mcp_oauth_auth", "reason_code": "team_required",
+				"auth_source": "external_oauth_idp", "resource_kind": test.kind, "route": test.route,
+			})
+		})
+	}
+}
+
 func TestAuthMiddlewareOAuthTeamRequiredDoesNotCountTowardAutomaticBan(t *testing.T) {
 	securityRepo := newOAuthAuthSecurityRepository(2)
 	security := settings.NewSecurityService(securityRepo, nil)
@@ -412,81 +385,6 @@ func TestAuthMiddlewareOAuthTeamRequiredDoesNotCountTowardAutomaticBan(t *testin
 	}
 	assert.Equal(t, 2, securityRepo.failures["192.0.2.10"])
 	assert.Contains(t, securityRepo.bans, "192.0.2.10")
-}
-
-func TestAuthMiddlewareStaticCredentialMustMatchScopedTeam(t *testing.T) {
-	credentialTeamID := uuid.New()
-	credentialID := uuid.New()
-	rawKey := "testprefix12345678901234567890"
-	credential := testCredential(credentialID, credentialTeamID)
-	credential.Name = "Static MCP credential"
-	credential.KeyHash = "encoded-hash"
-	credential.KeyPrefix = crypto.GetKeyPrefix(rawKey)
-	credential.Scopes = []string{"read"}
-	credential.Role = accessservice.CredentialRoleMember
-
-	for _, test := range []struct {
-		name       string
-		pathTeamID uuid.UUID
-		wantStatus int
-	}{
-		{name: "match", pathTeamID: credentialTeamID, wantStatus: http.StatusOK},
-		{name: "mismatch", pathTeamID: uuid.New(), wantStatus: http.StatusForbidden},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			e := newTestEcho()
-			e.Use(AuthMiddlewareWithOptions(&mockCredentialRepository{getActiveByPrefixFunc: func(context.Context, string) (*domain.Credential, error) {
-				copy := *credential
-				return &copy, nil
-			}}, nil, nil, AuthOptions{
-				CredentialVerifier:       stubCredentialVerifier{valid: true},
-				CredentialLookupPrefixes: crypto.GetLookupPrefixes,
-			}))
-			e.GET("/teams/:teamId/mcp", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
-			req := httptest.NewRequest(http.MethodGet, "/teams/"+test.pathTeamID.String()+"/mcp", nil)
-			req.Header.Set("Authorization", "Bearer "+rawKey)
-			rec := httptest.NewRecorder()
-			e.ServeHTTP(rec, req)
-			assert.Equal(t, test.wantStatus, rec.Code)
-		})
-	}
-}
-
-func TestAuthMiddlewareScopedTeamMismatchRetainsVerifiedActorWithoutPrincipal(t *testing.T) {
-	credentialTeamID := uuid.New()
-	credentialID := uuid.New()
-	otherTeamID := uuid.New()
-	rawKey := "testprefix12345678901234567890"
-	credential := testCredential(credentialID, credentialTeamID)
-	credential.KeyHash = "encoded-hash"
-	credential.KeyPrefix = crypto.GetKeyPrefix(rawKey)
-
-	e := newTestEcho()
-	var observed context.Context
-	e.HTTPErrorHandler = func(c *echo.Context, _ error) {
-		observed = c.Request().Context()
-		_ = c.NoContent(http.StatusForbidden)
-	}
-	e.Use(AuthMiddlewareWithOptions(&mockCredentialRepository{getActiveByPrefixFunc: func(context.Context, string) (*domain.Credential, error) {
-		copy := *credential
-		return &copy, nil
-	}}, nil, nil, AuthOptions{
-		CredentialVerifier:       stubCredentialVerifier{valid: true},
-		CredentialLookupPrefixes: crypto.GetLookupPrefixes,
-	}))
-	e.GET("/teams/:teamId/mcp", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
-
-	request := httptest.NewRequest(http.MethodGet, "/teams/"+otherTeamID.String()+"/mcp", nil)
-	request.Header.Set("Authorization", "Bearer "+rawKey)
-	response := httptest.NewRecorder()
-	e.ServeHTTP(response, request)
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	actor, ok := requestctx.ActorFromContext(observed)
-	require.True(t, ok)
-	assert.Equal(t, credentialTeamID, actor.TeamID)
-	assert.True(t, requestctx.AuthenticationVerifiedFromContext(observed))
-	assert.Nil(t, GetPrincipal(observed))
 }
 
 func TestAuthMiddlewareOAuthOnlyRejectsBrowserCookies(t *testing.T) {

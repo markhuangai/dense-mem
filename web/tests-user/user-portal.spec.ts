@@ -589,7 +589,7 @@ async function mockUserApi(
               memory_access: currentKey.memory_access,
               teams: [],
               personal_credentials: [],
-              mcp_public_base_url: "",
+              public_base_url: "",
             },
           }),
         });
@@ -614,7 +614,7 @@ async function mockUserApi(
               memory_access: currentKey.memory_access,
           teams: [],
           personal_credentials: [],
-          mcp_public_base_url: "",
+          public_base_url: "",
         },
       }),
     });
@@ -692,7 +692,7 @@ async function mockSSOUserApi(page: Page, credentials: SSOTestCredential[], role
           teams: [{ team, membership: { team_id: team.id, name: "SSO member", grants: ["read", "write"], role } }],
           personal_credentials: currentCredentials,
           memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: true } },
-          mcp_public_base_url: "",
+          public_base_url: "",
         },
       }),
     });

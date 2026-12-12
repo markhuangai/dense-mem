@@ -109,7 +109,11 @@ for extra in adk langchain; do
 "$PYTHON" -m venv "$WORK/$extra"
 EXTRA_PYTHON="$WORK/$extra/bin/python"
 "$EXTRA_PYTHON" -m pip install 'pip==26.2.1' 'setuptools==84.1.0'
-"$EXTRA_PYTHON" -m pip install "$(find "$OUTPUT/dist" -name '*.whl' -print -quit)[$extra]"
+EXTRA_REQUIREMENTS=("$(find "$OUTPUT/dist" -name '*.whl' -print -quit)[$extra]")
+if [[ "$extra" == langchain && "$SDK" == minimum ]]; then
+  EXTRA_REQUIREMENTS+=('langchain-core==1.5.4')
+fi
+"$EXTRA_PYTHON" -m pip install "${EXTRA_REQUIREMENTS[@]}"
 if [[ "$SDK" == minimum ]]; then "$EXTRA_PYTHON" -m pip install 'mcp==1.30.0'; fi
 "$EXTRA_PYTHON" -m pip check
 "$EXTRA_PYTHON" - "$OUTPUT" "$extra" <<'PY'
@@ -128,11 +132,16 @@ if extra == 'adk':
 else:
     from densemem.langchain import DenseMemRetriever
     from langchain_core.retrievers import BaseRetriever
-    assert md.version('langchain-core') == '1.5.4'
+    requirement = next(Requirement(value) for value in md.requires('densemem')
+                       if Requirement(value).name == 'langchain-core')
+    assert requirement.specifier.contains(md.version('langchain-core'))
     assert issubclass(DenseMemRetriever, BaseRetriever)
     try: md.version('google-adk')
     except md.PackageNotFoundError: pass
     else: raise AssertionError('LangChain extra installed ADK')
+    try: md.version('langchain')
+    except md.PackageNotFoundError: pass
+    else: raise AssertionError('LangChain extra installed the full framework')
     framework = {'langchain-core': md.version('langchain-core')}
 assert '/site-packages/' in __import__('densemem').__file__
 pathlib.Path(sys.argv[1], extra + '-installed.json').write_text(json.dumps({
@@ -157,10 +166,33 @@ if [[ "$extra" == langchain ]]; then
 try:
     import densemem.langchain
 except ImportError as error:
-    assert 'langchain-core==1.5.4' in str(error)
+    from packaging.requirements import Requirement
+    import importlib.metadata as md
+    requirement = next(Requirement(value) for value in md.requires('densemem')
+                       if Requirement(value).name == 'langchain-core')
+    assert 'densemem[langchain]' in str(error)
+    assert str(requirement.specifier) in str(error) and '1.5.3' in str(error)
+    import densemem
 else:
     raise AssertionError('Unsupported LangChain version imported')
 PY
 fi
 done
+"$PYTHON" -m venv "$WORK/langchain-full"
+FULL_PYTHON="$WORK/langchain-full/bin/python"
+"$FULL_PYTHON" -m pip install 'pip==26.2.1' 'setuptools==84.1.0'
+"$FULL_PYTHON" -m pip install "$(find "$OUTPUT/dist" -name '*.whl' -print -quit)[langchain]" 'langchain>=1.5.2,<2'
+if [[ "$SDK" == minimum ]]; then "$FULL_PYTHON" -m pip install 'mcp==1.30.0'; fi
+"$FULL_PYTHON" -m pip check
+"$FULL_PYTHON" - "$OUTPUT" <<'PY_FULL'
+import importlib.metadata as md, json, pathlib, sys
+assert '/site-packages/' in __import__('densemem').__file__
+pathlib.Path(sys.argv[1], 'langchain-full-installed.json').write_text(json.dumps({
+    'python': sys.version, 'langchain': md.version('langchain'),
+    'langchain-core': md.version('langchain-core'), 'mcp': md.version('mcp'),
+    'installed_wheel': True,
+}, indent=2) + '\n')
+PY_FULL
+"$FULL_PYTHON" -m pip install 'pytest==9.1.1' 'pytest-asyncio==1.4.0'
+"$FULL_PYTHON" -m pytest -c "$PACKAGE_ROOT/pyproject.toml" "$WORK/tests/test_langchain.py" -p no:cacheprovider
 printf 'densemem package checks passed: SDK=%s\n' "$SDK"

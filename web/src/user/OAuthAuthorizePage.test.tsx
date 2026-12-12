@@ -9,7 +9,6 @@ import oauthBasePaths from "./oauth-base-paths.json";
 const REQUEST_ID = "req-123";
 const CSRF = "oauth-csrf-1";
 const TEAM_KEY = "dm_team_secret_value";
-const LOCKED_TEAM_ID = "99999999-9999-4999-8999-999999999999";
 const INVALID_MESSAGE = "This authorization request is invalid or has expired. Return to your application and start the connection again.";
 
 const requestView = {
@@ -23,7 +22,6 @@ const requestView = {
   resource: "https://memory.example.test/mcp/c/team-a",
   resource_kind: "alias",
   connection_alias: "team-a",
-  locked_team_id: null,
   requested_scopes: ["read", "write"],
   expires_at: "2026-11-29T16:00:00Z",
   csrf_token: CSRF,
@@ -107,7 +105,7 @@ describe("OAuthAuthorizePage team key consent", () => {
     expect(within(details).getByText(requestView.resource)).toBeInTheDocument();
     expect(within(details).getByText("team-a")).toBeInTheDocument();
     expect(within(details).getByText("read, write")).toBeInTheDocument();
-    expect(within(details).getByText("Chosen when you approve")).toBeInTheDocument();
+    expect(within(details).getByText("From your team key or SSO selection")).toBeInTheDocument();
     expect(screen.queryByText(CSRF)).not.toBeInTheDocument();
     expect(headerOf(callsTo(fetchMock, "GET", base)[0][1], "X-Dense-Mem-OAuth-CSRF")).toBeUndefined();
 
@@ -187,16 +185,16 @@ describe("OAuthAuthorizePage team key consent", () => {
     expect(screen.queryByLabelText("Access preview")).not.toBeInTheDocument();
   });
 
-  it("locks the connection to a team UUID and denies a key for another team inline", async () => {
+  it("shows the common MCP resource and a rejected key without disclosing a team", async () => {
     mockConsent({
-      [`GET ${base}`]: () => jsonResponse({ data: { ...requestView, resource: `https://memory.example.test/teams/${LOCKED_TEAM_ID}/mcp`, resource_kind: "team", connection_alias: null, locked_team_id: LOCKED_TEAM_ID, requested_scopes: [] } }),
+      [`GET ${base}`]: () => jsonResponse({ data: { ...requestView, resource: "https://memory.example.test/mcp", resource_kind: "default", connection_alias: null, requested_scopes: [] } }),
       [`POST ${base}/preview-key`]: () => jsonResponse({ error: { code: "FORBIDDEN", message: OAUTH_DENIAL_MESSAGE } }, 403),
     });
     renderPage();
 
     const details = await screen.findByLabelText("Connection details");
-    expect(within(details).getByText(/A specific team/)).toBeInTheDocument();
-    expect(within(details).getByText(LOCKED_TEAM_ID)).toBeInTheDocument();
+    expect(within(details).getByText("https://memory.example.test/mcp")).toBeInTheDocument();
+    expect(within(details).getByText("From your team key or SSO selection")).toBeInTheDocument();
     expect(within(details).getByText("Your available access")).toBeInTheDocument();
     expect(within(details).queryByText("Connection alias")).not.toBeInTheDocument();
 
@@ -374,7 +372,7 @@ describe("OAuthAuthorizePage SSO consent", () => {
 
   it("shows the uniform denial when the SSO account has no eligible team", async () => {
     mockConsent({
-      [`GET ${base}`]: () => jsonResponse({ data: { ...ssoRequest, locked_team_id: LOCKED_TEAM_ID } }),
+      [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),
       [`GET ${base}/sso`]: () => jsonResponse({ data: { ...ssoIdentity, teams: [] } }),
     });
     renderPage();
@@ -384,9 +382,9 @@ describe("OAuthAuthorizePage SSO consent", () => {
     expect(screen.queryByText("Research Team")).not.toBeInTheDocument();
   });
 
-  it("shows the uniform denial when the server refuses SSO options for a locked team", async () => {
+  it("shows the uniform denial when the server refuses SSO options for the current identity", async () => {
     mockConsent({
-      [`GET ${base}`]: () => jsonResponse({ data: { ...ssoRequest, locked_team_id: LOCKED_TEAM_ID } }),
+      [`GET ${base}`]: () => jsonResponse({ data: ssoRequest }),
       [`GET ${base}/sso`]: () => jsonResponse({ code: "FORBIDDEN", message: "This sign-in cannot authorize the requested connection." }, 403),
     });
     renderPage();

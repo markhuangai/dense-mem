@@ -338,7 +338,7 @@ func TestOAuthASMetadataDocument(t *testing.T) {
 }
 
 // TestOAuthASInteroperatesWithMCPClientDiscovery drives the go-sdk client
-// helpers for a root and a path-prefixed MCP_PUBLIC_BASE_URL. For the prefixed
+// helpers for a root and a path-prefixed PUBLIC_BASE_URL. For the prefixed
 // base, the injected transport emulates a reverse proxy that strips the prefix
 // from protocol paths. The real registration path is covered by
 // TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration.

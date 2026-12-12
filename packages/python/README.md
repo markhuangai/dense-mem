@@ -14,7 +14,7 @@ For an unpublished revision, build and verify its wheel using the development
 checks below, then run `python -m pip install /path/to/densemem-VERSION-py3-none-any.whl`.
 
 The optional adk extra provides the Google ADK 2.14.1 memory service.
-The langchain extra provides a read-only LangChain Core 1.5.4 retriever.
+The langchain extra provides a read-only LangChain Core 1.x retriever.
 The core installs neither framework.
 
 ## Authentication and operations
@@ -22,14 +22,15 @@ The core installs neither framework.
 ~~~python
 from densemem import DenseMemClient
 
-client = DenseMemClient("https://memory.example.com/teams/TEAM_UUID/mcp", token=api_key)
+client = DenseMemClient("https://memory.example.com/mcp", token=api_key)
 tools = await client.list_tools()
 ~~~
 
 Pass exactly one of token or token_provider. A provider is an async callable
 returning a caller-owned access token. The client resolves it once per operation;
-it does not acquire or refresh OAuth credentials. Use an authenticated team URL
-or /mcp. Credentials belong only in the bearer header, never the URL. Configure
+it does not acquire or refresh OAuth credentials. Use the URL from the portal’s
+**Connect** dialog. An OAuth token must match the exact URL approved by the user.
+The API key or grant supplies the team. Keep credentials in the bearer header. Configure
 transport trust through the environment's certificate store when using a private CA.
 
 Each call owns its SDK session, initialization and transport cleanup. The default
@@ -38,11 +39,36 @@ A shorter positive finite timeout is supported through the timeout constructor
 argument. The synchronous SyncDenseMemClient exposes the same methods and rejects
 use inside an active event loop.
 
-Methods are initialize, list_tools, remember, ingest_session, recall_memory and
-trace_memory. Requests/results are typed dictionaries with py.typed. Server
+Methods are initialize, list_tools, remember, ingest_session, recall_memory,
+trace_memory and retract_evidence. Requests/results are typed dictionaries with py.typed. Server
 validation and authenticated discovery remain authoritative. Current-server
 compatibility is dense-mem.v2.8.0. Refresh tool discovery after upgrading.
 Retired proposal fields fail validation before provider work.
+
+## Per-tool progress
+
+Pass a keyword-only progress_callback to remember, ingest_session, recall_memory
+or trace_memory on either client:
+
+~~~python
+def display_progress(progress: float, total: float | None, message: str | None) -> None:
+    print(progress, total, message)
+
+result = await client.remember(request, progress_callback=display_progress)
+~~~
+
+Observers may be short regular functions or return an awaitable. They run inside
+the operation's deadline and must return promptly; synchronous work blocks its
+event loop. The official MCP SDK owns the per-request token and routes updates
+to that operation. Omitting the callback keeps terminal-only behavior.
+
+Progress is nonterminal: displayed stages can precede a later failure and never
+prove that data was written. Only the final result or typed exception determines
+the outcome. An ordinary observer exception disables that observer for the call
+and emits one content-free warning containing the operation name; the normal
+terminal receipt remains authoritative. Caller cancellation still interrupts
+the operation. There is no progress polling, automatic retry or background task
+after the call returns.
 
 ## Complete Remember request and safe replay
 
@@ -76,6 +102,31 @@ shared write.
 Inspect Evidence outcomes, search states, and explicit warnings. Recall preserves
 server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
 Trace takes an evidence_id.
+
+## Retract incorrect Evidence
+
+```python
+from densemem import RetractEvidenceRequest, RetractEvidenceResult
+
+retraction: RetractEvidenceRequest = {
+    "evidence_ids": [incorrect_evidence_id],
+    "reason": "This statement was attributed to the wrong person.",
+    "idempotency_key": retained_retraction_key,
+}
+retracted: RetractEvidenceResult = await client.retract_evidence(retraction)
+```
+
+SyncDenseMemClient exposes the same method. A completed result contains
+`decision_id`, `processing_state` (`completed`) and `retracted_evidence_ids`.
+The server validates the request and current authenticated ownership and write
+permission. The client preserves IDs, reason and key exactly; it does not fetch
+state first, generate a key or automatically retry.
+
+Retraction removes Evidence from eligible future recall while preserving its
+original content, provenance and lifecycle history. It is not physical erasure.
+Retain the complete request and key before sending. After an unknown outcome,
+replay only that unchanged request/key to recover the same decision. Follow typed
+server guidance if authorization or authoritative state has changed.
 
 ## Exact private session ingestion
 
@@ -260,7 +311,7 @@ publishers or change account settings. Release builds retain the
 installed-wheel/version matrix, reproducibility,
 vulnerability scan, SBOM and provenance gates.
 
-## LangChain Core 1.5.4
+## LangChain Core 1.x
 
 Install the published client with the langchain extra:
 
@@ -316,11 +367,16 @@ without partial documents. The adapter performs no reranking, deduplication,
 semantic writes, trace calls or automatic retry. It provides no BaseStore, chat
 history, cache, checkpointer or session-ingestion API.
 
-The extra is pinned to langchain-core==1.5.4. An absent or incompatible dependency
-raises an actionable ImportError; the framework-free core remains usable.
+The extra supports langchain-core>=1.5.4,<2 and declares packaging>=23.2 for its
+PEP 440 compatibility check. It installs neither the top-level langchain package
+nor ADK. Existing LangChain 1.x applications can install the verified wheel
+alongside their framework. An absent or incompatible dependency raises an
+actionable ImportError based on the installed wheel's declared requirement;
+the framework-free core remains usable.
 The runnable examples/langchain_retriever.py uses DENSEMEM_ENDPOINT and
 DENSEMEM_TOKEN. Package checks cover core, each isolated extra and combined-extra
 compatibility, installed artifacts, Python 3.11–3.14, the existing MCP SDK matrix,
-reproducibility, vulnerability scans and SBOMs. The registered production scenario
+minimum/current Core and current full LangChain compatibility, reproducibility,
+vulnerability scans and SBOMs. The registered production scenario
 is scripts/e2e.sh langchain_retriever. Publication uses the existing shared server
 release version and publishing gates.

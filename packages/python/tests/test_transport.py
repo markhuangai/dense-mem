@@ -469,8 +469,10 @@ async def test_retry_after_header_is_ignored_on_unrelated_status(wire_server, st
     "hint,expected",
     [
         ("Sun, 06 Nov 1994 08:49:37 GMT", 0),
+        ("Sun, 06 Nov 0050 08:49:37 GMT", 0),
         ("Sunday, 06-Nov-94 08:49:37 GMT", 0),
         ("Sun Nov  6 08:49:37 1994", 0),
+        ("Sun Nov  6 08:49:37 0050", 0),
         ("Wed, 21 Oct 2026 07:28:00 GMT junk", None),
         ("Wed, 21 Oct 2026 07:28:00 GMT, 30", None),
         ("30, 40", None),
