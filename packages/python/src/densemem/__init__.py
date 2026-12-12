@@ -1,4 +1,4 @@
-from .client import DenseMemClient, SyncDenseMemClient, TokenProvider
+from .client import DenseMemClient, ProgressCallback, SyncDenseMemClient, TokenProvider
 from .errors import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
@@ -28,6 +28,7 @@ __all__ = [
     "DenseMemTimeoutError",
     "DenseMemTransportError",
     "Evidence",
+    "ProgressCallback",
     "RecallRequest",
     "RecallResult",
     "RememberRequest",

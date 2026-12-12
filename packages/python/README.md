@@ -45,6 +45,31 @@ validation and authenticated discovery remain authoritative. Current-server
 compatibility is dense-mem.v2.8.0. Refresh tool discovery after upgrading.
 Retired proposal fields fail validation before provider work.
 
+## Per-tool progress
+
+Pass a keyword-only progress_callback to remember, ingest_session, recall_memory
+or trace_memory on either client:
+
+~~~python
+def display_progress(progress: float, total: float | None, message: str | None) -> None:
+    print(progress, total, message)
+
+result = await client.remember(request, progress_callback=display_progress)
+~~~
+
+Observers may be short regular functions or return an awaitable. They run inside
+the operation's deadline and must return promptly; synchronous work blocks its
+event loop. The official MCP SDK owns the per-request token and routes updates
+to that operation. Omitting the callback keeps terminal-only behavior.
+
+Progress is nonterminal: displayed stages can precede a later failure and never
+prove that data was written. Only the final result or typed exception determines
+the outcome. An ordinary observer exception disables that observer for the call
+and emits one content-free warning containing the operation name; the normal
+terminal receipt remains authoritative. Caller cancellation still interrupts
+the operation. There is no progress polling, automatic retry or background task
+after the call returns.
+
 ## Complete Remember request and safe replay
 
 ~~~python
