@@ -144,6 +144,11 @@ func (s *AppConfigServiceImpl) UpdateSSOSettings(ctx context.Context, values map
 	}
 	updated, _, err := updateConfigSection(ctx, s,
 		configSectionUpdate{"sso", normalized, actorRole, clientIP, correlationID}, ssoSettingsFromEntries, ssoSettingsPayload)
+	for _, blocked := range []error{settingscontract.ErrPublicBaseURLAuthorizationActive, settingscontract.ErrPublicBaseURLAuthorizationBusy} {
+		if errors.Is(err, blocked) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAppConfig, blocked)
+		}
+	}
 	return updated, err
 }
 
@@ -360,7 +365,7 @@ func generalRuntimeConfigFromEntries(entries map[string]domain.AppConfigEntry) (
 func ssoRuntimeConfigFromEntries(entries map[string]domain.AppConfigEntry) (accessservice.SSORuntimeConfig, domain.SSOConfigSettings, error) {
 	values := make(map[string]string, len(editableSSOConfigKeys()))
 	for _, key := range editableSSOConfigKeys() {
-		values[key] = strings.TrimSpace(entries[key].Value)
+		values[key] = entries[key].Value
 	}
 
 	normalized, err := normalizeSSOConfigValues(values)
@@ -372,12 +377,11 @@ func ssoRuntimeConfigFromEntries(entries map[string]domain.AppConfigEntry) (acce
 	sessionTTL, sessionEffective := ssoConfigSeconds(normalized[domain.AppConfigSSOSessionTTLSeconds], accessservice.DefaultSSOSessionTTL)
 	stateTTL, stateEffective := ssoConfigSeconds(normalized[domain.AppConfigSSOStateTTLSeconds], accessservice.DefaultSSOStateTTL)
 	httpTimeout, httpEffective := ssoConfigSeconds(normalized[domain.AppConfigSSOHTTPTimeoutSeconds], accessservice.DefaultSSOHTTPTimeout)
-	cookieSecureDefault := defaultSSOCookieSecure(normalized[domain.AppConfigSSOPublicBaseURL])
+	cookieSecureDefault := defaultSSOCookieSecure(normalized[domain.AppConfigPublicBaseURL])
 	cookieSecure, cookieEffective := ssoConfigBool(normalized[domain.AppConfigSSOCookieSecure], cookieSecureDefault)
 
 	runtime := accessservice.SSORuntimeConfig{
-		PublicBaseURL:        normalized[domain.AppConfigSSOPublicBaseURL],
-		MCPPublicBaseURL:     normalized[domain.AppConfigMCPPublicBaseURL],
+		PublicBaseURL:        normalized[domain.AppConfigPublicBaseURL],
 		SCIMPublicBaseURL:    normalized[domain.AppConfigSCIMPublicBaseURL],
 		ControlPublicBaseURL: normalized[domain.AppConfigControlPublicBaseURL],
 		EntitlementCacheTTL:  entitlementTTL,
@@ -389,8 +393,7 @@ func ssoRuntimeConfigFromEntries(entries map[string]domain.AppConfigEntry) (acce
 
 	updateTime := entries[domain.AppConfigUpdateTimeKey].Value
 	items := []domain.SSOConfigItem{
-		ssoConfigItem(entries, domain.AppConfigSSOPublicBaseURL, normalized[domain.AppConfigSSOPublicBaseURL]),
-		ssoConfigItem(entries, domain.AppConfigMCPPublicBaseURL, normalized[domain.AppConfigMCPPublicBaseURL]),
+		ssoConfigItem(entries, domain.AppConfigPublicBaseURL, normalized[domain.AppConfigPublicBaseURL]),
 		ssoConfigItem(entries, domain.AppConfigSCIMPublicBaseURL, normalized[domain.AppConfigSCIMPublicBaseURL]),
 		ssoConfigItem(entries, domain.AppConfigControlPublicBaseURL, normalized[domain.AppConfigControlPublicBaseURL]),
 		ssoConfigItem(entries, domain.AppConfigSSOEntitlementCacheTTLSeconds, entitlementEffective),
@@ -498,6 +501,9 @@ func normalizeSSOConfigValues(values map[string]string) (map[string]string, erro
 	}
 	normalized := make(map[string]string, len(values))
 	for key, value := range values {
+		if key == domain.AppConfigSSOPublicBaseURL || key == domain.AppConfigMCPPublicBaseURL {
+			return nil, fmt.Errorf("%w: %s is retired; use %s", ErrInvalidAppConfig, key, domain.AppConfigPublicBaseURL)
+		}
 		if key == domain.AppConfigUpdateTimeKey {
 			return nil, fmt.Errorf("%w: update_time is read-only", ErrInvalidAppConfig)
 		}
@@ -506,20 +512,20 @@ func normalizeSSOConfigValues(values map[string]string) (map[string]string, erro
 		}
 		trimmed := strings.TrimSpace(value)
 		switch key {
-		case domain.AppConfigMCPPublicBaseURL:
-			normalizedValue, err := normalizeMCPPublicBaseURL(trimmed)
+		case domain.AppConfigPublicBaseURL:
+			normalizedValue, err := domain.NormalizePublicBaseURL(value)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %s", ErrInvalidAppConfig, err)
 			}
 			normalized[key] = normalizedValue
-		case domain.AppConfigSSOPublicBaseURL, domain.AppConfigSCIMPublicBaseURL, domain.AppConfigControlPublicBaseURL:
+		case domain.AppConfigSCIMPublicBaseURL, domain.AppConfigControlPublicBaseURL:
 			normalized[key] = strings.TrimRight(trimmed, "/")
 			if normalized[key] != "" {
 				parsed, err := url.Parse(normalized[key])
 				if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 					return nil, fmt.Errorf("%w: %s must be an absolute http or https URL", ErrInvalidAppConfig, key)
 				}
-				if (key == domain.AppConfigSCIMPublicBaseURL || key == domain.AppConfigControlPublicBaseURL) && parsed.Scheme != "https" {
+				if parsed.Scheme != "https" {
 					return nil, fmt.Errorf("%w: %s must use https", ErrInvalidAppConfig, key)
 				}
 				if parsed.User != nil {

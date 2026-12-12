@@ -16,7 +16,7 @@ from starlette.routing import Mount
 
 
 @pytest.fixture
-def wire_server():
+def wire_server(request):
     state = {
         "requests": [],
         "calls": [],
@@ -34,7 +34,8 @@ def wire_server():
                 outputSchema={"type": "object"},
             )
             for name in (
-                "remember", "ingest_session", "recall_memory", "trace_memory"
+                "remember", "ingest_session", "recall_memory", "trace_memory",
+                *state.get("extra_tools", []),
             )
         ]
 
@@ -42,6 +43,15 @@ def wire_server():
     async def call(name, arguments):
         state["calls"].append((name, arguments))
         state["called"].set()
+        context = server.request_context
+        token = context.meta.progressToken if context.meta is not None else None
+        if state.get("progress") and token is not None:
+            for progress in (1.0, 2.0):
+                await context.session.send_progress_notification(
+                    token, progress, state.get("progress_total", 2.0), arguments.get("label", name),
+                    related_request_id=str(context.request_id),
+                )
+                await asyncio.sleep(0.01)
         if state.get("delay"):
             await asyncio.sleep(state["delay"])
         result = (
@@ -57,7 +67,9 @@ def wire_server():
             isError=state.get("is_error", False),
         )
 
-    manager = StreamableHTTPSessionManager(server, json_response=True, stateless=True)
+    manager = StreamableHTTPSessionManager(
+        server, json_response=getattr(request, "param", True), stateless=True
+    )
 
     class Endpoint:
         async def __call__(self, scope, receive, send):

@@ -53,3 +53,9 @@ class TraceRequest(TypedDict):
     include_transitions: NotRequired[bool]
     max_events: NotRequired[int]
     max_fragment_content_runes: NotRequired[int]
+
+
+class RetractEvidenceRequest(TypedDict):
+    evidence_ids: list[str]
+    reason: str
+    idempotency_key: str

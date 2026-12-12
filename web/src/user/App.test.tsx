@@ -9,7 +9,7 @@ import { RecallEvidenceContext, UserCredential, UserSession } from "./api";
 
 const baseSession: UserSession = {
   memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: false } },
-  mcp_public_base_url: "https://memory.example.test",
+  public_base_url: "https://memory.example.test",
   team: {
     id: "11111111-1111-4111-8111-111111111111",
     name: "Research Team",
@@ -393,7 +393,7 @@ describe("UserPortalApp", () => {
     const teamSelect = await screen.findByRole("button", { name: "Choose team" });
     expect(teamSelect).toHaveTextContent(initial.team.name);
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
-    expect(screen.getByText(`https://memory.example.test/teams/${initial.team.id}/mcp`)).toBeInTheDocument();
+    expect(screen.getByText("https://memory.example.test/mcp")).toBeInTheDocument();
     const initialConnection = screen.getByRole("dialog", { name: "Connect to Dense-Mem" });
     await userEvent.click(within(initialConnection).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(initialConnection).not.toBeInTheDocument());
@@ -403,7 +403,7 @@ describe("UserPortalApp", () => {
 
     await expectCurrentWorkspace("Analytics Team");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
-    expect(screen.getByText(`https://memory.example.test/teams/${secondTeam.id}/mcp`)).toBeInTheDocument();
+    expect(screen.getByText("https://memory.example.test/mcp")).toBeInTheDocument();
     const switchedConnection = screen.getByRole("dialog", { name: "Connect to Dense-Mem" });
     await userEvent.click(within(switchedConnection).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(switchedConnection).not.toBeInTheDocument());
@@ -565,7 +565,7 @@ describe("UserPortalApp OAuth", () => {
     window.history.replaceState(null, "", "/base/ui/oauth/authorize?request=req-9");
     try {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/base/oauth/requests/req-9"
-        ? jsonResponse({ data: { request_id: "req-9", client: { client_id: "dmc_x", client_name: "Claude Desktop", registration_kind: "dcr", redirect_uri: "http://127.0.0.1:1/cb" }, resource: "https://memory.example.test/base/mcp", resource_kind: "default", connection_alias: null, locked_team_id: null, requested_scopes: [], expires_at: "2026-11-29T16:00:00Z", csrf_token: "csrf", sso_providers: [] } })
+        ? jsonResponse({ data: { request_id: "req-9", client: { client_id: "dmc_x", client_name: "Claude Desktop", registration_kind: "dcr", redirect_uri: "http://127.0.0.1:1/cb" }, resource: "https://memory.example.test/base/mcp", resource_kind: "default", connection_alias: null, requested_scopes: [], expires_at: "2026-11-29T16:00:00Z", csrf_token: "csrf", sso_providers: [] } })
         : jsonResponse({ message: "not found" }, 404));
       vi.stubGlobal("fetch", fetchMock);
 

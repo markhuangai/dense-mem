@@ -16,6 +16,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -469,7 +470,7 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 	}
 	implementation := &sdkmcp.Implementation{
 		Name:        s.serverName(),
-		Version:     ServerVersion,
+		Version:     operations.RuntimeBuildVersion(),
 		Description: s.serverDescription(),
 	}
 	if s.team.Name != "" {
@@ -492,8 +493,13 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 		if inputSchema == nil {
 			inputSchema = map[string]any{"type": "object"}
 		}
+		var annotations *sdkmcp.ToolAnnotations
+		if tool.ReadOnlyHint() {
+			annotations = &sdkmcp.ToolAnnotations{ReadOnlyHint: true}
+		}
 		server.AddTool(&sdkmcp.Tool{
 			Name:         tool.Name,
+			Annotations:  annotations,
 			Description:  s.toolDescription(tool.Description),
 			InputSchema:  inputSchema,
 			OutputSchema: tool.OutputSchema,
