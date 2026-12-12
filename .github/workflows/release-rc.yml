@@ -63,12 +63,17 @@ jobs:
               const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
               const current = main.commit.sha === source;
               core.setOutput('is_latest_main', String(current));
-              if (!current) {
+              const existing = execFileSync('git', ['tag', '--points-at', source], { encoding: 'utf8' }).trim().split('\n').filter(tag => /^v\d+\.\d+\.\d+-rc\.\d+$/.test(tag));
+              if (existing.length > 1) throw new Error('multiple reserved candidate tags at this source');
+              if (!current && existing.length === 0) {
                 log({ event: 'release_classification', source, main: main.commit.sha, reason: 'stale_main_head' });
                 core.setOutput('should_release', 'false');
                 return;
               }
               const baseline = await history.lastSuccessfulPrerelease({ github, repository: context.repo, candidate: source, log });
+              if (existing.length && baseline.source !== source) {
+                throw new Error(`Reserved prerelease ${existing[0]} requires exact-byte recovery: rerun failed jobs of the original run while its one-day candidate artifacts remain valid; do not rerun all jobs. Expired proof or conflicting bytes require operator reconciliation.`);
+              }
               const stable = execFileSync('git', ['tag', '--points-at', source], { encoding: 'utf8' }).split('\n').some(tag => /^v\d+\.\d+\.\d+$/.test(tag));
               const decision = execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'should-release', source, baseline.source], { encoding: 'utf8' }).trim();
               const shouldRelease = !stable && baseline.source !== source && decision === 'true';
@@ -76,8 +81,6 @@ jobs:
               core.setOutput('should_release', String(shouldRelease));
               if (!shouldRelease) { log({ event: 'release_classification', source, baseline, reason: 'no_release_required' }); return; }
               await history.verifyMainCodeQL({ github, repository: context.repo, source, log });
-              const existing = execFileSync('git', ['tag', '--points-at', source], { encoding: 'utf8' }).trim().split('\n').filter(tag => /^v\d+\.\d+\.\d+-rc\.\d+$/.test(tag));
-              if (existing.length > 1) throw new Error('multiple reserved candidate tags at this source');
               const tag = existing[0] || execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
               const body = await history.renderNotes({ github, repository: context.repo, baseline, candidate: source, tag, log });
               fs.mkdirSync(`${process.env.RUNNER_TEMP}/rc-plan`, { recursive: true });
@@ -313,6 +316,8 @@ jobs:
               const baseline = await history.lastSuccessfulPrerelease({ github, repository: context.repo, candidate: plan.source });
               if (baseline.tag !== plan.baseline.tag || baseline.source !== plan.baseline.source ||
                   await history.renderNotes({ github, repository: context.repo, baseline, candidate: plan.source, tag: plan.tag }) !== plan.body) throw new Error('publication range changed');
+              const { checkGitHubPrerelease } = require('./.ci-workflow/.github/scripts/github-prerelease.cjs');
+              await checkGitHubPrerelease({ github, core, repository: context.repo, tag: plan.tag, body: plan.body, strict: true });
               if (!existing) {
                 const tag = execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
                 if (tag !== plan.tag) throw new Error('candidate version allocation changed');

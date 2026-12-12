@@ -11,6 +11,13 @@
 | Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
 | Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
 
+Interrupted automatic publications must retry only failed jobs in the original
+run, preserving its successful candidate producers and test receipts. OCI
+candidates are retained for one day. A full rerun encountering an incomplete
+reserved tag fails before rebuilding, including after main advances. Expired
+proof or conflicting published bytes requires visible operator reconciliation;
+neither permits replacement under the reserved tag.
+
 ## Approved PR validation queues
 
 The trusted PR controller consumes an administrator's one-shot request before

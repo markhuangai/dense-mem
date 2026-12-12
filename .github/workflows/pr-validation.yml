@@ -44,6 +44,12 @@ env:
 jobs:
   admit:
     name: Recheck approved PR
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      main_sha: ${{ steps.admit.outputs.main_sha }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,6 +63,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Revalidate consumed request
+        id: admit
         uses: actions/github-script@v9
         env:
           EXPECTED_HEAD: ${{ inputs.head_sha }}
@@ -66,9 +73,10 @@ jobs:
         with:
           script: |
             const policy = require('./.github/scripts/image-release-policy.cjs');
-            await policy.admitValidation({ github, context, core, head: process.env.EXPECTED_HEAD,
+            const mainSha = await policy.admitValidation({ github, context, core, head: process.env.EXPECTED_HEAD,
               repository: process.env.EXPECTED_REPOSITORY, base: process.env.EXPECTED_BASE,
               runCI: process.env.REPORT_CI === 'true', reviewGatedCI: process.env.REVIEW_GATED_CI === 'true' });
+            core.setOutput('main_sha', mainSha);
 
   ci:
     name: CI
@@ -80,10 +88,14 @@ jobs:
     with:
       source-repository: ${{ inputs.head_repository }}
       source-revision: ${{ inputs.head_sha }}
-      migration-base-ref: ${{ inputs.main_sha }}
+      migration-base-ref: ${{ needs.admit.outputs.main_sha }}
 
   report-ci:
     name: Report approved repository CI
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
     needs: [admit, ci]
     if: always() && inputs.should_run_ci == 'true'
     runs-on: ubuntu-latest
@@ -130,7 +142,7 @@ jobs:
         shell: bash
         env:
           HEAD_SHA: ${{ inputs.head_sha }}
-          MAIN_SHA: ${{ inputs.main_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
@@ -169,7 +181,7 @@ jobs:
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
-          MAIN_SHA: ${{ inputs.main_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
           HEAD_CREATED: ${{ inputs.head_created }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -281,7 +293,7 @@ jobs:
         shell: bash
         env:
           HEAD_SHA: ${{ inputs.head_sha }}
-          MAIN_SHA: ${{ inputs.main_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
           PR_NUMBER: ${{ inputs.pr_number }}
           REGCTL_BIN: ${{ runner.temp }}/regctl
         run: |
@@ -301,6 +313,10 @@ jobs:
 
   report:
     name: Report preview attempt
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
     needs: [admit, build, publish]
     if: always() && needs.admit.result == 'success'
     permissions:
@@ -338,7 +354,7 @@ jobs:
             const description = succeeded
               ? `Published test-${pullNumber} (run ${context.runId}, attempt ${process.env.GITHUB_RUN_ATTEMPT}).`
               : "Preview image build or publication failed.";
-            await policy.publishOwnedStatus({ github, context, status: {
+            const updated = await policy.publishOwnedStatus({ github, context, status: {
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: process.env.EXPECTED_HEAD,
@@ -347,6 +363,7 @@ jobs:
               description,
               target_url: targetUrl,
             } });
+            if (!updated) throw new Error("Preview status ownership changed before reporting.");
 
             if (succeeded) {
               const imageReceipt = {

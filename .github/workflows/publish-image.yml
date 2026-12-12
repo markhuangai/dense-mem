@@ -164,19 +164,25 @@ jobs:
       receipt: ${{ steps.receipt.outputs.receipt }}
     steps:
       - name: Check candidate source
+        id: source
+        uses: actions/github-script@v9
         env:
           SOURCE: ${{ inputs.candidate-source }}
           TAG: ${{ inputs.tag }}
           VARIANT: ${{ inputs.variant }}
-          UPSTREAM: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$SOURCE" == "$UPSTREAM" ]]
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
-          [[ "$VARIANT" == production || "$VARIANT" == demo ]]
+        with:
+          script: |
+            const source = context.payload.workflow_run?.head_sha;
+            if (context.eventName !== 'workflow_run' || context.workflow !== 'Release prerelease' ||
+                !/^[0-9a-f]{40}$/.test(source || '') || process.env.SOURCE !== source ||
+                !/^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$/.test(process.env.TAG) ||
+                !['production', 'demo'].includes(process.env.VARIANT)) throw new Error('invalid automatic candidate');
+            const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: source });
+            if (commit.sha !== source) throw new Error('candidate commit identity changed');
+            core.setOutput('sha', commit.sha);
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.candidate-source }}
+          ref: ${{ steps.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/checkout@v7
         with:

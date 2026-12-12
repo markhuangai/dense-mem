@@ -5,7 +5,7 @@ import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { ensureGitHubPrerelease } from "../../.github/scripts/github-prerelease.cjs";
+import { checkGitHubPrerelease, ensureGitHubPrerelease } from "../../.github/scripts/github-prerelease.cjs";
 import { readWorkflow, workflowJob } from "./workflow_helpers.mjs";
 
 const resolver = fileURLToPath(
@@ -330,4 +330,25 @@ test('strict prerelease retries reject conflicting notes without editing a publi
   data.draft = true;
   await assert.rejects(ensureGitHubPrerelease({ ...arguments_, body: data.body }), /approved body/);
   assert.equal(writes, 0);
+});
+
+
+test('prepublication release compatibility is read-only and rejects conflicting public state', async () => {
+  let existing, writes = 0;
+  const github = { rest: { repos: { getReleaseByTag: async () => {
+    if (!existing) throw Object.assign(new Error('missing'), { status: 404 });
+    return { data: existing };
+  }, createRelease: async () => writes++, updateRelease: async () => writes++ } } };
+  const options = { github, core: { info() {} }, repository: { owner: 'markhuangai', repo: 'dense-mem' }, tag: 'v2.9.5-rc.3', body: 'approved notes', strict: true };
+  assert.equal(await checkGitHubPrerelease(options), null);
+  existing = { prerelease: true, draft: false, body: options.body };
+  assert.equal(await checkGitHubPrerelease(options), existing);
+  for (const changed of [{ draft: true }, { prerelease: false }, { body: 'conflicting notes' }]) {
+    existing = { prerelease: true, draft: false, body: options.body, ...changed };
+    await assert.rejects(checkGitHubPrerelease(options), /approved body/);
+  }
+  assert.equal(writes, 0);
+  const workflow = await readWorkflow('release-rc.yml');
+  const script = workflow.jobs['prepare-prerelease'].steps.find(step => step.name === 'Recheck before first public write').with.script;
+  assert.ok(script.indexOf('await checkGitHubPrerelease(') < script.indexOf("execFileSync('git', ['push'"));
 });

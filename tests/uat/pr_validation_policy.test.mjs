@@ -393,11 +393,16 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
   for (const current of [ownerPull, forkPull, pull]) {
     const fixture = previewFixture({ current });
     await fixture.run("Resolve current pull request state");
-    const needs = { resolve: { outputs: fixture.outputs } };
-    assert.equal(shouldRun(fixture.outputs), current !== pull);
+    const controller = parseWorkflow(previewWorkflow).jobs.validation;
+    const reusableInputs = Object.fromEntries(Object.entries(controller.with).map(([key, value]) =>
+      [key, evaluateExpression(value.slice(4, -3), { needs: { resolve: { outputs: fixture.outputs } } })]));
+    assert.equal(reusableInputs.main_sha, pull.base.sha);
+    const admittedMain = 'c'.repeat(40);
+    const needs = { admit: { outputs: { main_sha: admittedMain } } };
+    assert.equal(shouldRun(reusableInputs), current !== pull);
     const inputs = Object.fromEntries(["source-repository", "source-revision", "migration-base-ref"]
-      .map((name) => [name, workflowValue(caller, name, { needs, inputs: fixture.outputs })]));
-    assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": pull.base.sha });
+      .map((name) => [name, workflowValue(caller, name, { needs, inputs: reusableInputs })]));
+    assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": admittedMain });
     for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python"]) {
       const checkout = actionStep(shared.jobs[name], "actions/checkout");
       const values = { inputs, github: { repository, sha: "e".repeat(40) } };
@@ -473,4 +478,45 @@ test('incomplete queued validation closes only its owned pending contexts', asyn
   await step(github, context, {}, { env: { EXPECTED_HEAD: head, REPORT_CI: 'true' } }, () => policy);
   assert.deepEqual(writes.map(value => value.context), ['PR test image policy']);
   assert.equal(writes[0].state, 'failure');
+});
+
+
+test('preview report rejects lost ownership without a receipt comment', async () => {
+  const report = workflowScript(validationWorkflow, 'Publish attempt result');
+  const writes = [], comments = [];
+  const github = ownedGithub(writes);
+  github.paginate = async () => [{ id: 2, context: 'PR test image policy', state: 'pending',
+    creator: { login: 'github-actions[bot]' }, target_url: `https://github.com/${repository}/actions/runs/11` }];
+  github.rest.issues = { createComment: async value => comments.push(value) };
+  await assert.rejects(report(github, { repo: { owner: 'markhuangai', repo: 'dense-mem' }, runId: 10, serverUrl: 'https://github.com' }, {},
+    { env: { EXPECTED_HEAD: head, PR_NUMBER: '42', BUILD_RESULT: 'success', PUBLISH_RESULT: 'success', POLICY_STATUS_CONTEXT: 'PR test image policy' } }, () => policy), /ownership changed/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(comments, []);
+});
+
+test('fork verification runs after independent CI failure when the image receipt is ready', () => {
+  const condition = parseWorkflow(previewWorkflow).jobs['fork-production-e2e'].if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const evaluate = new Function('needs', 'github', 'always', 'cancelled', `return (${condition});`);
+  const needs = { resolve: { outputs: { head_repository: 'contributor/dense-mem', should_build: 'true' } },
+    validation: { result: 'failure', outputs: { image_published: 'true' } } };
+  assert.equal(evaluate(needs, { repository }, () => true, () => false), true);
+  needs.validation.outputs.image_published = 'false';
+  assert.equal(evaluate(needs, { repository }, () => true, () => false), false);
+});
+
+test('every trusted status writer shares a short per-head lock outside heavy work', async () => {
+  const workflows = [parseWorkflow(previewWorkflow), parseWorkflow(validationWorkflow),
+    parseWorkflow(await readFile(new URL('../../.github/workflows/ci-pr.yml', import.meta.url), 'utf8'))];
+  for (const workflow of workflows) {
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      const scripts = job.steps?.map(step => step.with?.script || '').join('\n') || '';
+      if (!/createCommitStatus|publishOwnedStatus|admitValidation/.test(scripts)) continue;
+      assert.match(job.concurrency?.group || '', /^pr-validation-status-\$\{\{ .*head(?:_sha|\.sha).* \}\}$/i, name);
+      assert.equal(job.concurrency['cancel-in-progress'], false, name);
+      assert.equal(job.concurrency.queue, 'max', name);
+      assert.equal(job.uses, undefined, name);
+    }
+  }
+  const fork = workflows[0].jobs['fork-production-e2e'];
+  assert.doesNotMatch(fork.steps.map(step => step.with?.script || '').join('\n'), /publishOwnedStatus|createCommitStatus/);
 });

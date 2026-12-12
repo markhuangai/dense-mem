@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createRequire } from 'node:module';
 import history from '../../.github/scripts/prerelease-history.cjs';
 import policy from '../../.github/scripts/image-release-policy.cjs';
 import { readWorkflow, runStep, workflowJob } from './workflow_helpers.mjs';
@@ -20,8 +21,12 @@ const run = { id: 100, run_attempt: 1, status: 'completed', conclusion: 'success
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'dense-mem-history-'));
   const prior = process.cwd();
-  const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' });
+  const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', env }).trim();
   git('init', '--quiet');
+  git('config', 'user.email', 'history-test@example.invalid');
+  git('config', 'user.name', 'History Test');
   process.chdir(directory);
   t.after(() => { process.chdir(prior); rmSync(directory, { recursive: true, force: true }); });
   const commit = title => { git('commit', '--quiet', '--allow-empty', '-m', title); return git('rev-parse', 'HEAD'); };
@@ -161,28 +166,48 @@ test('release publication waits for every candidate gate and notes are created l
   runStep(python.jobs.build, 'packages/python/scripts/check.sh');
 });
 
-test('admission rechecks consumed approval, current main, and status ownership', async () => {
-  const pull = { number: 42, state: 'open', user: { login: 'Z-M-Huang' }, base: { ref: 'main', sha: 'b'.repeat(40) },
+test('admission uses current main to reject edits to migrations added while queued', async t => {
+  const checker = readFileSync(new URL('../../scripts/check-postgres-migrations.sh', import.meta.url), 'utf8');
+  const { directory, git, commit } = fixture(t);
+  mkdirSync(join(directory, 'scripts'));
+  writeFileSync(join(directory, 'scripts/check-postgres-migrations.sh'), checker);
+  mkdirSync(join(directory, 'migrations/postgres/v2_8'), { recursive: true });
+  const migration = '-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n-- Lock/rewrite impact: none\n-- RLS impact: none\n-- Backfill: none\n-- Backward compatibility: yes\n-- Rollback: none\n';
+  writeFileSync(join(directory, 'migrations/postgres/v2_8/20261212010000_initial.sql'), migration);
+  git('add', '.'); const approvedMain = commit('main A');
+  const migrationPath = join(directory, 'migrations/postgres/v2_8/20261212020000_queued.sql');
+  writeFileSync(migrationPath, migration); git('add', '.'); const currentMain = commit('main B');
+  writeFileSync(migrationPath, migration.replace('SELECT 1', 'SELECT 2')); git('add', '.'); const source = commit('PR edits deployed migration');
+  const pull = { number: 42, state: 'open', user: { login: 'Z-M-Huang' }, base: { ref: 'main', sha: approvedMain },
     head: { sha: source, repo: { full_name: fullName } }, labels: [] };
   const context = { repo: repository, actor: 'Z-M-Huang', eventName: 'pull_request_target', runId: 100,
     runNumber: 2358, runAttempt: 1, serverUrl: 'https://github.com', payload: { action: 'labeled', label: { name: 'deploy-test-image' }, pull_request: pull } };
-  let current = pull, permission = 'admin', comparison = 'ahead', owner = 100;
+  let current = pull, permission = 'admin', comparison = 'ahead', owner = 100, reads = 0, transferAt = Infinity;
   const logs = [];
   const github = { rest: { actions: { getWorkflowRun: async () => ({ data: { path: '.github/workflows/pr-test-image.yml', event: 'pull_request_target', created_at: '2026-12-12T00:00:00Z' } }) }, pulls: { get: async () => ({ data: current }) }, repos: {
     getCollaboratorPermissionLevel: async () => ({ data: { permission } }),
-    getBranch: async () => ({ data: { commit: { sha: 'c'.repeat(40) } } }),
+    getBranch: async () => ({ data: { commit: { sha: currentMain } } }),
     compareCommitsWithBasehead: async () => ({ data: { status: comparison } }), listCommitStatusesForRef: 'statuses', createCommitStatus: async () => {},
-  } }, paginate: async () => ['Repository CI', 'PR test image policy', 'Production image E2E'].map(name => ({
+  } }, paginate: async () => { if (reads++ === transferAt) owner = 101; return ['Repository CI', 'PR test image policy', 'Production image E2E'].map(name => ({
     id: 1, context: name, state: 'pending', creator: { login: 'github-actions[bot]' }, target_url: `https://github.com/${fullName}/actions/runs/${owner}`,
-  })) };
+  })); } };
   const admit = () => policy.admitValidation({ github, context, core: { info: value => logs.push(JSON.parse(value)) },
     head: source, repository: fullName, base: pull.base.sha, runCI: true, reviewGatedCI: true });
-  await admit();
+  const admittedMain = await admit();
+  assert.equal(admittedMain, currentMain);
+  assert.equal(spawnSync('bash', [join(directory, 'scripts/check-postgres-migrations.sh'), approvedMain], { encoding: 'utf8' }).status, 0);
+  const checked = spawnSync('bash', [join(directory, 'scripts/check-postgres-migrations.sh'), admittedMain], { encoding: 'utf8' });
+  assert.notEqual(checked.status, 0);
+  assert.match(checked.stderr, /deployed migration version .* was modified/);
   assert.equal(logs.find(value => value.event === 'validation_admitted').outcome, 'running');
   permission = 'write'; await assert.rejects(admit(), /approval/); permission = 'admin';
   current = { ...pull, head: { ...pull.head, sha: 'd'.repeat(40) } }; await assert.rejects(admit(), /approval/); current = pull;
   comparison = 'behind'; await assert.rejects(admit(), /current main/); comparison = 'ahead';
   owner = 101; await assert.rejects(admit(), /owns/);
+  owner = 100; transferAt = reads + 1;
+  const admittedCount = logs.filter(value => value.event === 'validation_admitted').length;
+  await assert.rejects(admit(), /owns/);
+  assert.equal(logs.filter(value => value.event === 'validation_admitted').length, admittedCount);
 });
 
 test('candidate receipt rejects wrong run, source, variant, hash, and artifact origin', async () => {
@@ -436,4 +461,90 @@ test('structured log evidence diagnoses a missing shard and reconstructs chunks 
   await assert.rejects(loggedGate({ context, core, env, name: 'fixture_error', operation: async () => { throw new Error(`blocked ${env.GITHUB_TOKEN}`); } }), /blocked/);
   assert.doesNotMatch(JSON.stringify(entries), /synthetic-operational-credential/);
   assert.ok(entries.some(value => value.outcome === 'failure' && value.job === 'fence' && value.attempt === 2 && value.retry));
+});
+
+
+const requireModule = createRequire(import.meta.url);
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+function githubScript(job, name) {
+  const step = job.steps.find(value => value.name === name);
+  assert.ok(step?.with?.script, name);
+  return new AsyncFunction('github', 'context', 'core', 'process', 'require', step.with.script);
+}
+
+test('reserved full reruns fail visibly before rebuilding, even after main advances', async t => {
+  const { git, commit } = fixture(t);
+  const baseline = commit('released'); git('tag', 'v2.9.5-rc.0');
+  const candidate = commit('candidate'); git('tag', 'v2.9.5-rc.1');
+  const advanced = commit('main advanced');
+  const { github, parameters, ci } = releaseFixture();
+  ci.head_sha = candidate;
+  parameters.context.payload.workflow_run = { ...ci };
+  const published = { ...run, id: 44, display_title: `Release prerelease: ${baseline}` };
+  let main = advanced;
+  github.rest.repos = { getBranch: async () => ({ data: { commit: { sha: main } } }), listReleases: 'releases' };
+  github.rest.actions.getWorkflowRunAttempt = async args => ({ data: args.run_id === 10 ? ci : published });
+  github.paginate = async (endpoint, args) => {
+    if (endpoint === 'runs') return [published];
+    if (endpoint === 'releases') return [{ id: 1, tag_name: 'v2.9.5-rc.0', prerelease: true, draft: false }];
+    return [successful(args.run_id === 10 ? 'CI / Aggregate repository CI' : 'Publish complete prerelease v2.9.5-rc.0')];
+  };
+  const workflow = await readWorkflow('release-rc.yml');
+  const execute = githubScript(workflow.jobs['classify-release'], 'Verify combined main and resolve publication range');
+  const outputs = {};
+  const core = { info() {}, error() {}, setOutput: (name, value) => { outputs[name] = value; } };
+  const load = name => name.endsWith('prerelease-history.cjs') ? history : name.endsWith('workflow-events.cjs') ? requireModule('../../.github/scripts/workflow-events.cjs') : requireModule(name);
+  for (main of [advanced, candidate]) {
+    await assert.rejects(execute(github, parameters.context, core, process, load), /Reserved prerelease .* exact-byte recovery.*rerun failed jobs/);
+    assert.equal(outputs.should_release, undefined);
+  }
+  git('tag', '-d', 'v2.9.5-rc.1'); main = advanced;
+  await execute(github, parameters.context, core, process, load);
+  assert.equal(outputs.should_release, 'false');
+  assert.equal(outputs.is_latest_main, 'false');
+});
+
+test('candidate checkout exports a canonical API commit only for the bound automatic source', async () => {
+  const workflow = await readWorkflow('publish-image.yml');
+  const job = workflow.jobs.candidate;
+  const execute = githubScript(job, 'Check candidate source');
+  const outputs = {};
+  let commit = source;
+  const github = { rest: { repos: { getCommit: async args => { assert.equal(args.ref, source); return { data: { sha: commit } }; } } } };
+  const context = { repo: repository, eventName: 'workflow_run', workflow: 'Release prerelease', payload: { workflow_run: { head_sha: source } } };
+  const env = { SOURCE: source, TAG: 'v2.9.5-rc.3', VARIANT: 'production' };
+  const core = { setOutput: (name, value) => { outputs[name] = value; } };
+  await execute(github, context, core, { env });
+  assert.equal(outputs.sha, source);
+  assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout')).with.ref, '${{ steps.source.outputs.sha }}');
+  commit = 'b'.repeat(40);
+  await assert.rejects(execute(github, context, core, { env }), /identity changed/);
+  commit = source; env.SOURCE = 'c'.repeat(40);
+  await assert.rejects(execute(github, context, core, { env }), /invalid automatic/);
+  env.SOURCE = source; context.eventName = 'workflow_dispatch';
+  await assert.rejects(execute(github, context, core, { env }), /invalid automatic/);
+});
+
+test('Python checkout uses the canonical commit from the verified policy receipt', async t => {
+  const workflow = await readWorkflow('publish-python.yml');
+  const execute = githubScript(workflow.jobs.source, 'Export verified source receipt');
+  const { directory } = fixture(t);
+  mkdirSync(join(directory, 'python-source'));
+  const receiptPath = join(directory, 'python-source/source.json');
+  const receipt = { source_sha: source, should_publish: true };
+  writeFileSync(receiptPath, JSON.stringify(receipt));
+  let sha = source;
+  const github = { rest: { repos: { getCommit: async args => { assert.equal(args.ref, source); return { data: { sha } }; } } } };
+  const outputs = {};
+  const core = { setOutput: (name, value) => { outputs[name] = value; } };
+  const invoke = () => execute(github, { repo: repository }, core, { env: { RUNNER_TEMP: directory } }, requireModule);
+  await invoke();
+  assert.deepEqual(outputs, { sha: source, should_publish: 'true' });
+  for (const name of ['matrix', 'build']) {
+    assert.equal(workflow.jobs[name].steps.find(step => step.uses?.startsWith('actions/checkout')).with.ref, '${{ needs.source.outputs.sha }}');
+  }
+  sha = 'b'.repeat(40); await assert.rejects(invoke(), /identity changed/);
+  sha = source; receipt.should_publish = 'true'; writeFileSync(receiptPath, JSON.stringify(receipt));
+  await assert.rejects(invoke(), /invalid Python source receipt/);
 });

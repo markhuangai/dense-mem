@@ -38,3 +38,9 @@ paths:
   .github/workflows/publish-image.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/pr-validation.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/ci-pr.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

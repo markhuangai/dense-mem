@@ -25,6 +25,10 @@ concurrency:
 jobs:
   resolve:
     name: Resolve preview request
+    concurrency:
+      group: pr-validation-status-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -272,6 +276,7 @@ jobs:
     needs: [resolve, validation]
     if: >-
       ${{
+        always() && !cancelled() &&
         needs.resolve.outputs.head_repository != github.repository &&
         needs.resolve.outputs.should_build == 'true' &&
         needs.validation.outputs.image_published == 'true'
@@ -283,7 +288,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      statuses: write
+      statuses: read
     steps:
       - name: Checkout trusted fork verifier
         uses: actions/checkout@v7
@@ -305,23 +310,19 @@ jobs:
           script: |
             const fs = require("node:fs");
             const policy = require("./.github/scripts/fork-e2e-policy.cjs");
-            const previewPolicy = require('./.github/scripts/image-release-policy.cjs');
             const approved = await policy.approvedForkPreview({ github, pullNumber: Number(process.env.PR_NUMBER),
               sourceSha: process.env.SOURCE_SHA, runId: process.env.PREVIEW_RUN_ID, runAttempt: process.env.PREVIEW_RUN_ATTEMPT });
-            const { owner, repo } = context.repo;
-            await previewPolicy.publishOwnedStatus({ github, context, status: { owner, repo, sha: approved.source_sha,
-              state: "pending", context: process.env.E2E_STATUS_CONTEXT,
-              description: "Awaiting a verified contributor-owned fork E2E run.",
-              target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}` } });
             const registry = JSON.parse(fs.readFileSync("scripts/e2e-scenarios.json", "utf8"));
-            const result = await policy.waitForForkE2E({ github, approved, scenarios: registry.scenarios.map((value) => value.name),
+            await policy.waitForForkE2E({ github, approved, scenarios: registry.scenarios.map((value) => value.name),
               directory: process.env.RUNNER_TEMP, report: core.info });
-            await previewPolicy.publishOwnedStatus({ github, context, status: { owner, repo, sha: approved.source_sha,
-              state: "success", context: process.env.E2E_STATUS_CONTEXT,
-              description: "Verified full fork production E2E, including cleanup.", target_url: result.url } });
+
 
   report-e2e:
     name: Report production-image E2E
+    concurrency:
+      group: pr-validation-status-${{ needs.resolve.outputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
     needs: [resolve, validation, fork-production-e2e]
     if: always() && needs.resolve.outputs.should_build == 'true'
     permissions:
@@ -390,6 +391,10 @@ jobs:
 
   resolve-failure:
     name: Report controller failure
+    concurrency:
+      group: pr-validation-status-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+      queue: max
     needs: resolve
     if: >-
       ${{

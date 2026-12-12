@@ -70,10 +70,12 @@ async function admitValidation({ github, context, core, head, repository, base, 
     for (const name of [POLICY_STATUS_CONTEXT, 'Production image E2E', ...(runCI ? ['Repository CI'] : [])]) {
       const latest = statuses.filter(status => status.context === name).sort((a, b) => b.id - a.id)[0];
       if (latest?.creator?.login !== 'github-actions[bot]' || latest.target_url !== url) throw new Error(`queued request no longer owns ${name}`);
-      await publishOwnedStatus({ github, context, status: { sha: head, context: name, state: 'pending',
+      const updated = await publishOwnedStatus({ github, context, status: { sha: head, context: name, state: 'pending',
         description: 'Approved full validation is running.', target_url: url } });
+      if (!updated) throw new Error(`queued request no longer owns ${name}`);
     }
     log('validation_admitted', { ...observed, reason: 'approved_current_head', outcome: 'running' });
+    return main.commit.sha;
   } });
 }
 

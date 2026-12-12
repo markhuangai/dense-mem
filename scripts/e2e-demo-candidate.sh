@@ -15,6 +15,7 @@ export POSTGRES_PASSWORD=densemem-disposable-demo-test-password
 export AI_API_KEY=densemem-disposable-demo-provider-key
 export AI_API_URL=http://provider:8787/v1
 export AI_VERIFIER_API_URL=http://provider:8787/v1
+export AI_VERIFIER_API_KEY=densemem-disposable-demo-verifier-key
 export AI_VERIFIER_MODEL=dense-mem-e2e-verifier
 export DENSE_MEM_DEMO_IMAGE="$DENSE_MEM_CI_CANDIDATE_ALIAS"
 docker compose --project-name "$project" --file examples/docker-compose.demo.yml config --format json > "$directory/example.json"

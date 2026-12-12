@@ -827,8 +827,9 @@ test("real OCI registry promotes a multi-arch preview across repositories with r
   }
 });
 
-test('real candidate OCI load and publication preserve index and Docker config identity', { timeout: 180000 }, async () => {
+test('real candidate OCI load and publication preserve index and Docker config identity', { timeout: 180000 }, async t => {
   const temporary = await mkdtemp(join(tmpdir(), 'dense-mem-candidate-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
   const layout = join(temporary, 'oci');
   await mkdir(join(layout, 'blobs', 'sha256'), { recursive: true });
   const blob = async object => {
@@ -859,8 +860,12 @@ test('real candidate OCI load and publication preserve index and Docker config i
   const invoke = (...args) => execFileSync('bash', [helper, ...args], { env, encoding: 'utf8' }).trim();
   const port = await freePort();
   const container = runDocker(['run', '--rm', '-d', '-p', `127.0.0.1:${port}:5000`, 'registry:2']);
+  t.after(() => runDocker(['rm', '-f', container]));
   const alias = 'dense-mem-candidate-999901-1:production';
-  try {
+  t.after(() => {
+    if (runDocker(['image', 'ls', '-q', alias])) runDocker(['image', 'rm', alias]);
+  });
+  {
     for (let attempt = 0; ; attempt++) {
       try { await request(`http://127.0.0.1:${port}/v2/`); break; }
       catch (error) { if (attempt >= 120) throw error; await new Promise(resolve => setTimeout(resolve, 250)); }
@@ -886,9 +891,5 @@ test('real candidate OCI load and publication preserve index and Docker config i
       assert.throws(() => invoke('load-candidate', ...args));
     }
     assert.match(await readFile(env.GITHUB_ENV, 'utf8'), new RegExp(configs[0]));
-  } finally {
-    runDocker(['image', 'rm', alias]);
-    runDocker(['rm', '-f', container]);
-    await rm(temporary, { recursive: true, force: true });
   }
 });
