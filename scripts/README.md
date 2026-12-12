@@ -76,9 +76,14 @@ the host controller. Hosted receipts must identify the source and image digest.
 
 Main-targeting PRs retain the repository's configured review-first policy.
 After current-head reviews and CodeQL are clean, an authorized
-`deploy-test-image` request starts the remaining validation for that commit.
+`deploy-test-image` request queues the remaining validation for that commit.
+The controller checks approval and source freshness again at admission. Two
+complete validations run at a time, with the longest independent scenarios first.
 Required final results include `Repository CI`, `CodeQL`, `CodeQL analysis`, and
 `Production image E2E`; pending, absent, or skipped required results do not pass.
+Both standalone portal browser suites and resource reporter regressions are
+included. See the [workflow guide](../.github/workflows/README.md#approved-pr-validation-queues)
+for queue limits, recovery and automatic prerelease validation.
 
 Fork contributors use their own Cloudflare credentials and the trusted preview
 receipt through the Contributor fork E2E request workflow. Follow its current

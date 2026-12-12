@@ -81,8 +81,8 @@ run_scenario() {
   resolve_image_ref "$image_ref"
   image_ref="$DENSE_MEM_CI_RESOLVED_IMAGE"
   local digest="$DENSE_MEM_CI_RESOLVED_DIGEST"
-  local compose_image="${image_ref}@${digest}"
-  [[ "${DENSE_MEM_CI_LOCAL:-0}" == "1" ]] && compose_image="$image_ref"
+  local compose_image
+  compose_image="$(compose_image_ref "$image_ref" "$digest" "${source_dir:-$PWD}")"
   [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "scenario source directory must be an absolute directory"
   local tested_commit
   tested_commit="$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || true)"
@@ -147,6 +147,12 @@ run_scenario() {
     identity_upgrade_api_key="$(helper_env_value "$identity_file" DENSE_MEM_E2E_UPGRADE_API_KEY)" || fail "identity cleanup seed credential is missing"
   fi
 
+
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    local server_container
+    server_container="$(ci_compose ps -q server)"
+    [[ "$(docker inspect "$server_container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "running server differs from verified candidate"
+  fi
 
   docker_cli_paths
   local docker_socket
@@ -393,8 +399,8 @@ run_scenario() {
 control_api_request() {
   local project="$1" phase="$2" scenario="$3" digest="$4" run_id="$5" attempt="$6" image_ref="$7" overlay="$8" token="$9" url="${10}" payload="${11}"
   (
-    local compose_image="${image_ref}@${digest}"
-    [[ "${DENSE_MEM_CI_LOCAL:-0}" == "1" ]] && compose_image="$image_ref"
+    local compose_image
+    compose_image="$(compose_image_ref "$image_ref" "$digest" "${source_dir:-$PWD}")"
     compose_base_env "$project" "$phase" "$scenario" "$digest" "$run_id" "$attempt" "1970-01-01T00:00:00Z" "$compose_image"
     DENSE_MEM_CI_COMPOSE_OVERLAY_FILE="$overlay" \
       ci_compose --profile client_env exec -T -e "DENSE_MEM_CI_CONTROL_TOKEN=${token}" client-env \

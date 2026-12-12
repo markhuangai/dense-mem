@@ -1,0 +1,475 @@
+name: Approved PR validation
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        required: true
+        type: string
+      head_created:
+        required: true
+        type: string
+      head_repository:
+        required: true
+        type: string
+      main_sha:
+        required: true
+        type: string
+      pr_number:
+        required: true
+        type: string
+      should_run_ci:
+        required: true
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+    outputs:
+      image_published:
+        value: ${{ jobs.result.outputs.image_published }}
+      e2e_passed:
+        value: ${{ jobs.result.outputs.e2e_passed }}
+
+permissions:
+  contents: read
+
+env:
+  POLICY_STATUS_CONTEXT: PR test image policy
+  E2E_STATUS_CONTEXT: Production image E2E
+  CI_STATUS_CONTEXT: Repository CI
+  PREVIEW_LABEL: deploy-test-image
+  REVIEW_GATED_CI: ${{ vars.REVIEW_GATED_CI }}
+  DEFERRED_VALIDATION_DESCRIPTION: Awaiting repository-admin validation request.
+
+jobs:
+  admit:
+    name: Recheck approved PR
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      main_sha: ${{ steps.admit.outputs.main_sha }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Revalidate consumed request
+        id: admit
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+          EXPECTED_REPOSITORY: ${{ inputs.head_repository }}
+          EXPECTED_BASE: ${{ inputs.main_sha }}
+          REPORT_CI: ${{ inputs.should_run_ci }}
+        with:
+          script: |
+            const policy = require('./.github/scripts/image-release-policy.cjs');
+            const mainSha = await policy.admitValidation({ github, context, core, head: process.env.EXPECTED_HEAD,
+              repository: process.env.EXPECTED_REPOSITORY, base: process.env.EXPECTED_BASE,
+              runCI: process.env.REPORT_CI === 'true', reviewGatedCI: process.env.REVIEW_GATED_CI === 'true' });
+            core.setOutput('main_sha', mainSha);
+
+  ci:
+    name: CI
+    needs: admit
+    if: inputs.should_run_ci == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-shared.yml
+    with:
+      source-repository: ${{ inputs.head_repository }}
+      source-revision: ${{ inputs.head_sha }}
+      migration-base-ref: ${{ needs.admit.outputs.main_sha }}
+
+  report-ci:
+    name: Report approved repository CI
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
+    needs: [admit, ci]
+    if: always() && inputs.should_run_ci == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Publish repository CI result
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+          CI_RESULT: ${{ needs.ci.result }}
+          CI_PASSED: ${{ needs.ci.outputs.passed }}
+        with:
+          script: |
+            const policy = require('./.github/scripts/image-release-policy.cjs');
+            const succeeded = process.env.CI_RESULT === 'success' && process.env.CI_PASSED === 'true';
+            await policy.publishOwnedStatus({ github, context, status: {
+              ...context.repo,
+              sha: process.env.EXPECTED_HEAD,
+              context: process.env.CI_STATUS_CONTEXT,
+              state: succeeded ? 'success' : 'failure',
+              description: succeeded ? 'All repository CI jobs passed.' : 'Repository CI did not pass every mandatory job.',
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            } });
+
+  build:
+    name: Build untrusted preview
+    needs: admit
+    if: needs.admit.result == 'success'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - &validate-preview-inputs
+        name: Validate controller outputs
+        shell: bash
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${MAIN_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
+
+      - name: Checkout exact pull request head
+        uses: actions/checkout@v7
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+          repository: ${{ inputs.head_repository }}
+          ref: ${{ inputs.head_sha }}
+
+      - name: Verify checkout head
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Expose GitHub Actions runtime
+        uses: crazy-max/ghaction-github-runtime@v4
+
+      - name: Build production OCI layout
+        shell: bash
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
+          HEAD_CREATED: ${{ inputs.head_created }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --file ./Dockerfile \
+            --target preview \
+            --platform linux/amd64,linux/arm64/v8 \
+            --provenance=false \
+            --cache-from "type=gha,scope=dense-mem-preview-${PR_NUMBER}" \
+            --output "type=oci,dest=${RUNNER_TEMP}/preview-oci,tar=false,name=dense-mem-preview:test-${PR_NUMBER}" \
+            --build-arg "IMAGE_VERSION=test-${PR_NUMBER}" \
+            --build-arg "IMAGE_REVISION=${HEAD_SHA}" \
+            --build-arg "IMAGE_CREATED=${HEAD_CREATED}" \
+            --build-arg "PREVIEW_PR=${PR_NUMBER}" \
+            --build-arg "PREVIEW_HEAD=${HEAD_SHA}" \
+            --build-arg "PREVIEW_MAIN=${MAIN_SHA}" \
+            --build-arg "PREVIEW_RUN_ID=${RUN_ID}" \
+            --build-arg "PREVIEW_RUN_ATTEMPT=${RUN_ATTEMPT}" \
+            .
+
+      - name: Upload immutable OCI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-oci-${{ inputs.head_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-oci
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish trusted preview
+    needs: [admit, build]
+    if: >-
+      ${{
+        needs.admit.result == 'success' &&
+        needs.build.result == 'success'
+      }}
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
+
+    steps:
+      - *validate-preview-inputs
+
+      - name: Checkout trusted workflow helpers
+        uses: actions/checkout@v7
+        with:
+          clean: true
+          persist-credentials: false
+          ref: main
+          sparse-checkout: .github/scripts
+
+      - name: Download OCI artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-oci-${{ inputs.head_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-oci
+
+      - name: Revalidate pull request eligibility
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const { data: pull } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: Number(process.env.PR_NUMBER),
+            });
+            if (
+              pull.state !== "open" ||
+              pull.base.ref !== "main" ||
+              pull.head.sha !== process.env.EXPECTED_HEAD
+            ) {
+              core.setFailed("the pull request is no longer open against main at the approved head");
+            }
+
+      - name: Checkout pinned regctl installer
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: .ci-workflow
+          sparse-checkout: .github/scripts/install-regctl.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Install pinned regctl
+        shell: bash
+        run: bash .ci-workflow/.github/scripts/install-regctl.sh "${RUNNER_TEMP}/regctl" "${RUNNER_TEMP}/regctl-config.json"
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "${GITHUB_TOKEN}" | "${RUNNER_TEMP}/regctl" registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
+
+      - name: Validate and publish preview
+        id: publish
+        shell: bash
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+          MAIN_SHA: ${{ needs.admit.outputs.main_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-preview:test-${PR_NUMBER}"
+          digest="$(.github/scripts/oci-image.sh publish-preview \
+            "${RUNNER_TEMP}/preview-oci" \
+            "${image}" \
+            "${PR_NUMBER}" \
+            "${HEAD_SHA}" \
+            "${MAIN_SHA}" \
+            "${GITHUB_RUN_ID}" \
+            "${GITHUB_RUN_ATTEMPT}")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'image=%s@%s\n' "${image}" "${digest}" >> "${GITHUB_OUTPUT}"
+          printf 'digest=%s\n' "${digest}" >> "${GITHUB_OUTPUT}"
+
+  report:
+    name: Report preview attempt
+    concurrency:
+      group: pr-validation-status-${{ inputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
+    needs: [admit, build, publish]
+    if: always() && needs.admit.result == 'success'
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+      statuses: write
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout trusted receipt policy
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Publish attempt result
+        uses: actions/github-script@v9
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          PUBLISHED_IMAGE: ${{ needs.publish.outputs.image }}
+          TRUSTED_REVISION: ${{ github.workflow_sha }}
+        with:
+          script: |
+            const policy = require("./.github/scripts/image-release-policy.cjs");
+            const pullNumber = Number(process.env.PR_NUMBER);
+            const targetUrl = `${context.serverUrl}/${context.repo.owner}/` +
+              `${context.repo.repo}/actions/runs/${context.runId}`;
+            const succeeded = process.env.BUILD_RESULT === "success" &&
+              process.env.PUBLISH_RESULT === "success";
+            const description = succeeded
+              ? `Published test-${pullNumber} (run ${context.runId}, attempt ${process.env.GITHUB_RUN_ATTEMPT}).`
+              : "Preview image build or publication failed.";
+            const updated = await policy.publishOwnedStatus({ github, context, status: {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: process.env.EXPECTED_HEAD,
+              state: succeeded ? "success" : "failure",
+              context: process.env.POLICY_STATUS_CONTEXT,
+              description,
+              target_url: targetUrl,
+            } });
+            if (!updated) throw new Error("Preview status ownership changed before reporting.");
+
+            if (succeeded) {
+              const imageReceipt = {
+                version: 1, pr_number: pullNumber, source_sha: process.env.EXPECTED_HEAD,
+                image: process.env.PUBLISHED_IMAGE, run_id: String(context.runId),
+                run_attempt: String(process.env.GITHUB_RUN_ATTEMPT), trusted_revision: process.env.TRUSTED_REVISION,
+              };
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pullNumber,
+                body: policy.formatPreviewReceipt(imageReceipt, targetUrl),
+              });
+            }
+
+      - name: Delete OCI handoff artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        with:
+          script: |
+            const artifactName = `preview-oci-${process.env.EXPECTED_HEAD}-${process.env.RUN_ATTEMPT}`;
+            try {
+              if (!/^[0-9a-f]{40}$/.test(process.env.EXPECTED_HEAD) ||
+                  !/^[1-9][0-9]*$/.test(process.env.RUN_ATTEMPT)) {
+                core.warning(`Skipping OCI handoff cleanup for invalid artifact identity: ${artifactName}`);
+                return;
+              }
+              const artifacts = await github.paginate(
+                github.rest.actions.listWorkflowRunArtifacts,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: context.runId,
+                  per_page: 100,
+                },
+              );
+              const matches = artifacts.filter(({ name }) => name === artifactName);
+              if (matches.length === 0) {
+                core.info(`OCI handoff artifact ${artifactName} was not present.`);
+                return;
+              }
+              if (matches.length !== 1) {
+                core.warning(`Skipping OCI handoff cleanup: found ${matches.length} artifacts named ${artifactName}.`);
+                return;
+              }
+              await github.rest.actions.deleteArtifact({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                artifact_id: matches[0].id,
+              });
+              core.info(`Deleted OCI handoff artifact ${artifactName}.`);
+            } catch (error) {
+              core.warning(`OCI handoff artifact cleanup failed: ${error.message}`);
+            }
+
+  production-e2e:
+    name: Run production-image E2E
+    needs: [admit, build, publish]
+    if: >-
+      ${{
+        inputs.head_repository == github.repository &&
+        needs.admit.result == 'success' &&
+        needs.build.result == 'success' &&
+        needs.publish.result == 'success'
+      }}
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      packages: read
+      pull-requests: write
+      statuses: read
+    uses: ./.github/workflows/production-image-e2e.yml
+    with:
+      image: ${{ needs.publish.outputs.image }}
+      source_repository: ${{ inputs.head_repository }}
+      source_revision: ${{ inputs.head_sha }}
+      cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+
+  result:
+    name: Summarize approved validation
+    needs: [admit, publish, report, production-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      image_published: ${{ steps.result.outputs.image_published }}
+      e2e_passed: ${{ steps.result.outputs.e2e_passed }}
+    steps:
+      - id: result
+        env:
+          ADMISSION: ${{ needs.admit.result }}
+          PUBLICATION: ${{ needs.publish.result }}
+          REPORT: ${{ needs.report.result }}
+          E2E: ${{ needs.production-e2e.result }}
+        run: |
+          set -euo pipefail
+          published=false
+          passed=false
+          [[ "$ADMISSION" != success || "$PUBLICATION" != success || "$REPORT" != success ]] || published=true
+          [[ "$ADMISSION" != success || "$E2E" != success ]] || passed=true
+          printf 'image_published=%s\ne2e_passed=%s\n' "$published" "$passed" >> "$GITHUB_OUTPUT"

@@ -235,19 +235,99 @@ promote_preview() {
 	printf '%s\n' "${target_digest}"
 }
 
+candidate_receipt() {
+	local layout="$1" tag="$2" revision="$3" variant="$4" run="$5" attempt="$6" expected="${7:-}"
+	[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ && "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "invalid candidate source"
+	[[ "$variant" == production || "$variant" == demo ]] || fail "invalid candidate variant"
+	[[ "$run" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]] || fail "invalid candidate producer"
+	local ref="ocidir://${layout}:${variant}" digest version="$tag" platform child config
+	[[ "$variant" != demo ]] || version="demo-${tag}"
+	digest="$("${REGCTL_BIN}" manifest head "$ref")"
+	[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "missing candidate digest"
+	[[ -z "$expected" || "$digest" == "$expected" ]] || fail "candidate digest changed expected=${expected} actual=${digest} source=${revision} variant=${variant}"
+	ref="${ref}@${digest}"
+	require_platforms "$ref"
+	local manifests='[]'
+	for platform in linux/amd64 linux/arm64; do
+		child="$(manifest_json "$ref" | jq -er --arg platform "$platform" '.manifests[] | select((.platform.os + "/" + .platform.architecture) == $platform) | .digest')"
+		config="$(manifest_json "ocidir://${layout}@${child}" | jq -er '.config.digest')"
+		[[ "$child" =~ ^sha256:[0-9a-f]{64}$ && "$config" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "invalid candidate child"
+		"${REGCTL_BIN}" image inspect "$ref" --platform "$platform" --format '{{json .}}' |
+			jq -e --arg version "$version" --arg revision "$revision" --arg variant "$variant" --arg run "$run" --arg attempt "$attempt" --arg architecture "${platform#*/}" '
+				.config.Labels["org.opencontainers.image.version"] == $version and
+				.config.Labels["org.opencontainers.image.revision"] == $revision and
+				.config.Labels["org.opencontainers.image.variant"] == $variant and
+				.config.Labels["io.dense-mem.release.run-id"] == $run and
+				.config.Labels["io.dense-mem.release.run-attempt"] == $attempt and .architecture == $architecture and .os == "linux"' >/dev/null || fail "candidate metadata mismatch"
+		manifests="$(jq -cn --argjson previous "$manifests" --arg platform "$platform" --arg child "$child" --arg config "$config" '$previous + [{platform:$platform, child:$child, config:$config}]')"
+	done
+	jq -cn --arg tag "$tag" --arg source "$revision" --arg variant "$variant" --arg run "$run" --arg attempt "$attempt" --arg digest "$digest" --argjson platforms "$manifests" \
+		'{tag:$tag, source:$source, variant:$variant, run_id:$run, run_attempt:$attempt, digest:$digest, platforms:$platforms, producer_job:("Build " + $variant + " candidate / Build stamped " + $variant + " candidate")}'
+}
+
+load_candidate() {
+	local layout="$1" tag="$2" revision="$3" variant="$4" run="$5" attempt="$6" digest="$7" receipt alias config child loaded
+	receipt="$(candidate_receipt "$layout" "$tag" "$revision" "$variant" "$run" "$attempt" "$digest")"
+	[[ "$(jq -cS . "$layout/candidate.json")" == "$(jq -cS . <<<"$receipt")" ]] || fail "candidate platform receipt differs"
+	alias="dense-mem-candidate-${run}-${attempt}:${variant}"
+	config="$(jq -er '.platforms[] | select(.platform == "linux/amd64") | .config' <<<"$receipt")"
+	child="$(jq -er '.platforms[] | select(.platform == "linux/amd64") | .child' <<<"$receipt")"
+	"${REGCTL_BIN}" image export --platform linux/amd64 --name "$alias" "ocidir://${layout}@${digest}" | docker load >/dev/null
+	loaded="$(docker image inspect "$alias" --format '{{.Id}}')"
+	# Docker uses config IDs in the classic store and manifest IDs in the containerd store.
+	[[ "$loaded" == "$config" || "$loaded" == "$child" ]] || fail "loaded candidate identity differs expected_config=${config} expected_manifest=${child} actual=${loaded} source=${revision}"
+	printf 'candidate_loaded source=%s index=%s platform=linux/amd64 child=%s config=%s image_id=%s run_id=%s run_attempt=%s\n' "$revision" "$digest" "$child" "$config" "$loaded" "$run" "$attempt" >&2
+	if [[ -n "${GITHUB_ENV:-}" ]]; then
+		printf 'DENSE_MEM_CI_CANDIDATE_ALIAS=%s\nDENSE_MEM_CI_CANDIDATE_IMAGE_ID=%s\nDENSE_MEM_CI_CANDIDATE_INDEX=%s\nDENSE_MEM_CI_CANDIDATE_SOURCE=%s\n' "$alias" "$loaded" "$digest" "$revision" >> "$GITHUB_ENV"
+	fi
+	printf '%s\n' "$receipt"
+}
+
+publish_candidate() {
+	local layout="$1" target="$2" tag="$3" revision="$4" variant="$5" run="$6" attempt="$7" digest="$8" current
+	local receipt
+	receipt="$(candidate_receipt "$layout" "$tag" "$revision" "$variant" "$run" "$attempt" "$digest")"
+	[[ "$(jq -cS . "$layout/candidate.json")" == "$(jq -cS . <<<"$receipt")" ]] || fail "candidate platform receipt differs"
+	printf '%s\n' "$receipt" >&2
+	if current="$("${REGCTL_BIN}" manifest head "$target" 2>"${RUNNER_TEMP:-/tmp}/candidate-registry-error")"; then
+		[[ "$current" == "$digest" ]] || fail "existing candidate target has different bytes target=${target} expected=${digest} actual=${current}"
+	else
+		grep -Eiq '(not found|manifest_unknown|404)' "${RUNNER_TEMP:-/tmp}/candidate-registry-error" || fail "candidate target lookup failed"
+		"${REGCTL_BIN}" image copy --force-recursive "ocidir://${layout}@${digest}" "$target" >/dev/null
+	fi
+	current="$("${REGCTL_BIN}" manifest head "$target")"
+	[[ "$current" == "$digest" ]] || fail "published candidate digest differs target=${target} expected=${digest} actual=${current}"
+	printf '%s\n' "$current"
+}
+
 usage() {
 	printf '%s\n' \
 		"usage:" \
 		"  $0 validate-preview REF PR HEAD MAIN RUN_ID RUN_ATTEMPT" \
 		"  $0 preview-receipt REF PR HEAD RUN_ID RUN_ATTEMPT" \
 		"  $0 publish-preview LAYOUT TARGET_REF PR HEAD MAIN RUN_ID RUN_ATTEMPT" \
-		"  $0 promote-preview SOURCE_REF TARGET_REF VERSION REVISION CREATED" >&2
+		"  $0 promote-preview SOURCE_REF TARGET_REF VERSION REVISION CREATED" \
+		"  $0 candidate-receipt LAYOUT TAG REVISION VARIANT RUN_ID RUN_ATTEMPT [DIGEST]" \
+		"  $0 load-candidate LAYOUT TAG REVISION VARIANT RUN_ID RUN_ATTEMPT DIGEST" \
+		"  $0 publish-candidate LAYOUT TARGET TAG REVISION VARIANT RUN_ID RUN_ATTEMPT DIGEST" >&2
 	exit 2
 }
 
 require_tools
 
 case "${1:-}" in
+candidate-receipt)
+	[[ "$#" -eq 7 || "$#" -eq 8 ]] || usage
+	candidate_receipt "${@:2}"
+	;;
+load-candidate)
+	[[ "$#" -eq 8 ]] || usage
+	load_candidate "${@:2}"
+	;;
+publish-candidate)
+	[[ "$#" -eq 9 ]] || usage
+	publish_candidate "${@:2}"
+	;;
 validate-preview)
 	[[ "$#" -eq 7 ]] || usage
 	validate_preview "$2" "$3" "$4" "$5" "$6" "$7"

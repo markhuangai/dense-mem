@@ -236,8 +236,9 @@
   any fix push, repeat review and full validation for the new head.
 - After merging the controller changes, enable `REVIEW_GATED_CI=true`, verify
   owner, other-author, and external-fork canaries, then activate a separate
-  `PR validation` ruleset on `main` with no bypass actors and up-to-date
-  branches required. Require the four full-phase results above: GitHub Actions
+  `PR validation` ruleset on `main` with up-to-date branches required.
+  Preserve the configured administrator bypass. Automatic prereleases require
+  successful combined-main CI, CodeQL and full production-image validation. Require the four full-phase results above: GitHub Actions
   supplies all except `CodeQL`, whose source is GitHub Advanced Security.
   Existing human approval and release requirements still apply.
 

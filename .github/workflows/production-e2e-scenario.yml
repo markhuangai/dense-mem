@@ -3,6 +3,10 @@ name: Production E2E scenario
 on:
   workflow_call:
     inputs:
+      candidate:
+        required: false
+        default: ""
+        type: string
       image:
         required: true
         type: string
@@ -43,6 +47,7 @@ on:
 permissions:
   contents: read
   packages: read
+  actions: read
 
 jobs:
   scenario:
@@ -122,6 +127,45 @@ jobs:
           daemon-config: |
             {"exec-opts":["native.cgroupdriver=cgroupfs"]}
 
+      - name: Checkout trusted candidate loader
+        if: inputs.candidate != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: .ci-candidate-policy
+          sparse-checkout: .github/scripts
+      - name: Authorize immutable release handoff
+        id: candidate
+        if: inputs.candidate != ''
+        uses: actions/github-script@v9
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        with:
+          script: |
+            const history = require('./.ci-candidate-policy/.github/scripts/prerelease-history.cjs');
+            const receipt = await history.authorizeCandidate({ github, context, raw: process.env.CANDIDATE });
+            for (const name of ['artifact_id', 'tag', 'source', 'run_id', 'run_attempt', 'digest']) core.setOutput(name, receipt[name]);
+      - uses: actions/download-artifact@v8
+        if: inputs.candidate != ''
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Load exact production candidate
+        if: inputs.candidate != ''
+        env:
+          TAG: ${{ steps.candidate.outputs.tag }}
+          SOURCE: ${{ steps.candidate.outputs.source }}
+          RUN_ID: ${{ steps.candidate.outputs.run_id }}
+          ATTEMPT: ${{ steps.candidate.outputs.run_attempt }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+        run: |
+          set -euo pipefail
+          bash .ci-candidate-policy/.github/scripts/install-regctl.sh "$RUNNER_TEMP/regctl" "$RUNNER_TEMP/regctl-config.json"
+          .ci-candidate-policy/.github/scripts/oci-image.sh load-candidate "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" production "$RUN_ID" "$ATTEMPT" "$DIGEST"
+
       - name: Generate temporary CI configuration
         shell: bash
         env:
@@ -130,6 +174,7 @@ jobs:
         run: bash scripts/e2e-ci-bootstrap.sh
 
       - name: Log in to GHCR
+        if: inputs.candidate == ''
         uses: docker/login-action@v4
         with:
           registry: ghcr.io

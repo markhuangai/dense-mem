@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import "./development_e2e.test.mjs";
-import { actionStep, actionSteps, jobScripts, parseWorkflow, readWorkflow, runStep, stringifyWorkflow, workflowJob } from "./workflow_helpers.mjs";
+import { readPreviewWorkflow, actionStep, actionSteps, jobScripts, parseWorkflow, readWorkflow, runStep, stringifyWorkflow, workflowJob } from "./workflow_helpers.mjs";
 
 import {
   assertCompatibleRegistry,
@@ -175,7 +175,7 @@ test("scenario classification fails closed for invalid registry metadata", () =>
 });
 
 test("preview Buildx policy permits action upgrades but rejects weakened output settings", async () => {
-  const workflow = await readWorkflow("pr-test-image.yml");
+  const workflow = await readPreviewWorkflow();
   assertPreviewBuildPolicy(workflow);
   const upgraded = structuredClone(workflow);
   for (const step of upgraded.jobs.build.steps) {
@@ -232,7 +232,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
   const [workflow, reusable, caller, bootstrap] = await Promise.all([
     readWorkflow("production-image-e2e.yml"),
     readWorkflow("production-e2e-scenario.yml"),
-    readWorkflow("pr-test-image.yml"),
+    readPreviewWorkflow(),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
   assert.equal(matrixFor(registry, "all").include.length, 32);
@@ -262,7 +262,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
   assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
   assert.equal(prechecks.steps.find((step) => step.env?.CLOUDFLARE_API_TOKEN)?.env.CLOUDFLARE_API_TOKEN, "${{ secrets.CLOUDFLARE_API_TOKEN }}");
   const e2e = workflowJob(caller, "production-e2e");
-  assert.equal(e2e.with.source_revision, "${{ needs.resolve.outputs.head_sha }}");
+  assert.equal(e2e.with.source_revision, "${{ inputs.head_sha }}");
   assert.equal(e2e.with.cloudflare_account_id, "${{ vars.CLOUDFLARE_ACCOUNT_ID }}");
   assert.equal(e2e.secrets.CLOUDFLARE_API_TOKEN, "${{ secrets.CLOUDFLARE_API_TOKEN }}");
   assert.ok(bootstrap.includes("RUNNER_TEMP"));

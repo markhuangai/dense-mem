@@ -255,7 +255,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   ];
   const latest = { id: 100, head_sha: source, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", status: "completed", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
-  const jobs = { jobs: [{ name: "Publish trusted preview", conclusion: "success" }] };
+  const jobs = { jobs: [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
   const previewRepo = legacyPreviewReceipt ? `ghcr.io/${repository}` : `ghcr.io/${repository}-preview`;
   const receipt = { version: 1, pr_number: 42, source_sha: source, image: `${previewRepo}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
@@ -286,7 +286,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
     assert.ok(routes.has(endpoint), `Unexpected API route ${route}`);
     return { data: routes.get(endpoint) };
   } };
-  return { github, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI };
+  return { github, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
 
 test("local seed builds require current-head checks and a verified publisher attempt", async () => {
@@ -399,4 +399,13 @@ test("staged seed restore consumes space rows once and preserves all other data 
   assert.equal(remaining[2], `;${entries[2]}`);
   assert.deepEqual(remaining.filter((_, index) => index !== 2), entries.filter((_, index) => index !== 2));
   for (const invalid of ["", entries.filter((_, index) => index !== 2).join("\n"), [...entries, entries[2]].join("\n")]) assert.throws(() => remainingSeedRestoreEntries(invalid), /exactly one memory_spaces/);
+});
+
+test('seed preview receipts accept the exact queued-workflow publisher and reject ambiguous producer paths', async () => {
+  const f = seedGitHubFixture();
+  f.jobs.jobs[0].name = 'Validate approved PR / Publish trusted preview';
+  const source = await resolveSeedBuildSource(f.github, 42, f.source);
+  assert.equal(source.sourceRevision, f.source);
+  f.jobs.jobs.push({ ...f.jobs.jobs[0], name: 'Publish trusted preview' });
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source), /trusted preview publication/);
 });

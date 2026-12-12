@@ -294,14 +294,6 @@ compose_base_env() {
   export DENSE_MEM_CI_SYNCHRONOUS_WRITE_VOLUME_NAME="${project}_synchronous-write-provider-files"
 }
 
-ci_compose() {
-  local -a compose_args=(--env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" --file "$COMPOSE_FILE")
-  if [[ -n "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" ]]; then
-    compose_args+=(--file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE")
-  fi
-  docker compose "${compose_args[@]}" "$@"
-}
-
 report_phase() {
   local phase="$1" started="$2" status="$3" attempt="${4:-1}" project="${5:-${COMPOSE_PROJECT_NAME:-unknown}}"
   printf 'dense-mem CI phase: phase=%s project=%s status=%s elapsed_seconds=%s attempt=%s\n' \
@@ -829,8 +821,8 @@ start_stack() (
   resolve_image_ref "$image_ref"
   image_ref="$DENSE_MEM_CI_RESOLVED_IMAGE"
   local digest="$DENSE_MEM_CI_RESOLVED_DIGEST"
-  local compose_image="${image_ref}@${digest}"
-  [[ "${DENSE_MEM_CI_LOCAL:-0}" == "1" ]] && compose_image="$image_ref"
+  local compose_image
+  compose_image="$(compose_image_ref "$image_ref" "$digest" "$source_dir")"
   [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "stack source directory must be absolute"
   validate_bundle
 
@@ -910,7 +902,16 @@ start_stack() (
   fi
   report_phase fixture_preparation "$phase_started" 0
   current_phase=""
-  pull_images ci_compose "${profiles[@]}" pull --policy missing
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    local service_names
+    local -a candidate_dependencies
+    service_names="$(ci_compose "${profiles[@]}" config --services)" || fail "candidate dependency discovery failed"
+    mapfile -t candidate_dependencies < <(printf '%s\n' "$service_names" | grep -vx server)
+    ((${#candidate_dependencies[@]} > 0)) || fail "candidate dependencies are unavailable"
+    pull_images ci_compose "${profiles[@]}" pull --policy missing "${candidate_dependencies[@]}"
+  else
+    pull_images ci_compose "${profiles[@]}" pull --policy missing
+  fi
   phase_started=$SECONDS
   current_phase=fixture_preparation
   seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"

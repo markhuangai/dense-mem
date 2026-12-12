@@ -73,8 +73,7 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await expectPageContained(page);
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath("control-topic.png"), fullPage: true });
-  await navigate(page, "Conflicts");
-  await page.getByRole("tab", { name: "Evidence", exact: true }).click();
+  await navigate(page, "Evidence conflicts");
   await expect(page.locator(".evidence-conflict-card")).toHaveCount(3);
   await expectConflictCardsContained(page);
   await expectPageContained(page);
