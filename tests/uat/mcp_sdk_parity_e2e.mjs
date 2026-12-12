@@ -27,6 +27,31 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
       throw new Error("live SDK initialize must advertise tools and no prompts");
     }
   }
+  const catalogParams = version === "2026-07-28"
+    ? { _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} } }
+    : {};
+  const catalog = await rpc("tools/list", catalogParams, {
+    "MCP-Protocol-Version": version,
+    ...(version === "2026-07-28" ? { "Mcp-Method": "tools/list" } : {}),
+  });
+  if (catalog.error || !Array.isArray(catalog.result?.tools)) {
+    throw new Error(`live SDK catalog failed for ${version}`);
+  }
+  const tools = catalog.result.tools;
+  for (const name of ["remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback"]) {
+    const tool = tools.find((entry) => entry.name === name);
+    if (!tool) {
+      if (name === "ingest_session" || name === "submit_recall_session_feedback") continue;
+      throw new Error(`live SDK catalog missing ${name}`);
+    }
+    if (name === "trace_memory") {
+      if (stableJSON(tool.annotations) !== stableJSON({ readOnlyHint: true, idempotentHint: false })) {
+        throw new Error("live SDK Trace read-only discovery metadata differed");
+      }
+    } else if (Object.hasOwn(tool, "annotations")) {
+      throw new Error(`live SDK must leave ${name} annotations absent`);
+    }
+  }
 }
 const retiredPrompt = await rpc("prompts/get", {
   name: "export_memory_as_agent_skill",
@@ -66,6 +91,8 @@ console.log(JSON.stringify({
   local_differential_harness: true,
   live_public_boundary: true,
   trace_failure_structured: true,
+  trace_read_only_hint: true,
+  mutating_tools_unmarked: true,
   protocol_2025: true,
   protocol_2026: true,
   bounded_errors: true,

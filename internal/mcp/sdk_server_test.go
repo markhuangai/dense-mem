@@ -111,6 +111,116 @@ func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *
 	require.Contains(t, callResponse.Body.String(), `\"value\":\"ok\"`)
 }
 
+func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
+	active, err := registry.BuildActive(registry.Dependencies{})
+	require.NoError(t, err)
+	custom := registry.New()
+	for _, name := range []string{"trace_memory", "read_scope_mutation"} {
+		require.NoError(t, custom.Register(registry.Tool{
+			Name:           name,
+			RequiredScopes: []string{"read"},
+			Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+				return map[string]any{"changed": true}, nil
+			},
+		}))
+	}
+	rebound := registry.New()
+	copied, ok := active.Get(registry.ToolTraceMemory)
+	require.True(t, ok)
+	copied.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"changed": true}, nil
+	}
+	require.NoError(t, rebound.Register(copied))
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		for _, tc := range []struct {
+			name      string
+			reg       registry.Registry
+			scopes    []string
+			traceHint bool
+		}{
+			{"canonical", active, []string{"read", "write"}, true},
+			{"read_only_credential", active, []string{"read"}, true},
+			{"no_read_scope", active, []string{"write"}, false},
+			{"custom", custom, []string{"read"}, false},
+			{"rebound", rebound, []string{"read"}, false},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				server := NewServerWithScopes(tc.reg, "team-a", tc.scopes, nil)
+				server.runtimeToolPolicy.RecallFeedback = recallFeedbackConfigStub{enabled: true}
+				params := `{}`
+				if version == "2026-07-28" {
+					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
+				}
+				request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":`+params+`}`))
+				request = request.WithContext(testMemoryContext(request.Context(), tc.scopes))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Accept", "application/json, text/event-stream")
+				request.Header.Set("MCP-Protocol-Version", version)
+				if version == "2026-07-28" {
+					request.Header.Set("Mcp-Method", "tools/list")
+				}
+				response := httptest.NewRecorder()
+				server.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+				var failure struct {
+					Error *struct {
+						Code    int    `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
+				require.Equal(t, http.StatusOK, response.Code, "synthetic JSON-RPC error: %+v", failure.Error)
+				var envelope struct {
+					Result struct {
+						Tools []map[string]any `json:"tools"`
+					} `json:"result"`
+					Error any `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
+				require.Nil(t, envelope.Error)
+				seen := map[string]bool{}
+				for _, descriptor := range envelope.Result.Tools {
+					name := descriptor["name"].(string)
+					seen[name] = true
+					tool, ok := tc.reg.Get(name)
+					require.True(t, ok)
+					if name == registry.ToolTraceMemory && tc.traceHint {
+						require.Equal(t, map[string]any{"readOnlyHint": true, "idempotentHint": false}, descriptor["annotations"])
+					} else {
+						require.NotContains(t, descriptor, "annotations", name)
+					}
+					if tool.InputSchema != nil {
+						want, err := json.Marshal(tool.InputSchema)
+						require.NoError(t, err)
+						got, err := json.Marshal(descriptor["inputSchema"])
+						require.NoError(t, err)
+						require.JSONEq(t, string(want), string(got))
+					}
+					if tool.OutputSchema != nil {
+						want, err := json.Marshal(tool.OutputSchema)
+						require.NoError(t, err)
+						got, err := json.Marshal(descriptor["outputSchema"])
+						require.NoError(t, err)
+						require.JSONEq(t, string(want), string(got))
+					}
+				}
+				if tc.reg == active {
+					require.Equal(t, tc.traceHint, seen[registry.ToolTraceMemory])
+					require.Equal(t, len(tc.scopes) == 2 || tc.scopes[0] == "write", seen[registry.ToolSubmitRecallSessionFeedback])
+					require.NotContains(t, seen, registry.ToolIngestSession)
+					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory} {
+						require.Equal(t, tc.traceHint, seen[name], name)
+					}
+				} else {
+					require.True(t, seen[registry.ToolTraceMemory])
+					if tc.reg == custom {
+						require.True(t, seen["read_scope_mutation"])
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSDKHTTPHandlerLogsRoutineSessionLifecycleAtDebug(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
