@@ -281,6 +281,7 @@ A stored outcome returns Evidence IDs. Empty extraction returns `no_memory`; req
 | `topic_limit` | 0–10 hints; default 3. Zero disables hints. |
 | `topic_ids` | Optional 1–10 unique current topic UUIDs. Selects the union of direct memberships, without descendants. |
 | `known_evidence_ids` | At most 200 previously seen Evidence IDs to exclude. |
+| `metadata_filter` | Optional object of 1–50 literal top-level caller metadata keys and string values; at most 16,384 bytes when JSON-encoded. All equalities must match one authorized occurrence. |
 | `valid_at` / `known_at` | Optional RFC 3339 time view. Topic metadata remains current. |
 
 Follow a returned topic without repeating seen Evidence:
@@ -293,6 +294,34 @@ Follow a returned topic without repeating seen Evidence:
   "topic_limit": 0
 }
 ```
+
+### Metadata equality
+
+`metadata_filter` narrows eligible Evidence before candidate limits and ranking. Omit it to preserve existing recall behavior. It does not replace the query or Topic requirement: provide a query unless selecting `topic_ids`, whose direct-membership union still applies.
+
+For example, after recording release decisions with caller metadata `{"project": "checkout", "release": "2026-12"}`, recall that release's rollback decision:
+
+```json
+{
+  "query": "What rollback decision did we make?",
+  "metadata_filter": {"project": "checkout", "release": "2026-12"},
+  "limit": 5,
+  "topic_limit": 0
+}
+```
+
+| Match rule | Effect |
+| --- | --- |
+| Literal keys and strings | Dots and brackets are key characters, not paths. Case, whitespace, and Unicode are preserved. Empty keys and string values are allowed. |
+| One occurrence, all entries | One visible occurrence must contain both example strings; separate occurrences cannot each supply one equality. An authorized duplicate occurrence can qualify its canonical Evidence. |
+| JSON string equality | `"release": "2026-12"` matches that string. An absent key, JSON null, number, array, or object does not match a string. There is no nested expression, OR, range, coercion, or normalization. |
+| Current and historical observations | Current recall uses eligible completed occurrences and current source revisions. `known_at` excludes observations made later and respects alias/lifecycle history; `valid_at` retains its existing Evidence-time meaning. Current authorization, active space generation, and quarantine restrictions still apply. |
+
+The object must contain valid UTF-8 strings without U+0000. Reserved keys `contract_authority`, `contract_source_group`, `supersedes_evidence_ids`, and `conflict_resolution_deletion_only` are rejected. An empty object, non-string value, or exceeded bound is invalid.
+
+Metadata tags are provenance selectors; authentication still determines team and private/shared visibility. Matching private or foreign metadata cannot make otherwise hidden Evidence eligible. Pass the predicate to the server: filtering a limited result page in the client can lose matching Evidence that never reached that page. Related Topic eligibility uses the filter, while authorized conflict context may include a differing position whose metadata does not match; the predicate does not assert that every related context item matches.
+
+This behavior is described by the [registry schema](https://github.com/markhuangai/dense-mem/blob/006d82ad5e6ec0c792be001b460b283822624180/internal/tools/registry/contract_schemas.go#L67-L80), [request contract](https://github.com/markhuangai/dense-mem/blob/006d82ad5e6ec0c792be001b460b283822624180/internal/recall/contract/input.go#L5-L14), and [filter validation](https://github.com/markhuangai/dense-mem/blob/006d82ad5e6ec0c792be001b460b283822624180/internal/recall/contract/metadata_filter.go#L10-L32). It is available only on deployments containing that application revision; refresh `tools/list` to confirm the field before use. Registered real PostgreSQL regressions and MCP acceptance cover the predicate separately from live evaluation scoring; evaluation scores do not verify this explicit predicate.
 
 ### Response
 

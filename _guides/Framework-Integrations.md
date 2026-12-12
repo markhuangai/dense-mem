@@ -227,7 +227,7 @@ documents = await retriever.ainvoke("Which database does this project use?")
 | --- | --- |
 | Authentication | Exactly one static token or async token_provider; no credential cache or token refresh. |
 | `k` | Integer 1–50, default 10. |
-| `recall_options` | `topic_ids`, `topic_limit`, `valid_at`, `known_at`, and `known_evidence_ids`. Query/limit/team/space and invocation-time overrides are rejected. |
+| `recall_options` | `topic_ids`, `topic_limit`, `valid_at`, `known_at`, `known_evidence_ids`, and `metadata_filter` (on a supporting adapter/server revision; see [metadata equality]({{ '/Technical-Reference/#metadata-equality' | relative_url }})). Query/limit/team/space and invocation-time overrides are rejected. |
 | Documents | One per returned Evidence item in server order; ID is `evidence_id`, content is the exact server-bounded context. |
 | `metadata["densemem"]` | Evidence/equivalent IDs, space kind, recall ID, related Topics, topic truncation, conflicts, search states, degradations, and suggested actions. Query-wide context does not imply per-document support. |
 | Optional degradation | Available documents plus content-free `DenseMemRecallWarning`; its `result` retains the complete response, including empty results. |
