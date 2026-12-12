@@ -120,11 +120,17 @@ Future notes include every merged PR since the last fully successful automatic
 prerelease, oldest first. Failed attempts carry forward, and historical notes stay
 unchanged.
 
+For an interrupted automatic publication, retry failed jobs in the original run
+while its one-day OCI candidate artifacts remain valid. This reuses the successful
+producers and their exact tested bytes. A full rerun with an incomplete reserved
+tag stops before rebuilding, including after main advances. Expired proof and
+conflicting published bytes require operator reconciliation.
+
 PR previews stay in `ghcr.io/markhuangai/dense-mem-preview`. Candidate layouts are
 same-run Actions artifacts accessible to repository readers. See the
 [workflow guide](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#approved-pr-validation-queues)
 for queue capacity, recovery, publication and cleanup rules. This describes the
-[application change](https://github.com/markhuangai/dense-mem/tree/0ec259961685ba642126858aacf2b65725541876).
+[application change](https://github.com/markhuangai/dense-mem/tree/373d4ccb633e05a7ccb5096172581db269de2d89).
 Its PR checks prove source behavior. Merged workflow runs establish rollout.
 
 ## Data, Migrations, And Artifacts
