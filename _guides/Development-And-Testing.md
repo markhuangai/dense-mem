@@ -105,7 +105,33 @@ Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release id
 
 Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
 
-PR preview images (`test-<PR>`) publish to `ghcr.io/markhuangai/dense-mem-preview` rather than `ghcr.io/markhuangai/dense-mem` (landed on `main` at `fcefe8446661`), isolating release images from PR cleanup. Automatic cleanup targets only `dense-mem-preview` for version listing and deletion (inspecting `dense-mem` read-only only when verifying a merged PR's matching prerelease tag) and retains one untagged leaf manifest when draining the final package version because GHCR rejects deleting a package's last version. Once the pending cleanup simplification on `ci/remove-legacy-cleanup-and-patch-go` (based on `main` `fcefe8446661`) reaches `main`, manual **Request PR image cleanup** dispatches also target `dense-mem-preview` directly without legacy or dry-run modes. See [Clean PR preview images](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#clean-pr-preview-images).
+Approved full validation requests enter two native queues after the trusted
+controller consumes the request for the current commit. Admission checks approval,
+source, current main and status ownership again. CodeQL and other authors'
+automatic ordinary CI continue independently. The complete required checks,
+real PostgreSQL cases, coverage and production scenarios remain mandatory. Both
+standalone portal suites also run on desktop and mobile Chromium.
+
+Administrators retain their merge bypass. Automatic prereleases validate the
+combined main revision after its CI passes, including full production-image E2E,
+CodeQL, migration rehearsal, demo startup and five parallel stamped Python cases.
+The tested images are published by digest before the public GitHub prerelease.
+Future notes include every merged PR since the last fully successful automatic
+prerelease, oldest first. Failed attempts carry forward, and historical notes stay
+unchanged.
+
+For an interrupted automatic publication, retry failed jobs in the original run
+while its one-day OCI candidate artifacts remain valid. This reuses the successful
+producers and their exact tested bytes. A full rerun with an incomplete reserved
+tag stops before rebuilding, including after main advances. Expired proof and
+conflicting published bytes require operator reconciliation.
+
+PR previews stay in `ghcr.io/markhuangai/dense-mem-preview`. Candidate layouts are
+same-run Actions artifacts accessible to repository readers. See the
+[workflow guide](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#approved-pr-validation-queues)
+for queue capacity, recovery, publication and cleanup rules. This describes the
+[application change](https://github.com/markhuangai/dense-mem/tree/70a4020403d98e40d82ef7da651df4dcfc69639e).
+Its PR checks prove source behavior. Merged workflow runs establish rollout.
 
 ## Data, Migrations, And Artifacts
 
