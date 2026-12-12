@@ -34,8 +34,7 @@ var (
 	// ErrOAuthCSRFInvalid: missing or mismatched consent CSRF token (403).
 	ErrOAuthCSRFInvalid = errors.New("oauth consent csrf token is invalid")
 	// ErrOAuthConsentDenied: uniform inline denial for a key or SSO sign-in that
-	// cannot authorize the locked/requested connection (403). It never reveals
-	// whether the locked team exists.
+	// cannot authorize the requested connection (403).
 	ErrOAuthConsentDenied = errors.New("oauth consent denied")
 	// ErrOAuthKeyInvalid: the presented team_key is not a live credential (401).
 	ErrOAuthKeyInvalid = errors.New("oauth consent team key is invalid")
@@ -112,14 +111,13 @@ type OAuthConsentClient struct {
 }
 
 // OAuthConsentView is the pre-authentication consent description. It never
-// includes a team name; LockedTeamID echoes only the UUID from the URL.
+// includes a team name.
 type OAuthConsentView struct {
 	RequestID       string
 	Client          OAuthConsentClient
 	Resource        string
 	ResourceKind    domain.OAuthResourceKind
 	ConnectionAlias string
-	LockedTeamID    *uuid.UUID
 	RequestedScopes []string
 	ExpiresAt       time.Time
 	CSRFToken       string
@@ -145,7 +143,7 @@ type OAuthSSOTeamOption struct {
 }
 
 // OAuthSSOConsentView lists the signed-in SSO identity's entitled teams that
-// can satisfy the request (only the locked team when the resource is scoped).
+// can satisfy the request.
 type OAuthSSOConsentView struct {
 	ProviderID  uuid.UUID
 	DisplayName string
@@ -195,9 +193,7 @@ type OAuthTokenResponse struct {
 type OAuthASStatus struct {
 	AuthorityMode    string
 	ReasonCode       string
-	MCPPublicBaseURL string
-	SSOPublicBaseURL string
-	OriginsMatch     bool
+	PublicBaseURL    string
 	ActiveGrantCount int64
 }
 
@@ -298,7 +294,7 @@ const (
 	oauthTeamSharedNone  = "none"
 )
 
-var oauthConnectionAliasPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+var oauthConnectionAliasPattern = regexp.MustCompile(domain.OAuthConnectionAliasPattern)
 
 // oauthScopeOrder is the canonical scope order used in grants and responses.
 var oauthScopeOrder = []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}
@@ -387,17 +383,12 @@ func OAuthCanonicalResource(baseURL string, target domain.OAuthResourceTarget) s
 	}
 	switch target.Kind {
 	case domain.OAuthResourceDefault:
-		if target.TeamID != nil || target.Alias != "" {
+		if target.Alias != "" {
 			return ""
 		}
 		return base + "/mcp"
-	case domain.OAuthResourceTeam:
-		if target.TeamID == nil || *target.TeamID == uuid.Nil || target.Alias != "" {
-			return ""
-		}
-		return base + "/teams/" + target.TeamID.String() + "/mcp"
 	case domain.OAuthResourceAlias:
-		if target.TeamID != nil || !ValidOAuthConnectionAlias(target.Alias) {
+		if !ValidOAuthConnectionAlias(target.Alias) {
 			return ""
 		}
 		return base + "/mcp/c/" + target.Alias
@@ -407,7 +398,7 @@ func OAuthCanonicalResource(baseURL string, target domain.OAuthResourceTarget) s
 }
 
 // ParseOAuthResource accepts only an exact canonical MCP resource URL under
-// baseURL: <base>/mcp, <base>/teams/<lowercase uuid>/mcp, or <base>/mcp/c/<alias>.
+// baseURL: <base>/mcp or <base>/mcp/c/<alias>.
 func ParseOAuthResource(baseURL, raw string) (domain.OAuthResourceTarget, bool) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	rest, ok := strings.CutPrefix(raw, base)
@@ -420,12 +411,6 @@ func ParseOAuthResource(baseURL, raw string) (domain.OAuthResourceTarget, bool) 
 		target = domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}
 	case strings.HasPrefix(rest, "/mcp/c/"):
 		target = domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: strings.TrimPrefix(rest, "/mcp/c/")}
-	case strings.HasPrefix(rest, "/teams/") && strings.HasSuffix(rest, "/mcp"):
-		teamID, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(rest, "/teams/"), "/mcp"))
-		if err != nil {
-			return domain.OAuthResourceTarget{}, false
-		}
-		target = domain.OAuthResourceTarget{Kind: domain.OAuthResourceTeam, TeamID: &teamID}
 	default:
 		return domain.OAuthResourceTarget{}, false
 	}
@@ -437,7 +422,7 @@ func ParseOAuthResource(baseURL, raw string) (domain.OAuthResourceTarget, bool) 
 
 // oauthRequestedResource applies RFC 8707 to raw resource values: more than
 // one distinct value is invalid_target; none selects <base>/mcp.
-func oauthRequestedResource(baseURL string, values []string) (string, domain.OAuthResourceTarget, bool) {
+func oauthRequestedResource(baseURL string, values []string) (string, bool) {
 	distinct := make([]string, 0, 1)
 	for _, value := range values {
 		if !containsString(distinct, value) {
@@ -447,12 +432,12 @@ func oauthRequestedResource(baseURL string, values []string) (string, domain.OAu
 	switch len(distinct) {
 	case 0:
 		target := domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}
-		return OAuthCanonicalResource(baseURL, target), target, true
+		return OAuthCanonicalResource(baseURL, target), true
 	case 1:
-		target, ok := ParseOAuthResource(baseURL, distinct[0])
-		return distinct[0], target, ok
+		_, ok := ParseOAuthResource(baseURL, distinct[0])
+		return distinct[0], ok
 	default:
-		return "", domain.OAuthResourceTarget{}, false
+		return "", false
 	}
 }
 
@@ -633,7 +618,7 @@ func (s *OAuthASService) BeginAuthorization(ctx context.Context, in OAuthAuthori
 	case !validOAuthBase64URL(in.CodeChallenge, oauthSecretLength):
 		return nil, fail("invalid_request", "code_challenge is malformed", "pkce_challenge_invalid")
 	}
-	resource, target, ok := oauthRequestedResource(authority.BaseURL, in.Resources)
+	resource, ok := oauthRequestedResource(authority.BaseURL, in.Resources)
 	if !ok {
 		return nil, fail("invalid_target", "resource must be one canonical Dense-Mem MCP URL", "invalid_target")
 	}
@@ -664,7 +649,6 @@ func (s *OAuthASService) BeginAuthorization(ctx context.Context, in OAuthAuthori
 		CodeChallenge:       in.CodeChallenge,
 		CodeChallengeMethod: domain.OAuthCodeChallengeS256,
 		Resource:            resource,
-		RequestedTeamID:     target.TeamID,
 		RequestedScopes:     append([]string{}, scopes...),
 		ExpiresAt:           now.Add(domain.OAuthAuthRequestTTL),
 		CreatedAt:           now,
@@ -672,15 +656,14 @@ func (s *OAuthASService) BeginAuthorization(ctx context.Context, in OAuthAuthori
 	if err := s.store.CreateAuthRequest(ctx, record); err != nil {
 		return nil, fmt.Errorf("store oauth authorization request: %w", err)
 	}
-	s.log(ctx, slog.LevelDebug, "oauth_authorize_started", oauthStageAuthorizeInit, append([]observability.LogAttr{
+	s.log(ctx, slog.LevelDebug, "oauth_authorize_started", oauthStageAuthorizeInit,
 		oauthRequestIDAttr(record.RequestHash),
 		observability.String("oauth_client_id", client.ClientID),
 		observability.String("registration_kind", client.RegistrationKind),
 		observability.String("resource", resource),
 		observability.String("pkce_method", domain.OAuthCodeChallengeS256),
-		{Key: "requested_scopes", Value: record.RequestedScopes},
-		oauthDurationAttr(started),
-	}, oauthOptionalUUIDAttrs("locked_team_id", target.TeamID)...)...)
+		observability.LogAttr{Key: "requested_scopes", Value: record.RequestedScopes},
+		oauthDurationAttr(started))
 	return &OAuthAuthorizeStart{
 		RequestID:      requestID,
 		BrowserBinding: binding,
@@ -722,7 +705,7 @@ func (s *OAuthASService) authorizeClient(ctx context.Context, clientID, clientIP
 
 // pendingRequest loads an unexpired request bound to this browser. Unknown,
 // expired, and foreign-browser requests are indistinguishable to the caller.
-func (s *OAuthASService) pendingRequest(ctx context.Context, requestID, browserBinding string) (*domain.OAuthAuthRequest, string, string, error) {
+func (s *OAuthASService) pendingRequest(ctx context.Context, baseURL, requestID, browserBinding string) (*domain.OAuthAuthRequest, string, string, error) {
 	if !validOAuthBase64URL(requestID, oauthSecretLength) || !validOAuthBase64URL(browserBinding, oauthSecretLength) {
 		return nil, "", "", oauthReason(ErrOAuthRequestInvalid, "request_unknown")
 	}
@@ -740,12 +723,15 @@ func (s *OAuthASService) pendingRequest(ctx context.Context, requestID, browserB
 	case request == nil:
 		return nil, "", "", oauthReason(ErrOAuthRequestInvalid, "request_unknown")
 	}
+	if _, ok := ParseOAuthResource(baseURL, request.Resource); !ok || request.RequestedTeamID != nil {
+		return nil, "", "", oauthReason(ErrOAuthRequestInvalid, "invalid_target")
+	}
 	return request, requestHash, bindingHash, nil
 }
 
 // consentRequest additionally requires the per-request consent CSRF token.
-func (s *OAuthASService) consentRequest(ctx context.Context, requestID, browserBinding, csrfToken string) (*domain.OAuthAuthRequest, string, string, error) {
-	request, requestHash, bindingHash, err := s.pendingRequest(ctx, requestID, browserBinding)
+func (s *OAuthASService) consentRequest(ctx context.Context, baseURL, requestID, browserBinding, csrfToken string) (*domain.OAuthAuthRequest, string, string, error) {
+	request, requestHash, bindingHash, err := s.pendingRequest(ctx, baseURL, requestID, browserBinding)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -775,7 +761,6 @@ func (s *OAuthASService) logConsentFailure(ctx context.Context, requestHash, met
 	}
 	if request != nil {
 		attrs = append(attrs, observability.String("oauth_client_id", request.ClientID))
-		attrs = append(attrs, oauthOptionalUUIDAttrs("locked_team_id", request.RequestedTeamID)...)
 	}
 	attrs = append(attrs, oauthOptionalUUIDAttrs("team_id", teamID)...)
 	s.log(ctx, level, "oauth_consent_rejected", oauthStageConsentAuth, attrs...)
@@ -796,7 +781,7 @@ func (s *OAuthASService) LoadConsent(ctx context.Context, requestID, browserBind
 	if err != nil {
 		return nil, err
 	}
-	request, _, bindingHash, err := s.pendingRequest(ctx, requestID, browserBinding)
+	request, _, bindingHash, err := s.pendingRequest(ctx, authority.BaseURL, requestID, browserBinding)
 	if err != nil {
 		return nil, err
 	}
@@ -822,11 +807,6 @@ func (s *OAuthASService) LoadConsent(ctx context.Context, requestID, browserBind
 		}
 		return nil, fmt.Errorf("store oauth consent csrf token: %w", err)
 	}
-	var lockedTeamID *uuid.UUID
-	if request.RequestedTeamID != nil {
-		id := *request.RequestedTeamID
-		lockedTeamID = &id
-	}
 	return &OAuthConsentView{
 		RequestID: requestID,
 		Client: OAuthConsentClient{
@@ -838,7 +818,6 @@ func (s *OAuthASService) LoadConsent(ctx context.Context, requestID, browserBind
 		Resource:        request.Resource,
 		ResourceKind:    target.Kind,
 		ConnectionAlias: target.Alias,
-		LockedTeamID:    lockedTeamID,
 		RequestedScopes: append([]string{}, request.RequestedScopes...),
 		ExpiresAt:       request.ExpiresAt,
 		CSRFToken:       csrfToken,
@@ -900,7 +879,6 @@ func (s *OAuthASService) verifyTeamKey(ctx context.Context, teamKey string) (*do
 }
 
 // PreviewTeamKey proves a team_key and describes what approving would grant.
-// A locked team is compared only after the key is proven.
 func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserBinding, csrfToken, teamKey, clientIP string) (preview *OAuthKeyPreview, err error) {
 	ctx = withOAuthSecrets(ctx, requestID, browserBinding, csrfToken, teamKey)
 	requestHash := HashSSOToken(requestID)
@@ -913,10 +891,11 @@ func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserB
 			s.logConsentFailure(ctx, requestHash, OAuthApprovalTeamKey, request, teamID, err)
 		}
 	}()
-	if _, err = s.builtinAuthority(ctx); err != nil {
+	authority, err := s.builtinAuthority(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if request, _, _, err = s.consentRequest(ctx, requestID, browserBinding, csrfToken); err != nil {
+	if request, _, _, err = s.consentRequest(ctx, authority.BaseURL, requestID, browserBinding, csrfToken); err != nil {
 		return nil, err
 	}
 	credential, _, err := s.verifyTeamKey(ctx, teamKey)
@@ -924,9 +903,6 @@ func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserB
 		return nil, err
 	}
 	teamID = &credential.TeamID
-	if request.RequestedTeamID != nil && *request.RequestedTeamID != credential.TeamID {
-		return nil, oauthReason(ErrOAuthConsentDenied, "team_mismatch")
-	}
 	scopes, ok := grantableOAuthScopes(request.RequestedScopes, credential.Scopes)
 	if !ok {
 		return nil, oauthReason(ErrOAuthConsentDenied, "scope_unsatisfiable")
@@ -972,7 +948,7 @@ func ssoConsentMembershipMatches(info *SSOSessionInfo, membership domain.Members
 }
 
 // SSOConsentOptions lists the signed-in identity's entitled teams that can
-// satisfy the request; a locked request lists only its locked team.
+// satisfy the request.
 func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, browserBinding, csrfToken, ssoSessionToken string) (view *OAuthSSOConsentView, err error) {
 	ctx = withOAuthSecrets(ctx, requestID, browserBinding, csrfToken, ssoSessionToken)
 	requestHash := HashSSOToken(requestID)
@@ -982,10 +958,11 @@ func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, brows
 			s.logConsentFailure(ctx, requestHash, OAuthApprovalSSO, request, nil, err)
 		}
 	}()
-	if _, err = s.builtinAuthority(ctx); err != nil {
+	authority, err := s.builtinAuthority(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if request, _, _, err = s.consentRequest(ctx, requestID, browserBinding, csrfToken); err != nil {
+	if request, _, _, err = s.consentRequest(ctx, authority.BaseURL, requestID, browserBinding, csrfToken); err != nil {
 		return nil, err
 	}
 	info, err := s.verifySSOSession(ctx, ssoSessionToken)
@@ -994,9 +971,6 @@ func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, brows
 	}
 	options := make([]OAuthSSOTeamOption, 0, len(info.Teams))
 	for _, team := range info.Teams {
-		if request.RequestedTeamID != nil && team.Team.ID != *request.RequestedTeamID {
-			continue
-		}
 		if !ssoConsentMembershipMatches(info, team.Membership, team.Team.ID) {
 			continue
 		}
@@ -1026,7 +1000,7 @@ func (s *OAuthASService) SSOConsentOptions(ctx context.Context, requestID, brows
 
 // ssoApprovalMembership proves the SSO session with its CSRF token and
 // revalidates the chosen team's membership. It never switches the session team.
-func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, request *domain.OAuthAuthRequest, approval OAuthApproval) (*domain.Membership, error) {
+func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, approval OAuthApproval) (*domain.Membership, error) {
 	if approval.TeamID == nil || *approval.TeamID == uuid.Nil {
 		return nil, oauthReason(ErrOAuthRequestInvalid, "team_required")
 	}
@@ -1052,9 +1026,6 @@ func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, request *dom
 	}
 	if actor.Identity.ID != info.Identity.ID {
 		return nil, oauthReason(ErrOAuthSSOSessionRequired, "sso_session_invalid")
-	}
-	if request.RequestedTeamID != nil && *approval.TeamID != *request.RequestedTeamID {
-		return nil, oauthReason(ErrOAuthConsentDenied, "team_mismatch")
 	}
 	for _, team := range info.Teams {
 		if team.Team.ID != *approval.TeamID {
@@ -1095,7 +1066,7 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 	if err != nil {
 		return "", err
 	}
-	request, _, bindingHash, err := s.consentRequest(ctx, requestID, browserBinding, csrfToken)
+	request, _, bindingHash, err := s.consentRequest(ctx, authority.BaseURL, requestID, browserBinding, csrfToken)
 	if err != nil {
 		return "", err
 	}
@@ -1111,9 +1082,6 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 			return "", verifyErr
 		}
 		teamID = &credential.TeamID
-		if request.RequestedTeamID != nil && *request.RequestedTeamID != credential.TeamID {
-			return "", oauthReason(ErrOAuthConsentDenied, "team_mismatch")
-		}
 		credentialID := credential.ID
 		subject = domain.OAuthGrantSubject{
 			AuthSource:               domain.OAuthAuthSourceTeamKey,
@@ -1126,7 +1094,7 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 		}
 		live = credential.Scopes
 	case OAuthApprovalSSO:
-		membership, membershipErr := s.ssoApprovalMembership(ctx, request, approval)
+		membership, membershipErr := s.ssoApprovalMembership(ctx, approval)
 		if membershipErr != nil {
 			return "", membershipErr
 		}
@@ -1207,7 +1175,7 @@ func (s *OAuthASService) Deny(ctx context.Context, requestID, browserBinding, cs
 	if err != nil {
 		return "", err
 	}
-	request, _, bindingHash, err := s.consentRequest(ctx, requestID, browserBinding, csrfToken)
+	request, _, bindingHash, err := s.consentRequest(ctx, authority.BaseURL, requestID, browserBinding, csrfToken)
 	if err != nil {
 		return "", err
 	}
@@ -1401,9 +1369,9 @@ func (s *OAuthASService) Status(ctx context.Context) (OAuthASStatus, error) {
 		return OAuthASStatus{}, ErrOAuthASUnavailable
 	}
 	authority := s.Authority(ctx)
-	ssoBase, err := s.authority.PublicBaseURL(ctx)
+	base, err := s.authority.PublicBaseURL(ctx)
 	if err != nil {
-		return OAuthASStatus{}, fmt.Errorf("read sso public base url: %w", err)
+		return OAuthASStatus{}, fmt.Errorf("read public base url: %w", err)
 	}
 	count, err := s.store.CountActiveGrants(ctx, s.now())
 	if err != nil {
@@ -1412,39 +1380,9 @@ func (s *OAuthASService) Status(ctx context.Context) (OAuthASStatus, error) {
 	return OAuthASStatus{
 		AuthorityMode:    string(authority.Mode),
 		ReasonCode:       authority.ReasonCode,
-		MCPPublicBaseURL: authority.BaseURL,
-		SSOPublicBaseURL: ssoBase,
-		OriginsMatch:     oauthOriginsMatch(authority.BaseURL, ssoBase),
+		PublicBaseURL:    base,
 		ActiveGrantCount: count,
 	}, nil
-}
-
-// oauthOriginsMatch compares scheme and host (including port). SSO consent
-// needs the SSO session cookie, which the browser sends only to that origin.
-func oauthOriginsMatch(left, right string) bool {
-	a, okA := oauthOrigin(left)
-	b, okB := oauthOrigin(right)
-	return okA && okB && a == b
-}
-
-func oauthOrigin(raw string) (string, bool) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Hostname() == "" {
-		return "", false
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	port := parsed.Port()
-	if port == "" {
-		switch scheme {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		default:
-			return "", false
-		}
-	}
-	return scheme + "://" + strings.ToLower(parsed.Hostname()) + ":" + port, true
 }
 
 // Prune removes expired or retired authorization-server rows.

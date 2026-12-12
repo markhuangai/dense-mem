@@ -53,7 +53,7 @@ const secondTeam = await createTeam(`${runID} Team B`);
 const thirdTeam = await createTeam(`${runID} Team C`);
 await controlJSON("/config/sso", {
   method: "PATCH",
-  body: { items: [{ key: "MCP_PUBLIC_BASE_URL", value: mcpPublicBaseURL }] },
+  body: { items: [{ key: "PUBLIC_BASE_URL", value: mcpPublicBaseURL }] },
 });
 
 const providerInputs = {
@@ -115,6 +115,7 @@ const entraTeamAMapping = await createMapping(providers.entra.id, seedTeamID, "o
 await createMapping(providers.entra.id, secondTeam.id, "oauth-team-b", ["read", "write"]);
 await createMapping(providers.pingone.id, seedTeamID, "ping-team", ["read", "write"]);
 await createMapping(providers.generic.id, seedTeamID, "generic-team", ["read", "write"]);
+await createMapping(providers.generic.id, secondTeam.id, "generic-team-b", ["read", "write"]);
 
 const identities = {
   entra: identityFixture(providers.entra.id, "entra-user", true),
@@ -130,6 +131,7 @@ const memberships = [
   membershipFixture(identities.entra, secondTeam.id, ["read", "write"], "oauth-team-b", "active"),
   membershipFixture(identities.pingone, seedTeamID, ["read", "write"], "ping-team", "active"),
   membershipFixture(identities.generic, seedTeamID, ["read", "write"], "generic-team", "active"),
+  membershipFixture(identities.generic, secondTeam.id, ["read", "write"], "generic-team-b", "active"),
   membershipFixture(identities.disabled, seedTeamID, ["read"], "oauth-disabled", "active"),
   membershipFixture(identities.suspended, seedTeamID, ["read"], "oauth-suspended", "suspended"),
 ];
@@ -148,19 +150,11 @@ for (const scope of ["memory.read", "memory.write", "ping.read", "ping.write", "
   assert(metadata.payload.scopes_supported?.includes(scope), `metadata omitted external scope ${scope}`);
 }
 
-const scopedMetadata = await publicJSON(`/.well-known/oauth-protected-resource/teams/${secondTeam.id}/mcp`);
-assert(scopedMetadata.status === 200, "team-scoped RFC 9728 metadata was unavailable");
-assert(scopedMetadata.payload.resource === `${mcpPublicBaseURL}/teams/${secondTeam.id}/mcp`, "team metadata resource was not canonical");
-
 await assertChallenge("/mcp", `${mcpPublicBaseURL}/.well-known/oauth-protected-resource/mcp`);
-await assertChallenge(`/teams/${seedTeamID}/mcp`, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource/teams/${seedTeamID}/mcp`);
-
+await assertRetiredMCPRoutes();
 const apiUnscoped = await mcpTools(apiKey, "/mcp");
 assertMCPTools(apiUnscoped, { present: ["recall_memory", "remember"] });
-const apiScoped = await mcpTools(apiKey, `/teams/${seedTeamID}/mcp`);
-assertMCPTools(apiScoped, { present: ["recall_memory", "remember"] });
-await assertMCPToolSuccess(apiKey, `/teams/${seedTeamID}/mcp`, "recall_memory", { query: `${runID} static credential`, limit: 1 });
-await expectMCPStatus(apiKey, `/teams/${secondTeam.id}/mcp`, 403);
+await assertMCPToolSuccess(apiKey, "/mcp", "recall_memory", { query: `${runID} static credential`, limit: 1 });
 
 const cookieOnly = await mcpRequest(undefined, "/mcp", {
   Cookie: `dense_mem_sso_session=${ssoSessionToken}; dense_mem_sso_csrf=${ssoCSRFToken}`,
@@ -184,7 +178,7 @@ const sharedDenied = await mcpRPC(entraTeamA, "/mcp", "tools/call", { name: "rem
 assert(sharedDenied.payload.result?.isError === true && sharedDenied.payload.result?.structuredContent?.reason_code === "memory_write_denied", "team-read-only OAuth shared write was not denied");
 
 const entraTeamB = await issueToken("entra", { claims: { dense_mem_team_id: secondTeam.id } });
-const entraTeamBTools = await mcpTools(entraTeamB, `/teams/${secondTeam.id}/mcp`);
+const entraTeamBTools = await mcpTools(entraTeamB, "/mcp");
 assertMCPTools(entraTeamBTools, { present: ["recall_memory", "remember"] });
 
 const entraMultipleAudiences = await issueToken("entra", {
@@ -193,12 +187,14 @@ const entraMultipleAudiences = await issueToken("entra", {
 assert((await mcpTools(entraMultipleAudiences, "/mcp")).status === 200, "valid audience array was rejected");
 
 const ambiguous = await issueToken("entra", { omit: ["dense_mem_team_id"] });
-await expectMCPError(ambiguous, "/mcp", 400, "team_required");
-assert((await mcpTools(ambiguous, `/teams/${seedTeamID}/mcp`)).status === 200, "scoped route did not resolve a multi-team token");
+for (const [path, kind] of [["/mcp", "default"], ["/mcp/c/second", "alias"]]) {
+  const denied = await expectMCPError(ambiguous, path, 400, "team_required");
+  expectOAuthLog(denied, "mcp_oauth_auth", "team_required", "multi-team token needs a signed team claim", "WARN", { auth_source: "external_oauth_idp", resource_kind: kind });
+}
 
-await expectMCPError(entraTeamA, `/teams/${secondTeam.id}/mcp`, 403, "FORBIDDEN");
+await assertMCPToolSuccess(entraTeamB, "/mcp", "recall_memory", { query: `${runID} Team B`, limit: 1 });
 const nonMemberClaim = await issueToken("entra", { claims: { dense_mem_team_id: thirdTeam.id } });
-await expectMCPError(nonMemberClaim, `/teams/${thirdTeam.id}/mcp`, 403, "FORBIDDEN");
+await expectMCPError(nonMemberClaim, "/mcp", 403, "FORBIDDEN");
 
 const pingToken = await issueToken("pingone");
 assert((await mcpTools(pingToken, "/mcp")).status === 200, "PingOne PS256/static-JWKS token was rejected");
@@ -469,29 +465,18 @@ async function activateBuiltinAuthorizationServer() {
   assert(await ssoPortalTeam() === seedTeamID, "disabling protected-resource mode disturbed the seeded SSO session");
   await assertDormantAuthorizationServer();
   const status = (await controlJSON("/oauth/status")).data;
-  // The stack starts without SSO_PUBLIC_BASE_URL, so the origin check cannot match.
-  assert(status?.authority_mode === "builtin" && status.reason_code === "" && status.mcp_public_base_url === mcpPublicBaseURL
-    && status.sso_public_base_url === "" && status.origins_match === false, "control status did not report the built-in authorization server");
-  // SSO consent needs SSO sign-in on the MCP origin (plan section 4). The stack is
-  // plain HTTP behind that public origin, like a TLS-terminating proxy, so cookies
-  // stay non-Secure exactly as before.
-  const ssoOrigin = new URL(mcpPublicBaseURL).origin;
-  await controlJSON("/config/sso", { method: "PATCH", body: { items: [
-    { key: "SSO_PUBLIC_BASE_URL", value: ssoOrigin },
-    { key: "SSO_COOKIE_SECURE", value: "false" },
-  ] } });
-  const aligned = (await controlJSON("/oauth/status")).data;
-  assert(aligned?.authority_mode === "builtin" && aligned.sso_public_base_url === ssoOrigin && aligned.origins_match === true,
-    "control status did not report matching MCP and SSO origins");
-  assert(await ssoPortalTeam() === seedTeamID, "configuring SSO public login disturbed the seeded SSO session");
+  assert(status?.authority_mode === "builtin" && status.reason_code === "" && status.public_base_url === mcpPublicBaseURL,
+    "control status did not report the shared built-in public base");
+  await controlJSON("/config/sso", { method: "PATCH", body: { items: [{ key: "SSO_COOKIE_SECURE", value: "false" }] } });
+  assert(await ssoPortalTeam() === seedTeamID, "configuring public login disturbed the seeded SSO session");
 }
 
 async function assertDormantAuthorizationServer() {
-  // AC1: without MCP_PUBLIC_BASE_URL or a protected-resource provider, every OAuth surface is dormant.
-  await setMCPPublicBaseURL("");
+  // AC1: without PUBLIC_BASE_URL or a protected-resource provider, every OAuth surface is dormant.
+  await setPublicBaseURL("");
   try {
     const status = (await controlJSON("/oauth/status")).data;
-    assert(status?.authority_mode === "dormant" && status.reason_code === "public_base_url_missing" && status.mcp_public_base_url === "", "control status did not report the dormant authorization server");
+    assert(status?.authority_mode === "dormant" && status.reason_code === "public_base_url_missing" && status.public_base_url === "", "control status did not report the dormant authorization server");
     for (const [path, options] of [
       ["/.well-known/oauth-authorization-server", {}],
       ["/.well-known/oauth-protected-resource/mcp", {}],
@@ -508,7 +493,7 @@ async function assertDormantAuthorizationServer() {
     assert(missingAuth.status === 401 && missingAuth.headers.get("www-authenticate") === null, "dormant MCP advertised an OAuth challenge");
     assertMCPTools(await mcpTools(apiKey, "/mcp"), { present: ["recall_memory", "remember"] });
   } finally {
-    await setMCPPublicBaseURL(mcpPublicBaseURL);
+    await setPublicBaseURL(mcpPublicBaseURL);
   }
 }
 
@@ -532,7 +517,7 @@ async function assertBuiltinAuthorizationServer() {
     // RFC 8252 section 7.3: the loopback port may differ from the registered one.
     b: await connectOAuth(client, aliasResource("team-b"), { method: "sso", teamID: secondTeam.id }, loopbackRedirect(50999)),
     c: await connectOAuth(client, aliasResource("team-c"), teamKeyApproval(keys.c, thirdTeam.id)),
-    ssoA: await connectOAuth(client, teamResource(seedTeamID), { method: "sso", teamID: seedTeamID }),
+    ssoA: await connectOAuth(client, `${mcpPublicBaseURL}/mcp`, { method: "sso", teamID: seedTeamID }),
     aRead: await connectOAuth(client, aliasResource("team-a-read"), teamKeyApproval(keys.aRead, seedTeamID)),
   };
   const tokens = Object.values(connections).flatMap(({ access, refresh }) => [access, refresh]);
@@ -540,6 +525,9 @@ async function assertBuiltinAuthorizationServer() {
   assert(await ssoPortalTeam() === portalTeam, "OAuth consent changed the active /ui portal team");
   for (const connection of Object.values(connections)) await assertOAuthMCP(connection);
 
+  await assertRetiredGrantLogs(client, keys.a);
+  await assertRootConnections(client);
+  await assertBackgroundGroupRemoval(client);
   await assertConsentRejections(client, keys.a);
   await assertResourceReplayDenied(connections);
   await assertOAuthPrivateMemory(connections, keys);
@@ -552,6 +540,128 @@ async function assertBuiltinAuthorizationServer() {
   await assertSSOEntitlementRevocation(client, connections);
   await assertOperatorControls(connections.a, grants.a, keys.a);
   assert(await ssoPortalTeam() === portalTeam, "built-in OAuth activity changed the active /ui portal team");
+}
+
+async function assertRetiredGrantLogs(client, key) {
+  const connection = await connectOAuth(client, aliasResource("cutover-diagnostic"), teamKeyApproval(key, seedTeamID));
+  const grantID = connectionGrantID(connection);
+  const retired = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+    UPDATE oauth_grants SET revoked_at=now(), revoked_reason='public_base_url_cutover' WHERE id=${sqlLiteral(grantID)}::uuid;
+    UPDATE oauth_access_tokens SET revoked_at=now() WHERE grant_id=${sqlLiteral(grantID)}::uuid;
+    UPDATE oauth_refresh_tokens SET revoked_at=now() WHERE grant_id=${sqlLiteral(grantID)}::uuid; COMMIT;`);
+  assert(retired.status === 0, "could not retire the diagnostic grant family");
+  const fields = { grant_id: grantID, team_id: seedTeamID, revocation_reason: "public_base_url_cutover" };
+  const bearer = await expectOAuthDenied(connection.access, connection.path, 401, "AUTH_INVALID", "cutover-retired bearer", "grant_revoked");
+  expectOAuthLog(bearer, "mcp_oauth_auth", "grant_revoked", "cutover-retired bearer identity", "WARN", fields);
+  const refresh = await refreshRequest(client, connection.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "cutover-retired refresh");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "cutover-retired refresh identity", "WARN", fields);
+}
+
+function connectionGrantID(connection) {
+  const result = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+    SELECT grant_id FROM oauth_access_tokens WHERE token_hash=${sqlLiteral(sha256(connection.access))}; COMMIT;`);
+  assert(result.status === 0, "could not read fixture grant identity");
+  const id = result.stdout.split("\n").find((line) => /^[0-9a-f-]{36}$/i.test(line));
+  assertUUID(id, "fixture grant identity");
+  return id;
+}
+
+async function assertRetiredMCPRoutes() {
+  for (const path of [`/teams/${seedTeamID}/mcp`, `/.well-known/oauth-protected-resource/teams/${seedTeamID}/mcp`]) {
+    for (const method of (path.startsWith("/.well-known/") ? ["GET", "OPTIONS"] : ["GET", "POST", "OPTIONS"])) {
+      for (const headers of [{}, { Authorization: `Bearer ${apiKey}` }]) {
+        const response = await httpRaw(path, { method, headers });
+        assertNotFound(response, `${method} retired team resource`);
+        assert(!response.headers.has("www-authenticate") && !response.headers.has("location"), "retired resource advertised authentication or redirected");
+      }
+    }
+  }
+}
+
+async function assertRootConnections(client) {
+  const resource = `${mcpPublicBaseURL}/mcp`;
+  const first = await connectOAuth(client, resource, { method: "sso", teamID: seedTeamID });
+  const second = await connectOAuth(client, resource, { method: "sso", teamID: secondTeam.id });
+  assert(first.access !== second.access && first.refresh !== second.refresh, "separate approvals shared a token");
+  const evidence = [];
+  for (const [connection, label] of [[first, "root Support"], [second, "root Engineering"]]) {
+    await assertOAuthMCP(connection, label);
+    const written = await mcpRPC(connection.access, "/mcp", "tools/call", { name: "remember", arguments: oauthRememberInput(label, "private") });
+    const id = written.payload.result?.structuredContent?.evidence?.find((item) => item.disposition === "stored")?.evidence_id;
+    assertUUID(id, `${label} evidence`);
+    evidence.push(id);
+    const own = await mcpRPC(connection.access, "/mcp", "tools/call", { name: "trace_memory", arguments: { evidence_id: id } });
+    assert(own.status === 200 && own.payload.result?.isError !== true && own.payload.result?.structuredContent?.evidence?.evidence_id === id, `${label} could not read its own evidence`);
+  }
+  for (const [connection, foreignID] of [[first, evidence[1]], [second, evidence[0]]]) {
+    const denied = await mcpRPC(connection.access, "/mcp", "tools/call", { name: "trace_memory", arguments: { evidence_id: foreignID } });
+    assert(denied.payload.result?.isError === true && denied.payload.result?.structuredContent?.reason_code === "reference_not_found", "one root connection read the other team's private evidence");
+  }
+  const revoked = await httpRaw("/oauth/revoke", { method: "POST", form: { token: first.refresh, token_type_hint: "refresh_token", client_id: client.client_id } });
+  assert(revoked.status === 200, "root connection revocation failed");
+  await expectOAuthDenied(first.access, "/mcp", 401, "AUTH_INVALID", "revoked root connection", "grant_revoked");
+  await assertOAuthMCP(second, "second root connection after first revoked");
+  const refreshed = issuedTokenPair(await refreshRequest(client, second.refresh), "remaining root connection refresh");
+  await assertOAuthMCP({ ...second, access: refreshed.access });
+  const cleanup = await httpRaw("/oauth/revoke", { method: "POST", form: { token: refreshed.refresh, token_type_hint: "refresh_token", client_id: client.client_id } });
+  assert(cleanup.status === 200, "second root connection cleanup failed");
+}
+
+async function assertBackgroundGroupRemoval(client) {
+  const session = randomSecret();
+  issuedTokens.push(session);
+  const membership = memberships.find((item) => item.identity === identities.generic && item.teamID === seedTeamID);
+  const seeded = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+    INSERT INTO sso_sessions (session_hash, identity_id, provider_id, membership_id, team_id, csrf_hash, expires_at, created_at, last_seen_at)
+    VALUES (${sqlLiteral(sha256(session))}, ${sqlLiteral(identities.generic.id)}::uuid, ${sqlLiteral(providers.generic.id)}::uuid,
+      ${sqlLiteral(membership.id)}::uuid, ${sqlLiteral(seedTeamID)}::uuid, ${sqlLiteral(sha256(ssoCSRFToken))}, now()+interval '1 hour', now(), now()); COMMIT;`);
+  assert(seeded.status === 0, "could not seed group-refresh SSO session");
+  const expire = () => {
+    const result = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
+      UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE provider_id=${sqlLiteral(providers.generic.id)}::uuid AND subject=${sqlLiteral(identities.generic.subject)}; COMMIT;`);
+    assert(result.status === 0, "could not expire group lookup cache");
+  };
+  const connect = async (teamID) => {
+    const flow = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
+    flow.cookie = flow.cookie.replace(ssoSessionToken, session);
+    const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
+    assert(approved.status === 200, "group-refresh SSO approval failed");
+    const tokens = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, approved.payload.data.redirect_url)), "group-refresh connection");
+    return { ...tokens, path: "/mcp" };
+  };
+  await setMockState("generic", { groups: ["generic-team", "generic-team-b"], groups_outage: false });
+  expire();
+  const first = await connect(seedTeamID);
+  let second = await connect(secondTeam.id);
+  const firstFields = { team_id: seedTeamID, grant_id: connectionGrantID(first) };
+  const secondFields = { team_id: secondTeam.id, grant_id: connectionGrantID(second) };
+  try {
+    await setMockState("generic", { groups: ["generic-team-b"] });
+    expire();
+    const firstDenied = await expectOAuthDenied(first.access, "/mcp", 403, "FORBIDDEN", "removed team triggers background lookup first", "sso_entitlement_lost");
+    expectOAuthLog(firstDenied, "mcp_oauth_auth", "sso_entitlement_lost", "removed team identity", "WARN", firstFields);
+    const deniedRefresh = await refreshRequest(client, first.refresh);
+    assertOAuthError(deniedRefresh, 400, "invalid_grant", "removed team refresh");
+    expectOAuthLog(deniedRefresh, "oauth_token_refresh", "sso_entitlement_lost", "removed team refresh", "WARN", firstFields);
+    await assertOAuthMCP(second, "other team after group refresh");
+    const secondRefreshed = await refreshRequest(client, second.refresh);
+    second = { ...second, ...issuedTokenPair(secondRefreshed, "other team refresh") };
+    expectOAuthLog(secondRefreshed, "oauth_token_refresh", null, "surviving team refresh identity", "INFO", secondFields);
+    await setMockState("generic", { groups_outage: true });
+    expire();
+    await expectOAuthDenied(second.access, "/mcp", 503, "SERVICE_UNAVAILABLE", "background provider outage", "sso_entitlement_refresh_failed");
+    await setMockState("generic", { groups: ["unmapped"], groups_outage: false });
+    expire();
+    await expectOAuthDenied(second.access, "/mcp", 403, "FORBIDDEN", "all teams removed", "sso_entitlement_lost");
+  } finally {
+    await setMockState("generic", { groups: ["generic-team"], groups_outage: false });
+    expire();
+    for (const connection of [first, second]) {
+      const response = await httpRaw("/oauth/revoke", { method: "POST", form: { token: connection.refresh, token_type_hint: "refresh_token", client_id: client.client_id } });
+      assert(response.status === 200, "background lookup grant cleanup failed");
+    }
+  }
 }
 
 async function assertBuiltinDiscovery() {
@@ -576,7 +686,7 @@ async function assertBuiltinDiscovery() {
   });
   // The configured base URL has no path, so the path-inserted form accepts no suffix.
   assertNotFound(await httpRaw("/.well-known/oauth-authorization-server/mcp"), "RFC 8414 metadata with a non-base-path suffix");
-  for (const path of ["/mcp", `/teams/${secondTeam.id}/mcp`, "/mcp/c/team-a"]) {
+  for (const path of ["/mcp", "/mcp/c/team-a"]) {
     const document = await httpRaw(`/.well-known/oauth-protected-resource${path}`);
     assert(document.status === 200 && document.headers.get("cache-control") === "no-store" && document.headers.get("access-control-allow-origin") === "*", `${path} RFC 9728 metadata returned HTTP ${document.status}`);
     deepStrictEqual(document.payload, {
@@ -618,10 +728,10 @@ async function assertCorruptExternalProviderFailsClosed() {
 
 async function assertUnservableBasePathRejected() {
   // A path segment the consent cookie and portal route cannot carry is rejected before storage.
-  const rejected = await controlRaw("/config/sso", { method: "PATCH", body: { items: [{ key: "MCP_PUBLIC_BASE_URL", value: `${mcpPublicBaseURL}/tenant:one` }] } });
-  assert(rejected.status === 422 && apiError(rejected).code === "VALIDATION_ERROR", `MCP_PUBLIC_BASE_URL with a ':' segment returned HTTP ${rejected.status}`);
-  const stored = postgresCommand("BEGIN; SET LOCAL app.tx_mode = 'system'; SELECT value FROM app_config WHERE key = 'MCP_PUBLIC_BASE_URL'; ROLLBACK;");
-  assert(stored.status === 0 && stored.stdout.split("\n").includes(mcpPublicBaseURL), "a rejected MCP_PUBLIC_BASE_URL changed the stored value");
+  const rejected = await controlRaw("/config/sso", { method: "PATCH", body: { items: [{ key: "PUBLIC_BASE_URL", value: `${mcpPublicBaseURL}/tenant:one` }] } });
+  assert(rejected.status === 422 && apiError(rejected).code === "VALIDATION_ERROR", `PUBLIC_BASE_URL with a ':' segment returned HTTP ${rejected.status}`);
+  const stored = postgresCommand("BEGIN; SET LOCAL app.tx_mode = 'system'; SELECT value FROM app_config WHERE key = 'PUBLIC_BASE_URL'; ROLLBACK;");
+  assert(stored.status === 0 && stored.stdout.split("\n").includes(mcpPublicBaseURL), "a rejected PUBLIC_BASE_URL changed the stored value");
   assert((await httpRaw("/.well-known/oauth-authorization-server")).status === 200, "built-in metadata did not survive a rejected base URL");
 }
 
@@ -708,19 +818,7 @@ async function assertAuthorizeRejections(client) {
 }
 
 async function assertConsentRejections(client, keyA) {
-  const mismatch = await startConsent(client, teamResource(secondTeam.id));
-  const mismatchPreview = await consentRequest("POST", mismatch, "/preview-key", { team_key: keyA.apiKey });
-  assertUniformDenial(mismatchPreview, "team key on another locked team");
-  expectOAuthLog(mismatchPreview, "oauth_consent_auth", "team_mismatch", "team key on another locked team");
-  const mismatchApprove = await consentRequest("POST", mismatch, "/approve", { method: "team_key", team_key: keyA.apiKey });
-  assertUniformDenial(mismatchApprove, "approval for another locked team");
-  expectOAuthLog(mismatchApprove, "oauth_consent_auth", "team_mismatch", "approval for another locked team");
-
-  // An unknown locked team is indistinguishable from a team the key cannot use.
-  const unknown = await startConsent(client, teamResource(randomUUID()));
-  const unknownPreview = await consentRequest("POST", unknown, "/preview-key", { team_key: keyA.apiKey });
-  assertUniformDenial(unknownPreview, "team key on an unknown locked team");
-  expectOAuthLog(unknownPreview, "oauth_consent_auth", "team_mismatch", "team key on an unknown locked team");
+  const unknown = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
   const denied = await consentRequest("POST", unknown, "/deny");
   assert(denied.status === 200, `consent deny returned HTTP ${denied.status}`);
   const deniedURL = new URL(denied.payload.data?.redirect_url ?? "about:blank");
@@ -732,14 +830,13 @@ async function assertConsentRejections(client, keyA) {
   // Deny deletes the pending request, so its hash no longer resolves.
   expectOAuthLog(consumed, "oauth_consent_auth", "request_unknown", "denied authorization request reuse");
 
-  const notEntitled = await startConsent(client, teamResource(thirdTeam.id));
+  const notEntitled = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
   const anonymous = await consentRequest("GET", notEntitled, "/sso", undefined, { Cookie: `dense_mem_oauth_browser=${notEntitled.browser}` });
   assert(anonymous.status === 401 && apiError(anonymous).code === "AUTH_MISSING", "SSO consent options did not require an SSO session");
   expectOAuthLog(anonymous, "oauth_consent_auth", "sso_session_invalid", "SSO consent options without an SSO session");
-  // A locked team the SSO identity cannot use receives the uniform denial, not a team list.
   const options = await consentRequest("GET", notEntitled, "/sso");
-  assertUniformDenial(options, "SSO consent options for a non-entitled locked team");
-  expectOAuthLog(options, "oauth_consent_auth", "team_not_entitled", "SSO consent options for a non-entitled locked team");
+  assert(options.status === 200 && options.payload.data.teams.length === 2
+    && !options.payload.data.teams.some((team) => team.team_id === thirdTeam.id), "consent offered an unentitled team");
   const invalidKey = `dm_${randomSecret()}`;
   issuedTokens.push(invalidKey);
   const invalid = await consentRequest("POST", notEntitled, "/preview-key", { team_key: invalidKey });
@@ -757,8 +854,8 @@ async function assertConsentRejections(client, keyA) {
   assert(foreignBrowser.status === 400 && apiError(foreignBrowser).code === "VALIDATION_ERROR", "consent request was usable without its browser binding");
   expectOAuthLog(foreignBrowser, "oauth_consent_auth", "request_expired", "consent request without its browser binding");
   const ssoDenied = await consentRequest("POST", notEntitled, "/approve", { method: "sso", team_id: thirdTeam.id }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
-  assertUniformDenial(ssoDenied, "SSO approval for a non-entitled locked team");
-  expectOAuthLog(ssoDenied, "oauth_consent_auth", "team_not_entitled", "SSO approval for a non-entitled locked team");
+  assertUniformDenial(ssoDenied, "SSO approval for a non-entitled team");
+  expectOAuthLog(ssoDenied, "oauth_consent_auth", "team_not_entitled", "SSO approval for a non-entitled team");
 }
 
 async function assertResourceReplayDenied({ a, b, ssoA }) {
@@ -766,10 +863,10 @@ async function assertResourceReplayDenied({ a, b, ssoA }) {
     [a.access, "/mcp/c/other", "alias token on another alias"],
     [a.access, "/mcp", "alias token on the default resource"],
     [b.access, "/mcp/c/team-a", "SSO alias token on another connection"],
-    [ssoA.access, "/mcp", "team token on the default resource"],
+    [ssoA.access, "/mcp/c/team-a", "default token on an alias"],
   ]) await expectOAuthDenied(token, path, 401, "AUTH_INVALID", label, "resource_mismatch");
-  for (const [token, label] of [[a.access, "alias token"], [ssoA.access, "team token"]]) {
-    await expectOAuthDenied(token, `/teams/${secondTeam.id}/mcp`, 403, "FORBIDDEN", `${label} on another team`, "team_path_mismatch");
+  for (const token of [a.access, ssoA.access]) {
+    assertNotFound(await httpRaw(`/teams/${secondTeam.id}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }), "retired authenticated team endpoint");
   }
 }
 
@@ -966,7 +1063,7 @@ async function startConsent(client, resource, redirectURI = loopbackRedirect(476
   const data = view.payload.data;
   const shape = resourceShape(resource);
   assert(data?.request_id === requestID && data.resource === resource && data.resource_kind === shape.kind, "consent view did not describe the requested resource");
-  assert((data.connection_alias ?? null) === shape.alias && (data.locked_team_id ?? null) === shape.team, "consent view lost its alias or locked team");
+  assert((data.connection_alias ?? null) === shape.alias && !("locked_team_id" in data), "consent view lost its alias or advertised a locked team");
   assert(data.client?.client_id === client.client_id && data.client.registration_kind === "dcr" && data.client.redirect_uri === redirectURI, "consent view did not bind the verified client and runtime redirect_uri");
   assert(data.sso_providers?.some((provider) => provider.id === providers.entra.id), "consent view omitted the enabled SSO provider");
   assert(typeof data.csrf_token === "string" && data.csrf_token.length >= 32, "consent view omitted its CSRF token");
@@ -994,7 +1091,7 @@ async function approveWithSSO(flow, { teamID }) {
   const options = await consentRequest("GET", flow, "/sso");
   assert(options.status === 200 && options.payload.data?.provider_id === providers.entra.id, `SSO consent options returned HTTP ${options.status}`);
   const teams = options.payload.data.teams ?? [];
-  const expected = resourceShape(flow.resource).team ? [teamID] : [seedTeamID, secondTeam.id];
+  const expected = [seedTeamID, secondTeam.id];
   assert(JSON.stringify(teams.map((team) => team.team_id).sort()) === JSON.stringify(expected.sort()), "SSO consent did not list exactly the entitled teams");
   for (const team of teams) {
     assert(team.team_shared_access === (team.team_id === seedTeamID ? "read" : "write"), "SSO consent misdescribed team-shared access");
@@ -1048,6 +1145,7 @@ async function expectOAuthDenied(token, path, status, code, label, reason) {
   assert(response.status === status && response.payload.code === code, `${label} returned HTTP ${response.status} ${String(response.payload.code)}; expected ${status} ${code}`);
   assert(!JSON.stringify(response.payload).includes(token), `${label} reflected bearer material`);
   expectOAuthLog(response, "mcp_oauth_auth", reason, label);
+  return response;
 }
 
 // reason null accepts any reason_code; success records carry none.
@@ -1078,8 +1176,8 @@ function assertReplayAudited(response, reason) {
   assert(result.status === 0 && result.stdout.trim() === "1", `${reason} did not write exactly one correlated security audit row`);
 }
 
-async function setMCPPublicBaseURL(value) {
-  await controlJSON("/config/sso", { method: "PATCH", body: { items: [{ key: "MCP_PUBLIC_BASE_URL", value }] } });
+async function setPublicBaseURL(value) {
+  await controlJSON("/config/sso", { method: "PATCH", body: { items: [{ key: "PUBLIC_BASE_URL", value }] } });
 }
 
 async function consentRequest(method, flow, suffix, body, headers = {}) {
@@ -1214,8 +1312,7 @@ function oauthRememberInput(label, targetSpace) {
 function resourceShape(resource) {
   const path = new URL(resource).pathname;
   const alias = path.match(/^\/mcp\/c\/([^/]+)$/)?.[1] ?? null;
-  const team = path.match(/^\/teams\/([^/]+)\/mcp$/)?.[1] ?? null;
-  return { kind: alias ? "alias" : team ? "team" : "default", alias, team };
+  return { kind: alias ? "alias" : "default", alias };
 }
 
 function teamKeyApproval(key, teamID) {
@@ -1224,10 +1321,6 @@ function teamKeyApproval(key, teamID) {
 
 function aliasResource(alias) {
   return `${mcpPublicBaseURL}/mcp/c/${alias}`;
-}
-
-function teamResource(teamID) {
-  return `${mcpPublicBaseURL}/teams/${teamID}/mcp`;
 }
 
 function loopbackRedirect(port, path = "/callback") {
@@ -1518,6 +1611,7 @@ async function expectMCPError(token, path, status, code, label = path) {
   assert(response.status === status, `${label} returned HTTP ${response.status}; expected ${status}`);
   assert(response.payload.code === code, `${label} returned bounded code ${String(response.payload.code)}; expected ${code}`);
   assert(!JSON.stringify(response.payload).includes(token), `${label} reflected bearer material`);
+  return response;
 }
 
 function assertMCPTools(response, { present = [], absent = [] }) {

@@ -50,6 +50,13 @@
       "run": "^TestDecisionSettingsControlAuthorizationAndStrictPatch$",
       "phase": "precheck",
       "source": "internal/settings/decisions_postgres_integration_test.go"
+    },
+    {
+      "id": "settings/TestPublicBaseURLCutoverControlAndDestinationGuard",
+      "package": "./internal/settings",
+      "run": "^TestPublicBaseURLCutoverControlAndDestinationGuard$",
+      "phase": "precheck",
+      "source": "internal/settings/public_base_url_integration_test.go"
     }
   ]
 }

@@ -651,7 +651,7 @@ describe("App", () => {
         expect.stringContaining("/config/sso"),
         expect.objectContaining({
           method: "PATCH",
-          body: expect.stringContaining(`"SSO_PUBLIC_BASE_URL"`),
+          body: expect.stringContaining(`"PUBLIC_BASE_URL"`),
         }),
       );
     });
