@@ -130,7 +130,7 @@ PR previews stay in `ghcr.io/markhuangai/dense-mem-preview`. Candidate layouts a
 same-run Actions artifacts accessible to repository readers. See the
 [workflow guide](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#approved-pr-validation-queues)
 for queue capacity, recovery, publication and cleanup rules. This describes the
-[application change](https://github.com/markhuangai/dense-mem/tree/2b53a23f385846eb4fcf126a4b591d9df712ccaa).
+[application change](https://github.com/markhuangai/dense-mem/tree/70a4020403d98e40d82ef7da651df4dcfc69639e).
 Its PR checks prove source behavior. Merged workflow runs establish rollout.
 
 ## Data, Migrations, And Artifacts
