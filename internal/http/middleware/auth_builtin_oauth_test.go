@@ -70,7 +70,7 @@ func serveBuiltinOAuth(t *testing.T, opts AuthOptions, security SecurityBanServi
 	return rec
 }
 
-func TestBuiltinOAuthBearerAdmitsAliasTarget(t *testing.T) {
+func TestMCPConnectionCutoverBuiltinOAuthBearerAdmitsAliasTarget(t *testing.T) {
 	teamID := uuid.New()
 	grantID := uuid.New()
 	authenticator := &stubBuiltinOAuthAuthenticator{actor: builtinOAuthTeamKeyActor(teamID), grantID: grantID}
@@ -93,21 +93,12 @@ func TestBuiltinOAuthBearerAdmitsAliasTarget(t *testing.T) {
 	require.Empty(t, principal.KeyPrefix)
 }
 
-func TestBuiltinOAuthBearerTargetsAndTeamPathGuard(t *testing.T) {
+func TestMCPConnectionCutoverBuiltinOAuthBearerDefaultResource(t *testing.T) {
 	teamID := uuid.New()
 	authenticator := &stubBuiltinOAuthAuthenticator{actor: builtinOAuthTeamKeyActor(teamID), grantID: uuid.New()}
-	rec := serveBuiltinOAuth(t, AuthOptions{BuiltinOAuthAuthenticator: authenticator}, nil, "/teams/:teamId/mcp", "/teams/"+teamID.String()+"/mcp", "dmoa_access", nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, domain.OAuthResourceTeam, authenticator.target.Kind)
-	require.Equal(t, teamID, *authenticator.target.TeamID)
-
-	rec = serveBuiltinOAuth(t, AuthOptions{BuiltinOAuthAuthenticator: authenticator}, nil, "/mcp", "/mcp", "dmoa_access", nil)
+	rec := serveBuiltinOAuth(t, AuthOptions{BuiltinOAuthAuthenticator: authenticator}, nil, "/mcp", "/mcp", "dmoa_access", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}, authenticator.target)
-
-	other := uuid.New()
-	rec = serveBuiltinOAuth(t, AuthOptions{BuiltinOAuthAuthenticator: authenticator}, nil, "/teams/:teamId/mcp", "/teams/"+other.String()+"/mcp", "dmoa_access", nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 func TestBuiltinOAuthAliasIsValidatedBeforeAuthentication(t *testing.T) {

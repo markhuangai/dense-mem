@@ -102,12 +102,14 @@ curl -fsS http://127.0.0.1:8080/ready
 
 1. 使用 `CONTROL_PORTAL_TOKEN` 打开私有控制门户 `http://127.0.0.1:8090/`，
    创建团队，再创建该团队的第一个 credential。
-2. 打开用户门户 `http://127.0.0.1:8080/ui`。**Connect** 页面提供 MCP 连接信息；
-   本地 MCP endpoint 是 `http://127.0.0.1:8080/mcp`。
-3. 按照 [MCP Clients](https://markhuang.ai/docs/dense-mem/guides/mcp-clients)
-   配置宿主客户端，再尝试 Remember、Recall 和 Trace 流程。设置
-   `MCP_PUBLIC_BASE_URL` 后，Claude Desktop 等支持 OAuth 的宿主可通过浏览器登录，
-   无需保存密钥；每个团队可使用一个 `/mcp/c/<name>` 连接。
+2. 如果使用快速入门中指定的 v2.8.0，在本机客户端填写
+   `http://127.0.0.1:8080/mcp`，并使用团队 API 密钥作为 Bearer 凭据。
+
+如果部署的版本已将公开地址合并为一个配置项，请在 **Settings → SSO runtime** 中，
+将 **Public base URL** 设为客户端可以访问的地址。打开用户门户 `/ui`，
+在 **Connect** 中复制 `<base>/mcp`，粘贴到客户端。使用内置 OAuth 时，
+在浏览器中输入团队 API 密钥即可选定该团队，也可以通过公司 SSO 登录后选择一个团队。
+确认后，浏览器会返回客户端。[MCP 客户端指南](https://markhuang.ai/docs/dense-mem/guides/mcp-clients)
 
 控制监听端口应保持私有。配置的托管模型 provider 可能接收 Evidence 和查询；
 如需让这些流量留在自己的基础设施内，请使用自行托管的 provider。外部记忆自动化

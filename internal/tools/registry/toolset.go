@@ -31,10 +31,10 @@ var ErrToolUnavailable = errors.New("tool not available (dependency missing or n
 
 // BuildActive wires the PostgreSQL-authoritative production registry.
 func BuildActive(deps Dependencies) (Registry, error) {
-	r := New()
+	r := newRegistry()
 	tools := contractTools(deps)
 	for _, t := range tools {
-		if err := r.Register(t); err != nil {
+		if err := r.register(t); err != nil {
 			return nil, fmt.Errorf("registry: BuildActive: %w", err)
 		}
 	}

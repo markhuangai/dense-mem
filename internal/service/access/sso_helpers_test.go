@@ -101,7 +101,6 @@ func TestSSOProfileAndEntitlementHelpers(t *testing.T) {
 		{TeamID: otherTeamID, GroupID: "g3", Scopes: []string{CredentialScopeRead}, Role: CredentialRoleMember, Enabled: true},
 	}
 
-	assert.True(t, hasMappingForTeam(mappings, teamID))
 	entitlement, ok := mergedEntitlementForTeam(mappings, teamID)
 	require.True(t, ok)
 	assert.Equal(t, []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}, entitlement.Scopes)

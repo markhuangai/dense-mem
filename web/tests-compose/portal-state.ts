@@ -104,3 +104,59 @@ test("Control mapping saves stay clean for a non-first team while unsaved fields
     await control(request, `/sso/providers/${provider.id}`, undefined, "DELETE");
   }
 });
+
+test.describe("Team credential expiration in UTC", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+  for (const portal of ["Control", "Knowledge"] as const) {
+    test(`${portal} creates and lists optional UTC credential expiry`, async ({ page, request }) => {
+      const team = await control(request, "/teams", { name: `Expiry ${portal} ${randomUUID()}` });
+      try {
+        if (portal === "Control") {
+          await page.goto(`${controlURL}/?section=teams&team_id=${team.id}&team_tab=credentials`);
+          await page.getByLabel("Control token").fill(token);
+          await page.getByRole("button", { name: "Unlock" }).click();
+        } else {
+          const manager = await control(request, `/teams/${team.id}/credentials`, { name: "Expiry manager", scopes: ["read", "write"], role: "manager", rate_limit: 300 });
+          await page.goto(`${userURL}/ui/?section=team`);
+          await page.getByLabel("API key").fill(manager.api_key);
+          await page.getByRole("button", { name: "Sign in" }).click();
+        }
+        const expiry = page.getByLabel("Expiration (UTC, optional)");
+        const create = page.getByRole("button", { name: portal === "Control" ? "Create credential" : "Create member credential", exact: true });
+        await expect(expiry).toHaveValue("");
+        await expect(create).toBeEnabled();
+        await expiry.fill("2000-01-01T00:00");
+        await create.click();
+        await expect(page.getByRole("alert")).toContainText("Expiration must be in the future (UTC).");
+        await expect(expiry).toHaveValue("2000-01-01T00:00");
+        const name = page.getByLabel("Credential name", { exact: true });
+        await name.fill("Expiring credential");
+        await expiry.fill("2099-07-08T09:10");
+        const endpoint = portal === "Control" ? `/control/api/teams/${team.id}/credentials` : "/ui/api/team/credentials";
+        const submitted = page.waitForRequest((req) => new URL(req.url()).pathname === endpoint && req.method() === "POST");
+        await create.click();
+        expect((await submitted).postDataJSON().expires_at).toBe("2099-07-08T09:10:00.000Z");
+        await expect(expiry).toHaveValue("");
+        const credentialTable = page.getByRole("table").filter({ has: page.getByRole("columnheader", { name: "Expires (UTC)", exact: true }) });
+        await expect(credentialTable.getByRole("columnheader", { name: "Expires (UTC)", exact: true })).toBeVisible();
+        const expiryColumn = await credentialTable.getByRole("columnheader").allTextContents();
+        const column = expiryColumn.indexOf("Expires (UTC)");
+        expect(column).toBeGreaterThanOrEqual(0);
+        const expiringRow = credentialTable.getByRole("row").filter({ has: page.getByLabel("Credential name Expiring credential", { exact: true }) });
+        await expect(expiringRow.getByRole("cell").nth(column)).toHaveText("2099-07-08 09:10:00 UTC");
+        await expect(create).toBeEnabled();
+        await name.fill("Indefinite credential");
+        const blank = page.waitForRequest((req) => new URL(req.url()).pathname === endpoint && req.method() === "POST");
+        await create.click();
+        expect((await blank).postDataJSON()).not.toHaveProperty("expires_at");
+        const indefiniteRow = credentialTable.getByRole("row").filter({ has: page.getByLabel("Credential name Indefinite credential", { exact: true }) });
+        await expect(indefiniteRow.getByRole("cell").nth(column)).toHaveText("Never");
+        const listed = await control(request, `/teams/${team.id}/credentials`);
+        expect(listed.find((item: { name: string }) => item.name === "Expiring credential").expires_at).toBe("2099-07-08T09:10:00Z");
+        expect(listed.find((item: { name: string }) => item.name === "Indefinite credential").expires_at).toBeNull();
+      } finally {
+        await control(request, `/teams/${team.id}`, undefined, "DELETE");
+      }
+    });
+  }
+});

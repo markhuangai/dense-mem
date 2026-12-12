@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { proveComposeStopGrace } from "./compose_stop_grace.mjs";
+import { verifyProviderKeyFiles } from "./provider_key_files.mjs";
 
 proveComposeStopGrace();
 
@@ -28,6 +29,7 @@ if (inspect.status !== 0 || !inspect.stdout.includes("docker-entrypoint.sh")) {
 }
 
 proveMountedPostgresDSN(container.stdout.trim());
+const providerFiles = await verifyProviderKeyFiles(project, container.stdout.trim());
 
 console.log(JSON.stringify({
   status: "ok",
@@ -37,6 +39,7 @@ console.log(JSON.stringify({
   postgres_dsn_file_connected: true,
   postgres_dsn_file_missing_rejected: true,
   postgres_dsn_file_cleanup_complete: true,
+  ...providerFiles,
   example_stop_grace_verified: true,
 }, null, 2));
 

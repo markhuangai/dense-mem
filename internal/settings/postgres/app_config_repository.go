@@ -91,7 +91,8 @@ func (r *AppConfigRepositoryImpl) UpdateValues(ctx context.Context, values map[s
 	changed := false
 	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
 		var before map[string]domain.AppConfigEntry
-		if len(prepare) != 0 {
+		destination, updateBase := values[domain.AppConfigPublicBaseURL]
+		if len(prepare) != 0 || updateBase {
 			var locked string
 			if err := tx.Raw("SELECT value FROM app_config WHERE key = ? FOR UPDATE", domain.AppConfigUpdateTimeKey).Row().Scan(&locked); err != nil {
 				return fmt.Errorf("lock settings revision: %w", err)
@@ -100,6 +101,18 @@ func (r *AppConfigRepositoryImpl) UpdateValues(ctx context.Context, values map[s
 			before, err = listAppConfigEntries(tx)
 			if err != nil {
 				return err
+			}
+		}
+		if updateBase && destination != "" && before[domain.AppConfigPublicBaseURL].Value != destination {
+			live, err := postgres.PublicBaseURLHasLiveAuthorization(ctx, tx.Statement.ConnPool, destination)
+			if postgres.IsLockNotAvailable(err) {
+				return settingscontract.ErrPublicBaseURLAuthorizationBusy
+			}
+			if err != nil {
+				return fmt.Errorf("check destination OAuth authorizations: %w", err)
+			}
+			if live {
+				return settingscontract.ErrPublicBaseURLAuthorizationActive
 			}
 		}
 		for _, key := range keys {

@@ -26,11 +26,8 @@ import (
 // ProtocolVersion is the MCP protocol revision this server speaks.
 const ProtocolVersion = "2025-11-25"
 
-// ServerName and ServerVersion are surfaced in the initialize response.
-const (
-	ServerName    = "dense-mem"
-	ServerVersion = "0.1.0"
-)
+// ServerName is surfaced in MCP discovery.
+const ServerName = "dense-mem"
 
 // JSON-RPC 2.0 error codes used by the server.
 const (

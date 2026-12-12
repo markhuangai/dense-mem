@@ -346,9 +346,7 @@ type controlOAuthHandler struct {
 type controlOAuthStatusResponse struct {
 	AuthorityMode    string `json:"authority_mode"`
 	ReasonCode       string `json:"reason_code"`
-	MCPPublicBaseURL string `json:"mcp_public_base_url"`
-	SSOPublicBaseURL string `json:"sso_public_base_url"`
-	OriginsMatch     bool   `json:"origins_match"`
+	PublicBaseURL    string `json:"public_base_url"`
 	ActiveGrantCount int64  `json:"active_grant_count"`
 }
 
@@ -380,9 +378,7 @@ func (h *controlOAuthHandler) status(c *echo.Context) error {
 	return c.JSON(200, map[string]any{"data": controlOAuthStatusResponse{
 		AuthorityMode:    status.AuthorityMode,
 		ReasonCode:       status.ReasonCode,
-		MCPPublicBaseURL: status.MCPPublicBaseURL,
-		SSOPublicBaseURL: status.SSOPublicBaseURL,
-		OriginsMatch:     status.OriginsMatch,
+		PublicBaseURL:    status.PublicBaseURL,
 		ActiveGrantCount: status.ActiveGrantCount,
 	}})
 }

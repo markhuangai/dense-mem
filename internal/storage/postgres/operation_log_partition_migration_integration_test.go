@@ -20,7 +20,7 @@ func operationLogMigrationDB(t *testing.T) *sql.DB {
 func TestOperationLogPartitionMigrationFreshInstall(t *testing.T) {
 	db := operationLogMigrationDB(t)
 	ctx := t.Context()
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, OperationLogPartitionVersion))
 	var layout string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT pg_get_partkeydef('public.operation_logs'::regclass)").Scan(&layout))
 	require.Equal(t, `RANGE ("timestamp")`, layout)
