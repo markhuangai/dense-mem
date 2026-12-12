@@ -1,6 +1,56 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+
+for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+  for (const mode of ["inline", "file", "missing", "conflict"]) {
+    test(`${variant} deployment renders ${mode} provider credential sources`, () => {
+      const env = {
+        PATH: process.env.PATH,
+        POSTGRES_PASSWORD: "synthetic-database", CONTROL_PORTAL_TOKEN: "synthetic-control", AI_VERIFIER_MODEL: "fixture",
+      };
+      for (const field of ["AI_API_KEY", "AI_VERIFIER_API_KEY", "AI_DECISION_API_KEY"]) {
+        env[field] = ["inline", "conflict"].includes(mode) ? `synthetic-${field}` : "";
+        env[`${field}_FILE`] = ["file", "conflict"].includes(mode) ? `/run/secrets/${field}` : "";
+      }
+      const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f", `examples/docker-compose.${variant}.yml`, "config", "--format", "json"], { env, encoding: "utf8" });
+      assert.equal(result.status, 0, "Compose must defer credential source validation to the application");
+      const configured = JSON.parse(result.stdout).services[service].environment;
+      for (const field of ["AI_API_KEY", "AI_VERIFIER_API_KEY", "AI_DECISION_API_KEY"]) {
+        assert.equal(configured[field], env[field]);
+        assert.equal(configured[`${field}_FILE`], env[`${field}_FILE`]);
+      }
+    });
+  }
+}
+
+test("base deployment accepts an explicit operator secret override", () => {
+  const directory = mkdtempSync(join(tmpdir(), "dense-mem-secret-compose-"));
+  try {
+    const credential = join(directory, "credential");
+    const override = join(directory, "override.yml");
+    writeFileSync(credential, "synthetic-mounted-key\n", { mode: 0o444 });
+    const readme = readFileSync("examples/README.md", "utf8");
+    const snippet = /```yaml\n([\s\S]*?)\n```/.exec(readme)?.[1];
+    assert(snippet?.includes("file: ./private/model-api-key"), "documented provider secret override must exist");
+    const credentialRelativePath = relative(resolve("examples"), credential);
+    writeFileSync(override, snippet.replace("./private/model-api-key", JSON.stringify(credentialRelativePath)));
+    const env = { PATH: process.env.PATH, POSTGRES_PASSWORD: "synthetic-database", CONTROL_PORTAL_TOKEN: "synthetic-control", AI_VERIFIER_MODEL: "fixture" };
+    const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f", "examples/docker-compose.base.yml", "-f", override, "config", "--format", "json"], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, "explicit secret override must render");
+    const configured = JSON.parse(result.stdout);
+    assert.equal(configured.services.server.environment.AI_API_KEY, "");
+    assert.equal(configured.services.server.environment.AI_API_KEY_FILE, "/run/secrets/model_api_key");
+    assert(configured.services.server.secrets.some((secret) => secret.source === "model_api_key"));
+    assert.equal(configured.secrets.model_api_key.file, credential);
+    assert(!result.stdout.includes("synthetic-mounted-key"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
   test(`${variant} deployment forwards independent decision configuration`, () => {

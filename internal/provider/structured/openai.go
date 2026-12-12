@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ func decodeOpenAIVerifierAPIResponse(body io.Reader) (openAIVerifierAPIResponse,
 // OpenAI is the shared OpenAI-compatible structured transport.
 type OpenAI struct {
 	baseURL, apiKey, model, tokenizer string
+	headers                           map[string]string
 	httpClient                        *http.Client
 	sem                               modelprovider.ConcurrencyGate
 	metrics                           observability.DiscoverabilityMetrics
@@ -83,8 +85,18 @@ func NewOpenAIWithModel(cfg config.ConfigProvider, httpClient *http.Client, gate
 	if gate == nil {
 		gate = modelprovider.NewConcurrencyGate(config.AIVerifierMaxConcurrency(cfg))
 	}
+	var headers map[string]string
+	if configured, ok := cfg.(interface{ GetAIVerifierHeaders() map[string]string }); ok {
+		headers = maps.Clone(configured.GetAIVerifierHeaders())
+	}
+	if len(headers) > 0 {
+		privateClient := *client
+		privateClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &privateClient
+	}
 	model = strings.TrimSpace(model)
 	return &OpenAI{
+		headers:    headers,
 		baseURL:    cfg.GetAIVerifierAPIURL(),
 		apiKey:     cfg.GetAIVerifierAPIKey(),
 		model:      model,
@@ -167,6 +179,9 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+v.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
+	for name, value := range v.headers {
+		httpReq.Header.Set(name, value)
+	}
 	diagnostics.FailurePhase = "admission"
 	admissionStarted := time.Now()
 	admissionErr := modelprovider.NotifyAdmission(ctx)

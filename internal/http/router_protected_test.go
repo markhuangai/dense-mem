@@ -19,8 +19,8 @@ func TestRegisterProtectedRoutesWithHandlersRegistersConfiguredSurface(t *testin
 	required := []string{
 		"POST /mcp",
 		"GET /mcp",
-		"POST /teams/:teamId/mcp",
-		"GET /teams/:teamId/mcp",
+		"POST /mcp/c/:alias",
+		"GET /mcp/c/:alias",
 	}
 
 	for _, route := range required {
@@ -30,6 +30,8 @@ func TestRegisterProtectedRoutesWithHandlersRegistersConfiguredSurface(t *testin
 	}
 
 	removed := []string{
+		"POST /teams/:teamId/mcp",
+		"GET /teams/:teamId/mcp",
 		"GET /ui/api/team",
 		"PATCH /ui/api/team",
 		"GET /ui/api/team/audit-log",

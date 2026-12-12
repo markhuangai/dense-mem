@@ -235,6 +235,8 @@ func TestUserPortalSessionShowsOnlyAuthenticatedKey(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"config":{"dreaming":{"enabled":true},"retention":"standard"}`)
 	require.Contains(t, rec.Body.String(), `"credential":{"id":"`+authKey.ID.String()+`"`)
 	require.Contains(t, rec.Body.String(), `"membership"`)
+	require.Contains(t, rec.Body.String(), `"public_base_url":""`)
+	require.NotContains(t, rec.Body.String(), `"mcp_public_base_url"`)
 	require.NotContains(t, rec.Body.String(), otherKey.ID.String())
 	require.NotContains(t, rec.Body.String(), "Other")
 }
@@ -322,7 +324,7 @@ func TestUserPortalRotateRejectsEditableFields(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "does not accept editable fields")
 }
 
-func TestUserPortalCurrentSessionIncludesTrustedMCPBaseURL(t *testing.T) {
+func TestUserPortalCurrentSessionIncludesTrustedPublicBaseURL(t *testing.T) {
 	teamID := uuid.New()
 	keyID := uuid.New()
 	authKey, _ := userPortalTestKey(t, teamID, keyID, "Current profile", []string{"read"})
@@ -335,13 +337,13 @@ func TestUserPortalCurrentSessionIncludesTrustedMCPBaseURL(t *testing.T) {
 		}}},
 		credentials: &userPortalKeySvc{keys: []*domain.Credential{authKey}},
 		appConfig: &controlAppConfigSvc{ssoRuntime: accessservice.SSORuntimeConfig{
-			MCPPublicBaseURL: "https://memory.example.test/base",
+			PublicBaseURL: "https://memory.example.test/base",
 		}},
 	}
 
 	session, err := h.currentSession(userPortalEchoContext(t, http.MethodGet, "/ui/api/session", "", userPortalPrincipal(teamID, keyID, accessservice.CredentialRoleMember, []string{"read"}, "api_key")))
 	require.NoError(t, err)
-	require.Equal(t, "https://memory.example.test/base", session.MCPPublicBaseURL)
+	require.Equal(t, "https://memory.example.test/base", session.PublicBaseURL)
 
 	h.appConfig = &controlAppConfigSvc{ssoRuntimeErr: errors.New("load sso runtime config")}
 	_, err = h.currentSession(userPortalEchoContext(t, http.MethodGet, "/ui/api/session", "", userPortalPrincipal(teamID, keyID, accessservice.CredentialRoleMember, []string{"read"}, "api_key")))

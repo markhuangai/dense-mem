@@ -1,3 +1,4 @@
+import { credentialExpiryInput, formatCredentialExpiry } from "../credentialExpiry";
 import { useConfirmation } from "../ui/confirmation";
 import { useUnsavedChanges } from "../ui/navigation";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
@@ -233,6 +234,7 @@ function CredentialTable({
               <TableHead>Permission</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Created</TableHead>
+              <TableHead>Expires (UTC)</TableHead>
               <TableHead>Last used</TableHead>
               <TableHead className="actions-cell">Actions</TableHead>
             </TableRow>
@@ -344,6 +346,7 @@ function CredentialRow({
         </NativeSelect>
       </TableCell>
       <TableCell>{formatDate(credential.created_at)}</TableCell>
+      <TableCell>{formatCredentialExpiry(credential.expires_at)}</TableCell>
       <TableCell>{credential.last_used_at ? formatDate(credential.last_used_at) : "Never"}</TableCell>
       <TableCell className="actions-cell">
         <div className="table-actions">
@@ -390,10 +393,11 @@ function CredentialCreateForm({
   const [role, setRole] = useState<CredentialRole>(defaultRole);
   const [scopes, setScopes] = useState<string[]>(["read", "write"]);
   const [rateLimit, setRateLimit] = useState("120");
+  const [expiresAt, setExpiresAt] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useUnsavedChanges(name !== "default credential" || role !== defaultRole || rateLimit !== "120" || scopes.join(",") !== "read,write");
+  useUnsavedChanges(expiresAt !== "" || name !== "default credential" || role !== defaultRole || rateLimit !== "120" || scopes.join(",") !== "read,write");
 
   useEffect(() => {
     setRole(defaultRole);
@@ -417,13 +421,15 @@ function CredentialCreateForm({
     setBusy(true);
     setError("");
     try {
+      const expiry = credentialExpiryInput(expiresAt);
       const created = await api.createTeamCredential(team.id, {
         name: name.trim(),
         scopes: normalizeCredentialScopes(scopes, { forceWrite: role === "manager" }),
         role,
         rate_limit: parsedRateLimit,
+        ...(expiry ? { expires_at: expiry } : {}),
       });
-      setName("default credential"); setRole(defaultRole); setScopes(["read", "write"]); setRateLimit("120");
+      setName("default credential"); setRole(defaultRole); setScopes(["read", "write"]); setRateLimit("120"); setExpiresAt("");
       onCreated(created);
     } catch (err) {
       setError(readError(err));
@@ -459,6 +465,9 @@ function CredentialCreateForm({
       </FieldRow>
       <FieldRow label="Rate limit" htmlFor="rate-limit">
         <Input id="rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
+      </FieldRow>
+      <FieldRow label="Expiration (UTC, optional)" htmlFor="team-credential-expiry">
+        <Input id="team-credential-expiry" type="datetime-local" value={expiresAt} disabled={busy || disabled} onChange={(event) => setExpiresAt(event.target.value)} />
       </FieldRow>
       {error && <p className="field-error span" role="alert">{error}</p>}
       <Button variant="default" className="primary-button span" type="submit" disabled={busy || disabled}>

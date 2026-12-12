@@ -462,17 +462,21 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await page.getByRole("button", { name: new RegExp(escapeRegExp(seedTeamName)) }).click();
   await navigate(page, "Credentials");
   expect(new URL(page.url()).searchParams.get("team_id")).toBeTruthy();
-  const rename = page.getByLabel(`Credential name ${manager.credential.name}`, { exact: true });
-  await rename.fill("Keep unfinished Control rename");
-  if (test.info().project.name === "chromium") {
-    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
-    await filter.fill(`  ${manager.credential.name.toUpperCase()}  `);
-    await expect(rename).toBeVisible();
-    await expect(page.getByLabel(`Credential name ${member.credential.name}`, { exact: true })).toBeHidden();
+  const filter = page.getByRole("searchbox", { name: "Filter credential names" });
+  async function checkCredentialFilter(name: string, otherName: string, field: Locator) {
+    const draft = await field.inputValue();
+    await filter.fill(`  ${name.toUpperCase()}  `);
+    await expect(field).toBeVisible();
+    await expect(page.getByLabel(`Credential name ${otherName}`, { exact: true })).toBeHidden();
     await filter.fill("no matching credential inventory marker");
     await expect(page.getByText("No matching credentials", { exact: true })).toBeVisible();
     await filter.clear();
-    await expect(rename).toHaveValue("Keep unfinished Control rename");
+    await expect(field).toHaveValue(draft);
+  }
+  const rename = page.getByLabel(`Credential name ${manager.credential.name}`, { exact: true });
+  await rename.fill("Keep unfinished Control rename");
+  if (test.info().project.name === "chromium") {
+    await checkCredentialFilter(manager.credential.name, member.credential.name, rename);
   }
   const rotate = page.getByRole("button", { name: `Regenerate API key for credential ${member.credential.name}`, exact: true });
   await rotate.click();
@@ -484,7 +488,6 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await reloaded;
   await expect(rename).toHaveValue("Keep unfinished Control rename");
   if (test.info().project.name === "chromium") {
-    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
     await filter.fill("no matching credential inventory marker");
     await expect(page.getByLabel("Generated API key", { exact: true })).toBeVisible();
     await filter.clear();
@@ -523,14 +526,7 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   const memberName = page.getByLabel(`Credential name ${member.credential.name}`, { exact: true });
   await memberName.fill("Keep unfinished Knowledge rename");
   if (test.info().project.name === "chromium") {
-    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
-    await filter.fill(`  ${member.credential.name.toUpperCase()}  `);
-    await expect(memberName).toBeVisible();
-    await expect(page.getByLabel(`Credential name ${manager.credential.name}`, { exact: true })).toBeHidden();
-    await filter.fill("no matching credential inventory marker");
-    await expect(page.getByText("No matching credentials", { exact: true })).toBeVisible();
-    await filter.clear();
-    await expect(memberName).toHaveValue("Keep unfinished Knowledge rename");
+    await checkCredentialFilter(member.credential.name, manager.credential.name, memberName);
     await filter.fill(member.credential.name);
   }
   const refreshed = page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === "/ui/api/team/credentials");
@@ -538,7 +534,6 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await refreshed;
   await expect(memberName).toHaveValue("Keep unfinished Knowledge rename");
   if (test.info().project.name === "chromium") {
-    const filter = page.getByRole("searchbox", { name: "Filter credential names" });
     await expect(filter).toHaveValue(member.credential.name);
     await filter.clear();
   }
