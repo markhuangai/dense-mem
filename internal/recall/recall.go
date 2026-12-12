@@ -13,6 +13,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
 	"log/slog"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -115,6 +116,13 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 		if err = s.relatedTopics(ctx, req, result); err != nil {
 			return nil, err
 		}
+		if req.MetadataFilter != nil {
+			s.logTopics(ctx, slog.LevelDebug, "recall_metadata_selected", []observability.LogAttr{
+				observability.String("recall_id", result.RecallID),
+				{Key: "metadata_filter_count", Value: len(req.MetadataFilter)},
+				{Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)},
+			})
+		}
 		reconcileDecisionSelections(ctx, s.logger, result)
 		if s.expansionEnabled && req.Query != "" {
 			s.logTopics(ctx, slog.LevelDebug, "recall_expansion_selected", []observability.LogAttr{
@@ -206,6 +214,7 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		ValidAt:             req.ValidAt,
 		KnownAt:             req.KnownAt,
 		KnownEvidenceIDs:    req.KnownEvidenceIDs,
+		MetadataFilter:      req.MetadataFilter,
 		SpaceID:             branchID(branch),
 		SpaceKind:           spaceKind,
 	})
@@ -285,6 +294,7 @@ func (s *recallService) queryEmbedding(
 }
 
 func normalizeRecallRequest(req RecallRequest) RecallRequest {
+	req.MetadataFilter = maps.Clone(req.MetadataFilter)
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Limit <= 0 {
 		req.Limit = defaultRecallResultLimit
@@ -415,6 +425,9 @@ func recallResultEvidenceIDs(results []RecallResultItem) []string {
 }
 
 func validateRecallRequest(req RecallRequest) error {
+	if err := recallcontract.ValidateMetadataFilter(req.MetadataFilter); err != nil {
+		return err
+	}
 	if req.TopicIDs != nil {
 		if len(req.TopicIDs) < 1 || len(req.TopicIDs) > 10 {
 			return errors.New("topic_ids must contain between 1 and 10 unique UUIDs")

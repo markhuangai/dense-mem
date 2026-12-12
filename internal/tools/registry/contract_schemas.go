@@ -73,6 +73,9 @@ func recallMemoryInputSchema() map[string]any {
 		"topic_ids": topics, "topic_limit": map[string]any{"type": "integer", "minimum": 0, "maximum": 10, "default": 3},
 		"valid_at": nullableDateTime("Real-world Evidence time."), "known_at": nullableDateTime("System-knowledge Evidence time."),
 		"known_evidence_ids": stringArraySchema("Evidence UUID already seen.", 200, 128),
+		"metadata_filter": map[string]any{"type": "object", "minProperties": 1, "maxProperties": 50,
+			"additionalProperties": map[string]any{"type": "string"}, "x-max-bytes": 16384,
+			"description": "Literal top-level caller metadata string equalities, ANDed on one visible occurrence before ranking. Reserved: contract_authority, contract_source_group, supersedes_evidence_ids, conflict_resolution_deletion_only."},
 	})
 }
 

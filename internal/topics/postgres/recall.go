@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/lib/pq"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
 )
@@ -141,7 +142,7 @@ func (s *Store) ReadRecall(ctx context.Context, tx *gorm.DB, teamID string, inpu
 			return result, err
 		}
 	}
-	records, err := recallDiscoveryRecords(tx, fence, names, input.CandidateEvidenceIDs, input.Limit)
+	records, err := recallDiscoveryRecords(tx, fence, names, input.CandidateEvidenceIDs, input.Limit, input.MetadataFilter)
 	if err != nil {
 		return result, err
 	}
@@ -310,7 +311,19 @@ func recallRecords(tx *gorm.DB, fence scope, predicate string, args []any, limit
 	return result, rows.Err()
 }
 
-func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []string, limit int) ([]topic.Record, error) {
+func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []string, limit int, metadata map[string]string) ([]topic.Record, error) {
+	metadataSQL, metadataArgs := storagepostgres.RecallMetadataPredicate("metadata_fragment", metadata, nil)
+	assignmentFilter := ""
+	if metadataSQL != "" {
+		assignmentFilter = ` AND EXISTS (SELECT 1 FROM evidence_fragments AS metadata_fragment
+    WHERE metadata_fragment.team_id=head.team_id AND metadata_fragment.space_id=head.shared_space_id
+    AND metadata_fragment.space_generation=head.space_generation
+    AND metadata_fragment.fragment_id=(revision.body->'assignment'->'source'->>'id')::uuid` + metadataSQL + `)`
+	}
+	parameters := []any{fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(names), pq.Array(evidenceIDs), evidenceIDs != nil, topic.MaxPageSize + 1}
+	parameters = append(parameters, metadataArgs...)
+	parameters = append(parameters, limit+1, topic.MaxPageSize+1)
+
 	rows, err := tx.Raw(`WITH scope AS (
 		SELECT ?::uuid AS team_id,?::uuid AS shared_space_id,?::bigint AS space_generation,?::text[] AS names,?::text[] AS evidence_ids,?::boolean AS preload_groups
 	), definitions AS (
@@ -328,7 +341,7 @@ func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []strin
 			WHERE dependency.team_id=head.team_id AND dependency.shared_space_id=head.shared_space_id
 			AND dependency.space_generation=head.space_generation AND dependency.record_id=head.record_id
 			AND dependency.record_version=head.version
-			AND dependency.dependency_id=ANY(ARRAY(SELECT record_id FROM definitions)))
+			AND dependency.dependency_id=ANY(ARRAY(SELECT record_id FROM definitions)))`+assignmentFilter+`
 		ORDER BY head.record_id LIMIT ?
 	), selected_evidence AS (
 		SELECT unnest(evidence_ids) AS source_id FROM scope
@@ -348,7 +361,7 @@ func recallDiscoveryRecords(tx *gorm.DB, fence scope, names, evidenceIDs []strin
 		ORDER BY head.record_id LIMIT ?
 	), roots AS (
 		SELECT record_id,body FROM definitions UNION ALL SELECT record_id,body FROM assignments UNION ALL SELECT record_id,body FROM groups
-	) SELECT body FROM roots`, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(names), pq.Array(evidenceIDs), evidenceIDs != nil, topic.MaxPageSize+1, limit+1, topic.MaxPageSize+1).Rows()
+	) SELECT body FROM roots`, parameters...).Rows()
 	if err != nil {
 		return nil, err
 	}

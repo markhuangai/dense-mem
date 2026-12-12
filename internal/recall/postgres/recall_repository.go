@@ -171,7 +171,7 @@ func recallEvidenceSearchStateQuery(input RecallEvidenceInput, contract *ActiveS
         WHERE document.team_id=?::uuid AND document.source_kind='evidence' AND document.embedding_contract_id=?::uuid
           AND document.search_state='` + state + `'` + filter + `)`
 	}
-	parameters := make([]any, 0, 2*(len(args)+2))
+	var parameters []any
 	for range 2 {
 		parameters = append(parameters, input.TeamID, contract.EmbeddingContractID)
 		parameters = append(parameters, args...)
@@ -281,7 +281,7 @@ func searchRecallANNVector(
 	input RecallEvidenceInput,
 	contract *ActiveSearchContract,
 	limit int,
-) ([]SearchHit, error) {
+) (hits []SearchHit, err error) {
 	if len(input.QueryEmbedding) != contract.EmbeddingDimensions {
 		return nil, fmt.Errorf("%w: contract dimensions %d, query dimensions %d", ErrSearchContractMismatch, contract.EmbeddingDimensions, len(input.QueryEmbedding))
 	}
@@ -300,6 +300,21 @@ func searchRecallANNVector(
 	candidateLimit := recallANNCandidateLimit(contract, limit)
 	if err := setRecallANNQueryEFSearch(ctx, tx, contract, candidateLimit); err != nil {
 		return nil, err
+	}
+	if input.MetadataFilter != nil {
+		var previous string
+		if err := tx.WithContext(ctx).Raw("SELECT COALESCE(current_setting('hnsw.iterative_scan', true), 'off')").Scan(&previous).Error; err != nil {
+			return nil, err
+		}
+		if err := tx.WithContext(ctx).Exec("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)").Error; err != nil {
+			return nil, err
+		}
+		defer func() {
+			restoreErr := tx.WithContext(ctx).Exec("SELECT set_config('hnsw.iterative_scan', ?, true)", previous).Error
+			if err == nil && restoreErr != nil {
+				hits, err = nil, restoreErr
+			}
+		}()
 	}
 	filter, filterArgs := recallEvidenceEligibility(input, "source_fragment", true)
 	query := fmt.Sprintf(`
@@ -342,8 +357,19 @@ func searchRecallANNVector(
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanSearchHits(rows)
+	hits, err = scanSearchHits(rows)
+	closeErr := rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	// Bounded iterative scans can still stop before sparse eligible rows; complete only an observed short shortlist.
+	if input.MetadataFilter != nil && len(hits) < limit {
+		return searchRecallExactVector(ctx, tx, input, contract, limit)
+	}
+	return hits, nil
 }
 
 func recallANNDistanceExpression(contract *ActiveSearchContract) (string, error) {
@@ -493,6 +519,9 @@ func recallEvidenceEligibility(input RecallEvidenceInput, alias string, excludeK
           ` + recallEvidenceHistoricalSourceVisibilitySQL(alias, "eligible_source") + `))
         AND (?::timestamptz IS NULL OR ` + alias + `.created_at<=?::timestamptz)`
 	args := []any{input.KnownAt, input.KnownAt, input.KnownAt, input.KnownAt, input.KnownAt, input.KnownAt, input.KnownAt}
+	metadataSQL, metadataArgs := storagepostgres.RecallMetadataPredicate(alias, input.MetadataFilter, input.KnownAt)
+	filter += metadataSQL
+	args = append(args, metadataArgs...)
 	if input.TopicIDs != nil {
 		if input.TopicEvidenceIDs == nil {
 			filter += " AND FALSE"

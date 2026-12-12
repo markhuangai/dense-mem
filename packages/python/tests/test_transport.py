@@ -508,6 +508,53 @@ async def test_cloudflare_access_redirect_does_not_reach_second_origin(
     assert other_state["headers"] == []
 
 
+@pytest.mark.parametrize("depth", [10, 600])
+@pytest.mark.parametrize("container", ["dict", "list"])
+async def test_cloudflare_access_deep_http_errors_remain_typed_and_redacted(
+    wire_server, depth, container
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    credentials = ("edge-id-one", "edge-secret-one", "densemem-bearer")
+    nested = {"echo": " ".join(credentials), "safe": "retain this diagnostic"}
+    for _ in range(depth):
+        nested = {"nested": nested} if container == "dict" else [nested]
+    state.update(status=403, http_error={
+        "message": "Denied", "correlation_id": "deep-denial", "details": nested,
+    })
+    with pytest.raises(DenseMemAuthenticationError) as raised:
+        await client.initialize()
+    error = raised.value
+    assert error.status_code == 403
+    assert error.correlation_id == "deep-denial"
+    redacted = error.result["details"]
+    for _ in range(depth):
+        redacted = redacted["nested"] if container == "dict" else redacted[0]
+    assert redacted == {
+        "echo": "[REDACTED] [REDACTED] [REDACTED]", "safe": "retain this diagnostic",
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+async def test_cloudflare_access_http_error_has_no_credential_bearing_exception_context(
+    wire_server, status
+):
+    endpoint, state = wire_server
+    client = access_client(endpoint, state)
+    state.update(status=status, http_error={"message": "Denied"}, http_headers={
+        "Retry-After": "12", "X-Correlation-ID": "safe-denial",
+    })
+    error_class = DenseMemAuthenticationError if status in (401, 403) else DenseMemTransportError
+    with pytest.raises(error_class) as raised:
+        await client.initialize()
+    error = raised.value
+    assert error.status_code == status
+    assert error.correlation_id == "safe-denial"
+    assert error.retry_after_seconds == (12 if status in (429, 503) else None)
+    assert error.__context__ is None
+    assert error.__cause__ is None
+
+
 async def test_cloudflare_access_keeps_bearer_provider_rotation_separate(wire_server):
     endpoint, state = wire_server
     access_client(endpoint, state)
@@ -675,6 +722,25 @@ async def test_cloudflare_access_preserves_retry_hint_and_redacts_error_credenti
                for credential in credentials)
     assert not state["calls"]
     assert sum(request["method"] == "initialize" for _, request in state["requests"]) == 1
+
+
+async def test_recall_metadata_request_typing_and_wire_payload(wire_server):
+    from typing import get_type_hints
+
+    from densemem import RecallRequest
+
+    assert get_type_hints(RecallRequest)["metadata_filter"] == dict[str, str]
+    endpoint, state = wire_server
+    state["result"] = {"results": [], "related_topics": [], "topics_truncated": False}
+    request: RecallRequest = {
+        "query": "needle",
+        "metadata_filter": {"π.dot/[]": "  Café 🧭  ", "": ""},
+    }
+    original = copy.deepcopy(request)
+    client = DenseMemClient(endpoint, token="synthetic-token")
+    assert await client.recall_memory(request) == state["result"]
+    assert state["calls"] == [("recall_memory", original)]
+    assert request == original
 
 
 @pytest.mark.parametrize("status", [429, 503])

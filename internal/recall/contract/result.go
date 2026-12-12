@@ -79,6 +79,7 @@ type EvidenceHydration struct {
 }
 
 type RecallEvidenceInput struct {
+	MetadataFilter      map[string]string
 	ExpansionEnabled    bool
 	TopicIDs            []string
 	TopicEvidenceIDs    []string

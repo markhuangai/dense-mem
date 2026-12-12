@@ -85,7 +85,7 @@ func contractToolExamples() map[string]contractToolExample {
 			WhenToUse: "Find eligible Evidence and useful current related-topic hints.", Prerequisites: "Use a specific question or 1–10 current topic IDs returned by Recall.",
 			Request:    map[string]any{"query": "Where does Dense-Mem store durable knowledge?", "limit": 5, "topic_limit": 3},
 			Result:     "Results contain exact bounded Evidence contexts and alternate equivalent Evidence IDs. related_topics includes identity, name, description, eligible Evidence count and rank; topics_truncated is explicit.",
-			NextAction: "Follow a returned topic with topic_ids and known_evidence_ids to exclude seen Evidence. Topic filters select the direct union without descendants. Refresh unavailable topics and report optional degradations.",
+			NextAction: "Follow a returned topic with topic_ids and known_evidence_ids to exclude seen Evidence. Topic filters select the direct union without descendants. Use metadata_filter for literal top-level caller metadata string equalities on one visible occurrence before ranking. Refresh unavailable topics and report optional degradations.",
 		},
 		ToolListEvidence: {
 			WhenToUse:     "Browse current canonical Evidence in one authorized memory space.",

@@ -523,6 +523,24 @@ async def test_evidence_only_search_retains_provenance_order_and_empty_degradati
 
 
 @pytest.mark.parametrize("use_provider", [False, True])
+def test_cloudflare_access_rejects_plaintext_during_service_construction(use_provider):
+    access = CloudflareAccess(client_id="adk-edge-id", client_secret="adk-edge-secret")
+    users = []
+
+    async def provider(app_name, user_id):
+        users.append((app_name, user_id))
+        return "adk-user-token"
+
+    kwargs = ({"credential_provider": provider} if use_provider else
+              {"token": "adk-user-token", "bound_user_id": "alice"})
+    with pytest.raises(ValueError, match="Cloudflare Access requires HTTPS"):
+        adk.DenseMemMemoryService(
+            "http://memory.example.com/mcp", cloudflare_access=access, **kwargs
+        )
+    assert users == []
+
+
+@pytest.mark.parametrize("use_provider", [False, True])
 async def test_cloudflare_access_forwards_with_static_and_user_credentials(
     wire_server, use_provider
 ):
@@ -544,6 +562,7 @@ async def test_cloudflare_access_forwards_with_static_and_user_credentials(
     kwargs = ({"credential_provider": provider} if use_provider else
               {"token": "adk-user-token", "bound_user_id": "alice"})
     memory = adk.DenseMemMemoryService(endpoint, cloudflare_access=access, **kwargs)
+    assert users == []
     result = await memory.search_memory(app_name="app", user_id="alice", query="edge")
     assert result.custom_metadata == {"densemem": state["result"]}
     assert state["calls"][0][0] == "recall_memory"

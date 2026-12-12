@@ -236,6 +236,7 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 	knownAt := validAt.Add(time.Hour)
 	args := recallFeedbackToolArgs(map[string]any{
 		"query":              "PostgreSQL memory",
+		"metadata_filter":    map[string]any{"project.id": "  Café 🧭  "},
 		"known_evidence_ids": []any{"evidence-canonical"},
 		"topic_ids":          []any{"topic-canonical"},
 		"contract_version":   "should not persist",
@@ -244,6 +245,7 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 		"ignored":            "not persisted",
 	}, recallapp.RecallRequest{
 		Query:            "PostgreSQL memory",
+		MetadataFilter:   map[string]string{"project.id": "  Café 🧭  "},
 		Limit:            7,
 		ValidAt:          &validAt,
 		KnownAt:          &knownAt,
@@ -260,6 +262,8 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 		}
 	}
 	effective := args["effective"].(map[string]any)
+	require.Equal(t, map[string]any{"project.id": "  Café 🧭  "}, input["metadata_filter"])
+	require.Equal(t, map[string]string{"project.id": "  Café 🧭  "}, effective["metadata_filter"])
 	if effective["valid_at"] != validAt.Format(feedbackTimeFormat) ||
 		effective["known_at"] != knownAt.Format(feedbackTimeFormat) {
 		t.Fatalf("effective args = %#v", effective)

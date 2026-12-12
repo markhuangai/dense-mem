@@ -132,6 +132,20 @@ Inspect Evidence outcomes, search states, and explicit warnings. Recall preserve
 server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
 Trace takes an evidence_id.
 
+## Recall metadata equality
+
+Recall accepts an optional `metadata_filter: dict[str, str]`, for example
+`{"query": "deployment", "metadata_filter": {"project.id": "Atlas", "region": "east"}}`.
+All literal top-level keys and string values must match one visible occurrence
+before candidate limits; dots are ordinary characters. Case and whitespace stay
+exact. Missing, null and numeric values do not match strings. Supply 1–50 entries
+within 16,384 encoded JSON bytes. Internal keys `contract_authority`,
+`contract_source_group`, `supersedes_evidence_ids` and
+`conflict_resolution_deletion_only` are reserved. Query or Topic IDs remain
+required. This per-call field is supported by MCP and the typed Python request;
+the browser Recall query DTO does not accept it. Related Topic counts respect
+the filter; authorized conflict context remains complete.
+
 ## Retract incorrect Evidence
 
 ```python
@@ -371,8 +385,8 @@ or credential logging; caller-configured LangChain callbacks receive the normal
 queries and returned Documents.
 
 k defaults to 10 and accepts only integers from 1 through 50. recall_options
-accepts topic_ids, topic_limit, valid_at, known_at, and known_evidence_ids. Values pass to the server
-unchanged and are validated there. Query, limit, team and space overrides are
+accepts topic_ids, topic_limit, valid_at, known_at, known_evidence_ids, and
+metadata_filter. Values pass to the server unchanged and are validated there. Query, limit, team and space overrides are
 rejected; invocation-time recall overrides are unsupported. Options are copied
 for each call. Server validation and authorization remain authoritative.
 

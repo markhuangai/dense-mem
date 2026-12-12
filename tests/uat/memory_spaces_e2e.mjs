@@ -120,6 +120,7 @@ if (scenario === "credential_memory_binding") {
   const repeat = await mcpSuccess("recall_memory", { query: sharedNeedle, limit: 20 }, privateRead.apiKey);
   assert(JSON.stringify(privateRecall.results ?? []) === JSON.stringify(repeat.results ?? []), "space-aware recall was not deterministic");
   await verifyEvidenceInventory(sharedSubmission);
+  await verifyRecallMetadata(sharedWrite.apiKey, privateWrite.apiKey, privateRead.apiKey);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
 } else if (scenario === "memory_space_isolation") {
   const otherTeam = await createTeam("E2E isolated team");
@@ -141,6 +142,36 @@ if (scenario === "credential_memory_binding") {
 }
 
 console.log(JSON.stringify({ status: "ok", scenario, explicit_destinations: true, labels_and_isolation: true }, null, 2));
+
+async function verifyRecallMetadata(sharedKey, privateKey, readerKey) {
+  const text = "The metadatacompass label identifies the eastern archive.";
+  const metadata = { "π.dot/[]": "  Café 🧭  ", collection: "east" };
+  const input = rememberInput(text, "", "", "", "team_shared");
+  input.evidence[0].metadata = metadata;
+  input.evidence[0].force_insert = true;
+  const stored = await mcpSuccess("remember", input, sharedKey);
+  const id = stored.evidence[0].evidence_id;
+  const privateInput = rememberInput("A private metadatacompass label identifies a sealed archive.", "", "", "", "private");
+  privateInput.evidence[0].metadata = { ...metadata, collection: "sealed" };
+  const privateStored = await mcpSuccess("remember", privateInput, privateKey);
+  const privateID = privateStored.evidence[0].evidence_id;
+  const since = new Date().toISOString();
+  const matched = await mcpSuccess("recall_memory", { query: "metadatacompass", metadata_filter: metadata, limit: 1 }, readerKey);
+  assert(matched.results.length === 1 && matched.results[0].evidence_id === id, "literal metadata equality failed through authenticated MCP");
+  const empty = await mcpSuccess("recall_memory", { query: "metadatacompass", metadata_filter: { collection: "sealed" } }, readerKey);
+  assert(empty.results.length === 0 && !JSON.stringify(empty).includes(privateID), "metadata exposed another credential's private occurrence");
+  const wrongType = await mcpCall("recall_memory", { query: "metadatacompass", metadata_filter: { collection: 1 } }, readerKey);
+  assert(wrongType.result?.isError || wrongType.error, "non-string metadata equality was accepted");
+  const logs = spawnSync("docker", ["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), "logs", "--no-color", "--no-log-prefix", "--since", since, "server"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  assert(logs.status === 0, "metadata decision log capture failed");
+  for (const secret of [controlToken, sharedKey, privateKey, readerKey]) assert(!logs.stdout.includes(secret), "metadata decision logging exposed authentication");
+  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  for (const result of [matched, empty]) {
+    const decision = records.find((row) => row.msg === "recall_metadata_selected" && row.recall_id === result.recall_id);
+    assert(decision?.correlation_id && decision.metadata_filter_count > 0, "metadata outcome lacks structured correlated decision evidence");
+    assert(JSON.stringify(decision.evidence_ids) === JSON.stringify(result.results.map((item) => item.evidence_id)), "metadata decision differs from the final result");
+  }
+}
 
 async function verifyEvidenceInventory(sharedSubmission) {
   const catalog = await httpJSON(`${userURL}/mcp`, {

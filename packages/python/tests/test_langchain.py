@@ -155,6 +155,7 @@ async def test_evidence_only_native_async_auth_rotation_and_options_snapshot(wir
         "known_at": None,
         "valid_at": "2026-10-22T00:00:00Z",
         "known_evidence_ids": ["known"],
+        "metadata_filter": {"project.id": "  Café 🧭  "},
     }
     snapshot = copy.deepcopy(options)
     resolutions = []

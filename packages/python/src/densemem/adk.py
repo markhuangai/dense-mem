@@ -21,7 +21,7 @@ from google.adk.sessions import Session
 from google.genai import types
 from pydantic import Field
 
-from .client import CloudflareAccess, DenseMemClient
+from .client import CloudflareAccess, DenseMemClient, _cloudflare_access_uses_loopback_http
 from .errors import (
     DenseMemAuthenticationError,
     DenseMemCancelledError,
@@ -87,8 +87,10 @@ class DenseMemMemoryService(BaseMemoryService):
             raise ValueError("max_concurrency must be a positive integer")
         if max_concurrency <= 0:
             raise ValueError("max_concurrency must be a positive integer")
-        if cloudflare_access is not None and not isinstance(cloudflare_access, CloudflareAccess):
-            raise ValueError("cloudflare_access must be CloudflareAccess or None")
+        if cloudflare_access is not None:
+            if not isinstance(cloudflare_access, CloudflareAccess):
+                raise ValueError("cloudflare_access must be CloudflareAccess or None")
+            _cloudflare_access_uses_loopback_http(endpoint)
         self._cloudflare_access = cloudflare_access
         self._endpoint = endpoint
         self._timeout = timeout

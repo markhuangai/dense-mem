@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import traceback
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -109,17 +109,33 @@ def _redact_fields(value: Any, credentials: tuple[str, ...]) -> Any:
         return value
     if isinstance(value, str):
         return _redact_text(value, credentials)
-    if isinstance(value, dict):
-        # Preserve protocol names; omit tainted dynamic names to avoid redaction collisions.
-        return {
-            key: _redact_fields(item, credentials)
-            for key, item in value.items()
-            if key in _PROTOCOL_FIELD_NAMES
-            or not any(credential in key for credential in credentials)
-        }
-    if isinstance(value, list):
-        return [_redact_fields(item, credentials) for item in value]
-    return value
+    if not isinstance(value, (dict, list)):
+        return value
+    redacted: Any = {} if isinstance(value, dict) else []
+    pending = [(value, redacted)]
+    while pending:
+        source, target = pending.pop()
+        mapping = isinstance(source, dict)
+        entries: Iterable[tuple[Any, Any]] = (
+            source.items() if isinstance(source, dict) else enumerate(source)
+        )
+        for key, item in entries:
+            # Preserve protocol names; omit tainted dynamic names to avoid redaction collisions.
+            if mapping and key not in _PROTOCOL_FIELD_NAMES and any(
+                credential in key for credential in credentials
+            ):
+                continue
+            child: Any
+            if isinstance(item, (dict, list)):
+                child = {} if isinstance(item, dict) else []
+                pending.append((item, child))
+            else:
+                child = _redact_text(item, credentials) if isinstance(item, str) else item
+            if mapping:
+                target[key] = child
+            else:
+                target.append(child)
+    return redacted
 
 
 class _CredentialFilter(logging.Filter):
@@ -336,9 +352,10 @@ class DenseMemClient:
             error = _translate_error(exc, credentials, failure_credentials)
             if response_error is not None and error.result is None:
                 error = _translate_error(response_error, credentials, failure_credentials)
-            raise error from None
         finally:
             _operation_credentials.reset(credential_context)
+        # Raising outside the handler excludes credential-bearing requests from __context__.
+        raise error from None
 
     async def _credential(self) -> str:
         if self._token is not None:

@@ -1,12 +1,15 @@
 package recall
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
@@ -50,10 +53,19 @@ func TestEvidenceOnlyUnitRecallBindsActorAndProjectsDirectTopics(t *testing.T) {
 		result:   &recallcontract.RecallEvidenceResult{SearchState: "current", Results: []recallcontract.RecallEvidenceHit{{TeamID: team.String(), EvidenceID: evidence, Context: "exact Evidence", Source: "document:1", SourceType: "document"}}},
 	}, selection: recallcontract.RelatedTopicResult{Topics: []recallcontract.RelatedTopic{{TopicID: topic, Name: "Operations", Description: "Operating procedures", EligibleEvidenceCount: 8, Rank: 1}}, Truncated: true}}
 	provider := &recallProviderStub{available: true, model: "test-model", dims: 3, vector: []float32{1, 0, 0}}
-	svc := NewRecallService(RecallDependencies{Search: fixture, Provider: provider, TopicMaintenanceConfig: recallOntologyConfigStub{enabled: true}})
+	var logs bytes.Buffer
+	svc := NewRecallService(RecallDependencies{Search: fixture, Provider: provider, TopicMaintenanceConfig: recallOntologyConfigStub{enabled: true}, Logger: observability.NewConsoleWithProtector(slog.LevelDebug, nil, &logs)})
 	ctx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: team, OwnerID: owner, AllowedSpaces: []domain.MemorySpaceAccess{{ID: shared, Kind: domain.MemorySpaceTeamShared}}})
-	result, err := svc.Recall(ctx, RecallRequest{Query: " exact ", TopicIDs: []string{topic}})
+	result, err := svc.Recall(ctx, RecallRequest{Query: " exact ", TopicIDs: []string{topic}, MetadataFilter: map[string]string{"π.dot/[]": "  Café 🧭  "}})
 	require.NoError(t, err)
+	require.Equal(t, map[string]string{"π.dot/[]": "  Café 🧭  "}, fixture.input.MetadataFilter)
+	require.Equal(t, fixture.input.MetadataFilter, fixture.topicInput.MetadataFilter)
+	require.Contains(t, logs.String(), "recall_metadata_selected")
+	require.NotEmpty(t, result.RecallID)
+	require.Contains(t, logs.String(), result.RecallID)
+	require.Contains(t, logs.String(), evidence)
+	require.Contains(t, logs.String(), `"metadata_filter_count":1`)
+	require.Contains(t, logs.String(), `"evidence_ids":["`+evidence+`"]`)
 	require.Equal(t, team.String(), fixture.input.TeamID)
 	require.Equal(t, shared.String(), fixture.input.SpaceID)
 	require.Equal(t, []string{topic}, fixture.input.TopicIDs)
@@ -81,4 +93,19 @@ func TestEvidenceOnlyUnitRecallTopicFailureIsVisibleAndExplicitFiltersFail(t *te
 	result, err = svc.Recall(private, RecallRequest{TopicIDs: []string{uuid.NewString()}})
 	require.ErrorIs(t, err, ErrTopicUnavailable)
 	require.Nil(t, result)
+}
+
+func TestRecallMetadataRejectsBeforeDependenciesAndClonesInput(t *testing.T) {
+	svc := NewRecallService(RecallDependencies{})
+	for _, filter := range []map[string]string{{}, {"contract_authority": "primary"}, {"invalid": "\x00"}} {
+		_, err := svc.Recall(t.Context(), RecallRequest{Query: "needle", MetadataFilter: filter})
+		require.ErrorIs(t, err, recallcontract.ErrInvalidInput)
+	}
+	original := map[string]string{"key": " exact "}
+	normalized := normalizeRecallRequest(RecallRequest{Query: "needle", MetadataFilter: original})
+	original["key"] = "changed"
+	require.Equal(t, " exact ", normalized.MetadataFilter["key"])
+	normalized.MetadataFilter["key"] = "normalized changed"
+	require.Equal(t, "changed", original["key"])
+	require.Nil(t, normalizeRecallRequest(RecallRequest{Query: "needle"}).MetadataFilter)
 }
