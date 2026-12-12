@@ -1,10 +1,11 @@
 import asyncio
 import copy
+import inspect
 import json
 import logging
 import math
 import traceback
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import urlsplit
@@ -25,8 +26,16 @@ from .errors import (
     DenseMemTimeoutError,
     DenseMemTransportError,
 )
-from .requests import RecallRequest, RememberRequest, SessionRequest, TraceRequest
-from .results import RecallResult, RememberResult, SessionResult, TraceResult
+from .requests import (
+    RecallRequest,
+    RememberRequest,
+    RetractEvidenceRequest,
+    SessionRequest,
+    TraceRequest,
+)
+from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
+
+ProgressCallback = Callable[[float, float | None, str | None], Awaitable[None] | None]
 
 _operation_token: ContextVar[str] = ContextVar("densemem_operation_token", default="")
 
@@ -92,27 +101,72 @@ class DenseMemClient:
     async def list_tools(self) -> ListToolsResult:
         return cast(ListToolsResult, await self._execute("list_tools"))
 
-    async def remember(self, request: RememberRequest) -> RememberResult:
-        return cast(RememberResult, await self._execute("remember", cast(dict[str, Any], request)))
-
-    async def ingest_session(self, request: SessionRequest) -> SessionResult:
+    async def remember(
+        self, request: RememberRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> RememberResult:
         return cast(
-            SessionResult, await self._execute("ingest_session", cast(dict[str, Any], request))
+            RememberResult,
+            await self._execute(
+                "remember", cast(dict[str, Any], request), progress_callback=progress_callback
+            ),
         )
 
-    async def recall_memory(self, request: RecallRequest) -> RecallResult:
+    async def ingest_session(
+        self, request: SessionRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> SessionResult:
         return cast(
-            RecallResult, await self._execute("recall_memory", cast(dict[str, Any], request))
+            SessionResult,
+            await self._execute(
+                "ingest_session", cast(dict[str, Any], request), progress_callback=progress_callback
+            ),
         )
 
-    async def trace_memory(self, request: TraceRequest) -> TraceResult:
-        return cast(TraceResult, await self._execute("trace_memory", cast(dict[str, Any], request)))
+    async def recall_memory(
+        self, request: RecallRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> RecallResult:
+        return cast(
+            RecallResult,
+            await self._execute(
+                "recall_memory", cast(dict[str, Any], request), progress_callback=progress_callback
+            ),
+        )
 
-    async def _execute(self, method: str, request: dict[str, Any] | None = None) -> Any:
+    async def trace_memory(
+        self, request: TraceRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> TraceResult:
+        return cast(
+            TraceResult,
+            await self._execute(
+                "trace_memory", cast(dict[str, Any], request), progress_callback=progress_callback
+            ),
+        )
+
+    async def _execute(
+        self,
+        method: str,
+        request: dict[str, Any] | None = None,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> Any:
         payload = copy.deepcopy(request)
         token = ""
         token_context = _operation_token.set("")
         response_error: httpx.HTTPStatusError | None = None
+        observer_failed = False
+
+        async def report_progress(
+            progress: float, total: float | None, message: str | None
+        ) -> None:
+            nonlocal observer_failed
+            if observer_failed or progress_callback is None:
+                return
+            try:
+                observed = progress_callback(progress, total, message)
+                if inspect.isawaitable(observed):
+                    await observed
+            except Exception:
+                observer_failed = True
+                logging.getLogger(__name__).warning("progress_observer_failed operation=%s", method)
 
         async def inspect_response(response: httpx.Response) -> None:
             nonlocal response_error
@@ -141,7 +195,12 @@ class DenseMemClient:
                                 return initialized
                             if method == "list_tools":
                                 return await session.list_tools()
-                            response = await session.call_tool(method, payload)
+                            response = await session.call_tool(
+                                method, payload,
+                                progress_callback=(
+                                    report_progress if progress_callback is not None else None
+                                ),
+                            )
                             result = response.structuredContent
                             if not isinstance(result, dict):
                                 raise DenseMemProtocolError(
@@ -191,6 +250,12 @@ class DenseMemClient:
                 "Token provider did not return a valid bearer credential"
             )
         return token
+
+    async def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return cast(
+            RetractEvidenceResult,
+            await self._execute("retract_evidence", cast(dict[str, Any], request)),
+        )
 
 
 def _valid_token(token: str) -> bool:
@@ -283,6 +348,9 @@ class SyncDenseMemClient:
             endpoint, token=token, token_provider=token_provider, timeout=timeout
         )
 
+    def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:
+        return self._run(lambda: self._async.retract_evidence(request))
+
     @staticmethod
     def _run(operation: Callable[[], Coroutine[Any, Any, T]]) -> T:
         try:
@@ -297,14 +365,28 @@ class SyncDenseMemClient:
     def list_tools(self) -> ListToolsResult:
         return self._run(self._async.list_tools)
 
-    def remember(self, request: RememberRequest) -> RememberResult:
-        return self._run(lambda: self._async.remember(request))
+    def remember(
+        self, request: RememberRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> RememberResult:
+        return self._run(lambda: self._async.remember(request, progress_callback=progress_callback))
 
-    def ingest_session(self, request: SessionRequest) -> SessionResult:
-        return self._run(lambda: self._async.ingest_session(request))
+    def ingest_session(
+        self, request: SessionRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> SessionResult:
+        return self._run(
+            lambda: self._async.ingest_session(request, progress_callback=progress_callback)
+        )
 
-    def recall_memory(self, request: RecallRequest) -> RecallResult:
-        return self._run(lambda: self._async.recall_memory(request))
+    def recall_memory(
+        self, request: RecallRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> RecallResult:
+        return self._run(
+            lambda: self._async.recall_memory(request, progress_callback=progress_callback)
+        )
 
-    def trace_memory(self, request: TraceRequest) -> TraceResult:
-        return self._run(lambda: self._async.trace_memory(request))
+    def trace_memory(
+        self, request: TraceRequest, *, progress_callback: ProgressCallback | None = None
+    ) -> TraceResult:
+        return self._run(
+            lambda: self._async.trace_memory(request, progress_callback=progress_callback)
+        )

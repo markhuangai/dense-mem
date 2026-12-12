@@ -44,6 +44,7 @@ async function embeddingUpstream(t, { delayMS = 0, status = 200 } = {}) {
     DENSE_MEM_E2E_EMBEDDING_API_KEY: "synthetic-upstream-secret",
     DENSE_MEM_E2E_EMBEDDING_MODEL: "fixture-model", DENSE_MEM_E2E_EMBEDDING_DIMENSIONS: "2",
     DENSE_MEM_E2E_EMBEDDING_MAX_BATCH_ITEMS: "2",
+    DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "false",
   };
   const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
   Object.assign(process.env, settings);

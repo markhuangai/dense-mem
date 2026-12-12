@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -83,7 +81,7 @@ func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuth
 		if len(snapshot.profiles) > 0 {
 			authority := domain.OAuthAuthority{Mode: domain.OAuthAuthorityExternal}
 			if cfg, err := s.runtimeConfig(ctx); err == nil {
-				authority.BaseURL, _ = canonicalOAuthPublicBaseURL(cfg.MCPPublicBaseURL)
+				authority.BaseURL, _ = domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
 			}
 			return authority
 		}
@@ -96,18 +94,19 @@ func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuth
 		s.warnOAuthAuthorityRuntimeConfig(ctx, err)
 		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
 	}
-	if cfg.MCPPublicBaseURL == "" {
+	if cfg.PublicBaseURL == "" {
 		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityDormant, ReasonCode: OAuthAuthorityReasonPublicBaseURLMissing}
 	}
-	base, ok := canonicalOAuthPublicBaseURL(cfg.MCPPublicBaseURL)
-	if !ok {
+	base, err := domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
+	if err != nil {
+		s.warnOAuthAuthorityRuntimeConfig(ctx, err)
 		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
 	}
 	return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}
 }
 
 // warnOAuthAuthorityRuntimeConfig keeps the cause of an unavailable authority,
-// such as a stored MCP_PUBLIC_BASE_URL that no longer validates, visible at INFO.
+// such as a stored PUBLIC_BASE_URL that no longer validates, visible at INFO.
 func (s *SSOService) warnOAuthAuthorityRuntimeConfig(ctx context.Context, err error) {
 	if s.logger == nil {
 		return
@@ -128,50 +127,12 @@ func (s *SSOService) warnOAuthAuthorityRuntimeConfig(ctx context.Context, err er
 	s.logger.Warn(message, attrs...)
 }
 
-// canonicalOAuthPublicBaseURL applies the MCP_PUBLIC_BASE_URL rules used by
-// RFC 9728 metadata: https, or http only for a loopback host; a host and no
-// userinfo, query, fragment, opaque part, or escaped path. The result has no
-// trailing slash.
-func canonicalOAuthPublicBaseURL(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil ||
-		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" || parsed.RawPath != "" {
-		return "", false
-	}
-	switch parsed.Scheme {
-	case "https":
-	case "http":
-		host := parsed.Hostname()
-		ip := net.ParseIP(host)
-		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-			return "", false
-		}
-	default:
-		return "", false
-	}
-	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	return parsed.String(), true
-}
-
 func IsJWTBearer(raw string) bool {
 	parts := strings.Split(raw, ".")
 	return len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != ""
 }
 
-func (s *SSOService) MCPPublicBaseURL(ctx context.Context) (string, error) {
-	cfg, err := s.runtimeConfig(ctx)
-	if err != nil {
-		s.debugSSOFailure("mcp public base url runtime config failed", err)
-		return "", err
-	}
-	return cfg.MCPPublicBaseURL, nil
-}
-
-func (s *SSOService) AuthenticateOAuthBearer(ctx context.Context, raw string, pathTeamID *uuid.UUID) (*domain.AuthenticatedActor, error) {
+func (s *SSOService) AuthenticateOAuthBearer(ctx context.Context, raw string) (*domain.AuthenticatedActor, error) {
 	if s == nil || s.repo == nil || !IsJWTBearer(raw) {
 		return nil, ErrOAuthTokenInvalid
 	}
@@ -214,7 +175,7 @@ func (s *SSOService) AuthenticateOAuthBearer(ctx context.Context, raw string, pa
 	if err != nil {
 		return nil, err
 	}
-	selected, err := selectOAuthMembership(memberships, pathTeamID, claimedTeamID)
+	selected, err := selectOAuthMembership(memberships, claimedTeamID)
 	if err != nil {
 		return nil, err
 	}
@@ -406,15 +367,8 @@ func oauthValidatedTeamID(raw string) (*uuid.UUID, error) {
 	return &teamID, nil
 }
 
-func selectOAuthMembership(memberships []*domain.SSOTeamMembership, pathTeamID, claimedTeamID *uuid.UUID) (*domain.SSOTeamMembership, error) {
-	if pathTeamID != nil && claimedTeamID != nil && *pathTeamID != *claimedTeamID {
-		return nil, ErrOAuthAccessDenied
-	}
-	target := pathTeamID
-	if target == nil {
-		target = claimedTeamID
-	}
-	if target == nil {
+func selectOAuthMembership(memberships []*domain.SSOTeamMembership, claimedTeamID *uuid.UUID) (*domain.SSOTeamMembership, error) {
+	if claimedTeamID == nil {
 		if len(memberships) == 0 {
 			return nil, ErrOAuthAccessDenied
 		}
@@ -427,7 +381,7 @@ func selectOAuthMembership(memberships []*domain.SSOTeamMembership, pathTeamID, 
 		return memberships[0], nil
 	}
 	for _, membership := range memberships {
-		if membership != nil && membership.Team.ID == *target {
+		if membership != nil && membership.Team.ID == *claimedTeamID {
 			return membership, nil
 		}
 	}

@@ -32,6 +32,9 @@ const embeddingTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 let assessmentCalls = 0;
 let embeddingCalls = 0;
 const chatRequests = [];
+const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
+const gatewayCredential = "Bearer synthetic-gateway-acceptance-credential";
+const gateway = { enabled: gatewayEnabled, accepted_chat: 0, refused_chat: 0, rejected_embedding: 0, clean_embedding: 0 };
 
 function recordTiming(timing, event, fields = {}) {
   const started = performance.now();
@@ -71,7 +74,7 @@ const server = createServer(async (request, response) => {
   const isEmbedding = request.url?.endsWith("/embeddings");
   const sequence = isEmbedding ? ++embeddingCalls : 0;
   if (request.method === "GET" && request.url === "/health") {
-    sendJSON(response, 200, { status: "ok", fault, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
+    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
     return;
   }
   let body = "";
@@ -134,6 +137,21 @@ const server = createServer(async (request, response) => {
   }
 
   const route = isEmbedding ? "embedding" : request.url?.endsWith("/chat/completions") ? "assessment" : "other";
+  if (gatewayEnabled && (route === "assessment" || route === "embedding")) {
+    const credential = request.headers["helicone-auth"];
+    if (route === "embedding") {
+      if (credential !== undefined) {
+        gateway.rejected_embedding += 1;
+        sendJSON(response, 400, { error: { message: "fixture gateway credential reached embeddings" } });
+        return;
+      }
+      gateway.clean_embedding += 1;
+    } else if (credential !== gatewayCredential || fixtureFault(payload, route) === "gateway-refused") {
+      gateway.refused_chat += 1;
+      sendJSON(response, 403, { error: { code: "fixture_gateway_refused", message: `fixture gateway refused credential: ${credential || "missing"}` } });
+      return;
+    } else gateway.accepted_chat += 1;
+  }
   const requestFault = fixtureFault(payload, route) || fault;
   const routeFault = faultForRoute(requestFault, route);
   if (route === "assessment" && chatRequests.length < 2048) {
@@ -516,7 +534,7 @@ export function fixtureFault(payload, route) {
   if (schemaName === "dense_mem_semantic_partition_response") {
     const input = structuredInput(payload, (value) => Array.isArray(value.items) && value.policy_version);
     const fault = faultMarker(input.items.map((item) => item.boundary_text.replace(/⟦[^⟧]+⟧/g, "")));
-    return fault.startsWith("partition-") || (fault === "security" && input.review_security) ? fault : "";
+    return fault === "gateway-refused" || fault.startsWith("partition-") || (fault === "security" && input.review_security) ? fault : "";
   }
   if (schemaName === "session_evidence_excerpts_v2") {
     const input = structuredInput(payload, (value) => value.window);

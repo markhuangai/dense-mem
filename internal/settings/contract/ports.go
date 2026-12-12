@@ -2,10 +2,16 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+)
+
+var (
+	ErrPublicBaseURLAuthorizationActive = errors.New("PUBLIC_BASE_URL destination has live OAuth authorizations: revoke its active grants and allow pending authorizations to expire before changing the URL")
+	ErrPublicBaseURLAuthorizationBusy   = errors.New("OAuth authorization changes are in progress: retry the PUBLIC_BASE_URL update after they complete")
 )
 
 // PrepareConfigUpdate projects the transaction's before and after states and optionally prepares its audit.

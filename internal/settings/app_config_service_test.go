@@ -27,8 +27,7 @@ func TestAppConfigServiceSSOSettingsDefaultsAndUpdate(t *testing.T) {
 	settings, err := svc.GetSSOSettings(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, now.Format(time.RFC3339Nano), settings.UpdateTime)
-	assert.Equal(t, "", appConfigItem(t, settings, domain.AppConfigSSOPublicBaseURL).Value)
-	assert.Equal(t, "", appConfigItem(t, settings, domain.AppConfigMCPPublicBaseURL).Value)
+	assert.Equal(t, "", appConfigItem(t, settings, domain.AppConfigPublicBaseURL).Value)
 	assert.Equal(t, "300", appConfigItem(t, settings, domain.AppConfigSSOEntitlementCacheTTLSeconds).EffectiveValue)
 	assert.Equal(t, "28800", appConfigItem(t, settings, domain.AppConfigSSOSessionTTLSeconds).EffectiveValue)
 	assert.Equal(t, "600", appConfigItem(t, settings, domain.AppConfigSSOStateTTLSeconds).EffectiveValue)
@@ -45,22 +44,19 @@ func TestAppConfigServiceSSOSettingsDefaultsAndUpdate(t *testing.T) {
 
 	now = now.Add(time.Minute)
 	updated, err := svc.UpdateSSOSettings(ctx, map[string]string{
-		domain.AppConfigSSOPublicBaseURL:     "https://portal.example.com/",
-		domain.AppConfigMCPPublicBaseURL:     "https://memory.example.com/base/",
+		domain.AppConfigPublicBaseURL:        "https://memory.example.com/base/",
 		domain.AppConfigSSOSessionTTLSeconds: "3600",
 		domain.AppConfigSSOCookieSecure:      "true",
 	}, "control", "127.0.0.1", "corr")
 	require.NoError(t, err)
-	assert.Equal(t, "https://portal.example.com", appConfigItem(t, updated, domain.AppConfigSSOPublicBaseURL).Value)
-	assert.Equal(t, "https://memory.example.com/base", appConfigItem(t, updated, domain.AppConfigMCPPublicBaseURL).Value)
+	assert.Equal(t, "https://memory.example.com/base", appConfigItem(t, updated, domain.AppConfigPublicBaseURL).Value)
 	assert.Equal(t, "3600", appConfigItem(t, updated, domain.AppConfigSSOSessionTTLSeconds).EffectiveValue)
 	assert.Equal(t, "true", appConfigItem(t, updated, domain.AppConfigSSOCookieSecure).EffectiveValue)
 	assert.Equal(t, now.Format(time.RFC3339Nano), updated.UpdateTime)
 
 	runtime, err = svc.SSORuntimeConfig(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, "https://portal.example.com", runtime.PublicBaseURL)
-	assert.Equal(t, "https://memory.example.com/base", runtime.MCPPublicBaseURL)
+	assert.Equal(t, "https://memory.example.com/base", runtime.PublicBaseURL)
 	assert.Equal(t, time.Hour, runtime.SessionTTL)
 	assert.True(t, runtime.CookieSecure)
 }
@@ -372,9 +368,9 @@ func TestAppConfigServiceSSOCookieSecureEffectiveDefault(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := newAppConfigRepoStub(now, map[string]string{
-				domain.AppConfigUpdateTimeKey:    now.Format(time.RFC3339Nano),
-				domain.AppConfigSSOPublicBaseURL: tt.publicBaseURL,
-				domain.AppConfigSSOCookieSecure:  tt.cookieSecure,
+				domain.AppConfigUpdateTimeKey:   now.Format(time.RFC3339Nano),
+				domain.AppConfigPublicBaseURL:   tt.publicBaseURL,
+				domain.AppConfigSSOCookieSecure: tt.cookieSecure,
 			})
 			svc := NewAppConfigService(repo, nil)
 			svc.now = func() time.Time { return now }
@@ -477,6 +473,12 @@ func TestAppConfigServiceValidation(t *testing.T) {
 	_, err = svc.UpdateGeneralSettings(ctx, map[string]string{"EMBEDDING_RECONCILIATION_START_TIME_LOCAL": "4:30"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
 
+	for _, retired := range []string{domain.AppConfigSSOPublicBaseURL, domain.AppConfigMCPPublicBaseURL} {
+		_, err = svc.UpdateSSOSettings(ctx, map[string]string{retired: "https://old.example", domain.AppConfigPublicBaseURL: "https://new.example"}, "control", "", "")
+		require.ErrorIs(t, err, ErrInvalidAppConfig)
+		require.ErrorContains(t, err, "use PUBLIC_BASE_URL")
+	}
+
 	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigUpdateTimeKey: "canonical"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
 
@@ -486,26 +488,29 @@ func TestAppConfigServiceValidation(t *testing.T) {
 	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigSSOCookieSecure: "maybe"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
 
-	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigSSOPublicBaseURL: "://bad"}, "control", "", "")
+	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: "://bad"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
 
 	for _, value := range []string{
 		"http://memory.example.com",
 		"https://user:pass@memory.example.com",
 		"https://memory.example.com/path?query=1",
+		"https://memory.example.com/path?",
+		"https://memory.example.com/path#",
+		"https://memory.example.com:",
 		"https://memory.example.com/path#fragment",
 		"https://memory.example.com:0",
 		"https://memory.example.com:65536",
 		"https://memory.example.com/a/../b",
 		"https://memory.example.com/{team}",
 	} {
-		_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: value}, "control", "", "")
+		_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: value}, "control", "", "")
 		require.ErrorIs(t, err, ErrInvalidAppConfig, value)
 	}
 
-	localMCP, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: "http://127.0.0.1:8080/"}, "control", "", "")
+	localMCP, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: "http://127.0.0.1:8080/"}, "control", "", "")
 	require.NoError(t, err)
-	require.Equal(t, "http://127.0.0.1:8080", appConfigItem(t, localMCP, domain.AppConfigMCPPublicBaseURL).EffectiveValue)
+	require.Equal(t, "http://127.0.0.1:8080", appConfigItem(t, localMCP, domain.AppConfigPublicBaseURL).EffectiveValue)
 
 	_, err = svc.UpdateOperationLogSettings(ctx, map[string]string{"unknown": "value"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
@@ -552,39 +557,39 @@ func TestMCPPublicBaseURLPathsMatchPortalRoute(t *testing.T) {
 	svc.now = func() time.Time { return now }
 	for _, basePath := range paths.Accepted {
 		value := "https://memory.example.com" + basePath
-		updated, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: value}, "control", "", "")
+		updated, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: value}, "control", "", "")
 		require.NoError(t, err, value)
-		require.Equal(t, value, appConfigItem(t, updated, domain.AppConfigMCPPublicBaseURL).Value)
+		require.Equal(t, value, appConfigItem(t, updated, domain.AppConfigPublicBaseURL).Value)
 	}
 	for _, basePath := range paths.Rejected {
 		value := "https://memory.example.com" + basePath
-		_, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: value}, "control", "", "")
+		_, err := svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: value}, "control", "", "")
 		require.ErrorIs(t, err, ErrInvalidAppConfig, value)
 	}
 }
 
-func TestAppConfigServiceLegacyMCPBasePathFailsLoadUntilRepaired(t *testing.T) {
+func TestPublicBaseURLInvalidStoredPathFailsLoadUntilRepaired(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	repo := newAppConfigRepoStub(now, map[string]string{
-		domain.AppConfigUpdateTimeKey:    "v1",
-		domain.AppConfigMCPPublicBaseURL: "https://memory.example.com/tenant:one",
+		domain.AppConfigUpdateTimeKey: "v1",
+		domain.AppConfigPublicBaseURL: "https://memory.example.com/tenant:one",
 	})
 	svc := NewAppConfigService(repo, nil)
 	svc.now = func() time.Time { return now }
 
 	_, err := svc.SSORuntimeConfig(ctx)
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
-	require.ErrorContains(t, err, "MCP_PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits")
+	require.ErrorContains(t, err, "PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits")
 	_, err = svc.DecisionRuntimeConfig(ctx)
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
-	require.ErrorContains(t, err, "MCP_PUBLIC_BASE_URL path must be canonical")
+	require.ErrorContains(t, err, "PUBLIC_BASE_URL path must be canonical")
 
-	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigMCPPublicBaseURL: "https://memory.example.com/tenant-one"}, "control", "", "")
+	_, err = svc.UpdateSSOSettings(ctx, map[string]string{domain.AppConfigPublicBaseURL: "https://memory.example.com/tenant-one"}, "control", "", "")
 	require.NoError(t, err)
 	runtime, err := svc.SSORuntimeConfig(ctx)
 	require.NoError(t, err)
-	require.Equal(t, "https://memory.example.com/tenant-one", runtime.MCPPublicBaseURL)
+	require.Equal(t, "https://memory.example.com/tenant-one", runtime.PublicBaseURL)
 }
 
 func TestAppConfigServiceAuditNoopAndUnavailableBranches(t *testing.T) {
@@ -596,10 +601,10 @@ func TestAppConfigServiceAuditNoopAndUnavailableBranches(t *testing.T) {
 	svc.now = func() time.Time { return now }
 
 	updated, err := svc.UpdateSSOSettings(ctx, map[string]string{
-		domain.AppConfigSSOPublicBaseURL: "https://portal.example.com",
+		domain.AppConfigPublicBaseURL: "https://portal.example.com",
 	}, "", "203.0.113.10", "corr")
 	require.NoError(t, err)
-	assert.Equal(t, "https://portal.example.com", appConfigItem(t, updated, domain.AppConfigSSOPublicBaseURL).Value)
+	assert.Equal(t, "https://portal.example.com", appConfigItem(t, updated, domain.AppConfigPublicBaseURL).Value)
 	require.Len(t, audit.entries, 1)
 	assert.Equal(t, "APP_CONFIG_UPDATE", audit.entries[0].Operation)
 	assert.Equal(t, "system", audit.entries[0].ActorRole)
@@ -607,14 +612,14 @@ func TestAppConfigServiceAuditNoopAndUnavailableBranches(t *testing.T) {
 	assert.Equal(t, "corr", audit.entries[0].CorrelationID)
 
 	_, err = svc.UpdateSSOSettings(ctx, map[string]string{
-		domain.AppConfigSSOPublicBaseURL: "https://portal.example.com",
+		domain.AppConfigPublicBaseURL: "https://portal.example.com",
 	}, "control", "", "")
 	require.NoError(t, err)
 	assert.Len(t, audit.entries, 1)
 
 	repo.updateErr = errors.New("update failed")
 	_, err = svc.UpdateSSOSettings(ctx, map[string]string{
-		domain.AppConfigSSOPublicBaseURL: "https://other.example.com",
+		domain.AppConfigPublicBaseURL: "https://other.example.com",
 	}, "control", "", "")
 	require.ErrorContains(t, err, "update failed")
 

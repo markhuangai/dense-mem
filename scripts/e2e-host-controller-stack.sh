@@ -274,6 +274,10 @@ if (has("synchronous_write")) {
   })) serverEnvironment.set(key, value);
 }
 if (["synchronous_write", "session_ingest", "python_client"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
+if (scenario === "synchronous_write") {
+  serverEnvironment.set("AI_VERIFIER_HEADERS_FILE", "/e2e/gateway/headers.json");
+  serverVolumes.push("gateway-headers:/e2e/gateway:ro");
+}
 if (scenario === "decision_providers") {
   for (const [key, value] of Object.entries({
     AI_DECISION_PROVIDER: "openai",
@@ -304,6 +308,7 @@ if (fixtureEmbeddingProvider) {
     if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 0) throw new Error("invalid E2E embedding timeout");
     providerService.push(`      DENSE_MEM_E2E_PROVIDER_TIMEOUT_DELAY_MS: "${(Math.max(timeoutSeconds, 30) + 5) * 1000}"`);
   }
+  if (scenario === "synchronous_write") providerService.push('      DENSE_MEM_E2E_GATEWAY_HEADERS: "1"');
   helperServices.push(["synchronous-write-provider", providerService]);
 }
 if (has("oauth") || has("oauth_compatibility")) {
@@ -420,6 +425,9 @@ if (scenario === "full") {
     "    environment: DENSE_MEM_E2E_GRAFANA_ADMIN_PASSWORD",
   );
 }
+if (scenario === "synchronous_write") {
+  lines.push("volumes:", "  gateway-headers:", `    name: ${project}_gateway-headers`, "    external: true");
+}
 if (lines.length === 2) lines[1] = "services: {}";
 lines.push("");
 fs.writeFileSync(destination, `${lines.join("\n")}\n`, { mode: 0o600 });
@@ -504,6 +512,15 @@ seed_stack_inputs() {
     )
   fi
 
+  if [[ "$scenario" == "synchronous_write" ]]; then
+    docker volume create "${labels[@]}" "${project}_gateway-headers" >/dev/null
+    mounts+=(--mount "type=volume,source=${project}_gateway-headers,target=/gateway")
+    node - "${DENSE_MEM_CI_PRIVATE_DIR}/gateway-headers.json" <<'NODE'
+const fs = require("node:fs");
+fs.writeFileSync(process.argv[2], JSON.stringify({ "Helicone-Auth": "Bearer synthetic-gateway-acceptance-credential" }), { mode: 0o600 });
+NODE
+  fi
+
   local seed_container="${project}-inputs"
   seed_container="$(docker run -d --name "$seed_container" "${labels[@]}" \
     "${mounts[@]}" \
@@ -515,6 +532,10 @@ seed_stack_inputs() {
     docker cp "${source_dir}/examples/grafana/provisioning/." "$seed_container:/grafana-provisioning/" >/dev/null
     docker cp "${source_dir}/examples/grafana/dashboards/." "$seed_container:/grafana-dashboards/" >/dev/null
     docker exec "$seed_container" chmod -R a+rX /grafana-provisioning /grafana-dashboards >/dev/null
+  fi
+  if [[ "$scenario" == "synchronous_write" ]]; then
+    docker cp "${DENSE_MEM_CI_PRIVATE_DIR}/gateway-headers.json" "$seed_container:/gateway/headers.json" >/dev/null
+    docker exec "$seed_container" chmod 0444 /gateway/headers.json >/dev/null
   fi
   docker rm -f "$seed_container" >/dev/null
 }

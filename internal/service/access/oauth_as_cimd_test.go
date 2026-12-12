@@ -62,7 +62,7 @@ func TestCIMDClientAuthorizesThroughInjectedTransportAndCaches(t *testing.T) {
 	}))
 	f.clientID = cimdTestClientID
 
-	tokens := f.connect(f.resource(domain.OAuthResourceAlias, nil, "team-a"), f.keyA)
+	tokens := f.connect(f.aliasResource("team-a"), f.keyA)
 	require.NotEmpty(t, tokens.AccessToken)
 	stored, err := f.store.GetClient(t.Context(), cimdTestClientID)
 	require.NoError(t, err)
