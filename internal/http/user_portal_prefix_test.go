@@ -140,20 +140,19 @@ func (portalPrefixOAuthStore) CountActiveGrants(context.Context, time.Time) (int
 
 func TestControlOAuthStatusRemainsAvailableWithPortalMismatch(t *testing.T) {
 	for _, tc := range []struct {
-		name, issuer, sso string
-		providers         []*domain.SSOProvider
-		mode              string
+		name, base string
+		matches    bool
+		providers  []*domain.SSOProvider
+		mode       string
 	}{
 		{name: "dormant", mode: "dormant"},
-		{name: "equal root bases", issuer: "https://memory.example", sso: "https://memory.example", mode: "builtin"},
-		{name: "equal wrong mount bases", issuer: "https://memory.example/other", sso: "https://memory.example/other", mode: "builtin"},
-		{name: "external", issuer: "https://memory.example/lab", sso: "https://memory.example/other", mode: "external", providers: []*domain.SSOProvider{{Name: "External", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://identity.example", ClientID: "portal-client", Enabled: true, ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true, OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{Audiences: []string{"dense-mem"}, JWKSSource: "discovery", Algorithms: []string{"RS256"}, ScopeClaim: "scope", TeamClaim: "team", ScopeMappings: []domain.OAuthScopeMapping{{ExternalScope: "memory.read", InternalScopes: []string{"read"}}}}}}}},
-
-		{name: "unconfigured SSO", issuer: "https://memory.example/lab", mode: "builtin"},
-		{name: "team key only", issuer: "https://memory.example/lab", sso: "https://memory.example/other", mode: "builtin"},
+		{name: "root base", base: "https://memory.example", mode: "builtin"},
+		{name: "wrong mount", base: "https://memory.example/other", mode: "builtin"},
+		{name: "external", base: "https://memory.example/other", mode: "external", providers: []*domain.SSOProvider{{Name: "External", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://identity.example", ClientID: "portal-client", Enabled: true, ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true, OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{Audiences: []string{"dense-mem"}, JWKSSource: "discovery", Algorithms: []string{"RS256"}, ScopeClaim: "scope", TeamClaim: "team", ScopeMappings: []domain.OAuthScopeMapping{{ExternalScope: "memory.read", InternalScopes: []string{"read"}}}}}}}},
+		{name: "matching mount", base: "https://memory.example/lab", mode: "builtin", matches: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sso := accessservice.NewSSOService(portalPrefixSSOStore{providers: tc.providers}, accessservice.SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: portalPrefixRuntime{cfg: accessservice.SSORuntimeConfig{PublicBaseURL: tc.sso, MCPPublicBaseURL: tc.issuer}}})
+			sso := accessservice.NewSSOService(portalPrefixSSOStore{providers: tc.providers}, accessservice.SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: portalPrefixRuntime{cfg: accessservice.SSORuntimeConfig{PublicBaseURL: tc.base}}})
 			oauth := accessservice.NewOAuthASService(accessservice.OAuthASDeps{Authority: sso, SSO: sso, Store: portalPrefixOAuthStore{}})
 			e := echo.New()
 			h := controlOAuthHandler{oauth: oauth}
@@ -166,8 +165,13 @@ func TestControlOAuthStatusRemainsAvailableWithPortalMismatch(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
 			require.Equal(t, tc.mode, body.Data.AuthorityMode)
-			require.False(t, body.Data.OriginsMatch)
-			require.ErrorIs(t, sso.ValidateUserPortalSSO(t.Context()), accessservice.ErrSSOPortalBaseMismatch)
+			require.Equal(t, tc.base, body.Data.PublicBaseURL)
+			require.Equal(t, !tc.matches, body.Data.PortalBaseMismatch)
+			if tc.matches {
+				require.NoError(t, sso.ValidateUserPortalSSO(t.Context()))
+			} else {
+				require.ErrorIs(t, sso.ValidateUserPortalSSO(t.Context()), accessservice.ErrSSOPortalBaseMismatch)
+			}
 		})
 	}
 }
@@ -176,11 +180,11 @@ func (portalPrefixOAuthStore) GetAuthRequest(_ context.Context, requestHash, bin
 	if requestHash != accessservice.HashSSOToken(strings.Repeat("r", 43)) || bindingHash != accessservice.HashSSOToken(strings.Repeat("b", 43)) {
 		return nil, domain.ErrOAuthRecordNotFound
 	}
-	return &domain.OAuthAuthRequest{RequestHash: requestHash, BrowserBindingHash: bindingHash, CSRFHash: accessservice.HashSSOToken(strings.Repeat("c", 43)), ExpiresAt: time.Now().Add(time.Hour)}, nil
+	return &domain.OAuthAuthRequest{Resource: "https://memory.example/other/mcp", RequestHash: requestHash, BrowserBindingHash: bindingHash, CSRFHash: accessservice.HashSSOToken(strings.Repeat("c", 43)), ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
 func TestOAuthSSOConsentRejectsMismatchedPortalBeforeSessionLookup(t *testing.T) {
-	sso := accessservice.NewSSOService(portalPrefixSSOStore{}, accessservice.SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: portalPrefixRuntime{cfg: accessservice.SSORuntimeConfig{PublicBaseURL: "https://memory.example/other", MCPPublicBaseURL: "https://memory.example/lab"}}})
+	sso := accessservice.NewSSOService(portalPrefixSSOStore{}, accessservice.SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: portalPrefixRuntime{cfg: accessservice.SSORuntimeConfig{PublicBaseURL: "https://memory.example/other"}}})
 	service := accessservice.NewOAuthASService(accessservice.OAuthASDeps{Store: portalPrefixOAuthStore{}, Authority: sso, SSO: sso})
 	h := oauthASHandler{basePath: "/lab", service: service}
 	e := NewServer(nil, nil, HealthConfig{})

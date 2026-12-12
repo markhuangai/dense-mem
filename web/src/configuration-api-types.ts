@@ -27,9 +27,8 @@ export type OAuthAuthorityMode = "dormant" | "external" | "builtin" | "unavailab
 export type OAuthStatus = {
   authority_mode: OAuthAuthorityMode;
   reason_code: string;
-  mcp_public_base_url: string;
-  sso_public_base_url: string;
-  origins_match: boolean;
+  public_base_url: string;
+  portal_base_mismatch?: boolean;
   active_grant_count: number;
 };
 

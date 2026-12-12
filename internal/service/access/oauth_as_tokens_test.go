@@ -18,10 +18,6 @@ func aliasTarget(alias string) domain.OAuthResourceTarget {
 	return domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias}
 }
 
-func teamTarget(teamID uuid.UUID) domain.OAuthResourceTarget {
-	return domain.OAuthResourceTarget{Kind: domain.OAuthResourceTeam, TeamID: &teamID}
-}
-
 func requireProtocolError(t *testing.T, err error, code, reason string) *OAuthProtocolError {
 	t.Helper()
 	var protocolErr *OAuthProtocolError
@@ -34,8 +30,8 @@ func requireProtocolError(t *testing.T, err error, code, reason string) *OAuthPr
 func TestBuiltinOAuthConnectionsAreIndependentAndResourceBound(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	tokensA := f.connect(f.resource(domain.OAuthResourceAlias, nil, "team-a"), f.keyA)
-	tokensB := f.connect(f.resource(domain.OAuthResourceAlias, nil, "team-b"), f.keyB)
+	tokensA := f.connect(f.aliasResource("team-a"), f.keyA)
+	tokensB := f.connect(f.aliasResource("team-b"), f.keyB)
 	require.Equal(t, "Bearer", tokensA.TokenType)
 	require.Equal(t, int64(3600), tokensA.ExpiresIn)
 	require.Equal(t, "read write", tokensA.Scope)
@@ -62,32 +58,26 @@ func TestBuiltinOAuthConnectionsAreIndependentAndResourceBound(t *testing.T) {
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensA.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
-	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensA.AccessToken, teamTarget(f.teamB))
-	require.ErrorIs(t, err, ErrOAuthAccessDenied)
-	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensA.AccessToken, teamTarget(f.teamA))
-	require.ErrorIs(t, err, ErrOAuthTokenInvalid, "a token for /mcp/c/team-a does not authorize /teams/<A>/mcp")
 	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensA.RefreshToken, aliasTarget("team-a"))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid, "a refresh token is never a bearer credential")
 	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), "dmoa_"+tokensA.AccessToken[5:20], aliasTarget("team-a"))
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 
 	f.requireLog(oauthStageBearer, "resource_mismatch")
-	f.requireLog(oauthStageBearer, "team_path_mismatch")
 	f.requireLog(oauthStageBearer, "token_malformed")
 	approved := f.requireLog(oauthStageConsentOK, "")
 	require.Equal(t, f.teamA.String(), approved["team_id"])
 	f.requireNoSecretsLogged()
 }
 
-func TestBuiltinOAuthTeamPathLockRequiresProofAndDeniesUniformly(t *testing.T) {
+func TestMCPConnectionCutoverKeySelectsTeamFromVerifiedCredential(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	pending := f.begin(f.resource(domain.OAuthResourceTeam, &f.teamA, ""))
+	pending := f.begin("")
 
 	view, err := f.service.LoadConsent(t.Context(), pending.requestID, pending.binding)
 	require.NoError(t, err)
-	require.Equal(t, domain.OAuthResourceTeam, view.ResourceKind)
-	require.Equal(t, f.teamA, *view.LockedTeamID)
+	require.Equal(t, domain.OAuthResourceDefault, view.ResourceKind)
 	require.Equal(t, "Claude", view.Client.ClientName)
 	require.Equal(t, f.redirectURI, view.Client.RedirectURI, "the exact runtime loopback URI is bound")
 	_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyA, "")
@@ -95,13 +85,12 @@ func TestBuiltinOAuthTeamPathLockRequiresProofAndDeniesUniformly(t *testing.T) {
 	pending.csrf = view.CSRFToken
 	f.secretsShown = append(f.secretsShown, view.CSRFToken)
 
-	_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyB, "")
-	require.ErrorIs(t, err, ErrOAuthConsentDenied)
-	_, err = f.approveKey(pending, f.keyB)
-	require.ErrorIs(t, err, ErrOAuthConsentDenied)
+	previewB, err := f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyB, "")
+	require.NoError(t, err)
+	require.Equal(t, f.teamB, previewB.TeamID)
 	_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, "dm_live_not-a-real-key-0123456789abcdef", "")
 	require.ErrorIs(t, err, ErrOAuthKeyInvalid)
-	_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyA[:len(f.keyA)-1]+"x", "")
+	_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyA+"x", "")
 	require.ErrorIs(t, err, ErrOAuthKeyInvalid, "a matching prefix with the wrong secret fails Argon2id verification")
 
 	preview, err := f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyA, "")
@@ -126,9 +115,6 @@ func TestBuiltinOAuthTeamPathLockRequiresProofAndDeniesUniformly(t *testing.T) {
 	_, err = f.service.LoadConsent(t.Context(), pending.requestID, pending.binding)
 	require.ErrorIs(t, err, ErrOAuthRequestInvalid)
 
-	mismatch := f.requireLog(oauthStageConsentAuth, "team_mismatch")
-	require.Equal(t, f.teamB.String(), mismatch["team_id"])
-	require.Equal(t, f.teamA.String(), mismatch["locked_team_id"])
 	f.requireLog(oauthStageConsentAuth, "csrf_invalid")
 	f.requireLog(oauthStageConsentAuth, "key_invalid")
 	f.requireNoSecretsLogged()
@@ -222,17 +208,16 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 	require.Equal(t, f.clock.Now().Add(domain.OAuthAuthRequestTTL), start.ExpiresAt)
 }
 
-func TestBeginAuthorizationBasePathIsEscaped(t *testing.T) {
+func TestBeginAuthorizationUsesCanonicalBasePath(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, want string
 	}{
 		{"root", "https://memory.example.test", ""},
 		{"ascii segment", "https://memory.example.test/base", "/base"},
-		{"escaped segment", "https://memory.example.test/caf%C3%A9", "/caf%C3%A9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOAuthTestFixture(t)
-			f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: tc.base, PublicBaseURL: "https://memory.example.test"}}
+			f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: tc.base}}
 			f.registerClient()
 			start, err := f.service.BeginAuthorization(t.Context(), f.authorizeInput(""))
 			require.NoError(t, err)
@@ -244,7 +229,7 @@ func TestBeginAuthorizationBasePathIsEscaped(t *testing.T) {
 func TestTokenExchangeEnforcesPKCEResourceRedirectAndRevokesOnCodeReplay(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	redirectURL, err := f.approveKey(f.begin(f.resource(domain.OAuthResourceAlias, nil, "team-a")), f.keyA)
+	redirectURL, err := f.approveKey(f.begin(f.aliasResource("team-a")), f.keyA)
 	require.NoError(t, err)
 	code := f.codeFrom(redirectURL)
 	request := OAuthTokenRequest{GrantType: oauthGrantAuthorizationCode, Code: code, CodeVerifier: f.verifier, ClientID: f.clientID}
@@ -358,7 +343,7 @@ func TestBearerExpiryKeyRotationAndRevocationFailClosed(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
 	target := aliasTarget("team-a")
-	tokens := f.connect(f.resource(domain.OAuthResourceAlias, nil, "team-a"), f.keyA)
+	tokens := f.connect(f.aliasResource("team-a"), f.keyA)
 
 	f.clock.Advance(domain.OAuthAccessTokenTTL)
 	_, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, target)
@@ -380,7 +365,7 @@ func TestBearerExpiryKeyRotationAndRevocationFailClosed(t *testing.T) {
 	requireProtocolError(t, err, "invalid_grant", "key_rotated")
 	f.requireLog(oauthStageTokenRefresh, "key_rotated")
 
-	other := f.connect(f.resource(domain.OAuthResourceAlias, nil, "team-a"), newKey)
+	other := f.connect(f.aliasResource("team-a"), newKey)
 	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), other.AccessToken, target)
 	require.NoError(t, err, "a grant minted from the rotated key works")
 	f.credentials.revoke(f.credA, f.clock.Now())
@@ -408,12 +393,12 @@ func TestSSOConsentPortalFailureReasons(t *testing.T) {
 		runtime      ssoRuntimeConfigStub
 	}{
 		{"runtime source", "sso_runtime_config_unavailable", ssoRuntimeConfigStub{err: errors.New("runtime backend failed: portal-runtime-secret")}},
-		{"base mismatch", "sso_portal_base_mismatch", ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test/other", MCPPublicBaseURL: oauthTestBase}}},
+		{"base mismatch", "sso_portal_base_mismatch", ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test/other"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOAuthTestFixture(t)
 			f.registerClient()
-			pending := f.begin(f.resource(domain.OAuthResourceAlias, nil, "team-a"))
+			pending := f.begin(f.aliasResource("team-a"))
 			f.service.sso = NewSSOService(f.ssoRepo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: tc.runtime})
 			f.service.logger = observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector("portal-runtime-secret"), f.logs)
 			f.logs.Reset()
@@ -441,7 +426,7 @@ func TestSSOConsentPortalFailureReasons(t *testing.T) {
 func TestSSOConsentPicksOneTeamWithoutSwitchingTheSession(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	pending := f.begin(f.resource(domain.OAuthResourceAlias, nil, "team-b"))
+	pending := f.begin(f.aliasResource("team-b"))
 
 	_, err := f.service.SSOConsentOptions(t.Context(), pending.requestID, pending.binding, pending.csrf, "")
 	require.ErrorIs(t, err, ErrOAuthSSOSessionRequired)
@@ -502,19 +487,134 @@ func TestSSOConsentPicksOneTeamWithoutSwitchingTheSession(t *testing.T) {
 	f.requireNoSecretsLogged()
 }
 
-func TestSSOConsentLockedToUnentitledTeamDeniesUniformly(t *testing.T) {
+func TestMCPConnectionCutoverRejectsPendingScopedConsent(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	unentitled := uuid.New()
-	pending := f.begin(f.resource(domain.OAuthResourceTeam, &unentitled, ""))
-	_, err := f.service.SSOConsentOptions(t.Context(), pending.requestID, pending.binding, pending.csrf, f.ssoSession)
-	require.ErrorIs(t, err, ErrOAuthConsentDenied)
-	teamA := f.teamA
-	_, err = f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{
-		Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &teamA,
-	}, "")
-	require.ErrorIs(t, err, ErrOAuthConsentDenied)
-	f.requireLog(oauthStageConsentAuth, "team_mismatch")
+	retired := oauthTestBase + "/teams/" + f.teamA.String() + "/mcp"
+	_, err := f.service.BeginAuthorization(t.Context(), f.authorizeInput(retired))
+	var denied *OAuthAuthorizeError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, "invalid_target", denied.Code)
+
+	for _, old := range []struct {
+		resource      string
+		requestedTeam *uuid.UUID
+	}{
+		{retired, nil},
+		{oauthTestBase + "/mcp", &f.teamA},
+	} {
+		pending := f.begin("")
+		record := f.store.requests[HashSSOToken(pending.requestID)]
+		record.Resource = old.resource
+		record.RequestedTeamID = old.requestedTeam
+		_, err = f.service.LoadConsent(t.Context(), pending.requestID, pending.binding)
+		require.ErrorIs(t, err, ErrOAuthRequestInvalid)
+		_, err = f.service.SSOConsentOptions(t.Context(), pending.requestID, pending.binding, pending.csrf, f.ssoSession)
+		require.ErrorIs(t, err, ErrOAuthRequestInvalid)
+		_, err = f.approveKey(pending, f.keyA)
+		require.ErrorIs(t, err, ErrOAuthRequestInvalid)
+	}
+	require.Empty(t, f.store.codes)
+}
+
+func TestMCPConnectionCutoverLogsRetiredGrant(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	tokens := f.connect("", f.keyA)
+	const reason = "public_base_url_cutover"
+	grant, err := f.store.RevokeGrantByRefreshToken(t.Context(), HashSSOToken(tokens.RefreshToken), f.clientID, reason, f.clock.Now())
+	require.NoError(t, err)
+	require.NotNil(t, grant)
+
+	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
+	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
+	_, err = f.refresh(tokens.RefreshToken)
+	requireProtocolError(t, err, "invalid_grant", "grant_revoked")
+	for _, stage := range []string{oauthStageBearer, oauthStageTokenRefresh} {
+		rejected := f.requireLog(stage, "grant_revoked")
+		require.Equal(t, grant.ID.String(), rejected["grant_id"])
+		require.Equal(t, f.teamA.String(), rejected["team_id"])
+		require.Equal(t, reason, rejected["revocation_reason"])
+	}
+	f.requireNoSecretsLogged()
+}
+
+func TestMCPConnectionCutoverSeparateSSOGrantsAtOneResource(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	base := oauthTestBase + "/teams/" + f.teamA.String()
+	f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: base}}
+	target := domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}
+	resource := OAuthCanonicalResource(base, target)
+	a := f.connectSSO(resource, f.teamA)
+	b := f.connectSSO(resource, f.teamB)
+	actorA, grantA, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), a.AccessToken, target)
+	require.NoError(t, err)
+	actorB, grantB, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), b.AccessToken, target)
+	require.NoError(t, err)
+	require.Equal(t, actorA.Identity.ID, actorB.Identity.ID)
+	require.Equal(t, f.teamA, actorA.Membership.TeamID)
+	require.Equal(t, f.teamB, actorB.Membership.TeamID)
+	require.Equal(t, f.ssoA.Membership.MemorySpaceID, actorA.Membership.MemorySpaceID)
+	require.Equal(t, f.ssoB.Membership.MemorySpaceID, actorB.Membership.MemorySpaceID)
+	require.NotEqual(t, actorA.Membership.MemorySpaceID, actorB.Membership.MemorySpaceID)
+	require.NotEqual(t, grantA, grantB)
+	require.Equal(t, f.store.grant(grantA).ClientID, f.store.grant(grantB).ClientID)
+	require.NoError(t, f.service.RevokeToken(t.Context(), a.RefreshToken, "refresh_token", f.clientID, ""))
+	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), a.AccessToken, target)
+	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
+	_, err = f.refresh(a.RefreshToken)
+	require.Error(t, err)
+	_, survivingID, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), b.AccessToken, target)
+	require.NoError(t, err)
+	require.Equal(t, grantB, survivingID)
+	_, err = f.refresh(b.RefreshToken)
+	require.NoError(t, err)
+}
+
+func TestMCPConnectionCutoverBackgroundLookupKeepsEntitledTeam(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	f.ssoRepo.mappings[0].GroupID = "group-a"
+	f.ssoRepo.mappings[1].GroupID = "group-b"
+	f.ssoRepo.cache.Groups = []string{"group-a", "group-b"}
+	resolver := &ssoGroupResolverStub{t: t, groups: []string{"group-b"}}
+	f.sso.groupResolver = resolver
+	a := f.connectSSO("", f.teamA)
+	b := f.connectSSO("", f.teamB)
+	target := domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}
+	f.setEntitlementExpiry(f.clock.Now().Add(-time.Second))
+	_, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), a.AccessToken, target)
+	require.ErrorIs(t, err, ErrOAuthAccessDenied)
+	_, err = f.refresh(a.RefreshToken)
+	requireProtocolError(t, err, "invalid_grant", "sso_entitlement_lost")
+	actor, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), b.AccessToken, target)
+	require.NoError(t, err)
+	require.Equal(t, f.teamB, actor.Team.ID)
+	b, err = f.refresh(b.RefreshToken)
+	require.NoError(t, err)
+	require.Equal(t, 1, resolver.calls)
+
+	resolver.err = errors.New("group provider unavailable")
+	f.setEntitlementExpiry(f.clock.Now().Add(-time.Second))
+	for _, grant := range []*OAuthTokenResponse{b, a} {
+		_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), grant.AccessToken, target)
+		require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
+		require.Equal(t, "sso_entitlement_refresh_failed", OAuthErrorReasonCode(err))
+		_, err = f.refresh(grant.RefreshToken)
+		protocolErr := requireProtocolError(t, err, "temporarily_unavailable", "sso_entitlement_refresh_failed")
+		require.Equal(t, http.StatusServiceUnavailable, protocolErr.Status)
+	}
+	require.Equal(t, 2, resolver.calls)
+
+	resolver.err = nil
+	resolver.groups = nil
+	f.setEntitlementExpiry(f.clock.Now().Add(-time.Second))
+	for _, grant := range []*OAuthTokenResponse{b, a} {
+		_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), grant.AccessToken, target)
+		require.ErrorIs(t, err, ErrOAuthAccessDenied)
+		require.Equal(t, "sso_entitlement_lost", OAuthErrorReasonCode(err))
+		_, err = f.refresh(grant.RefreshToken)
+		requireProtocolError(t, err, "invalid_grant", "sso_entitlement_lost")
+	}
+	require.Equal(t, 3, resolver.calls)
 }
 
 // An SSO-owned team key is revalidated against its owner's entitlement at
@@ -584,8 +684,8 @@ func TestRevokeTokenFollowsRFC7009(t *testing.T) {
 func TestPortalGrantOwnershipOperatorRevocationAndStatus(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
-	tokensA := f.connect(f.resource(domain.OAuthResourceAlias, nil, "a"), f.keyA)
-	tokensB := f.connect(f.resource(domain.OAuthResourceAlias, nil, "b"), f.keyB)
+	tokensA := f.connect(f.aliasResource("a"), f.keyA)
+	tokensB := f.connect(f.aliasResource("b"), f.keyB)
 	_, grantA, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensA.AccessToken, aliasTarget("a"))
 	require.NoError(t, err)
 	_, grantB, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokensB.AccessToken, aliasTarget("b"))
@@ -594,8 +694,7 @@ func TestPortalGrantOwnershipOperatorRevocationAndStatus(t *testing.T) {
 	status, err := f.service.Status(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, string(domain.OAuthAuthorityBuiltin), status.AuthorityMode)
-	require.Equal(t, oauthTestBase, status.MCPPublicBaseURL)
-	require.True(t, status.OriginsMatch)
+	require.Equal(t, oauthTestBase, status.PublicBaseURL)
 	require.Equal(t, int64(2), status.ActiveGrantCount)
 
 	credA := f.credA

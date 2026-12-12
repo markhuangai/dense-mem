@@ -85,7 +85,7 @@ type UserPortalSessionAuthenticator interface {
 }
 
 type OAuthBearerAuthenticator interface {
-	AuthenticateOAuthBearer(ctx context.Context, rawToken string, pathTeamID *uuid.UUID) (*domain.AuthenticatedActor, error)
+	AuthenticateOAuthBearer(ctx context.Context, rawToken string) (*domain.AuthenticatedActor, error)
 }
 
 // BuiltinOAuthAuthenticator validates opaque dmoa_ access tokens issued by the
@@ -168,23 +168,18 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 			ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), rawKey)
 			c.SetRequest(c.Request().WithContext(ctx))
 
-			target, err := authenticatedMCPTarget(c)
-			if err != nil {
-				if errors.Is(err, errInvalidMCPAlias) {
-					logAuthFailure(c, auditSvc, securitySvc, nil, "MCP_ALIAS_INVALID", "malformed mcp connection alias")
-					return httperr.New(httperr.NOT_FOUND, "mcp connection not found")
-				}
-				logAuthFailure(c, auditSvc, securitySvc, nil, "TEAM_PATH_INVALID", "malformed scoped mcp team ID")
-				return err
+			target, valid := authenticatedMCPTarget(c)
+			if !valid {
+				logAuthFailure(c, auditSvc, securitySvc, nil, "MCP_ALIAS_INVALID", "malformed mcp connection alias")
+				return httperr.New(httperr.NOT_FOUND, "mcp connection not found")
 			}
-			pathTeamID := target.TeamID
 			if accessservice.IsJWTBearer(rawKey) {
 				if opts.OAuthBearerAuthenticator == nil {
 					logMCPOAuthFailure(c, "external_oauth_idp", target, "surface_forbidden")
 					logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "OAUTH_INVALID", "oauth bearer authentication is unavailable")
 					return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
 				}
-				actor, err := opts.OAuthBearerAuthenticator.AuthenticateOAuthBearer(c.Request().Context(), rawKey, pathTeamID)
+				actor, err := opts.OAuthBearerAuthenticator.AuthenticateOAuthBearer(c.Request().Context(), rawKey)
 				if err != nil {
 					var failureSecurity SecurityBanService
 					if errors.Is(err, accessservice.ErrOAuthTokenExpired) ||
@@ -315,13 +310,6 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 			}
 			ctx = requestctx.WithActor(ctx, actorContext)
 			ctx = requestctx.WithAuthenticationVerified(ctx)
-			if pathTeamID != nil && teamID != *pathTeamID {
-				c.SetRequest(c.Request().WithContext(ctx))
-				teamIDStr := teamID.String()
-				logAuthFailure(c, auditSvc, securitySvc, &teamIDStr, "TEAM_PATH_MISMATCH", "scoped mcp team does not match credential")
-				return httperr.New(httperr.FORBIDDEN, "access denied to this team")
-			}
-
 			ctx = context.WithValue(ctx, principalContextKey{}, principal)
 
 			// Remove the Authorization header to prevent downstream access to raw key
@@ -334,22 +322,8 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 	}
 }
 
-func authenticatedPathTeamID(c *echo.Context) (*uuid.UUID, error) {
-	raw := strings.TrimSpace(c.Param("teamId"))
-	if raw == "" {
-		return nil, nil
-	}
-	teamID, err := uuid.Parse(raw)
-	if err != nil || teamID == uuid.Nil {
-		return nil, httperr.New(httperr.INVALID_UUID, "invalid team ID format")
-	}
-	return &teamID, nil
-}
-
 // MCPAliasRoute is the opaque per-connection MCP route.
 const MCPAliasRoute = "/mcp/c/:alias"
-
-var errInvalidMCPAlias = errors.New("invalid mcp connection alias")
 
 // MCPAliasMiddleware rejects a malformed connection alias before the OAuth
 // challenge and authentication run, so an invalid alias never receives a
@@ -367,22 +341,15 @@ func MCPAliasMiddleware() echo.MiddlewareFunc {
 
 // authenticatedMCPTarget validates the addressed MCP resource before any
 // credential is evaluated. Non-MCP routes resolve to the default target.
-func authenticatedMCPTarget(c *echo.Context) (domain.OAuthResourceTarget, error) {
+func authenticatedMCPTarget(c *echo.Context) (domain.OAuthResourceTarget, bool) {
 	if c.Path() == MCPAliasRoute {
 		alias := c.Param("alias")
 		if !accessservice.ValidOAuthConnectionAlias(alias) {
-			return domain.OAuthResourceTarget{}, errInvalidMCPAlias
+			return domain.OAuthResourceTarget{}, false
 		}
-		return domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias}, nil
+		return domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias}, true
 	}
-	teamID, err := authenticatedPathTeamID(c)
-	if err != nil {
-		return domain.OAuthResourceTarget{}, err
-	}
-	if teamID != nil {
-		return domain.OAuthResourceTarget{Kind: domain.OAuthResourceTeam, TeamID: teamID}, nil
-	}
-	return domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}, nil
+	return domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault}, true
 }
 
 func authenticateBuiltinOAuthBearer(c *echo.Context, next echo.HandlerFunc, authenticator BuiltinOAuthAuthenticator, auditSvc accessservice.AuditService, securitySvc SecurityBanService, rawKey string, target domain.OAuthResourceTarget) error {
@@ -407,12 +374,6 @@ func authenticateBuiltinOAuthBearer(c *echo.Context, next echo.HandlerFunc, auth
 	principal, actorContext, err := principalAndActorContext(actor, "oauth", "")
 	if err != nil {
 		return err
-	}
-	if target.TeamID != nil && principal.TeamID != *target.TeamID {
-		logMCPOAuthFailure(c, "builtin_oauth_as", target, "team_path_mismatch")
-		teamID := principal.TeamID.String()
-		logOAuthAuthFailure(c, auditSvc, securitySvc, &teamID, "TEAM_PATH_MISMATCH", "scoped mcp team does not match oauth grant")
-		return httperr.New(httperr.FORBIDDEN, "access denied to this team")
 	}
 	if grantID != uuid.Nil {
 		id := grantID
@@ -456,9 +417,6 @@ func logMCPOAuthFailure(c *echo.Context, authSource string, target domain.OAuthR
 		return
 	}
 	attrs := []any{"stage", "mcp_oauth_auth", "auth_source", authSource, "reason_code", reasonCode, "route", c.Path(), "resource_kind", string(target.Kind)}
-	if target.TeamID != nil {
-		attrs = append(attrs, "path_team_id", target.TeamID.String())
-	}
 	logger.WarnContext(c.Request().Context(), "mcp oauth bearer rejected", attrs...)
 }
 
@@ -469,7 +427,7 @@ func oauthAuthError(err error) error {
 	case errors.Is(err, accessservice.ErrOAuthTokenInvalid):
 		return httperr.New(httperr.AUTH_INVALID, "invalid oauth access token")
 	case errors.Is(err, accessservice.ErrOAuthTeamRequired):
-		return httperr.New(httperr.TEAM_REQUIRED, "use /teams/{team_id}/mcp or supply the configured team claim")
+		return httperr.New(httperr.TEAM_REQUIRED, "obtain a new access token with the configured team claim for an entitled team")
 	case errors.Is(err, accessservice.ErrOAuthAccessDenied):
 		return httperr.New(httperr.FORBIDDEN, "oauth membership access denied")
 	case errors.Is(err, accessservice.ErrOAuthProviderUnavailable):
@@ -762,7 +720,7 @@ func authFailureSurface(c *echo.Context) string {
 	if path == "" {
 		path = c.Request().URL.Path
 	}
-	if strings.HasPrefix(path, "/mcp") || (strings.HasPrefix(path, "/teams/") && strings.HasSuffix(path, "/mcp")) {
+	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return "mcp"
 	}
 	return "api"

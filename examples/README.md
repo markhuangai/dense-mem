@@ -17,7 +17,7 @@ setup, client connection, and a first memory workflow.
 
 Use matching application images and example files from the same release. Keep
 the exported `DENSE_MEM_IMAGE` pin for subsequent starts. Required base-stack
-settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY`, and
+settings are `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY` (or `AI_API_KEY_FILE`), and
 `AI_VERIFIER_MODEL`; [the template](.env.example) contains the remaining options.
 
 ## Provider and local-model setup
@@ -29,12 +29,92 @@ ingestion.
 The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
 page owns setting meanings and bounds, including optional typed decisions.
 
+For mounted credentials, use the matching `AI_API_KEY_FILE`,
+`AI_VERIFIER_API_KEY_FILE`, or `AI_DECISION_API_KEY_FILE` instead of its direct
+value. Each file holds one nonempty credential, up to 8192 bytes, with an
+optional final LF or CRLF and no surrounding whitespace. Each process reads
+the file once at startup. An explicit verifier URL needs its own credential;
+decisions never inherit another role's key. Disabled decisions ignore their file.
+
+Copy this override to `examples/docker-compose.provider-secret.yml` and replace
+the host filename with your operator-provided credential file. Compose resolves
+this relative filename from `examples/`. Grant read access to the container's
+unprivileged `densemem` user on the host file; file-backed Compose secrets use
+bind mounts, so host ownership and permissions apply. Do not commit the file.
+
+```yaml
+services:
+  server:
+    environment:
+      AI_API_KEY: ""
+      AI_API_KEY_FILE: /run/secrets/model_api_key
+    secrets:
+      - model_api_key
+secrets:
+  model_api_key:
+    file: ./private/model-api-key
+```
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml config --quiet
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml up -d
+```
+
+After rotating the host credential file, recreate only the application service
+with the same environment, image pin, and Compose files. Atomic file replacement
+can leave an existing single-file mount attached to the old inode, so starting
+a new process inside that container may still read the old credential. For base:
+
+```bash
+docker compose --env-file .env -f examples/docker-compose.base.yml \
+  -f examples/docker-compose.provider-secret.yml up -d --force-recreate --no-deps server
+```
+
+For expert, replace the base file with `examples/docker-compose.expert.yml` and
+keep `server`. For demo, use `examples/docker-compose.demo.yml` and change both
+the override service and the command target to `demo`. Add separately named secrets
+for an explicit verifier or enabled decisions. Conflicting sources or malformed
+files fail startup with the variable name and corrective action.
+
 For Ollama on the Docker host, use the OpenAI-compatible endpoint
 `http://host.docker.internal:11434/v1`, supply the provider-required API-key
 value, select installed embedding/chat models, and set the embedding dimensions.
 The base Compose file includes the Linux host-gateway mapping. See
 [Public HTTPS And Redis](https://markhuang.ai/docs/dense-mem/guides/public-https-and-redis)
 before adding public ingress or multiple instances.
+
+## Structured gateway credentials
+
+On revisions that support `AI_VERIFIER_HEADERS_FILE`, set an explicit
+`AI_VERIFIER_API_URL` and `AI_VERIFIER_API_KEY`, then set
+`AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers`. The file is a JSON
+object such as `{"Helicone-Auth":"Bearer synthetic-example"}`; supply your own
+private credential file outside the repository. It is read once at startup,
+limited to 16 headers and 8192 bytes, and never applies to embeddings or typed
+decisions. Authorization and transport, proxy, cookie, forwarding, and route
+override headers are reserved. Operators own the meaning of custom credential
+names at their gateway. Configured gateway credentials disable redirects.
+
+Add a private Compose override for the base or expert example (replace the
+source path):
+
+```yaml
+services:
+  server:
+    secrets:
+      - verifier_headers
+secrets:
+  verifier_headers:
+    file: /absolute/private/verifier-headers.json
+```
+
+For the demo example, replace the service key `server` with `demo`. Include the
+override after the corresponding example using `-f`. Compose mounts the
+secret read-only at `/run/secrets/verifier_headers`; unconfigured users need no
+mount. Use matching application and example revisions; released images predating
+this setting do not support it.
 
 ## Telemetry and Grafana
 
@@ -67,6 +147,11 @@ curl -fsS http://127.0.0.1:8080/ready
 The server applies pending migrations before serving. Existing databases need
 the backup and compatibility checks in the
 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
+Before upgrading from separate SSO and MCP public URLs, verify a backup, drain
+public traffic and check both saved values on the old version. Preserve the
+original valid MCP issuer through migration. On the new version, confirm the
+merged value in **Settings → SSO runtime → Public base URL**. Clients connect at
+`<base>/mcp`. Follow the [public URL upgrade procedure](https://markhuang.ai/docs/dense-mem/guides/configuration#h-base-path-upgrade-check).
 The control portal stays private. Use the
 [portals guide](https://markhuang.ai/docs/dense-mem/guides/portals-and-api-keys)
 for team/credential administration and the
@@ -135,14 +220,12 @@ root, including its issuer suffix; do not prepend `/lab` to those metadata
 paths. Keep the Control listener on its existing separate private ingress.
 A `/lab/control/...` route on the public listener does not expose Control.
 
-For SSO set `SSO_PUBLIC_BASE_URL=https://memory.example/lab` through Control.
-For built-in SSO-assisted OAuth, also set
-`MCP_PUBLIC_BASE_URL=https://memory.example/lab`; both complete public bases
-must match. A mismatch blocks SSO-assisted login/consent and produces a
-protected diagnostic naming the settings to correct. Team-key consent remains
-available when the built-in issuer is independently valid. Dormant and external
-OAuth authority retain their existing behavior. Existing unconfigured
-prefixed-issuer/root-portal deployments remain supported.
+Set `PUBLIC_BASE_URL=https://memory.example/lab` in Control for employee
+sign-in and built-in OAuth. The callback is `/lab/ui/api/sso/callback` and
+the MCP endpoint is `/lab/mcp`. A different public path blocks SSO login
+and consent. Control shows a warning and the protected diagnostic names both
+settings. Team-key consent still works at a valid built-in issuer. An external
+protected-resource provider continues to own OAuth when enabled.
 
 Remembered-key cookies use `/lab/ui`; shared SSO cookies use `/lab`. Their
 names have a deterministic mount suffix, and the OAuth browser binding retains

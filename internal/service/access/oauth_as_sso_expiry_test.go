@@ -59,7 +59,7 @@ func TestOAuthClaimsOnlySSOGrantIsCappedToEntitlementExpiry(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	base := f.clock.Now()
 	f.setEntitlementExpiry(base.Add(20 * time.Minute))
-	aliasA := f.resource(domain.OAuthResourceAlias, nil, "team-a")
+	aliasA := f.aliasResource("team-a")
 
 	tokens := f.connectSSO(aliasA, f.teamA)
 	require.Equal(t, int64(20*60), tokens.ExpiresIn)
@@ -151,7 +151,7 @@ func TestOAuthSSOStaleEntitlementOnBearerIsExpired(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.setEntitlementExpiry(f.clock.Now().Add(2 * time.Hour))
 	target := aliasTarget("team-b")
-	tokens := f.connectSSO(f.resource(domain.OAuthResourceAlias, nil, "team-b"), f.teamB)
+	tokens := f.connectSSO(f.aliasResource("team-b"), f.teamB)
 	_, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, target)
 	require.NoError(t, err)
 

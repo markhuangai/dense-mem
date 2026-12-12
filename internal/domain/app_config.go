@@ -12,6 +12,7 @@ const (
 
 	AppConfigTimezone = "APP_TIMEZONE"
 
+	AppConfigPublicBaseURL                 = "PUBLIC_BASE_URL"
 	AppConfigSSOPublicBaseURL              = "SSO_PUBLIC_BASE_URL"
 	AppConfigSCIMPublicBaseURL             = "SCIM_PUBLIC_BASE_URL"
 	AppConfigControlPublicBaseURL          = "CONTROL_PUBLIC_BASE_URL"

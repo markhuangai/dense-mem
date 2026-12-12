@@ -7,7 +7,7 @@ import type { UserSession } from "./api";
 
 const baseSession: UserSession = {
   memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: false } },
-  mcp_public_base_url: "https://memory.example.test",
+  public_base_url: "https://memory.example.test",
   team: {
     id: "11111111-1111-4111-8111-111111111111",
     name: "Research Team",
@@ -53,7 +53,7 @@ describe("UserPortalApp MCP context", () => {
     expect(screen.getByText(/· Manager/)).toBeVisible();
   });
 
-  it("shows and copies the configured team-scoped MCP URL", async () => {
+  it("shows the current team and copies the shared MCP URL", async () => {
     mockUserSession(baseSession);
 
     render(<UserPortalApp />);
@@ -61,11 +61,11 @@ describe("UserPortalApp MCP context", () => {
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(screen.getByText(baseSession.team.id)).toBeInTheDocument();
-    const expectedURL = `https://memory.example.test/teams/${baseSession.team.id}/mcp`;
+    const expectedURL = "https://memory.example.test/mcp";
     expect(screen.getByText(expectedURL)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedURL);
-    expect(screen.queryByText(/browser origin/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/directly configured API key/i)).not.toBeInTheDocument();
   });
 
   it("explains per-connection alias URLs without adding another copy target", async () => {
@@ -83,39 +83,55 @@ describe("UserPortalApp MCP context", () => {
   });
 
   it("labels the browser-origin fallback for MCP URLs", async () => {
-    mockUserSession({ ...baseSession, mcp_public_base_url: "" });
+    mockUserSession({ ...baseSession, public_base_url: "" });
 
     render(<UserPortalApp />);
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
-    expect(screen.getByText(`${window.location.origin}/teams/${baseSession.team.id}/mcp`)).toBeInTheDocument();
-    expect(screen.getByText("Using this browser origin because MCP_PUBLIC_BASE_URL is not configured.")).toBeInTheDocument();
+    expect(screen.getByText(`${window.location.origin}/mcp`)).toBeInTheDocument();
+    expect(screen.getByText(/This browser address supports a directly configured API key/)).toBeInTheDocument();
     expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
   });
 
-  it("normalizes configured MCP origins before rendering and copying", async () => {
-    mockUserSession({ ...baseSession, mcp_public_base_url: "  https://memory.example.test///  " });
+  it("includes the portal mount in the browser fallback for a direct API key", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "dense-mem-portal-base";
+    meta.content = "/lab";
+    document.head.append(meta);
+    try {
+      mockUserSession({ ...baseSession, public_base_url: "" }, "/lab");
+      render(<UserPortalApp />);
+      await expectCurrentWorkspace("Research Team");
+      await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+      expect(screen.getByText(`${window.location.origin}/lab/mcp`)).toBeInTheDocument();
+    } finally {
+      meta.remove();
+    }
+  });
+
+  it("preserves the configured base path when rendering and copying", async () => {
+    mockUserSession({ ...baseSession, public_base_url: "  https://memory.example.test/lab/  " });
 
     render(<UserPortalApp />);
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
-    const expectedURL = `https://memory.example.test/teams/${baseSession.team.id}/mcp`;
+    const expectedURL = "https://memory.example.test/lab/mcp";
     expect(screen.getByText(expectedURL)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedURL);
   });
 });
 
-function mockUserSession(session: UserSession) {
+function mockUserSession(session: UserSession, mount = "") {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
-    if (url === "/ui/api/sso/providers" && method === "GET") {
+    if (url === `${mount}/ui/api/sso/providers` && method === "GET") {
       return jsonResponse({ data: [] });
     }
-    if (url === "/ui/api/session" && method === "GET") {
+    if (url === `${mount}/ui/api/session` && method === "GET") {
       return jsonResponse({ data: session });
     }
     return jsonResponse({ message: "not found" }, 404);

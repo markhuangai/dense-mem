@@ -7,22 +7,18 @@ import { ConfigPanel } from "./ConfigPanel";
 
 const ssoConfig: SSOConfig = {
   update_time: "2026-11-29T12:00:00Z",
-  items: ["SSO_PUBLIC_BASE_URL", "MCP_PUBLIC_BASE_URL"].map((key) => ({ key, value: "", effective_value: "", updated_at: "2026-11-29T12:00:00Z" })),
+  items: [{ key: "PUBLIC_BASE_URL", value: "", effective_value: "", updated_at: "2026-11-29T12:00:00Z" }],
 };
 
 const activeStatus: OAuthStatus = {
   authority_mode: "builtin",
   reason_code: "",
-  mcp_public_base_url: "https://memory.example.test",
-  sso_public_base_url: "https://memory.example.test",
-  origins_match: true,
+  public_base_url: "https://memory.example.test",
   active_grant_count: 3,
 };
 
-const ORIGIN_WARNING = /incompatible with each other or the configured portal path/;
-
-function mockConfigFetch(statuses: Array<() => Response>) {
-  let config = ssoConfig;
+function mockConfigFetch(statuses: Array<() => Response>, initialConfig = ssoConfig) {
+  let config = initialConfig;
   let statusCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -54,36 +50,40 @@ afterEach(() => {
 });
 
 describe("SSO runtime OAuth status", () => {
-  it("shows built-in authority mode, public base URLs, and active grants", async () => {
-    const fetchMock = mockConfigFetch([() => jsonResponse({ data: activeStatus })]);
+  it("shows the saved public base, employee callback, authority mode and active grant count", async () => {
+    const base = "https://memory.example.test/lab";
+    const callback = base + "/ui/api/sso/callback";
+    const fetchMock = mockConfigFetch([() => jsonResponse({ data: { ...activeStatus, public_base_url: base } })], {
+      ...ssoConfig, items: [{ ...ssoConfig.items[0], value: base, effective_value: base }], user_portal_callback_url: callback,
+    });
     render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
 
     const status = await screen.findByRole("group", { name: "MCP OAuth status" });
     expect(within(status).getByText("Active")).toBeInTheDocument();
-    expect(within(status).getAllByText("https://memory.example.test")).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Public base URL" })).toHaveValue(base);
+    expect(within(status).getByText(callback)).toBeInTheDocument();
     expect(within(status).getByText("3")).toBeInTheDocument();
-    expect(screen.queryByText(ORIGIN_WARNING)).not.toBeInTheDocument();
     expect((statusCalls(fetchMock)[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer control-token");
   });
 
-  it("warns about mismatched origins and re-fetches status after saving SSO config", async () => {
+  it("refreshes the effective OAuth mode after saving the shared base URL", async () => {
     const fetchMock = mockConfigFetch([
-      () => jsonResponse({ data: { ...activeStatus, authority_mode: "dormant", mcp_public_base_url: "", sso_public_base_url: "https://sso.example.test", origins_match: false, active_grant_count: 0 } }),
-      () => jsonResponse({ data: { ...activeStatus, sso_public_base_url: "https://memory.example.test" } }),
+      () => jsonResponse({ data: { ...activeStatus, authority_mode: "dormant", public_base_url: "", active_grant_count: 0 } }),
+      () => jsonResponse({ data: activeStatus }),
     ]);
     render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
 
     const status = await screen.findByRole("group", { name: "MCP OAuth status" });
     expect(within(status).getByText("Dormant")).toBeInTheDocument();
     expect(within(status).getByText("Not configured")).toBeInTheDocument();
-    expect(within(status).getByText(ORIGIN_WARNING)).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText("MCP public base URL"), "https://memory.example.test");
+    await userEvent.type(screen.getByRole("textbox", { name: /^Public base URL$/ }), "https://memory.example.test");
     await userEvent.click(screen.getByRole("button", { name: "Save config" }));
 
     expect(await screen.findByText("Changes saved")).toBeInTheDocument();
     await waitFor(() => expect(within(screen.getByRole("group", { name: "MCP OAuth status" })).getByText("Active")).toBeInTheDocument());
-    expect(screen.queryByText(ORIGIN_WARNING)).not.toBeInTheDocument();
+    const patch = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
+    expect(JSON.parse(String(patch?.[1]?.body)).items).toEqual([{ key: "PUBLIC_BASE_URL", value: "https://memory.example.test" }]);
     expect(statusCalls(fetchMock)).toHaveLength(2);
   });
 
@@ -105,10 +105,10 @@ describe("SSO runtime OAuth status", () => {
   });
 });
 
-it("warns when equal public bases do not match the configured portal mount", async () => {
-  mockConfigFetch([() => jsonResponse({ data: { ...activeStatus, mcp_public_base_url: "https://memory.example.test/other", sso_public_base_url: "https://memory.example.test/other", origins_match: false } })]);
+it("warns when the public base URL does not match the configured portal mount", async () => {
+  mockConfigFetch([() => jsonResponse({ data: { ...activeStatus, public_base_url: "https://memory.example.test/other", portal_base_mismatch: true } })]);
   render(<ConfigPanel api={new ControlApi("control-token")} tab="sso" />);
-  expect(await screen.findByText(ORIGIN_WARNING)).toBeInTheDocument();
+  expect(await screen.findByText(/must use the configured portal path/)).toBeInTheDocument();
 });
 
 it("shows the effective storage threshold from control settings", async () => {

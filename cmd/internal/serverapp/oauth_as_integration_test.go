@@ -229,7 +229,7 @@ type oauthCompositionRuntimeConfig struct {
 }
 
 func (c oauthCompositionRuntimeConfig) SSORuntimeConfig(context.Context) (accessservice.SSORuntimeConfig, error) {
-	return accessservice.SSORuntimeConfig{MCPPublicBaseURL: c.mcpPublicBaseURL}, nil
+	return accessservice.SSORuntimeConfig{PublicBaseURL: c.mcpPublicBaseURL}, nil
 }
 
 func serveOAuthComposition(t *testing.T, e *echo.Echo, method, target string, body io.Reader, header http.Header) *httptest.ResponseRecorder {

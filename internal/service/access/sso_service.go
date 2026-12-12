@@ -53,7 +53,6 @@ type SSORuntimeConfigProvider interface {
 
 type SSORuntimeConfig struct {
 	PublicBaseURL        string
-	MCPPublicBaseURL     string
 	SCIMPublicBaseURL    string
 	ControlPublicBaseURL string
 	EntitlementCacheTTL  time.Duration
@@ -153,7 +152,7 @@ func (s *SSOService) PublicBaseURL(ctx context.Context) (string, error) {
 		s.debugSSOFailure("sso public base url runtime config failed", err)
 		return "", err
 	}
-	return strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"), nil
+	return domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
 }
 
 func (s *SSOService) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
@@ -964,8 +963,6 @@ func (s *SSOService) runtimeConfig(ctx context.Context) (SSORuntimeConfig, error
 }
 
 func normalizeSSORuntimeConfig(cfg SSORuntimeConfig) SSORuntimeConfig {
-	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
-	cfg.MCPPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.MCPPublicBaseURL), "/")
 	cfg.SCIMPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.SCIMPublicBaseURL), "/")
 	cfg.ControlPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.ControlPublicBaseURL), "/")
 	if cfg.EntitlementCacheTTL <= 0 {
@@ -1007,15 +1004,16 @@ func (s *SSOService) validatePortalBases(ctx context.Context, cfg SSORuntimeConf
 	if s.userPortalBasePath == "" {
 		return nil
 	}
-	if !s.portalPublicBaseMatches(cfg.PublicBaseURL) {
-		err := fmt.Errorf("%w: SSO_PUBLIC_BASE_URL must use USER_PORTAL_BASE_PATH; configure the shared public SSO base before signing in", ErrSSOPortalBaseMismatch)
+	base, err := domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
+	if err != nil || !s.PortalBaseMatches(base) {
+		err := fmt.Errorf("%w: PUBLIC_BASE_URL must use USER_PORTAL_BASE_PATH", ErrSSOPortalBaseMismatch)
 		s.warnPortalBaseMismatch(ctx, "user portal public base mismatch", err)
 		return err
 	}
 	if oauth {
 		authority := s.ResolveOAuthAuthority(ctx)
-		if authority.Mode != domain.OAuthAuthorityBuiltin || !oauthPublicBasesMatch(authority.BaseURL, cfg.PublicBaseURL) {
-			err := fmt.Errorf("%w: SSO_PUBLIC_BASE_URL and active built-in MCP_PUBLIC_BASE_URL must match for SSO-assisted OAuth under USER_PORTAL_BASE_PATH", ErrSSOPortalBaseMismatch)
+		if authority.Mode != domain.OAuthAuthorityBuiltin || authority.BaseURL != base {
+			err := fmt.Errorf("%w: SSO-assisted OAuth requires an active built-in issuer at PUBLIC_BASE_URL", ErrSSOPortalBaseMismatch)
 			s.warnPortalBaseMismatch(ctx, "user portal oauth base mismatch", err)
 			return err
 		}
@@ -1060,23 +1058,11 @@ func (s *SSOService) isPortalOAuthRedirect(raw string) bool {
 	return pathpkg.Clean(path) == path && strings.HasSuffix(path, "/ui/oauth/authorize")
 }
 
-func oauthPublicBasesMatch(left, right string) bool {
-	if !oauthOriginsMatch(left, right) {
-		return false
-	}
-	a, errA := url.Parse(strings.TrimSpace(left))
-	b, errB := url.Parse(strings.TrimSpace(right))
-	return errA == nil && errB == nil && strings.TrimRight(a.Path, "/") == strings.TrimRight(b.Path, "/")
-}
-
-func (s *SSOService) OAuthSSOBasesMatch(left, right string) bool {
+// PortalBaseMatches checks the canonical public URL against the opt-in portal mount.
+func (s *SSOService) PortalBaseMatches(base string) bool {
 	if s.userPortalBasePath == "" {
-		return oauthOriginsMatch(left, right)
+		return true
 	}
-	return s.portalPublicBaseMatches(left) && s.portalPublicBaseMatches(right) && oauthPublicBasesMatch(left, right)
-}
-
-func (s *SSOService) portalPublicBaseMatches(raw string) bool {
-	base, err := url.Parse(raw)
-	return err == nil && base.Host != "" && base.User == nil && base.RawPath == "" && base.RawQuery == "" && !base.ForceQuery && base.Fragment == "" && (strings.EqualFold(base.Scheme, "https") || strings.EqualFold(base.Scheme, "http")) && base.Path == s.userPortalBasePath
+	parsed, err := url.Parse(base)
+	return err == nil && parsed.Path == s.userPortalBasePath
 }

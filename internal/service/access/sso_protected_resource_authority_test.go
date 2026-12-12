@@ -32,6 +32,9 @@ func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
 		{"localhost http base", "http://localhost:8080/", nil, domain.OAuthAuthorityBuiltin, "http://localhost:8080", ""},
 		{"public http base", "http://memory.example.test", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
 		{"query in base", "https://memory.example.test/?x=1", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
+		{"empty query delimiter", "https://memory.example.test/base?", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
+		{"encoded segment", "https://memory.example.test/te%61ms", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
+		{"surrounding whitespace", " https://memory.example.test/ ", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
 		{"userinfo in base", "https://user@memory.example.test", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
 		{"relative base", "memory.example.test/base", nil, domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
 		{"config read error", "", errors.New("config unavailable"), domain.OAuthAuthorityUnavailable, "", OAuthAuthorityReasonPublicBaseURLInvalid},
@@ -39,7 +42,7 @@ func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &ssoRepositoryStub{t: t}
-			service := NewSSOService(repo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: tc.base}, err: tc.err}})
+			service := NewSSOService(repo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: tc.base}, err: tc.err}})
 			authority := service.ResolveOAuthAuthority(t.Context())
 			require.Equal(t, tc.mode, authority.Mode)
 			require.Equal(t, tc.url, authority.BaseURL)
@@ -48,7 +51,7 @@ func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
 	}
 
 	repo := &ssoRepositoryStub{t: t, listProvidersErr: errors.New("database unavailable")}
-	service := NewSSOService(repo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: "https://memory.example.test"}}})
+	service := NewSSOService(repo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test"}}})
 	authority := service.ResolveOAuthAuthority(t.Context())
 	require.Equal(t, domain.OAuthAuthorityUnavailable, authority.Mode)
 	require.Equal(t, OAuthAuthorityReasonProviderListUnavailable, authority.ReasonCode)
@@ -59,7 +62,7 @@ func TestResolveOAuthAuthorityWithoutExternalProviders(t *testing.T) {
 
 func TestResolveOAuthAuthorityWarnsWhenRuntimeConfigFails(t *testing.T) {
 	var logs bytes.Buffer
-	cause := errors.New("invalid app config: MCP_PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits, '.', '_', '~' and '-'")
+	cause := errors.New("invalid app config: PUBLIC_BASE_URL path must be canonical, and segments may contain only letters, digits, '.', '_', '~' and '-'")
 	service := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{
 		RuntimeConfig: ssoRuntimeConfigStub{err: cause},
 		Logger:        observability.NewConsoleWithProtector(slog.LevelInfo, nil, &logs),
@@ -89,7 +92,7 @@ func TestResolveOAuthAuthorityWarnsWhenRuntimeConfigFails(t *testing.T) {
 
 func TestResolveOAuthAuthorityPrefersExternalAndNeverFallsBackFromCorruption(t *testing.T) {
 	fixture := newSSOOAuthFixture(t)
-	fixture.service.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{MCPPublicBaseURL: "https://memory.example.test/"}}
+	fixture.service.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example.test/"}}
 
 	authority := fixture.service.ResolveOAuthAuthority(t.Context())
 	require.Equal(t, domain.OAuthAuthorityExternal, authority.Mode)

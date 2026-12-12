@@ -88,7 +88,6 @@ func TestOAuthConsentLoadReturnsContractEnvelope(t *testing.T) {
 		"resource":         oauthTestIssuer + "/mcp/c/team-a",
 		"resource_kind":    "alias",
 		"connection_alias": "team-a",
-		"locked_team_id":   nil,
 		"requested_scopes": []any{},
 		"expires_at":       "2026-11-29T16:00:00Z",
 		"csrf_token":       "minted-csrf",
@@ -96,13 +95,12 @@ func TestOAuthConsentLoadReturnsContractEnvelope(t *testing.T) {
 	}, decodeConsentData(t, rec))
 	require.Equal(t, []string{"request-id", "binding-secret"}, server.service.consentArgs)
 
-	locked := uuid.MustParse("55555555-5555-4555-8555-555555555555")
-	server.service.consentView.ResourceKind = domain.OAuthResourceTeam
+	server.service.consentView.Resource = oauthTestIssuer + "/mcp"
+	server.service.consentView.ResourceKind = domain.OAuthResourceDefault
 	server.service.consentView.ConnectionAlias = ""
-	server.service.consentView.LockedTeamID = &locked
 	data := decodeConsentData(t, server.serve(oauthConsentRequest(nethttp.MethodGet, "/oauth/requests/request-id", "")))
 	require.Nil(t, data["connection_alias"])
-	require.Equal(t, locked.String(), data["locked_team_id"])
+	require.NotContains(t, data, "locked_team_id")
 
 	// The service returns an empty, non-nil slice when no scope was requested.
 	// It must still encode as an array: null crashed the consent page.

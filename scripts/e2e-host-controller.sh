@@ -919,6 +919,9 @@ start_stack() (
   fi
   wait_for_postgres_service
   provision_postgres_runtime_role
+  if [[ "$scenario" == "mcp_oauth" ]]; then
+    verify_public_base_url_cutover_startup "$source_dir" "$project"
+  fi
   if [[ "$scenario" == "identity_cleanup" ]]; then
     run_identity_cleanup_startup_matrix "$source_dir" "$project"
     if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 synchronous-write-provider >/dev/null; then

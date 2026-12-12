@@ -276,7 +276,7 @@ func (s *SSOService) warnPortalBaseMismatch(ctx context.Context, message string,
 	if s == nil || s.logger == nil {
 		return
 	}
-	attrs := []observability.LogAttr{observability.String("reason", "portal_base_mismatch"), observability.String("settings", "USER_PORTAL_BASE_PATH, SSO_PUBLIC_BASE_URL, MCP_PUBLIC_BASE_URL"), observability.String("corrective_action", err.Error())}
+	attrs := []observability.LogAttr{observability.String("reason", "portal_base_mismatch"), observability.String("settings", "USER_PORTAL_BASE_PATH, PUBLIC_BASE_URL"), observability.String("corrective_action", err.Error())}
 	if logger, ok := s.logger.(observability.ContextLogProvider); ok {
 		logger.WarnContext(ctx, message, attrs...)
 		return

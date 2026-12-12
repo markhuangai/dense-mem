@@ -100,7 +100,7 @@ const (
 
 // RegisterOAuthAuthorizationServerRoutes registers RFC 8414 discovery, the
 // OAuth protocol endpoints, and browser consent APIs at the root path. A proxy
-// exposing MCP_PUBLIC_BASE_URL under a path prefix strips that prefix, exactly
+// exposing PUBLIC_BASE_URL under a path prefix strips that prefix, exactly
 // like the MCP routes. Every route is 404 unless built-in mode is active; the
 // authority gate runs before the per-IP limiter and the cross-site check so
 // dormant and external modes never answer 429 or 403.

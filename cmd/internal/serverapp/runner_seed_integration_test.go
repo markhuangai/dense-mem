@@ -110,7 +110,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
 	manifest.ResumeScope = nil
-	const validationVersion = storagepostgres.OperationLogPartitionVersion
+	const validationVersion = storagepostgres.PublicBaseURLCutoverVersion
 	require.Equal(t, legacyOperationLogVersion, seed.SchemaVersion)
 	var applied bool
 	_, err = f.native.DB.ExecContext(ctx, "INSERT INTO operation_logs(severity,severity_rank,message) VALUES ('DEBUG',10,$1)", "seed-provider-credential-canary-782")

@@ -26,8 +26,7 @@ const CONFIG_LABELS: Record<string, string> = {
   TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Model context window (tokens)",
   TOPIC_MAINTENANCE_MAX_CONCURRENCY: "Concurrent assessments",
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Default concurrency per team",
-	SSO_PUBLIC_BASE_URL: "Public base URL",
-	MCP_PUBLIC_BASE_URL: "MCP public base URL",
+  PUBLIC_BASE_URL: "Public base URL",
   SCIM_PUBLIC_BASE_URL: "SCIM ingress URL",
   CONTROL_PUBLIC_BASE_URL: "Control portal ingress URL",
   SSO_ENTITLEMENT_CACHE_TTL_SECONDS: "Entitlement cache TTL",
@@ -62,6 +61,7 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
   TOPIC_MAINTENANCE_MAX_CONCURRENCY: "Assessments that can run at the same time.",
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
   APP_TIMEZONE: "Timezone used to display service activity.",
+  PUBLIC_BASE_URL: "Public address used for MCP discovery and the employee sign-in callback.",
   OPERATION_LOG_RETENTION_DAYS: "Days to retain operational records.",
   OPERATION_LOG_MAX_MIB: "Pause database logging if pruning completed days cannot bring storage below this threshold.",
   RECALL_FEEDBACK_RETENTION_DAYS: "Days to retain recall investigations.",
@@ -75,7 +75,7 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Required before model processing",
   TOPIC_MAINTENANCE_MAX_CONCURRENCY: "1",
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "1",
-	MCP_PUBLIC_BASE_URL: "https://memory.example.com",
+  PUBLIC_BASE_URL: "https://memory.example.com",
   SCIM_PUBLIC_BASE_URL: "https://memory.example.com",
   CONTROL_PUBLIC_BASE_URL: "https://control.example.com",
   SSO_ENTITLEMENT_CACHE_TTL_SECONDS: "300",
@@ -203,19 +203,19 @@ function SSOConfigPanel({ api }: { api: ControlApi }) {
         void loadOAuthStatus();
         return saved;
       }}
-      detail={() => <OAuthStatusSummary status={oauthStatus} error={oauthStatusError} />}
+      detail={(config) => <OAuthStatusSummary status={oauthStatus} error={oauthStatusError} callbackURL={config.user_portal_callback_url} />}
     />
   );
 }
 
 const OAUTH_AUTHORITY_MODES: Record<OAuthAuthorityMode, { label: string; tone: string; detail: string }> = {
   builtin: { label: "Active", tone: "success", detail: "The built-in authorization server lets MCP clients sign in through the browser." },
-  dormant: { label: "Dormant", tone: "neutral", detail: "Set the MCP public base URL to let MCP clients sign in through the browser." },
+  dormant: { label: "Dormant", tone: "neutral", detail: "Set the public base URL to let MCP clients sign in through the browser." },
   external: { label: "Deferred to external IdP", tone: "neutral", detail: "An SSO provider accepts OAuth JWTs on MCP, so that provider issues MCP access tokens." },
   unavailable: { label: "Unavailable", tone: "danger", detail: "OAuth discovery fails closed until the configuration problem is fixed." },
 };
 
-function OAuthStatusSummary({ status, error }: { status: OAuthStatus | null; error: string }) {
+function OAuthStatusSummary({ status, error, callbackURL }: { status: OAuthStatus | null; error: string; callbackURL?: string }) {
   if (error) {
     return <div className="banner error" role="alert">MCP OAuth status unavailable: {error}</div>;
   }
@@ -228,13 +228,12 @@ function OAuthStatusSummary({ status, error }: { status: OAuthStatus | null; err
       <dl className="key-detail-grid">
         <div><dt>MCP OAuth</dt><dd><span className={`status-pill ${mode.tone}`}>{mode.label}</span>{status.reason_code && <> <code>{status.reason_code}</code></>}</dd></div>
         <div><dt>Active grants</dt><dd>{formatCount(status.active_grant_count)}</dd></div>
-        <div><dt>MCP public base URL</dt><dd>{status.mcp_public_base_url ? <code>{status.mcp_public_base_url}</code> : "Not configured"}</dd></div>
-        <div><dt>SSO public base URL</dt><dd>{status.sso_public_base_url ? <code>{status.sso_public_base_url}</code> : "Not configured"}</dd></div>
+        <div><dt>Employee sign-in callback</dt><dd>{callbackURL ? <code>{callbackURL}</code> : "Not configured"}</dd></div>
       </dl>
       {mode.detail && <p className="form-meta">{mode.detail}</p>}
-      {!status.origins_match && (
+      {status.portal_base_mismatch && (
         <div className="banner warning">
-          The MCP and SSO public base URLs are incompatible with each other or the configured portal path. The MCP authorization page cannot use the SSO session, so SSO users cannot approve MCP connections there. Team keys still work.
+          The public base URL must use the configured portal path for employee sign-in and SSO consent. Check PUBLIC_BASE_URL and USER_PORTAL_BASE_PATH.
         </div>
       )}
     </div>
@@ -471,7 +470,7 @@ function ConfigField({
         <div className="setting-row">
           {fieldLabel}
         <NativeSelect id={item.key} aria-describedby={description ? `${item.key}-help` : undefined} value={value} onChange={(event) => onChange(event.target.value)}>
-          <NativeSelectOption value="">Auto from SSO public URL</NativeSelectOption>
+          <NativeSelectOption value="">Auto from public base URL</NativeSelectOption>
           <NativeSelectOption value="true">Enabled</NativeSelectOption>
           <NativeSelectOption value="false">Disabled</NativeSelectOption>
         </NativeSelect>

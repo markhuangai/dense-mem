@@ -2,6 +2,7 @@ package access
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/correlation"
@@ -52,36 +53,34 @@ func TestSharedPortalSSOBasesAndRedirects(t *testing.T) {
 }
 
 func TestSharedPortalOAuthMismatchDoesNotDisableKeyAuthority(t *testing.T) {
-	svc := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab", MCPPublicBaseURL: "https://memory.example/other"}}})
-	require.Error(t, svc.ValidateOAuthSSOPortal(t.Context()))
-	require.Equal(t, "builtin", string(svc.ResolveOAuthAuthority(t.Context()).Mode))
+	svc := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{UserPortalBasePath: "/lab", PublicBaseURL: "https://memory.example/other"})
+	require.ErrorIs(t, svc.ValidateOAuthSSOPortal(t.Context()), ErrSSOPortalBaseMismatch)
+	require.Equal(t, domain.OAuthAuthorityBuiltin, svc.ResolveOAuthAuthority(t.Context()).Mode)
 	require.Equal(t, "https://memory.example/other", svc.ResolveOAuthAuthority(t.Context()).BaseURL)
-	require.NoError(t, svc.validatePortalBases(t.Context(), SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab"}, false))
 }
 
 func TestPortalSSOBaseCompatibilityUsesRuntimeOwner(t *testing.T) {
 	for _, tc := range []struct {
-		name, mount, sso, issuer string
-		compatible               bool
+		name, mount, publicBase string
+		compatible              bool
 	}{
-		{"legacy stripped issuer root portal", "", "https://memory.example", "https://memory.example/issuer", true},
-		{"normalized shared base", "/lab", "https://MEMORY.example:443/lab", "https://memory.example/lab", true},
-		{"equal root bases", "/lab", "https://memory.example", "https://memory.example", false},
-		{"equal wrong mount bases", "/lab", "https://memory.example/other", "https://memory.example/other", false},
-		{"sibling base", "/lab", "https://memory.example/lab", "https://memory.example/other", false},
+		{"root portal with prefixed issuer", "", "https://memory.example/issuer", true},
+		{"normalized shared base", "/lab", "https://MEMORY.example:443/lab/", true},
+		{"root base", "/lab", "https://memory.example", false},
+		{"sibling mount", "/lab", "https://memory.example/other", false},
+		{"nested mount", "/lab", "https://memory.example/lab/other", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{UserPortalBasePath: tc.mount, RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: tc.sso, MCPPublicBaseURL: tc.issuer}}})
+			svc := NewSSOService(&ssoRepositoryStub{t: t}, SSOConfig{UserPortalBasePath: tc.mount, RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: tc.publicBase}}})
 			base, err := svc.PublicBaseURL(t.Context())
 			require.NoError(t, err)
-			require.NotEmpty(t, base)
+			require.Equal(t, tc.compatible, svc.PortalBaseMatches(base))
 			err = svc.ValidateOAuthSSOPortal(t.Context())
 			if tc.compatible {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, ErrSSOPortalBaseMismatch)
 			}
-			require.Equal(t, tc.compatible, svc.OAuthSSOBasesMatch(tc.issuer, tc.sso))
 		})
 	}
 }
@@ -137,8 +136,8 @@ func TestPortalOAuthRedirectRecognitionUsesOnlyNavigationPath(t *testing.T) {
 func TestPortalOAuthRedirectVariantsRejectBeforeLoginStateOrSession(t *testing.T) {
 	for _, path := range []string{"/lab/ui/oauth/authorize/?request=id", "/other/ui/oauth/authorize?request=id"} {
 		t.Run(path, func(t *testing.T) {
-			repo := &ssoRepositoryStub{t: t, consumableState: &domain.SSOOAuthState{StateHash: HashSSOToken("state"), RedirectPath: path, ExpiresAt: time.Now().Add(time.Minute)}}
-			svc := NewSSOService(repo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab", MCPPublicBaseURL: "https://memory.example/other"}}})
+			repo := &ssoRepositoryStub{t: t, listProvidersErr: context.DeadlineExceeded, consumableState: &domain.SSOOAuthState{StateHash: HashSSOToken("state"), RedirectPath: path, ExpiresAt: time.Now().Add(time.Minute)}}
+			svc := NewSSOService(repo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab"}}})
 			_, err := svc.BeginLogin(t.Context(), uuid.New(), "https://memory.example/lab/ui/api/sso/callback", path)
 			require.ErrorIs(t, err, ErrSSOPortalBaseMismatch)
 			_, err = svc.CompleteLogin(t.Context(), "state", "code", "https://memory.example/lab/ui/api/sso/callback")

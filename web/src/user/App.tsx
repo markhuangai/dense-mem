@@ -495,9 +495,9 @@ function UserPortal({
 function UserContextBar({ session }: { session: UserSession }) {
   const [copied, setCopied] = useState(false);
   const copyFallbackRef = useRef<HTMLInputElement>(null);
-  const configuredBase = session.mcp_public_base_url.trim().replace(/\/+$/, "");
-  const browserBase = `${window.location.origin}${portalBasePath()}`.replace(/\/+$/, "");
-  const mcpURL = (configuredBase || browserBase) + "/teams/" + session.team.id + "/mcp";
+  const configuredBase = session.public_base_url.trim().replace(/\/+$/, "");
+  const browserBase = `${window.location.origin}${portalBasePath()}`;
+  const mcpURL = (configuredBase || browserBase) + "/mcp";
   useEffect(() => { setCopied(false); }, [mcpURL]);
   useEffect(() => {
     if (!copied) return;
@@ -505,15 +505,17 @@ function UserContextBar({ session }: { session: UserSession }) {
     return () => window.clearTimeout(timeout);
   }, [copied]);
   return <Dialog><DialogTrigger asChild><Button variant="outline" size="sm"><Network size={16} aria-hidden="true" /><span>Connect</span></Button></DialogTrigger>
-    <DialogContent><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Use this team-scoped MCP endpoint in your client.</DialogDescription></DialogHeader>
+    <DialogContent><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Paste this URL into your MCP client.</DialogDescription></DialogHeader>
       <div className="connection-details">
-        <div><h3>Team</h3><strong>{session.team.name}</strong><code aria-label="Team ID">{session.team.id}</code></div>
+        <div><h3>Current portal team</h3><strong>{session.team.name}</strong><code aria-label="Team ID">{session.team.id}</code></div>
         <div><h3>MCP URL</h3><code aria-label="MCP URL">{mcpURL}</code><Input ref={copyFallbackRef} className="sr-only" value={mcpURL} readOnly tabIndex={-1} aria-hidden="true" />
           <Button variant="outline" size="sm" className="mt-3" aria-label={copied ? "MCP URL copied" : "Copy MCP URL"} onClick={async () => setCopied(await writeClipboardText(mcpURL, copyFallbackRef.current))}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? "Copied" : "Copy MCP URL"}</Button>
-          {!configuredBase && <p className="form-meta">Using this browser origin because MCP_PUBLIC_BASE_URL is not configured.</p>}
+          {configuredBase
+            ? <p className="form-meta">In Dense-Mem browser sign-in, your API key selects its team. With company SSO, choose one team for the connection.</p>
+            : <p className="form-meta">This browser address supports a directly configured API key. Set the public base URL in Control to enable MCP discovery.</p>}
         </div>
         {configuredBase && <div><h3>Several OAuth connections</h3><code aria-label="MCP connection alias URL">{configuredBase + "/mcp/c/<alias>"}</code>
-          <p className="form-meta">To add more than one connector to the same client, give each its own alias, such as team-a or team-b. Each alias signs in separately for one team. Use letters, numbers, hyphens, and underscores, up to 64 characters.</p>
+          <p className="form-meta">If your client requires different URLs, use an alias such as research or support. Each alias signs in separately for one team. Start with a letter or digit and use up to 64 letters, digits, hyphens, or underscores.</p>
         </div>}
         <div><h3>Your memory access</h3><MemoryAccessSummary access={session.memory_access} /></div>
       </div>

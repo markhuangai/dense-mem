@@ -67,7 +67,7 @@ it("preserves global Logs scope across team navigation, refresh and history", as
   view = render(<App />);
   await waitFor(() => expect(logQueries().length).toBeGreaterThan(1));
   expect(logQueries().at(-1)?.searchParams.has("team_id")).toBe(false);
-  await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
+  await userEvent.click(await screen.findByRole("link", { name: "Credentials" }));
   act(() => window.history.back());
   await screen.findByRole("heading", { name: "Operation Logs" });
   expect(logQueries().at(-1)?.searchParams.has("team_id")).toBe(false);

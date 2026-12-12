@@ -153,10 +153,12 @@ type Config struct {
 	AIEmbeddingMaxConcurrency       int
 	AIEmbeddingMaxBatchItems        int
 	// Knowledge-pipeline knobs (AC-X3)
-	AIVerifierAPIURL string
-	AIVerifierAPIKey string `json:"-"`
-	AIVerifierModel  string
-	AIRememberModel  string
+	AIVerifierAPIURL      string
+	AIVerifierAPIKey      string            `json:"-"`
+	AIVerifierHeadersFile string            `json:"-"`
+	AIVerifierHeaders     map[string]string `json:"-"`
+	AIVerifierModel       string
+	AIRememberModel       string
 
 	AIVerifierDisableTemperature          bool
 	AIVerifierTimeoutSeconds              int
@@ -535,7 +537,10 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 
 	// AI embedding configuration
 	cfg.AIAPIURL = os.Getenv("AI_API_URL")
-	cfg.AIAPIKey = os.Getenv("AI_API_KEY")
+	cfg.AIAPIKey, err = loadCredentialFile("AI_API_KEY", os.Getenv("AI_API_KEY"))
+	if err != nil {
+		return cfg, err
+	}
 	cfg.AIEmbeddingModel = os.Getenv("AI_API_EMBEDDING_MODEL")
 
 	if cfg.AIEmbeddingDimensions > 0 {
@@ -546,14 +551,20 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 
 	// Knowledge-pipeline knobs (AC-X3)
 	verifierAPIURLSet := strings.TrimSpace(os.Getenv("AI_VERIFIER_API_URL")) != ""
-	verifierAPIKeySet := strings.TrimSpace(os.Getenv("AI_VERIFIER_API_KEY")) != ""
 	cfg.AIVerifierAPIURL = os.Getenv("AI_VERIFIER_API_URL")
 	if cfg.AIVerifierAPIURL == "" {
 		cfg.AIVerifierAPIURL = cfg.AIAPIURL
 	}
-	cfg.AIVerifierAPIKey = os.Getenv("AI_VERIFIER_API_KEY")
+	cfg.AIVerifierAPIKey, err = loadCredentialFile("AI_VERIFIER_API_KEY", os.Getenv("AI_VERIFIER_API_KEY"))
+	if err != nil {
+		return cfg, err
+	}
+	verifierAPIKeySet := strings.TrimSpace(cfg.AIVerifierAPIKey) != ""
 	if cfg.AIVerifierAPIKey == "" && !verifierAPIURLSet {
 		cfg.AIVerifierAPIKey = cfg.AIAPIKey
+	}
+	if err := loadAIVerifierHeaders(&cfg, verifierAPIURLSet); err != nil {
+		return cfg, err
 	}
 	cfg.AIVerifierModel = os.Getenv("AI_VERIFIER_MODEL")
 	cfg.AIRememberModel = os.Getenv("AI_REMEMBER_MODEL")

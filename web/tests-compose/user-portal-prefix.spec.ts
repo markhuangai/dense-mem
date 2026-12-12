@@ -40,16 +40,16 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
   const origin = `http://127.0.0.1:${address.port}`;
   const base = `${origin}/lab`;
   const secrets = [apiKey, controlToken];
-  const config = async (ssoBase: string, mcpBase: string) => {
+  const config = async (publicBase: string) => {
     const response = await request.patch(`${control}/control/api/config/sso`, {
       headers: { Authorization: `Bearer ${controlToken}` },
-      data: { items: [{ key: "SSO_PUBLIC_BASE_URL", value: ssoBase }, { key: "MCP_PUBLIC_BASE_URL", value: mcpBase }, { key: "SSO_COOKIE_SECURE", value: "false" }] },
+      data: { items: [{ key: "PUBLIC_BASE_URL", value: publicBase }, { key: "SSO_COOKIE_SECURE", value: "false" }] },
     });
     expect(response.status()).toBe(200);
   };
   let providerID: string | undefined;
   try {
-    await config(base, base);
+    await config(base);
     const providerResponse = await request.post(`${control}/control/api/sso/providers`, {
       headers: { Authorization: `Bearer ${controlToken}` },
       data: { name: `Prefix employee ${testInfo.project.name}`, kind: "azure_ad", issuer_url: entra, tenant_id: "entra-tenant-1", identity_claim: "oid", client_id: "dense-mem-prefix", client_secret_env: "DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", scopes: ["openid", "profile", "email"], group_claims: ["groups"], groups_endpoint: "", groups_scopes: [], enabled: true },
@@ -208,16 +208,15 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
     expect((await context.cookies()).some(({ name }) => name === names.sso || name === names.ssoCSRF)).toBe(false);
     expect((await context.cookies()).some(({ name }) => name === "dense_mem_sso_session")).toBe(true);
     expect((await context.request.get(`${base}/ui/api/session`)).status()).toBe(401);
-    await config(origin, base);
+    await config(origin);
     expect((await request.get(`${base}/ui/api/sso/start/${provider.id}`, { maxRedirects: 0 })).status()).toBe(503);
-    await config(base, `${origin}/other`);
+    await config(`${origin}/other`);
     for (const redirect of [`/lab/ui/oauth/authorize?request=${requestID}`, `/lab/ui/oauth/authorize/?request=${requestID}`, `/other/ui/oauth/authorize?request=${requestID}`]) {
       expect((await request.get(`${base}/ui/api/sso/start/${provider.id}?redirect=${encodeURIComponent(redirect)}`, { maxRedirects: 0 })).status()).toBe(503);
     }
-    await config(`${origin}/other`, `${origin}/other`);
     const mismatchedStatus = await request.get(`${control}/control/api/oauth/status`, { headers: { Authorization: `Bearer ${controlToken}` } });
     expect(mismatchedStatus.status()).toBe(200);
-    expect((await mismatchedStatus.json()).data.origins_match).toBe(false);
+    expect((await mismatchedStatus.json()).data).toMatchObject({ authority_mode: "builtin", public_base_url: `${origin}/other`, portal_base_mismatch: true });
     expect((await request.get(`${base}/ui/api/session`, { headers: { Authorization: `Bearer ${apiKey}` } })).status()).toBe(200);
     expect([...assets].some((asset) => asset.endsWith(".css"))).toBe(true);
     expect([...assets].filter((asset) => asset.endsWith(".js")).length).toBeGreaterThanOrEqual(3);
@@ -225,7 +224,7 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
     expect(wrongPaths).toEqual([]);
     const logs = serverLogs();
     expect(logs.includes("user portal public base mismatch")).toBe(true);
-    expect(logs.includes("user portal oauth base mismatch")).toBe(true);
+    expect(logs.includes("USER_PORTAL_BASE_PATH, PUBLIC_BASE_URL")).toBe(true);
     for (const secret of secrets.filter(Boolean)) expect(logs.includes(secret)).toBe(false);
   } finally {
     try {
@@ -234,7 +233,7 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
         expect(deleted.ok()).toBe(true);
       }
     } finally {
-      try { await config("", ""); }
+      try { await config(""); }
       finally { await new Promise<void>((resolve, reject) => proxy.close((error) => error ? reject(error) : resolve())); }
     }
   }

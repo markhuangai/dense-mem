@@ -29,7 +29,7 @@ describe("SSOPanel", () => {
     const api = {
       getSSOConfig: vi.fn(async () => ({
         user_portal_callback_url: callback,
-        items: [{ key: "SSO_PUBLIC_BASE_URL", effective_value: callback ? "https://employees.example.test" : "" }],
+        items: [{ key: "PUBLIC_BASE_URL", effective_value: callback ? "https://employees.example.test" : "" }],
       })),
       listSSOProviders: vi.fn(async () => []),
     } as unknown as ControlApi;

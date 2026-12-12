@@ -33,7 +33,7 @@ export type UserSession = {
   credential: UserCredential | null;
   teams: UserTeamOption[];
   personal_credentials: UserCredential[];
-  mcp_public_base_url: string;
+  public_base_url: string;
 };
 
 export type UserTeamOption = {
@@ -174,9 +174,8 @@ export type OAuthConsentRequest = {
     redirect_uri: string;
   };
   resource: string;
-  resource_kind: "default" | "team" | "alias";
+  resource_kind: "default" | "alias";
   connection_alias: string | null;
-  locked_team_id: string | null;
   requested_scopes: string[];
   expires_at: string;
   sso_providers: Array<{ id: string; name: string }>;
@@ -214,7 +213,7 @@ export type OAuthRedirect = {
 // The base path is the pathname prefix before /ui/oauth/authorize. Each segment
 // must be non-empty so a crafted "//host" prefix can never become a
 // protocol-relative request target. Segments admit exactly the characters
-// MCP_PUBLIC_BASE_URL accepts; oauth-base-paths.json tests both rules.
+// PUBLIC_BASE_URL accepts; oauth-base-paths.json tests both rules.
 const OAUTH_AUTHORIZE_ROUTE = /^((?:\/[A-Za-z0-9._~-]+)*)\/ui\/oauth\/authorize\/?$/;
 
 export function oauthAuthorizeBasePath(pathname: string): string | null {

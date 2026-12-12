@@ -90,7 +90,7 @@ type userPortalSessionResponse struct {
 	Credential          *userPortalCredentialResponse  `json:"credential"`
 	Teams               []userPortalTeamOptionResponse `json:"teams"`
 	PersonalCredentials []userPortalCredentialResponse `json:"personal_credentials"`
-	MCPPublicBaseURL    string                         `json:"mcp_public_base_url"`
+	PublicBaseURL       string                         `json:"public_base_url"`
 }
 
 type userPortalTeamOptionResponse struct {
@@ -257,7 +257,7 @@ func (h *userPortalHandler) currentSession(c *echo.Context) (userPortalSessionRe
 		return userPortalSessionResponse{}, err
 	}
 	credentialResponse := toUserPortalCredential(credential)
-	mcpPublicBaseURL, err := h.mcpPublicBaseURL(ctx)
+	publicBaseURL, err := h.publicBaseURL(ctx)
 	if err != nil {
 		return userPortalSessionResponse{}, err
 	}
@@ -268,7 +268,7 @@ func (h *userPortalHandler) currentSession(c *echo.Context) (userPortalSessionRe
 		Credential:          &credentialResponse,
 		Teams:               []userPortalTeamOptionResponse{},
 		PersonalCredentials: []userPortalCredentialResponse{},
-		MCPPublicBaseURL:    mcpPublicBaseURL,
+		PublicBaseURL:       publicBaseURL,
 	}, nil
 }
 
@@ -297,7 +297,7 @@ func (h *userPortalHandler) currentSSOSession(c *echo.Context) (userPortalSessio
 	if err != nil {
 		return userPortalSessionResponse{}, err
 	}
-	mcpPublicBaseURL, err := h.mcpPublicBaseURL(ctx)
+	publicBaseURL, err := h.publicBaseURL(ctx)
 	if err != nil {
 		return userPortalSessionResponse{}, err
 	}
@@ -308,7 +308,7 @@ func (h *userPortalHandler) currentSSOSession(c *echo.Context) (userPortalSessio
 		Credential:          nil,
 		Teams:               teams,
 		PersonalCredentials: []userPortalCredentialResponse{},
-		MCPPublicBaseURL:    mcpPublicBaseURL,
+		PublicBaseURL:       publicBaseURL,
 	}
 	if selected.Membership.Role != accessservice.CredentialRoleManager && h.credentials != nil {
 		personalCredentials, err := h.ssoOwnedCredentials(ctx, info.Selected.Team.ID, info.Identity.ID)
@@ -322,7 +322,7 @@ func (h *userPortalHandler) currentSSOSession(c *echo.Context) (userPortalSessio
 	return response, nil
 }
 
-func (h *userPortalHandler) mcpPublicBaseURL(ctx context.Context) (string, error) {
+func (h *userPortalHandler) publicBaseURL(ctx context.Context) (string, error) {
 	if h.appConfig == nil {
 		return "", nil
 	}
@@ -330,7 +330,7 @@ func (h *userPortalHandler) mcpPublicBaseURL(ctx context.Context) (string, error
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimRight(strings.TrimSpace(runtime.MCPPublicBaseURL), "/"), nil
+	return runtime.PublicBaseURL, nil
 }
 
 func (h *userPortalHandler) ssoProviders(c *echo.Context) error {

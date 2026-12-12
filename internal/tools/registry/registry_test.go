@@ -20,6 +20,46 @@ func TestRegistry_RegisterAndList(t *testing.T) {
 	}
 }
 
+func TestReadOnlyHintRequiresCanonicalTraceBinding(t *testing.T) {
+	for _, tool := range ContractTools() {
+		if tool.ReadOnlyHint() {
+			t.Fatalf("unbound %s unexpectedly declares read-only behavior", tool.Name)
+		}
+	}
+	active, err := BuildActive(Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range active.List() {
+		if got, want := tool.ReadOnlyHint(), tool.Name == ToolTraceMemory; got != want {
+			t.Errorf("%s ReadOnlyHint = %v, want %v", tool.Name, got, want)
+		}
+	}
+	custom := Tool{Name: ToolTraceMemory, RequiredScopes: []string{"read"}}
+	if custom.ReadOnlyHint() {
+		t.Fatal("custom same-name read-scope tool unexpectedly declares read-only behavior")
+	}
+	copied, ok := active.Get(ToolTraceMemory)
+	if !ok {
+		t.Fatal("canonical Trace is missing")
+	}
+	copied.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"changed": true}, nil
+	}
+	customRegistry := New()
+	if err := customRegistry.Register(copied); err != nil {
+		t.Fatal(err)
+	}
+	registered, ok := customRegistry.Get(ToolTraceMemory)
+	if !ok || registered.ReadOnlyHint() {
+		t.Fatal("custom re-registration must discard canonical read-only metadata")
+	}
+	result, err := registered.Invoke(context.Background(), "", nil)
+	if err != nil || result["changed"] != true {
+		t.Fatalf("custom invoker was not preserved: result=%v err=%v", result, err)
+	}
+}
+
 func TestRegistry_RejectDuplicate(t *testing.T) {
 	r := New()
 	if err := r.Register(Tool{Name: "remember"}); err != nil {

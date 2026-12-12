@@ -5,7 +5,6 @@ import (
 	"html"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/markhuangai/dense-mem/internal/domain"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/http/response"
 	"github.com/markhuangai/dense-mem/internal/httperr"
@@ -91,10 +91,8 @@ func clearSSOCookie(c *echo.Context, name string, secure bool, paths ...string) 
 }
 
 func userPortalSSOCallbackURL(baseURL string) string {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
-		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(baseURL, "#") {
+	baseURL, err := domain.NormalizePublicBaseURL(baseURL)
+	if err != nil || baseURL == "" {
 		return ""
 	}
 	return baseURL + "/ui/api/sso/callback"
@@ -131,7 +129,7 @@ func userPortalSSOError(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, accessservice.ErrSSOPortalBaseMismatch):
-		return httperr.New(httperr.SERVICE_UNAVAILABLE, "SSO public base does not match the configured portal mount; ask an administrator to align the public base settings")
+		return httperr.New(httperr.SERVICE_UNAVAILABLE, "SSO is unavailable for this portal mount. Ask an administrator to check the public base URL and portal path.")
 	case errors.Is(err, accessservice.ErrSSOSessionInvalid):
 		return httperr.New(httperr.AUTH_INVALID, "invalid sso session")
 	case errors.Is(err, accessservice.ErrSSOCSRFInvalid):

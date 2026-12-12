@@ -62,6 +62,19 @@ if [[ "$SCENARIO" == "langchain_retriever" || "$SCENARIO" == "google_adk_memory"
   wait_for_url "synchronous-write provider" "http://synchronous-write-provider:8787/health"
 fi
 
+# Employee callbacks must use a browser-reachable canonical loopback or HTTPS base.
+if [[ "$SCENARIO" == "oauth_provider_compatibility" ]]; then
+  node "${ROOT_DIR}/tests/uat/oauth_loopback_proxy.mjs" "$DENSE_MEM_USER_URL" &
+  oauth_proxy_pid=$!
+  stop_oauth_proxy() {
+    kill "$oauth_proxy_pid"
+    wait "$oauth_proxy_pid"
+  }
+  trap stop_oauth_proxy EXIT
+  export DENSE_MEM_USER_URL="http://127.0.0.1:18080"
+  wait_for_url "employee public ingress" "$DENSE_MEM_USER_URL/ready"
+fi
+
 export DENSE_MEM_E2E_COMPOSE_PROJECT="${DENSE_MEM_E2E_COMPOSE_PROJECT:-}"
 export DENSE_MEM_E2E_COMPOSE_FILE="${DENSE_MEM_E2E_COMPOSE_FILE:-}"
 export DENSE_MEM_E2E_COMPOSE_OVERLAY_FILE="${DENSE_MEM_E2E_COMPOSE_OVERLAY_FILE:-}"

@@ -110,13 +110,15 @@ before changing an existing database.
 
 1. Open the private control portal at `http://127.0.0.1:8090/` with
    `CONTROL_PORTAL_TOKEN`. Create a team, then create its first credential.
-2. Open the user portal at `http://127.0.0.1:8080/ui`. Its **Connect** page shows
-   the MCP connection details. The local MCP endpoint is `http://127.0.0.1:8080/mcp`.
-3. Configure your host using the
-   [MCP client guide](https://markhuang.ai/docs/dense-mem/guides/mcp-clients),
-   then try a Remember, Recall, and Trace workflow. When `MCP_PUBLIC_BASE_URL`
-   is set, OAuth-capable hosts such as Claude Desktop can sign in through the
-   browser instead of storing a key; use `/mcp/c/<name>` for one connection per team.
+2. For the pinned v2.8.0 quickstart, connect a local client to
+   `http://127.0.0.1:8080/mcp` with the team API key as its bearer credential.
+
+On builds with the shared **Public base URL** setting, save the externally
+reachable address under **Settings → SSO runtime**. Open the user portal at
+`/ui` and paste the `<base>/mcp` URL from **Connect** into your client.
+With built-in OAuth, enter the team key in the browser or sign in with company
+SSO and choose a team. Approve to return to the client.
+[MCP client guide](https://markhuang.ai/docs/dense-mem/guides/mcp-clients)
 
 The control listener stays private. Configured hosted model providers can
 receive Evidence and queries; use self-hosted providers when that traffic must
