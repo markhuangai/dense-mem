@@ -31,12 +31,19 @@ fs.writeFileSync(path.join(directory, 'compose.json'), JSON.stringify(config), {
 NODE
 compose=(docker compose --project-name "$project" --file "$directory/compose.json")
 cleanup_demo() {
-  local status=$? cleanup_state=complete
+  local status=$? cleanup_state=complete remaining
   trap - EXIT INT TERM
-  if (( status != 0 )); then "${compose[@]}" logs --no-color --tail 200; fi
+  if (( status != 0 )) && ! "${compose[@]}" logs --no-color --tail 200; then
+    printf '::warning::demo_candidate_diagnostics project=%s outcome=incomplete\n' "$project" >&2
+  fi
   "${compose[@]}" down --volumes --remove-orphans --timeout 30 || { status=1; cleanup_state=failed; }
   for kind in container network volume; do
-    [[ -z "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")" ]] || { status=1; cleanup_state=failed; }
+    if ! remaining="$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")"; then
+      printf '::error::demo_candidate_cleanup project=%s resource=%s outcome=unverified\n' "$project" "$kind" >&2
+      status=1; cleanup_state=failed
+    elif [[ -n "$remaining" ]]; then
+      status=1; cleanup_state=failed
+    fi
   done
   printf 'demo_candidate project=%s image_id=%s outcome=%s cleanup=%s\n' "$project" "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" "$status" "$cleanup_state"
   exit "$status"

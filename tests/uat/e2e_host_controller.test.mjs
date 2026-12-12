@@ -1372,6 +1372,67 @@ run_fixture`;
   }
 });
 
+test("demo cleanup preserves startup failure when diagnostics fail and keeps teardown required", async (t) => {
+  const demo = await readFile(join(scripts, "e2e-demo-candidate.sh"), "utf8");
+  const start = demo.indexOf("\ncleanup_demo() {") + 1;
+  const end = demo.indexOf("\ntrap cleanup_demo EXIT", start);
+  assert(start > 0 && end > start);
+  for (const entry of [
+    { name: "success", original: 0, diagnostics: 24, teardown: 0, expected: 0 },
+    { name: "startup failure", original: 17, diagnostics: 0, teardown: 0, expected: 17 },
+    { name: "diagnostic failure", original: 17, diagnostics: 24, teardown: 0, expected: 17 },
+    { name: "teardown failure", original: 0, diagnostics: 0, teardown: 24, expected: 1 },
+    { name: "diagnostic and teardown failure", original: 17, diagnostics: 24, teardown: 33, expected: 1 },
+    { name: "inventory failure", original: 0, diagnostics: 0, teardown: 0, inventory: 24, expected: 1 },
+    { name: "retained resources", original: 0, diagnostics: 0, teardown: 0, retained: true, expected: 1 },
+  ]) {
+    await t.test(entry.name, async () => {
+      const fixture = await mkdtemp(join(tmpdir(), "dense-mem-demo-cleanup-"));
+      try {
+        const eventsFile = join(fixture, "events");
+        const script = `set -euo pipefail
+project=fixture-demo
+DENSE_MEM_CI_CANDIDATE_IMAGE_ID=fixture-image
+compose=(record_compose)
+record_compose() {
+  printf '%s\\n' "$1" >> "$FIXTURE_EVENTS"
+  if [[ "$1" == logs ]]; then return "$FIXTURE_DIAGNOSTIC_STATUS"; fi
+  return "$FIXTURE_TEARDOWN_STATUS"
+}
+docker() {
+  printf 'inventory:%s\\n' "$1" >> "$FIXTURE_EVENTS"
+  printf '%s' "$FIXTURE_REMAINING"
+  return "$FIXTURE_INVENTORY_STATUS"
+}
+${demo.slice(start, end)}
+trap cleanup_demo EXIT
+exit "$FIXTURE_ORIGINAL_STATUS"
+`;
+        const result = await new Promise((resolve, reject) => {
+          execFile("bash", ["-c", script], { env: {
+            ...process.env, FIXTURE_EVENTS: eventsFile,
+            FIXTURE_ORIGINAL_STATUS: String(entry.original),
+            FIXTURE_DIAGNOSTIC_STATUS: String(entry.diagnostics),
+            FIXTURE_TEARDOWN_STATUS: String(entry.teardown),
+            FIXTURE_INVENTORY_STATUS: String(entry.inventory || 0),
+            FIXTURE_REMAINING: entry.retained ? "fixture-resource" : "",
+          } }, (error, stdout, stderr) => {
+            if (error && typeof error.code !== "number") reject(error);
+            else resolve({ code: error?.code || 0, stdout, stderr });
+          });
+        });
+        assert.equal(result.code, entry.expected, result.stderr);
+        assert.deepEqual((await readFile(eventsFile, "utf8")).trim().split("\n"), [...(entry.original ? ["logs", "down"] : ["down"]), "inventory:container", "inventory:network", "inventory:volume"]);
+        assert.match(result.stdout, new RegExp(`outcome=${entry.expected} cleanup=${entry.teardown || entry.inventory || entry.retained ? "failed" : "complete"}`));
+        assert.equal(result.stderr.includes("::warning::demo_candidate_diagnostics"), entry.original !== 0 && entry.diagnostics !== 0);
+        assert.equal(result.stderr.includes("::error::demo_candidate_cleanup"), Boolean(entry.inventory));
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
 test("scenario failures collect protected evidence before removing the client", { timeout: 20000 }, async (t) => {
   const lifecycleStart = runtime.indexOf('  local container="" failure_diagnostics_collected=0');
   const lifecycleEnd = runtime.indexOf("\n}\n\ncontrol_api_request()", lifecycleStart);
