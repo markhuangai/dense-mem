@@ -9,6 +9,7 @@ import traceback
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -64,6 +65,20 @@ class CloudflareAccess:
                 r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", value
             ):
                 raise ValueError("Cloudflare Access credentials must be nonempty HTTP tokens")
+
+
+def _cloudflare_access_uses_loopback_http(endpoint: str) -> bool:
+    url = httpx.URL(endpoint)
+    if url.scheme == "https":
+        return False
+    if url.scheme == "http":
+        try:
+            loopback = ip_address(url.host).is_loopback
+        except ValueError:
+            loopback = False
+        if loopback:
+            return True
+    raise ValueError("Cloudflare Access requires HTTPS or an HTTP loopback IP address")
 
 
 _operation_credentials: ContextVar[tuple[str, ...]] = ContextVar(
@@ -156,8 +171,10 @@ class DenseMemClient:
             raise ValueError("token_provider must be an async callable")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
-        if cloudflare_access is not None and not isinstance(cloudflare_access, CloudflareAccess):
-            raise ValueError("cloudflare_access must be CloudflareAccess or None")
+        if cloudflare_access is not None:
+            if not isinstance(cloudflare_access, CloudflareAccess):
+                raise ValueError("cloudflare_access must be CloudflareAccess or None")
+            _cloudflare_access_uses_loopback_http(endpoint)
         self._cloudflare_access = cloudflare_access
         self.endpoint = endpoint
         self.timeout = timeout
@@ -217,9 +234,11 @@ class DenseMemClient:
         *,
         progress_callback: ProgressCallback | None = None,
     ) -> Any:
+        endpoint = self.endpoint
+        access = self._cloudflare_access
+        loopback_http = access is not None and _cloudflare_access_uses_loopback_http(endpoint)
         payload = copy.deepcopy(request)
         token = ""
-        access = self._cloudflare_access
         credentials = (access.client_id, access.client_secret) if access is not None else ()
         failure_credentials: tuple[str, ...] = ()
         credential_context = _operation_credentials.set(credentials)
@@ -264,9 +283,10 @@ class DenseMemClient:
                     headers=headers,
                     timeout=httpx.Timeout(self.timeout, connect=min(10.0, self.timeout)),
                     follow_redirects=False,
+                    trust_env=not loopback_http,
                     event_hooks={"response": [inspect_response]},
                 ) as http:
-                    async with streamable_http_client(self.endpoint, http_client=http) as streams:
+                    async with streamable_http_client(endpoint, http_client=http) as streams:
                         async with ClientSession(streams[0], streams[1]) as session:
                             initialized = await session.initialize()
                             if method == "initialize":

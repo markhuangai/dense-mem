@@ -14,6 +14,13 @@ async def verify_cloudflare_access(upstream, bearer, expected_tools):
     access = CloudflareAccess(
         client_id="uat-edge-client-id", client_secret="uat-edge-client-secret"
     )
+    try:
+        DenseMemClient("http://access.example.invalid/mcp", token=bearer, cloudflare_access=access)
+    except ValueError as error:
+        assert str(error) == "Cloudflare Access requires HTTPS or an HTTP loopback IP address"
+        print("cloudflare_access_non_loopback_http_rejected: passed")
+    else:
+        raise AssertionError("Cloudflare Access accepted a non-loopback plaintext endpoint")
     forwarded = []
 
     class EdgeWitness(BaseHTTPRequestHandler):

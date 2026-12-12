@@ -42,7 +42,7 @@ import os
 from densemem import CloudflareAccess, DenseMemClient
 
 client = DenseMemClient(
-    "https://memory.example.com/teams/TEAM_UUID/mcp",
+    "https://memory.example.com/mcp",
     token=os.environ["DENSEMEM_API_KEY"],
     cloudflare_access=CloudflareAccess(
         client_id=os.environ["CF_ACCESS_CLIENT_ID"],
@@ -55,7 +55,10 @@ tools = await client.list_tools()
 The same keyword is supported by SyncDenseMemClient, DenseMemMemoryService and
 DenseMemRetriever, including their caller-owned token providers. The pair sends
 only CF-Access-Client-Id and CF-Access-Client-Secret; it cannot override the bearer
-or MCP headers. Credentials are not forwarded to another origin. Replacing the
+or MCP headers. Use HTTPS for an Access endpoint. Local development can use
+literal loopback IP addresses such as `http://127.0.0.1:8080/mcp` or
+`http://[::1]:8080/mcp`. Those HTTP requests bypass environment proxies.
+Credentials are not forwarded to another origin. Replacing the
 static Access service token requires constructing a new client. This source
 feature does not imply that a package containing it has been published.
 

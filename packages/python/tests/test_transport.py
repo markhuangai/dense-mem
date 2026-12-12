@@ -390,6 +390,27 @@ def test_cloudflare_access_is_immutable_and_safe_to_repr():
         CloudflareAccess(client_id="id", client_secret="secret", Authorization="other")
 
 
+@pytest.mark.parametrize("host", ["memory.example.com", "192.0.2.1", "localhost"])
+def test_cloudflare_access_rejects_plaintext_without_a_loopback_ip(host):
+    access = CloudflareAccess(client_id="fixture-id", client_secret="fixture-secret")
+    with pytest.raises(ValueError, match="Cloudflare Access requires HTTPS"):
+        DenseMemClient(f"http://{host}/mcp", token="fixture-bearer", cloudflare_access=access)
+
+
+async def test_cloudflare_access_revalidates_changed_endpoint_before_loading_credentials():
+    access = CloudflareAccess(client_id="fixture-id", client_secret="fixture-secret")
+
+    async def provider():
+        raise AssertionError("Access endpoint validation must precede credential retrieval")
+
+    client = DenseMemClient(
+        "https://memory.example.com/mcp", token_provider=provider, cloudflare_access=access
+    )
+    client.endpoint = "http://memory.example.com/mcp"
+    with pytest.raises(ValueError, match="Cloudflare Access requires HTTPS"):
+        await client.initialize()
+
+
 def access_client(endpoint, state, *, suffix="one", **kwargs):
     access = CloudflareAccess(client_id="edge-id-" + suffix, client_secret="edge-secret-" + suffix)
     state["access"] = (access.client_id, access.client_secret)
@@ -397,11 +418,18 @@ def access_client(endpoint, state, *, suffix="one", **kwargs):
     return DenseMemClient(endpoint, token="densemem-bearer", cloudflare_access=access, **kwargs)
 
 
-async def test_cloudflare_access_preserves_both_credentials_and_exact_success(wire_server):
+async def test_cloudflare_access_loopback_bypasses_proxy_and_preserves_success(
+    wire_server, second_wire_server, monkeypatch
+):
     endpoint, state = wire_server
+    proxy, proxy_state = second_wire_server
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
     client = access_client(endpoint, state)
     state["result"] = {"context": "edge-secret-one", "client_secret": "legitimate Evidence"}
     assert await client.remember({}) == state["result"]
+    assert proxy_state["http_methods"] == []
     assert {item[1]["method"] for item in state["requests"]} >= {
         "initialize", "notifications/initialized", "tools/call"
     }
