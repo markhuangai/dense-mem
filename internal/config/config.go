@@ -152,10 +152,12 @@ type Config struct {
 	AIEmbeddingMaxConcurrency       int
 	AIEmbeddingMaxBatchItems        int
 	// Knowledge-pipeline knobs (AC-X3)
-	AIVerifierAPIURL string
-	AIVerifierAPIKey string `json:"-"`
-	AIVerifierModel  string
-	AIRememberModel  string
+	AIVerifierAPIURL      string
+	AIVerifierAPIKey      string            `json:"-"`
+	AIVerifierHeadersFile string            `json:"-"`
+	AIVerifierHeaders     map[string]string `json:"-"`
+	AIVerifierModel       string
+	AIRememberModel       string
 
 	AIVerifierDisableTemperature          bool
 	AIVerifierTimeoutSeconds              int
@@ -549,6 +551,9 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	verifierAPIKeySet := strings.TrimSpace(cfg.AIVerifierAPIKey) != ""
 	if cfg.AIVerifierAPIKey == "" && !verifierAPIURLSet {
 		cfg.AIVerifierAPIKey = cfg.AIAPIKey
+	}
+	if err := loadAIVerifierHeaders(&cfg, verifierAPIURLSet); err != nil {
+		return cfg, err
 	}
 	cfg.AIVerifierModel = os.Getenv("AI_VERIFIER_MODEL")
 	cfg.AIRememberModel = os.Getenv("AI_REMEMBER_MODEL")
