@@ -28,6 +28,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 // transportCompositionInputs contains the already-built application and
@@ -61,6 +62,7 @@ type transportCompositionInputs struct {
 	portalSession      accessservice.UserPortalSessionManager
 	directoryIdentity  *accessservice.DirectoryIdentityService
 	controlIdentity    *accessservice.ControlIdentityService
+	teamTransfer       *transfer.Service
 	privateMemory      densehttp.PrivateMemoryServiceInterface
 	auditService       accessservice.AuditService
 	securityService    settings.SecurityService
@@ -138,6 +140,9 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	e := densehttp.NewServer(deps.cfg, deps.logger, healthConfig)
 	e.Use(middleware.CorrelationIDMiddleware(), middleware.ClientIPMiddleware())
 	e.Use(middleware.SecurityBanMiddleware(deps.securityService))
+	if !deps.options.DisableControlPortal && deps.teamTransfer != nil {
+		densehttp.RegisterTeamTransferRoutes(e, deps.teamTransfer, deps.backend.rateLimitService, &deps.cfg, deps.logger)
+	}
 	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
 	if deps.oauthAS != nil {
 		densehttp.RegisterOAuthAuthorizationServerRoutes(e, densehttp.OAuthASRouteDeps{
@@ -283,6 +288,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 				SSO:                 deps.ssoService,
 				Directory:           deps.directoryIdentity,
 				ControlIdentity:     deps.controlIdentity,
+				TeamTransfer:        deps.teamTransfer,
 				Config:              deps.appConfig,
 				Decisions:           deps.decisionConfig,
 				Logs:                deps.operationLogs,

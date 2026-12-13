@@ -7,28 +7,30 @@ DENSE_MEM_CI_BOOTSTRAP_POSTGRES_PASSWORD="dense-mem-e2e-bootstrap-password"
 export DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER DENSE_MEM_CI_BOOTSTRAP_POSTGRES_PASSWORD
 
 compose_server_environment_value() {
-  local field="$1"
+  local field="$1" server_service="${2:-server}"
   ci_compose config --format json |
     node -e '
 let input = "";
 const field = process.argv[1];
+const serverService = process.argv[2];
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
   try {
-    const value = JSON.parse(input).services?.server?.environment?.[field];
+    const value = JSON.parse(input).services?.[serverService]?.environment?.[field];
     if (typeof value !== "string" || value.length === 0 || /[\r\n]/.test(value)) process.exit(1);
     process.stdout.write(value);
   } catch {
     process.exit(1);
   }
 });
-' "$field"
+' "$field" "$server_service"
 }
 
 wait_for_postgres_service() {
+  local postgres_service="${1:-postgres}"
   # The image's temporary bootstrap server accepts sockets before initialization finishes.
   for _ in $(seq 1 90); do
-    if ci_compose exec -T postgres sh -ec \
+    if ci_compose exec -T "$postgres_service" sh -ec \
       'pg_isready -h 127.0.0.1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' \
       >/dev/null 2>&1; then
       return 0
@@ -44,10 +46,10 @@ validate_postgres_identifier() {
 }
 
 provision_postgres_runtime_role() {
-  local runtime_user runtime_password runtime_database role_state
-  runtime_user="$(compose_server_environment_value POSTGRES_USER)"
-  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD)"
-  runtime_database="${1:-$(compose_server_environment_value POSTGRES_DB)}"
+  local runtime_user runtime_password runtime_database role_state server_service="${2:-server}" postgres_service="${3:-postgres}"
+  runtime_user="$(compose_server_environment_value POSTGRES_USER "$server_service")"
+  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD "$server_service")"
+  runtime_database="${1:-$(compose_server_environment_value POSTGRES_DB "$server_service")}"
   validate_postgres_identifier "$runtime_user"
   validate_postgres_identifier "$runtime_database"
   [[ -n "$runtime_password" ]] || fail "POSTGRES_PASSWORD is required for runtime role provisioning"
@@ -60,7 +62,7 @@ provision_postgres_runtime_role() {
     -e "DENSE_MEM_RUNTIME_POSTGRES_USER=$runtime_user" \
     -e "DENSE_MEM_RUNTIME_POSTGRES_PASSWORD=$runtime_password" \
     -e "DENSE_MEM_RUNTIME_POSTGRES_DB=$runtime_database" \
-    postgres sh -ec \
+    "$postgres_service" sh -ec \
       'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$DENSE_MEM_RUNTIME_POSTGRES_DB" \
       -v runtime_user="$DENSE_MEM_RUNTIME_POSTGRES_USER" \
       -v runtime_password="$DENSE_MEM_RUNTIME_POSTGRES_PASSWORD" \
@@ -93,7 +95,7 @@ SQL
   role_state="$(
     ci_compose exec -T \
       -e "PGPASSWORD=$runtime_password" \
-      postgres psql -X -v ON_ERROR_STOP=1 -At -F '|' \
+      "$postgres_service" psql -X -v ON_ERROR_STOP=1 -At -F '|' \
       -h 127.0.0.1 -U "$runtime_user" -d "$runtime_database" \
       -c "
         SELECT
@@ -189,14 +191,14 @@ NODE
 }
 
 verify_postgres_runtime_migration_state() {
-  local runtime_user runtime_password runtime_database migration_state
-  runtime_user="$(compose_server_environment_value POSTGRES_USER)"
-  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD)"
-  runtime_database="$(compose_server_environment_value POSTGRES_DB)"
+  local runtime_user runtime_password runtime_database migration_state server_service="${1:-server}" postgres_service="${2:-postgres}"
+  runtime_user="$(compose_server_environment_value POSTGRES_USER "$server_service")"
+  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD "$server_service")"
+  runtime_database="$(compose_server_environment_value POSTGRES_DB "$server_service")"
   migration_state="$(
     ci_compose exec -T \
       -e "PGPASSWORD=$runtime_password" \
-      postgres psql -X -v ON_ERROR_STOP=1 -At -F '|' \
+      "$postgres_service" psql -X -v ON_ERROR_STOP=1 -At -F '|' \
       -h 127.0.0.1 -U "$runtime_user" -d "$runtime_database" \
       -c "
         SELECT

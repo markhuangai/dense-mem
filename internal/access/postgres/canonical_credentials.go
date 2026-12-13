@@ -91,6 +91,7 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 		  AND (c.expires_at IS NULL OR c.expires_at > NOW())
 		  AND a.active = true
 		  AND membership.status = 'active'
+		  AND NOT membership.transfer_access_denied
 		  AND t.status = 'active'
 		  AND t.deleted_at IS NULL
 		LIMIT 1

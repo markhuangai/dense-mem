@@ -72,6 +72,24 @@ Both `scripts/e2e.sh synchronous_write_telemetry_disabled` and the Development E
 workflow's `synchronous_write_telemetry_disabled` selection run this case through
 the host controller. Hosted receipts must identify the source and image digest.
 
+### Two-host team transfer
+
+The exclusive `team_transfer` scenario runs two copies of the same candidate
+image with independent PostgreSQL, Redis and credentials. Its destination uses
+an internal test network with a disposable trusted CA and a transfer-only TLS
+ingress at `source.transfer.test`. The production HTTPS and address checks stay
+enabled. The fixture checks DNS, routes, network membership and host-port
+isolation before traffic. Embeddings are deterministic and never forwarded to
+an upstream provider in this scenario.
+
+Desktop and mobile portal flows require explicit selection, compatibility
+review, complete-scope confirmation, a separate pause and final handoff. The
+ingress holds and interrupts a full encrypted reply while both portals are
+closed. Safe source and checkpoint logs identify the retried ordinal. Private
+run-owned fixture files stay in the scenario container and are removed after
+verification. Hosted receipts must include the exact source, candidate digest,
+both browser projects, registered PostgreSQL cases and cleanup outcome.
+
 ## Pull-request validation
 
 Main-targeting PRs retain the repository's configured review-first policy.

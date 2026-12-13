@@ -44,6 +44,52 @@ const [
   readFile(join(root, "packages/python/scripts/e2e.sh"), "utf8"),
 ]);
 
+test("two-host transfer fixture isolates the destination and never forwards embedding requests upstream", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-transfer-compose-"));
+  try {
+    await writeFile(join(fixture, "ca.pem"), "oauth-public-ca");
+    await writeFile(join(fixture, "transfer-ca.pem"), "transfer-public-ca");
+    const base = { services: {
+      server: { image: "candidate@sha256:fixture", environment: { POSTGRES_HOST: "postgres", POSTGRES_USER: "source", POSTGRES_PASSWORD: "source-database", CONTROL_PORTAL_TOKEN: "source-control", REDIS_ADDR: "redis:6379" }, labels: { "io.dense-mem.ci.contract": "dense-mem-ci-e2e.v1" }, networks: { ci: {} } },
+      postgres: { image: "pgvector/pgvector:0.8.2-pg18-trixie", healthcheck: { test: ["CMD", "pg_isready"] } },
+      redis: { image: "redis:7-alpine", command: ["sh", "-c", 'exec redis-server --requirepass "$REDIS_PASSWORD"'] },
+    } };
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(scripts, "e2e-team-transfer.mjs"), "prepare", "transfer-fixture", fixture], { stdio: ["pipe", "pipe", "pipe"] });
+      let diagnostics = "";
+      child.stderr.on("data", (chunk) => { diagnostics += chunk; });
+      child.once("error", reject); child.once("close", (code) => code === 0 ? resolve() : reject(new Error(diagnostics)));
+      child.stdin.end(JSON.stringify(base));
+    });
+    const overlay = JSON.parse(await readFile(join(fixture, "team-transfer-compose.json"), "utf8"));
+    const destination = overlay.services["server-b"];
+    assert.equal(destination.image, base.services.server.image);
+    assert.notEqual(destination.environment.CONTROL_PORTAL_TOKEN, base.services.server.environment.CONTROL_PORTAL_TOKEN);
+    assert.notEqual(destination.environment.POSTGRES_PASSWORD, base.services.server.environment.POSTGRES_PASSWORD);
+    assert.equal(destination.environment.POSTGRES_HOST, "postgres-b");
+    assert.equal(destination.environment.REDIS_ADDR, "redis-b:6379");
+    assert.equal(overlay.services["redis-b"].command[2], 'exec redis-server --requirepass "$$REDIS_PASSWORD"');
+    assert.deepEqual(Object.keys(destination.networks).sort(), ["transfer-b", "transfer-public"]);
+    assert.deepEqual(Object.keys(overlay.services["postgres-b"].networks), ["transfer-b"]);
+    assert.deepEqual(Object.keys(overlay.services["redis-b"].networks), ["transfer-b"]);
+    assert.equal(overlay.networks["transfer-public"].internal, true);
+    assert.equal(overlay.networks["transfer-b"].internal, true);
+    assert.equal(overlay.networks.ci.internal, true);
+    assert.deepEqual(overlay.networks["transfer-public"].ipam.config, [{ subnet: "93.184.216.32/29", gateway: "93.184.216.33" }]);
+    assert.equal(destination.networks["transfer-public"].ipv4_address, "93.184.216.35");
+    assert.equal(overlay.services["transfer-ingress"].networks["transfer-public"].ipv4_address, "93.184.216.34");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_EMBEDDING_BASE_URL, "");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_EMBEDDING_API_KEY, "");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS, "1");
+    assert(!destination.volumes.some((volume) => volume.source === "transfer-ingress-files"));
+    assert.equal(destination.ports, undefined);
+    assert.equal(overlay.services["transfer-ingress"].ports, undefined);
+    assert.equal((await stat(join(fixture, "team-transfer-compose.json"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(fixture, "team-transfer.env"))).mode & 0o777, 0o600);
+    assert.equal(await readFile(join(fixture, "transfer-bundle.pem"), "utf8"), "oauth-public-ca\ntransfer-public-ca");
+  } finally { await rm(fixture, { recursive: true, force: true }); }
+});
+
 test("loopback OAuth proxy preserves callbacks and fixes the upstream authority", { timeout: 10000 }, async (t) => {
   const forwarded = [];
   let otherRequests = 0;
@@ -1305,6 +1351,7 @@ ${runtime.slice(diagnosticsStart, diagnosticsEnd)}`;
         CONTROLLER_DIR: scripts, ENV_FILE: envFile, grafana_password: password,
         helper_overlay: "", control_token: "", telemetry_token: "", postgres_password: "",
         api_key: "", identity_upgrade_api_key: "", oauth_token: "",
+        transfer_control_token: "", transfer_postgres_password: "", transfer_bootstrap_password: "", transfer_redis_password: "",
       },
     });
     assert.match(stdout, /--- Compose services ---/);
@@ -1493,6 +1540,7 @@ run_fixture() {
   local helper_overlay="" helper_dir="$FIXTURE_DIR/missing" runtime_compose_host=""
   local control_token=fixture-control-credential grafana_password=fixture-grafana-credential
   local telemetry_token="" postgres_password="" api_key="" identity_upgrade_api_key="" oauth_token=""
+  local transfer_control_token="" transfer_postgres_password="" transfer_bootstrap_password="" transfer_redis_password=""
   local DENSE_MEM_CI_DOCKER_BIN="" DENSE_MEM_CI_COMPOSE_PLUGIN=""
   local -a docker_args=(create)
 ${runtime.slice(lifecycleStart, lifecycleEnd)}

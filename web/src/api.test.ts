@@ -27,6 +27,27 @@ describe("ControlApi", () => {
     await expect(api.session()).rejects.toMatchObject(new ApiError(401, "invalid token"));
   });
 
+  it("preserves the server correlation ID on transfer failures", async () => {
+    const correlation_id = "11111111-1111-4111-8111-111111111111";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      code: "SERVICE_UNAVAILABLE", message: "service unavailable", correlation_id,
+    }), { status: 503 })));
+
+    await expect(new ControlApi("", "/control/api").listTeamTransfers(20, 0)).rejects.toMatchObject({
+      name: "ApiError", status: 503, message: "service unavailable", correlation_id,
+    });
+  });
+
+  it.each([{ raw: "invalid" }, "x".repeat(129)])("ignores malformed correlation references", async (correlation_id) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      message: "invalid request", correlation_id,
+    }), { status: 422 })));
+
+    await expect(new ControlApi("", "/control/api").listTeamTransfers(20, 0)).rejects.toMatchObject({
+      name: "ApiError", status: 422, message: "invalid request", correlation_id: undefined,
+    });
+  });
+
   it("throws ApiError with status text for non-JSON error responses", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>bad gateway</html>", {
       status: 502,

@@ -157,7 +157,7 @@ func TestAIOperationCostUSDRequiresCompleteRateCard(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, priced := aiOperationCostUSD(test.component, test.usage, test.pricing)
+			got, priced := EstimateAIOperationCostUSD(test.component, test.usage, test.pricing)
 			if priced != test.priced {
 				t.Fatalf("priced = %t; want %t", priced, test.priced)
 			}

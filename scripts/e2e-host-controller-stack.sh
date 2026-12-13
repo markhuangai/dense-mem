@@ -21,6 +21,8 @@ ci_compose() {
   local -a compose_args=(--env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" --file "$COMPOSE_FILE")
   if [[ -n "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" ]]; then
     compose_args+=(--file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE")
+    local transfer_overlay="${DENSE_MEM_CI_COMPOSE_OVERLAY_FILE%/*}/team-transfer-compose.json"
+    if [[ -f "$transfer_overlay" ]]; then compose_args+=(--file "$transfer_overlay"); fi
   fi
   local -a arguments=("$@")
   local candidate_start=0 index status
@@ -38,14 +40,16 @@ ci_compose() {
   fi
   if docker compose "${compose_args[@]}" "${arguments[@]}"; then status=0; else status=$?; fi
   if (( candidate_start )); then
-    local container actual container_ids
-    container_ids="$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.service=server)" || return 1
+    local container actual container_ids candidate_service
+    for candidate_service in server server-b; do
+    container_ids="$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter "label=com.docker.compose.service=$candidate_service")" || return 1
     while IFS= read -r container; do
       [[ -n "$container" ]] || continue
       actual="$(docker inspect "$container" --format '{{.Image}}')" || return 1
       printf 'candidate_container project=%s container=%s expected=%s actual=%s source=%s\n' "$COMPOSE_PROJECT_NAME" "$container" "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" "$actual" "$DENSE_MEM_CI_CANDIDATE_SOURCE" >&2
       [[ "$actual" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "started server differs from verified candidate"
     done <<< "$container_ids"
+    done
   fi
   return "$status"
 }
@@ -483,6 +487,20 @@ lines.push("");
 fs.writeFileSync(destination, `${lines.join("\n")}\n`, { mode: 0o600 });
 NODE
   fi
+  if [[ "$scenario" == "team_transfer" ]]; then
+    require_command openssl
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=dense-mem-transfer-test-ca \
+      -keyout "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-ca.key" -out "${DENSE_MEM_CI_HELPER_DIR}/transfer-ca.pem" >/dev/null 2>&1 || fail "transfer test CA creation failed"
+    openssl req -newkey rsa:2048 -nodes -subj /CN=source.transfer.test \
+      -keyout "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-server.key" -out "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-server.csr" >/dev/null 2>&1 || fail "transfer test certificate request failed"
+    printf 'subjectAltName=DNS:source.transfer.test\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-extensions.cnf"
+    openssl x509 -req -in "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-server.csr" \
+      -CA "${DENSE_MEM_CI_HELPER_DIR}/transfer-ca.pem" -CAkey "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-ca.key" \
+      -CAcreateserial -days 1 -extfile "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-extensions.cnf" \
+      -out "${DENSE_MEM_CI_HELPER_DIR}/transfer-server.pem" >/dev/null 2>&1 || fail "transfer test certificate signing failed"
+    chmod 600 "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-ca.key" "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-server.key"
+    ci_compose config --format json | node "${source_dir}/scripts/e2e-team-transfer.mjs" prepare "$project" "$DENSE_MEM_CI_HELPER_DIR" || fail "transfer fixture generation failed"
+  fi
   printf '%s\n' "$DENSE_MEM_CI_HELPER_DIR"
 }
 
@@ -571,6 +589,12 @@ fs.writeFileSync(process.argv[2], JSON.stringify({ "Helicone-Auth": "Bearer synt
 NODE
   fi
 
+  if [[ "$scenario" == "team_transfer" ]]; then
+    docker volume create "${labels[@]}" "${project}_transfer-ca" >/dev/null
+    docker volume create "${labels[@]}" "${project}_transfer-ingress-files" >/dev/null
+    mounts+=(--mount "type=volume,source=${project}_transfer-ca,target=/transfer-ca" --mount "type=volume,source=${project}_transfer-ingress-files,target=/transfer-ingress")
+  fi
+
   local seed_container="${project}-inputs"
   seed_container="$(docker run -d --name "$seed_container" "${labels[@]}" \
     "${mounts[@]}" \
@@ -578,6 +602,14 @@ NODE
   docker cp "$PROMETHEUS_FILE" "$seed_container:/config/prometheus.yml" >/dev/null
   docker cp "$TELEMETRY_TOKEN_FILE" "$seed_container:/token/telemetry-scrape-token" >/dev/null
   docker exec "$seed_container" chmod 0444 /config/prometheus.yml /token/telemetry-scrape-token >/dev/null
+  if [[ "$scenario" == "team_transfer" ]]; then
+    docker cp "${DENSE_MEM_CI_HELPER_DIR}/transfer-bundle.pem" "$seed_container:/transfer-ca/bundle.pem" >/dev/null
+    docker cp "${DENSE_MEM_CI_HELPER_DIR}/transfer-server.pem" "$seed_container:/transfer-ingress/server.pem" >/dev/null
+    docker cp "${DENSE_MEM_CI_PRIVATE_DIR}/transfer-server.key" "$seed_container:/transfer-ingress/server.key" >/dev/null
+    docker cp "${source_dir}/tests/uat/team_transfer/tls-ingress.mjs" "$seed_container:/transfer-ingress/tls-ingress.mjs" >/dev/null
+    docker exec "$seed_container" chmod 0444 /transfer-ca/bundle.pem /transfer-ingress/server.pem /transfer-ingress/tls-ingress.mjs >/dev/null
+    docker exec "$seed_container" chmod 0400 /transfer-ingress/server.key >/dev/null
+  fi
   if [[ "$scenario" == "full" ]]; then
     docker cp "${source_dir}/examples/grafana/provisioning/." "$seed_container:/grafana-provisioning/" >/dev/null
     docker cp "${source_dir}/examples/grafana/dashboards/." "$seed_container:/grafana-dashboards/" >/dev/null
@@ -591,10 +623,10 @@ NODE
 }
 
 write_runtime_compose() {
-  local path="$1" project="$2" image="$3"
-  node - "$path" "$project" "$image" <<'NODE'
+  local path="$1" project="$2" image="$3" scenario="${4:-}"
+  node - "$path" "$project" "$image" "$scenario" <<'NODE'
 const fs = require("node:fs");
-const [path, project, image] = process.argv.slice(2);
+const [path, project, image, scenario] = process.argv.slice(2);
 const lines = [
   "# dense-mem-ci-e2e.v1 non-secret runtime view",
   "services:",
@@ -608,7 +640,7 @@ const lines = [
   "  oauth-compat-harness:", "    image: alpine:3.24", "    networks: [ci]",
   "  synchronous-write-provider:", "    image: node:22-alpine", "    networks: [ci]",
   "volumes:", "  oauth-provider-files:", `    name: ${project}_oauth-provider-files`, "    external: true",
-  "networks:", "  ci:", "    external: true", `    name: ${project}_ci`, "",
+  "networks:", "  ci:", scenario === "team_transfer" ? "    internal: true" : "    external: true", `    name: ${project}_ci`, "",
 ];
 fs.writeFileSync(path, `${lines.join("\n")}\n`, { mode: 0o600 });
 NODE

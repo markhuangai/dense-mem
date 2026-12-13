@@ -1,10 +1,12 @@
 export class ApiError extends Error {
   status: number;
+  readonly correlation_id?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, correlationID?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.correlation_id = correlationID;
   }
 }
 
@@ -61,7 +63,9 @@ export async function requestJson<T>(url: string, options: JsonRequestOptions = 
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status, errorMessage(payload, response.statusText));
+    const id = payload && typeof payload === "object" && "correlation_id" in payload ? payload.correlation_id : undefined;
+    const correlationID = typeof id === "string" && id.length <= 128 ? id : undefined;
+    throw new ApiError(response.status, errorMessage(payload, response.statusText), correlationID);
   }
 
   return payload as T;

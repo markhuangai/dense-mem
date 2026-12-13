@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "capability": "transfer",
+  "cases": [
+    {
+      "id": "transfer/TestTeamTransferTwoHostPublication",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferTwoHostPublication$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPreviewConsentAndStaleInventory",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPreviewConsentAndStaleInventory$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferLeasesPartsReservationsAndPauseGuard",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferLeasesPartsReservationsAndPauseGuard$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferIdentityRestartAndConcurrentConfirmation",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferIdentityRestartAndConcurrentConfirmation$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferImportedAccessDenials",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferImportedAccessDenials$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferDirectoryAndOAuthCompatibility",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferDirectoryAndOAuthCompatibility$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferRebuildRestartAndChangedContract",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferRebuildRestartAndChangedContract$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferRetryExpiryAndFreshControlSession",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferRetryExpiryAndFreshControlSession$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferSecurityInvalidationRequiresExplicitSourceReopen",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferSecurityInvalidationRequiresExplicitSourceReopen$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPublicationKeepsUnrelatedWritersAvailable",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPublicationKeepsUnrelatedWritersAvailable$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferNewProvidersAndMappingsStayDisabled",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferNewProvidersAndMappingsStayDisabled$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferActiveTransactionKeepsLeaseRenewalAndRejectsExpiredCommit",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferActiveTransactionKeepsLeaseRenewalAndRejectsExpiredCommit$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPrivacyApprovalsAndRecovery",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPrivacyApprovalsAndRecovery$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/privacy_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPrivacyFailedOperationAndRetirement",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPrivacyFailedOperationAndRetirement$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/privacy_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPrivacyLineageRebase",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPrivacyLineageRebase$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/privacy_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferAbortedStagingDisposal",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferAbortedStagingDisposal$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/privacy_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferMigrationAndManifestDrift",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferMigrationAndManifestDrift$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferCredentialVerifierAdmission",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferCredentialVerifierAdmission$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferLostHandoffReplies",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferLostHandoffReplies$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferActivatedEvidenceAndTopicVectors",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferActivatedEvidenceAndTopicVectors$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPreparedDecisionRecoveryAfterExpiry",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPreparedDecisionRecoveryAfterExpiry$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferCompleteCanonicalHistory",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferCompleteCanonicalHistory$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/history_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferCancelBeforePauseAllowsNewMove",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferCancelBeforePauseAllowsNewMove$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/history_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferQueuedErasureBlocksPreview",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferQueuedErasureBlocksPreview$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/history_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferConcurrentReservationsAndCapacity",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferConcurrentReservationsAndCapacity$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/history_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferRetentionAndPublicationDrift",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferRetentionAndPublicationDrift$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/compatibility_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPreservesExistingPrivacyHistory",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPreservesExistingPrivacyHistory$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/compatibility_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferSSOIdentityAndPersonalCredentials",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferSSOIdentityAndPersonalCredentials$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/compatibility_integration_test.go"
+    }
+  ]
+}

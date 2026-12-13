@@ -77,6 +77,10 @@ func (m *MockCredentialRepository) DeleteForTeam(ctx context.Context, profileID,
 	return args.Get(0).(int64), args.Error(1)
 }
 
+func (m *MockCredentialRepository) GetRevocationTarget(ctx context.Context, team, id uuid.UUID) (*domain.Credential, error) {
+	return m.GetByIDForTeam(ctx, team, id)
+}
+
 func (m *MockCredentialRepository) GetByIDForTeam(ctx context.Context, profileID, id uuid.UUID) (*domain.Credential, error) {
 	args := m.Called(ctx, profileID, id)
 	if args.Get(0) == nil {

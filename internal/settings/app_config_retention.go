@@ -45,6 +45,11 @@ func (s *AppConfigServiceImpl) PrivateMemoryRuntimeConfig(ctx context.Context) (
 	return cache.private.Effective, nil
 }
 
+func (s *AppConfigServiceImpl) PrivateMemoryConfigFromEntries(entries map[string]domain.AppConfigEntry) (domain.PrivateMemoryRuntimeConfig, error) {
+	settings, err := privateMemoryRuntimeConfigFromEntries(entries)
+	return settings.Effective, err
+}
+
 func privateMemoryRuntimeConfigFromEntries(entries map[string]domain.AppConfigEntry) (domain.PrivateMemoryConfigSettings, error) {
 	values := make(map[string]string, len(editablePrivateMemoryConfigKeys()))
 	for _, key := range editablePrivateMemoryConfigKeys() {

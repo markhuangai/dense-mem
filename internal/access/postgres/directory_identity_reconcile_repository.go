@@ -523,6 +523,9 @@ func upsertDirectoryTeamProfileTx(ctx context.Context, tx *gorm.DB, providerID u
 		GroupID: grant.GroupExternalID, MembershipName: directoryMembershipName(grant.Email, grant.DisplayName, grant.IdentityID),
 		LastEntitlementCheckedAt: &now, Now: now,
 	})
+	if errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
+		return nil
+	}
 	return err
 }
 

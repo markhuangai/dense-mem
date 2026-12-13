@@ -891,3 +891,31 @@ func TestSeverityHelpersIncludeExtendedLevels(t *testing.T) {
 	assert.Equal(t, "INFO", severityName(slog.LevelInfo+1))
 	assert.Equal(t, 20, severityRank(slog.LevelInfo+1))
 }
+
+func TestTeamTransferLoggerContextUsesTypedOperatorAndTransferFields(t *testing.T) {
+	var console bytes.Buffer
+	sink := &recordingLogSink{}
+	root := NewConsoleWithProtector(LevelTrace, nil, &console)
+	require.NoError(t, root.AttachSink(sink))
+	operator, job, pairing, operation, source, destination := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	ctx := correlation.WithClientProvidedID(context.Background(), uuid.NewString())
+	ctx = WithControlOperator(ctx, ControlOperatorContext{IdentityID: operator, Class: "sso"})
+	ctx = WithTransferContext(ctx, TransferContext{JobID: job, PairingID: pairing, OperationID: operation, SourceID: source, DestinationID: destination, Phase: "downloading"})
+	root.WarnContext(ctx, "transfer boundary", String("reason", "source_changed"))
+	require.Len(t, sink.records, 1)
+	require.Equal(t, operator.String(), sink.records[0].Attrs["operator_identity_id"])
+	require.Equal(t, job.String(), sink.records[0].Attrs["transfer_id"])
+	require.Equal(t, operation.String(), sink.records[0].Attrs["operation_id"])
+	var output map[string]any
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(console.Bytes()), &output))
+	require.Equal(t, operator.String(), output["operator_identity_id"])
+	require.Equal(t, job.String(), output["transfer_id"])
+	require.Equal(t, operation.String(), output["operation_id"])
+	require.Equal(t, "sso", output["actor_class"])
+	require.Equal(t, "downloading", output["phase"])
+	require.NotContains(t, console.String(), "authority_version")
+	require.NotContains(t, console.String(), "actor_reference")
+	attrs := trustedContextAttrs(WithControlOperator(context.Background(), ControlOperatorContext{IdentityID: operator, Class: "untrusted-cookie-value"}), NewCredentialProtector().snapshotter(nil))
+	require.NotContains(t, attrs, "operator_identity_id")
+	require.NotContains(t, attrs, "actor_class")
+}

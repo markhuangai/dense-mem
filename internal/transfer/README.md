@@ -1,0 +1,97 @@
+# Team transfer backend
+
+`Service` owns control decisions and the authenticated peer protocol for one
+complete team move. `postgres` owns transactional grants, expiring preview
+metadata, frozen mappings, immutable encrypted fragments, worker leases,
+receipts and copy lineage. `client` applies the shared public-address guard,
+TLS validation and bounded HTTP policy. The public MCP registry does not change.
+
+The server registers the peer route only with Control Portal enabled. Browsers
+exchange a public pairing request and bounded summaries. Payloads, signing keys,
+credential verifiers and private operator references stay server-side.
+
+```mermaid
+flowchart LR
+    P[Preview] -->|B confirms current scope| W[Wait for A]
+    W -->|A approves pause| S[Seal snapshot]
+    S --> D[Pull verified parts]
+    D --> V[Validate staging]
+    V -->|Rebuild needed| R[Approve provider use]
+    R --> V
+    V --> H[Wait for A handoff]
+    H -->|Durable source release| A[Activate on B]
+    A --> C[Retain source and copy obligations]
+```
+
+Preview writes only pairing, nonce, expiring comparison and review metadata,
+plus scrubbed audit. A retry can resume comparison from a saved section cursor.
+It creates no job, reservation, snapshot, staging or provider work. Confirmation
+consumes the exact operator-bound review once, reserves capacity and freezes
+identity, directory and embedding mappings for that job and review. A later
+preview cannot replace those mappings.
+
+Source pause takes the privacy team lock, drains writers and revalidates the
+reviewed inventory. Each persisted fragment encrypts at most 64 KiB separately;
+a wire part contains at most 256 KiB of plaintext and authenticated row spans.
+The adapter checkpoints source materialization, verified download, validation
+and approved rebuild progress. Only complete, authenticated parts advance the
+verified prefix. Worker generations reject stale writers and recover lost
+responses through durable receipts.
+
+The existing access adapter decides identity and directory compatibility.
+Source-denied memberships retain their literal state and an additional denial
+flag, including when a matching B identity is active. New providers and their
+imported mappings remain disabled. Directory connectors stay local; imported
+teams become manually managed. A mapping that would replace an existing B
+directory binding is blocked, as is a new ambiguous external OAuth membership
+without a signed team claim. Authentication, sessions and OAuth consent are not
+transferred.
+
+Knowledge and Topics own search document planning and publication. Compatible
+vectors make no transfer embedding calls. A rebuild requires its separate
+versioned consent, including the private subset and a USD estimate from B's
+configured model-specific embedding rate or fallback rate. The existing
+`cl100k_base` token counter supplies a labelled estimate. Missing rates remain
+explicitly unpriced; settings and tokenization errors block the review.
+A started batch with an unknown outcome cannot run again automatically.
+Changing the destination contract regenerates the full owner plan and retains
+prior derived documents and vectors as separately governed supporting copies.
+Different vectors can change retrieval scores and ranking. Declining starts no
+provider calls. Cancellation cannot recall disclosed text or reverse charges
+already incurred. Existing accepted vectors remain usable after a credential-only rotation;
+future provider requests require fresh approval for the changed deployment.
+
+Preparation tests actual canonical constraints within a savepoint and rolls
+back those rows. Publication holds the destination fence and mapped foreign
+keys, rather than table-wide locks. Canonical writers participate in a short
+reservation lock at confirmation; unrelated team writers continue during
+publication. Relevant access or directory changes invalidate staging. Source
+release and destination activation remain separate atomic decisions. A signed
+abort caused by security or privacy invalidation keeps A paused until its
+operator explicitly reopens it. Release never reopens A automatically.
+
+Local actions append bounded audit metadata in the same state transaction.
+Source audit events become a distinct, paginated historical view on B; payloads
+and authentication material are excluded. Unsupported non-UUID historical
+entity references are explicitly omitted. Copy governance and erasure are owned
+by `internal/privacy`, through the transfer privacy port and its separate
+managed worker. Peer copy inventories use pages of at most 256 opaque IDs. Both
+hosts approve the same lineage; B records the disposal decision and each host
+returns a signed result receipt. Canonical erasure receives a one-use grant for
+the ordinary operation's next worker fence. Finalization stays pending until
+both receipts prove all governed copies disposed. An offline peer does not
+count as disposal.
+
+The ordered transfer migration adds forced-RLS state tables, the membership
+access-denial column and write guards. PostgreSQL's constant default avoids a
+membership heap rewrite. Trigger DDL takes relation locks with a five-second
+lock timeout. Rollback refuses to discard grants, decisions or copy lineage;
+use the offline upgrade and backup procedure in ADR 0021.
+
+Verification lives in `policy_test.go`, `crypto_test.go`, `client/client_test.go`,
+`privacy_test.go`, `postgres/transfer_integration_test.go` and
+`postgres/privacy_integration_test.go`. Registered PostgreSQL cases use
+independent PostgreSQL 18/pgvector databases and a non-superuser application
+role. The `team_transfer` E2E scenario owns real portal and HTTPS verification.
+Run the checks assigned by the approved delivery plan only after a conformant
+independent whole-plan audit. Authored tests alone do not establish readiness.

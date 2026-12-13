@@ -47,14 +47,13 @@ func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uu
 	return destinations, rows.Err()
 }
 
-func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, legacy *uuid.UUID, destinations []privateErasureDestination, ordered []string, tables map[string]*privateMigrationTable, observe privacycontract.ErasureProgressObserver) (map[string]int64, error) {
-	var err error
+func preparePrivateMemoryPurgeRowsTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, legacy *uuid.UUID, ordered []string, tables map[string]*privateMigrationTable) (pq.StringArray, *uuid.UUID, error) {
 	if err := tx.Exec(`CREATE TEMP TABLE private_memory_purge_rows(table_name TEXT NOT NULL,row_key JSONB NOT NULL,space_id UUID NOT NULL,PRIMARY KEY(table_name,row_key)) ON COMMIT DROP`).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var originOwner *uuid.UUID
 	if err := tx.Raw(`SELECT CASE WHEN migration_archive THEN NULL ELSE owner_membership_id END FROM memory_spaces WHERE id=?`, space.ID).Row().Scan(&originOwner); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	for _, name := range ordered {
@@ -63,7 +62,7 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 		query := `INSERT INTO private_memory_purge_rows SELECT ?,` + key + `,row.space_id FROM ` + pq.QuoteIdentifier(name) + ` row WHERE row.team_id=? AND row.space_id IS NOT NULL AND (row.space_id=? OR EXISTS(
    SELECT 1 FROM private_memory_migration_records mapping WHERE mapping.team_id=row.team_id AND mapping.source_table=? AND mapping.destination_key=` + key + ` AND mapping.purged_at IS NULL AND mapping.completed AND (mapping.original_membership_ids @> ARRAY[?::uuid] OR mapping.source_space_id=?::uuid))) ON CONFLICT DO NOTHING`
 		if err := tx.Exec(query, name, space.TeamID, space.ID, name, originOwner, legacy).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for {
@@ -87,7 +86,7 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
      JOIN memory_spaces space ON space.team_id=child.team_id AND space.id=child.space_id AND space.kind='private'
      WHERE child.team_id=? ON CONFLICT DO NOTHING`, name, parent.Name, space.TeamID)
 				if result.Error != nil {
-					return nil, result.Error
+					return nil, nil, result.Error
 				}
 				changed += result.RowsAffected
 			}
@@ -107,7 +106,7 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 		} {
 			result := tx.Exec(statement)
 			if result.Error != nil {
-				return nil, result.Error
+				return nil, nil, result.Error
 			}
 			changed += result.RowsAffected
 		}
@@ -115,26 +114,59 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 			break
 		}
 	}
-	if err := privateMemoryRetryTombstonesTx(tx); err != nil {
-		return nil, err
+	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
+		if err := tx.Exec(`INSERT INTO private_memory_purge_rows SELECT ?,jsonb_build_array(child.recall_id),parent.space_id
+			FROM `+pq.QuoteIdentifier(name)+` child JOIN recall_feedback_events parent USING(recall_id)
+			JOIN private_memory_purge_rows target ON target.table_name='recall_feedback_events' AND target.row_key=jsonb_build_array(parent.recall_id)
+			WHERE parent.team_id=? ON CONFLICT DO NOTHING`, name, space.TeamID).Error; err != nil {
+			return nil, nil, err
+		}
 	}
 	// Search projections are content-bearing copies even though their source references are polymorphic.
 	if err := tx.Exec(`INSERT INTO private_memory_purge_rows SELECT 'search_documents',jsonb_build_array(document.team_id,document.search_document_id),document.space_id FROM search_documents document
   JOIN private_memory_purge_rows target ON target.space_id=document.space_id AND target.table_name=CASE document.source_kind WHEN 'evidence' THEN 'evidence_fragments' ELSE '' END AND target.row_key=jsonb_build_array(document.team_id,document.source_id)
   ON CONFLICT DO NOTHING`).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var actual pq.StringArray
 	if err := tx.Raw(`SELECT COALESCE(array_agg(DISTINCT space_id::text),ARRAY[]::text[]) FROM private_memory_purge_rows`).Row().Scan(&actual); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := tx.Exec(`INSERT INTO private_memory_purge_rows SELECT 'session_extraction_checkpoints',jsonb_build_array(checkpoint.team_id,checkpoint.space_id,checkpoint.submission_id,checkpoint.window_index),checkpoint.space_id
   FROM session_extraction_checkpoints checkpoint JOIN session_submissions submission USING(team_id,space_id,submission_id)
   WHERE checkpoint.space_id=ANY(?::uuid[]) AND (submission.result IS NULL OR submission.result->>'processing_state'<>'completed') ON CONFLICT DO NOTHING`, pq.Array(actual)).Error; err != nil {
+		return nil, nil, err
+	}
+	return actual, originOwner, nil
+}
+
+func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, legacy *uuid.UUID, destinations []privateErasureDestination, ordered []string, tables map[string]*privateMigrationTable, observe privacycontract.ErasureProgressObserver) (map[string]int64, error) {
+	actual, originOwner, err := preparePrivateMemoryPurgeRowsTx(ctx, tx, space, legacy, ordered, tables)
+	if err != nil {
 		return nil, err
 	}
+	var transferOperation string
+	if err := tx.Raw("SELECT COALESCE(current_setting('app.private_erasure_operation_id',true),'')").Row().Scan(&transferOperation); err != nil {
+		return nil, err
+	}
+	if transferOperation != "" {
+		id, err := uuid.Parse(transferOperation)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyTransferCanonicalTargetsTx(tx, id); err != nil {
+			return nil, err
+		}
+	}
 	counts := map[string]int64{}
+	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
+		var rows int64
+		if err := tx.Raw("SELECT count(*) FROM private_memory_purge_rows WHERE table_name=?", name).Row().Scan(&rows); err != nil {
+			return nil, err
+		}
+		counts[name] = rows
+	}
 	for _, id := range actual {
 		locked := false
 		for _, destination := range destinations {
@@ -148,6 +180,9 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 		}
 	}
 	if err := checkPrivateErasureDestinationHoldsTx(ctx, tx, space.ID, actual, observe); err != nil {
+		return nil, err
+	}
+	if err := privateMemoryRetryTombstonesTx(tx); err != nil {
 		return nil, err
 	}
 	for _, name := range ordered {
@@ -173,6 +208,15 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 		}
 		if remaining != 0 {
 			return nil, fmt.Errorf("%w: lineage purge retained %s rows", ErrPrivateMemoryManifest, name)
+		}
+	}
+	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
+		var remaining int64
+		if err := tx.Raw(`SELECT count(*) FROM `+pq.QuoteIdentifier(name)+` row JOIN private_memory_purge_rows target ON target.table_name=? AND target.row_key=jsonb_build_array(row.recall_id)`, name).Row().Scan(&remaining); err != nil {
+			return nil, err
+		}
+		if remaining != 0 {
+			return nil, fmt.Errorf("%w: recall outcome cascade retained rows", ErrPrivateMemoryManifest)
 		}
 	}
 

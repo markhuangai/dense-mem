@@ -853,8 +853,21 @@ start_stack() (
     [[ -z "$current_phase" ]] || report_phase "$current_phase" "$phase_started" "$status"
     local cleanup_status=0
     printf 'dense-mem CI controller: startup server log window for %s\n' "$project" >&2
-    ci_compose logs --no-color --timestamps server 2>&1 |
-      redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" >&2
+    local -a startup_servers=(server) startup_secrets=()
+    if [[ "${scenario:-}" == "team_transfer" && -f "${DENSE_MEM_CI_HELPER_DIR}/team-transfer.env" ]]; then
+      local transfer_secret_name transfer_secret_value transfer_secrets_available=1
+      for transfer_secret_name in DENSE_MEM_E2E_TRANSFER_B_CONTROL_TOKEN DENSE_MEM_E2E_TRANSFER_B_POSTGRES_PASSWORD DENSE_MEM_E2E_TRANSFER_B_BOOTSTRAP_PASSWORD DENSE_MEM_E2E_TRANSFER_B_REDIS_PASSWORD; do
+        if transfer_secret_value="$(helper_env_value "${DENSE_MEM_CI_HELPER_DIR}/team-transfer.env" "$transfer_secret_name")"; then
+          startup_secrets+=("$transfer_secret_value")
+        else
+          transfer_secrets_available=0
+          printf '%s\n' 'destination startup log redaction material is unavailable' >&2
+        fi
+      done
+      if ((transfer_secrets_available)); then startup_servers+=(server-b); else cleanup_status=1; fi
+    fi
+    ci_compose logs --no-color --timestamps "${startup_servers[@]}" 2>&1 |
+      redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" "${startup_secrets[@]}" >&2
     local -a diagnostics_pipeline_status=("${PIPESTATUS[@]}")
     if ((diagnostics_pipeline_status[0] != 0 || diagnostics_pipeline_status[1] != 0)); then
       printf 'dense-mem CI controller: startup diagnostic capture incomplete for %s\n' "$project" >&2
@@ -906,7 +919,7 @@ start_stack() (
     local service_names
     local -a candidate_dependencies
     service_names="$(ci_compose "${profiles[@]}" config --services)" || fail "candidate dependency discovery failed"
-    mapfile -t candidate_dependencies < <(printf '%s\n' "$service_names" | grep -vx server)
+    mapfile -t candidate_dependencies < <(printf '%s\n' "$service_names" | grep -vxE 'server|server-b')
     ((${#candidate_dependencies[@]} > 0)) || fail "candidate dependencies are unavailable"
     pull_images ci_compose "${profiles[@]}" pull --policy missing "${candidate_dependencies[@]}"
   else
@@ -920,6 +933,11 @@ start_stack() (
   fi
   wait_for_postgres_service
   provision_postgres_runtime_role
+  if [[ "$scenario" == "team_transfer" ]]; then
+    ci_compose "${profiles[@]}" up -d --wait --wait-timeout 120 postgres-b redis-b >/dev/null || fail "destination dependencies failed to start"
+    wait_for_postgres_service postgres-b
+    provision_postgres_runtime_role "" server-b postgres-b
+  fi
   if [[ "$scenario" == "mcp_oauth" ]]; then
     verify_public_base_url_cutover_startup "$source_dir" "$project"
   fi
@@ -935,6 +953,7 @@ start_stack() (
     fail "Compose stack failed to start"
   else
     verify_postgres_runtime_migration_state
+    if [[ "$scenario" == "team_transfer" ]]; then verify_postgres_runtime_migration_state server-b postgres-b; fi
   fi
   if ! ci_compose --profile client_env up -d --wait --wait-timeout 300 client-env >/dev/null; then
     fail "client runtime environment failed to start"
@@ -952,7 +971,7 @@ start_stack() (
   if [[ "$scenario" != "ontology_upgrade" ]]; then
     start_stack_helpers "$project" "$source_dir" "$helpers"
   fi
-  write_runtime_compose "$runtime_compose_path" "$project" "$compose_image"
+  write_runtime_compose "$runtime_compose_path" "$project" "$compose_image" "$scenario"
 
   report_phase fixture_preparation "$phase_started" 0
   printf '%s\n' "$project"

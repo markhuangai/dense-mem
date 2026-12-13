@@ -11,6 +11,7 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/transfer"
 	nethttp "net/http"
 	"time"
 )
@@ -31,6 +32,7 @@ type ControlPortalServices struct {
 	SSO                 *accessservice.SSOService
 	Directory           *accessservice.DirectoryIdentityService
 	ControlIdentity     *accessservice.ControlIdentityService
+	TeamTransfer        *transfer.Service
 	Config              settings.AppConfigService
 	Decisions           settings.DecisionConfigService
 	Logs                operations.OperationLogReader

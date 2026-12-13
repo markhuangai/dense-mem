@@ -172,3 +172,27 @@ func TestVerifyKeyInvalidHash(t *testing.T) {
 	assert.False(t, VerifyKey(rawKey, "$argon2id$v=19$m=65536,t=3,p=4$not base64$def"))
 	assert.False(t, VerifyKey(rawKey, "$argon2id$v=19$m=65536,t=3,p=4$YWJj$not base64"))
 }
+
+func TestTeamTransferValidateKeyHashUsesAuthenticationParameters(t *testing.T) {
+	hash, err := HashKey("synthetic-transfer-validator-credential")
+	require.NoError(t, err)
+	require.True(t, ValidateKeyHash(hash))
+	parts := strings.Split(hash, "$")
+	cases := []struct{ name, encoded string }{
+		{"unencoded value", "synthetic-invalid-verifier"},
+		{"wrong algorithm", strings.Replace(hash, "$argon2id$", "$argon2i$", 1)},
+		{"wrong version", strings.Replace(hash, "v=19", "v=18", 1)},
+		{"unsupported memory", strings.Replace(hash, "m=65536", "m=1", 1)},
+		{"unsupported iterations", strings.Replace(hash, "t=3", "t=1", 1)},
+		{"unsupported parallelism", strings.Replace(hash, "p=4", "p=1", 1)},
+		{"duplicate parameter", strings.Replace(hash, "m=65536,t=3,p=4", "m=65536,t=3,p=4,p=4", 1)},
+		{"unknown parameter", strings.Replace(hash, "m=65536,t=3,p=4", "m=65536,t=3,x=4", 1)},
+		{"malformed salt", "$argon2id$v=19$m=65536,t=3,p=4$invalid!$" + parts[5]},
+		{"short salt", "$argon2id$v=19$m=65536,t=3,p=4$YQ$" + parts[5]},
+		{"short verifier", "$argon2id$v=19$m=65536,t=3,p=4$" + parts[4] + "$YQ"},
+		{"trailing section", hash + "$extra"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) { require.False(t, ValidateKeyHash(test.encoded)) })
+	}
+}

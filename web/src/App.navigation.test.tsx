@@ -11,6 +11,16 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 
+it("opens team transfers from the directory without selecting a source team", async () => {
+  mockPortalFetch({ teams: [profileA], keys: [] });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Import from another host", exact: true }));
+  expect(await screen.findByRole("region", { name: "Team transfers" })).toBeVisible();
+  expect(screen.getByLabelText("Source HTTPS service base")).toHaveValue("");
+  expect(screen.queryByLabelText("Source team", { exact: true })).not.toBeInTheDocument();
+  expect(new URLSearchParams(window.location.search).get("section")).toBe("transfers");
+});
+
 it("keeps the Remember outcome and page when inspecting and clearing a selected attempt", async () => {
   const attempts = Array.from({ length: 52 }, (_, index) => {
     const summary = {
