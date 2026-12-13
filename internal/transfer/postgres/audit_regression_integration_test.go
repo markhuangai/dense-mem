@@ -117,6 +117,24 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 	ctx := t.Context()
 	freshTeam, _ := f.team(t, "fresh-install")
 	assertTransferPolicies(t, f.App, f.RLS, freshTeam)
+	require.NoError(t, f.RLS.WithSystemTx(ctx, f.App, func(tx *gorm.DB) error {
+		order, err := transferInsertOrderTx(tx)
+		if err != nil {
+			return err
+		}
+		positions := make(map[string]int, len(order))
+		for index, name := range order {
+			positions[name] = index
+		}
+		space, exists := positions["memory_spaces"]
+		require.True(t, exists)
+		for _, name := range []string{"remember_item_partitions", "remember_submitted_items", "semantic_assessments"} {
+			position, exists := positions[name]
+			require.True(t, exists, name)
+			require.Less(t, space, position, "%s requires its space during INSERT policy and trigger checks", name)
+		}
+		return nil
+	}))
 
 	app := transferUpgradeDatabase(t, f)
 	migrator, err := storage.NewMigrator(app)
@@ -343,7 +361,7 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	require.Positive(t, before)
 	migrator, err := storage.NewMigrator(a.App)
 	require.NoError(t, err)
-	require.ErrorContains(t, migrator.RunDown(t.Context()), "team transfer state and copy lineage require forward recovery")
+	require.ErrorContains(t, migrator.RunDown(t.Context()), "team transfer requires forward recovery for state and copy lineage")
 	require.Equal(t, before, copies())
 	preserved, err := a.Store.GetJob(t.Context(), job.ID)
 	require.NoError(t, err)

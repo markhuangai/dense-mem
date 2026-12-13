@@ -298,9 +298,16 @@ func transferInsertOrderTx(tx *gorm.DB) ([]string, error) {
 	}
 	type dependency struct{ Child, Parent string }
 	dependencies := []dependency{}
+	// RLS and generation triggers need spaces even when a foreign key can be deferred.
 	if err := tx.Raw(`SELECT child.relname AS child,parent.relname AS parent FROM pg_constraint constraint_row
         JOIN pg_class child ON child.oid=constraint_row.conrelid JOIN pg_class parent ON parent.oid=constraint_row.confrelid
-        WHERE constraint_row.contype='f' AND NOT constraint_row.condeferrable AND child.relnamespace='public'::regnamespace`).Scan(&dependencies).Error; err != nil {
+        WHERE constraint_row.contype='f' AND NOT constraint_row.condeferrable AND child.relnamespace='public'::regnamespace
+        UNION
+        SELECT relation.relname AS child,'memory_spaces' AS parent FROM pg_class relation
+        JOIN pg_attribute attribute ON attribute.attrelid=relation.oid
+        WHERE relation.relnamespace='public'::regnamespace AND relation.relkind IN ('r','p')
+        AND attribute.attnum>0 AND NOT attribute.attisdropped
+        AND attribute.attname IN ('space_id','shared_space_id','memory_space_id')`).Scan(&dependencies).Error; err != nil {
 		return nil, err
 	}
 	dependencies = append(dependencies,
@@ -541,8 +548,6 @@ func (r *store) publishRowsTx(tx *gorm.DB, identity *transfer.PrivateIdentity, j
 	if err != nil {
 		return err
 	}
-	type conflictPreference struct{ TeamID, ConflictID, PreferredPositionID uuid.UUID }
-	preferences := []conflictPreference{}
 	for _, name := range order {
 		if name == "memory_spaces" {
 			if err := tx.Exec("DELETE FROM memory_spaces WHERE team_id=? AND private_content_at IS NULL", job.Review.Inventory.TeamID).Error; err != nil {
@@ -566,34 +571,11 @@ func (r *store) publishRowsTx(tx *gorm.DB, identity *transfer.PrivateIdentity, j
 			if err != nil {
 				return err
 			}
-			if name == "evidence_conflict_cases" && !skip {
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(row, &fields); err != nil {
-					return err
-				}
-				var preference conflictPreference
-				if json.Unmarshal(fields["team_id"], &preference.TeamID) != nil || json.Unmarshal(fields["conflict_id"], &preference.ConflictID) != nil || json.Unmarshal(fields["preferred_position_id"], &preference.PreferredPositionID) != nil {
-					return transfer.ErrIntegrity
-				}
-				if preference.PreferredPositionID != uuid.Nil {
-					preferences = append(preferences, preference)
-					fields["preferred_position_id"] = json.RawMessage("null")
-					row, err = json.Marshal(fields)
-					if err != nil {
-						return err
-					}
-				}
-			}
 			if !skip {
 				if err := insertRecordTx(tx, name, row); err != nil {
 					return err
 				}
 			}
-		}
-	}
-	for _, preference := range preferences {
-		if err := tx.Exec("UPDATE evidence_conflict_cases SET preferred_position_id=? WHERE team_id=? AND conflict_id=?", preference.PreferredPositionID, preference.TeamID, preference.ConflictID).Error; err != nil {
-			return err
 		}
 	}
 	return nil

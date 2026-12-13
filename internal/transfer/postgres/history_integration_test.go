@@ -119,8 +119,12 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
                 SELECT team_id,?,space_id,space_generation,?,'history-position',canonical_fragment_id,canonical_owner_profile_id,occurrence_id,owner_profile_id,'Same',0,4,'primary' FROM evidence_occurrences WHERE team_id=? AND canonical_fragment_id=? LIMIT 1`, conflict, position, team, shared).Error; err != nil {
 				return err
 			}
+			if err := tx.Exec(`INSERT INTO evidence_conflict_positions(team_id,conflict_id,space_id,space_generation,position_id,position_key,canonical_evidence_id,canonical_owner_profile_id,occurrence_id,occurrence_owner_profile_id,quote,span_start,span_end,authority,submitted)
+                SELECT team_id,?,space_id,space_generation,?,'history-submitted',canonical_fragment_id,canonical_owner_profile_id,occurrence_id,owner_profile_id,'A statement',0,11,'primary',true FROM evidence_occurrences WHERE team_id=? AND canonical_fragment_id=? LIMIT 1`, conflict, uuid.New(), team, quarantined).Error; err != nil {
+				return err
+			}
 			if status == "resolved" {
-				if err := tx.Exec("UPDATE evidence_conflict_cases SET status='resolved',preferred_position_id=?,resolved_at=clock_timestamp(),resolution_reason='Verified original citation' WHERE team_id=? AND conflict_id=?", position, team, conflict).Error; err != nil {
+				if err := tx.Exec("UPDATE evidence_conflict_cases SET status='resolved',version=version+1,preferred_position_id=?,resolved_at=clock_timestamp(),resolution_reason='Verified original citation' WHERE team_id=? AND conflict_id=?", position, team, conflict).Error; err != nil {
 					return err
 				}
 			}
@@ -140,6 +144,33 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 			return err
 		}
 		return tx.Exec("UPDATE actor_identities SET active=false WHERE id=?", sealed.ActorIdentityID).Error
+	}))
+	invalidCase := uuid.New()
+	require.ErrorContains(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		if err := tx.Exec("SET CONSTRAINTS ALL DEFERRED").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO evidence_conflict_cases(team_id,conflict_id,space_id,space_generation,case_key,preferred_position_id) VALUES(?,?,?,?,'invalid-import-preference',?)", team, invalidCase, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, uuid.New()).Error; err != nil {
+			return err
+		}
+		for index, source := range []struct {
+			id    string
+			quote string
+		}{{shared, "Same"}, {quarantined, "A statement"}} {
+			if err := tx.Exec(`INSERT INTO evidence_conflict_positions(team_id,conflict_id,space_id,space_generation,position_id,position_key,canonical_evidence_id,canonical_owner_profile_id,occurrence_id,occurrence_owner_profile_id,quote,span_start,span_end,authority,submitted)
+                SELECT team_id,?,space_id,space_generation,?,?,canonical_fragment_id,canonical_owner_profile_id,occurrence_id,owner_profile_id,?,0,?,'primary',? FROM evidence_occurrences WHERE team_id=? AND canonical_fragment_id=? LIMIT 1`, invalidCase, uuid.New(), fmt.Sprint(index), source.quote, len(source.quote), index == 0, team, source.id).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Exec("SET CONSTRAINTS ALL IMMEDIATE").Error
+	}), "preferred position")
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Raw("SELECT count(*) FROM evidence_conflict_cases WHERE team_id=? AND conflict_id=?", team, invalidCase).Row().Scan(&count); err != nil {
+			return err
+		}
+		require.Zero(t, count)
+		return nil
 	}))
 	topicID := seedTransferTopic(t, a, team)
 	topicOwner := topics.NewStore(a.App, a.RLS)

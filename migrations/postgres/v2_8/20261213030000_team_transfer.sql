@@ -1,5 +1,6 @@
 -- Lock/rewrite impact: new empty state tables and bounded trigger DDL, with no canonical backfill or heap rewrite.
 -- RLS impact: transfer state requires explicit internal transactions and canonical policies remain enabled.
+-- Constraints: preferred-position references remain immediate by default; imports validate deferred references before readiness and commit.
 -- Backfill: none. Snapshot and import work use durable application checkpoints.
 -- Rollback: refuses to discard grants, decisions, recoverable copies or privacy lineage.
 -- +goose Up
@@ -425,6 +426,12 @@ END $generation$;
 
 CREATE POLICY transfer_marker_history_insert ON historical_topic_marker_dispositions FOR INSERT
     WITH CHECK(dense_mem_transfer_staging_team(team_id));
+
+DROP TRIGGER evidence_conflict_preferred_position_check ON evidence_conflict_cases;
+CREATE CONSTRAINT TRIGGER evidence_conflict_preferred_position_check
+    AFTER INSERT OR UPDATE OF team_id,conflict_id,preferred_position_id ON evidence_conflict_cases
+    DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW
+    EXECUTE FUNCTION validate_evidence_conflict_preferred_position();
 
 CREATE OR REPLACE FUNCTION dense_mem_validate_topic_outcome() RETURNS trigger LANGUAGE plpgsql AS $outcome$
 DECLARE topic_ids uuid[]; evidence_scope boolean;
