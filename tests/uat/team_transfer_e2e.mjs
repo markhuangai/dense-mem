@@ -85,7 +85,7 @@ async function diagnose() {
   }
   for (const host of ["server", "server-b"]) {
     const failures = parseEvents(dockerLogs(host)).filter((event) => event.level === "ERROR" &&
-      (String(event.event).startsWith("transfer_") || (event.event === "postgres query" && event.db_sqlstate === "42501")));
+      (String(event.event).startsWith("transfer_") || (event.event === "postgres query" && ["42501", "P0001"].includes(event.db_sqlstate))));
     for (const event of failures.slice(-32)) {
       const diagnostic = { event: "team_transfer_failure_diagnosis", host, time: event.time, job_id: event.job_id,
         stage: event.event, phase: event.phase, reason: event.reason, next_action: event.next_action,
