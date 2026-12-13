@@ -629,8 +629,21 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 	for index, origin := range []*domain.Credential{first, second} {
 		id, _ := b.request(t, job, origin.MemorySpaceID)
 		left, right := approveErasure(t, a, b, job, id)
-		a.execute(t, a.claim(t, left))
-		b.execute(t, b.claim(t, right))
+		leftClaim, rightClaim := a.claim(t, left), b.claim(t, right)
+		require.ErrorContains(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
+			if err := tx.Exec(`SELECT set_config('app.transfer_job_id',?,true),set_config('app.transfer_privacy_intent_id',?,true),
+				set_config('app.private_erasure_operation_id',?,true),set_config('app.private_erasure_rebase_space_id',?,true)`,
+				job.String(), id.String(), rightClaim.ID.String(), holder.MemorySpaceID.String()).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("UPDATE memory_spaces SET generation=generation+1 WHERE id=?", holder.MemorySpaceID).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`UPDATE remember_attempt_events SET space_generation=space_generation+1,event_kind='tampered'
+				WHERE team_id=? AND space_id=?`, team, holder.MemorySpaceID).Error
+		}), "private erasure rebase can change only the placement generation")
+		a.execute(t, leftClaim)
+		b.execute(t, rightClaim)
 		verifyPrivacyCompletion(t, a, b, job, id)
 		generation := holder.MemorySpaceGeneration + int64(index) + 1
 		for _, host := range hosts {
@@ -685,6 +698,45 @@ func TestTeamTransferAbortedStagingDisposal(t *testing.T) {
 	require.Len(t, operations, 1)
 	require.Equal(t, privacycontract.TransferStagingDisposal, operations[0].Kind)
 	id := operations[0].ID
+	syncCtx, stopSync := context.WithTimeout(ctx, 5*time.Second)
+	defer stopSync()
+	var syncedRecords []transfer.PrivacyRecord
+	var syncErr error
+	synced := make(chan struct{})
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		var locked uuid.UUID
+		if err := tx.Raw("SELECT id FROM team_transfer_privacy_operations WHERE id=? FOR UPDATE", id).Row().Scan(&locked); err != nil {
+			return err
+		}
+		var backend int
+		if err := tx.Raw("SELECT pg_backend_pid()").Row().Scan(&backend); err != nil {
+			return err
+		}
+		go func() {
+			syncedRecords, syncErr = a.Store.PrivacySyncRecords(syncCtx, job.ID, 20)
+			close(synced)
+		}()
+		require.Eventually(t, func() bool {
+			select {
+			case <-synced:
+				return true
+			default:
+			}
+			var waiting bool
+			require.NoError(t, a.Admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+				WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid)))`, backend).Row().Scan(&waiting))
+			return waiting
+		}, 4*time.Second, 20*time.Millisecond)
+		return nil
+	}))
+	select {
+	case <-synced:
+	case <-syncCtx.Done():
+		t.Fatal("privacy inventory did not recover after the worker released its row")
+	}
+	require.NoError(t, syncErr)
+	require.Len(t, syncedRecords, 1)
+	require.Equal(t, id, syncedRecords[0].Scope.ID)
 	runPrivacyWorker(t, a.Service)
 	runPrivacyWorker(t, b.Service)
 	recovered := waitTransferPhase(t, b.transferDatabaseFixture, job.ID, transfer.Aborted)

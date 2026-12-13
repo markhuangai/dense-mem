@@ -113,7 +113,7 @@ func (r *store) PrivacySyncRecords(ctx context.Context, job uuid.UUID, limit int
 	}
 	result := []transfer.PrivacyRecord{}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		rows, err := tx.Raw(privacySelect+" WHERE job_id=? AND phase<>'completed' ORDER BY updated_at,id LIMIT ? FOR UPDATE SKIP LOCKED", job, limit).Rows()
+		rows, err := tx.Raw(privacySelect+" WHERE job_id=? AND phase<>'completed' ORDER BY updated_at,id LIMIT ? FOR UPDATE", job, limit).Rows()
 		if err != nil {
 			return err
 		}

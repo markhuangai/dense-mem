@@ -371,6 +371,76 @@ BEGIN
     RETURN NEW;
 END $occurrence$;
 
+CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND current_setting('app.tx_mode', true) = 'system' THEN
+        IF dense_mem_private_generation_rebase(to_jsonb(OLD), to_jsonb(NEW)) THEN RETURN NEW; END IF;
+    END IF;
+    IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'remember_failure_artifacts' THEN
+        IF current_setting('app.tx_mode', true) = 'system'
+           AND NULLIF(current_setting('app.remember_failure_artifact_retention_space_id', true), '')::uuid IS NOT NULL
+           AND COALESCE((to_jsonb(NEW)->>'retained_by_legal_hold')::boolean, false) =
+               (current_setting('app.remember_failure_artifact_retention_value', true) = 'true')
+           AND (to_jsonb(NEW) - ARRAY['retained_by_legal_hold']) = (to_jsonb(OLD) - ARRAY['retained_by_legal_hold'])
+           AND EXISTS (
+               SELECT 1
+               FROM remember_attempts AS attempt
+               WHERE attempt.team_id = NEW.team_id
+                 AND attempt.attempt_id = NEW.attempt_id
+                 AND attempt.owner_profile_id = NEW.owner_profile_id
+                 AND attempt.space_id = NULLIF(current_setting('app.remember_failure_artifact_retention_space_id', true), '')::uuid
+           )
+           AND (
+               (COALESCE((to_jsonb(NEW)->>'retained_by_legal_hold')::boolean, false) AND EXISTS (
+                   SELECT 1
+                   FROM private_memory_legal_holds AS hold
+                   WHERE hold.space_id = NULLIF(current_setting('app.remember_failure_artifact_retention_space_id', true), '')::uuid
+                     AND hold.released_at IS NULL
+               ))
+               OR
+               (NOT COALESCE((to_jsonb(NEW)->>'retained_by_legal_hold')::boolean, false) AND NOT EXISTS (
+                   SELECT 1
+                   FROM private_memory_legal_holds AS hold
+                   WHERE hold.space_id = NULLIF(current_setting('app.remember_failure_artifact_retention_space_id', true), '')::uuid
+                     AND hold.released_at IS NULL
+               ))
+           ) THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE'
+       AND current_setting('app.tx_mode', true) = 'system'
+       AND (
+           NULLIF(current_setting('app.private_erasure_space_id', true), '')::uuid
+               = NULLIF(to_jsonb(OLD)->>'space_id', '')::uuid
+           OR (
+               TG_TABLE_NAME IN ('remember_attempt_events', 'remember_failure_artifacts', 'semantic_assessments')
+               AND EXISTS (
+                   SELECT 1
+                   FROM remember_attempts AS attempt
+                   WHERE attempt.team_id = NULLIF(to_jsonb(OLD)->>'team_id', '')::uuid
+                     AND attempt.attempt_id = NULLIF(to_jsonb(OLD)->>'attempt_id', '')::uuid
+                     AND attempt.owner_profile_id = NULLIF(to_jsonb(OLD)->>'owner_profile_id', '')::uuid
+                     AND attempt.space_id = NULLIF(current_setting('app.private_erasure_space_id', true), '')::uuid
+               )
+           )
+           OR (
+               TG_TABLE_NAME = 'remember_failure_artifacts'
+               AND current_setting('app.remember_failure_artifact_purge', true) = 'true'
+           )
+           OR (
+               TG_TABLE_NAME = 'remember_failure_artifacts'
+               AND pg_trigger_depth() > 1
+               AND NULLIF(current_setting('app.private_erasure_space_id', true), '') IS NOT NULL
+           )
+       ) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '% is append-only: % operations are not allowed', TG_TABLE_NAME, TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE FUNCTION public.dense_mem_memory_space_defaults() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $space$
 DECLARE current_generation bigint; current_state text; current_space_team uuid;
