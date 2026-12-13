@@ -204,11 +204,16 @@ func TestSSORenewalDirectoryTransitionsDiscardOldResults(t *testing.T) {
 	ctx := t.Context()
 	repo := NewSSORepository(app, rls)
 	team := createLedgerTeam(t, admin, rls, "renewal-directory")
-	_, provider, _ := renewalSSOFixture(t, ctx, repo, team)
+	subject, provider, _ := renewalSSOFixture(t, ctx, repo, team)
 	old := publishRenewalFixture(t, ctx, repo, provider, "employee", []string{"reader"})
 	connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorActive, GroupPattern: "^(?P<team>.+)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{}, MaxAutoTeams: 5, CredentialVersion: 1}
 	directory := NewDirectoryIdentityRepository(app, rls)
 	require.NoError(t, directory.CreateDirectoryConnector(ctx, connector))
+	var grants pq.StringArray
+	require.NoError(t, rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT dense_mem_sso_memory_grants(?,?)`, subject.TeamID, subject.IdentityID).Row().Scan(&grants)
+	}))
+	require.Empty(t, grants)
 	stale := domain.SSOEntitlementCache{Check: old, ProviderID: provider.ID, Subject: "employee", Groups: []string{"reader"}, Status: "active", CheckedAt: old.StartedAt, ExpiresAt: time.Now().Add(time.Minute)}
 	require.ErrorIs(t, repo.SetEntitlementCache(ctx, stale), contract.ErrSSOEntitlementSuperseded)
 	after, err := repo.GetProvider(ctx, provider.ID)

@@ -34,7 +34,7 @@ CREATE TRIGGER sso_authority_cache AFTER UPDATE ON sso_providers FOR EACH ROW
 
 CREATE OR REPLACE FUNCTION dense_mem_sso_memory_grants(p_team UUID,p_identity UUID) RETURNS TEXT[]
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
-DECLARE previous_mode TEXT; provider UUID; provider_revision BIGINT; subject_name TEXT; member UUID; maximum TEXT[]; group_name TEXT; current_group TEXT;
+DECLARE previous_mode TEXT; provider UUID; provider_revision BIGINT; subject_name TEXT; member UUID; maximum TEXT[]; membership_group_id TEXT; current_group TEXT;
  connector UUID; groups TEXT[]; allowed TEXT[] := ARRAY[]::text[]; mapped RECORD;
 BEGIN
  previous_mode:=current_setting('app.tx_mode',true);
@@ -57,13 +57,13 @@ BEGIN
     allowed:=allowed || CASE WHEN mapped.role='manager' THEN ARRAY['read','write'] ELSE COALESCE(NULLIF(mapped.scopes,ARRAY[]::text[]),ARRAY['read']) END;
    END LOOP;
   ELSE
-   SELECT sso_group_id INTO group_name FROM team_memberships WHERE team_id=p_team AND actor_identity_id=p_identity;
+   SELECT sso_group_id INTO membership_group_id FROM team_memberships WHERE team_id=p_team AND actor_identity_id=p_identity;
    FOR mapped IN SELECT mapping.scopes,mapping.role FROM sso_group_mappings mapping
     JOIN sso_directory_groups directory_group ON directory_group.connector_id=connector AND directory_group.active
      AND mapping.group_id=CASE WHEN directory_group.external_id<>'' THEN directory_group.external_id ELSE directory_group.id::text END
     JOIN sso_directory_group_memberships edge ON edge.connector_id=connector AND edge.group_id=directory_group.id
     JOIN sso_directory_users directory_user ON directory_user.connector_id=connector AND directory_user.id=edge.user_id AND directory_user.active AND directory_user.identity_id=p_identity
-    WHERE mapping.provider_id=provider AND mapping.team_id=p_team AND mapping.group_id=group_name AND mapping.enabled AND mapping.retired_at IS NULL
+    WHERE mapping.provider_id=provider AND mapping.team_id=p_team AND mapping.group_id=membership_group_id AND mapping.enabled AND mapping.retired_at IS NULL
     ORDER BY mapping.id,directory_group.id,directory_user.id FOR SHARE OF mapping,directory_group,edge,directory_user LOOP
     allowed:=allowed || CASE WHEN mapped.role='manager' THEN ARRAY['read','write'] ELSE COALESCE(NULLIF(mapped.scopes,ARRAY[]::text[]),ARRAY['read']) END;
    END LOOP;
@@ -73,7 +73,7 @@ BEGIN
   SELECT membership.id,membership.maximum_grants,membership.sso_group_id INTO member,maximum,current_group
   FROM team_memberships membership WHERE membership.team_id=p_team AND membership.actor_identity_id=p_identity
    AND membership.status='active' AND membership.sso_entitlement_status='active' AND membership.sso_provider_id=provider FOR SHARE;
-  IF member IS NULL OR (connector IS NOT NULL AND current_group IS DISTINCT FROM group_name) THEN allowed:=ARRAY[]::text[];
+  IF member IS NULL OR (connector IS NOT NULL AND current_group IS DISTINCT FROM membership_group_id) THEN allowed:=ARRAY[]::text[];
   ELSE
    SELECT COALESCE(array_agg(grant_name),ARRAY[]::text[]) INTO allowed FROM (
     SELECT grant_name FROM membership_grants WHERE membership_id=member AND grant_name=ANY(maximum) AND grant_name=ANY(allowed) FOR SHARE
