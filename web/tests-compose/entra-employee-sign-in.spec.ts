@@ -294,7 +294,7 @@ test("Control Portal configures automatic renewal from ZITADEL project roles", a
       const adminAttempt=await employee.request.get(`${controlURL}/control/api/session`);
       expect(adminAttempt.status()).toBe(401);
       if(subject!=="native-unmapped" && !outage){
-        await expect(employeePage.getByText(teamName,{exact:true}).first()).toBeVisible();
+        await expect(employeePage.getByLabel("Current workspace")).toHaveText(teamName);
       }
     } finally {await employee.close();}
   }
