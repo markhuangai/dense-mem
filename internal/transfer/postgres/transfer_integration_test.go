@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"log/slog"
 	"net/url"
@@ -147,7 +148,8 @@ func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
 	parsed.User = url.UserPassword(role, "transfer_app_fixture_password")
-	app, err := gorm.Open(pgdriver.Open(parsed.String()), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
+	logger := observability.NewWithProtector(slog.LevelWarn, observability.NewCredentialProtector("control-transfer-fixture", "transfer_app_fixture_password"))
+	app, err := storage.OpenWithLogger(ctx, &config.Config{PostgresDSN: parsed.String()}, logger)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		for _, db := range []*gorm.DB{app, admin} {
@@ -185,7 +187,6 @@ func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *
 	require.NoError(t, err)
 	actor, err := authority.ControlTransferActor(ctx, session.SessionToken, session.CSRFToken)
 	require.NoError(t, err)
-	logger := observability.NewWithProtector(slog.LevelError, observability.NewCredentialProtector("control-transfer-fixture"))
 	service := transfer.NewService(repository, nil, authority, transfer.NewSearchRebuilder(repository, semanticwrite.NewProviderExecutor(provider), configuration, logger), logger)
 	return &transferDatabaseFixture{Admin: admin, App: app, RLS: rls, Store: repository, Knowledge: knowledgeOwner, Search: searchOwner, Settings: teamSettings, Provider: provider, Authority: authority, Actor: *actor, Service: service, Config: configuration}
 }
@@ -253,7 +254,7 @@ func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential,
 func pairedTransfer(t *testing.T, a, b *transferDatabaseFixture, team uuid.UUID) (transfer.Choice, *transfer.Pairing) {
 	t.Helper()
 	peer := &transferFixturePeer{source: a.Service, failOrdinal: -1}
-	logger := observability.NewWithProtector(slog.LevelError, observability.NewCredentialProtector("control-transfer-fixture"))
+	logger := observability.NewWithProtector(slog.LevelWarn, observability.NewCredentialProtector("control-transfer-fixture"))
 	b.Service = transfer.NewService(b.Store, peer, b.Authority, transfer.NewSearchRebuilder(b.Store, semanticwrite.NewProviderExecutor(b.Provider), b.Config, logger), logger)
 	pairing, err := b.Service.Connect(t.Context(), b.Actor, "https://source.transfer.test/source-prefix")
 	require.NoError(t, err)
