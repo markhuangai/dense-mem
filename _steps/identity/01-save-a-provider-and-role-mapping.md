@@ -12,3 +12,9 @@ details: ["The guide includes a generic OIDC example and separate control portal
 ---
 
 Register the portal callback and configure the provider for the chosen team. Set the expected issuer and map the relevant groups or role claims.
+
+For MCP connections, [automatic membership renewal]({{ '/User-Portal-SSO/#automatic-mcp-renewal' | relative_url }})
+uses current directory membership or a configured role lookup. Browser session
+expiry remains independent. Configure the ZITADEL service credential on the
+server before selecting its project-role source, then reconnect affected MCP
+clients once.
