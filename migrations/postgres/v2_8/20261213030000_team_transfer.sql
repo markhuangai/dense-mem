@@ -1,5 +1,5 @@
 -- Lock/rewrite impact: new empty state tables and bounded trigger DDL, with no canonical backfill or heap rewrite.
--- RLS impact: transfer state requires explicit internal transactions and canonical policies remain enabled.
+-- RLS impact: transfer state requires internal transactions; six history tables allow scoped staging inserts while forced RLS and ordinary generation policies remain enabled.
 -- Constraints: preferred-position references remain immediate by default; imports validate deferred references before readiness and commit.
 -- Backfill: none. Snapshot and import work use durable application checkpoints.
 -- Rollback: refuses to discard grants, decisions, recoverable copies or privacy lineage.
@@ -330,6 +330,19 @@ CREATE FUNCTION dense_mem_transfer_staging_team(p_team uuid) RETURNS boolean LAN
           AND fence.direction='destination' AND fence.state='staging' AND NOT fence.invalidated
           AND job.team_id=p_team AND job.direction='destination' AND job.phase NOT IN ('aborted','completed'))
 $staging$;
+
+DO $history_insert$
+DECLARE relation text;
+BEGIN
+    FOREACH relation IN ARRAY ARRAY['remember_submitted_items','remember_item_partitions',
+        'session_submissions','session_events','session_extraction_checkpoints','session_submission_receipts'] LOOP
+        EXECUTE format('CREATE POLICY transfer_history_insert ON %1$I FOR INSERT WITH CHECK (
+            dense_mem_transfer_staging_team(team_id) AND space_generation>0 AND EXISTS(
+                SELECT 1 FROM memory_spaces space WHERE space.team_id=%1$I.team_id AND space.id=%1$I.space_id
+                    AND space.generation>=%1$I.space_generation AND (NOT %2$L::boolean OR space.kind=''private'')))',
+            relation, starts_with(relation,'session_'));
+    END LOOP;
+END $history_insert$;
 
 CREATE OR REPLACE FUNCTION dense_mem_initialize_membership_private_space() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $membership$

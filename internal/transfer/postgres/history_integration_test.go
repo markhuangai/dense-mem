@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,6 +18,9 @@ import (
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	session "github.com/markhuangai/dense-mem/internal/session/contract"
+	sessionpg "github.com/markhuangai/dense-mem/internal/session/postgres"
+	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	topics "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
@@ -52,6 +56,31 @@ func transferRelationSnapshot(t *testing.T, f *transferDatabaseFixture, team uui
 	return result
 }
 
+func seedTransferSessionHistory(t *testing.T, f *transferDatabaseFixture, key *domain.Credential) {
+	t.Helper()
+	ctx := transferHistoryContext(t.Context(), key)
+	request := session.Request{IdempotencyKey: uuid.NewString(), Framework: "generic", AppName: "transfer-history", UserID: key.ID.String(), SessionID: uuid.NewString(), Events: []session.Event{{EventID: "original", Text: "An original session event with no extracted memory."}}}
+	windows, err := sessionservice.BuildWindows(request, "o200k_base")
+	require.NoError(t, err)
+	hash, err := sessionservice.RequestHash(request)
+	require.NoError(t, err)
+	intake := session.Intake{Scope: session.Scope{TeamID: key.TeamID.String(), OwnerProfileID: key.OwnerID.String(), SpaceID: key.MemorySpaceID.String(), SpaceGeneration: key.MemorySpaceGeneration}, Request: request, RequestHash: hash, Windows: windows, ExtractionVersion: session.ExtractionVersion, Tokenizer: "o200k_base"}
+	owner := sessionpg.New(f.App, f.RLS, f.Knowledge.CommitEvidenceTx, f.Knowledge.WithSubmissionLock)
+	submission, err := owner.StageSession(ctx, intake)
+	require.NoError(t, err)
+	for _, window := range submission.Intake.Windows {
+		response := session.ExtractionResponse{RequestID: fmt.Sprintf("session:%s:window:%d", submission.ID, window.Index), Coverage: []string{}, Excerpts: []session.Excerpt{}, SecuritySignals: []session.ExtractionSignal{}}
+		for _, segment := range window.Core {
+			response.Coverage = append(response.Coverage, segment.Ref)
+		}
+		body, err := json.Marshal(response)
+		require.NoError(t, err)
+		require.NoError(t, owner.SaveSessionExtraction(ctx, intake.Scope, submission.ID, window.Index, body))
+	}
+	_, err = owner.CommitSession(ctx, intake.Scope, submission.ID, nil, session.Result{ContractVersion: domain.ContractVersion, SubmissionID: submission.ID, SubmissionKind: "session_ingest", AcceptedEventCount: 1, ProcessingState: "completed", MemoryOutcome: "no_memory", SearchState: "not_required", Events: []session.EventResult{{EventID: "original", Disposition: "accepted", ProcessingState: "completed", EvidenceIDs: []string{}}}, Errors: []session.Error{}})
+	require.NoError(t, err)
+}
+
 func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	a, b := newTransferDatabase(t), newTransferDatabase(t)
 	ctx := t.Context()
@@ -70,6 +99,7 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	quarantined := a.remember(t, second, domain.MemorySpaceTeamShared, "A statement later quarantined.")
 	a.remember(t, sealed, domain.MemorySpacePrivate, "Retained sealed private history.")
 	a.remember(t, retired, domain.MemorySpacePrivate, "Retained retired private history.")
+	seedTransferSessionHistory(t, a, sealed)
 	_, err := a.Knowledge.RetractEvidence(transferHistoryContext(ctx, first), knowledge.RetractEvidenceInput{TeamID: team.String(),
 		OwnerProfileID: first.OwnerID.String(), EvidenceIDs: []string{retracted}, Reason: "Owner withdrew this statement", IdempotencyKey: "history-retraction", RequestHash: transfer.Digest([]byte("history-retraction"))})
 	require.NoError(t, err)
@@ -232,6 +262,7 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 		return nil
 	}))
 	tables := []string{"evidence_sources", "evidence_source_revisions", "evidence_fragments", "evidence_occurrences", "remember_submitted_items", "remember_item_partitions", "remember_attempts", "evidence_conflict_cases", "evidence_conflict_positions", "evidence_lifecycle_operations", "evidence_lifecycle_events", "evidence_security_events", "evidence_quarantines", "topic_publications", "topic_record_revisions", "topic_record_heads", "topic_membership_revision_payloads", "topic_memberships", "topic_assignment_outcomes", "community_placement_outcomes", "historical_topic_marker_dispositions"}
+	tables = append(tables, "session_submissions", "session_events", "session_extraction_checkpoints", "session_submission_receipts")
 	snapshots := map[string]string{}
 	for _, name := range tables {
 		snapshots[name] = transferRelationSnapshot(t, a, team, name)
@@ -275,6 +306,11 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	require.ErrorContains(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 		return tx.Exec("INSERT INTO remember_attempts(team_id,owner_profile_id,space_id,space_generation,idempotency_key,request_hash,contract_version,outcome) VALUES(?,?,?,?,?,'hash','dense-mem.v2.8.0','failed')", team, sealed.OwnerID, sealed.MemorySpaceID, sealed.MemorySpaceGeneration, "ordinary-sealed-write").Error
 	}), "memory space is not active")
+	for _, name := range []string{"remember_submitted_items", "remember_item_partitions", "session_submissions", "session_events", "session_extraction_checkpoints", "session_submission_receipts"} {
+		require.ErrorContains(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+			return tx.Exec("INSERT INTO "+pq.QuoteIdentifier(name)+" SELECT * FROM "+pq.QuoteIdentifier(name)+" WHERE team_id=? AND space_id=? LIMIT 1", team, sealed.MemorySpaceID).Error
+		}), "row-level security", name)
+	}
 	require.ErrorContains(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 		return tx.Exec("INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status) VALUES(?,?,?,?,1,'ordinary-retired-write','history-test','standalone')", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, obsolete.ID).Error
 	}), "outcome requires distinct Topics in its active scope")
