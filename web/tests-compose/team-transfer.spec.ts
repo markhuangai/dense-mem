@@ -317,7 +317,7 @@ async function keyAccepted(base: string, key: string) {
     body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} }),
   });
   if (response.status === 401 || response.status === 403) return false;
-  expect(response.ok()).toBe(true);
+  expect(response.ok).toBe(true);
   expect(Array.isArray((await response.json()).result?.tools)).toBe(true);
   return true;
 }
