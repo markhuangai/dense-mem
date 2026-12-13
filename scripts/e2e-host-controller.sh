@@ -641,8 +641,14 @@ if (shardCount >= 6) {
   const reservedGroups = groups.splice(0, caseSelections.length);
   if (shardCount === 7) {
     measurementGroups = reservedGroups.slice(0, 2);
-    // Run 49161515532 measured coalescing and overflow at 16 minutes before additional work; reserve 17 including startup margin.
-    for (const [index, group] of measurementGroups.entries()) group.load = [17 * 60, 15 * 60][index];
+    // Run 49170001509 separates fixed Topic stages from the registry-sized discovery work and its package startup.
+    for (const [index, group] of measurementGroups.entries()) group.load = [17 * 60, 9 * 60][index];
+    for (const record of records.filter((record) => discoveryStage.includes(record.capability))) {
+      measurementGroups[1].load += record.load;
+      for (const [packageName, count] of record.packageCounts) {
+        measurementGroups[1].packageCounts.set(packageName, (measurementGroups[1].packageCounts.get(packageName) || 0) + count);
+      }
+    }
   }
 }
 if (isolateTopics) {

@@ -2032,6 +2032,9 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
     const coalescingWork = selections[0].split("|").slice(2).join(",").split(",");
     assert.ok(!coalescingWork.includes("migration") || !coalescingWork.includes("operations"),
       "the measured coalescing stages leave insufficient time for both migration and operations before the shared deadline");
+    const discoveryWork = selections[1].split("|").slice(3).join(",").split(",");
+    assert.ok(!discoveryWork.includes("migration"),
+      "the discovery measurement and registered access/privacy work leave insufficient time for migration before the shared deadline");
   }
   assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
   const inventory = [];
