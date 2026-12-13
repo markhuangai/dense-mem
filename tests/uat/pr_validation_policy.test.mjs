@@ -10,8 +10,8 @@ import { actionStep, parseWorkflow } from "./workflow_helpers.mjs";
 
 const repository = "markhuangai/dense-mem";
 const agentsURL = new URL("../../AGENTS.md", import.meta.url);
-const designADRPath = "adr/0019-code-ownership-and-design-review.md";
-const designADRURL = new URL(`../../${designADRPath}`, import.meta.url);
+const adrIndexURL = new URL("../../adr/README.md", import.meta.url);
+const designADRFile = "coding-principles.md";
 const head = "a".repeat(40);
 const pull = {
   number: 42,
@@ -31,9 +31,10 @@ async function assertAcceptedDesignDecision(path) {
 }
 
 test("repository guidance requires material, scoped, simple review findings", async (t) => {
-  const [agents, designADR] = await Promise.all([
+  const [agents, index, designADR] = await Promise.all([
     readFile(agentsURL, "utf8"),
-    readFile(designADRURL, "utf8"),
+    readFile(adrIndexURL, "utf8"),
+    readFile(new URL(designADRFile, adrIndexURL), "utf8"),
   ]);
   const normalizedAgents = agents.replace(/\s+/g, " ");
 
@@ -52,8 +53,12 @@ test("repository guidance requires material, scoped, simple review findings", as
   assert.match(normalizedAgents, /construct a concrete supported counterexample/);
   assert.match(normalizedAgents, /reject hypothetical, pre-existing, unreachable, contradicted/);
   assert.match(normalizedAgents, /semantic verifier\/reviewer behavior/);
-  await assertAcceptedDesignDecision(designADRURL);
-  assert.ok(agents.includes("](" + designADRPath + ")"));
+  assert.ok(agents.includes("](adr/README.md)"));
+  assert.ok(agents.includes(`](adr/${designADRFile})`));
+  for (const file of ["business-purpose.md", "domain-model.md", "architecture.md", designADRFile, "testing-principles.md"]) {
+    assert.ok(index.includes(`](${file})`), `missing index link to ${file}`);
+    await assertAcceptedDesignDecision(new URL(file, adrIndexURL));
+  }
   const fixtureDir = await mkdtemp(join(tmpdir(), "dense-mem-review-adr-"));
   t.after(() => rm(fixtureDir, { recursive: true }));
   const fixture = join(fixtureDir, "design.md");
