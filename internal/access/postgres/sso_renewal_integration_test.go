@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,89 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSSORenewalProviderLocksPermitDirectoryForeignKeys(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	for _, operation := range []string{"activation", "status", "provider disable"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			var workers sync.WaitGroup
+			t.Cleanup(func() { cancel(); workers.Wait() })
+			repo := NewSSORepository(app, rls)
+			provider := &domain.SSOProvider{Name: operation, Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://locks.example.test", ClientID: "browser", GroupsScopes: []string{}, Enabled: true}
+			require.NoError(t, repo.CreateProvider(ctx, provider))
+			directory := NewDirectoryIdentityRepository(app, rls)
+			connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorObserve, GroupPattern: "^(?P<team>.+)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{}, MaxAutoTeams: 5, CredentialVersion: 1}
+			require.NoError(t, directory.CreateDirectoryConnector(ctx, connector))
+			done := make(chan error, 1)
+			err := rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+				if _, _, err := directoryConnectorProvisioningTx(tx, connector.ID, true); err != nil {
+					return err
+				}
+				var blocker int64
+				if err := tx.Raw(`SELECT pg_backend_pid()`).Row().Scan(&blocker); err != nil {
+					return err
+				}
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					switch operation {
+					case "activation":
+						done <- directory.ActivateDirectoryConnector(ctx, domain.DirectoryReconcilePlan{ProviderID: provider.ID, ConnectorID: connector.ID})
+					case "status":
+						done <- directory.SetDirectoryConnectorStatus(ctx, connector.ID, domain.DirectoryConnectorDisabled, nil)
+					case "provider disable":
+						provider.Enabled = false
+						done <- repo.UpdateProvider(ctx, provider)
+					}
+				}()
+				waitForOAuthASBlockedBackend(t, ctx, admin, blocker, done, operation)
+				_, err := upsertDirectoryIdentityTx(tx, provider.ID, "new-employee", "new-employee", "new@example.test", "New employee", true, false)
+				return err
+			})
+			require.NoError(t, err, "SCIM identity creation must not wait on the provider foreign key")
+			require.NoError(t, <-done)
+		})
+	}
+}
+
+func TestSSORenewalGuardUsesDirectoryLockOrder(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var workers sync.WaitGroup
+	t.Cleanup(func() { cancel(); workers.Wait() })
+	repo := NewSSORepository(app, rls)
+	team := createLedgerTeam(t, admin, rls, "renewal-lock-order")
+	subject, provider, _ := renewalSSOFixture(t, ctx, repo, team)
+	directory := NewDirectoryIdentityRepository(app, rls)
+	connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorObserve, GroupPattern: "^(?P<team>.+)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{}, MaxAutoTeams: 5, CredentialVersion: 1}
+	require.NoError(t, directory.CreateDirectoryConnector(ctx, connector))
+	check := publishRenewalFixture(t, ctx, repo, provider, "employee", []string{"reader"})
+	check.IdentityID, check.TeamID, check.Scopes = subject.IdentityID, subject.TeamID, []string{"read", "write"}
+	guardCtx := contract.WithSSOEntitlementCheck(ctx, check)
+	done := make(chan error, 1)
+	err := rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+		if _, _, err := directoryConnectorProvisioningTx(tx, connector.ID, true); err != nil {
+			return err
+		}
+		var blocker int64
+		if err := tx.Raw(`SELECT pg_backend_pid()`).Row().Scan(&blocker); err != nil {
+			return err
+		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			done <- rls.WithSystemTx(guardCtx, app, func(tx *gorm.DB) error { return guardSSOCheckTx(guardCtx, tx) })
+		}()
+		waitForOAuthASBlockedBackend(t, ctx, admin, blocker, done, "entitlement guard")
+		_, err := upsertDirectoryIdentityTx(tx, provider.ID, "", "employee", "updated@example.test", "Updated employee", true, false)
+		return err
+	})
+	require.NoError(t, err, "SCIM must update the identity while the guard waits on its connector")
+	require.NoError(t, <-done)
+}
 
 func TestSSOEntitlementCheckOrderingAndAuthorityIsolation(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)

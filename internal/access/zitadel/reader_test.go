@@ -128,8 +128,16 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 						}
 					}
 					if variant == "multi-page" || variant == "changing-total" {
+						pagination, ok := body["pagination"].(map[string]any)
+						require.True(t, ok)
+						offset, _ := pagination["offset"].(string)
+						if counts[r.URL.Path] == 1 {
+							require.Contains(t, []string{"", "0"}, offset)
+						} else {
+							require.Equal(t, "1", offset)
+						}
 						total = "2"
-						if counts[r.URL.Path] > 1 {
+						if offset == "1" {
 							assignment["id"] = "two"
 							assignment["roles"] = []any{map[string]any{"key": "reader"}}
 						}

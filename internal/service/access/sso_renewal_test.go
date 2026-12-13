@@ -2,6 +2,7 @@ package access
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -18,6 +19,12 @@ import (
 	"testing"
 	"time"
 )
+
+type ssoRoleReaderFunc func(context.Context, domain.SSOProvider, string) ([]string, error)
+
+func (f ssoRoleReaderFunc) ResolveGroups(ctx context.Context, provider domain.SSOProvider, subject string) ([]string, error) {
+	return f(ctx, provider, subject)
+}
 
 func TestSSORenewalCapabilityIsPerProvider(t *testing.T) {
 	t.Setenv("SSO_TEST_SECRET", "value")
@@ -49,6 +56,34 @@ func TestSSOGroupResponseDistinguishesEmptyFromIncomplete(t *testing.T) {
 	}
 }
 
+func TestSSOSubjectBindingRequiresAnActualRequestPlaceholder(t *testing.T) {
+	for _, test := range []struct {
+		endpoint string
+		bound    bool
+	}{
+		{"https://id.test/users/{subject}/groups", true},
+		{"https://id.test/users/{{subject}}/groups", true},
+		{"https://id.test/groups?user={subject}", true},
+		{"https://id.test/groups?user={{subject}}", true},
+		{"https://id.test/users/prefix-{subject}/groups", false},
+		{"https://id.test/groups#{subject}", false},
+		{"https://id.test/groups/SSOSUBJECT#{subject}", false},
+		{"https://id.test/groups/SSOSUBJECTX?user=SSOSUBJECT#{subject}", false},
+		{"https://id.test/groups/%53SOSUBJECT#{subject}", false},
+		{"https://id.test/groups?user=%53SOSUBJECT#{subject}", false},
+		{"https://id.test/groups/%7Bsubject%7D#{subject}", false},
+		{"https://id.test/SSOSUBJECT/users/{subject}/groups", true},
+	} {
+		t.Run(test.endpoint, func(t *testing.T) {
+			require.Equal(t, test.bound, ssoSubjectBoundEndpoint(test.endpoint))
+			request, err := http.NewRequest(http.MethodGet, substituteSSOSubject(test.endpoint, "employee"), nil)
+			require.NoError(t, err)
+			transmitsSubject := test.bound || test.endpoint == "https://id.test/users/prefix-{subject}/groups"
+			require.Equal(t, transmitsSubject, bytes.Contains([]byte(request.URL.RequestURI()), []byte("employee")))
+		})
+	}
+}
+
 func TestSSORenewalCachedOutageRemainsUnavailable(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	provider := uuid.New()
@@ -58,6 +93,45 @@ func TestSSORenewalCachedOutageRemainsUnavailable(t *testing.T) {
 		_, err := svc.validateSSOEntitlement(t.Context(), ssoEntitlementSubject{ProviderID: provider, Subject: "person"}, nil)
 		require.ErrorIs(t, err, ErrSSOEntitlementRefreshStale)
 	}
+}
+
+func TestSSORenewalCacheLifetimeStartsAfterLookup(t *testing.T) {
+	started := time.Now().UTC()
+	now := started
+	provider, team := uuid.New(), uuid.New()
+	repo := &ssoRepositoryStub{
+		providers: map[uuid.UUID]*domain.SSOProvider{provider: {ID: provider, Enabled: true, EntitlementLookup: &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles"}}},
+		mappings:  []*domain.SSOGroupMapping{{ProviderID: provider, TeamID: team, GroupID: "reader", Scopes: []string{"read"}, Enabled: true}},
+	}
+	calls := 0
+	svc := NewSSOService(repo, SSOConfig{
+		Now: func() time.Time { return now }, EntitlementCacheTTL: time.Second,
+		RoleReader: ssoRoleReaderFunc(func(context.Context, domain.SSOProvider, string) ([]string, error) {
+			calls++
+			now = now.Add(2 * time.Second)
+			return []string{"reader"}, nil
+		}),
+	})
+	for range 2 {
+		entitlement, err := svc.validateSSOEntitlement(t.Context(), ssoEntitlementSubject{ProviderID: provider, TeamID: team, Subject: "employee"}, nil)
+		require.NoError(t, err)
+		require.Equal(t, started, entitlement.Check.StartedAt)
+		require.Equal(t, now.Add(time.Second), entitlement.Check.ExpiresAt)
+	}
+	require.Equal(t, 1, calls)
+	t.Run("expiry during publication remains unavailable", func(t *testing.T) {
+		repo.cache = nil
+		svc.now = func() time.Time {
+			current := now
+			now = now.Add(2 * time.Second)
+			return current
+		}
+		_, err := svc.validateSSOEntitlement(t.Context(), ssoEntitlementSubject{ProviderID: provider, TeamID: team, Subject: "employee"}, nil)
+		var decision *ssoEntitlementFailureDecision
+		require.ErrorAs(t, err, &decision)
+		require.Equal(t, "unavailable", decision.Outcome)
+		require.Equal(t, "entitlement_check_expired", decision.Reason)
+	})
 }
 
 func TestSSORenewalRetryBoundaryAndRealDiagnostics(t *testing.T) {

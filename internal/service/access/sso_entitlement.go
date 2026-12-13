@@ -21,6 +21,11 @@ type ssoEntitlementFailureDecision struct {
 
 func (e *ssoEntitlementFailureDecision) Error() string { return e.Reason }
 func (e *ssoEntitlementFailureDecision) Unwrap() error { return ErrSSOEntitlementRefreshStale }
+func ssoVerificationUnavailable(err error) bool {
+	var decision *ssoEntitlementFailureDecision
+	return errors.As(err, &decision) && decision.Outcome == "unavailable"
+}
+
 func ssoVerificationFailure(provider domain.SSOProvider, subject string, cache *domain.SSOEntitlementCache, outcome, reason string) error {
 	check := domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: subject, AuthorityRevision: provider.AuthorityRevision, InteractiveOnly: !ssoBackgroundGroupRefreshConfigured(provider), Source: ssoProviderEntitlementSource(provider, cache)}
 	if cache != nil {
@@ -224,7 +229,7 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 				reason = "mapping_missing"
 			}
 		}
-		check.ExpiresAt = check.StartedAt.Add(ttl)
+		check.ExpiresAt = s.now().Add(ttl)
 		cache = &domain.SSOEntitlementCache{ProviderID: provider.ID, Subject: subject.Subject, Groups: groups, Status: status, CheckedAt: check.StartedAt, ExpiresAt: check.ExpiresAt, Error: reason, Check: check}
 		if err := s.repo.SetEntitlementCache(ctx, *cache); err != nil {
 			reason := "cache_store_unavailable"
@@ -271,6 +276,9 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 	check.ExpiresAt = cache.ExpiresAt
 	check.InteractiveOnly = !renewable
 	check.Source = ssoProviderEntitlementSource(*provider, cache)
+	if !check.ExpiresAt.After(s.now()) {
+		return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", "entitlement_check_expired")
+	}
 	entitlement.Check = &check
 	return &entitlement, nil
 }

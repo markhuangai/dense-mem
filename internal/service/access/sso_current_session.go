@@ -19,6 +19,9 @@ func (s *SSOService) validCurrentSessionTeams(ctx context.Context, session *doma
 			continue
 		}
 		if _, err := s.ValidateMembership(ctx, &team.Membership); err != nil {
+			if ssoVerificationUnavailable(err) {
+				return nil, nil, err
+			}
 			if errors.Is(err, ErrSSOAccessDenied) || errors.Is(err, ErrSSOEntitlementRefreshStale) {
 				continue
 			}

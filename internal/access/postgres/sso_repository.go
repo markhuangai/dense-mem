@@ -178,7 +178,7 @@ func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *do
 			IdentityClaim string
 			Revision      int64
 		}
-		if err := tx.Raw(`SELECT entitlement_lookup,issuer_url,identity_claim,authority_revision FROM sso_providers WHERE id=$1 FOR UPDATE`, provider.ID).Row().Scan(&before.Lookup, &before.Issuer, &before.IdentityClaim, &before.Revision); err != nil {
+		if err := tx.Raw(`SELECT entitlement_lookup,issuer_url,identity_claim,authority_revision FROM sso_providers WHERE id=$1 FOR NO KEY UPDATE`, provider.ID).Row().Scan(&before.Lookup, &before.Issuer, &before.IdentityClaim, &before.Revision); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return gorm.ErrRecordNotFound
 			}

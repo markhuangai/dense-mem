@@ -346,6 +346,20 @@
       "source": "internal/service/team_service_integration_test.go"
     },
     {
+      "id": "repository/TestSSORenewalProviderLocksPermitDirectoryForeignKeys",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalProviderLocksPermitDirectoryForeignKeys$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSORenewalGuardUsesDirectoryLockOrder",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalGuardUsesDirectoryLockOrder$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
       "id": "repository/TestSSOEntitlementCheckOrderingAndAuthorityIsolation",
       "package": "./internal/access/postgres",
       "run": "^TestSSOEntitlementCheckOrderingAndAuthorityIsolation$",

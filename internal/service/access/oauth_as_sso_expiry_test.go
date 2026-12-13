@@ -352,6 +352,37 @@ func configureOAuthFixtureBackgroundLookup(t *testing.T, f *oauthTestFixture) {
 	provider.ClientSecretEnv = oauthTestGroupsSecretEnv
 	provider.GroupsScopes = []string{"groups.read"}
 }
+
+func TestOAuthConsentPreservesUnavailableSSOVerification(t *testing.T) {
+	for _, operation := range []string{"options", "approval", "owned key preview"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newOAuthTestFixture(t)
+			configureOAuthFixtureBackgroundLookup(t, f)
+			f.sso.groupResolver = &ssoGroupResolverStub{groups: append([]string(nil), f.ssoRepo.cache.Groups...)}
+			f.setEntitlementExpiry(f.clock.Now())
+			f.ssoRepo.setCacheErr = errors.New("cache store unavailable")
+			f.registerClient()
+			pending := f.begin("")
+			var err error
+			switch operation {
+			case "options":
+				_, err = f.service.SSOConsentOptions(t.Context(), pending.requestID, pending.binding, pending.csrf, f.ssoSession)
+			case "approval":
+				_, err = f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &f.teamA}, "")
+			case "owned key preview":
+				owned := f.credentials.byID[f.credA]
+				owned.OwnerIdentityID = &f.identity.ID
+				owned.SSOProviderID = &f.providerID
+				owned.SSOSubject = f.identity.Subject
+				_, err = f.service.PreviewTeamKey(t.Context(), pending.requestID, pending.binding, pending.csrf, f.keyA, "")
+			}
+			require.ErrorIs(t, err, ErrOAuthASUnavailable)
+			require.NotErrorIs(t, err, ErrOAuthConsentDenied)
+			require.Empty(t, f.store.codes)
+			require.Contains(t, f.store.requests, HashSSOToken(pending.requestID))
+		})
+	}
+}
 func TestOAuthSSOAuthorityRevisionInvalidationRequiresNewEvidence(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.setEntitlementExpiry(f.clock.Now().Add(2 * time.Hour))

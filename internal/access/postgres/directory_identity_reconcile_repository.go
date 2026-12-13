@@ -31,7 +31,7 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		if activate {
 			var id uuid.UUID
-			if err := tx.Raw(`SELECT id FROM sso_providers WHERE id=$1 FOR UPDATE`, plan.ProviderID).Row().Scan(&id); err != nil {
+			if err := tx.Raw(`SELECT id FROM sso_providers WHERE id=$1 FOR NO KEY UPDATE`, plan.ProviderID).Row().Scan(&id); err != nil {
 				return err
 			}
 		}

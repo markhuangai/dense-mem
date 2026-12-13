@@ -524,6 +524,12 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			claims.Groups, err = s.resolveGroups(providerCtx, runtime, *provider, claims.Subject, lookupToken)
 			if err != nil {
 				s.debugSSOLoginFailure("sso login group resolution failed", err, *provider, claims)
+				var lookup *accesscontract.SSOLookupError
+				if errors.As(err, &lookup) && lookup.Denied {
+					if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, nil, "denied", lookup.Reason); cacheErr != nil {
+						return nil, ErrSSOEntitlementRefreshStale
+					}
+				}
 				if errors.Is(err, ErrSSOGroupRefreshUnavailable) {
 					return nil, NewSSOSetupError(SSOSetupGroupsMissing, ErrSSOAccessDenied)
 				}
@@ -547,7 +553,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, claims.Groups, "denied", ""); cacheErr != nil {
 				s.debugSSOLoginFailure("sso login denied entitlement cache store failed", cacheErr, *provider, claims, observability.Int("mapping_count", len(mappings)))
 			} else {
-				check.ExpiresAt = check.StartedAt.Add(runtime.EntitlementCacheTTL)
+				check.ExpiresAt = s.now().Add(runtime.EntitlementCacheTTL)
 				ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
 			}
 			setupCode := SSOSetupMappingMissing
@@ -564,7 +570,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 	check.Source = "directory"
 	if !directoryAuthority {
 		check.Source = source
-		check.ExpiresAt = check.StartedAt.Add(ssoActiveEntitlementCacheTTL(runtime, source))
+		check.ExpiresAt = s.now().Add(ssoActiveEntitlementCacheTTL(runtime, source))
 	}
 	ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
 	if !directoryAuthority {
@@ -612,14 +618,6 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			activeByOwnerID[membership.OwnerID] = struct{}{}
 		}
 		if len(activeByOwnerID) == 0 {
-			check, err = s.repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: claims.Subject, AuthorityRevision: provider.AuthorityRevision, StartedAt: s.now()})
-			if err != nil {
-				return nil, err
-			}
-			ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
-			if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, claims.Groups, "denied", ""); cacheErr != nil {
-				s.debugSSOLoginFailure("sso login denied entitlement cache store failed", cacheErr, *provider, claims, observability.Int("entitlement_count", len(entitlements)))
-			}
 			return nil, NewSSOSetupError(SSOSetupEntitlementEmpty, ErrSSOAccessDenied)
 		}
 		teams, err = s.currentEntitledTeams(ctx, identity.ID, activeByOwnerID)
@@ -1004,6 +1002,9 @@ func (s *SSOService) storeEntitlementCacheWithTTL(ctx context.Context, ttl time.
 		}
 	}
 	check.Subject = subject
+	if check.ExpiresAt.IsZero() {
+		check.ExpiresAt = s.now().Add(ttl)
+	}
 	now := check.StartedAt
 	cache := domain.SSOEntitlementCache{
 		Check:      check,
@@ -1012,7 +1013,7 @@ func (s *SSOService) storeEntitlementCacheWithTTL(ctx context.Context, ttl time.
 		Groups:     dedupeStrings(groups),
 		Status:     status,
 		CheckedAt:  now,
-		ExpiresAt:  now.Add(ttl),
+		ExpiresAt:  check.ExpiresAt,
 		Error:      message,
 	}
 	if err := s.repo.SetEntitlementCache(ctx, cache); err != nil {

@@ -290,22 +290,30 @@ func ssoBackgroundGroupRefreshConfigured(provider domain.SSOProvider) bool {
 }
 
 func ssoSubjectBoundEndpoint(raw string) bool {
+	decoded, err := url.QueryUnescape(raw)
+	if err != nil {
+		return false
+	}
+	marker := "SSOSUBJECT"
+	for strings.Contains(raw, marker) || strings.Contains(decoded, marker) {
+		marker += "X"
+	}
 	for _, placeholder := range []string{"{subject}", "{{subject}}"} {
 		if !strings.Contains(raw, placeholder) {
 			continue
 		}
-		parsed, err := url.Parse(strings.ReplaceAll(raw, placeholder, "SSOSUBJECT"))
+		parsed, err := url.Parse(strings.ReplaceAll(raw, placeholder, marker))
 		if err != nil {
 			return false
 		}
 		for _, segment := range strings.Split(parsed.Path, "/") {
-			if segment == "SSOSUBJECT" {
+			if segment == marker {
 				return true
 			}
 		}
 		for _, values := range parsed.Query() {
 			for _, value := range values {
-				if value == "SSOSUBJECT" {
+				if value == marker {
 					return true
 				}
 			}

@@ -44,9 +44,14 @@ BEGIN
  SELECT identity.provider_id,identity.subject,authority.authority_revision INTO provider,subject_name,provider_revision
  FROM sso_identities identity JOIN sso_providers authority ON authority.id=identity.provider_id
  WHERE identity.id=p_identity AND identity.active AND authority.enabled AND authority.retired_at IS NULL
- FOR SHARE OF authority,identity;
+ FOR SHARE OF authority;
  IF provider IS NOT NULL THEN
   PERFORM 1 FROM sso_directory_connectors WHERE provider_id=provider ORDER BY id FOR SHARE;
+  PERFORM 1 FROM sso_identities WHERE id=p_identity AND provider_id=provider AND subject=subject_name AND active FOR SHARE;
+  IF NOT FOUND THEN
+   PERFORM set_config('app.tx_mode',COALESCE(previous_mode,''),true);
+   RETURN allowed;
+  END IF;
   SELECT id INTO connector FROM sso_directory_connectors WHERE provider_id=provider AND status='active';
   IF connector IS NULL THEN
    SELECT cache.groups INTO groups FROM sso_entitlement_cache cache
