@@ -523,6 +523,17 @@ func (r *store) Release(ctx context.Context, actor transfer.Actor, id uuid.UUID,
 	return result, storageError(err)
 }
 
+func validateSourceAbort(job transfer.Job, proof string) error {
+	var receipt transfer.ReadyReceipt
+	if transfer.Verify(job.Review.Source, proof, &receipt) != nil {
+		return transfer.ErrIntegrity
+	}
+	if transfer.ValidateAbortReceipt(job, receipt) != nil {
+		return transfer.ErrStale
+	}
+	return nil
+}
+
 func (r *store) Cancel(ctx context.Context, actor transfer.Actor, id uuid.UUID, proof string) (*transfer.Job, error) {
 	var result *transfer.Job
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
@@ -564,6 +575,9 @@ func (r *store) Cancel(ctx context.Context, actor transfer.Actor, id uuid.UUID, 
 			return err
 		}
 		if job.Phase != transfer.Aborted {
+			if err := validateSourceAbort(*job, proof); err != nil {
+				return err
+			}
 			job.Decision = proof
 			job.Phase = transfer.Aborted
 			job.Actor = actor

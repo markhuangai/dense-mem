@@ -3,6 +3,20 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestTeamTransferSourceAbortSnapshotRace",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferSourceAbortSnapshotRace$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferSSOLoginMetadataKeepsPreparedFence",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferSSOLoginMetadataKeepsPreparedFence$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
       "id": "transfer/TestTeamTransferPrivacyPacingSurvivesRestart",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferPrivacyPacingSurvivesRestart$",

@@ -4,11 +4,35 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTeamTransferSourceAbortValidationUsesCurrentSnapshot(t *testing.T) {
+	source, err := transfer.GenerateIdentity()
+	require.NoError(t, err)
+	destination, err := transfer.GenerateIdentity()
+	require.NoError(t, err)
+	job := transfer.Job{ID: uuid.New(), Review: transfer.Review{Source: source.Public, Destination: destination.Public,
+		Version: transfer.Digest([]byte("review")), Inventory: transfer.Inventory{TeamID: uuid.New()}}}
+	receipt := transfer.ReadyReceipt{Protocol: transfer.Protocol, JobID: job.ID, SourceID: source.Public.ID,
+		DestinationID: destination.Public.ID, TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version, Decision: "abort"}
+	before, err := transfer.Sign(source, receipt)
+	require.NoError(t, err)
+	require.NoError(t, validateSourceAbort(job, before))
+	job.Manifest = &transfer.Manifest{SnapshotID: uuid.New()}
+	require.ErrorIs(t, validateSourceAbort(job, before), transfer.ErrStale)
+	receipt.SnapshotID = job.Manifest.SnapshotID
+	current, err := transfer.Sign(source, receipt)
+	require.NoError(t, err)
+	require.NoError(t, validateSourceAbort(job, current))
+	forged, err := transfer.Sign(destination, receipt)
+	require.NoError(t, err)
+	require.ErrorIs(t, validateSourceAbort(job, forged), transfer.ErrIntegrity)
+}
 
 func TestTeamTransferStorageFailureClassification(t *testing.T) {
 	for _, test := range []struct {

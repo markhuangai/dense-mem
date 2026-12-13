@@ -276,6 +276,9 @@ func (r *store) AbortInvalidated(ctx context.Context, expected transfer.Job, pro
 		if !invalid {
 			return transfer.ErrConflict
 		}
+		if err := validateSourceAbort(*job, proof); err != nil {
+			return err
+		}
 		job.Phase = transfer.Aborted
 		job.Decision = proof
 		job.LastReason = "snapshot_invalidated"

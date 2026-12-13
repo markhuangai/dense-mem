@@ -1141,6 +1141,16 @@ func TestTeamTransferSecurityInvalidationRequiresExplicitSourceReopen(t *testing
 		require.NoError(t, transfer.DecodePayload(opened, &result))
 		return result
 	}
+	staleReceipt := transfer.ReadyReceipt{Protocol: transfer.Protocol, JobID: job.ID, SourceID: job.Review.Source.ID,
+		DestinationID: job.Review.Destination.ID, TeamID: team, ReviewVersion: job.Review.Version, Decision: "abort"}
+	staleProof, err := transfer.Sign(sourceIdentity, staleReceipt)
+	require.NoError(t, err)
+	_, err = a.Store.AbortInvalidated(t.Context(), *job, staleProof)
+	require.ErrorIs(t, err, transfer.ErrStale)
+	unchanged, err := a.Store.GetJob(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Downloading, unchanged.Phase)
+	require.Empty(t, unchanged.Decision)
 	first := status()
 	require.Equal(t, transfer.Aborted, first.Job.Phase)
 	require.NotEmpty(t, first.Decision)

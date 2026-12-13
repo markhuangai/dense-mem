@@ -80,6 +80,10 @@ has prepared, cancellation belongs on A before release; B retains custody and
 continues recovering A's decision. A signed
 abort caused by security or privacy invalidation keeps A paused until its
 operator explicitly reopens it. Release never reopens A automatically.
+Both source abort paths validate their proof against the locked job. Snapshot
+completion during signing causes one fresh read and retry before cancellation
+can reopen A. Destination SSO login timestamps and profile labels leave staging
+valid; substantive permission and identity changes still invalidate it.
 
 Local actions append bounded audit metadata in the same state transaction.
 Source audit events become a distinct, paginated historical view on B; payloads

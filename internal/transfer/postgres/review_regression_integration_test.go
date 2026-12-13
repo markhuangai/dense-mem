@@ -27,6 +27,173 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestTeamTransferSourceAbortSnapshotRace(t *testing.T) {
+	ctx := t.Context()
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	team, key := a.team(t, "snapshot-cancel-race")
+	a.remember(t, key, domain.MemorySpacePrivate, "Retain valid cancellation after the final snapshot batch.")
+	job := confirmTransfer(t, a, b, team)
+	pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+	require.NoError(t, err)
+	_, err = a.Store.ReceiveConfirmation(ctx, *pairing, transfer.PeerJob(*job))
+	require.NoError(t, err)
+	_, err = a.Service.Pause(ctx, a.Actor, job.ID, job.Review.Version)
+	require.NoError(t, err)
+	claim, err := a.Store.Claim(ctx, "snapshot-before-cancel", 2*time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	ready := false
+	for range 1000 {
+		require.NoError(t, a.Store.BuildSnapshotBatch(ctx, *claim))
+		current, err := a.Store.GetJob(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, transfer.Snapshotting, current.Phase)
+		require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+			cursor, err := readSnapshotCursor(tx, job.ID)
+			if err != nil {
+				return err
+			}
+			ready = cursor.Rows == job.Review.Inventory.Rows && cursor.Section >= len(inventory)-8
+			return nil
+		}))
+		if ready {
+			break
+		}
+	}
+	require.True(t, ready)
+	rowLock := a.Admin.WithContext(ctx).Begin()
+	require.NoError(t, rowLock.Error)
+	t.Cleanup(func() { rowLock.Rollback() })
+	var locked uuid.UUID
+	require.NoError(t, rowLock.Raw("SELECT id FROM team_transfer_jobs WHERE id=? FOR UPDATE", job.ID).Row().Scan(&locked))
+	var rowBackend int
+	require.NoError(t, rowLock.Raw("SELECT pg_backend_pid()").Row().Scan(&rowBackend))
+	waitBlocked := func(backend int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			require.NoError(t, a.Admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+				WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid)))`, backend).Row().Scan(&blocked))
+			return blocked
+		}, 4*time.Second, 20*time.Millisecond)
+	}
+	raceCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	built := make(chan error, 1)
+	go func() { built <- a.Store.BuildSnapshotBatch(raceCtx, *claim) }()
+	waitBlocked(rowBackend)
+	identityLock := a.Admin.WithContext(ctx).Begin()
+	require.NoError(t, identityLock.Error)
+	t.Cleanup(func() { identityLock.Rollback() })
+	require.NoError(t, identityLock.Exec("SELECT pg_advisory_xact_lock(28130001)").Error)
+	var identityBackend int
+	require.NoError(t, identityLock.Raw("SELECT pg_backend_pid()").Row().Scan(&identityBackend))
+	type cancelResult struct {
+		job *transfer.Job
+		err error
+	}
+	cancelled := make(chan cancelResult, 1)
+	go func() {
+		result, err := a.Service.Cancel(raceCtx, a.Actor, job.ID)
+		cancelled <- cancelResult{result, err}
+	}()
+	waitBlocked(identityBackend)
+	require.NoError(t, rowLock.Rollback().Error)
+	select {
+	case err := <-built:
+		require.NoError(t, err)
+	case <-raceCtx.Done():
+		t.Fatal("final snapshot batch did not finish")
+	}
+	source, err := a.Store.GetJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Downloading, source.Phase)
+	require.NotNil(t, source.Manifest)
+	require.NoError(t, a.Store.FinishAttempt(ctx, *claim, nil, "", false))
+	destinationClaim, err := b.Store.Claim(ctx, "observe-final-snapshot", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, destinationClaim)
+	require.NoError(t, b.Store.SavePeerState(ctx, *destinationClaim, *source))
+	require.NoError(t, b.Store.FinishAttempt(ctx, *destinationClaim, nil, "", false))
+	destination, err := b.Store.GetJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, source.Manifest.SnapshotID, destination.Manifest.SnapshotID)
+	require.NoError(t, identityLock.Rollback().Error)
+	var aborted *transfer.Job
+	select {
+	case result := <-cancelled:
+		require.NoError(t, result.err)
+		aborted = result.job
+	case <-raceCtx.Done():
+		t.Fatal("cancellation did not regenerate its stale abort proof")
+	}
+	require.Equal(t, transfer.Aborted, aborted.Phase)
+	var receipt transfer.ReadyReceipt
+	require.NoError(t, transfer.Verify(job.Review.Source, aborted.Decision, &receipt))
+	require.NoError(t, transfer.ValidateAbortReceipt(*destination, receipt))
+	require.NoError(t, b.Store.RecoverPrivacyAbort(ctx, *destination, aborted.Decision))
+	require.NoError(t, b.Store.RecoverPrivacyAbort(ctx, *destination, aborted.Decision))
+	replayed, err := a.Service.Cancel(ctx, a.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, aborted.Decision, replayed.Decision)
+}
+
+func TestTeamTransferSSOLoginMetadataKeepsPreparedFence(t *testing.T) {
+	for _, accessChanged := range []bool{false, true} {
+		t.Run(strconv.FormatBool(accessChanged), func(t *testing.T) {
+			ctx := t.Context()
+			a, b := newTransferDatabase(t), newTransferDatabase(t)
+			team, key := a.team(t, "incoming-sso-login")
+			existingTeam, _ := b.team(t, "existing-sso-login")
+			a.sso(t, team, "shared-login-subject")
+			_, identity, mapping := b.sso(t, existingTeam, "shared-login-subject")
+			evidence := a.remember(t, key, domain.MemorySpacePrivate, "Publish only after substantive access checks remain valid.")
+			job := confirmTransfer(t, a, b, team)
+			stageTransferManually(t, a, b, job)
+			stop := startTransferWorker(t, b.Service)
+			waitTransferPhase(t, b, job.ID, transfer.AwaitingHandoff)
+			waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
+			stop()
+			repository := accesspg.NewSSORepository(b.App, b.RLS)
+			login := func(name string) {
+				now := time.Now().UTC()
+				identity.LastLoginAt, identity.LastEntitlementCheckAt = &now, &now
+				identity.DisplayName = name
+				require.NoError(t, repository.UpsertIdentity(ctx, identity))
+				_, err := repository.UpsertTeamMembershipForMapping(ctx, *identity, *mapping, name)
+				require.NoError(t, err)
+			}
+			invalidated := func() bool {
+				var invalid bool
+				require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+					return tx.Raw("SELECT invalidated FROM team_transfer_fences WHERE job_id=?", job.ID).Row().Scan(&invalid)
+				}))
+				return invalid
+			}
+			login("Updated login profile")
+			require.False(t, invalidated())
+			_, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			if accessChanged {
+				mapping.Scopes = []string{"read"}
+			}
+			login("Refreshed login profile")
+			require.Equal(t, accessChanged, invalidated())
+			startTransferWorker(t, b.Service)
+			if accessChanged {
+				blocked := waitTransferPhase(t, b, job.ID, transfer.Attention)
+				require.False(t, blocked.Activated)
+				require.NotEmpty(t, blocked.Decision)
+				return
+			}
+			completed := waitTransferPhase(t, b, job.ID, transfer.Completed)
+			require.True(t, completed.Activated)
+			waitTransferPhase(t, a, job.ID, transfer.Completed)
+			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+		})
+	}
+}
+
 func TestTeamTransferPeerHTTPStorageFailureIsRetryable(t *testing.T) {
 	ctx := t.Context()
 	a, b := newTransferDatabase(t), newTransferDatabase(t)

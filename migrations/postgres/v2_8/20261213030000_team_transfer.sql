@@ -596,8 +596,10 @@ BEGIN
     END IF;
     IF own_job IS NULL AND TG_TABLE_NAME IN ('actor_identities','sso_identities','sso_providers','identity_external_links','sso_group_mappings','team_memberships',
         'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') AND
-        ((before_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email') IS DISTINCT FROM
-         (after_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email')) THEN
+        ((before_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
+            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name') IS DISTINCT FROM
+         (after_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
+            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name')) THEN
         UPDATE team_transfer_fences destination SET invalidated=true,invalidation_reason='destination_access_changed',updated_at=clock_timestamp()
         FROM team_transfer_jobs job WHERE job.id=destination.job_id AND destination.direction='destination' AND destination.state='staging' AND
           ((TG_TABLE_NAME='team_memberships' AND EXISTS(SELECT 1 FROM team_transfer_mapping_snapshots mapping

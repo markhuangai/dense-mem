@@ -661,30 +661,37 @@ func (s *Service) Cancel(ctx context.Context, actor Actor, id uuid.UUID) (*Job, 
 	if err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
-	job, err := s.repo.GetJob(ctx, id)
-	if err != nil {
-		return nil, err
+	for range 2 {
+		job, err := s.repo.GetJob(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if job.Direction == "destination" {
+			return s.repo.Cancel(ctx, actor, id, "")
+		}
+		if job.Direction != "source" {
+			return nil, ErrDenied
+		}
+		decision := ReadyReceipt{Protocol: Protocol, JobID: id, SourceID: job.Review.Source.ID, DestinationID: job.Review.Destination.ID,
+			TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version, Decision: "abort"}
+		if job.Manifest != nil {
+			decision.SnapshotID = job.Manifest.SnapshotID
+		}
+		identity, err := s.repo.Identity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		proof, err := Sign(identity, decision)
+		if err != nil {
+			return nil, err
+		}
+		result, err := s.repo.Cancel(ctx, actor, id, proof)
+		if !errors.Is(err, ErrStale) {
+			return result, err
+		}
+		s.event(ctx, "transfer_abort_proof_rejected", actor, job.PairingID, job.ID, string(job.Phase), "source_state_changed")
 	}
-	if job.Direction == "destination" {
-		return s.repo.Cancel(ctx, actor, id, "")
-	}
-	if job.Direction != "source" {
-		return nil, ErrDenied
-	}
-	decision := ReadyReceipt{Protocol: Protocol, JobID: id, SourceID: job.Review.Source.ID, DestinationID: job.Review.Destination.ID,
-		TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version, Decision: "abort"}
-	if job.Manifest != nil {
-		decision.SnapshotID = job.Manifest.SnapshotID
-	}
-	identity, err := s.repo.Identity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	proof, err := Sign(identity, decision)
-	if err != nil {
-		return nil, err
-	}
-	return s.repo.Cancel(ctx, actor, id, proof)
+	return nil, ErrStale
 }
 
 func (s *Service) HandlePeer(ctx context.Context, wire WireRequest) (reply *WireReply, resultErr error) {

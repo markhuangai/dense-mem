@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -307,37 +308,49 @@ func (s *Service) SetPrivacyHold(ctx context.Context, actor Actor, id uuid.UUID,
 }
 
 func (s *Service) reconcileInvalidated(ctx context.Context, job *Job) error {
-	if job.Direction != "source" || job.Phase == Released || job.Phase == Completed || job.Phase == Aborted {
+	for range 2 {
+		if job.Direction != "source" || job.Phase == Released || job.Phase == Completed || job.Phase == Aborted {
+			return nil
+		}
+		repository, ok := s.repo.(sourceInvalidationRepository)
+		if !ok {
+			return ErrBlocked
+		}
+		invalid, err := repository.SourceInvalidated(ctx, job.ID)
+		if err != nil || !invalid {
+			return err
+		}
+		receipt := ReadyReceipt{Protocol: Protocol, JobID: job.ID, SourceID: job.Review.Source.ID, DestinationID: job.Review.Destination.ID,
+			TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version, Decision: "abort"}
+		if job.Manifest != nil {
+			receipt.SnapshotID = job.Manifest.SnapshotID
+		}
+		identity, err := s.repo.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		proof, err := Sign(identity, receipt)
+		if err != nil {
+			return err
+		}
+		updated, err := repository.AbortInvalidated(ctx, *job, proof)
+		if errors.Is(err, ErrStale) {
+			s.event(ctx, "transfer_abort_proof_rejected", Actor{}, job.PairingID, job.ID, string(job.Phase), "source_state_changed")
+			current, readErr := s.repo.GetJob(ctx, job.ID)
+			if readErr != nil {
+				return readErr
+			}
+			*job = *current
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		*job = *updated
+		s.event(ctx, "transfer_snapshot_privacy_invalidated", Actor{}, job.PairingID, job.ID, string(job.Phase), "signed_abort_source_stays_paused")
 		return nil
 	}
-	repository, ok := s.repo.(sourceInvalidationRepository)
-	if !ok {
-		return ErrBlocked
-	}
-	invalid, err := repository.SourceInvalidated(ctx, job.ID)
-	if err != nil || !invalid {
-		return err
-	}
-	receipt := ReadyReceipt{Protocol: Protocol, JobID: job.ID, SourceID: job.Review.Source.ID, DestinationID: job.Review.Destination.ID,
-		TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version, Decision: "abort"}
-	if job.Manifest != nil {
-		receipt.SnapshotID = job.Manifest.SnapshotID
-	}
-	identity, err := s.repo.Identity(ctx)
-	if err != nil {
-		return err
-	}
-	proof, err := Sign(identity, receipt)
-	if err != nil {
-		return err
-	}
-	updated, err := repository.AbortInvalidated(ctx, *job, proof)
-	if err != nil {
-		return err
-	}
-	*job = *updated
-	s.event(ctx, "transfer_snapshot_privacy_invalidated", Actor{}, job.PairingID, job.ID, string(job.Phase), "signed_abort_source_stays_paused")
-	return nil
+	return ErrStale
 }
 
 func peerPrivacy(record PrivacyRecord) PrivacyPeerState {
