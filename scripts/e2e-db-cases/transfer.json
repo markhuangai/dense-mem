@@ -150,6 +150,13 @@
       "source": "internal/transfer/postgres/transfer_integration_test.go"
     },
     {
+      "id": "transfer/TestTeamTransferPendingPrivacyPerSpace",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPendingPrivacyPerSpace$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/privacy_integration_test.go"
+    },
+    {
       "id": "transfer/TestTeamTransferPrivacyApprovalsAndRecovery",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferPrivacyApprovalsAndRecovery$",

@@ -140,6 +140,18 @@ func TestTeamTransferPartIntegrity(t *testing.T) {
 	part.Digest = PartDigest(part)
 	manifest := Manifest{SnapshotID: snapshot, TeamID: review.Inventory.TeamID, ReviewVersion: review.Version, Fingerprint: review.Inventory.Fingerprint, Schema: review.Inventory.Schema, Rows: review.Inventory.Rows, Bytes: int64(len(data)), Parts: []PartDescriptor{{Ordinal: 0, Bytes: len(data), Digest: part.Digest}}}
 	require.NoError(t, ValidateManifest(manifest, review))
+	for _, change := range []func(*Manifest){
+		func(m *Manifest) { m.Parts = nil },
+		func(m *Manifest) { m.Parts[0].Ordinal++ },
+		func(m *Manifest) { m.Bytes++ },
+	} {
+		invalid := manifest
+		invalid.Parts = append([]PartDescriptor(nil), manifest.Parts...)
+		change(&invalid)
+		require.ErrorIs(t, ValidateManifest(invalid, review), ErrIntegrity)
+		_, err := ReceiptFor(Job{Review: review, Manifest: &invalid}, "prepared", "release")
+		require.ErrorIs(t, err, ErrIntegrity)
+	}
 	require.NoError(t, ValidatePart(manifest, part, 0))
 	wrong := part
 	wrong.Data = []byte("an altered fragment\n")
@@ -177,6 +189,8 @@ func TestTeamTransferPartSpanContinuity(t *testing.T) {
 		name   string
 		change func(*Part)
 	}{
+		{"missing spans", func(value *Part) { value.Spans = nil }},
+		{"unaccounted tail", func(value *Part) { value.Spans = value.Spans[:1] }},
 		{"repeated row bytes", func(value *Part) { value.Spans[1].RowOffset = 0 }},
 		{"changed scope", func(value *Part) { value.Spans[1].SpaceID = uuid.New() }},
 		{"changed private owner", func(value *Part) { value.Spans[1].OwnerMembershipID = uuid.New() }},
@@ -198,6 +212,7 @@ func TestTeamTransferPartSpanContinuity(t *testing.T) {
 
 func TestTeamTransferRetryDelayBounds(t *testing.T) {
 	require.Equal(t, time.Second, retryDelay(0))
+	require.LessOrEqual(t, retryDelay(1000), time.Minute)
 	for attempt := 1; attempt <= MaxRetries; attempt++ {
 		for range 20 {
 			delay := retryDelay(attempt)

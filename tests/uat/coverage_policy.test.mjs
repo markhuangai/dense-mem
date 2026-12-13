@@ -206,10 +206,12 @@ test("complete Go coverage deduplicates profiles and rejects exact thresholds", 
   assert.match(readFixture(join(completeDir, "go-postgres-complete.out")), /example\/evidence-only\.go:1\.1,1\.2 1 1/);
   assert.match(readFixture(join(completeDir, "go-complete.txt")), /complete total: 6\/7 85\.7%/);
 
-  for (const flag of ["FAKE_SKIP_POSTGRES", "FAKE_EMPTY_POSTGRES"]) {
-    const missingPostgres = runCoverage(fakeGo, join(fixture, flag), "--complete", { [flag]: "1" });
-    assert.notEqual(missingPostgres.status, 0);
-    assert.match(missingPostgres.stderr, /coverage profile is missing or empty: .*go-postgres-ordinary\.raw/);
+  for (const profile of ["ordinary", "parallel"]) {
+    for (const flag of ["FAKE_SKIP_POSTGRES", "FAKE_EMPTY_POSTGRES"]) {
+      const missingPostgres = runCoverage(fakeGo, join(fixture, flag, profile), "--complete", { [flag]: profile });
+      assert.notEqual(missingPostgres.status, 0);
+      assert.match(missingPostgres.stderr, new RegExp(`coverage profile is missing or empty: .*go-postgres-${profile}\\.raw`));
+    }
   }
   for (const flag of ["FAKE_SKIP_AUDIT", "FAKE_EMPTY_AUDIT"]) {
     const missingAudit = runCoverage(fakeGo, join(fixture, flag), "--complete", { [flag]: "1" });
@@ -319,7 +321,7 @@ function fakeGoScript() {
     "if [[ -z \"${profile}\" ]]; then exit 0; fi",
     "if [[ \"${profile}\" == *go-postgres-ordinary.raw || \"${profile}\" == *go-postgres-parallel.raw ]]; then",
     "  [[ \"${DENSE_MEM_REPOSITORY_TESTCONTAINERS:-}\" == \"1\" ]] || exit 1",
-    "  if [[ \"${FAKE_SKIP_POSTGRES:-}\" == \"1\" ]]; then exit 0; fi",
+    "  if [[ \"${profile}\" == *go-postgres-${FAKE_SKIP_POSTGRES:-none}.raw ]]; then exit 0; fi",
     "fi",
     "if [[ \"${profile}\" == *go-evidence-only-complete.raw ]]; then",
     "  [[ \"${DENSE_MEM_REPOSITORY_TESTCONTAINERS:-}\" == \"1\" ]] || exit 1",
@@ -348,7 +350,7 @@ function fakeGoScript() {
     "      printf 'example/e2e.go:1.1,1.2 1 1\\n'",
     "      ;;",
     "    *go-postgres-ordinary.raw|*go-postgres-parallel.raw)",
-    "      if [[ \"${FAKE_EMPTY_POSTGRES:-}\" != \"1\" ]]; then",
+    "      if [[ \"${profile}\" != *go-postgres-${FAKE_EMPTY_POSTGRES:-none}.raw ]]; then",
     "        printf 'example/root.go:2.1,2.2 1 1\\n'",
     "        printf 'example/evaluation.go:1.1,1.2 1 1\\n'",
     "      fi",
@@ -401,11 +403,12 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     "internal/trace/postgres": ["TestEvidenceOnlyPostgresTrace"],
     "internal/privacy/postgres": ["TestEvidenceOnlyPostgresPrivacy"],
     "internal/operations/postgres": ["TestEvidenceOnlyPostgresTelemetry"],
-    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads", "TestOntologySemanticPublicationLogOnlyDiagnostics", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
+    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOAuthASServerCompositionIntegration", "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads", "TestOntologySemanticPublicationLogOnlyDiagnostics", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
     "cmd/eval-runner": ["TestRuntimeLogDockerFixture", "TestBootstrapSeedIdentityAndCredentialRejection"],
     "internal/service": ["TestAuditFixture"],
+    "internal/http": ["TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration", "TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration", "TestMCPConnectionCutoverHistoricalOAuthStateIntegration"],
     "internal/knowledge/postgres": ["TestSessionFixture", "TestDecisionWorkflowFixture", "TestEvidenceOnlyPostgresSession"],
-    "internal/settings": ["TestDecisionSettingsFixture"],
+    "internal/settings": ["TestDecisionSettingsFixture", "TestSettingsControlPortalPositiveAndDurableAudit", "TestPublicBaseURLCutoverControlAndDestinationGuard"],
   };
   for (const [directory, names] of Object.entries(targets)) {
     const buildTag = directory === "cmd/eval-runner" ? "" : "//go:build integration\n\n";

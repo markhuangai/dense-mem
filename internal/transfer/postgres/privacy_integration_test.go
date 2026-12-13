@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -352,6 +353,53 @@ func TestTeamTransferPrivacyPacingSurvivesRestart(t *testing.T) {
 	verifyPrivacyCompletion(t, a, b, job, id)
 	a.evidence(t, team, erased, false)
 	b.evidence(t, team, erased, false)
+}
+
+func TestTeamTransferPendingPrivacyPerSpace(t *testing.T) {
+	ctx := t.Context()
+	a, b := newPrivacyHost(t), newPrivacyHost(t)
+	team, first := a.team(t, "pending-privacy")
+	second := a.credential(t, team, "second owner")
+	a.remember(t, first, domain.MemorySpacePrivate, "First private inventory.")
+	a.remember(t, second, domain.MemorySpacePrivate, "Second private inventory.")
+	jobID := publishPrivacyMove(t, a, b, team)
+	job, err := a.Store.GetJob(ctx, jobID)
+	require.NoError(t, err)
+	pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+	require.NoError(t, err)
+	message := transfer.Message{JobID: job.ID, From: job.Review.Destination.ID, To: job.Review.Source.ID,
+		ReviewVersion: job.Review.Version, Selection: job.Review.Choice, Schema: job.Review.Inventory.Schema, Rows: job.Review.Inventory.Rows}
+	exchange := func(purpose string, body any) (any, error) {
+		t.Helper()
+		payload, err := json.Marshal(body)
+		require.NoError(t, err)
+		message.Purpose, message.Payload = purpose, payload
+		reply, handled, err := a.Service.HandlePrivacyPeer(ctx, *pairing, &message)
+		require.True(t, handled)
+		return reply, err
+	}
+	for _, space := range []uuid.UUID{first.MemorySpaceID, second.MemorySpaceID} {
+		id, _ := b.request(t, jobID, space)
+		record, err := b.Store.GetPrivacyRecord(ctx, id)
+		require.NoError(t, err)
+		state := transfer.PrivacyPeerState{Scope: record.Scope}
+		state.Scope.LocalOperationID = nil
+		for range 2 {
+			accepted, err := exchange("privacy-state", state)
+			require.NoError(t, err)
+			require.Equal(t, id, accepted.(transfer.PrivacyPeerState).Scope.ID)
+		}
+		state.Scope.ID = uuid.New()
+		state.Scope.Generation++
+		state.Scope.RequestHash = privacycontract.Hash("request", uuid.NewString())
+		_, err = exchange("privacy-sync", map[string]any{"states": []transfer.PrivacyPeerState{state}})
+		require.ErrorIs(t, err, transfer.ErrConflict)
+		_, err = exchange("privacy-copy", map[string]any{"state": state})
+		require.ErrorIs(t, err, transfer.ErrConflict)
+	}
+	records, err := a.Store.ListPrivacyRecords(ctx, jobID, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, records, 2)
 }
 
 func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {

@@ -3,7 +3,9 @@ package transfer
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,6 +52,7 @@ type transferServiceRepository struct {
 	partSnapshots          []uuid.UUID
 	peerStates             []Job
 	buildError             error
+	compare                func(Comparison) (*Comparison, error)
 	finishes               []transferFinishedAttempt
 }
 
@@ -633,4 +636,419 @@ func TestTeamTransferRebuilderConsentAndUnknownProviderOutcome(t *testing.T) {
 	_, err = rebuilder.RebuildBatch(t.Context(), job)
 	require.ErrorIs(t, err, ErrProviderOutcomeUnknown)
 	require.ErrorIs(t, err, ErrLeaseLost)
+}
+
+func (r *transferServiceRepository) ComparisonProgress(context.Context, uuid.UUID, string, string, int) (*ComparisonCheckpoint, error) {
+	return &ComparisonCheckpoint{}, nil
+}
+func (r *transferServiceRepository) CompareSource(_ context.Context, _ uuid.UUID, _ string, page Comparison) (*Comparison, error) {
+	return r.compare(page)
+}
+func (r *transferServiceRepository) CompareDestination(context.Context, string, Comparison) ([]Finding, error) {
+	return nil, nil
+}
+
+func (r *transferServiceRepository) Schema(context.Context) (string, error) {
+	return r.inventory.Schema, nil
+}
+
+func TestTeamTransferHostCompatibilityAndSelection(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	source, err := f.A.PublicIdentity(ctx, f.Actor)
+	require.NoError(t, err)
+	require.Equal(t, f.ARepo.identity.Public.Fingerprint, source.Fingerprint)
+	_, err = f.A.PublicIdentity(ctx, Actor{})
+	require.ErrorIs(t, err, ErrDenied)
+	id := f.BRepo.pairing.Request.ID
+	f.ARepo.pairing.Choices = []Choice{{Reference: f.ARepo.review.Choice, Name: "Engineering"}}
+	check, err := f.B.CheckHost(ctx, f.Actor, id)
+	require.NoError(t, err)
+	require.Equal(t, f.ARepo.pairing.Choices, check.Choices)
+	f.BRepo.inventory.Schema = "incompatible"
+	check, err = f.B.CheckHost(ctx, f.Actor, id)
+	require.NoError(t, err)
+	require.Empty(t, check.Choices)
+	require.Equal(t, "blocked", ReviewStatus(check.Findings))
+	f.BRepo.pairing.Verified = false
+	f.BRepo.pairing.Source = nil
+	f.BRepo.inventory.Schema = f.ARepo.inventory.Schema
+	check, err = f.B.CheckHost(ctx, f.Actor, id)
+	require.NoError(t, err)
+	require.Empty(t, check.Choices)
+	other, err := GenerateIdentity()
+	require.NoError(t, err)
+	for _, identity := range []Identity{other.Public, f.BRepo.identity.Public, {}} {
+		_, err := f.B.PinSource(ctx, f.Actor, id, identity)
+		require.ErrorIs(t, err, ErrDenied)
+	}
+	f.ARepo.pairing.Revoked = true
+	_, err = f.B.PinSource(ctx, f.Actor, id, *source)
+	require.ErrorIs(t, err, ErrDenied)
+	f.BRepo.pairing.ExpiresAt = f.Now
+	_, err = f.B.CheckHost(ctx, f.Actor, id)
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = f.B.PinSource(ctx, f.Actor, uuid.New(), *source)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestTeamTransferReviewRecoveryRequiresCurrentJobAndOwner(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	job, err := f.B.Job(ctx, f.Actor, f.BRepo.job.ID)
+	require.NoError(t, err)
+	review, err := f.B.Review(ctx, f.Actor, job.Review.ID)
+	require.NoError(t, err)
+	require.Equal(t, job.Review.Version, review.Version)
+	_, err = f.B.RefreshReview(ctx, f.Actor, job.ID)
+	require.ErrorIs(t, err, ErrConflict)
+	f.BRepo.job.Phase = ReviewRequired
+	f.BRepo.job.Actor.Reference = "different operator"
+	_, err = f.B.RefreshReview(ctx, f.Actor, job.ID)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = f.B.RefreshRebuildReview(ctx, f.Actor, job.ID)
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = f.B.Rebuild(ctx, f.Actor, job.ID, review.Version)
+	require.ErrorIs(t, err, ErrDenied)
+	f.BRepo.job.Actor = f.Actor
+	f.BRepo.pairing.Revoked = true
+	_, err = f.B.RefreshReview(ctx, f.Actor, job.ID)
+	require.ErrorIs(t, err, ErrDenied)
+	missing := uuid.New()
+	for _, action := range []func(context.Context, Actor, uuid.UUID) (*Job, error){f.B.Resume, f.B.Renew, f.B.Cancel, f.B.RefreshRebuildReview} {
+		_, err := action(ctx, f.Actor, missing)
+		require.ErrorIs(t, err, ErrNotFound)
+	}
+	_, err = f.B.RefreshReview(ctx, f.Actor, missing)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = f.B.Rebuild(ctx, f.Actor, missing, review.Version)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = f.A.Release(ctx, f.Actor, missing, review.Version)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, f.B.RevokePairing(ctx, f.Actor, missing), ErrNotFound)
+	_, err = f.B.List(ctx, f.Actor, 0, -1)
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = f.B.ListPrivacy(ctx, f.Actor, job.ID, 101, 0)
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = f.B.ListPrivacy(ctx, f.Actor, missing, 0, 0)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = f.B.Confirm(ctx, f.Actor, Confirmation{})
+	require.ErrorIs(t, err, ErrInvalid)
+	f.Confirmation.ReviewID = missing
+	_, err = f.B.Confirm(ctx, f.Actor, f.Confirmation)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestTeamTransferPairingReviewBoundaries(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	_, err := f.B.Connect(ctx, f.Actor, "http://source.example.test")
+	require.ErrorIs(t, err, ErrInvalid)
+	request := f.ARepo.pairing.Request
+	_, err = f.A.AllowPreview(ctx, f.Actor, request, nil)
+	require.ErrorIs(t, err, ErrInvalid)
+	request.Challenge, err = RandomChallenge()
+	require.NoError(t, err)
+	_, err = f.B.AllowPreview(ctx, f.Actor, request, nil)
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = f.A.AllowPreview(ctx, f.Actor, request, make([]uuid.UUID, 101))
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorIs(t, ValidatePairing(request, request.ExpiresAt), ErrInvalid)
+	selection := Selection{Choice: f.BRepo.review.Choice}
+	f.ARepo.inventory.Fingerprint = "stale"
+	_, err = f.B.Preview(ctx, f.Actor, request.ID, selection)
+	require.ErrorIs(t, err, ErrIntegrity)
+	selection.Choice = "unavailable"
+	_, err = f.B.Preview(ctx, f.Actor, request.ID, selection)
+	require.ErrorIs(t, err, ErrDenied)
+}
+
+func TestTeamTransferWorkerRejectsInconsistentCheckpoints(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name   string
+		change func(*Job)
+		want   error
+	}{
+		{"operator missing", func(j *Job) { j.Actor = Actor{} }, ErrDenied},
+		{"direction missing", func(j *Job) { j.Direction = "" }, ErrConflict},
+		{"source not snapshotting", func(j *Job) { j.Direction = "source" }, ErrConflict},
+		{"pairing missing", func(j *Job) { j.PairingID = uuid.New() }, ErrNotFound},
+		{"waiting for rebuild consent", func(j *Job) { j.Phase = AwaitingRebuild }, ErrConflict},
+		{"receipt missing", func(j *Job) { j.Phase = AwaitingHandoff }, ErrIntegrity},
+		{"download before pause", func(j *Job) { j.Phase = Downloading }, ErrConflict},
+		{"checkpoint missing manifest", func(j *Job) { j.Phase = Downloading; j.PeerStepCompleted = true }, ErrIntegrity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := f.BRepo.job
+			tc.change(&job)
+			require.ErrorIs(t, f.B.step(ctx, job), tc.want)
+		})
+	}
+	job := f.BRepo.job
+	job.Phase = Downloading
+	f.ARepo.job.Phase = Downloading
+	require.ErrorIs(t, f.B.step(ctx, job), ErrIntegrity)
+	f.ARepo.job.Manifest = &Manifest{SnapshotID: uuid.New()}
+	require.ErrorIs(t, f.B.step(ctx, job), ErrIntegrity)
+	f.BRepo.pairing.Revoked = true
+	require.ErrorIs(t, f.B.step(ctx, job), ErrDenied)
+	require.Zero(t, f.ARepo.partReads)
+}
+
+func TestTeamTransferPrivacyUnavailableDoesNotReportEmptyInventory(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	id := f.BRepo.job.ID
+	require.ErrorIs(t, f.B.RunPrivacy(ctx), ErrBlocked)
+	_, err := f.B.ListPrivacy(ctx, f.Actor, id, 0, 0)
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = f.B.ReviewPrivacy(ctx, f.Actor, id)
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = f.B.ApprovePrivacy(ctx, f.Actor, id, "version")
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = f.B.SetPrivacyHold(ctx, f.Actor, id, true, "version")
+	require.ErrorIs(t, err, ErrBlocked)
+}
+
+func TestTeamTransferPeerPhaseAndReviewBinding(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	job := f.BRepo.job
+	for _, tc := range []struct {
+		purpose string
+		payload any
+		want    error
+	}{
+		{"prepared", Selection{Choice: "not a receipt"}, ErrInvalid},
+		{"prepared", map[string]string{"receipt": "missing"}, ErrIntegrity},
+		{"acknowledge", map[string]string{"decision": "different"}, ErrIntegrity},
+		{"part", Selection{Choice: "not a part"}, ErrInvalid},
+		{"unknown", struct{}{}, ErrDenied},
+		{"confirm", Job{ID: uuid.New(), Review: job.Review}, ErrInvalid},
+	} {
+		_, err := f.B.call(ctx, f.BRepo.pairing, job.ID, tc.purpose, tc.payload, &struct{}{})
+		require.ErrorIs(t, err, tc.want, tc.purpose)
+	}
+	for _, tc := range []struct {
+		purpose string
+		payload any
+		want    error
+	}{
+		{"hello", map[string]string{"challenge": "expired"}, ErrDenied},
+		{"inventory", struct{ Extra int }{}, ErrInvalid},
+		{"compare", struct{ Extra int }{}, ErrInvalid},
+		{"compare", map[string]Selection{"selection": {Choice: "unavailable"}}, ErrDenied},
+		{"status", struct{}{}, ErrDenied},
+	} {
+		_, err := f.B.call(ctx, f.BRepo.pairing, uuid.Nil, tc.purpose, tc.payload, &struct{}{})
+		require.ErrorIs(t, err, tc.want, tc.purpose)
+	}
+	f.ARepo.job.Review.Version = "superseded"
+	_, err := f.B.sourceStatus(ctx, f.BRepo.pairing, job)
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = f.B.call(ctx, f.BRepo.pairing, job.ID, "privacy-sync", privacySyncRequest{}, &privacySync{})
+	require.ErrorIs(t, err, ErrDenied)
+	f.ARepo.job.Review.Version = job.Review.Version
+	f.ARepo.job.Phase = Aborted
+	_, err = f.B.sourceStatus(ctx, f.BRepo.pairing, job)
+	require.Error(t, err)
+	f.ARepo.job.Phase = Completed
+	_, err = f.B.sourceStatus(ctx, f.BRepo.pairing, job)
+	require.Error(t, err)
+	f.ARepo.pairing.ExpiresAt = f.Now
+	_, err = f.B.call(ctx, f.BRepo.pairing, uuid.Nil, "choices", struct{}{}, &[]Choice{})
+	require.ErrorIs(t, err, ErrDenied)
+}
+
+func TestTeamTransferInterruptedPeerReviewNeverConfirms(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name  string
+		reply func(*WireReply) *WireReply
+	}{
+		{"missing response", func(_ *WireReply) *WireReply { return nil }},
+		{"changed source", func(reply *WireReply) *WireReply {
+			other, err := GenerateIdentity()
+			require.NoError(t, err)
+			reply.Source = other.Public
+			return reply
+		}},
+		{"truncated response", func(reply *WireReply) *WireReply {
+			reply.Envelope = reply.Envelope[:len(reply.Envelope)/2]
+			return reply
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransferServiceFixture(t)
+			f.B.peer = transferPeerFunc(func(ctx context.Context, _ string, wire WireRequest) (*WireReply, time.Duration, error) {
+				reply, err := f.A.HandlePeer(ctx, wire)
+				require.NoError(t, err)
+				return tc.reply(reply), 0, nil
+			})
+			_, err := f.B.Confirm(ctx, f.Actor, f.Confirmation)
+			require.ErrorIs(t, err, ErrDenied)
+			require.Zero(t, f.BRepo.confirmCalls)
+		})
+	}
+	f := newTransferServiceFixture(t)
+	f.BRepo.pairing.Revoked = true
+	_, err := f.B.Confirm(ctx, f.Actor, f.Confirmation)
+	require.ErrorIs(t, err, ErrDenied)
+	require.Zero(t, f.BRepo.confirmCalls)
+}
+
+func TestTeamTransferReplyMustMatchCurrentRequest(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	var saved *WireReply
+	f.B.peer = transferPeerFunc(func(ctx context.Context, _ string, wire WireRequest) (*WireReply, time.Duration, error) {
+		if saved == nil {
+			reply, err := f.A.HandlePeer(ctx, wire)
+			require.NoError(t, err)
+			saved = reply
+		}
+		return saved, 0, nil
+	})
+	selection := Selection{Choice: f.ARepo.review.Choice}
+	_, err := f.B.call(ctx, f.BRepo.pairing, uuid.Nil, "inventory", selection, &Inventory{})
+	require.NoError(t, err)
+	_, err = f.B.call(ctx, f.BRepo.pairing, uuid.Nil, "inventory", selection, &Inventory{})
+	require.ErrorIs(t, err, ErrDenied)
+	saved = nil
+	_, err = f.B.call(ctx, f.BRepo.pairing, uuid.Nil, "inventory", selection, &Comparison{})
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestTeamTransferRebuildFailureRequiresAttention(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	job := &f.BRepo.job
+	job.Phase = Rebuilding
+	f.ARepo.job.Phase = Downloading
+	f.B.runClaim(t.Context(), *job)
+	require.Len(t, f.BRepo.finishes, 1)
+	require.Equal(t, "integrity_failed", f.BRepo.finishes[0].Reason)
+	require.False(t, f.BRepo.finishes[0].Retry)
+
+	manifest := &Manifest{SnapshotID: uuid.New(), TeamID: job.Review.Inventory.TeamID, ReviewVersion: job.Review.Version,
+		Fingerprint: job.Review.Inventory.Fingerprint, Schema: job.Review.Inventory.Schema, Rows: job.Review.Inventory.Rows,
+		Bytes: 1, Parts: []PartDescriptor{{Bytes: 1, Digest: Digest([]byte("x"))}}}
+	job.Manifest, f.ARepo.job.Manifest = manifest, manifest
+	require.ErrorIs(t, f.B.step(t.Context(), *job), ErrDenied)
+	config := RebuildConfiguration{Contract: SearchContract{Fingerprint: Digest([]byte("contract"))}, ProviderFingerprint: Digest([]byte("provider"))}
+	job.RebuildReview = &RebuildReview{Version: "approved", Contract: config.Contract, ProviderFingerprint: config.ProviderFingerprint}
+	job.RebuildApproved = job.RebuildReview.Version
+	repo := &transferRebuildTestRepository{beginErr: ErrProviderOutcomeUnknown}
+	f.B.rebuilder = NewSearchRebuilder(repo, nil, func(context.Context) (RebuildConfiguration, error) { return config, nil })
+	f.B.runClaim(t.Context(), *job)
+	require.Len(t, f.BRepo.finishes, 2)
+	outcome := f.BRepo.finishes[1]
+	state := ApplyAttemptOutcome(*job, outcome.Claim, outcome.Reason, outcome.Retry)
+	require.Equal(t, Attention, state.Phase)
+	require.Equal(t, "provider_outcome_unknown", state.LastReason)
+}
+
+func TestTeamTransferPeerAuthorizationChangesDuringReview(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	pairing := f.BRepo.pairing
+	job := f.BRepo.job
+	_, err := f.B.call(ctx, pairing, uuid.New(), "status", struct{}{}, &PeerStatus{})
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = f.B.call(ctx, pairing, job.ID, "part", Selection{Choice: "invalid"}, &Part{})
+	require.ErrorIs(t, err, ErrInvalid)
+	job.Review.Choice = "another team"
+	_, err = f.B.call(ctx, pairing, job.ID, "confirm", PeerJob(job), &Job{})
+	require.ErrorIs(t, err, ErrDenied)
+	f.ARepo.job.PairingID = uuid.New()
+	_, err = f.B.sourceStatus(ctx, pairing, f.BRepo.job)
+	require.ErrorIs(t, err, ErrDenied)
+	f.ARepo.job = Job{}
+	_, err = f.B.sourceStatus(ctx, pairing, f.BRepo.job)
+	require.ErrorIs(t, err, ErrDenied)
+	f.ARepo.pairing.Actor.Reference = "retired"
+	_, err = f.B.CheckHost(ctx, f.Actor, pairing.Request.ID)
+	require.ErrorIs(t, err, ErrDenied)
+	f.ARepo.pairing.Direction = "destination"
+	_, err = f.B.CheckHost(ctx, f.Actor, pairing.Request.ID)
+	require.ErrorIs(t, err, ErrDenied)
+	pairing.Verified = false
+	_, err = f.B.call(ctx, pairing, uuid.Nil, "choices", struct{}{}, &[]Choice{})
+	require.ErrorIs(t, err, ErrDenied)
+}
+
+func TestTeamTransferReviewRejectsUnrepresentableEstimates(t *testing.T) {
+	_, review, _, _ := transferReviewFixture(t)
+	cost := math.Inf(1)
+	review.Inventory.Search.EstimatedCost = &cost
+	_, err := InventoryFingerprint(review.Inventory)
+	require.Error(t, err)
+	_, err = ScopeFingerprint(review)
+	require.Error(t, err)
+	_, err = ReviewVersion(review)
+	require.Error(t, err)
+	_, err = RebuildReviewVersion(Job{}, RebuildReview{})
+	require.ErrorIs(t, err, ErrIntegrity)
+	_, err = RebuildReviewVersion(Job{Manifest: &Manifest{}}, RebuildReview{EstimatedCost: &cost})
+	require.Error(t, err)
+}
+
+type transferClaimOutage struct {
+	Repository
+	attempts []time.Time
+	cancel   context.CancelFunc
+}
+
+func (r *transferClaimOutage) Claim(ctx context.Context, _ string, _ time.Duration) (*Job, error) {
+	r.attempts = append(r.attempts, time.Now())
+	if len(r.attempts) == 3 {
+		r.cancel()
+		return nil, ctx.Err()
+	}
+	return nil, ErrStorageUnavailable
+}
+
+func TestTeamTransferClaimBackoffWithoutBusyPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		repo := &transferClaimOutage{cancel: cancel}
+		service := NewService(repo, nil, nil, nil, nil)
+		require.NoError(t, service.Run(ctx))
+		require.Len(t, repo.attempts, 3)
+		for i, base := range []time.Duration{time.Second, 2 * time.Second} {
+			delay := repo.attempts[i+1].Sub(repo.attempts[i])
+			require.GreaterOrEqual(t, delay, base/2)
+			require.LessOrEqual(t, delay, base*3/2+250*time.Millisecond)
+		}
+	})
+}
+
+func TestTeamTransferPreviewStopsWhenComparisonCannotAdvance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		compare func(Comparison) (*Comparison, error)
+		want    error
+	}{
+		{"lost page", func(Comparison) (*Comparison, error) { return nil, ErrStorageUnavailable }, ErrStorageUnavailable},
+		{"inventory changed", func(page Comparison) (*Comparison, error) {
+			page.Fingerprint = Digest([]byte("changed"))
+			return &page, nil
+		}, ErrStale},
+		{"repeated cursor", func(page Comparison) (*Comparison, error) { page.NextCursor = "next"; return &page, nil }, ErrIntegrity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransferServiceFixture(t)
+			f.ARepo.inventory.Categories = []Category{{Name: "evidence", Rows: 1}}
+			var err error
+			f.ARepo.inventory.Fingerprint, err = InventoryFingerprint(f.ARepo.inventory)
+			require.NoError(t, err)
+			f.ARepo.compare = tc.compare
+			review, err := f.B.Preview(t.Context(), f.Actor, f.BRepo.job.PairingID, Selection{Choice: f.BRepo.review.Choice})
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, review)
+			require.Zero(t, f.BRepo.confirmCalls)
+		})
+	}
 }

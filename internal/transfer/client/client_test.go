@@ -2,15 +2,18 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/netguard"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"github.com/stretchr/testify/require"
 )
@@ -109,4 +112,38 @@ func TestTeamTransferPeerUsesRemainingQuota(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamTransferPeerTransportRecovery(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	require.Equal(t, time.Minute, retryAfter(now.Add(time.Minute).Format(http.TimeFormat), now))
+	require.Zero(t, retryAfter(now.Add(-time.Minute).Format(http.TimeFormat), now))
+	for _, tc := range []struct {
+		cause  error
+		reason string
+		retry  bool
+	}{
+		{&net.DNSError{IsTemporary: true}, "source_dns_failed", true},
+		{io.EOF, "connection_failed", true},
+		{netguard.ErrAddressBlocked, "source_address_blocked", false},
+		{&tls.CertificateVerificationError{Err: errors.New("certificate rejected")}, "certificate_invalid", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			c := New()
+			c.http.Transport = transferRoundTrip(func(*http.Request) (*http.Response, error) { return nil, tc.cause })
+			_, _, err := c.Exchange(t.Context(), "https://source.example.test", transfer.WireRequest{})
+			var failure *transfer.PeerFailure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tc.retry, failure.Transient)
+			require.Equal(t, tc.reason, failure.Reason)
+			require.ErrorIs(t, err, transfer.ErrPeerUnavailable)
+			require.NotContains(t, err.Error(), "source.example.test")
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := New().Exchange(ctx, "https://source.example.test", transfer.WireRequest{})
+	require.ErrorIs(t, err, context.Canceled)
+	_, _, err = New().Exchange(t.Context(), "https://source.example.test", transfer.WireRequest{Envelope: strings.Repeat("x", transfer.MaxWireBytes)})
+	require.ErrorIs(t, err, transfer.ErrInvalid)
 }

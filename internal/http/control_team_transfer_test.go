@@ -367,7 +367,7 @@ func TestControlTeamTransferStagingAndRebuildDisclosures(t *testing.T) {
 	}
 }
 
-func TestControlTeamTransferHistoryAndPrivacyRequireCurrentAuthorityAndStrictInputs(t *testing.T) {
+func TestControlTeamTransferRoutesRequireCurrentAuthorityAndStrictInputs(t *testing.T) {
 	repo := &tokenSessionHTTPRepository{controlIdentityHTTPRepository: newControlIdentityHTTPRepository(), sessions: make(map[string]struct {
 		csrfHash string
 		expires  time.Time
@@ -400,7 +400,27 @@ func TestControlTeamTransferHistoryAndPrivacyRequireCurrentAuthorityAndStrictInp
 	job := `{"job_id":"` + uuid.NewString() + `"`
 	privacy := `{"privacy_id":"` + uuid.NewString() + `"`
 	reviewed := privacy + `,"version":"review-version"`
+	pairing := `{"pairing_id":"` + uuid.NewString() + `"`
+	review := `{"review_id":"` + uuid.NewString() + `"`
+	decision := job + `,"version":"review-version"}`
 	for _, tc := range []struct{ path, body string }{
+		{"connect", `{"source_base":"https://source.example.test"}`},
+		{"allow-preview", `{"request":{"id":"` + uuid.NewString() + `"},"team_ids":[]}`},
+		{"check-host", pairing + "}"},
+		{"pin-source", pairing + `,"source":{"id":"` + uuid.NewString() + `"}}`},
+		{"preview", pairing + `,"choice":"selected","destination_name":"Engineering"}`},
+		{"review", review + "}"},
+		{"refresh-review", job + "}"},
+		{"revoke-pairing", pairing + "}"},
+		{"confirm", review + `,"version":"review-version","operation_id":"` + uuid.NewString() + `"}`},
+		{"job", job + "}"},
+		{"pause", decision},
+		{"rebuild", decision},
+		{"release", decision},
+		{"refresh-rebuild-review", job + "}"},
+		{"resume", job + "}"},
+		{"renew", job + "}"},
+		{"cancel", job + "}"},
 		{"list", "{}"},
 		{"list", `{"limit":100,"offset":500000}`},
 		{"history", job + `,"limit":100,"offset":0}`},
@@ -584,4 +604,31 @@ func TestTeamTransferBanCaptureOmitsPayloadEvenBeforeAdmission(t *testing.T) {
 	n, err := request.Body.Read(remaining)
 	require.NoError(t, err)
 	require.Contains(t, string(remaining[:n]), "private-transfer-envelope")
+}
+
+func TestControlTeamTransferRecoveryErrors(t *testing.T) {
+	for _, tc := range []struct {
+		cause   error
+		code    httperr.ErrorCode
+		message string
+	}{
+		{transfer.ErrInvalid, httperr.VALIDATION_ERROR, "invalid transfer request"},
+		{transfer.ErrStale, httperr.CONFLICT, "check compatibility again"},
+		{transfer.ErrBlocked, httperr.CONFLICT, "compatibility checks are blocked"},
+		{transfer.ErrConflict, httperr.CONFLICT, "current phase"},
+		{transfer.ErrIntegrity, httperr.CONFLICT, "operator attention"},
+		{transfer.ErrNotFound, httperr.NOT_FOUND, "transfer unavailable"},
+		{context.DeadlineExceeded, httperr.SERVICE_UNAVAILABLE, "check the job status"},
+	} {
+		var api *httperr.APIError
+		require.ErrorAs(t, transferHTTPError(tc.cause), &api)
+		require.Equal(t, tc.code, api.Code)
+		require.Contains(t, api.Message, tc.message)
+	}
+	for cause, action := range map[error]string{transfer.ErrStale: "Review this operation again", transfer.ErrBlocked: "Review holds", transfer.ErrConflict: "Refresh the operation"} {
+		var api *httperr.APIError
+		require.ErrorAs(t, transferPrivacyHTTPError(cause), &api)
+		require.Equal(t, httperr.CONFLICT, api.Code)
+		require.Contains(t, api.Message, action)
+	}
 }

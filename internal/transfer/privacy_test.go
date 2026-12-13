@@ -72,6 +72,7 @@ func TestTeamTransferPrivacyApprovalBindsBothInventoriesAndActor(t *testing.T) {
 	}{
 		{"local equal-count drift", func(value *PrivacyRecord) { value.LocalInventory.Fingerprint = Digest([]byte("changed local row")) }, ErrStale},
 		{"peer equal-count drift", func(value *PrivacyRecord) { value.PeerInventory.Fingerprint = Digest([]byte("changed peer row")) }, ErrStale},
+		{"missing authority", func(value *PrivacyRecord) { value.LocalActor.Reference = "" }, ErrDenied},
 		{"changed authority", func(value *PrivacyRecord) { value.LocalActor.AuthorityVersion = Digest([]byte("revoked authority")) }, ErrStale},
 		{"incomplete copy pages", func(value *PrivacyRecord) { value.PeerPageDone = false }, ErrBlocked},
 		{"held local copy", func(value *PrivacyRecord) { value.LocalInventory.Held = true }, ErrBlocked},
@@ -142,6 +143,19 @@ func TestTeamTransferPrivacyDecisionRequiresBothPreparedProofs(t *testing.T) {
 	signedReceipt, err := Sign(source, receipt)
 	require.NoError(t, err)
 	require.NoError(t, ValidatePrivacyReceipt(job, record, signedReceipt, false))
+	mismatched := record
+	mismatched.LocalResult = nil
+	require.ErrorIs(t, ValidatePrivacyReceipt(job, mismatched, signedReceipt, false), ErrIntegrity)
+	mismatched = record
+	mismatched.PeerInventory = nil
+	require.ErrorIs(t, ValidatePrivacyReceipt(job, mismatched, signedReceipt, false), ErrBlocked)
+	mismatched.PeerInventory = &privacycontract.TransferPrivacyInventory{Fingerprint: Digest([]byte("changed inventory"))}
+	require.ErrorIs(t, ValidatePrivacyReceipt(job, mismatched, signedReceipt, false), ErrStale)
+	withoutApproval := receipt
+	withoutApproval.ApprovalVersion = ""
+	unapproved, err := Sign(source, withoutApproval)
+	require.NoError(t, err)
+	require.ErrorIs(t, ValidatePrivacyReceipt(job, record, unapproved, false), ErrDenied)
 	destinationRecord.Decision = encoded
 	require.NoError(t, ValidatePrivacyReceipt(destinationJob, destinationRecord, signedReceipt, true))
 	receipt.Decision = Digest([]byte("another decision"))

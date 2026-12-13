@@ -2023,7 +2023,8 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   );
   dedicated.sort();
   assert.equal(selections[1].split("|")[0], `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`);
-  assert.equal(selections[shardCount === 6 ? 0 : 2], `cases:${dedicated.join(",")}`);
+  const dedicatedStage = selections[shardCount === 6 ? 0 : 2].split("|")[0];
+  assert.equal(dedicatedStage, `cases:${dedicated.join(",")}`);
   if (shardCount === 7) {
     assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
     assert.ok(selections[0].split("|").length >= 3);
@@ -2032,6 +2033,12 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
     const coalescingWork = selections[0].split("|").slice(2).join(",").split(",");
     assert.ok(!coalescingWork.includes("migration") || !coalescingWork.includes("operations"),
       "the measured coalescing stages leave insufficient time for both migration and operations before the shared deadline");
+    assert.ok(selections[2].includes("|"), "use the remaining time after dedicated Topic cases");
+    for (const selection of selections) {
+      const work = selection.split(/[,|]/);
+      assert.ok(!["server", "recall", "session-ingest"].every((name) => work.includes(name)),
+        "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
+    }
     const discoveryWork = selections[1].split("|").slice(3).join(",").split(",");
     assert.ok(!discoveryWork.includes("migration"),
       "the discovery measurement and registered access/privacy work leave insufficient time for migration before the shared deadline");
@@ -2057,7 +2064,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       count += ids.length;
       assert.ok(ids.length > 0);
       if (stage === "access,privacy") assert.deepEqual(ids.toSorted(), discoveryStageIDs.toSorted());
-      if (stage === selections[shardCount === 6 ? 0 : 2]) assert.deepEqual(ids, dedicated);
+      if (stage === dedicatedStage) assert.deepEqual(ids, dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
       if (stage === selections[shardCount === 6 ? 2 : 3]) {

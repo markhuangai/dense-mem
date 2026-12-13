@@ -521,7 +521,7 @@ const batchSize = 40;
 const secondsPerCase = {
   access: 7, audit: 5, conflict: 7, dream: 5, evaluation: 78, http: 4, "index-retirement": 4,
   knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 10,
-  postgres: 7, privacy: 10, recall: 9, remember: 10, repository: 6, search: 9,
+  postgres: 7, privacy: 10, recall: 10, remember: 10, repository: 6, search: 9,
   server: 36, "session-ingest": 12, settings: 9, trace: 6, transfer: 30,
 };
 const packageSetupSeconds = {
@@ -568,7 +568,7 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
-let measurementGroups = [];
+let topicAllocationGroups = [];
 let discoveryStage = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
@@ -640,13 +640,13 @@ if (shardCount >= 6) {
   }
   const reservedGroups = groups.splice(0, caseSelections.length);
   if (shardCount === 7) {
-    measurementGroups = reservedGroups.slice(0, 2);
-    // Run 49170001509 separates fixed Topic stages from the registry-sized discovery work and its package startup.
-    for (const [index, group] of measurementGroups.entries()) group.load = [17 * 60, 9 * 60][index];
+    topicAllocationGroups = reservedGroups.slice(0, 3);
+    // Runs 49170001509 and 49175214857 leave room after the two measurements and dedicated Topic cases.
+    for (const [index, group] of topicAllocationGroups.entries()) group.load = [17 * 60, 9 * 60, 15 * 60][index];
     for (const record of records.filter((record) => discoveryStage.includes(record.capability))) {
-      measurementGroups[1].load += record.load;
+      topicAllocationGroups[1].load += record.load;
       for (const [packageName, count] of record.packageCounts) {
-        measurementGroups[1].packageCounts.set(packageName, (measurementGroups[1].packageCounts.get(packageName) || 0) + count);
+        topicAllocationGroups[1].packageCounts.set(packageName, (topicAllocationGroups[1].packageCounts.get(packageName) || 0) + count);
       }
     }
   }
@@ -661,7 +661,7 @@ records.sort((left, right) =>
   right.cases - left.cases ||
   (left.capability < right.capability ? -1 : left.capability > right.capability ? 1 : 0),
 );
-const allocationGroups = [...measurementGroups, ...groups];
+const allocationGroups = [...topicAllocationGroups, ...groups];
 
 function batchWeight(packageCounts) {
   return [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
@@ -701,7 +701,7 @@ if (shardCount >= 6 && groups.some((group) => group.capabilities.length === 0)) 
   throw new Error(`${shardCount} precheck shards require ${shardCount} populated selections`);
 }
 for (const [index, selection] of caseSelections.entries()) {
-  const additional = measurementGroups[index]?.capabilities || [];
+  const additional = topicAllocationGroups[index]?.capabilities || [];
   process.stdout.write(`${selection}${additional.length ? `|${additional.join(",")}` : ""}\n`);
 }
 if (isolateTopics && shardCount === 3) process.stdout.write("topics\n");

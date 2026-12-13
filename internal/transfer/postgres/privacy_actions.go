@@ -253,6 +253,16 @@ func (r *store) ReceivePrivacyState(ctx context.Context, job transfer.Job, state
 				if scope.SpaceID == nil {
 					return transfer.ErrDenied
 				}
+				// The team privacy lock serializes admission across peer requests and local erasure creation.
+				var pending bool
+				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_privacy_operations
+					WHERE job_id=? AND space_id=? AND kind='erasure' AND phase<>'completed')`,
+					job.ID, *scope.SpaceID).Row().Scan(&pending); err != nil {
+					return err
+				}
+				if pending {
+					return transfer.ErrConflict
+				}
 				var covered bool
 				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_copies WHERE job_id=? AND space_id=?
 					AND owner_membership_id IS NOT DISTINCT FROM ?::uuid AND state<>'disposed')`, job.ID, *scope.SpaceID, scope.OwnerMembershipID).Row().Scan(&covered); err != nil {

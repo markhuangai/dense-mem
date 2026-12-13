@@ -80,3 +80,34 @@ func TestTeamTransferIdentityFingerprintIgnoresJSONFieldOrder(t *testing.T) {
 	require.JSONEq(t, string(originalJSON), string(reorderedJSON))
 	require.Equal(t, string(originalJSON), string(reorderedJSON))
 }
+
+func TestTeamTransferIdentityAndEnvelopeBoundaries(t *testing.T) {
+	source, err := GenerateIdentity()
+	require.NoError(t, err)
+	other, err := GenerateIdentity()
+	require.NoError(t, err)
+	require.ErrorIs(t, ValidatePrivateIdentity(nil), ErrIntegrity)
+	mixed := *source
+	mixed.EncryptionKey = other.EncryptionKey
+	require.ErrorIs(t, ValidatePrivateIdentity(&mixed), ErrIntegrity)
+	swapped := source.Public
+	swapped.SigningKey, swapped.EncryptionKey = swapped.EncryptionKey, swapped.SigningKey
+	swapped.Fingerprint = Fingerprint(swapped)
+	require.ErrorIs(t, ValidateIdentity(swapped), ErrDenied)
+	_, err = Seal(source, swapped, Message{})
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = EncryptTo(swapped, []byte("data"))
+	require.ErrorIs(t, err, ErrDenied)
+	for _, size := range []int{MaxWireBytes, MaxWireBytes + 1} {
+		_, err := EncryptTo(other.Public, make([]byte, size))
+		require.ErrorIs(t, err, ErrInvalid)
+	}
+	_, err = Decrypt(other, "not-an-envelope")
+	require.ErrorIs(t, err, ErrDenied)
+	signed, err := Sign(source, struct{ Extra bool }{true})
+	require.NoError(t, err)
+	require.ErrorIs(t, Verify(swapped, signed, &Message{}), ErrDenied)
+	require.ErrorIs(t, Verify(source.Public, signed, &Message{}), ErrInvalid)
+	require.ErrorIs(t, DecodePayload(nil, &Selection{}), ErrInvalid)
+	require.ErrorIs(t, DecodePayload(&Message{Payload: json.RawMessage(`{"unknown":true}`)}, &Selection{}), ErrInvalid)
+}
