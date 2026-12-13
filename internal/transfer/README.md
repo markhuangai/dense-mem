@@ -93,6 +93,13 @@ the ordinary operation's next worker fence. Finalization stays pending until
 both receipts prove all governed copies disposed. An offline peer does not
 count as disposal.
 
+Privacy reconciliation exchanges current state and an optional copy page in one
+peer request. Persisted inventory fingerprints and page cursors survive quota
+waits and restarts; drift invalidates approvals before further disposal. Staging
+capacity counts every job's reservation and retained ciphertext, including teams
+authorized through the same pairing, while excluding only the current job when
+rechecking its reservation.
+
 The ordered transfer migration adds forced-RLS state tables, the membership
 access-denial column and write guards. PostgreSQL's constant default avoids a
 membership heap rewrite. Trigger DDL takes relation locks with a five-second

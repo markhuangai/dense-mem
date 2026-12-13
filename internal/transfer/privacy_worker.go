@@ -142,7 +142,8 @@ func (s *Service) discoverPrivacy(ctx context.Context, repository PrivacyReposit
 
 func (s *Service) runPrivacyClaim(parent context.Context, repository PrivacyRepository, claim PrivacyRecord) {
 	ctx, cancel := context.WithCancel(parent)
-	ctx = context.WithValue(ctx, peerPacingContextKey{}, &peerPacing{})
+	pacing := &peerPacing{}
+	ctx = context.WithValue(ctx, peerPacingContextKey{}, pacing)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -191,6 +192,9 @@ func (s *Service) runPrivacyClaim(parent context.Context, repository PrivacyRepo
 		}
 		s.privacyLog(cleanup, claim, reason, err)
 	}
+	if pacing.Next.After(next) {
+		next = pacing.Next
+	}
 	if err := repository.FinishPrivacyAttempt(cleanup, claim, next, reason); err != nil && !errors.Is(err, ErrLeaseLost) {
 		s.privacyLog(cleanup, claim, "claim_release_failed", err)
 	}
@@ -213,47 +217,39 @@ func (s *Service) privacyStep(ctx context.Context, repository PrivacyRepository,
 		if pairing.Source == nil || !pairing.Verified || pairing.Source.Fingerprint != job.Review.Source.Fingerprint {
 			return ErrDenied
 		}
-		var state PrivacyPeerState
-		if _, err := s.call(ctx, *pairing, job.ID, "privacy-state", peerPrivacy(*record), &state); err != nil {
+		request := privacyCopyExchange{State: peerPrivacy(*record)}
+		if record.PeerInventory != nil && !record.PeerPageDone {
+			request.Need, request.Fingerprint, request.After = true, record.PeerInventory.Fingerprint, record.PeerPageCursor
+		}
+		if record.LocalInventory != nil && record.PeerNeedsInventory == record.LocalInventory.Fingerprint && !record.PeerHasCopies {
+			request.Page, err = repository.PrivacyCopyPage(ctx, record.Scope.ID, record.LocalInventory.Fingerprint, record.PeerNeedsAfter)
+			if err != nil {
+				return err
+			}
+		}
+		var reply privacyCopyReply
+		if _, err := s.call(ctx, *pairing, job.ID, "privacy-copy", request, &reply); err != nil {
 			return err
 		}
-		record, err = s.receivePrivacy(ctx, repository, *job, state)
+		record, err = s.receivePrivacy(ctx, repository, *job, reply.State)
 		if err != nil {
 			return err
 		}
 		if record.Phase == "completed" {
 			return nil
 		}
-		if record.LocalInventory == nil || record.PeerInventory == nil {
-			return ErrBlocked
+		if request.Need {
+			if record.PeerInventory == nil || record.PeerInventory.Fingerprint != request.Fingerprint {
+				return ErrStale
+			}
+			if reply.Page == nil {
+				return ErrIntegrity
+			}
+			if err := repository.SavePrivacyCopyPage(ctx, *record, *reply.Page); err != nil {
+				return err
+			}
 		}
-		if !record.PeerPageDone || !record.PeerHasCopies || record.PeerNeedsInventory != record.LocalInventory.Fingerprint {
-			request := privacyCopyExchange{State: peerPrivacy(*record), Need: !record.PeerPageDone, Fingerprint: record.PeerInventory.Fingerprint, After: record.PeerPageCursor}
-			if !record.PeerHasCopies || record.PeerNeedsInventory != record.LocalInventory.Fingerprint {
-				if record.PeerNeedsInventory != record.LocalInventory.Fingerprint {
-					return ErrStale
-				}
-				request.Page, err = repository.PrivacyCopyPage(ctx, record.Scope.ID, record.LocalInventory.Fingerprint, record.PeerNeedsAfter)
-				if err != nil {
-					return err
-				}
-			}
-			var reply privacyCopyReply
-			if _, err := s.call(ctx, *pairing, job.ID, "privacy-copy", request, &reply); err != nil {
-				return err
-			}
-			record, err = s.receivePrivacy(ctx, repository, *job, reply.State)
-			if err != nil {
-				return err
-			}
-			if request.Need {
-				if reply.Page == nil {
-					return ErrIntegrity
-				}
-				if err := repository.SavePrivacyCopyPage(ctx, *record, *reply.Page); err != nil {
-					return err
-				}
-			}
+		if request.Need || request.Page != nil {
 			return nil
 		}
 	}
@@ -430,7 +426,7 @@ func (s *Service) HandlePrivacyPeer(ctx context.Context, pairing Pairing, messag
 			return nil, true, err
 		}
 		reply := privacyCopyReply{State: peerPrivacy(*record)}
-		if request.Need {
+		if request.Need && record.LocalInventory != nil && request.Fingerprint == record.LocalInventory.Fingerprint {
 			reply.Page, err = repository.PrivacyCopyPage(ctx, record.Scope.ID, request.Fingerprint, request.After)
 			if err != nil {
 				return nil, true, err

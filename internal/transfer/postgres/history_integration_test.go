@@ -417,6 +417,106 @@ func TestTeamTransferQueuedErasureBlocksPreview(t *testing.T) {
 	}))
 }
 
+func TestTeamTransferSiblingReservationsWithinPairing(t *testing.T) {
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	ctx := t.Context()
+	teams := []uuid.UUID{}
+	for index := range 3 {
+		team, _ := a.team(t, fmt.Sprintf("paired-reservation-%d", index))
+		teams = append(teams, team)
+	}
+	_, pairing := pairedTransfer(t, a, b, teams[0], teams[1:]...)
+	sourcePairing, err := a.Store.GetPairing(ctx, pairing.Request.ID)
+	require.NoError(t, err)
+	require.Len(t, sourcePairing.Choices, 3)
+	preview := func(index int) *transfer.Review {
+		review, err := b.Service.Preview(ctx, b.Actor, pairing.Request.ID, transfer.Selection{
+			Choice: sourcePairing.Choices[index].Reference, DestinationName: fmt.Sprintf("paired-import-%d", index)})
+		require.NoError(t, err)
+		return review
+	}
+	confirmation := func(review *transfer.Review) transfer.Confirmation {
+		warnings := []string{}
+		for _, finding := range review.Findings {
+			if finding.Level == "warning" {
+				warnings = append(warnings, finding.Code)
+			}
+		}
+		return transfer.Confirmation{ReviewID: review.ID, Version: review.Version, OperationID: uuid.New(),
+			CompatibilityAccepted: true, ScopeAccepted: true, Warnings: warnings}
+	}
+	jobs := []*transfer.Job{}
+	for index := range 2 {
+		review := preview(index)
+		require.NotEqual(t, "blocked", review.Status)
+		job, err := b.Service.Confirm(ctx, b.Actor, confirmation(review))
+		require.NoError(t, err)
+		jobs = append(jobs, job)
+	}
+	third := preview(2)
+	require.NotEqual(t, "blocked", third.Status)
+	incoming, err := transfer.EstimatedStagingBytes(third.Inventory, third.DestinationSearch.Contract, third.DestinationSearch.RequiresRebuild)
+	require.NoError(t, err)
+	first, second := jobs[0], jobs[1]
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		first.StagingReservation = transfer.MaxStagingBytes - second.StagingReservation - incoming
+		return saveJobTx(tx, *first)
+	}))
+	atLimit := preview(2)
+	require.NotEqual(t, "blocked", atLimit.Status)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		first.StagingReservation++
+		return saveJobTx(tx, *first)
+	}))
+	overLimit := preview(2)
+	require.Equal(t, "blocked", overLimit.Status)
+	require.Contains(t, overLimit.Findings, transfer.Finding{Code: "staging_capacity", Level: "blocked",
+		Message: "The conservative encrypted staging and rebuild estimate exceeds available transfer capacity.",
+		Remedy:  "Complete tracked disposal of another transfer or reduce the selected team's size before repeating review."})
+	_, err = b.Service.Confirm(ctx, b.Actor, confirmation(atLimit))
+	require.ErrorIs(t, err, transfer.ErrStale)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		first.Phase = transfer.ReviewRequired
+		return saveJobTx(tx, *first)
+	}))
+	refreshed := preview(0)
+	require.NotEqual(t, "blocked", refreshed.Status)
+	first, err = b.Service.Confirm(ctx, b.Actor, confirmation(refreshed))
+	require.NoError(t, err)
+	require.Equal(t, jobs[0].ID, first.ID)
+	for _, job := range []*transfer.Job{first, second} {
+		_, err := a.Store.ReceiveConfirmation(ctx, *sourcePairing, transfer.PeerJob(*job))
+		require.NoError(t, err)
+	}
+	sourceFirst, err := a.Store.GetJob(ctx, first.ID)
+	require.NoError(t, err)
+	sourceSecond, err := a.Store.GetJob(ctx, second.ID)
+	require.NoError(t, err)
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		sourceFirst.StagingReservation = transfer.MaxStagingBytes - sourceSecond.StagingReservation + 1
+		return saveJobTx(tx, *sourceFirst)
+	}))
+	_, err = a.Service.Pause(ctx, a.Actor, first.ID, first.Review.Version)
+	require.ErrorIs(t, err, transfer.ErrBlocked)
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		var status string
+		if err := tx.Raw("SELECT status FROM teams WHERE id=?", teams[0]).Row().Scan(&status); err != nil {
+			return err
+		}
+		require.Equal(t, "active", status)
+		sourceFirst.StagingReservation--
+		return saveJobTx(tx, *sourceFirst)
+	}))
+	paused, err := a.Service.Pause(ctx, a.Actor, first.ID, first.Review.Version)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Snapshotting, paused.Phase)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		used, err := reservedStagingTx(tx, uuid.Nil)
+		require.Equal(t, first.StagingReservation+second.StagingReservation, used)
+		return err
+	}))
+}
+
 func TestTeamTransferConcurrentReservationsAndCapacity(t *testing.T) {
 	a, b := newTransferDatabase(t), newTransferDatabase(t)
 	ctx := t.Context()

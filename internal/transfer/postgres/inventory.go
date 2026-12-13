@@ -494,7 +494,11 @@ func (r *store) inspectDestinationTx(tx *gorm.DB, source transfer.Inventory, nam
 	if err := tx.Raw("SELECT id FROM team_transfer_pairings WHERE direction='destination' AND body->'request'->>'challenge'=?", challenge).Row().Scan(&pairing); err != nil {
 		return "", nil, nil, err
 	}
-	reserved, err := reservedStagingTx(tx, pairing)
+	priorJob, err := destinationStagingJobTx(tx, pairing, source.TeamID)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	reserved, err := reservedStagingTx(tx, priorJob)
 	if err != nil {
 		return "", nil, nil, err
 	}

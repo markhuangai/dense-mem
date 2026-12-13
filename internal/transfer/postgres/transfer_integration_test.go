@@ -251,21 +251,22 @@ func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential,
 	return id
 }
 
-func pairedTransfer(t *testing.T, a, b *transferDatabaseFixture, team uuid.UUID) (transfer.Choice, *transfer.Pairing) {
+func pairedTransfer(t *testing.T, a, b *transferDatabaseFixture, team uuid.UUID, additional ...uuid.UUID) (transfer.Choice, *transfer.Pairing) {
 	t.Helper()
 	peer := &transferFixturePeer{source: a.Service, failOrdinal: -1}
 	logger := observability.NewWithProtector(slog.LevelWarn, observability.NewCredentialProtector("control-transfer-fixture"))
 	b.Service = transfer.NewService(b.Store, peer, b.Authority, transfer.NewSearchRebuilder(b.Store, semanticwrite.NewProviderExecutor(b.Provider), b.Config, logger), logger)
 	pairing, err := b.Service.Connect(t.Context(), b.Actor, "https://source.transfer.test/source-prefix")
 	require.NoError(t, err)
-	_, err = a.Service.AllowPreview(t.Context(), a.Actor, pairing.Request, []uuid.UUID{team})
+	teams := append([]uuid.UUID{team}, additional...)
+	_, err = a.Service.AllowPreview(t.Context(), a.Actor, pairing.Request, teams)
 	require.NoError(t, err)
 	check, err := b.Service.CheckHost(t.Context(), b.Actor, pairing.Request.ID)
 	require.NoError(t, err)
 	require.Empty(t, check.Choices)
 	check, err = b.Service.PinSource(t.Context(), b.Actor, pairing.Request.ID, check.Identity)
 	require.NoError(t, err)
-	require.Len(t, check.Choices, 1)
+	require.Len(t, check.Choices, len(teams))
 	return check.Choices[0], pairing
 }
 

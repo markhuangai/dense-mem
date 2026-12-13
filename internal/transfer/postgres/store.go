@@ -549,7 +549,11 @@ func (r *store) Confirm(ctx context.Context, actor transfer.Actor, review transf
 		if err != nil {
 			return err
 		}
-		reserved, err := reservedStagingTx(tx, review.PairingID)
+		priorJob, err := destinationStagingJobTx(tx, review.PairingID, review.Inventory.TeamID)
+		if err != nil {
+			return err
+		}
+		reserved, err := reservedStagingTx(tx, priorJob)
 		if err != nil {
 			return err
 		}
@@ -558,7 +562,7 @@ func (r *store) Confirm(ctx context.Context, actor transfer.Actor, review transf
 		}
 		job := transfer.Job{ID: uuid.New(), PairingID: review.PairingID, Direction: "destination", Review: review, Actor: actor, StagingReservation: reservation, Phase: transfer.AwaitingSource, ExpiresAt: now.Add(transfer.GrantTTL), CreatedAt: now, UpdatedAt: now}
 		var waiting uuid.UUID
-		err = tx.Raw("SELECT id FROM team_transfer_jobs WHERE pairing_id=? AND direction='destination' AND phase='review_required' FOR UPDATE", review.PairingID).Row().Scan(&waiting)
+		err = tx.Raw("SELECT id FROM team_transfer_jobs WHERE pairing_id=? AND team_id=? AND direction='destination' AND phase='review_required' FOR UPDATE", review.PairingID, review.Inventory.TeamID).Row().Scan(&waiting)
 		if err == nil {
 			prior, err := jobTx(tx, waiting, true)
 			if err != nil {

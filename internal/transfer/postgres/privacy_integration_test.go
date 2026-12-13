@@ -84,9 +84,19 @@ func (p *privacyTestPeer) Exchange(ctx context.Context, _ string, wire transfer.
 		if openErr != nil {
 			return nil, 0, openErr
 		}
-		if message.Purpose == "reply:privacy-state" {
+		if message.Purpose == "reply:privacy-state" || message.Purpose == "reply:privacy-copy" {
 			var state transfer.PrivacyPeerState
-			if decodeErr := transfer.DecodePayload(message, &state); decodeErr != nil {
+			var decodeErr error
+			if message.Purpose == "reply:privacy-copy" {
+				var reply struct {
+					State transfer.PrivacyPeerState `json:"state"`
+				}
+				decodeErr = transfer.DecodePayload(message, &reply)
+				state = reply.State
+			} else {
+				decodeErr = transfer.DecodePayload(message, &state)
+			}
+			if decodeErr != nil {
 				return nil, 0, decodeErr
 			}
 			if state.Scope.ID == p.id && state.Receipt != "" && p.dropReply.Swap(false) {
@@ -301,6 +311,47 @@ func verifyPrivacyCompletion(t *testing.T, a, b *privacyHost, job, id uuid.UUID)
 			require.NotNil(t, op.CompletedAt)
 		}
 	}
+}
+
+func TestTeamTransferPrivacyPacingSurvivesRestart(t *testing.T) {
+	ctx := t.Context()
+	a, b := newPrivacyHost(t), newPrivacyHost(t)
+	team, key := a.team(t, "paced-privacy")
+	erased := a.remember(t, key, domain.MemorySpacePrivate, "Erase retained private copies through a paced peer.")
+	job := publishPrivacyMove(t, a, b, team)
+	id, _ := b.request(t, job, key.MemorySpaceID)
+	peer := &pacedTransferPeer{source: a.Service, limit: 1}
+	b.Service = transfer.NewService(b.Store, peer, b.Authority, nil, nil)
+	runPrivacyWorker(t, a.Service)
+	stop := runPrivacyWorker(t, b.Service)
+	_, checkpoint := waitPrivacy(t, a, b, job, id, "saved privacy inventory before copy exchange", func(x, y transfer.PrivacyRecord) bool {
+		return y.PeerInventory != nil && !y.PeerPageDone
+	})
+	stop()
+	persisted, err := b.Store.GetPrivacyRecord(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, checkpoint.PeerInventory.Fingerprint, persisted.PeerInventory.Fingerprint)
+	_, created, err := a.owner.PlaceLegalHold(ctx, key.MemorySpaceID, "drift_before_resumed_copy_page")
+	require.NoError(t, err)
+	require.True(t, created)
+	b.Service = transfer.NewService(b.Store, peer, b.Authority, nil, nil)
+	runPrivacyWorker(t, b.Service)
+	waitPrivacyReview(t, a, b, job, id, true, false)
+	blocked := b.review(t, id)
+	require.True(t, blocked.PeerHeld)
+	_, err = b.Service.ApprovePrivacy(ctx, b.Actor, id, blocked.Version)
+	require.ErrorIs(t, err, transfer.ErrBlocked)
+	a.evidence(t, team, erased, true)
+	b.evidence(t, team, erased, true)
+	_, released, err := a.owner.ReleaseLegalHold(ctx, key.MemorySpaceID)
+	require.NoError(t, err)
+	require.True(t, released)
+	left, right := approveErasure(t, a, b, job, id)
+	a.execute(t, a.claim(t, left))
+	b.execute(t, b.claim(t, right))
+	verifyPrivacyCompletion(t, a, b, job, id)
+	a.evidence(t, team, erased, false)
+	b.evidence(t, team, erased, false)
 }
 
 func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {

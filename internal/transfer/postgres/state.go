@@ -99,7 +99,7 @@ func (r *store) ApprovePause(ctx context.Context, actor transfer.Actor, id uuid.
 		if err := lockStagingCapacityTx(tx); err != nil {
 			return err
 		}
-		reserved, err := reservedStagingTx(tx, job.PairingID)
+		reserved, err := reservedStagingTx(tx, job.ID)
 		if err != nil {
 			return err
 		}
