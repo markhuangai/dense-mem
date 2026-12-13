@@ -26,7 +26,7 @@ import (
 
 func transferHistoryCredential(t *testing.T, f *transferDatabaseFixture, team uuid.UUID) *domain.Credential {
 	t.Helper()
-	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "history owner", KeyHash: transferFixtureVerifier(t),
+	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "history owner " + uuid.NewString(), KeyHash: transferFixtureVerifier(t),
 		KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], Scopes: []string{"read", "write"}}
 	owner := accesspg.NewCredentialRepository(f.App, f.RLS, nil)
 	require.NoError(t, owner.CreateCredential(t.Context(), key))

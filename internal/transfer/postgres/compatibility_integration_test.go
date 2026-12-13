@@ -215,7 +215,7 @@ func transferPersonalCredential(t *testing.T, f *transferDatabaseFixture, team, 
 	require.NoError(t, err)
 	hash, err := crypto.HashKey(raw)
 	require.NoError(t, err)
-	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "SSO personal transfer key", OwnerIdentityID: &identity, KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(raw), KeySuffix: crypto.GetKeySuffix(raw), Scopes: []string{"read", "write"}}
+	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "SSO personal transfer key " + uuid.NewString(), OwnerIdentityID: &identity, KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(raw), KeySuffix: crypto.GetKeySuffix(raw), Scopes: []string{"read", "write"}}
 	owner := accesspg.NewCredentialRepository(f.App, f.RLS, nil)
 	require.NoError(t, owner.CreateCredential(t.Context(), key))
 	loaded, err := owner.GetActiveByPrefix(t.Context(), key.KeyPrefix)

@@ -142,6 +142,7 @@ func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *
 	require.NoError(t, admin.Exec("GRANT USAGE ON SCHEMA public TO "+role).Error)
 	require.NoError(t, admin.Exec("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "+role).Error)
 	require.NoError(t, admin.Exec("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "+role).Error)
+	require.NoError(t, admin.Exec("GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID),dense_mem_lock_memory_space(UUID,UUID) TO "+role).Error)
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
 	parsed.User = url.UserPassword(role, "transfer_app_fixture_password")

@@ -5,7 +5,7 @@ import { expect, test, devices, type BrowserContext, type Page, type Response } 
 import { confirmAction, expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
 import type { TransferHistoryEntry, TransferJob, TransferPrivacyOperation, TransferReview } from "../src/team-transfer-api-types";
 
-test.use({ trace: "off" });
+test.use({ trace: "off", actionTimeout: 30000 });
 test.setTimeout(10 * 60000);
 const proxies: Server[] = [];
 let aControl: string;

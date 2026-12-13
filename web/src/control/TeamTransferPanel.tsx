@@ -178,7 +178,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
     compatibilityAccepted && scopeAccepted && requiredWarnings.every((finding) => warnings.includes(finding.code)) && !busy);
   const selectedJob = jobs.find((job) => job.id === jobID);
 
-  return <section aria-label="Team transfers" className="space-y-6">
+  return <section aria-label="Team transfers" className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
     <SectionHeading title="Team transfers" subtitle="Move a complete team between independently managed hosts. Both control portals stay private." />
     <div className="flex flex-wrap gap-2" aria-label="Transfer views">
       <Button variant={mode === "import" ? "default" : "outline"} onClick={() => setMode("import")}>Import from another host</Button>
@@ -207,7 +207,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
           <Button disabled={busy || !sourceMatches || host.findings.some((finding) => finding.level === "blocked")} onClick={() => pairing && void run((signal) => api.pinTeamTransferSource(pairing.request.id, host.identity, signal), (checked) => { setHost(checked); setPairing({ ...pairing, verified: true, source: checked.identity }); setChoice(""); })}>Verify source identity</Button></>}
       </section>}
       {pairing?.verified && host && !host.findings.some((finding) => finding.level === "blocked") && <section aria-label="Select a team to transfer" className="space-y-3">
-        <FieldRow label="Source team" htmlFor="transfer-team"><select id="transfer-team" value={choice} disabled={busy} onChange={(event) => { invalidateReview(); setChoice(event.target.value); setDestinationName(host.choices.find((item) => item.reference === event.target.value)?.name ?? ""); }}>
+        <FieldRow label="Source team" htmlFor="transfer-team"><select id="transfer-team" className="min-w-0 w-full" value={choice} disabled={busy} onChange={(event) => { invalidateReview(); setChoice(event.target.value); setDestinationName(host.choices.find((item) => item.reference === event.target.value)?.name ?? ""); }}>
           <option value="">Choose a team…</option>{host.choices.map((item) => <option key={item.reference} value={item.reference}>{item.name}</option>)}
         </select></FieldRow>
         {!host.choices.length && <p>A has approved no teams for preview. Ask its operator to authorize the intended team.</p>}
@@ -217,7 +217,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
       {review && <section aria-label="Transfer review" className="space-y-4">
         <TransferScope review={review} />
         <p>Review expires {formatDate(review.expires_at)}.{expired && " This review has expired. Check compatibility again."}</p>
-        {review.status !== "blocked" && <fieldset disabled={busy || expired} className="space-y-3">
+        {review.status !== "blocked" && <fieldset disabled={busy || expired} className="min-w-0 space-y-3">
           <legend>Accept this review</legend>
           <CheckField checked={compatibilityAccepted} onChange={setCompatibilityAccepted}>I accept the displayed compatibility result.</CheckField>
           {requiredWarnings.map((finding) => <CheckField key={finding.code} checked={warnings.includes(finding.code)} onChange={(checked) => setWarnings((current) => checked ? [...current, finding.code] : current.filter((code) => code !== finding.code))}>I acknowledge: {finding.message}</CheckField>)}
@@ -231,7 +231,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
       <p>Use this host as A. Authorize only preview here. B's administrators will become custodians if you later approve the move. This action does not pause a team.</p>
       <FieldRow label="Public pairing request from B" htmlFor="transfer-pasted-pairing"><Textarea id="transfer-pasted-pairing" value={pairingText} maxLength={16384} onChange={(event) => { setPairingText(event.target.value); setDestinationMatches(false); setCustodyAccepted(false); setApprovedTeams([]); setAllowed(null); }} /></FieldRow>
       {pasted && <><p>Expected source: {String(pasted.source_base)}</p><p>B fingerprint: <code className="break-all">{String(pasted.destination?.fingerprint ?? "")}</code></p><p>Expires {formatDate(pasted.expires_at)}</p></>}
-      <fieldset disabled={busy}><legend>Teams B may preview</legend>{teams.map((team) => <CheckField key={team.id} checked={approvedTeams.includes(team.id)} onChange={(checked) => setApprovedTeams((current) => checked ? [...current, team.id] : current.filter((id) => id !== team.id))}>{team.name}</CheckField>)}</fieldset>
+      <fieldset disabled={busy} className="min-w-0"><legend>Teams B may preview</legend>{teams.map((team) => <CheckField key={team.id} checked={approvedTeams.includes(team.id)} onChange={(checked) => setApprovedTeams((current) => checked ? [...current, team.id] : current.filter((id) => id !== team.id))}>{team.name}</CheckField>)}</fieldset>
       <CheckField checked={destinationMatches} onChange={setDestinationMatches}>I compared B's fingerprint with B's authenticated control portal.</CheckField>
       <CheckField checked={custodyAccepted} onChange={setCustodyAccepted}>I understand that B's administrators will receive the complete selected team, including private data, only after further approvals.</CheckField>
       <Button disabled={busy || !pasted || now >= Date.parse(pasted.expires_at) || !destinationMatches || !custodyAccepted || Boolean(allowed)} onClick={() => pasted && void run((signal) => api.allowTeamTransferPreview(pasted, approvedTeams, signal), setAllowed)}>Authorize preview only</Button>
@@ -245,7 +245,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
         <span>Page {jobOffset / transferPageSize + 1}</span>
         <Button variant="outline" disabled={busy || !moreJobs || jobOffset >= 500000} onClick={() => changeJobPage(jobOffset + transferPageSize)}>Next transfers</Button>
       </nav>}
-      <FieldRow label="Transfer" htmlFor="transfer-job"><select id="transfer-job" value={jobID} disabled={busy} onChange={(event) => { setJobID(event.target.value); setError(""); setMessage(""); }}><option value="">Choose a transfer…</option>{jobs.map((job) => <option value={job.id} key={job.id}>{job.review.inventory.team_name} → {job.review.destination_name} ({job.direction})</option>)}</select></FieldRow>
+      <FieldRow label="Transfer" htmlFor="transfer-job"><select id="transfer-job" className="min-w-0 w-full" value={jobID} disabled={busy} onChange={(event) => { setJobID(event.target.value); setError(""); setMessage(""); }}><option value="">Choose a transfer…</option>{jobs.map((job) => <option value={job.id} key={job.id}>{job.review.inventory.team_name} → {job.review.destination_name} ({job.direction})</option>)}</select></FieldRow>
       {!jobPage && !statusError && <p>Loading transfers…</p>}
       {jobPage && !jobs.length && !statusError && <p>{jobOffset ? "No transfers on this page." : "No confirmed transfers."}</p>}
       {selectedJob && <section aria-label="Transfer progress" className="space-y-4">
@@ -412,7 +412,7 @@ function TransferPrivacy({ api, job, busy, run }: TransferDetailsProps) {
     </nav>}
     {operations && operations.length > 0 && <>
       <FieldRow label="Privacy operation" htmlFor="transfer-privacy">
-        <select id="transfer-privacy" disabled={busy} value={selected} onChange={(event) => { setSelected(event.target.value); setReviewVersion(null); }}>
+        <select id="transfer-privacy" className="min-w-0 w-full" disabled={busy} value={selected} onChange={(event) => { setSelected(event.target.value); setReviewVersion(null); }}>
           <option value="">Choose a privacy operation…</option>
           {operations.map((item) => <option key={item.id} value={item.id}>
             {item.kind === "staging_disposal" ? "Staging disposal" : "Private erasure"} · {item.phase.replaceAll("_", " ")} · {item.id}
