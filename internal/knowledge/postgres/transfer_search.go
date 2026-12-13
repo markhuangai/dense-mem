@@ -56,7 +56,7 @@ func (r *Store) PublishTransferSearchTx(ctx context.Context, tx *gorm.DB, contra
 		return ErrSearchStaleVersion
 	}
 	document := knowledge.SearchDocumentEmbedding{TeamID: item.TeamID, OwnerProfileID: item.OwnerID, SpaceID: item.SpaceID, SpaceGeneration: item.Generation, SourceKind: "evidence", SourceID: item.SourceID, SourceVersion: item.SourceVersion, ProjectionFormat: storage.EvidenceSearchProjectionFormat, EmbeddingContractID: contract.EmbeddingContractID, EmbeddingDimensions: contract.EmbeddingDimensions, SearchDocumentID: item.SearchDocumentID, DocumentText: item.Text, DocumentHash: item.Hash, Embedding: vector}
-	completed, err := completeMissingCanonicalSearchDocument(ctx, tx, &contract, document)
+	completed, err := completeCanonicalSearchDocument(ctx, tx, &contract, document, true)
 	if err != nil {
 		return err
 	}

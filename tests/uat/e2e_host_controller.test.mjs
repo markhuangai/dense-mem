@@ -2029,6 +2029,9 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
     assert.ok(selections[0].split("|").length >= 3);
     assert.ok(selections[1].split("|").length >= 4);
     assert.equal(selections[1].split("|")[2], "access,privacy");
+    const coalescingWork = selections[0].split("|").slice(2).join(",").split(",");
+    assert.ok(!coalescingWork.includes("migration") || !coalescingWork.includes("operations"),
+      "the measured coalescing stages leave insufficient time for both migration and operations before the shared deadline");
   }
   assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
   const inventory = [];

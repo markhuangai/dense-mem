@@ -372,12 +372,14 @@ test("IP ban list and clear reset flow", async ({ page }, testInfo) => {
 	else await expect(page.getByRole("dialog")).toBeVisible();
 	await expectPageContained(page);
 	const close = page.getByRole("button", { name: "Close details panel" });
-	if (await close.isVisible()) {
+	if (testInfo.project.name === "mobile") {
 	  await expect.poll(() => page.locator(".contextual-sheet").evaluate((element) => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth + 1; })).toBe(true);
 	}
 	await expect.poll(() => page.locator(".security-request-details dt").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth + 1))).toBe(true);
 	await page.screenshot({ path: testInfo.outputPath("ip-ban-request.png"), fullPage: testInfo.project.name === "chromium" });
-	if (await close.isVisible()) { await close.click(); await expect(page.locator(".contextual-sheet")).toBeHidden(); }
+	if (testInfo.project.name === "mobile") await close.click();
+	await expect(page.locator(".contextual-sheet")).toBeHidden();
+	if (testInfo.project.name === "chromium") await expect(page.locator(".security-table .log-raw-row")).toBeVisible();
 	await page.evaluate(() => window.scrollTo(0, 0));
 	await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
 	await expectNoShellOverlap(page);

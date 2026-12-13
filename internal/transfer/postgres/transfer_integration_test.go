@@ -65,6 +65,7 @@ type transferFixtureProvider struct {
 	model      string
 	dimensions int
 	endpoint   string
+	axis       int
 }
 
 func (p *transferFixtureProvider) EmbedBatch(_ context.Context, texts []string) ([][]float32, string, error) {
@@ -72,7 +73,7 @@ func (p *transferFixtureProvider) EmbedBatch(_ context.Context, texts []string) 
 	result := make([][]float32, len(texts))
 	for index := range result {
 		result[index] = make([]float32, p.dimensions)
-		result[index][0] = 1
+		result[index][p.axis] = 1
 	}
 	return result, p.model, nil
 }

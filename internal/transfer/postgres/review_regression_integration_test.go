@@ -24,6 +24,7 @@ import (
 	httptransport "github.com/markhuangai/dense-mem/internal/http"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
@@ -257,6 +258,7 @@ func TestTeamTransferPostReleaseFirstRebuildReview(t *testing.T) {
 	waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
 	stop()
 	b.Provider.endpoint = "https://replacement.transfer.test"
+	b.Provider.axis = 2
 	released, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
 	stop = startTransferWorker(t, b.Service)
@@ -285,6 +287,17 @@ func TestTeamTransferPostReleaseFirstRebuildReview(t *testing.T) {
 	require.Equal(t, prepared.PreparedReceipt, completed.PreparedReceipt)
 	waitTransferPhase(t, a, job.ID, transfer.Completed)
 	assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+	configuration, err := b.Config(ctx)
+	require.NoError(t, err)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		var vector string
+		if err := tx.Raw(`SELECT embedding::text FROM search_documents WHERE team_id=? AND source_kind='evidence'
+			AND source_id=?::uuid AND embedding_contract_id=?`, team, evidence, configuration.ActiveContract.EmbeddingContractID).Row().Scan(&vector); err != nil {
+			return err
+		}
+		require.Equal(t, "[0,0,1]", vector)
+		return nil
+	}))
 }
 
 func TestTeamTransferReleasedStorageContentionRecovery(t *testing.T) {
@@ -434,7 +447,19 @@ func TestTeamTransferPrivacyDiscoverySharesPeerBudget(t *testing.T) {
 	secondEvidence := a.remember(t, secondKey, domain.MemorySpacePrivate, "Discover another team's source-side privacy request without erasing it.")
 	secondJob := publishPrivacyMove(t, a, b, secondTeam)
 	firstID, _ := b.request(t, firstJob, firstKey.MemorySpaceID)
-	secondID, _ := a.request(t, secondJob, secondKey.MemorySpaceID)
+	runPrivacyWorker(t, a.Service)
+	var secondID uuid.UUID
+	require.Eventually(t, func() bool {
+		operations, err := a.Service.ListPrivacy(ctx, a.Actor, secondJob, 100, 0)
+		require.NoError(t, err)
+		for _, operation := range operations {
+			if operation.Kind == privacycontract.TransferStagingDisposal {
+				secondID = operation.ID
+				return true
+			}
+		}
+		return false
+	}, time.Minute, 100*time.Millisecond)
 	due := func() {
 		require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 			return tx.Exec(`UPDATE team_transfer_privacy_peer_polls SET next_attempt_at=LEAST(next_attempt_at,clock_timestamp()-interval '1 second')
@@ -483,7 +508,6 @@ func TestTeamTransferPrivacyDiscoverySharesPeerBudget(t *testing.T) {
 		service := transfer.NewService(b.Store, peer, b.Authority, nil, logger)
 		return runPrivacyWorker(t, service)
 	}
-	runPrivacyWorker(t, a.Service)
 	stopFirst, stopSecond := start(), start()
 	require.Eventually(t, func() bool {
 		due()

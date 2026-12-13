@@ -18,6 +18,7 @@ import (
 	"github.com/lib/pq"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
@@ -488,9 +489,13 @@ func assertTransferSearch(t *testing.T, f *transferDatabaseFixture, key *domain.
 		}
 	}
 	require.ElementsMatch(t, []string{private, shared}, ids)
-	evidenceVector, topicVector := "[1,0,0]", "[0,1,0]"
+	vector := make([]float32, contract.EmbeddingDimensions)
+	vector[f.Provider.axis] = 1
+	evidenceVector, err := storage.VectorLiteral(vector)
+	require.NoError(t, err)
+	topicVector := "[0,1,0]"
 	if rebuilt {
-		evidenceVector, topicVector = "[1,0,0,0]", "[1,0,0,0]"
+		topicVector = evidenceVector
 	}
 	require.NoError(t, f.RLS.WithTeamReadOnlyRepeatableTx(ctx, f.App, team, func(tx *gorm.DB) error {
 		documents, err := f.Knowledge.TransferSearchPlanTx(ctx, tx, team, *contract)
@@ -502,6 +507,9 @@ func assertTransferSearch(t *testing.T, f *transferDatabaseFixture, key *domain.
 			require.True(t, document.Current)
 			require.Equal(t, document.SourceID == private, document.Private)
 		}
+		stale := documents[0]
+		stale.SourceVersion++
+		require.ErrorIs(t, f.Knowledge.PublishTransferSearchTx(ctx, tx, *contract, stale, vector), knowledge.ErrSearchStaleVersion)
 		definitions, err := topics.NewStore(f.App, f.RLS).TransferSearchPlanTx(ctx, tx, team, *contract)
 		if err != nil {
 			return err
@@ -546,6 +554,7 @@ func TestTeamTransferActivatedEvidenceAndTopicVectors(t *testing.T) {
 			b := newTransferDatabaseWithSearch(t, model, dimensions)
 			if mode == "endpoint" {
 				b.Provider.endpoint = "https://replacement-embeddings.transfer.test"
+				b.Provider.axis = 2
 			}
 			if rebuild {
 				_, err := b.Settings.UpdateTelemetryPricingSettings(ctx, map[string]string{

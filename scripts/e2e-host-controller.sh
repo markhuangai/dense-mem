@@ -516,11 +516,11 @@ const directory = process.argv[2];
 const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
-// Runtime estimates from runs 43576725917, 46293647611, 46297717173, 49126712182, and 49148195132 include fresh fixtures;
+// Runtime estimates from runs 43576725917, 46293647611, 46297717173, 49126712182, 49148195132 and 49161515532 include fresh fixtures;
 // shared capability budgets round up measured cohort means, while package costs include compilation and batch startup.
 const secondsPerCase = {
   access: 7, audit: 5, conflict: 7, dream: 5, evaluation: 78, http: 4, "index-retirement": 4,
-  knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 7,
+  knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 10,
   postgres: 7, privacy: 10, recall: 9, remember: 10, repository: 6, search: 9,
   server: 36, "session-ingest": 12, settings: 9, trace: 6, transfer: 30,
 };
@@ -641,8 +641,8 @@ if (shardCount >= 6) {
   const reservedGroups = groups.splice(0, caseSelections.length);
   if (shardCount === 7) {
     measurementGroups = reservedGroups.slice(0, 2);
-    // Run 49148195132 measured these fixed stages at 13 and 15 minutes, including their existing discovery work.
-    for (const [index, group] of measurementGroups.entries()) group.load = [13 * 60, 15 * 60][index];
+    // Run 49161515532 measured coalescing and overflow at 16 minutes before additional work; reserve 17 including startup margin.
+    for (const [index, group] of measurementGroups.entries()) group.load = [17 * 60, 15 * 60][index];
   }
 }
 if (isolateTopics) {

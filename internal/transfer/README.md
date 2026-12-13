@@ -69,6 +69,8 @@ Different vectors can change retrieval scores and ranking. Declining starts no
 provider calls. Cancellation cannot recall disclosed text or reverse charges
 already incurred. Existing accepted vectors remain usable after a credential-only rotation;
 future provider requests require fresh approval for the changed deployment.
+An approved transfer rebuild can replace a matching current vector within the
+publication transaction; ordinary reconciliation still preserves current vectors.
 
 Preparation tests actual canonical constraints within a savepoint and rolls
 back those rows. Publication holds the destination fence and mapped foreign
