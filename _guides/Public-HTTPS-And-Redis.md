@@ -83,6 +83,7 @@ IP rather than a changing pod or proxy address.
 | `/mcp`, `/mcp/c/{alias}` | only intentionally over HTTPS |
 | `/.well-known/oauth-protected-resource*`, `/.well-known/oauth-authorization-server*`, `/oauth/*` | when MCP OAuth discovery or built-in sign-in is used |
 | `/scim/*` | only for a configured directory connector |
+| `POST /instance-transfer/v1` | only for an operator-authorized transfer on a deployment containing the feature |
 | `/ui` and its first-party browser handlers | only for authenticated users when intended |
 | `/health` | according to ingress/orchestrator policy |
 | `/ready` | usually internal load-balancer probe |
@@ -90,8 +91,16 @@ IP rather than a changing pod or proxy address.
 | `/metrics` | no |
 | PostgreSQL/Redis | no |
 
-Ingress allowlists should expose only the selected MCP, user-portal, and probe
+Ingress allowlists should expose only the selected MCP, user-portal, transfer and probe
 surfaces. Publish both the resources below the configured public base and their advertised well-known discovery URLs at the origin. During upgrade, remove the retired team-ID MCP path from ingress after clients move. Keep the control listener private. [Public URL upgrade procedure]({{ '/Configuration/#base-path-upgrade-check' | relative_url }})
+
+## Team Transfer Ingress
+
+On releases containing team transfer, B connects directly to A's regular HTTPS listener. Forward only `POST /instance-transfer/v1` under the source base reviewed in both portals. For an external base such as `https://memory.example.com/lab`, forward `/lab/instance-transfer/v1` to `/instance-transfer/v1` on A. Keep the control listener private. B needs no inbound transfer route or callback.
+
+The source must use a DNS hostname, trusted HTTPS and port 443. B validates resolved addresses on every connection and rejects private, loopback, link-local and other special ranges. A redirect, interactive gateway challenge, invalid certificate or missing ingress rule blocks preflight. Portal access alone does not prove B can reach the transfer route.
+
+Retain the application body limit and allow bounded responses and request deadlines. Configure edge logs to omit request and response bodies, and overwrite forwarded client-address headers. The application authenticates pinned peers and encrypts the recipient payload independently of ingress TLS. Existing MCP, control, OAuth, cookie, API-key and SCIM credentials do not authorize the transfer route. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) covers pairing and confirmation.
 
 ## Redis Decision
 

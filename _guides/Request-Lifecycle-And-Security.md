@@ -16,6 +16,7 @@ Authentication fixes an immutable team, identity, membership, permanent owner al
 | MCP on the main listener | API-key or configured OAuth bearer; intentional public HTTPS. |
 | User portal | Direct API-key bearer, optional API-key portal session, or configured SSO browser session. |
 | Control listener | Separate control token/administrative SSO; private or dedicated administrative ingress. |
+| Team transfer on the main listener | Pinned peer proof for a locally authorized transfer, with recipient encryption and phase-specific authority. Requires a deployment containing the feature. |
 | Metrics | Private authenticated scrape endpoint. |
 | Health/readiness | Bounded probes under deployment ingress policy. |
 
@@ -214,6 +215,14 @@ A progress update does not extend a request deadline or prove a commit.
 A disconnect can lose receipt delivery after a commit under either protocol. Follow [unchanged-request recovery]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
 Envelope-token decoding preserves large integer values exactly. The token stays outside the tool arguments and canonical request hash. Eligibility logs omit its value before admission; stage-delivery diagnostics use the existing credential protector.
+
+## Team Transfer Authority
+
+The operator authenticates independently on each private Control Portal. Transfer decisions require a current cookie session and CSRF protection. The dedicated peer route accepts only the registered peer's bounded signed messages. Each approval binds its purpose, source and destination, selected team and current scope. Preview authority permits summaries only. A current, explicitly confirmed review is required before job creation, and A separately approves the pause and final handoff.
+
+Local session references, control-token verification tags and private signing keys stay on their host. Transfer payloads, encrypted credential verifiers, proofs and pairing requests stay outside operator logs and public diagnostic exports. Server checkpoints and authenticated receipts govern resume and handoff. Browser progress cannot change authority.
+
+Retained source, staging and supporting copies remain subject to the original writer's privacy lineage. [Transfer recovery and privacy]({{ '/Operations-Runbook/#privacy-after-transfer' | relative_url }}) describes the operator dependency on both installations.
 
 ## Private Erasure Boundary
 
