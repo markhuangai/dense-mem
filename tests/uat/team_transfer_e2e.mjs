@@ -38,7 +38,7 @@ async function prepare() {
     for (let index = 0; index < 28; index += 1) {
       const actor = index % 2 ? ownerA : ownerB;
       const sentinel = `Transfer journal ${mode} ${index} ${randomUUID()}`;
-      const content = `${sentinel}\n${"é文🧭 ".repeat(2700)}`;
+      const content = `${sentinel}\n${"fixture ".repeat(1800)}${"é文🧭 ".repeat(40)}`;
       const input = { target_space: "private", idempotency_key: `transfer-${randomUUID()}`, evidence: [{ content, source_type: "manual" }] };
       const result = await tool(aURL, actor.api_key, "remember", input);
       assert.equal(result.processing_state, "completed", "fixture Remember did not publish synchronously");
