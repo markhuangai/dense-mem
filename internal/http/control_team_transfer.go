@@ -218,7 +218,13 @@ type transferRebuildSummary struct {
 
 func publicTransferPairing(pairing transfer.Pairing) transferPairingSummary {
 	return transferPairingSummary{Request: pairing.Request, Source: pairing.Source, Direction: pairing.Direction,
-		Choices: pairing.Choices, Verified: pairing.Verified, Revoked: pairing.Revoked, ExpiresAt: pairing.ExpiresAt}
+		Choices: append([]transfer.Choice{}, pairing.Choices...), Verified: pairing.Verified, Revoked: pairing.Revoked, ExpiresAt: pairing.ExpiresAt}
+}
+
+func publicTransferHost(check transfer.HostCheck) transfer.HostCheck {
+	check.Choices = append([]transfer.Choice{}, check.Choices...)
+	check.Findings = append([]transfer.Finding{}, check.Findings...)
+	return check
 }
 
 func publicTransferReview(review transfer.Review) transferReviewSummary {
@@ -461,7 +467,7 @@ func (h *controlTeamTransferHandler) checkHost(c *echo.Context) error {
 	if err != nil {
 		return transferHTTPError(err)
 	}
-	return response.SuccessOK(c, check)
+	return response.SuccessOK(c, publicTransferHost(*check))
 }
 
 func (h *controlTeamTransferHandler) pinSource(c *echo.Context) error {
@@ -470,7 +476,7 @@ func (h *controlTeamTransferHandler) pinSource(c *echo.Context) error {
 	if err != nil {
 		return transferHTTPError(err)
 	}
-	return response.SuccessOK(c, check)
+	return response.SuccessOK(c, publicTransferHost(*check))
 }
 
 func (h *controlTeamTransferHandler) preview(c *echo.Context) error {

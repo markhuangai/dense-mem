@@ -280,6 +280,30 @@ func TestTeamTransferAdmissionCoversEarlyBanAndUnavailableLimiterOnlyOnTransferR
 	logs.requireProtected(t, "canary")
 }
 
+func TestControlTeamTransferEmptyPreviewCollectionsSerializeAsArrays(t *testing.T) {
+	identity, err := transfer.GenerateIdentity()
+	require.NoError(t, err)
+	choice := transfer.Choice{Reference: "opaque-choice", Name: "Approved team"}
+	for _, choices := range [][]transfer.Choice{nil, {}, {choice}} {
+		for _, summary := range []any{
+			publicTransferPairing(transfer.Pairing{Request: transfer.PairingRequest{Destination: identity.Public}, Choices: choices}),
+			publicTransferHost(transfer.HostCheck{Identity: identity.Public, Choices: choices}),
+		} {
+			encoded, err := json.Marshal(summary)
+			require.NoError(t, err)
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(encoded, &body))
+			require.NotEqual(t, "null", string(body["choices"]))
+			var decoded []transfer.Choice
+			require.NoError(t, json.Unmarshal(body["choices"], &decoded))
+			require.Equal(t, append([]transfer.Choice{}, choices...), decoded)
+			if findings, ok := body["findings"]; ok {
+				require.JSONEq(t, "[]", string(findings))
+			}
+		}
+	}
+}
+
 func TestControlTeamTransferPublicProjectionOmitsPayloadAndPrivateAuthority(t *testing.T) {
 	source, err := transfer.GenerateIdentity()
 	require.NoError(t, err)

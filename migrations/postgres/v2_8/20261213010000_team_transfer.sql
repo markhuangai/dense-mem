@@ -675,5 +675,5 @@ END $guards$;
 
 -- +goose Down
 -- +goose StatementBegin
-DO $$ BEGIN RAISE EXCEPTION 'team transfer state and copy lineage require forward recovery'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'team transfer requires forward recovery for state and copy lineage'; END $$;
 -- +goose StatementEnd
