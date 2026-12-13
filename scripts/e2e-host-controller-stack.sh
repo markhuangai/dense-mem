@@ -368,6 +368,10 @@ if (fixtureEmbeddingProvider) {
 if (has("oauth") || has("oauth_compatibility")) {
   serverEnvironment.set("SSL_CERT_FILE", "/e2e/oauth-files/ca.pem");
   serverEnvironment.set("DENSE_MEM_E2E_SSO_CLIENT_SECRET", oauthToken);
+  const nativeServiceSecret = require("node:crypto").createHash("sha256").update(`native-service:${oauthToken}`).digest("hex");
+  serverEnvironment.set("DENSE_MEM_ZITADEL_E2E_ISSUER", "https://oauth-provider-mock:9444");
+  serverEnvironment.set("DENSE_MEM_ZITADEL_E2E_CLIENT_ID", "native-service");
+  serverEnvironment.set("DENSE_MEM_ZITADEL_E2E_CLIENT_SECRET", nativeServiceSecret);
   serverVolumes.push("oauth-provider-files:/e2e/oauth-files:ro");
   helperServices.push(["oauth-provider-mock", [
     "    command: [\"sh\", \"-c\", \"sleep infinity\"]",
@@ -376,6 +380,7 @@ if (has("oauth") || has("oauth_compatibility")) {
     "      DENSE_MEM_OAUTH_KEY: /e2e/server.key",
     "      DENSE_MEM_OAUTH_ISSUER_BASE: https://oauth-provider-mock:9444",
     `      DENSE_MEM_OAUTH_FIXTURE_TOKEN: ${JSON.stringify(oauthToken)}`,
+    `      DENSE_MEM_NATIVE_SERVICE_SECRET: ${JSON.stringify(nativeServiceSecret)}`,
   ]]);
 }
 if (has("oauth_compatibility")) {

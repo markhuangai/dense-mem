@@ -175,6 +175,11 @@ func (r *directoryIdentityRepository) UpdateDirectoryConnector(ctx context.Conte
 func (r *directoryIdentityRepository) SetDirectoryConnectorStatus(ctx context.Context, id uuid.UUID, status domain.DirectoryConnectorStatus, activatedAt *time.Time) error {
 	now := time.Now().UTC()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		var providerID uuid.UUID
+		if err := tx.Raw(`SELECT provider.id FROM sso_providers provider JOIN sso_directory_connectors connector ON connector.provider_id=provider.id WHERE connector.id=$1 FOR NO KEY UPDATE OF provider`, id).Row().Scan(&providerID); err != nil {
+			return err
+		}
+
 		connector, err := getDirectoryConnectorTx(tx, id, true)
 		if err != nil {
 			return err

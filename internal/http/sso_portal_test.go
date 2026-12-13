@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	nethttp "net/http"
@@ -1031,4 +1032,61 @@ func copyHTTPSSOProviders(providers []*domain.SSOProvider) []*domain.SSOProvider
 		items = append(items, &copy)
 	}
 	return items
+}
+
+func (r *httpSSORepoStub) StartEntitlementCheck(_ context.Context, check domain.SSOEntitlementCheck) (domain.SSOEntitlementCheck, error) {
+	check.Order = 1
+	if r.cache != nil {
+		check.Order = r.cache.Check.Order + 1
+	}
+	return check, nil
+}
+func (r *httpSSORepoStub) UpdateProviderSettings(ctx context.Context, p *domain.SSOProvider, protected, lookup bool) error {
+	if protected {
+		return r.UpdateProviderPreservingProtectedResource(ctx, p)
+	}
+	return r.UpdateProvider(ctx, p)
+}
+
+func TestControlSSOLookupValidationOmissionResetAndPublicDiscovery(t *testing.T) {
+	t.Setenv("DENSE_MEM_ZITADEL_TEST_CLIENT_SECRET", "")
+	now := time.Now().UTC()
+	repo := &httpSSORepoStub{providers: map[uuid.UUID]*domain.SSOProvider{}, now: now}
+	server := controlPortalSSOServer(t, repo, now)
+	input := map[string]any{"name": "ZITADEL", "kind": "generic_oidc", "issuer_url": "https://identity.example.test", "identity_claim": "sub", "client_id": "browser", "enabled": true, "entitlement_lookup": map[string]any{"mode": "zitadel_project_roles", "project_id": "project", "organization_id": "org", "credential_alias": "TEST"}}
+	encode := func() string { body, err := json.Marshal(input); require.NoError(t, err); return string(body) }
+	response := serveControlSSO(server, nethttp.MethodPost, "/control/api/sso/providers", encode())
+	require.Equal(t, 201, response.Code)
+	var created struct{ Data controlSSOProviderResponse }
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &created))
+	id := created.Data.ID
+	require.Equal(t, "TEST", created.Data.EntitlementLookup.CredentialAlias)
+	delete(input, "entitlement_lookup")
+	input["name"] = "renamed"
+	response = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+id.String(), encode())
+	require.Equal(t, 200, response.Code)
+	require.NotNil(t, repo.providers[id].EntitlementLookup)
+	portal := &userPortalHandler{sso: accessservice.NewSSOService(repo, accessservice.SSOConfig{PublicBaseURL: "https://portal.example.test"})}
+	ctx, public := userSSOContext(nethttp.MethodGet, "/ui/api/sso/providers", "", "")
+	require.NoError(t, portal.ssoProviders(ctx))
+	require.Contains(t, public.Body.String(), id.String())
+	require.NotContains(t, public.Body.String(), "entitlement_lookup")
+	require.NotContains(t, public.Body.String(), "credential_alias")
+	require.NotContains(t, public.Body.String(), "project_id")
+	input["entitlement_lookup"] = nil
+	response = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+id.String(), encode())
+	require.Equal(t, 200, response.Code)
+	require.Nil(t, repo.providers[id].EntitlementLookup)
+	for _, lookup := range []map[string]any{{"mode": "", "project_id": "stray"}, {"mode": "unknown"}, {"mode": "zitadel_project_roles", "project_id": "project"}, {"mode": "zitadel_project_roles", "project_id": "project", "organization_id": "org", "credential_alias": "TEST", "extra": "unexpected"}} {
+		input["entitlement_lookup"] = lookup
+		response = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+id.String(), encode())
+		require.Equal(t, 422, response.Code)
+	}
+	input["entitlement_lookup"] = map[string]any{}
+	response = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+id.String(), encode())
+	require.Equal(t, 200, response.Code)
+	require.Nil(t, repo.providers[id].EntitlementLookup)
+	input["client_secret_env"] = "DENSE_MEM_ZITADEL_TEST_CLIENT_SECRET"
+	response = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+id.String(), encode())
+	require.Equal(t, 422, response.Code)
 }

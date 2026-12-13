@@ -272,6 +272,17 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 	t.Run("personal keys require current entitlement", func(t *testing.T) {
 		a, b := newPrivacyHost(t), newPrivacyHost(t)
 		ctx := t.Context()
+		setCache := func(repo accessservice.SSOStore, cache domain.SSOEntitlementCache) {
+			provider, err := repo.GetProvider(ctx, cache.ProviderID)
+			require.NoError(t, err)
+			require.NotNil(t, provider)
+			check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: cache.Subject, AuthorityRevision: provider.AuthorityRevision})
+			require.NoError(t, err)
+			cache.Check = check
+			cache.CheckedAt = check.StartedAt
+			cache.ExpiresAt = check.StartedAt.Add(time.Hour)
+			require.NoError(t, repo.SetEntitlementCache(ctx, cache))
+		}
 		team, _ := a.team(t, "personal-source")
 		existing, _ := b.team(t, "personal-existing")
 		sourceProvider, sourceIdentity, sourceMapping := a.sso(t, team, "personal-key-owner")
@@ -282,7 +293,7 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 		_, err := sourceOwner.UpsertTeamMembershipForMapping(ctx, *deniedIdentity, *sourceMapping, "Initially entitled owner")
 		require.NoError(t, err)
 		for _, identity := range []*domain.SSOIdentity{sourceIdentity, deniedIdentity} {
-			require.NoError(t, sourceOwner.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: sourceProvider.ID, Subject: identity.Subject, Groups: []string{sourceMapping.GroupID}, Status: "active", CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}))
+			setCache(sourceOwner, domain.SSOEntitlementCache{ProviderID: sourceProvider.ID, Subject: identity.Subject, Groups: []string{sourceMapping.GroupID}, Status: "active", CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 		}
 		personal, raw := transferPersonalCredential(t, a.transferDatabaseFixture, team, sourceIdentity.ID)
 		denied, _ := transferPersonalCredential(t, a.transferDatabaseFixture, team, deniedIdentity.ID)
@@ -294,7 +305,7 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 		credentials := accesspg.NewCredentialRepository(b.App, b.RLS, nil)
 		ssoOwner := accesspg.NewSSORepository(b.App, b.RLS)
 		validator := accessservice.NewSSOService(ssoOwner, accessservice.SSOConfig{})
-		require.NoError(t, ssoOwner.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: destinationIdentity.Subject, Status: "denied", Groups: []string{}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}))
+		setCache(ssoOwner, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: destinationIdentity.Subject, Status: "denied", Groups: []string{}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 		loaded, err := credentials.GetActiveByPrefix(ctx, personal.KeyPrefix)
 		require.NoError(t, err)
 		require.NotNil(t, loaded)
@@ -313,7 +324,7 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 		require.Equal(t, team, incoming.TeamID)
 		_, err = ssoOwner.UpsertTeamMembershipForMapping(ctx, *destinationIdentity, incoming, "Fresh destination entitlement")
 		require.NoError(t, err)
-		require.NoError(t, ssoOwner.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: destinationIdentity.Subject, Status: "active", Groups: []string{sourceMapping.GroupID}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}))
+		setCache(ssoOwner, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: destinationIdentity.Subject, Status: "active", Groups: []string{sourceMapping.GroupID}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 		loaded, err = credentials.GetActiveByPrefix(ctx, personal.KeyPrefix)
 		require.NoError(t, err)
 		require.NotNil(t, loaded)
@@ -333,7 +344,7 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 			return nil
 		}))
 		deniedIdentity.ProviderID = destinationProvider.ID
-		require.NoError(t, ssoOwner.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: deniedIdentity.Subject, Status: "active", Groups: []string{sourceMapping.GroupID}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}))
+		setCache(ssoOwner, domain.SSOEntitlementCache{ProviderID: destinationProvider.ID, Subject: deniedIdentity.Subject, Status: "active", Groups: []string{sourceMapping.GroupID}, CheckedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 		_, err = ssoOwner.UpsertTeamMembershipForMapping(ctx, *deniedIdentity, incoming, "Cannot revive source-denied owner")
 		require.ErrorIs(t, err, accesscontract.ErrImportedMembershipDenied)
 		loadedDenied, err := credentials.GetActiveByPrefix(ctx, denied.KeyPrefix)
@@ -342,5 +353,21 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 		valid, err = validator.ValidateCredential(ctx, loadedDenied)
 		require.ErrorIs(t, err, accessservice.ErrSSOAccessDenied)
 		require.Nil(t, valid)
+		require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+			var allowed bool
+			if err := tx.Raw("SELECT dense_mem_sso_memory_grants(?,?) @> ARRAY['read','write']::text[]", team, destinationIdentity.ID).Row().Scan(&allowed); err != nil {
+				return err
+			}
+			require.True(t, allowed)
+			if err := tx.Exec("UPDATE team_memberships SET transfer_access_denied=true WHERE team_id=? AND actor_identity_id=?", team, destinationIdentity.ID).Error; err != nil {
+				return err
+			}
+			var grants int
+			if err := tx.Raw("SELECT cardinality(dense_mem_sso_memory_grants(?,?))", team, destinationIdentity.ID).Row().Scan(&grants); err != nil {
+				return err
+			}
+			require.Zero(t, grants)
+			return nil
+		}))
 	})
 }

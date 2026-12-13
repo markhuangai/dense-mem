@@ -140,7 +140,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 		return tx.Exec(`INSERT INTO team_memberships(id,actor_identity_id,team_id,maximum_grants)
 			VALUES (?,?,?,ARRAY['read'])`, membership, identity, team).Error
 	}))
-	require.NoError(t, migrator.RunUpTo(ctx, 20261213010000))
+	require.NoError(t, migrator.RunUpTo(ctx, 20261213030000))
 	require.NoError(t, f.RLS.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
 		var preserved int
 		if err := tx.Raw(`SELECT count(*) FROM teams t JOIN team_memberships m ON m.team_id=t.id

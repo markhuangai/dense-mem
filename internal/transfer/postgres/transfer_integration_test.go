@@ -1173,6 +1173,8 @@ func TestTeamTransferNewProvidersAndMappingsStayDisabled(t *testing.T) {
 	team, _ := a.team(t, "new-provider-source")
 	_, _ = b.team(t, "existing-host-team")
 	provider, _, mapping := a.sso(t, team, "new-destination-person")
+	provider.EntitlementLookup = &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "source-project", OrganizationID: "source-organization", CredentialAlias: "sourceonly"}
+	require.NoError(t, accesspg.NewSSORepository(a.App, a.RLS).UpdateProvider(t.Context(), provider))
 	directory := accesspg.NewDirectoryIdentityRepository(a.App, a.RLS)
 	connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorActive, GroupPattern: "^(?P<team>.+?)(?P<role>ManagerPermission)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{"ManagerPermission": {Role: "manager", Scopes: []string{"read", "write"}}}, MaxAutoTeams: 5, CredentialVersion: 1}
 	require.NoError(t, directory.CreateDirectoryConnector(t.Context(), connector))
@@ -1194,7 +1196,7 @@ func TestTeamTransferNewProvidersAndMappingsStayDisabled(t *testing.T) {
 			return err
 		}
 		var enabled, mappingEnabled, managed, unbound bool
-		if err := tx.Raw("SELECT provider.enabled,mapping.enabled,team.directory_managed,provider.client_secret_env='' AND provider.protected_resource_config='{}'::jsonb AND team.directory_connector_id IS NULL AND team.directory_group_id IS NULL FROM sso_providers provider JOIN sso_group_mappings mapping ON mapping.provider_id=provider.id JOIN teams team ON team.id=mapping.team_id WHERE provider.id=? AND team.id=?", provider.ID, team).Row().Scan(&enabled, &mappingEnabled, &managed, &unbound); err != nil {
+		if err := tx.Raw("SELECT provider.enabled,mapping.enabled,team.directory_managed,provider.client_secret_env='' AND provider.protected_resource_config='{}'::jsonb AND provider.entitlement_lookup IS NULL AND team.directory_connector_id IS NULL AND team.directory_group_id IS NULL FROM sso_providers provider JOIN sso_group_mappings mapping ON mapping.provider_id=provider.id JOIN teams team ON team.id=mapping.team_id WHERE provider.id=? AND team.id=?", provider.ID, team).Row().Scan(&enabled, &mappingEnabled, &managed, &unbound); err != nil {
 			return err
 		}
 		require.False(t, enabled)

@@ -15,7 +15,7 @@ const maximumSSOProtectedResourceConfigBytes = 64 * 1024
 func scanSSOProvider(rows *sql.Rows) (*domain.SSOProvider, error) {
 	var provider domain.SSOProvider
 	var kind string
-	var protectedResource []byte
+	var protectedResource, lookup []byte
 	if err := rows.Scan(
 		&provider.ID,
 		&provider.Name,
@@ -34,8 +34,15 @@ func scanSSOProvider(rows *sql.Rows) (*domain.SSOProvider, error) {
 		&provider.RetiredAt,
 		&provider.CreatedAt,
 		&provider.UpdatedAt,
+		&lookup,
+		&provider.AuthorityRevision,
 	); err != nil {
 		return nil, err
+	}
+	if len(lookup) > 0 {
+		if err := jsonstrict.Decode(bytes.NewReader(lookup), &provider.EntitlementLookup, 4096); err != nil {
+			return nil, err
+		}
 	}
 	provider.Kind = domain.SSOProviderKind(kind)
 	if err := jsonstrict.Decode(bytes.NewReader(protectedResource), &provider.ProtectedResource, maximumSSOProtectedResourceConfigBytes); err != nil {
@@ -96,9 +103,15 @@ func scanSSOEntitlementCache(rows *sql.Rows) (*domain.SSOEntitlementCache, error
 		&cache.CheckedAt,
 		&cache.ExpiresAt,
 		&cache.Error,
+		&cache.Check.AuthorityRevision,
+		&cache.Check.Order,
 	); err != nil {
 		return nil, err
 	}
+	cache.Check.ProviderID = cache.ProviderID
+	cache.Check.Subject = cache.Subject
+	cache.Check.StartedAt = cache.CheckedAt
+	cache.Check.ExpiresAt = cache.ExpiresAt
 	return &cache, nil
 }
 

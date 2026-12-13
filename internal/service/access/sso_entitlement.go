@@ -2,6 +2,8 @@ package access
 
 import (
 	"context"
+	"errors"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"strings"
 	"time"
 
@@ -10,6 +12,41 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
+
+type ssoEntitlementFailureDecision struct {
+	Check   domain.SSOEntitlementCheck
+	Outcome string
+	Reason  string
+}
+
+func (e *ssoEntitlementFailureDecision) Error() string { return e.Reason }
+func (e *ssoEntitlementFailureDecision) Unwrap() error { return ErrSSOEntitlementRefreshStale }
+func ssoVerificationUnavailable(err error) bool {
+	var decision *ssoEntitlementFailureDecision
+	return errors.As(err, &decision) && decision.Outcome == "unavailable"
+}
+
+func ssoVerificationFailure(provider domain.SSOProvider, subject string, cache *domain.SSOEntitlementCache, outcome, reason string) error {
+	check := domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: subject, AuthorityRevision: provider.AuthorityRevision, InteractiveOnly: !ssoBackgroundGroupRefreshConfigured(provider), Source: ssoProviderEntitlementSource(provider, cache)}
+	if cache != nil {
+		check.Order = cache.Check.Order
+		check.ExpiresAt = cache.ExpiresAt
+		check.StartedAt = cache.CheckedAt
+	}
+	return &ssoEntitlementFailureDecision{Check: check, Outcome: outcome, Reason: reason}
+}
+func ssoProviderEntitlementSource(provider domain.SSOProvider, cache *domain.SSOEntitlementCache) string {
+	if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
+		return provider.EntitlementLookup.Mode
+	}
+	if cache != nil && cache.Error == "source=claims" {
+		return "claims"
+	}
+	if provider.GroupsEndpoint != "" {
+		return "groups_endpoint"
+	}
+	return "claims"
+}
 
 type ssoEntitlementSubject struct {
 	ProviderID uuid.UUID
@@ -43,6 +80,9 @@ func (s *SSOService) ValidateCredential(ctx context.Context, credential *domain.
 		return nil, err
 	}
 	if entitlement != nil {
+		credential.SSOCheck = entitlement.Check
+	}
+	if entitlement != nil && (entitlement.Check == nil || !entitlement.Check.Directory) {
 		credential.Scopes = intersectSSOGrants(credential.Scopes, entitlement.Scopes)
 		credential.Role = restrictedSSORole(credential.Role, entitlement.Role)
 		credential.SSOGroupID = entitlement.GroupID
@@ -59,6 +99,11 @@ func (s *SSOService) ValidateCredential(ctx context.Context, credential *domain.
 		return nil, ErrSSOAccessDenied
 	}
 	credential.EffectiveMemoryGrants = append([]string(nil), credential.Scopes...)
+	if credential.SSOCheck != nil {
+		credential.SSOCheck.IdentityID = *credential.OwnerIdentityID
+		credential.SSOCheck.TeamID = credential.TeamID
+		credential.SSOCheck.Scopes = append([]string(nil), credential.Scopes...)
+	}
 	credential.SSOEntitlementStatus = "active"
 	return credential, nil
 }
@@ -79,12 +124,20 @@ func (s *SSOService) ValidateMembership(ctx context.Context, membership *domain.
 		return nil, err
 	}
 	if entitlement != nil {
+		membership.SSOCheck = entitlement.Check
+	}
+	if entitlement != nil && (entitlement.Check == nil || !entitlement.Check.Directory) {
 		membership.Grants = intersectSSOGrants(membership.Grants, entitlement.Scopes)
 		membership.Role = restrictedSSORole(membership.Role, entitlement.Role)
 		membership.SSOGroupID = entitlement.GroupID
 	}
 	if !hasCredentialScope(membership.Grants, CredentialScopeRead) {
 		return nil, ErrSSOAccessDenied
+	}
+	if membership.SSOCheck != nil {
+		membership.SSOCheck.IdentityID = membership.ActorIdentityID
+		membership.SSOCheck.TeamID = membership.TeamID
+		membership.SSOCheck.Scopes = append([]string(nil), membership.Grants...)
 	}
 	membership.SSOEntitlementStatus = "active"
 	return membership, nil
@@ -115,7 +168,7 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 			s.debugSSOProviderFailure("sso entitlement directory membership missing", ErrSSOAccessDenied, provider, attrs...)
 			return nil, ErrSSOAccessDenied
 		}
-		return nil, nil
+		return &teamEntitlement{Check: &domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: subject.Subject, AuthorityRevision: provider.AuthorityRevision, Directory: true, Source: "directory"}}, nil
 	}
 
 	cache, err := s.repo.GetEntitlementCache(ctx, provider.ID, subject.Subject)
@@ -123,46 +176,88 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 		s.debugSSOProviderFailure("sso entitlement cache lookup failed", err, provider, attrs...)
 		return nil, err
 	}
+	s.traceEntitlementStep(ctx, *provider, subject.Subject, "cache_read")
 	now := s.now()
-	if cache == nil || !cache.ExpiresAt.After(now) {
+	renewable := ssoBackgroundGroupRefreshConfigured(*provider)
+	if cache == nil || !cache.ExpiresAt.After(now) || cache.Check.AuthorityRevision != provider.AuthorityRevision {
+		if !renewable {
+			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "expired", "interactive_evidence_expired")
+		}
+		s.traceEntitlementStep(ctx, *provider, subject.Subject, "lookup_required")
+		previousStatus := "missing"
+		if cache != nil {
+			previousStatus = cache.Status
+		}
 		runtime, err := s.runtimeConfig(ctx)
 		if err != nil {
-			s.debugSSOProviderFailure("sso entitlement runtime config failed", err, provider, attrs...)
 			return nil, err
+		}
+		check, err := s.repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: subject.Subject, AuthorityRevision: provider.AuthorityRevision, StartedAt: now})
+		if err != nil {
+			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", "entitlement_check_unavailable")
 		}
 		providerCtx, cancel := s.providerContext(ctx, runtime)
-		groups, refreshErr := s.resolveGroups(providerCtx, runtime, *provider, subject.Subject, "")
+		groups, lookupErr := s.resolveGroups(providerCtx, runtime, *provider, subject.Subject, "")
 		cancel()
-		if refreshErr != nil {
-			s.debugSSOProviderFailure("sso entitlement group refresh failed", refreshErr, provider, attrs...)
-			if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, subject.Subject, nil, "error", refreshErr.Error()); cacheErr != nil {
-				s.debugSSOProviderFailure("sso entitlement refresh error cache store failed", cacheErr, provider, attrs...)
+		mappingCount := 0
+		var effectiveScopes []string
+		status, reason := "active", "verified"
+		ttl := runtime.EntitlementCacheTTL
+		if lookupErr != nil {
+			var upstream *accesscontract.SSOLookupError
+			if errors.As(lookupErr, &upstream) && upstream.Denied {
+				status = "denied"
+				reason = upstream.Reason
+			} else {
+				status = "error"
+				reason = ssoLookupFailureReason(lookupErr)
+				if ttl > 30*time.Second {
+					ttl = 30 * time.Second
+				}
 			}
-			return nil, ErrSSOEntitlementRefreshStale
+		} else {
+			mappings, err := s.repo.ListMappingsForGroups(ctx, provider.ID, groups)
+			if err != nil {
+				return nil, err
+			}
+			mappingCount = len(mappings)
+			if entitlement, ok := mergedEntitlementForTeam(mappings, subject.TeamID); ok {
+				effectiveScopes = entitlement.Scopes
+			}
+			if len(mappings) == 0 {
+				status = "denied"
+				reason = "mapping_missing"
+			}
 		}
-		cache = &domain.SSOEntitlementCache{
-			ProviderID: provider.ID,
-			Subject:    subject.Subject,
-			Groups:     groups,
-			Status:     "active",
-			CheckedAt:  now,
-			ExpiresAt:  now.Add(runtime.EntitlementCacheTTL),
-		}
-		mappings, err := s.repo.ListMappingsForGroups(ctx, provider.ID, groups)
-		if err != nil {
-			s.debugSSOProviderFailure("sso entitlement mapping lookup failed", err, provider, append(attrs, observability.Int("group_count", len(groups)))...)
-			return nil, err
-		}
-		if len(mappings) == 0 {
-			cache.Status = "denied"
-		}
+		check.ExpiresAt = s.now().Add(ttl)
+		cache = &domain.SSOEntitlementCache{ProviderID: provider.ID, Subject: subject.Subject, Groups: groups, Status: status, CheckedAt: check.StartedAt, ExpiresAt: check.ExpiresAt, Error: reason, Check: check}
 		if err := s.repo.SetEntitlementCache(ctx, *cache); err != nil {
-			s.debugSSOProviderFailure("sso entitlement cache store failed", err, provider, append(attrs, observability.String("cache_status", cache.Status))...)
-			return nil, err
+			reason := "cache_store_unavailable"
+			if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+				reason = "superseded"
+			}
+			s.logEntitlementCheck(ctx, *provider, *cache, reason)
+			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", reason)
 		}
+		s.logEntitlementCheck(ctx, *provider, *cache, reason, observability.String("cache_result", "miss"), observability.String("previous_cache_status", previousStatus), observability.Int("mapping_count", mappingCount), observability.String("selected_team_id", subject.TeamID.String()), observability.LogAttr{Key: "effective_scopes", Value: effectiveScopes})
+		if logger, ok := s.logger.(observability.ContextLogProvider); ok {
+			if status == "error" && previousStatus != "error" {
+				logger.WarnContext(ctx, "sso_entitlement_degraded", append(attrs, observability.String("reason_code", reason), observability.String("next_action", ssoLookupNextAction(reason)))...)
+			}
+			if status == "active" && previousStatus == "error" {
+				logger.InfoContext(ctx, "sso_entitlement_recovered", append(attrs, observability.String("entitlement_source", ssoProviderEntitlementSource(*provider, cache)), observability.String("next_action", "continue"))...)
+			}
+		}
+	} else {
+		s.traceEntitlementStep(ctx, *provider, subject.Subject, "cache_hit")
+	}
+	if cache.Status == "error" {
+		if !renewable {
+			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "expired", "interactive_evidence_expired")
+		}
+		return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", cache.Error)
 	}
 	if cache.Status != "active" {
-		s.debugSSOProviderFailure("sso entitlement cache denied", ErrSSOAccessDenied, provider, append(attrs, observability.String("cache_status", cache.Status))...)
 		return nil, ErrSSOAccessDenied
 	}
 	mappings, err := s.repo.ListMappingsForGroups(ctx, provider.ID, cache.Groups)
@@ -175,6 +270,16 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 		s.debugSSOProviderFailure("sso entitlement team mapping missing", ErrSSOAccessDenied, provider, append(attrs, observability.Int("mapping_count", len(mappings)))...)
 		return nil, ErrSSOAccessDenied
 	}
+	check := cache.Check
+	check.ProviderID = provider.ID
+	check.Subject = subject.Subject
+	check.ExpiresAt = cache.ExpiresAt
+	check.InteractiveOnly = !renewable
+	check.Source = ssoProviderEntitlementSource(*provider, cache)
+	if !check.ExpiresAt.After(s.now()) {
+		return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", "entitlement_check_expired")
+	}
+	entitlement.Check = &check
 	return &entitlement, nil
 }
 
@@ -215,13 +320,15 @@ func (s *SSOService) EntitlementRenewal(ctx context.Context, providerID uuid.UUI
 	if directoryAuthority {
 		return SSOEntitlementRenewal{}, nil
 	}
-	renewal := SSOEntitlementRenewal{InteractiveOnly: s.groupResolver == nil && !ssoBackgroundGroupRefreshConfigured(*provider)}
+	renewal := SSOEntitlementRenewal{InteractiveOnly: !ssoBackgroundGroupRefreshConfigured(*provider)}
 	cache, err := s.repo.GetEntitlementCache(ctx, provider.ID, subject)
 	if err != nil {
 		return SSOEntitlementRenewal{}, err
 	}
 	switch {
 	case cache == nil:
+	case cache.Check.AuthorityRevision != provider.AuthorityRevision:
+		renewal.RefreshFailed = !renewal.InteractiveOnly
 	case cache.Status == "active":
 		renewal.ExpiresAt = cache.ExpiresAt
 	case cache.Status == "error":

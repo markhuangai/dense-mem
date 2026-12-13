@@ -19,6 +19,9 @@ func (s *SSOService) validCurrentSessionTeams(ctx context.Context, session *doma
 			continue
 		}
 		if _, err := s.ValidateMembership(ctx, &team.Membership); err != nil {
+			if ssoVerificationUnavailable(err) {
+				return nil, nil, err
+			}
 			if errors.Is(err, ErrSSOAccessDenied) || errors.Is(err, ErrSSOEntitlementRefreshStale) {
 				continue
 			}
@@ -56,9 +59,10 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 		s.debugSSOFailure("sso current session entitlement cache lookup failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject))
 		return false, err
 	}
-	if cache == nil || cache.Status != "active" || !cache.ExpiresAt.After(s.now()) {
+	if cache == nil || cache.Check.AuthorityRevision != provider.AuthorityRevision || cache.Status != "active" || !cache.ExpiresAt.After(s.now()) {
 		return false, nil
 	}
+	ctx = accesscontract.WithSSOEntitlementCheck(ctx, cache.Check)
 	mappings, err := s.repo.ListMappingsForGroups(ctx, identity.ProviderID, cache.Groups)
 	if err != nil {
 		s.debugSSOFailure("sso current session mapping lookup failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject), observability.Int("group_count", len(cache.Groups)), ssoHashesLogAttr("groups", cache.Groups))

@@ -50,7 +50,7 @@ func (r *sSORepository) listProviders(ctx context.Context, enabledOnly bool, oau
 	providers := make([]*domain.SSOProvider, 0)
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		query := `
-			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at
+			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
 			FROM sso_providers`
 		if enabledOnly {
 			query += ` WHERE enabled = true AND retired_at IS NULL`
@@ -85,7 +85,7 @@ func (r *sSORepository) GetProvider(ctx context.Context, id uuid.UUID) (*domain.
 	var provider *domain.SSOProvider
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		rows, err := tx.Raw(`
-			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at
+			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
 			FROM sso_providers
 			WHERE id = $1
 		`, id).Rows()
@@ -110,6 +110,9 @@ func (r *sSORepository) GetProvider(ctx context.Context, id uuid.UUID) (*domain.
 }
 
 func (r *sSORepository) CreateProvider(ctx context.Context, provider *domain.SSOProvider) error {
+	if err := domain.ValidateSSOEntitlementLookup(*provider); err != nil {
+		return err
+	}
 	if provider.ID == uuid.Nil {
 		provider.ID = uuid.New()
 	}
@@ -131,9 +134,9 @@ func (r *sSORepository) CreateProvider(ctx context.Context, provider *domain.SSO
 			return err
 		}
 		if err := tx.Exec(`
-			INSERT INTO sso_providers (id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, NULL, $15, $15)
-		`, provider.ID, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), provider.Enabled, now).Error; err != nil {
+			INSERT INTO sso_providers (id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, NULL, $15, $15, $16::jsonb)
+		`, provider.ID, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), provider.Enabled, now, mustSSOLookupJSON(provider.EntitlementLookup)).Error; err != nil {
 			return err
 		}
 		return enforceSSOProtectedResourceProfileLimitTx(tx)
@@ -141,6 +144,7 @@ func (r *sSORepository) CreateProvider(ctx context.Context, provider *domain.SSO
 	if err != nil {
 		return fmt.Errorf("failed to create sso provider: %w", oauthProviderWriteError(err))
 	}
+	provider.AuthorityRevision = 1
 	return nil
 }
 
@@ -153,6 +157,10 @@ func (r *sSORepository) UpdateProviderPreservingProtectedResource(ctx context.Co
 }
 
 func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSOProvider, preserveProtectedResource bool) error {
+	return r.UpdateProviderSettings(ctx, provider, preserveProtectedResource, provider.EntitlementLookup == nil)
+}
+
+func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *domain.SSOProvider, preserveProtectedResource, preserveLookup bool) error {
 	now := time.Now().UTC()
 	provider.UpdatedAt = now
 	protectedResource, err := json.Marshal(provider.ProtectedResource)
@@ -164,6 +172,38 @@ func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSO
 		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
 			return err
 		}
+		var before struct {
+			Lookup        []byte
+			Issuer        string
+			IdentityClaim string
+			Revision      int64
+		}
+		if err := tx.Raw(`SELECT entitlement_lookup,issuer_url,identity_claim,authority_revision FROM sso_providers WHERE id=$1 FOR NO KEY UPDATE`, provider.ID).Row().Scan(&before.Lookup, &before.Issuer, &before.IdentityClaim, &before.Revision); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		}
+		var cacheCount int64
+		if err := tx.Raw(`SELECT count(*) FROM sso_entitlement_cache WHERE provider_id=$1`, provider.ID).Row().Scan(&cacheCount); err != nil {
+			return err
+		}
+		var previous *domain.SSOEntitlementLookup
+		if len(before.Lookup) > 0 {
+			if err := json.Unmarshal(before.Lookup, &previous); err != nil {
+				return err
+			}
+		}
+		if preserveLookup {
+			provider.EntitlementLookup = previous
+		}
+		if err := domain.ValidateSSOEntitlementLookup(*provider); err != nil {
+			return err
+		}
+		if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode == "" {
+			provider.EntitlementLookup = nil
+		}
+		trustChanged := previous.Authority() != provider.EntitlementLookup.Authority()
 		res := tx.Exec(`
 			UPDATE sso_providers
 			SET name = $1,
@@ -180,24 +220,47 @@ func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSO
 			    protected_resource_config = CASE WHEN $13 THEN protected_resource_config ELSE $12::jsonb END,
 			    enabled = $14,
 			    retired_at = CASE WHEN $14 THEN NULL ELSE retired_at END,
-			    updated_at = $15
+			    updated_at = $15,
+                entitlement_lookup = $17::jsonb
 			WHERE id = $16
-		`, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), preserveProtectedResource, provider.Enabled, now, provider.ID)
+		`, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), preserveProtectedResource, provider.Enabled, now, provider.ID, mustSSOLookupJSON(provider.EntitlementLookup))
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
 		}
+		if err := tx.Raw(`SELECT authority_revision FROM sso_providers WHERE id=$1`, provider.ID).Row().Scan(&provider.AuthorityRevision); err != nil {
+			return err
+		}
+		if provider.AuthorityRevision != before.Revision {
+			provider.InvalidatedEntitlements = cacheCount
+		}
+		if trustChanged {
+			if err := tx.Exec(`DELETE FROM sso_sessions WHERE provider_id=$1`, provider.ID).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`DELETE FROM sso_oauth_states WHERE provider_id=$1`, provider.ID).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`DELETE FROM oauth_authorization_codes WHERE sso_provider_id=$1 AND used_at IS NULL`, provider.ID).Error; err != nil {
+				return err
+			}
+			newlyRevoked, revokeErr := storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{SSOProviderID: &provider.ID}, domain.OAuthRevokedUnderlyingAuth, now)
+			if revokeErr != nil {
+				return revokeErr
+			}
+			revokedGrants = append(revokedGrants, newlyRevoked...)
+		}
 		if !provider.Enabled {
 			if err := disableDirectoryProvisioningForProviderTx(tx, provider.ID, now); err != nil {
 				return err
 			}
-			var err error
-			revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{SSOProviderID: &provider.ID}, domain.OAuthRevokedSSOProvider, now)
-			if err != nil {
-				return err
+			newlyRevoked, revokeErr := storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{SSOProviderID: &provider.ID}, domain.OAuthRevokedSSOProvider, now)
+			if revokeErr != nil {
+				return revokeErr
 			}
+			revokedGrants = append(revokedGrants, newlyRevoked...)
 		}
 		return enforceSSOProtectedResourceProfileLimitTx(tx)
 	})
@@ -566,6 +629,10 @@ func (r *sSORepository) UpsertTeamMembershipForMapping(ctx context.Context, iden
 	now := time.Now().UTC()
 	var result *domain.Membership
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := guardSSOCheckTx(ctx, tx); err != nil {
+			return err
+		}
+
 		if err := setActiveSSOTeamMutationScope(ctx, tx, mapping.TeamID.String()); err != nil {
 			return err
 		}
@@ -789,7 +856,7 @@ func (r *sSORepository) GetEntitlementCache(ctx context.Context, providerID uuid
 	var cache *domain.SSOEntitlementCache
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		rows, err := tx.Raw(`
-			SELECT provider_id, subject, groups, status, checked_at, expires_at, error
+			SELECT provider_id, subject, groups, status, checked_at, expires_at, error, authority_revision, check_order
 			FROM sso_entitlement_cache
 			WHERE provider_id = $1 AND subject = $2
 		`, providerID, subject).Rows()
@@ -813,21 +880,105 @@ func (r *sSORepository) GetEntitlementCache(ctx context.Context, providerID uuid
 	return cache, nil
 }
 
-func (r *sSORepository) SetEntitlementCache(ctx context.Context, cache domain.SSOEntitlementCache) error {
+func (r *sSORepository) StartEntitlementCheck(ctx context.Context, check domain.SSOEntitlementCheck) (domain.SSOEntitlementCheck, error) {
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		return tx.Exec(`
-			INSERT INTO sso_entitlement_cache (provider_id, subject, groups, status, checked_at, expires_at, error)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (provider_id, subject) DO UPDATE
-			SET groups = EXCLUDED.groups,
-			    status = EXCLUDED.status,
-			    checked_at = EXCLUDED.checked_at,
-			    expires_at = EXCLUDED.expires_at,
-			    error = EXCLUDED.error
-		`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Status, cache.CheckedAt, cache.ExpiresAt, cache.Error).Error
+		return tx.Raw(`SELECT nextval('sso_entitlement_check_order'),clock_timestamp() FROM sso_providers WHERE id=$1 AND authority_revision=$2 AND enabled AND retired_at IS NULL`, check.ProviderID, check.AuthorityRevision).Row().Scan(&check.Order, &check.StartedAt)
 	})
 	if err != nil {
-		return fmt.Errorf("failed to set sso entitlement cache: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return check, accesscontract.ErrSSOEntitlementSuperseded
+		}
+		return check, fmt.Errorf("start entitlement check: %w", err)
+	}
+	return check, nil
+}
+
+func (r *sSORepository) SetEntitlementCache(ctx context.Context, cache domain.SSOEntitlementCache) error {
+	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := lockSSOCheckProviderTx(tx, cache.Check); err != nil {
+			return err
+		}
+		res := tx.Exec(`INSERT INTO sso_entitlement_cache (provider_id,subject,groups,status,checked_at,expires_at,error,authority_revision,check_order)
+    VALUES($1,$2,COALESCE($3::text[],ARRAY[]::text[]),$4,$5,$6,$7,$8,$9)
+    ON CONFLICT(provider_id,subject) DO UPDATE SET groups=EXCLUDED.groups,status=EXCLUDED.status,checked_at=EXCLUDED.checked_at,expires_at=EXCLUDED.expires_at,error=EXCLUDED.error,authority_revision=EXCLUDED.authority_revision,check_order=EXCLUDED.check_order
+    WHERE sso_entitlement_cache.check_order<EXCLUDED.check_order OR sso_entitlement_cache.authority_revision<>EXCLUDED.authority_revision`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Status, cache.CheckedAt, cache.ExpiresAt, cache.Error, cache.Check.AuthorityRevision, cache.Check.Order)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return accesscontract.ErrSSOEntitlementSuperseded
+		}
+		return nil
+	})
+}
+
+func mustSSOLookupJSON(lookup *domain.SSOEntitlementLookup) any {
+	if lookup == nil {
+		return nil
+	}
+	value, _ := json.Marshal(lookup)
+	return string(value)
+}
+
+func lockSSOCheckProviderTx(tx *gorm.DB, check domain.SSOEntitlementCheck) error {
+	var id uuid.UUID
+	if err := tx.Raw(`SELECT id FROM sso_providers WHERE id=$1 AND authority_revision=$2 AND enabled AND retired_at IS NULL FOR SHARE`, check.ProviderID, check.AuthorityRevision).Row().Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return accesscontract.ErrSSOEntitlementSuperseded
+		}
+		return err
+	}
+	var directory bool
+	if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM sso_directory_connectors WHERE provider_id=$1 AND status='active')`, check.ProviderID).Scan(&directory).Error; err != nil {
+		return err
+	}
+	if directory != check.Directory {
+		return accesscontract.ErrSSOEntitlementSuperseded
+	}
+	return nil
+}
+
+func guardSSOCheckTx(ctx context.Context, tx *gorm.DB) error {
+	check, ok := accesscontract.SSOEntitlementCheckFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	if err := lockSSOCheckProviderTx(tx, check); err != nil {
+		return err
+	}
+	if check.IdentityID != uuid.Nil && check.TeamID != uuid.Nil {
+		var current pq.StringArray
+		if err := tx.Raw(`SELECT dense_mem_sso_memory_grants($1,$2)`, check.TeamID, check.IdentityID).Row().Scan(&current); err != nil {
+			return err
+		}
+		required := []string{"read"}
+		for _, scope := range check.Scopes {
+			if scope == "write" {
+				required = append(required, scope)
+			}
+		}
+		for _, scope := range required {
+			found := false
+			for _, live := range current {
+				if live == scope {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return accesscontract.ErrSSOEntitlementSuperseded
+			}
+		}
+	}
+	if check.Directory {
+		return nil
+	}
+	var order int64
+	if err := tx.Raw(`SELECT check_order FROM sso_entitlement_cache WHERE provider_id=$1 AND subject=$2 AND authority_revision=$3 AND check_order=$4 AND status='active' AND expires_at>clock_timestamp() FOR SHARE`, check.ProviderID, check.Subject, check.AuthorityRevision, check.Order).Row().Scan(&order); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return accesscontract.ErrSSOEntitlementSuperseded
+		}
+		return err
 	}
 	return nil
 }
@@ -885,6 +1036,10 @@ func (r *sSORepository) DeleteExpiredOAuthStates(ctx context.Context, now time.T
 
 func (r *sSORepository) CreateSession(ctx context.Context, session domain.SSOSession) error {
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := guardSSOCheckTx(ctx, tx); err != nil {
+			return err
+		}
+
 		result := tx.Exec(`
 			INSERT INTO sso_sessions (session_hash, identity_id, provider_id, membership_id, team_id, csrf_hash, expires_at, created_at, last_seen_at)
 			SELECT $1, $2, $3, membership.id, $5, $6, $7, $8, $8

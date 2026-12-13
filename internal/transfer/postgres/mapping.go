@@ -131,6 +131,9 @@ func mapRecordTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job transfer.J
 		if err := set("protected_resource_config", map[string]any{}); err != nil {
 			return nil, false, err
 		}
+		if err := set("entitlement_lookup", nil); err != nil {
+			return nil, false, err
+		}
 	}
 	if name == "sso_identities" || name == "actor_identities" {
 		id := identifier("id")

@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -243,6 +244,10 @@ func (r *oauthASRepository) ConsumeAuthRequestForCode(ctx context.Context, reque
 		code.CreatedAt = now
 	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := guardSSOCheckTx(ctx, tx); err != nil {
+			return err
+		}
+
 		request, err := deleteOAuthAuthRequestTx(tx, requestHash, bindingHash, csrfHash, now)
 		if err != nil {
 			return err
@@ -272,6 +277,14 @@ func (r *oauthASRepository) RedeemAuthorizationCode(ctx context.Context, codeHas
 	var grant *domain.OAuthGrant
 	var replay error
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		var entitlementErr error
+		if issue.SSOCheck != nil {
+			entitlementErr = guardSSOCheckTx(accesscontract.WithSSOEntitlementCheck(ctx, *issue.SSOCheck), tx)
+			if entitlementErr != nil && !errors.Is(entitlementErr, accesscontract.ErrSSOEntitlementSuperseded) {
+				return entitlementErr
+			}
+		}
+
 		code, err := oauthQueryOne(tx, scanOAuthCode, `SELECT `+oauthCodeColumns+` FROM oauth_authorization_codes WHERE code_hash = $1 FOR UPDATE`, codeHash)
 		if err != nil {
 			return err
@@ -296,6 +309,9 @@ func (r *oauthASRepository) RedeemAuthorizationCode(ctx context.Context, codeHas
 		}
 		// The issue is checked only when rows are inserted: a validate-only
 		// precheck legitimately passes no tokens and always returns above.
+		if entitlementErr != nil {
+			return oauthOutcome{entitlementErr}
+		}
 		if err := prepareOAuthTokenIssue(&issue, true); err != nil {
 			return err
 		}
@@ -350,6 +366,14 @@ func (r *oauthASRepository) RotateRefreshToken(ctx context.Context, tokenHash st
 	var grant *domain.OAuthGrant
 	var outcome error
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		var entitlementErr error
+		if issue.SSOCheck != nil {
+			entitlementErr = guardSSOCheckTx(accesscontract.WithSSOEntitlementCheck(ctx, *issue.SSOCheck), tx)
+			if entitlementErr != nil && !errors.Is(entitlementErr, accesscontract.ErrSSOEntitlementSuperseded) {
+				return entitlementErr
+			}
+		}
+
 		// Lock the grant before the refresh row, matching family revocation's
 		// grant-then-token order so rotation cannot deadlock with revocation.
 		// A refresh row's grant_id never changes.
@@ -389,6 +413,9 @@ func (r *oauthASRepository) RotateRefreshToken(ctx context.Context, tokenHash st
 			return oauthOutcome{err}
 		}
 		// Checked only when rows are inserted; see RedeemAuthorizationCode.
+		if entitlementErr != nil {
+			return oauthOutcome{entitlementErr}
+		}
 		if err := prepareOAuthTokenIssue(&issue, false); err != nil {
 			return err
 		}

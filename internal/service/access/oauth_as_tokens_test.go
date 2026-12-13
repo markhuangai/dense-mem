@@ -572,6 +572,7 @@ func TestMCPConnectionCutoverSeparateSSOGrantsAtOneResource(t *testing.T) {
 
 func TestMCPConnectionCutoverBackgroundLookupKeepsEntitledTeam(t *testing.T) {
 	f := newOAuthTestFixture(t)
+	configureOAuthFixtureBackgroundLookup(t, f)
 	f.ssoRepo.mappings[0].GroupID = "group-a"
 	f.ssoRepo.mappings[1].GroupID = "group-b"
 	f.ssoRepo.cache.Groups = []string{"group-a", "group-b"}

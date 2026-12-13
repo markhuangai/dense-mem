@@ -33,7 +33,7 @@ var inventory = func() []relation {
 	result := []relation{
 		{Name: "embedding_contracts", Scope: "t.embedding_contract_id IN (SELECT embedding_contract_id FROM search_documents WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_embeddings WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_consolidation_assessments WHERE team_id=$1)", Projection: "to_jsonb(t)-'metadata'"},
 		{Name: "teams", Scope: "t.id=$1", Projection: `jsonb_set(to_jsonb(t),'{status}','"active"'::jsonb)`},
-		{Name: "sso_providers", Scope: "t.id IN (SELECT provider_id FROM sso_identities WHERE id IN (" + selectedActorIDs + ") UNION SELECT sso_provider_id FROM team_memberships WHERE team_id=$1 UNION SELECT provider_id FROM sso_group_mappings WHERE team_id=$1)", Projection: `to_jsonb(t)-'client_secret_env'-'protected_resource_config'`},
+		{Name: "sso_providers", Scope: "t.id IN (SELECT provider_id FROM sso_identities WHERE id IN (" + selectedActorIDs + ") UNION SELECT sso_provider_id FROM team_memberships WHERE team_id=$1 UNION SELECT provider_id FROM sso_group_mappings WHERE team_id=$1)", Projection: `to_jsonb(t)-'client_secret_env'-'protected_resource_config'-'entitlement_lookup'`},
 		{Name: "sso_identities", Scope: "t.id IN (" + selectedActorIDs + ")", Projection: "to_jsonb(t)"},
 		{Name: "actor_identities", Scope: "t.id IN (" + selectedActorIDs + ")", Projection: "to_jsonb(t)"},
 		{Name: "identity_external_links", Scope: "t.identity_id IN (" + selectedActorIDs + ")", Projection: "to_jsonb(t)"},

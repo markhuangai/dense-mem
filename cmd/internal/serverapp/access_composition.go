@@ -1,6 +1,7 @@
 package serverapp
 
 import (
+	"github.com/markhuangai/dense-mem/internal/access/zitadel"
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/crypto"
@@ -86,6 +87,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 		RuntimeConfig:      deps.RuntimeConfig,
 		UserPortalBasePath: deps.UserPortalBasePath,
 		Logger:             deps.Logger,
+		RoleReader:         zitadel.NewReader(nil, deps.Logger),
 	})
 	var oauthAS *accessservice.OAuthASService
 	var oauthGrantActivity *accessservice.OAuthGrantActivityWriter

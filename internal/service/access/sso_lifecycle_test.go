@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 )
 
@@ -274,6 +275,51 @@ func TestSSOCompleteLoginUsesUserInfoAndGroupResolver(t *testing.T) {
 	assert.Equal(t, 1, resolver.calls)
 	require.NotNil(t, repo.savedCache)
 	assert.Equal(t, []string{"group-a"}, repo.savedCache.Groups)
+
+	state := domain.SSOOAuthState{StateHash: HashSSOToken("state-token"), ProviderID: providerID, PKCEVerifier: "pkce-verifier", Nonce: "nonce-123", ExpiresAt: now.Add(time.Minute)}
+	provider := repo.providers[providerID]
+	provider.EntitlementLookup = &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles"}
+	svc.defaultRuntime.EntitlementCacheTTL = time.Second
+	var lookupErr error
+	svc.roleReader = ssoRoleReaderFunc(func(context.Context, domain.SSOProvider, string) ([]string, error) {
+		now = now.Add(2 * time.Second)
+		return []string{"group-a"}, lookupErr
+	})
+	t.Run("slow lookup retains a complete cache lifetime", func(t *testing.T) {
+		repo.consumableState = &state
+		started := now
+		_, err := svc.CompleteLogin(ctx, "state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
+		require.NoError(t, err)
+		require.Equal(t, started, repo.cache.Check.StartedAt)
+		require.Equal(t, now.Add(time.Second), repo.cache.ExpiresAt)
+	})
+	t.Run("archived team does not publish another subject decision", func(t *testing.T) {
+		repo.consumableState = &state
+		repo.upsertProfileErrors = map[uuid.UUID]error{teamID: accesscontract.ErrTeamInactive}
+		order := repo.cache.Check.Order
+		_, err := svc.CompleteLogin(ctx, "state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
+		require.ErrorIs(t, err, ErrSSOAccessDenied)
+		require.Equal(t, "active", repo.cache.Status)
+		require.Equal(t, order+1, repo.cache.Check.Order)
+	})
+	t.Run("definitive inactive user replaces old active evidence", func(t *testing.T) {
+		repo.consumableState = &state
+		lookupErr = &accesscontract.SSOLookupError{Denied: true, Reason: "user_inactive"}
+		order := repo.cache.Check.Order
+		_, err := svc.CompleteLogin(ctx, "state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
+		require.ErrorIs(t, err, ErrSSOAccessDenied)
+		require.Equal(t, "denied", repo.cache.Status)
+		require.Equal(t, "user_inactive", repo.cache.Error)
+		require.Equal(t, order+1, repo.cache.Check.Order)
+	})
+	t.Run("outage preserves prior evidence", func(t *testing.T) {
+		repo.consumableState = &state
+		lookupErr = &accesscontract.SSOLookupError{Reason: "service_authentication_failed"}
+		previous := *repo.cache
+		_, err := svc.CompleteLogin(ctx, "state-token", "auth-code", "https://app.example.com/ui/api/sso/callback")
+		require.Error(t, err)
+		require.Equal(t, previous, *repo.cache)
+	})
 }
 
 func TestSSOProviderAndMappingManagement(t *testing.T) {
@@ -821,7 +867,7 @@ func TestSSOValidateCredentialRefreshesCache(t *testing.T) {
 	repo := &ssoRepositoryStub{
 		t: t,
 		providers: map[uuid.UUID]*domain.SSOProvider{
-			providerID: {ID: providerID, Name: "Enterprise", Enabled: true},
+			providerID: {ID: providerID, Name: "Enterprise", Enabled: true, GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: "TEST_SERVICE", GroupsScopes: []string{"read"}},
 		},
 		mappings: []*domain.SSOGroupMapping{
 			{ProviderID: providerID, TeamID: teamID, GroupID: "group-a", Scopes: []string{CredentialScopeRead, CredentialScopeWrite}, Role: CredentialRoleManager, Enabled: true},
@@ -856,7 +902,7 @@ func TestSSOValidateCredentialRefreshDeniesWhenNoTeamMapping(t *testing.T) {
 	repo := &ssoRepositoryStub{
 		t: t,
 		providers: map[uuid.UUID]*domain.SSOProvider{
-			providerID: {ID: providerID, Name: "Enterprise", Enabled: true},
+			providerID: {ID: providerID, Name: "Enterprise", Enabled: true, GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: "TEST_SERVICE", GroupsScopes: []string{"read"}},
 		},
 	}
 	svc := NewSSOService(repo, SSOConfig{
