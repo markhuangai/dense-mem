@@ -664,7 +664,7 @@ DECLARE relation record;
 BEGIN
     FOR relation IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','p') AND NOT c.relispartition
-          AND c.relname NOT LIKE 'team_transfer_%' AND c.relname NOT IN ('audit_log','operation_logs')
+          AND c.relname NOT LIKE 'team_transfer_%' AND c.relname NOT IN ('audit_log','operation_logs','v2_migration_corpus_items')
           AND (c.relname IN ('teams','membership_grants','sso_providers','sso_identities','identity_external_links','embedding_contracts','recall_outcomes','recall_rerank_outcomes',
               'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') OR EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='team_id' AND NOT a.attisdropped))
     LOOP

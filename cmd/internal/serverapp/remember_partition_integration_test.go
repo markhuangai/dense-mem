@@ -523,7 +523,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		}
 		require.Less(t, version, partitionValidationVersion)
 		require.NotEqual(t, current, definition(), "down must restore the previous validator")
-		require.NoError(t, migrator.RunUp(t.Context()))
+		require.NoError(t, migrator.RunUpTo(t.Context(), partitionValidationVersion))
 		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")
 		_, err = service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
 			Evidence: []remember.RememberEvidenceInput{{Content: "Partition round trip one.\nPartition round trip two.", SourceType: "manual", ForceInsert: true}}})
