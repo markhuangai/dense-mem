@@ -15,8 +15,8 @@ npm test --prefix web
 ```
 
 For changes to review or coverage policy, use the corresponding focused
-tests in `tests/uat/`. [ADR 0019](../adr/0019-code-ownership-and-design-review.md)
-defines the ownership and dependency rules used in design review.
+tests in `tests/uat/`. [Coding principles](../adr/coding-principles.md)
+define the ownership and dependency rules used in design review.
 
 RLS, migrations, transactions, constraints, idempotency, vector execution, and
 concurrency require real PostgreSQL-backed proof. Provider transport fixtures

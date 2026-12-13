@@ -15,8 +15,8 @@ membership, hierarchy, and publication-bound regressions, in-batch merge
 deferral, and Community hierarchy-conflict item outcomes, including the
 failed-persistence case. They run through
 the exact-source Development E2E PostgreSQL shards, not a local database
-fallback. Migrations use the offline backup and quiescence procedure in
-ADR 0021; interrupted backfills and concurrent index builds are resumable.
+fallback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
+Interrupted backfills and concurrent index builds are resumable.
 
 `TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
 are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL on dedicated seven-job shards 0 and 1, respectively.

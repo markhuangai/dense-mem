@@ -1,27 +1,30 @@
 # Capability contract ownership
 
-[ADR 0019](../adr/0019-code-ownership-and-design-review.md) defines the
-dependency direction and design review standard. The packages below own
-specific parts of the supported runtime behavior.
+[Capability boundaries](../adr/architecture.md#capability-boundaries) define
+dependency direction. [Coding principles](../adr/coding-principles.md) guide
+ownership and design review.
 
 ## Native owners
 
-- `internal/remember/service` stages exact Evidence and processing intent, invokes
-  assessment and required embeddings outside the authoritative transaction, and
-  orchestrates atomic acceptance through Knowledge ports. `internal/assessor`
-  validates complete security, equivalence, and Evidence-conflict decisions.
+- `internal/remember/service` prepares exact partitions, assessment, required
+  embeddings and eligible Topic assignments before atomic publication through
+  Knowledge ports. Remember has no durable intake stage before provider work.
+  `internal/assessor` validates complete security, equivalence and Evidence
+  conflict decisions.
 - `internal/knowledge/contract` and `internal/knowledge/postgres` own Evidence,
   occurrences, source revisions, lifecycle, conflicts, search documents, and
   reconciliation writes. Scoped operation keys and request hashes determine
   replay. Retired contracts remain non-retryable historical outcomes.
-- `internal/session` owns exact current-event excerpt selection and original
-  Unicode offsets. Prior context is read-only. Session acceptance uses the same
-  Evidence assessment and atomic commit owners as Remember.
+- `internal/session` stages private events and processing intent before provider
+  work, then selects exact current-event excerpts with original Unicode offsets.
+  Prior context is read-only. Session acceptance uses the same Evidence
+  assessment and atomic commit owners as Remember.
 - `internal/topics/contract` owns organizational topics, direct Evidence
-  memberships, equivalence, manager overrides, dependency fingerprints, and
-  publication policy. Its PostgreSQL adapter implements current shared-source
-  reads, maintenance coordination, and atomic publications. Organization never
-  writes submitted Evidence or establishes factual support.
+  memberships, equivalence, dependency fingerprints and publication policy.
+  Manager edits use per-record versions without permanent override precedence.
+  The PostgreSQL adapter implements current shared-source reads, maintenance
+  coordination and atomic publications. Organization never writes submitted
+  Evidence or establishes factual support.
 - `internal/recall` owns Evidence candidate fusion, ranking, known-result
   suppression, current topic hints, and direct-topic follow-up. Its adapter
   scopes selection and counting before hydration and reauthorizes hydrated data.

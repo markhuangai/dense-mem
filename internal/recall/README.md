@@ -3,8 +3,8 @@
 Recall owns ranked Evidence retrieval and the separate provider-independent
 `list_evidence` use case. PostgreSQL adapters own scoped queries and transaction
 mechanics. The service resolves one readable space from the authenticated actor.
-[ADR 0027](../../adr/0027-bounded-current-evidence-inventory.md) records the
-inventory's limited exception to the retired batch-read contract.
+[Reading Evidence](../../adr/architecture.md#reading-evidence) explains
+the boundaries between browsing, ranked Recall and single-item Trace.
 
 ## MCP inventory contract
 

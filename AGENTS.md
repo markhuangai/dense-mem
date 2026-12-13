@@ -29,18 +29,20 @@
 
 ## Architecture Decision Records
 
-- Accepted repository architecture decisions live in `adr/`. Before non-trivial
-  design, implementation, or review, enumerate `adr/*.md` and read every
-  accepted record relevant to the affected behavior.
-- [ADR 0019](adr/0019-code-ownership-and-design-review.md) governs code
-  ownership, KISS, dependency reuse, and design review.
+- Before non-trivial design, implementation or review, start with the
+  [decision index](adr/README.md) and read each relevant living record.
+  Judge changes against the accepted decisions at the merge base. The
+  numbered records linked from the index provide historical context.
+- [Coding principles](adr/coding-principles.md) govern ownership, simplicity,
+  dependency reuse and design review.
 - Accepted ADRs describe the governing target. A transitional implementation
   may differ only when the ADR states its bounded rationale and removal
   condition; do not widen that exception or treat the transition as the
   completed architecture.
-- A new or edited ADR in the current change cannot authorize accompanying code
-  by itself. Explicit maintainer direction governs a new decision, and a later
-  ADR must identify any accepted record that it supersedes.
+- A new or edited ADR cannot authorize code in the same change by itself.
+  Obtain explicit maintainer direction for a decision change. Update the
+  owning section and its rationale in place, identify the accepted clauses
+  being replaced in the PR and keep the index current.
 
 ## Current Stack
 

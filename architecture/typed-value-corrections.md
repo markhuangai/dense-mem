@@ -2,7 +2,7 @@
 
 This document records the retired v2 factual graph contract. None of the tools
 or storage paths below is available under `dense-mem.v2.8.0`. The governing
-decision is [Evidence-only memory](../adr/0017-evidence-only-memory-without-factual-relationships.md).
+decision is [Evidence lifecycle and privacy](../adr/domain-model.md#lifecycle-and-privacy).
 Current corrections submit exact new Evidence through `remember` with an explicit
 owned supersession target; retraction uses the Evidence lifecycle contract.
 Trace retains Evidence provenance. The historical limitations below

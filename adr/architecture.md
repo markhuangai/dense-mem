@@ -1,0 +1,306 @@
+# Architecture
+
+How can clients rely on a memory operation when providers, permissions or
+the underlying data can change while it runs?
+
+- Status: Accepted
+
+## Decision
+
+Keep one authoritative memory service. Expose bounded operations through
+MCP. Application services apply policy to authenticated requests and
+validated proposals. PostgreSQL is the durable authority. Recheck the
+inputs to each write and commit the outcome and its replay receipt together.
+
+## Rationale
+
+A model call can take seconds. Holding a database transaction open across
+that call would tie up locks and connections. Trusting the earlier read
+would let a late answer overwrite a correction or revive erased memory.
+Prepare outside the transaction, then check authorization, versions and
+eligibility again when publishing. The same rule applies to background work.
+
+## Capability boundaries
+
+Transports validate request shape and translate results. Application
+services orchestrate use cases through domain rules and ports. PostgreSQL,
+Redis and provider adapters implement those ports. Keep SQL, transactions,
+wire formats and driver error translation inside the relevant adapters.
+Repositories never call model providers. Composition wires private
+implementations. Other capabilities use public contracts. Shared PostgreSQL
+infrastructure stays private to its adapters and composition.
+
+Follow [one owner for each decision](coding-principles.md#one-owner-for-each-decision)
+and the [capability guide](../architecture/capability-contracts.md) when
+placing a change. Browser handlers are first-party interfaces. Keep the
+Control listener private or behind dedicated administrative ingress.
+
+## MCP contract
+
+The [registry](../internal/tools/registry/contract.go) supplies both
+`tools/list` and `tools/call` with the same schema, version, feature, scope
+and visibility rules. Discover availability from the catalog. The Remember
+contract version also participates in replay identity, so a change to the
+tool list alone must not invalidate receipts.
+
+Bound inputs, provider calls, retries, execution time, result sizes and
+pagination. Report meaningful stages and waits, including capacity,
+backoff and regeneration, to progress-capable clients. Preserve the exact
+token, monotonic order and request isolation. Bound delivery, honor
+cancellation and stop progress before the terminal response.
+
+Required work finishes in the originating call. Only the final result
+acknowledges success. Return a typed, bounded error with a safe next action
+on failure. Clients without progress support receive the same outcome.
+A caller may need to supply new information, but never needs to poll for
+completion of server-owned work.
+
+## Intake and publication
+
+```mermaid
+flowchart TD
+    A[Authenticated input] -->|Remember| B[Validate destination and partition exact text]
+    A -->|Private session| C[Stage events and intent]
+    C -->|Current events only| D[Extract exact excerpts]
+    D -->|No excerpts| E[Record no memory]
+    D -->|Excerpts with offsets| F[Assess and prepare required embeddings]
+    B -->|Original items and ordered spans| F
+    F -->|Validated result| G[Recheck scope and versions in PostgreSQL]
+    G -->|Eligible| H[Commit memory and receipt together]
+    F -->|Required failure| I[No new semantic memory]
+    G -->|Rejected| I
+```
+
+[Remember](../internal/remember/service/remember_processor.go) accepts
+Evidence and provenance under `dense-mem.v2.8.0`. Reject retired graph
+fields before provider work. Partition each new item by meaning using
+server-enumerated boundary IDs. Preserve up to 16,384 Unicode code points
+per item exactly, including whitespace. Validate the full ordered coverage
+against the [original items](../internal/knowledge/contract/partition.go).
+Remember does not stage intake before providers.
+
+[Session intake](../internal/session/service/service.go) is opt-in and
+private. Reject changes to existing events before staging the batch. Keep
+immutable user events and processing intent for recovery. Preserve original
+offsets and accept excerpts only from current events. Earlier context is
+read-only. A different key cannot claim unfinished events. Reuse validated
+checkpoints only for an unchanged request and still-valid private context.
+
+Before committing, complete all required assessments, embeddings and
+applicable [Topic assignment](#topic-publication). A single semantic
+transaction writes accepted Evidence, occurrences, provenance, decisions,
+lifecycle, search state, memberships and the receipt. A required failure
+publishes none of these. Staged session input survives for authorized retry.
+
+Scope operation keys to the authenticated caller. Bind the full request
+including the destination. A matching retry replays a completed outcome or
+non-retryable failure. Retryable failures allow another attempt with the
+unchanged request and key. Changed content under that key conflicts. Preserve
+historical identities and receipts without guessing a missing destination or
+replaying a retired contract as a current success.
+
+## Authorization
+
+Authentication fixes the team, principal, profile, credential, role, scopes
+and correlation context. A tool argument, header override or provider answer
+cannot replace them. Resolve [destinations and ownership](domain-model.md#destinations-and-ownership)
+from current grants before provider work and reauthorize at commit.
+
+### OAuth
+
+Use one `PUBLIC_BASE_URL` for the public MCP resource and employee SSO
+callback. An enabled external protected-resource provider takes precedence.
+Invalid configuration or an unreadable provider list fails closed with 503.
+With no external authority, a valid base enables built-in OAuth 2.1 and an
+empty base leaves it dormant. Hide built-in endpoints when dormant or
+external. For external OAuth, require an entitled signed team claim or
+exactly one eligible membership when the claim is absent.
+
+A built-in browser approval binds one grant to the exact resource, one team
+and one backing API credential or SSO membership. Bind credential grants to
+the current key fingerprint. SSO consent leaves the selected portal team
+unchanged. `/mcp` and named
+`/mcp/c/<alias>` connections convey no permissions through their paths.
+Require authorization code flow with S256 PKCE and validate issuer,
+redirect and audience. Keep supported loopback redirects, public client
+registration, metadata discovery and revocation. Protect client metadata
+fetches with HTTPS on port 443, public addresses checked at dial time,
+no redirects, a five-second timeout and a 64 KiB body limit.
+
+Store only hashes of opaque access and rotating refresh tokens under
+system-only forced row-level security. Access tokens last at most an hour
+and refresh tokens at most 30 days. Respect earlier entitlement expiry.
+[Revalidate the backing identity](../internal/service/access/oauth_as_tokens.go)
+and intersect scopes on access and refresh. Reused codes or refresh tokens
+revoke the grant family. Invalidate grants transactionally on credential
+rotation or revocation, team deletion and provider disablement. Enforce
+membership loss on the next check. Keep revocation available to grant
+owners and audited operators.
+
+MCP tokens cannot authenticate to either portal. Keep upstream refresh
+tokens out of storage. Migration must stop on conflicting legacy bases and
+preserve valid root and named connections while revoking retired team-scoped
+grants. Reject issuer changes that would reactivate retired authorizations.
+
+## Storage and retrieval
+
+Use PostgreSQL with pgvector for Evidence, provenance, workflows, security,
+audit, search and Topics. Redis or process memory coordinates work. Process
+memory suffices on one node. Multiple instances need distributed coordination.
+A namespaced key grants no access.
+
+Use bound parameters and explicit transactions with transaction-local team
+and profile context. Keep system and migration modes separate, audited and
+inaccessible to callers. Apply row-level security (RLS), allowed spaces,
+generation and eligibility before returning candidate IDs, counts or pages
+from an adapter. Reauthorize during hydration and mutation. Retain scoped
+full-text, name and vector queries, exact reranking where applicable and
+current-source checks. Evaluate plan changes under the application role
+without relaxing RLS or PostgreSQL operator protections.
+
+### Reading Evidence
+
+| Need | Contract |
+| --- | --- |
+| Find relevant memory | `recall_memory` ranks authorized Evidence, applies temporal and [direct Topic filters](domain-model.md#topics-and-equivalence), and can return related Topics. Candidate expansion is opt-in. Keep conflict context, provenance and voluntary feedback tied to the final selection. |
+| Browse a space | `list_evidence` reads current canonical Evidence in one authenticated space. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
+| Explain one result | `trace_memory` takes one authorized Evidence ID. Return exact content, canonical hashes, occurrences, source revisions, decisions, bounded lifecycle history and explicit omissions. |
+
+A page of previews cannot supply batch provenance. Memory packs, import,
+export and the export prompt remain retired. See the [inventory contract](../internal/recall/README.md#mcp-inventory-contract)
+for continuation and truncation rules.
+
+## Decision providers
+
+Configured providers propose structured results. The service validates the
+complete closed schema, identity, cardinality and allowed candidates. Reject
+missing, duplicate, unknown or malformed answers. Regenerate the complete
+response within bounds. Never splice answers or accept a partial semantic
+result. Transport failure, refusal or exhausted retries remain explicit.
+
+Use the [typed Decision port](../internal/modelprovider/decision.go) for
+OpenAI Decisions and TypeSafe Jev. Keep model identity, distributions,
+vendor confidence, usage, settings revision, policy, input hash and routing
+reason distinct. Confidence cannot replace a probability threshold. The
+following rules apply when the corresponding task is enabled.
+
+| Task | Server policy |
+| --- | --- |
+| [Intake security and duplicate reuse](../internal/remember/service/submission_decisions.go) | Keep deterministic screening. All hazard probabilities must be ≤ 0.01 to pass directly. Reuse one authorized match at ≥ 0.99 only if all alternatives are ≤ 0.01. All ≤ 0.01 means new Evidence. Route valid uncertainty to generation for the whole task. |
+| Conflict selection | Require both position and support probabilities ≥ 0.99 for a typed selection. Preserve the policy reason. Never infer ownership from a score. |
+| [Topic assignment and placement](../internal/topics/decision_policy.go) | Select each candidate at ≥ 0.80. An uncovered subject at ≥ 0.80 triggers generation for missing subjects. An empty selection can remain uncategorized. Place under the proposed parent at ≥ 0.80, otherwise leave the Topic standalone. |
+| Consolidation and Evidence equivalence | Require ≥ 0.95 for either. Use the assignment setting for both, with independent eligibility and freshness checks. |
+| [Recall reranking](../internal/recall/decisions.go) | Score only hydrated, authorized shortlists of up to 50 Evidence items per space. Preserve original order for ties. Optional failure preserves the original ranking with an explicit degradation. Cancellation still fails. |
+
+Disabling Decisions preserves the generative path for assessment tasks.
+Local public evaluation seed preparation has a narrow exception for
+contextual AI security review. Keep the structural scan and require an
+exact match to the read-only admission manifest for the bootstrap
+credential, shared space and pinned request. Record the skip in provenance.
+Restored instances use ordinary policy.
+
+### Provider limits
+
+Use independent provider credentials and [configuration](../internal/config/decision.go).
+Freeze one effective settings and candidate snapshot per operation. Preserve
+explicit task preferences across restarts and provider changes. Missing
+preferences default on for a configured provider. A failed refresh marks the
+last valid snapshot stale. Required work fails visibly without a valid one.
+Cleared request or question limits inherit configuration. A saved override
+incompatible with a new provider stays visible and blocks dispatch until fixed.
+
+Size the full request on each attempt, including schema, instructions, context,
+retry history and response headroom. Bound the request and shared state plus
+each question. Keep groups intact, with at most 400 questions and 64 MiB per
+wire request. TypeSafe limits are 64,000 input tokens per request and 32,000
+per question, or 262,000 each with explicit long-context opt-in. A model's
+advertised window alone cannot establish an endpoint's limit. Reject an
+oversized group explicitly without truncating Evidence.
+
+## Topic publication
+
+For eligible shared Evidence, prepare a bounded hybrid candidate set using
+current Topic vectors, indexed full-text matches and memberships needing
+repair. Reuse Evidence embeddings. Lexical retrieval remains available during
+Topic vector backfill. Publish foreground assignments with Remember.
+
+Keep current Topics, direct memberships and equivalences in relational
+tables scoped by team, shared space and generation. [Manager Save](../internal/topics/management.go)
+needs no provider. Require a reason, operation key and per-record versions
+for the bounded edit list. Commit edits, history, audit and replay together.
+Stale versions or changed requests under the same key conflict. Legacy drafts
+remain readable by their owners. Authorize matching historical replays and
+reject new legacy commands. Manager edits do not impose permanent overrides.
+
+Check relevant versions and fingerprints at publication. Lock Topic names
+and rows before affected Evidence. An unrelated catalog change alone cannot
+invalidate an assignment. Serialize hierarchy changes within scope, reject
+cycles and check both endpoint versions. Use a current settled placement,
+including an explicit standalone decision, or the declared parent when no
+such placement applies. Keep historical declarations and outcomes.
+
+### Maintenance
+
+Pausing stops background admission while foreground assignment and reads
+continue. Disabling defers assignment and keeps ordinary Evidence searchable.
+Drain dispatched work in either case. Freeze operator limits at the next
+window. The per-team default is one, with limits of 1–8 bounded by global
+capacity. Rotate fairly and exclude overlapping live work.
+
+Reserve the exclusive global state lock for admission, pause, resume and
+window transitions. Run heavy discovery first in read-only transactions.
+Use a shared lock for per-call admission, reconcile only the attempt row
+and coordinate finalization and recovery on batch and team rows in a fixed
+lock order. Fence publication by lease, generation, source and model
+revisions so expired work cannot win a race.
+
+Account for every attempt and retry. Unknown usage stays unknown. Per-call
+context limits protect correctness. Cumulative token spending and historical
+allowances never gate future work. Preserve accounting and audit history.
+
+Interleave assignment, vector backfill, consolidation, placement and
+equivalence. Validate a complete batch before independent per-Evidence
+maintenance commits. A new Topic does not requeue earlier assignments.
+Material edits and retirement requeue direct members. Preserve transitive
+source invalidation. Alias-only enrichment keeps current assignment
+fingerprints and placement.
+
+For consolidation prefer a manager-authored Topic, then earliest publication,
+then lowest ID. Move eligible memberships atomically and check hierarchy
+limits. Advance rejected pairs for their current revisions. Placement requires
+manager authorship or at least two active Evidence members. Track equivalence
+separately. Distinguish retry of failures from explicit bounded reassessment
+of eligible uncategorized Evidence. See [Topic verification](../internal/topics/postgres/README.md).
+
+## Operator diagnostics
+
+Preserve trusted team, profile, request and operation correlation. Protect
+configured operational secrets, authentication material and serialized
+forms before logging. After schema and security admission, bounded operator
+diagnostics can retain exact input and provider exchanges. The [capture
+limit](../internal/modelprovider/diagnostics.go) is 16 MiB per provider body.
+Record omissions and capture failures. Detailed chunks may appear only on
+the protected console, independently of telemetry.
+
+Keep initial security rejections content-free. The narrow private IP-ban
+exception allows one protected failed-authentication request with at most
+16 KiB of headers and 64 KiB of text body. Keep these out of public errors,
+audit projections and exports. Preserve the [exposure rules](../AGENTS.md#security-and-isolation)
+for each audience.
+
+## Offline upgrades
+
+Keep deployed migrations immutable. Support fresh installs and resumable
+upgrades from released v2.8.0 onward. Earlier populated databases must pass
+through v2.8.0 first. Stop all application services, verify quiescence and
+take a verified backup before migration.
+
+Use the migration lock and a temporary database write fence. Copy in bounded
+transactions with durable checkpoints. Verify the committed prefix before
+resuming and reconcile identities, counts and fingerprints before lifting
+the fence. Preserve original Evidence, receipts, historical mappings,
+[holds and erasure obligations](domain-model.md#lifecycle-and-privacy).
+Refuse incompatible writers or an incomplete cutover.
+
+Before reopening writes, recovery can use the verified backup. After writes
+resume, repair forward. A restore at that point could erase newer decisions.
