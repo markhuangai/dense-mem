@@ -311,6 +311,7 @@ func transferInsertOrderTx(tx *gorm.DB) ([]string, error) {
 		return nil, err
 	}
 	dependencies = append(dependencies,
+		dependency{Child: "semantic_assessments", Parent: "knowledge_ingests"},
 		dependency{Child: "topic_record_heads", Parent: "topic_membership_revision_payloads"},
 		dependency{Child: "topic_assignment_outcomes", Parent: "topic_record_heads"},
 		dependency{Child: "community_placement_outcomes", Parent: "topic_record_heads"})

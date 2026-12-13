@@ -133,6 +133,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 			require.True(t, exists, name)
 			require.Less(t, space, position, "%s requires its space during INSERT policy and trigger checks", name)
 		}
+		require.Less(t, positions["knowledge_ingests"], positions["semantic_assessments"], "assessment scope is inherited from its original ingest during INSERT")
 		return nil
 	}))
 

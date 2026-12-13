@@ -177,7 +177,13 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	changed := topic.Record{ID: topicID, Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-orchard", Label: "Updated orchard"}}
 	updated, err := topicOwner.PublishAutomatic(ctx, team.String(), topic.Publication{OperationKey: "history-topic-edit", ExpectedRevision: 1, Reason: "Retain an update", Changes: []topic.Change{{ExpectedVersion: 1, Record: changed}}})
 	require.NoError(t, err)
-	_, err = topicOwner.PublishAutomatic(ctx, team.String(), topic.Publication{OperationKey: "history-membership", ExpectedRevision: 2, Reason: "Retain a direct membership", Changes: []topic.Change{{Record: topic.Record{ID: uuid.NewString(), Kind: topic.AssignmentKind, Assignment: &topic.Assignment{Source: topic.SourceHandle{Kind: topic.EvidenceSource, ID: duplicate, Version: 1}, DefinitionID: topicID}}}}})
+	handle := topic.SourceHandle{Kind: topic.EvidenceSource, ID: duplicate, Version: 1}
+	sources, err := topicOwner.ReadSources(ctx, team.String(), []topic.SourceHandle{handle})
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	fingerprint, err := topic.SourceFingerprint(sources[0])
+	require.NoError(t, err)
+	_, err = topicOwner.PublishAutomatic(ctx, team.String(), topic.Publication{OperationKey: "history-membership", ExpectedRevision: 2, Reason: "Retain a direct membership", Changes: []topic.Change{{Record: topic.Record{ID: uuid.NewString(), Kind: topic.AssignmentKind, Assignment: &topic.Assignment{Source: handle, DefinitionID: topicID}, Sources: []topic.SourceDependency{{SourceHandle: handle, Fingerprint: fingerprint}}}}}})
 	require.NoError(t, err)
 	changed.Definition.Label = "Transfer orchard"
 	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-topic-rollback", ExpectedRevision: 3, RollbackOf: updated.ID, Reason: "Restore the original definition", Changes: []topic.Change{{ExpectedVersion: 2, Record: changed}}})
