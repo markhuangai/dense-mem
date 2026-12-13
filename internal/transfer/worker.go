@@ -359,8 +359,11 @@ func (s *Service) workerLog(ctx context.Context, job Job, reason string, err err
 	if err != nil {
 		action, outcome = "inspect_required_failure", "needs_attention"
 		var peer *PeerFailure
-		if errors.As(err, &peer) && peer.Transient {
-			action, outcome = "retry_automatically", "retrying"
+		if errors.As(err, &peer) {
+			attrs = append(attrs, observability.Int("peer_http_status", peer.Status))
+			if peer.Transient {
+				action, outcome = "retry_automatically", "retrying"
+			}
 		}
 	}
 	switch reason {

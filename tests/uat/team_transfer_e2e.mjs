@@ -84,11 +84,13 @@ async function diagnose() {
     for (const record of [data.erasure, data.cancel]) if (record) forbidden.push(record.api_key, record.content);
   }
   for (const host of ["server", "server-b"]) {
-    const failures = parseEvents(dockerLogs(host)).filter((event) => event.level === "ERROR" &&
-      (String(event.event).startsWith("transfer_") || (event.event === "postgres query" && ["42501", "P0001"].includes(event.db_sqlstate))));
+    const failures = parseEvents(dockerLogs(host)).filter((event) =>
+      (["ERROR", "WARN"].includes(event.level) && String(event.event).startsWith("transfer_")) ||
+      (event.level === "ERROR" && event.event === "postgres query" && ["42501", "P0001"].includes(event.db_sqlstate)));
     for (const event of failures.slice(-32)) {
       const diagnostic = { event: "team_transfer_failure_diagnosis", host, time: event.time, job_id: event.job_id,
-        stage: event.event, phase: event.phase, reason: event.reason, next_action: event.next_action,
+        stage: event.event, phase: event.phase, reason: event.reason, cause_class: event.cause_class, operation: event.operation,
+        expected_phase: event.expected_phase, observed_phase: event.observed_phase, peer_http_status: event.peer_http_status, next_action: event.next_action,
         sqlstate: event.db_sqlstate, table: event.table, error: String(event.error ?? "") };
       const encoded = JSON.stringify(diagnostic);
       assert(!forbidden.filter(Boolean).some((value) => encoded.includes(value)), "private transfer diagnosis contains protected fixture content");

@@ -60,6 +60,18 @@ func assertTransferNotPublished(t *testing.T, f *transferDatabaseFixture, job *t
 	}))
 }
 
+func claimTransferWhenDue(t *testing.T, f *transferDatabaseFixture, worker string) *transfer.Job {
+	t.Helper()
+	var claim *transfer.Job
+	require.Eventually(t, func() bool {
+		var err error
+		claim, err = f.Store.Claim(t.Context(), worker, time.Minute)
+		require.NoError(t, err)
+		return claim != nil
+	}, 5*time.Second, 20*time.Millisecond)
+	return claim
+}
+
 func TestTeamTransferRetentionAndPublicationDrift(t *testing.T) {
 	a, b := newTransferDatabase(t), newTransferDatabase(t)
 	ctx := t.Context()
@@ -113,14 +125,10 @@ func TestTeamTransferRetentionAndPublicationDrift(t *testing.T) {
 	stop()
 	released, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
-	awaiting, err := b.Store.Claim(ctx, "policy-release-recovery", time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, awaiting)
+	awaiting := claimTransferWhenDue(t, b, "policy-release-recovery")
 	require.NoError(t, b.Store.SavePeerState(ctx, *awaiting, *released))
 	require.NoError(t, b.Store.FinishAttempt(ctx, *awaiting, nil, "", false))
-	activation, err := b.Store.Claim(ctx, "policy-activation", time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, activation)
+	activation := claimTransferWhenDue(t, b, "policy-activation")
 	setTransferRetention(t, b, 7)
 	require.ErrorIs(t, b.Store.Activate(ctx, *activation, released.Decision), transfer.ErrStale)
 	assertTransferNotPublished(t, b, job)
