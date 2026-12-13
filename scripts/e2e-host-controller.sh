@@ -516,13 +516,13 @@ const directory = process.argv[2];
 const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
-// Ceilings from runs 43576725917, 46293647611, and 46297717173 include fresh fixtures; package costs include
+// Ceilings from runs 43576725917, 46293647611, 46297717173, and 49119838954 include fresh fixtures; package costs include
 // compilation and batch startup. Each per-case value is the highest cost observed beyond the package setup below.
 const secondsPerCase = {
   access: 7, audit: 6, conflict: 7, dream: 5, evaluation: 59, http: 2, "index-retirement": 4,
   knowledge: 6, migration: 25, "migration-control-detachment": 5, operations: 9,
   postgres: 5, privacy: 10, recall: 9, remember: 11, repository: 7, search: 8,
-  server: 28, "session-ingest": 11, settings: 8, trace: 11,
+  server: 28, "session-ingest": 11, settings: 8, trace: 11, transfer: 79,
 };
 const packageSetupSeconds = {
   "./internal/topics/postgres": 41, "./cmd/internal/serverapp": 75,

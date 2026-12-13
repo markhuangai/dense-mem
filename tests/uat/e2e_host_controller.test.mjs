@@ -2029,6 +2029,7 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
     assert.equal(selections[0].split("|").length, 2);
     assert.equal(selections[1].split("|").length, 3);
     assert.equal(selections[1].split("|")[2], "access,privacy");
+    assert.deepEqual(selections.filter((selection) => selection.split(",").includes("transfer")), ["transfer"]);
   }
   assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
   const inventory = [];
