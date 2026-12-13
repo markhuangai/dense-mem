@@ -234,6 +234,103 @@ function serverLogs() {
   return result.stdout;
 }
 
+test("Control Portal configures automatic renewal from ZITADEL project roles", async ({ browser, page, request }, testInfo) => {
+  const issuer=requiredEnv("DENSE_MEM_E2E_OAUTH_INTERNAL_URL").replace(/\/$/, "");
+  const fixtureToken=requiredEnv("DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN");
+  const providerName=`ZITADEL current project roles ${testInfo.project.name}`;
+  await page.goto(controlURL);
+  await page.getByLabel("Control token").fill(controlToken);
+  await page.getByRole("button",{name:"Unlock"}).click();
+  await navigate(page,"Identity & access");
+  await page.getByRole("button",{name:"New",exact:true}).click();
+  await page.getByLabel("Name",{exact:true}).fill(providerName);
+  await page.getByLabel("Kind",{exact:true}).selectOption("generic_oidc");
+  await page.getByLabel("Issuer URL").fill(issuer);
+  await page.getByLabel("Client ID",{exact:true}).fill("native-browser");
+  await page.getByLabel("Membership source", { exact: true }).selectOption("zitadel_project_roles");
+  await page.getByLabel("ZITADEL project ID").fill("native-project");
+  await page.getByLabel("ZITADEL organization ID").fill("native-org");
+  await page.getByLabel("Service credential alias").fill("E2E");
+  const saved=page.waitForResponse(r=>new URL(r.url()).pathname==="/control/api/sso/providers" && r.request().method()==="POST");
+  await page.getByRole("button",{name:"Save provider"}).click();
+  const providerResponse=await saved;expect(providerResponse.status()).toBe(201);
+  const {data:provider}=await providerResponse.json();
+  expect(provider.entitlement_lookup).toEqual({mode:"zitadel_project_roles",project_id:"native-project",organization_id:"native-org",credential_alias:"E2E"});
+  const renamed = await request.patch(`${controlURL}/control/api/sso/providers/${provider.id}`, {
+    headers: { Authorization: `Bearer ${controlToken}` },
+    data: { name: providerName, kind: "generic_oidc", issuer_url: issuer, identity_claim: "sub", client_id: "native-browser", scopes: ["openid", "profile", "email"], group_claims: ["groups"], groups_endpoint: "", groups_scopes: [], enabled: true },
+  });
+  expect(renamed.status()).toBe(200);
+  expect((await renamed.json()).data.entitlement_lookup).toEqual(provider.entitlement_lookup);
+  const mapped=await request.post(`${controlURL}/control/api/sso/providers/${provider.id}/mappings`,{headers:{Authorization:`Bearer ${controlToken}`},data:{team_id:teamID,group_id:"native-reader",group_name:"Reader",scopes:["read"],role:"member",enabled:true}});
+  expect(mapped.status()).toBe(201);
+  const serviceSecret = createHash("sha256").update(`native-service:${fixtureToken}`).digest("hex");
+  const knownSecrets = [controlToken, fixtureToken, serviceSecret, createHash("sha256").update(`native-access:${serviceSecret}`).digest("hex")];
+  const observed: { correlation: string; subject: string; outage: boolean }[] = [];
+  for(const {subject, outage} of [
+    { subject: "native-a", outage: false }, { subject: "native-b", outage: false },
+    { subject: "native-unmapped", outage: false }, { subject: "native-a", outage: true },
+    { subject: "native-a", outage: false },
+  ]){
+    const updated=await request.post(`${issuer}/fixture/state`,{headers:{Authorization:`Bearer ${fixtureToken}`},data:{profile:"native",login_subject:subject,roles:{"native-a":["native-reader"],"native-b":["native-reader"]},groups_outage:outage}});
+    expect(updated.status()).toBe(200);
+    const employee=await browser.newContext();
+    try {
+      const employeePage=await employee.newPage();
+      await employeePage.goto(`${userURL}/ui`);
+      const callback=employeePage.waitForResponse(r=>r.url().startsWith(`${callbackURL}?`));
+      await employeePage.getByRole("button",{name:providerName,exact:true}).click();
+      const result=await callback;
+      expect(result.status()).toBe(subject==="native-unmapped" || outage?403:302);
+      const correlation = (await result.allHeaders())["x-correlation-id"];
+      expect(correlation).toMatch(/^[0-9a-f-]{36}$/);
+      observed.push({ correlation, subject, outage });
+      const params = new URL(result.url()).searchParams;
+      for (const key of ["code", "state"]) {
+        const value = params.get(key);
+        if (value) knownSecrets.push(value);
+      }
+      knownSecrets.push(...(await employee.cookies(userURL)).filter(({ name }) => sessionCookies.includes(name)).map(({ value }) => value));
+      const adminAttempt=await employee.request.get(`${controlURL}/control/api/session`);
+      expect(adminAttempt.status()).toBe(401);
+      if(subject!=="native-unmapped" && !outage){
+        await expect(employeePage.getByLabel("Current workspace")).toHaveText(teamName);
+      }
+    } finally {await employee.close();}
+  }
+  const logs = serverLogs();
+  for (const secret of knownSecrets) {
+    if (logs.includes(secret)) throw new Error("An SSO renewal credential reached server stdout");
+  }
+  const events = logs.split("\n").flatMap((line) => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+  for (const { correlation, subject, outage } of observed) {
+    const records = events.filter((event) => event.correlation_id === correlation);
+    const outcomes = records.filter((event) => event.msg === "sso_login_outcome");
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0].entitlement_source).toBe("zitadel_project_roles");
+    expect(outcomes[0].entitlement_expires_at ?? "").not.toMatch(/^0001-/);
+    if (outage) {
+      expect(outcomes[0]).toMatchObject({ outcome: "denied", reason: "group_lookup_failed" });
+      expect(records.some((event) => event.msg === "sso_lookup_exchange" && event.operation === "client_credentials" && event.dependency_code !== "ok")).toBe(true);
+      continue;
+    }
+    expect(records.some((event) => event.level === "TRACE" && event.msg === "sso_lookup_step")).toBe(true);
+    expect(records.some((event) => event.msg === "sso_lookup_page" && event.observed_count >= 0)).toBe(true);
+    if (subject === "native-unmapped") {
+      expect(outcomes[0]).toMatchObject({ outcome: "denied", reason: "mapping_missing", group_count: 0, mapping_count: 0 });
+    } else {
+      expect(outcomes[0]).toMatchObject({ outcome: "session_created", entitlement_source: "zitadel_project_roles", selected_team_id: teamID });
+      const expiresAt = Date.parse(outcomes[0].entitlement_expires_at);
+      const lastProviderPageAt = Math.max(...records.filter((event) => event.msg === "sso_lookup_page").map((event) => Date.parse(event.time)));
+      expect(expiresAt - lastProviderPageAt).toBeGreaterThanOrEqual(300_000);
+      // Timestamp parsing and elapsed logging truncate to milliseconds.
+      expect(expiresAt - Date.parse(outcomes[0].checked_at)).toBeLessThanOrEqual(300_000 + outcomes[0].elapsed_ms + 1);
+    }
+  }
+});
+
 function requiredEnv(name: string) {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`${name} is required`);

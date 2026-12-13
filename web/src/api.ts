@@ -200,7 +200,15 @@ export type MetricsQuery = {
   team_id?: string;
 };
 
+export type SSOEntitlementLookup = {
+ mode: "" | "zitadel_project_roles";
+ project_id: string;
+ organization_id: string;
+ credential_alias: string;
+};
+
 export type SSOProvider = {
+ renewal_source?: "directory" | "zitadel_project_roles" | "groups_endpoint" | "interactive";
   id: string;
   name: string;
   kind: "azure_ad" | "pingone" | "generic_oidc";
@@ -213,6 +221,7 @@ export type SSOProvider = {
   group_claims: string[];
   groups_endpoint: string;
   groups_scopes: string[];
+  entitlement_lookup?: SSOEntitlementLookup | null;
   protected_resource: OAuthProtectedResourceConfig;
   enabled: boolean;
   created_at: string;
@@ -247,6 +256,7 @@ export type SSOProviderInput = {
   group_claims: string[];
   groups_endpoint: string;
   groups_scopes: string[];
+  entitlement_lookup?: SSOEntitlementLookup | null;
   protected_resource: OAuthProtectedResourceConfig;
   enabled: boolean;
 };

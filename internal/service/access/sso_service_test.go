@@ -133,6 +133,10 @@ func TestSSOValidateCredentialFailsClosedWhenRefreshUnavailable(t *testing.T) {
 			},
 		},
 	}
+	provider := repo.providers[providerID]
+	provider.GroupsEndpoint = "https://idp.example.test/users/{subject}/groups"
+	provider.ClientSecretEnv = "SSO_TEST_SERVICE"
+	provider.GroupsScopes = []string{"read"}
 	resolver := &ssoGroupResolverStub{err: ErrSSOGroupRefreshUnavailable}
 	svc := NewSSOService(repo, SSOConfig{
 		GroupResolver:       resolver,
@@ -154,8 +158,8 @@ func TestSSOValidateCredentialFailsClosedWhenRefreshUnavailable(t *testing.T) {
 	require.NotNil(t, repo.savedCache)
 	assert.Equal(t, "error", repo.savedCache.Status)
 	assert.Equal(t, []string(nil), repo.savedCache.Groups)
-	assert.Equal(t, now.Add(time.Minute), repo.savedCache.ExpiresAt)
-	assert.Contains(t, repo.savedCache.Error, ErrSSOGroupRefreshUnavailable.Error())
+	assert.Equal(t, now.Add(30*time.Second), repo.savedCache.ExpiresAt)
+	assert.Equal(t, "service_credential_unavailable", repo.savedCache.Error)
 	assert.Equal(t, 1, resolver.calls)
 }
 
@@ -777,4 +781,18 @@ func copySSOProviders(providers []*domain.SSOProvider) []*domain.SSOProvider {
 		items = append(items, &copy)
 	}
 	return items
+}
+
+func (r *ssoRepositoryStub) StartEntitlementCheck(_ context.Context, check domain.SSOEntitlementCheck) (domain.SSOEntitlementCheck, error) {
+	check.Order = 1
+	if r.cache != nil {
+		check.Order = r.cache.Check.Order + 1
+	}
+	return check, nil
+}
+func (r *ssoRepositoryStub) UpdateProviderSettings(ctx context.Context, p *domain.SSOProvider, protected, lookup bool) error {
+	if protected {
+		return r.UpdateProviderPreservingProtectedResource(ctx, p)
+	}
+	return r.UpdateProvider(ctx, p)
 }

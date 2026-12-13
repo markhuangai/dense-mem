@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
@@ -874,6 +875,8 @@ func (s *OAuthASService) verifyTeamKey(ctx context.Context, teamKey string) (*do
 	switch {
 	case err == nil && validated != nil:
 		return validated, fingerprint, nil
+	case ssoVerificationUnavailable(err):
+		return nil, "", oauthReason(ErrOAuthASUnavailable, "sso_verification_unavailable")
 	case err == nil, errors.Is(err, ErrSSOAccessDenied), errors.Is(err, ErrSSOProviderDisabled), errors.Is(err, ErrSSOEntitlementRefreshStale):
 		return nil, "", oauthReason(ErrOAuthConsentDenied, "sso_key_entitlement_denied")
 	default:
@@ -933,6 +936,8 @@ func (s *OAuthASService) verifySSOSession(ctx context.Context, sessionToken stri
 	}
 	info, err := s.sso.CurrentSession(ctx, sessionToken)
 	switch {
+	case ssoVerificationUnavailable(err):
+		return nil, oauthReason(ErrOAuthASUnavailable, "sso_verification_unavailable")
 	case errors.Is(err, ErrSSOSessionInvalid):
 		return nil, oauthReason(ErrOAuthSSOSessionRequired, "sso_session_invalid")
 	case errors.Is(err, ErrSSOAccessDenied), errors.Is(err, ErrSSOProviderDisabled), errors.Is(err, ErrSSOEntitlementRefreshStale):
@@ -1018,6 +1023,8 @@ func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, approval OAu
 	}
 	actor, err := s.sso.AuthenticateSession(ctx, approval.SSOSessionToken, approval.SSOCSRFToken, true)
 	switch {
+	case ssoVerificationUnavailable(err):
+		return nil, oauthReason(ErrOAuthASUnavailable, "sso_verification_unavailable")
 	case errors.Is(err, ErrSSOSessionInvalid):
 		return nil, oauthReason(ErrOAuthSSOSessionRequired, "sso_session_invalid")
 	case errors.Is(err, ErrSSOCSRFInvalid):
@@ -1044,6 +1051,8 @@ func (s *OAuthASService) ssoApprovalMembership(ctx context.Context, approval OAu
 		membership.Grants = append([]string(nil), team.Membership.Grants...)
 		validated, err := s.sso.ValidateMembership(ctx, &membership)
 		switch {
+		case ssoVerificationUnavailable(err):
+			return nil, oauthReason(ErrOAuthASUnavailable, "sso_verification_unavailable")
 		case errors.Is(err, ErrSSOAccessDenied), errors.Is(err, ErrSSOProviderDisabled), errors.Is(err, ErrSSOEntitlementRefreshStale):
 			return nil, oauthReason(ErrOAuthConsentDenied, "team_not_entitled")
 		case err != nil:
@@ -1101,11 +1110,17 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 			CredentialID:             &credentialID,
 			CredentialKeyFingerprint: fingerprint,
 		}
+		if credential.SSOCheck != nil {
+			ctx = accesscontract.WithSSOEntitlementCheck(ctx, *credential.SSOCheck)
+		}
 		live = credential.Scopes
 	case OAuthApprovalSSO:
 		membership, membershipErr := s.ssoApprovalMembership(ctx, approval)
 		if membershipErr != nil {
 			return "", membershipErr
+		}
+		if membership.SSOCheck != nil {
+			ctx = accesscontract.WithSSOEntitlementCheck(ctx, *membership.SSOCheck)
 		}
 		teamID = &membership.TeamID
 		providerID := *membership.SSOProviderID

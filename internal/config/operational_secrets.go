@@ -27,5 +27,6 @@ func (cfg Config) OperationalSecrets() ([]string, error) {
 			secrets = append(secrets, parts[1])
 		}
 	}
+	secrets = append(secrets, zitadelOperationalSecrets()...)
 	return append(secrets, cfg.ExportHeaderSecrets()...), nil
 }

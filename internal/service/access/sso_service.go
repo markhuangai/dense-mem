@@ -47,6 +47,10 @@ type SSOGroupResolver interface {
 	ResolveGroups(ctx context.Context, provider domain.SSOProvider, subject, accessToken string) ([]string, error)
 }
 
+type SSORoleReader interface {
+	ResolveGroups(context.Context, domain.SSOProvider, string) ([]string, error)
+}
+
 type SSORuntimeConfigProvider interface {
 	SSORuntimeConfig(ctx context.Context) (SSORuntimeConfig, error)
 }
@@ -72,6 +76,7 @@ type SSOConfig struct {
 	HTTPClient          *http.Client
 	HTTPTimeout         time.Duration
 	GroupResolver       SSOGroupResolver
+	RoleReader          SSORoleReader
 	RuntimeConfig       SSORuntimeConfigProvider
 	Logger              observability.LogProvider
 	Now                 func() time.Time
@@ -84,6 +89,7 @@ type SSOService struct {
 	runtimeConfigSource SSORuntimeConfigProvider
 	httpClient          *http.Client
 	groupResolver       SSOGroupResolver
+	roleReader          SSORoleReader
 	logger              observability.LogProvider
 	now                 func() time.Time
 	oauth               oauthProtectedResourceState
@@ -129,6 +135,7 @@ func NewSSOService(repo SSOStore, cfg SSOConfig) *SSOService {
 		runtimeConfigSource: cfg.RuntimeConfig,
 		httpClient:          httpClient,
 		groupResolver:       cfg.GroupResolver,
+		roleReader:          cfg.RoleReader,
 		logger:              cfg.Logger,
 		now:                 now,
 	}
@@ -190,10 +197,26 @@ func (s *SSOService) ListProviders(ctx context.Context) ([]*domain.SSOProvider, 
 		s.debugSSOFailure("sso list providers query failed", err)
 		return nil, err
 	}
+	for _, provider := range providers {
+		if provider == nil {
+			continue
+		}
+		active, err := s.repo.DirectoryAuthorityActive(ctx, provider.ID)
+		if err != nil {
+			return nil, err
+		}
+		provider.RenewalSource = ssoProviderEntitlementSource(*provider, nil)
+		if active {
+			provider.RenewalSource = "directory"
+		} else if !ssoBackgroundGroupRefreshConfigured(*provider) {
+			provider.RenewalSource = "interactive"
+		}
+	}
 	return providers, nil
 }
 
-func (s *SSOService) CreateProvider(ctx context.Context, provider domain.SSOProvider) (*domain.SSOProvider, error) {
+func (s *SSOService) CreateProvider(ctx context.Context, provider domain.SSOProvider) (result *domain.SSOProvider, resultErr error) {
+	defer func() { s.logSSOProviderChange(ctx, provider, "create", resultErr) }()
 	if provider.ID == uuid.Nil {
 		provider.ID = uuid.New()
 	}
@@ -424,6 +447,10 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		return nil, ErrSSOProviderDisabled
 	}
 
+	check, err := s.repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, AuthorityRevision: provider.AuthorityRevision, StartedAt: s.now()})
+	if err != nil {
+		return nil, ErrSSOEntitlementRefreshStale
+	}
 	providerCtx, cancel := s.providerContext(ctx, runtime)
 	defer cancel()
 	oidcProvider, oauthConfig, err := s.oauthConfig(providerCtx, *provider, callbackURL)
@@ -436,12 +463,15 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		providerFailure = ssoTokenExchangeFailure(err)
 		return nil, fmt.Errorf("sso token exchange failed: %w", err)
 	}
+	ctx = observability.WithAuthenticationSecrets(ctx, token.AccessToken, token.RefreshToken)
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || strings.TrimSpace(rawIDToken) == "" {
 		err := fmt.Errorf("sso token exchange did not return id_token")
 		s.debugSSOProviderFailure("sso complete login id token missing", err, provider)
 		return nil, err
 	}
+	ctx = observability.WithAuthenticationSecrets(ctx, rawIDToken)
+	providerCtx = observability.WithAuthenticationSecrets(providerCtx, token.AccessToken, token.RefreshToken, rawIDToken)
 	idToken, err := oidcProvider.Verifier(&oidc.Config{ClientID: provider.ClientID}).Verify(providerCtx, rawIDToken)
 	if err != nil {
 		providerFailure = "id_token_verification_failed"
@@ -472,16 +502,34 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		s.debugSSOLoginFailure("sso login directory authority lookup failed", err, *provider, claims)
 		return nil, err
 	}
+	s.warnUnboundSSOEndpoint(ctx, *provider)
+	check.Subject = claims.Subject
+	check.Directory = directoryAuthority
+	ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
 	var entitlements []domain.SSOGroupMapping
 	if directoryAuthority {
 		source = "directory"
 	} else {
 		source = ssoEntitlementSourceClaims
-		if len(claims.Groups) == 0 {
+		if len(claims.Groups) == 0 || ssoBackgroundGroupRefreshConfigured(*provider) {
+			source = ssoEntitlementSourceEndpoint
+			if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
+				source = provider.EntitlementLookup.Mode
+			}
 			s.debugSSOLoginClaims("sso login groups missing from oidc claims", *provider, claims, observability.Bool("groups_endpoint_configured", strings.TrimSpace(provider.GroupsEndpoint) != ""))
-			claims.Groups, err = s.resolveGroups(providerCtx, runtime, *provider, claims.Subject, token.AccessToken)
+			lookupToken := token.AccessToken
+			if ssoBackgroundGroupRefreshConfigured(*provider) {
+				lookupToken = ""
+			}
+			claims.Groups, err = s.resolveGroups(providerCtx, runtime, *provider, claims.Subject, lookupToken)
 			if err != nil {
 				s.debugSSOLoginFailure("sso login group resolution failed", err, *provider, claims)
+				var lookup *accesscontract.SSOLookupError
+				if errors.As(err, &lookup) && lookup.Denied {
+					if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, nil, "denied", lookup.Reason); cacheErr != nil {
+						return nil, ErrSSOEntitlementRefreshStale
+					}
+				}
 				if errors.Is(err, ErrSSOGroupRefreshUnavailable) {
 					return nil, NewSSOSetupError(SSOSetupGroupsMissing, ErrSSOAccessDenied)
 				}
@@ -489,7 +537,6 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			}
 			claims.Groups = dedupeStrings(claims.Groups)
 			groupCount = len(claims.Groups)
-			source = ssoEntitlementSourceEndpoint
 			s.debugSSOLoginClaims("sso login groups resolved from endpoint", *provider, claims)
 		}
 
@@ -505,6 +552,9 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			s.debugSSOLoginFailure("sso login entitlement denied", err, *provider, claims, observability.Int("mapping_count", len(mappings)))
 			if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, claims.Groups, "denied", ""); cacheErr != nil {
 				s.debugSSOLoginFailure("sso login denied entitlement cache store failed", cacheErr, *provider, claims, observability.Int("mapping_count", len(mappings)))
+			} else {
+				check.ExpiresAt = s.now().Add(runtime.EntitlementCacheTTL)
+				ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
 			}
 			setupCode := SSOSetupMappingMissing
 			if len(mappings) > 0 {
@@ -517,6 +567,17 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		s.debugSSOLoginClaims("sso login entitlements resolved", *provider, claims, observability.Int("entitlement_count", len(entitlements)))
 	}
 
+	check.Source = "directory"
+	if !directoryAuthority {
+		check.Source = source
+		check.ExpiresAt = s.now().Add(ssoActiveEntitlementCacheTTL(runtime, source))
+	}
+	ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
+	if !directoryAuthority {
+		if err := s.storeEntitlementCacheWithTTL(ctx, ssoActiveEntitlementCacheTTL(runtime, source), provider.ID, claims.Subject, claims.Groups, "active", ssoEntitlementCacheMessage(source)); err != nil {
+			return nil, ErrSSOEntitlementRefreshStale
+		}
+	}
 	now := s.now()
 	identity := &domain.SSOIdentity{
 		ProviderID:             provider.ID,
@@ -557,16 +618,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			activeByOwnerID[membership.OwnerID] = struct{}{}
 		}
 		if len(activeByOwnerID) == 0 {
-			if cacheErr := s.storeEntitlementCacheWithTTL(ctx, runtime.EntitlementCacheTTL, provider.ID, claims.Subject, claims.Groups, "denied", ""); cacheErr != nil {
-				s.debugSSOLoginFailure("sso login denied entitlement cache store failed", cacheErr, *provider, claims, observability.Int("entitlement_count", len(entitlements)))
-			}
 			return nil, NewSSOSetupError(SSOSetupEntitlementEmpty, ErrSSOAccessDenied)
-		}
-		cacheTTL := ssoActiveEntitlementCacheTTL(runtime, source)
-		cacheMessage := ssoEntitlementCacheMessage(source)
-		if err := s.storeEntitlementCacheWithTTL(ctx, cacheTTL, provider.ID, claims.Subject, claims.Groups, "active", cacheMessage); err != nil {
-			s.debugSSOLoginFailure("sso login entitlement cache store failed", err, *provider, claims)
-			return nil, err
 		}
 		teams, err = s.currentEntitledTeams(ctx, identity.ID, activeByOwnerID)
 		if err != nil {
@@ -657,6 +709,7 @@ func (s *SSOService) AuthenticateSession(ctx context.Context, sessionToken, csrf
 			Kind:        "human",
 			DisplayName: validated.Name,
 		},
+		SSOCheck:   validated.SSOCheck,
 		Membership: *validated,
 		OwnerID:    validated.OwnerID,
 		Credential: nil,
@@ -762,6 +815,9 @@ func (s *SSOService) Logout(ctx context.Context, sessionToken string) error {
 }
 
 func (s *SSOService) oauthConfig(ctx context.Context, provider domain.SSOProvider, callbackURL string) (*oidc.Provider, *oauth2.Config, error) {
+	if strings.HasPrefix(provider.ClientSecretEnv, "DENSE_MEM_ZITADEL_") {
+		return nil, nil, &domain.SSOConfigurationError{Reason: "service credential cannot be used for browser login"}
+	}
 	oidcProvider, err := oidc.NewProvider(ctx, provider.IssuerURL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to discover oidc provider: %w", err)
@@ -931,14 +987,33 @@ func (s *SSOService) storeEntitlementCache(ctx context.Context, providerID uuid.
 }
 
 func (s *SSOService) storeEntitlementCacheWithTTL(ctx context.Context, ttl time.Duration, providerID uuid.UUID, subject string, groups []string, status, message string) error {
-	now := s.now()
+	check, ok := accesscontract.SSOEntitlementCheckFromContext(ctx)
+	if !ok {
+		provider, err := s.repo.GetProvider(ctx, providerID)
+		if err != nil {
+			return err
+		}
+		if provider == nil {
+			return ErrSSOProviderDisabled
+		}
+		check, err = s.repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: providerID, Subject: subject, AuthorityRevision: provider.AuthorityRevision, StartedAt: s.now()})
+		if err != nil {
+			return err
+		}
+	}
+	check.Subject = subject
+	if check.ExpiresAt.IsZero() {
+		check.ExpiresAt = s.now().Add(ttl)
+	}
+	now := check.StartedAt
 	cache := domain.SSOEntitlementCache{
+		Check:      check,
 		ProviderID: providerID,
 		Subject:    subject,
 		Groups:     dedupeStrings(groups),
 		Status:     status,
 		CheckedAt:  now,
-		ExpiresAt:  now.Add(ttl),
+		ExpiresAt:  check.ExpiresAt,
 		Error:      message,
 	}
 	if err := s.repo.SetEntitlementCache(ctx, cache); err != nil {
@@ -981,6 +1056,12 @@ func normalizeSSORuntimeConfig(cfg SSORuntimeConfig) SSORuntimeConfig {
 }
 
 func (s *SSOService) resolveGroups(ctx context.Context, runtime SSORuntimeConfig, provider domain.SSOProvider, subject, accessToken string) ([]string, error) {
+	if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
+		if s.roleReader == nil {
+			return nil, ErrSSOGroupRefreshUnavailable
+		}
+		return s.roleReader.ResolveGroups(ctx, provider, subject)
+	}
 	if s.groupResolver != nil {
 		return s.groupResolver.ResolveGroups(ctx, provider, subject, accessToken)
 	}
