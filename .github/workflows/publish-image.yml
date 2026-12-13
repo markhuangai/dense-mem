@@ -220,7 +220,7 @@ jobs:
             --label "io.dense-mem.release.run-id=$GITHUB_RUN_ID" --label "io.dense-mem.release.run-attempt=$GITHUB_RUN_ATTEMPT" \
             --build-arg "IMAGE_VERSION=$version" --build-arg "IMAGE_REVISION=$SOURCE" \
             --build-arg "IMAGE_CREATED=$(git show -s --format=%cI HEAD)" \
-            --output "type=oci,dest=$RUNNER_TEMP/candidate,tar=false,name=$VARIANT" .
+            --output "type=oci,dest=$RUNNER_TEMP/candidate,tar=false,name=dense-mem-candidate:$VARIANT" .
           .ci-workflow/.github/scripts/oci-image.sh candidate-receipt "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" "$VARIANT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/candidate/candidate.json"
           echo "digest=$(jq -er .digest "$RUNNER_TEMP/candidate/candidate.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
