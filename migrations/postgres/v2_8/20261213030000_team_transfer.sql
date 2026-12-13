@@ -1,5 +1,5 @@
 -- Lock/rewrite impact: new empty state tables and bounded trigger DDL, with no canonical backfill or heap rewrite.
--- RLS impact: transfer state requires internal transactions; six history tables allow scoped staging inserts while forced RLS and ordinary generation policies remain enabled.
+-- RLS impact: transfer state requires internal transactions; six history tables allow scoped staging inserts and two provenance tables receive the existing guarded erasure-rebase policy; forced RLS stays enabled.
 -- Constraints: preferred-position references remain immediate by default; imports validate deferred references before readiness and commit.
 -- Backfill: none. Snapshot and import work use durable application checkpoints.
 -- Rollback: refuses to discard grants, decisions, recoverable copies or privacy lineage.
@@ -343,6 +343,23 @@ BEGIN
             relation, starts_with(relation,'session_'));
     END LOOP;
 END $history_insert$;
+
+DO $provenance_rebase$
+DECLARE relation text;
+BEGIN
+    FOREACH relation IN ARRAY ARRAY['remember_submitted_items','remember_item_partitions'] LOOP
+        EXECUTE format($policy$CREATE POLICY private_memory_generation_rebase ON %1$I FOR UPDATE USING (
+            current_setting('app.tx_mode',true)='system' AND space_id=NULLIF(current_setting('app.private_erasure_rebase_space_id',true),'')::uuid
+            AND EXISTS(SELECT 1 FROM private_memory_erasure_operations operation
+                WHERE operation.id=NULLIF(current_setting('app.private_erasure_operation_id',true),'')::uuid
+                    AND operation.status='processing' AND operation.team_id=%1$I.team_id)
+        ) WITH CHECK (
+            current_setting('app.tx_mode',true)='system' AND space_id=NULLIF(current_setting('app.private_erasure_rebase_space_id',true),'')::uuid
+            AND space_generation=dense_mem_active_space_generation(team_id,space_id))$policy$, relation);
+        EXECUTE format('CREATE TRIGGER private_memory_generation_rebase_guard BEFORE UPDATE ON %I
+            FOR EACH ROW EXECUTE FUNCTION dense_mem_guard_private_generation_rebase()', relation);
+    END LOOP;
+END $provenance_rebase$;
 
 CREATE OR REPLACE FUNCTION dense_mem_initialize_membership_private_space() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $membership$

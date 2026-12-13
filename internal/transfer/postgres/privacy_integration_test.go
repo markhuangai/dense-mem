@@ -649,6 +649,18 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 		for _, host := range hosts {
 			host.lifecycle(t, holder.MemorySpaceID, domain.MemorySpaceActive, generation)
 			host.evidence(t, team, kept, true)
+			var provenance int64
+			var current bool
+			require.NoError(t, host.RLS.WithSystemTx(t.Context(), host.App, func(tx *gorm.DB) error {
+				return tx.Raw(`SELECT count(*),COALESCE(bool_and(item.space_generation=? AND part.space_generation=?
+					AND occurrence.space_generation=? AND item.content=occurrence.content),false)
+					FROM remember_submitted_items item JOIN remember_item_partitions part USING(team_id,source_item_id,owner_profile_id,space_id)
+					JOIN evidence_occurrences occurrence ON occurrence.team_id=part.team_id AND occurrence.occurrence_id=part.occurrence_id
+					WHERE item.team_id=? AND item.space_id=? AND occurrence.canonical_fragment_id=?`,
+					generation, generation, generation, team, holder.MemorySpaceID, kept).Row().Scan(&provenance, &current)
+			}))
+			require.EqualValues(t, 1, provenance)
+			require.True(t, current)
 			host.verifySupport(t, job, firstCopy, holder, generation, true)
 			host.verifySupport(t, job, secondCopy, holder, generation, index == 1)
 		}
