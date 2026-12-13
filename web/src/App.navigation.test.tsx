@@ -14,7 +14,7 @@ beforeEach(() => {
 it("opens team transfers from the directory without selecting a source team", async () => {
   mockPortalFetch({ teams: [profileA], keys: [] });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Import from another host", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Import from another host$/ }));
   expect(await screen.findByRole("region", { name: "Team transfers" })).toBeVisible();
   expect(screen.getByLabelText("Source HTTPS service base")).toHaveValue("");
   expect(screen.queryByLabelText("Source team", { exact: true })).not.toBeInTheDocument();
