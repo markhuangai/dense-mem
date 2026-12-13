@@ -160,13 +160,6 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 		}
 	}
 	counts := map[string]int64{}
-	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
-		var rows int64
-		if err := tx.Raw("SELECT count(*) FROM private_memory_purge_rows WHERE table_name=?", name).Row().Scan(&rows); err != nil {
-			return nil, err
-		}
-		counts[name] = rows
-	}
 	for _, id := range actual {
 		locked := false
 		for _, destination := range destinations {

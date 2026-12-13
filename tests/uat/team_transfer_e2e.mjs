@@ -320,7 +320,7 @@ function verifyIsolation() {
   assert.deepEqual(Object.keys(inspect(container("postgres")).NetworkSettings.Networks), [`${project}_ci`]);
   assert.deepEqual(Object.keys(inspect(container("postgres-b")).NetworkSettings.Networks), [`${project}_transfer-b`]);
   for (const instance of [a, b, ingress]) assert(Object.values(instance.NetworkSettings.Ports).every((bindings) => bindings === null), "test service publishes a host port");
-  assert.equal(docker(["exec", b.Id, "ip", "route", "show", "default"]).trim(), "", "B has an external default route");
+  assert.doesNotMatch(docker(["exec", b.Id, "ip", "route", "show"]), /^default(?:\s|$)/m, "B has an external default route");
   const resolution = docker(["exec", b.Id, "nslookup", "source.transfer.test"]);
   const answer = resolution.slice(resolution.indexOf("Name:"));
   const addresses = [...answer.matchAll(/Address(?: \d+)?:\s+([\d.:a-f]+)/g)].map((match) => match[1]);

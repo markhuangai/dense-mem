@@ -61,7 +61,9 @@ func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*
 			END $$;
 			GRANT USAGE ON SCHEMA public TO %[1]s;
 			GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %[1]s;
+			ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %[1]s;
 			GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %[1]s;
+			ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %[1]s;
 			GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID, UUID) TO %[1]s;
 			GRANT EXECUTE ON FUNCTION dense_mem_lock_memory_space(UUID, UUID) TO %[1]s;
 		`, ledgerTestRole, ledgerTestPassword)).Error
