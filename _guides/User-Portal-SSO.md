@@ -407,6 +407,131 @@ A successful ZITADEL login records the selected team and role in
 `sso_login_outcome`. When checking a mapping, compare the configured role key
 with the claim at the identity provider.
 
+## Automatic MCP Renewal
+
+This behavior requires an application image containing
+[revision `0c759ec3`](https://github.com/markhuangai/dense-mem/commit/0c759ec3d38298feaf436452063cc43c809c4af9).
+Publishing this guide does not upgrade a deployment.
+
+MCP renewal uses the available membership source automatically. A separate renewal
+switch is unnecessary. Browser sessions expire independently of MCP connections.
+
+| Item | Default behavior |
+| --- | --- |
+| Browser session | Expires eight hours after sign-in |
+| MCP access token | Expires after one hour, or earlier for a capped grant |
+| MCP refresh token | Each successful rotation grants up to thirty more days |
+| Active SCIM directory | Current synchronized membership controls access |
+| Verified role or group lookup | Cache for five minutes, then check on next use |
+| Login claims alone | Grant cannot outlive the sign-in evidence |
+
+These defaults use the existing SSO runtime settings. Ordinary MCP traffic does
+not slide a token deadline. A connection idle beyond the refresh-token deadline
+requires sign-in. A provider outage returns a temporary error without consuming
+the refresh token. The client can retry that token. Loss of the final role for
+one team denies that team while other entitled connections remain usable.
+
+```mermaid
+flowchart TD
+ A[MCP use or refresh] -->|Resolve membership source| B{Current evidence}
+ B -->|Fresh| C[Check selected team and granted scopes]
+ B -->|Stale and independently verifiable| D[Read current membership]
+ B -->|Expired login claims only| E[Sign in again]
+ D -->|Complete reply| C
+ D -->|Unavailable or incomplete| F[Temporary failure and retry]
+ C -->|Allowed| G[Permit request or rotate tokens]
+ C -->|Removed| H[Deny affected team]
+```
+
+Generic machine lookups require a subject-specific endpoint, a server credential
+reference and the required scopes. Include `{subject}` or `{{subject}}` as a
+complete path segment or query value. Dense-Mem encodes it for its location.
+A static groups endpoint or `/me` can resolve groups with an employee token at
+sign-in. It cannot independently verify that employee later with a machine token.
+After upgrading, such configurations keep an interactive expiry cap until the
+operator provides a subject-specific source. An empty, complete role list denies
+access. A malformed or incomplete list produces a temporary failure.
+
+### ZITADEL Current Project Roles
+
+The claims-only setup above still works with its sign-in expiry cap. To verify
+roles after that sign-in expires, use the built-in reader. This profile supports
+direct assignments to active human users in the same organization that owns the
+project. Shared projects and delegated cross-organization grants are outside this
+profile. Dense-Mem verifies the active user, organization, project, OIDC
+application and exact role keys. The service account must see all matching
+assignments. A visibility-filtered empty response can resemble role removal.
+
+1. Create a separate ZITADEL service account with client credentials and the
+   effective `user.read`, `org.read`, `project.read`, `project.app.read` and
+   `user.grant.read` permissions for the organization. The default
+   `ORG_OWNER_VIEWER` includes these permissions and additional reads. Prefer a
+   narrower read-only grant when your deployment supports it.
+2. Add this Docker Compose override and recreate the Dense-Mem server container
+   to apply the new environment. Keep the secret in your deployment's secret handling.
+
+   ```yaml
+   services:
+     server:
+       environment:
+         DENSE_MEM_ZITADEL_CORPORATE_ISSUER: https://identity.example.com
+         DENSE_MEM_ZITADEL_CORPORATE_CLIENT_ID: ${ZITADEL_READER_CLIENT_ID}
+         DENSE_MEM_ZITADEL_CORPORATE_CLIENT_SECRET: ${ZITADEL_READER_CLIENT_SECRET}
+   ```
+
+3. In the existing OIDC provider, choose **ZITADEL project roles** as the membership
+   source. Enter the project ID, owning organization ID and credential alias
+   `CORPORATE`. Keep the stable identity claim `sub`. Leave generic groups
+   endpoint and scopes empty. Keep browser credentials separate. The pinned
+   service-account issuer must exactly match the OIDC issuer.
+4. Keep mapping the role key to the desired Dense-Mem team. Verify an assigned
+   human can sign in and an unassigned human is denied. An active SCIM connector
+   continues to take precedence over the reader.
+5. Reconnect existing MCP clients after changing membership authority. Subsequent
+   renewal uses current roles automatically. Changing the organization, project or
+   membership source invalidates affected sessions and grants.
+
+The reader requires ZITADEL's v2 authorization, user, organization, project and
+application APIs. It uses the issuer's HTTPS origin and rejects redirects. An
+unsupported API, missing credential or insufficient permission produces a bounded
+verification failure. Dense-Mem does not fall back to old claims when the reader
+fails and does not persist upstream user refresh tokens.
+
+For upgrades, stop older server writers before migrating. The migration expires
+old machine-backed cache entries. Roll forward after activation. To return to
+claims, select the previous membership source and sign in again. This source
+change requires fresh MCP authorization. Tenant configuration and deployed
+ZITADEL API compatibility must be verified by the operator. The feature's source
+availability is established by the companion application PR. Deployment
+availability requires a release containing that change.
+
+### Diagnose Renewal From Logs
+
+```bash
+docker compose logs --since 24h --no-color --no-log-prefix server |
+  jq -Rc 'fromjson? | select((.msg // "") | test("^(sso_|oauth_)"))'
+```
+
+Keep the protected console stream before rotation or container removal. Correlate
+`correlation_id`, then the known grant and client across requests. At INFO,
+`sso_entitlement_checked` shows the source, decision, expiry, bounded reason and
+check ordering. OAuth issuance records access and refresh deadlines. DEBUG adds
+operation codes and timing without identity assertions or credentials. No
+telemetry service is required. Changing verbosity after an incident cannot
+recover earlier missing details.
+
+| Observed reason or outcome | Operator action |
+| --- | --- |
+| Interactive evidence expired | Sign in again, or configure independent verification |
+| Service credential or permission failure | Check the server alias, pinned issuer and read permissions |
+| Timeout, rate limit or incomplete response | Retry after the failure cache expires and check provider health |
+| Authoritative empty roles or inactive user | Check the current role assignment and account status |
+| Superseded check | A newer check or authority change won. Retry against current state |
+
+Pruned refresh records can produce `refresh_invalid` without a grant ID. Such an
+event alone cannot establish whether expiry, rotation or another cause removed
+the record. Inspect preceding correlated events before attributing it to Gemini.
+
 ## SSO Troubleshooting
 
 Match the browser callback’s `X-Correlation-ID` to the server’s
