@@ -47,7 +47,7 @@ External session identifiers supply provenance only.
 | MCP OAuth client | The space of its grant's backing credential or SSO membership | Grant scopes intersect current access |
 
 Rotation preserves the credential's identity and space. Expiry preserves
-history. Revocation cannot be undone by replaying an earlier request.
+history. No operation may reactivate a revoked identity.
 
 A team reader can write, correct, retract and erase their own private memory.
 Shared mutations require current write permission and the applicable semantic
@@ -71,6 +71,10 @@ copy blocks physical purge. Following lineage for erasure grants no ordinary
 access to another private space. Ambiguous legacy attribution stays sealed.
 
 ## Topics and equivalence
+
+Each Topic has a stable ID and immutable revisions. Editing a definition or
+restoring an earlier one appends a revision under the same ID. This keeps
+past references meaningful as the team's vocabulary changes.
 
 Only eligible, current team-shared Evidence enters shared organization.
 A Topic can have many members and one item can belong to several Topics or
