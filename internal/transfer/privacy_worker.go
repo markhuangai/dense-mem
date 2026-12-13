@@ -49,28 +49,13 @@ func (s *Service) RunPrivacy(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			jobs, err := repository.PrivacyJobs(ctx, 10)
+			jobs, err := repository.PrivacyJobs(ctx, 1, privacyLease)
 			if err != nil {
 				s.privacyLog(ctx, PrivacyRecord{}, "discovery_failed", err)
 				continue
 			}
-			for _, job := range jobs {
-				if err := s.reconcileInvalidated(ctx, &job); err != nil {
-					s.privacyLog(ctx, PrivacyRecord{Scope: privacyScopeForJob(job)}, "abort_reconciliation_failed", err)
-					continue
-				}
-				if err := repository.EnsureStagingDisposal(ctx, job); err != nil {
-					s.privacyLog(ctx, PrivacyRecord{Scope: privacyScopeForJob(job)}, "staging_inventory_failed", err)
-					continue
-				}
-				if job.Direction == "destination" {
-					callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-					err := s.discoverPrivacy(callCtx, repository, job)
-					cancel()
-					if err != nil {
-						s.privacyLog(ctx, PrivacyRecord{Scope: privacyScopeForJob(job)}, "peer_discovery_pending", err)
-					}
-				}
+			for _, claim := range jobs {
+				s.runPrivacyDiscovery(ctx, repository, claim)
 			}
 			record, err := repository.ClaimPrivacy(ctx, worker, privacyLease)
 			if err != nil {
@@ -82,6 +67,58 @@ func (s *Service) RunPrivacy(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func privacyPeerAvailableAt(pacing *peerPacing, err error, now time.Time) time.Time {
+	until := pacing.Next
+	var peer *PeerFailure
+	if errors.As(err, &peer) && peer.RetryAfter > 0 {
+		if retry := now.Add(peer.RetryAfter); retry.After(until) {
+			until = retry
+		}
+	}
+	return until
+}
+
+func (s *Service) privacyWaitScheduled(ctx context.Context, record PrivacyRecord, next, available time.Time) {
+	if available.After(s.now()) {
+		s.event(ctx, "transfer_privacy_peer_wait_scheduled", record.LocalActor, uuid.Nil, record.Scope.JobID, record.Phase, "peer_availability",
+			observability.String("privacy_operation_id", record.Scope.ID.String()),
+			observability.LogAttr{Key: "queue_due_at", Value: next},
+			observability.LogAttr{Key: "peer_available_at", Value: available})
+	}
+}
+
+func (s *Service) runPrivacyDiscovery(parent context.Context, repository PrivacyRepository, claim PrivacyDiscovery) {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	pacing := &peerPacing{}
+	ctx = context.WithValue(ctx, peerPacingContextKey{}, pacing)
+	job := claim.Job
+	reason := "abort_reconciliation_failed"
+	err := s.reconcileInvalidated(ctx, &job)
+	if err == nil {
+		reason = "staging_inventory_failed"
+		err = repository.EnsureStagingDisposal(ctx, job)
+	}
+	if err == nil && job.Direction == "destination" {
+		reason = "peer_discovery_pending"
+		err = s.discoverPrivacy(ctx, repository, job)
+	}
+	cancel()
+	cleanup, finish := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer finish()
+	if err != nil {
+		s.privacyLog(cleanup, PrivacyRecord{Scope: privacyScopeForJob(job)}, reason, err)
+	}
+	now := s.now()
+	next, available := now.Add(30*time.Second), privacyPeerAvailableAt(pacing, err, now)
+	if finishErr := repository.FinishPrivacyDiscovery(cleanup, claim, next, available); finishErr != nil {
+		if !errors.Is(finishErr, ErrLeaseLost) {
+			s.privacyLog(cleanup, PrivacyRecord{Scope: privacyScopeForJob(job)}, "discovery_release_failed", finishErr)
+		}
+		return
+	}
+	s.privacyWaitScheduled(cleanup, PrivacyRecord{Scope: privacyScopeForJob(job), Phase: string(job.Phase)}, next, available)
 }
 
 func (s *Service) privacyStates(ctx context.Context, repository PrivacyRepository, job Job) ([]PrivacyPeerState, error) {
@@ -186,18 +223,17 @@ func (s *Service) runPrivacyClaim(parent context.Context, repository PrivacyRepo
 		var peer *PeerFailure
 		if errors.As(err, &peer) {
 			reason = peer.Reason
-			if peer.RetryAfter > 5*time.Second {
-				next = s.now().Add(peer.RetryAfter)
-			}
 		}
 		s.privacyLog(cleanup, claim, reason, err)
 	}
-	if pacing.Next.After(next) {
-		next = pacing.Next
+	available := privacyPeerAvailableAt(pacing, err, s.now())
+	if err := repository.FinishPrivacyAttempt(cleanup, claim, next, available, reason); err != nil {
+		if !errors.Is(err, ErrLeaseLost) {
+			s.privacyLog(cleanup, claim, "claim_release_failed", err)
+		}
+		return
 	}
-	if err := repository.FinishPrivacyAttempt(cleanup, claim, next, reason); err != nil && !errors.Is(err, ErrLeaseLost) {
-		s.privacyLog(cleanup, claim, "claim_release_failed", err)
-	}
+	s.privacyWaitScheduled(cleanup, claim, next, available)
 }
 
 func (s *Service) privacyStep(ctx context.Context, repository PrivacyRepository, claim PrivacyRecord) error {

@@ -72,6 +72,11 @@ type PrivacyRecord struct {
 	NextAttemptAt          *time.Time                                  `json:"-"`
 }
 
+type PrivacyDiscovery struct {
+	Job        Job
+	Generation int64
+}
+
 type PrivacyPeerState struct {
 	Scope         privacycontract.TransferPrivacyScope      `json:"scope"`
 	Inventory     *privacycontract.TransferPrivacyInventory `json:"inventory,omitempty"`
@@ -131,8 +136,9 @@ type PrivacyRepository interface {
 	SavePrivacyReceipt(context.Context, PrivacyRecord, string, bool) error
 	PurgePrivacyStaging(context.Context, PrivacyRecord) error
 	FinalizePrivacy(context.Context, PrivacyRecord) error
-	FinishPrivacyAttempt(context.Context, PrivacyRecord, time.Time, string) error
-	PrivacyJobs(context.Context, int) ([]Job, error)
+	FinishPrivacyAttempt(context.Context, PrivacyRecord, time.Time, time.Time, string) error
+	PrivacyJobs(context.Context, int, time.Duration) ([]PrivacyDiscovery, error)
+	FinishPrivacyDiscovery(context.Context, PrivacyDiscovery, time.Time, time.Time) error
 	EnsureStagingDisposal(context.Context, Job) error
 	RecoverPrivacyAbort(context.Context, Job, string) error
 }
@@ -175,6 +181,9 @@ func PublicPrivacy(record PrivacyRecord) PrivacyOperation {
 	result := PrivacyOperation{ID: record.Scope.ID, JobID: record.Scope.JobID, Kind: record.Scope.Kind, RetireSpace: record.Scope.RetireSpace || record.LocalRetirementUpgrade, RetireCredential: record.Scope.RetireSpace || record.LocalRetirementUpgrade, LocalOperationID: record.Scope.LocalOperationID,
 		OwnerMembershipID: record.Scope.OwnerMembershipID, SpaceID: record.Scope.SpaceID, Generation: record.Scope.Generation, Phase: record.Phase,
 		LocalApproved: record.LocalApproved, PeerApproved: record.PeerApproved, LocalPurged: record.LocalPurged, PeerPurged: record.PeerPurged, LastReason: record.LastReason, NextAttemptAt: record.NextAttemptAt}
+	if record.WorkerID == "" && record.LeaseUntil != nil && (result.NextAttemptAt == nil || record.LeaseUntil.After(*result.NextAttemptAt)) {
+		result.NextAttemptAt = record.LeaseUntil
+	}
 	result.LocalCopyHeld = record.LocalCopyHold
 	if record.LocalInventory != nil {
 		result.CanonicalRows = record.LocalInventory.CanonicalRows

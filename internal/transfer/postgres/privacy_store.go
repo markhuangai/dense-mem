@@ -140,6 +140,29 @@ func (r *store) PrivacySyncRecords(ctx context.Context, job uuid.UUID, limit int
 	return result, storageError(err)
 }
 
+// Queue age stays separate from peer availability so discovery cannot repeatedly overtake a waiting claim.
+const privacyReadyWork = `WITH scheduled AS (
+ SELECT intent.id,intent.job_id,'operation' AS kind,COALESCE(intent.next_attempt_at,intent.created_at) AS due_at,intent.lease_until,
+  intent.phase<>'completed' AS pending,
+  CASE WHEN job.direction='destination' THEN 'peer:'||(job.body->'review'->'source'->>'id')
+   ELSE 'operation:'||intent.id::text END AS peer_key
+ FROM team_transfer_privacy_operations intent JOIN team_transfer_jobs job ON job.id=intent.job_id
+ WHERE intent.phase<>'completed' OR intent.lease_until>clock_timestamp()
+ UNION ALL
+ SELECT poll.job_id,poll.job_id,'discovery',poll.next_attempt_at,poll.lease_until,
+  ((job.direction='destination' AND job.phase NOT IN ('completed','aborted'))
+   OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND copy.state<>'disposed')
+   OR EXISTS(SELECT 1 FROM team_transfer_privacy_operations intent WHERE intent.job_id=job.id AND intent.phase<>'completed')
+   OR EXISTS(SELECT 1 FROM team_transfer_fences fence WHERE fence.job_id=job.id AND fence.state='paused' AND fence.invalidated)),
+  CASE WHEN job.direction='destination' THEN 'peer:'||(job.body->'review'->'source'->>'id')
+   ELSE 'discovery:'||job.id::text END
+ FROM team_transfer_privacy_peer_polls poll JOIN team_transfer_jobs job ON job.id=poll.job_id
+),ready AS (
+ SELECT scheduled.*,row_number() OVER(PARTITION BY peer_key ORDER BY due_at NULLS FIRST,(kind='operation') DESC,id) AS priority
+ FROM scheduled WHERE pending AND (due_at IS NULL OR due_at<=clock_timestamp())
+  AND NOT EXISTS(SELECT 1 FROM scheduled busy WHERE busy.peer_key=scheduled.peer_key AND busy.lease_until>clock_timestamp())
+) `
+
 func (r *store) ClaimPrivacy(ctx context.Context, worker string, lease time.Duration) (*transfer.PrivacyRecord, error) {
 	if worker == "" || lease <= 0 || lease > 5*time.Minute {
 		return nil, transfer.ErrInvalid
@@ -147,9 +170,10 @@ func (r *store) ClaimPrivacy(ctx context.Context, worker string, lease time.Dura
 	var result *transfer.PrivacyRecord
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var id uuid.UUID
-		err := tx.Raw(`SELECT id FROM team_transfer_privacy_operations WHERE phase<>'completed'
-			AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND (lease_until IS NULL OR lease_until<clock_timestamp())
-			ORDER BY next_attempt_at NULLS FIRST,updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`).Row().Scan(&id)
+		err := tx.Raw(privacyReadyWork + `SELECT intent.id FROM team_transfer_privacy_operations intent
+            JOIN ready ON ready.kind='operation' AND ready.id=intent.id AND ready.priority=1
+            WHERE intent.phase<>'completed' AND (intent.lease_until IS NULL OR intent.lease_until<clock_timestamp())
+            ORDER BY ready.due_at NULLS FIRST,intent.id LIMIT 1 FOR UPDATE OF intent SKIP LOCKED`).Row().Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -165,7 +189,7 @@ func (r *store) ClaimPrivacy(ctx context.Context, worker string, lease time.Dura
 	return result, storageError(err)
 }
 
-func (r *store) FinishPrivacyAttempt(ctx context.Context, claim transfer.PrivacyRecord, next time.Time, reason string) error {
+func (r *store) FinishPrivacyAttempt(ctx context.Context, claim transfer.PrivacyRecord, next, peerUntil time.Time, reason string) error {
 	return storageError(r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		record, err := privacyRecordTx(tx, claim.Scope.ID, true)
 		if err != nil {
@@ -178,15 +202,22 @@ func (r *store) FinishPrivacyAttempt(ctx context.Context, claim transfer.Privacy
 		if err := savePrivacyTx(tx, record); err != nil {
 			return err
 		}
-		return tx.Exec("UPDATE team_transfer_privacy_operations SET worker_id='',lease_until=NULL,next_attempt_at=? WHERE id=?", next, record.Scope.ID).Error
+		var availableAt *time.Time
+		if !peerUntil.IsZero() {
+			availableAt = &peerUntil
+		}
+		return tx.Exec("UPDATE team_transfer_privacy_operations SET worker_id='',lease_until=?,next_attempt_at=? WHERE id=?", availableAt, next, record.Scope.ID).Error
 	}))
 }
 
-func (r *store) PrivacyJobs(ctx context.Context, limit int) ([]transfer.Job, error) {
+func (r *store) PrivacyJobs(ctx context.Context, limit int, lease time.Duration) ([]transfer.PrivacyDiscovery, error) {
+	if lease <= 0 || lease > 5*time.Minute {
+		return nil, transfer.ErrInvalid
+	}
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	jobs := []transfer.Job{}
+	jobs := []transfer.PrivacyDiscovery{}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var ids []uuid.UUID
 		if err := tx.Exec(`INSERT INTO team_transfer_privacy_peer_polls(job_id) SELECT job.id FROM team_transfer_jobs job
@@ -195,26 +226,44 @@ func (r *store) PrivacyJobs(ctx context.Context, limit int) ([]transfer.Job, err
 			OR EXISTS(SELECT 1 FROM team_transfer_fences fence WHERE fence.job_id=job.id AND fence.state='paused' AND fence.invalidated) ON CONFLICT DO NOTHING`).Error; err != nil {
 			return err
 		}
-		if err := tx.Raw(`SELECT job.id FROM team_transfer_privacy_peer_polls poll JOIN team_transfer_jobs job ON job.id=poll.job_id
-			WHERE poll.next_attempt_at<=clock_timestamp() AND ((job.direction='destination' AND job.phase NOT IN ('completed','aborted')) OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND copy.state<>'disposed')
-			OR EXISTS(SELECT 1 FROM team_transfer_privacy_operations intent WHERE intent.job_id=job.id AND intent.phase<>'completed')
-			OR EXISTS(SELECT 1 FROM team_transfer_fences fence WHERE fence.job_id=job.id AND fence.state='paused' AND fence.invalidated))
-			ORDER BY poll.next_attempt_at,job.id LIMIT ? FOR UPDATE OF poll SKIP LOCKED`, limit).Scan(&ids).Error; err != nil {
+		if err := tx.Raw(privacyReadyWork+`SELECT poll.job_id FROM team_transfer_privacy_peer_polls poll
+            JOIN ready ON ready.kind='discovery' AND ready.id=poll.job_id AND ready.priority=1
+            WHERE poll.lease_until IS NULL OR poll.lease_until<clock_timestamp()
+            ORDER BY ready.due_at,poll.job_id LIMIT ? FOR UPDATE OF poll SKIP LOCKED`, limit).Scan(&ids).Error; err != nil {
 			return err
 		}
 		for _, id := range ids {
-			if err := tx.Exec("UPDATE team_transfer_privacy_peer_polls SET next_attempt_at=clock_timestamp()+interval '30 seconds' WHERE job_id=?", id).Error; err != nil {
+			var generation int64
+			if err := tx.Raw("UPDATE team_transfer_privacy_peer_polls SET generation=generation+1,lease_until=clock_timestamp()+?::interval WHERE job_id=? RETURNING generation", lease.String(), id).Row().Scan(&generation); err != nil {
 				return err
 			}
 			job, err := jobTx(tx, id, false)
 			if err != nil {
 				return err
 			}
-			jobs = append(jobs, *job)
+			jobs = append(jobs, transfer.PrivacyDiscovery{Job: *job, Generation: generation})
 		}
 		return nil
 	})
 	return jobs, storageError(err)
+}
+
+func (r *store) FinishPrivacyDiscovery(ctx context.Context, claim transfer.PrivacyDiscovery, next, peerUntil time.Time) error {
+	return storageError(r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		var availableAt *time.Time
+		if !peerUntil.IsZero() {
+			availableAt = &peerUntil
+		}
+		result := tx.Exec(`UPDATE team_transfer_privacy_peer_polls SET next_attempt_at=?,lease_until=?
+            WHERE job_id=? AND generation=? AND lease_until>clock_timestamp()`, next, availableAt, claim.Job.ID, claim.Generation)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return transfer.ErrLeaseLost
+		}
+		return nil
+	}))
 }
 
 func (r *store) EnsureStagingDisposal(ctx context.Context, job transfer.Job) error {

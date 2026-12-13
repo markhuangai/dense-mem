@@ -99,7 +99,10 @@ count as disposal.
 
 Privacy reconciliation exchanges current state and an optional copy page in one
 peer request. Persisted inventory fingerprints and page cursors survive quota
-waits and restarts; drift invalidates approvals before further disposal. Staging
+waits and restarts; drift invalidates approvals before further disposal.
+Discovery and claimed privacy work share a PostgreSQL queue per source
+installation. Due times retain their ordering across quota waits, while fenced
+leases preserve peer availability across workers and restarts. Staging
 capacity counts every job's reservation and retained ciphertext, including teams
 authorized through the same pairing, while excluding only the current job when
 rechecking its reservation.

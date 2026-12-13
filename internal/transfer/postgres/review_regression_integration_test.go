@@ -5,11 +5,15 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httptransport "github.com/markhuangai/dense-mem/internal/http"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
@@ -354,6 +359,7 @@ type pacedTransferPeer struct {
 	mu               sync.Mutex
 	limit, remaining int
 	reset            time.Time
+	rejections       atomic.Int64
 }
 
 func (p *pacedTransferPeer) Exchange(ctx context.Context, _ string, wire transfer.WireRequest) (*transfer.WireReply, time.Duration, error) {
@@ -363,6 +369,7 @@ func (p *pacedTransferPeer) Exchange(ctx context.Context, _ string, wire transfe
 		p.remaining = p.limit
 	}
 	if p.remaining == 0 {
+		p.rejections.Add(1)
 		delay := time.Until(p.reset)
 		p.mu.Unlock()
 		return nil, delay, &transfer.PeerFailure{Status: 429, Reason: "peer_http_rejection", Transient: true, RetryAfter: delay}
@@ -415,4 +422,96 @@ func TestTeamTransferRatePacingSurvivesRestart(t *testing.T) {
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 		})
 	}
+}
+
+func TestTeamTransferPrivacyDiscoverySharesPeerBudget(t *testing.T) {
+	ctx := t.Context()
+	a, b := newPrivacyHost(t), newPrivacyHost(t)
+	firstTeam, firstKey := a.team(t, "privacy-budget-first")
+	firstEvidence := a.remember(t, firstKey, domain.MemorySpacePrivate, "Retain first owner's content until explicit erasure approval.")
+	firstJob := publishPrivacyMove(t, a, b, firstTeam)
+	secondTeam, secondKey := a.team(t, "privacy-budget-second")
+	secondEvidence := a.remember(t, secondKey, domain.MemorySpacePrivate, "Discover another team's source-side privacy request without erasing it.")
+	secondJob := publishPrivacyMove(t, a, b, secondTeam)
+	firstID, _ := b.request(t, firstJob, firstKey.MemorySpaceID)
+	secondID, _ := a.request(t, secondJob, secondKey.MemorySpaceID)
+	due := func() {
+		require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+			return tx.Exec(`UPDATE team_transfer_privacy_peer_polls SET next_attempt_at=LEAST(next_attempt_at,clock_timestamp()-interval '1 second')
+                WHERE job_id IN (?,?)`, firstJob, secondJob).Error
+		}))
+	}
+	polls, err := b.Store.PrivacyJobs(ctx, 10, time.Minute)
+	require.NoError(t, err)
+	require.Empty(t, polls)
+	claim, err := b.Store.ClaimPrivacy(ctx, "privacy-budget-owner", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Equal(t, firstID, claim.Scope.ID)
+	polls, err = b.Store.PrivacyJobs(ctx, 10, time.Minute)
+	require.NoError(t, err)
+	require.Empty(t, polls)
+	retryAt := time.Now().Add(time.Minute)
+	require.NoError(t, b.Store.FinishPrivacyAttempt(ctx, *claim, time.Now().Add(5*time.Second), retryAt, ""))
+	polls, err = b.Store.PrivacyJobs(ctx, 10, time.Minute)
+	require.NoError(t, err)
+	require.Empty(t, polls)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE team_transfer_privacy_operations SET lease_until=clock_timestamp()-interval '1 microsecond' WHERE id=?", firstID).Error
+	}))
+	polls, err = b.Store.PrivacyJobs(ctx, 10, time.Minute)
+	require.NoError(t, err)
+	require.Len(t, polls, 1)
+	old := polls[0]
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE team_transfer_privacy_peer_polls SET lease_until=clock_timestamp()-interval '1 microsecond' WHERE job_id=?", old.Job.ID).Error
+	}))
+	polls, err = b.Store.PrivacyJobs(ctx, 10, time.Minute)
+	require.NoError(t, err)
+	require.Len(t, polls, 1)
+	require.Equal(t, old.Job.ID, polls[0].Job.ID)
+	require.Greater(t, polls[0].Generation, old.Generation)
+	require.ErrorIs(t, b.Store.FinishPrivacyDiscovery(ctx, old, time.Now(), time.Time{}), transfer.ErrLeaseLost)
+	require.NoError(t, b.Store.FinishPrivacyDiscovery(ctx, polls[0], time.Now().Add(30*time.Second), time.Time{}))
+	peer := &pacedTransferPeer{source: a.Service, limit: 1}
+	logPath := filepath.Join(t.TempDir(), "privacy-budget.log")
+	logFile, err := os.Create(logPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, logFile.Close()) })
+	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector("control-transfer-fixture"), logFile)
+	start := func() func() {
+		service := transfer.NewService(b.Store, peer, b.Authority, nil, logger)
+		return runPrivacyWorker(t, service)
+	}
+	runPrivacyWorker(t, a.Service)
+	stopFirst, stopSecond := start(), start()
+	require.Eventually(t, func() bool {
+		due()
+		first := b.privacyRecord(t, firstJob, firstID)
+		second := b.privacyRecord(t, secondJob, secondID)
+		return first.PeerInventory != nil && second.Scope.ID == secondID
+	}, time.Minute, 100*time.Millisecond)
+	stopFirst()
+	stopSecond()
+	stopRestarted := start()
+	require.Eventually(t, func() bool {
+		due()
+		left, right := a.privacyRecord(t, firstJob, firstID), b.privacyRecord(t, firstJob, firstID)
+		return left.PeerPageDone && right.PeerPageDone
+	}, 2*time.Minute, 100*time.Millisecond)
+	stopRestarted()
+	first := b.privacyRecord(t, firstJob, firstID)
+	second := b.privacyRecord(t, secondJob, secondID)
+	require.False(t, first.LocalApproved || first.PeerApproved || second.LocalApproved || second.PeerApproved)
+	require.LessOrEqual(t, peer.rejections.Load(), int64(1))
+	captured, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Contains(t, string(captured), "transfer_privacy_peer_wait_scheduled")
+	require.Contains(t, string(captured), "queue_due_at")
+	require.Contains(t, string(captured), "peer_available_at")
+	require.NotContains(t, string(captured), "control-transfer-fixture")
+	a.evidence(t, firstTeam, firstEvidence, true)
+	b.evidence(t, firstTeam, firstEvidence, true)
+	a.evidence(t, secondTeam, secondEvidence, true)
+	b.evidence(t, secondTeam, secondEvidence, true)
 }

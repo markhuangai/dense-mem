@@ -2,12 +2,46 @@ package transfer
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTeamTransferPrivacyPeerWaitPreservesVerifiedAndRejectedExchanges(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	verified := now.Add(90 * time.Second)
+	rejected := fmt.Errorf("exchange: %w", &PeerFailure{Status: 429, RetryAfter: time.Minute})
+	for _, test := range []struct {
+		name  string
+		next  time.Time
+		err   error
+		until time.Time
+	}{
+		{"verified response", verified, nil, verified},
+		{"rejected request", time.Time{}, rejected, now.Add(time.Minute)},
+		{"longer verified wait", verified, rejected, verified},
+		{"policy failure after exchange", verified, ErrBlocked, verified},
+		{"failure before exchange", time.Time{}, ErrDenied, time.Time{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.until, privacyPeerAvailableAt(&peerPacing{Next: test.next}, test.err, now))
+		})
+	}
+}
+
+func TestTeamTransferPrivacyRetryShowsPeerAvailabilityWithoutChangingQueueAge(t *testing.T) {
+	due := time.Unix(1800000000, 0)
+	available := due.Add(time.Minute)
+	record := PrivacyRecord{NextAttemptAt: &due, LeaseUntil: &available}
+	require.Equal(t, &available, PublicPrivacy(record).NextAttemptAt)
+	require.Equal(t, &due, record.NextAttemptAt)
+	record.WorkerID = "active-worker"
+	require.Equal(t, &due, PublicPrivacy(record).NextAttemptAt)
+}
 
 func transferPrivacyFixture(t *testing.T) (*PrivateIdentity, *PrivateIdentity, Job, PrivacyRecord) {
 	t.Helper()

@@ -281,6 +281,7 @@ CREATE TABLE team_transfer_privacy_operations (
     fence bigint NOT NULL DEFAULT 0,
     lease_until timestamptz,
     next_attempt_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     UNIQUE(job_id,space_id,generation,request_hash),
     CHECK(kind<>'erasure' OR space_id IS NOT NULL)
@@ -305,7 +306,9 @@ CREATE TABLE team_transfer_privacy_hold_spaces (
 );
 CREATE TABLE team_transfer_privacy_peer_polls (
     job_id uuid PRIMARY KEY REFERENCES team_transfer_jobs(id),
-    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease_until timestamptz,
+    generation bigint NOT NULL DEFAULT 0 CHECK(generation>=0)
 );
 
 CREATE FUNCTION dense_mem_transfer_copy_key(p_table text,p_key jsonb) RETURNS text LANGUAGE sql IMMUTABLE AS $copy_key$
