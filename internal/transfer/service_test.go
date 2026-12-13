@@ -526,7 +526,7 @@ func TestTeamTransferDecisionRecoveryCannotAuthorizePayloadPhases(t *testing.T) 
 	prepared.Phase = AwaitingHandoff
 	require.False(t, DecisionRecovery(prepared))
 	for _, phase := range []Phase{AwaitingRebuild, ReviewRequired, Snapshotting, Completed, Aborted} {
-		require.False(t, ResumablePhase(phase))
+		require.False(t, ResumablePhase("destination", phase))
 	}
 }
 

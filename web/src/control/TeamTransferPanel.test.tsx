@@ -197,9 +197,10 @@ it("rejects malformed pasted pairing data locally and authorizes only explicitly
   expect(traffic.some((call) => ["confirm", "pause"].includes(call.action))).toBe(false);
 });
 
-it("shows durable progress, automatic retry time and a manual resume that names the existing job", async () => {
-  const interrupted = job({ phase: "interrupted", verified_parts: 2, verified_bytes: 345, attempts: 10, next_attempt_at: future(1), last_reason: "incomplete_response" });
-  const traffic = setup(1, review, [interrupted]);
+it.each(["destination", "source"] as const)("shows durable progress and a manual resume for the existing %s job", async (direction) => {
+  const interrupted = job({ direction, phase: "interrupted", verified_parts: 2, verified_bytes: 345, attempts: 10, next_attempt_at: future(1), last_reason: "incomplete_response" });
+  const resumed = { ...interrupted, phase: direction === "source" ? "snapshotting" : "downloading" };
+  const traffic = setup(1, review, [interrupted], { resume: resumed });
   await userEvent.click(await screen.findByRole("button", { name: "Transfers (1)" }));
   await userEvent.selectOptions(screen.getByLabelText("Transfer", { exact: true }), interrupted.id);
   expect(screen.getByText("Connection interrupted")).toBeVisible();
@@ -208,6 +209,38 @@ it("shows durable progress, automatic retry time and a manual resume that names 
   await userEvent.click(screen.getByRole("button", { name: "Resume" }));
   await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(traffic.find((call) => call.action === "resume")?.body).toEqual({ job_id: interrupted.id }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Resume" })).toBeNull());
+});
+
+it("offers a first rebuild review after contract drift without starting provider work", async () => {
+  const blocked = job({ phase: "needs_attention", last_reason: "review_changed", rebuild_review: undefined });
+  const refreshed = { ...blocked, phase: "awaiting_rebuild_approval", rebuild_review: {
+    version: "first-rebuild-review", search: { ...review.inventory.search, model: "replacement-model" },
+    unpriced_reason: "No configured price", unknown_batches: 0, completed_results_to_rebuild: 0, contract_changed: true,
+  } };
+  const traffic = setup(1, review, [blocked], { "refresh-rebuild-review": refreshed });
+  await openTransfer(blocked);
+  expect(screen.queryByRole("button", { name: "Rebuild search" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh search rebuild review" }));
+  const details = await screen.findByRole("region", { name: "Search rebuild review" });
+  expect(details).toHaveTextContent("replacement-model");
+  expectRebuildWarning(details);
+  expect(screen.getByRole("button", { name: "Rebuild search" })).toBeEnabled();
+  expect(traffic.filter((call) => call.action === "refresh-rebuild-review").map((call) => call.body)).toEqual([{ job_id: blocked.id }]);
+  expect(traffic.some((call) => ["rebuild", "resume", "release"].includes(call.action))).toBe(false);
+});
+
+it.each([
+  { phase: "needs_attention", last_reason: "integrity_failed" },
+  { phase: "needs_attention", last_reason: "authorization_expired" },
+  { phase: "released", last_reason: "review_changed" },
+  { direction: "source" as const, phase: "needs_attention", last_reason: "review_changed" },
+])("keeps first rebuild recovery unavailable outside its recoverable state: %j", async (state) => {
+  const blocked = job({ ...state, rebuild_review: undefined });
+  setup(1, review, [blocked]);
+  await openTransfer(blocked);
+  expect(screen.queryByRole("button", { name: "Refresh search rebuild review" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
 });
 
 it("finds older transfers beyond 100 without carrying the previous job or privacy review across pages", async () => {

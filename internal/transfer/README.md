@@ -42,6 +42,9 @@ Transient PostgreSQL lock, deadlock and serialization failures use the same
 bounded retry and explicit resume path, including after source release. Peer
 calls checkpoint intermediate progress before quota waits, so even one request
 per window can advance after a restart without repeating the first call.
+Interrupted source snapshots resume on A only while their paused fence remains
+valid. A changed destination search contract can require the first rebuild
+review after release; refreshing it never grants provider consent.
 
 The existing access adapter decides identity and directory compatibility.
 Source-denied memberships retain their literal state and an additional denial

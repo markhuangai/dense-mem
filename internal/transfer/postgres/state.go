@@ -292,10 +292,15 @@ func (r *store) Resume(ctx context.Context, actor transfer.Actor, id uuid.UUID) 
 		if err := tx.Raw("SELECT clock_timestamp()").Row().Scan(&now); err != nil {
 			return err
 		}
-		if job.Direction != "destination" || job.Phase != transfer.Interrupted || job.Review.Version == "" || !job.ExpiresAt.After(now) && !transfer.DecisionRecovery(*job) {
+		if job.Phase != transfer.Interrupted || job.Review.Version == "" || !job.ExpiresAt.After(now) && !transfer.DecisionRecovery(*job) {
 			return transfer.ErrConflict
 		}
-		if transfer.ResumablePhase(job.ResumePhase) {
+		if transfer.ResumablePhase(job.Direction, job.ResumePhase) {
+			if job.Direction == "source" {
+				if err := checkFenceTx(tx, *job, "paused"); err != nil {
+					return err
+				}
+			}
 			job.Phase = job.ResumePhase
 			job.ResumePhase = ""
 			job.Attempts = 0
@@ -346,7 +351,7 @@ func (r *store) Renew(ctx context.Context, actor transfer.Actor, id uuid.UUID) (
 			return err
 		}
 		job.ExpiresAt = now.Add(transfer.GrantTTL)
-		if job.Direction == "destination" && job.Phase == transfer.Attention && (job.LastReason == "authorization_expired" || job.LastReason == "authorization_denied") && transfer.ResumablePhase(job.ResumePhase) {
+		if job.Phase == transfer.Attention && (job.LastReason == "authorization_expired" || job.LastReason == "authorization_denied") && transfer.ResumablePhase(job.Direction, job.ResumePhase) {
 			job.Phase = transfer.Interrupted
 			job.LastReason = ""
 		}

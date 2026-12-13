@@ -1036,8 +1036,70 @@ func TestTeamTransferRetryExpiryAndFreshControlSession(t *testing.T) {
 	require.NoError(t, err)
 	sourceRenewed, err := a.Service.Renew(t.Context(), a.Actor, job.ID)
 	require.NoError(t, err)
+	sourceClaim, err := a.Store.Claim(t.Context(), "source-snapshot-checkpoint", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, sourceClaim)
+	require.NoError(t, a.Store.BuildSnapshotBatch(t.Context(), *sourceClaim))
+	require.NoError(t, a.Store.FinishAttempt(t.Context(), *sourceClaim, nil, "", false))
+	snapshot, err := a.Store.GetJob(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Snapshotting, snapshot.Phase)
+	require.Positive(t, snapshot.ProgressVersion)
+	readCheckpoint := func() *snapshotCursor {
+		var cursor *snapshotCursor
+		require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
+			var err error
+			cursor, err = readSnapshotCursor(tx, job.ID)
+			return err
+		}))
+		return cursor
+	}
+	checkpoint := readCheckpoint()
+	require.Positive(t, checkpoint.Rows)
+	interruptSource := func() {
+		for range transfer.MaxRetries {
+			claim, err := a.Store.Claim(t.Context(), "source-snapshot-retry", time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, claim)
+			require.NoError(t, a.Store.FinishAttempt(t.Context(), *claim, nil, "storage_unavailable", true))
+		}
+		interrupted, err := a.Store.GetJob(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, transfer.Interrupted, interrupted.Phase)
+		require.Equal(t, transfer.Snapshotting, interrupted.ResumePhase)
+		require.Equal(t, transfer.MaxRetries, interrupted.Attempts)
+	}
+	interruptSource()
+	idle, err = a.Store.Claim(t.Context(), "source-awaits-explicit-resume", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, idle)
+	sourceResumed, err := a.Service.Resume(t.Context(), a.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Snapshotting, sourceResumed.Phase)
+	require.Zero(t, sourceResumed.Attempts)
+	require.Equal(t, snapshot.ProgressVersion, sourceResumed.ProgressVersion)
+	require.Equal(t, checkpoint, readCheckpoint())
+	require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE team_transfer_jobs SET expires_at=clock_timestamp()-interval '1 microsecond' WHERE id=?", job.ID).Error
+	}))
+	stop = startTransferWorker(t, a.Service)
+	sourceExpired := waitTransferPhase(t, a, job.ID, transfer.Attention)
+	stop()
+	require.Equal(t, "authorization_expired", sourceExpired.LastReason)
+	_, err = a.Service.Resume(t.Context(), a.Actor, job.ID)
+	require.ErrorIs(t, err, transfer.ErrConflict)
+	sourceRenewed, err = a.Service.Renew(t.Context(), a.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Interrupted, sourceRenewed.Phase)
+	sourceResumed, err = a.Service.Resume(t.Context(), a.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Snapshotting, sourceResumed.Phase)
+	require.Equal(t, checkpoint, readCheckpoint())
+	interruptSource()
 	_, err = accesspg.NewCredentialRepository(a.App, a.RLS, nil).RevokeForTeam(t.Context(), team, key.ID)
 	require.NoError(t, err)
+	_, err = a.Service.Resume(t.Context(), a.Actor, job.ID)
+	require.ErrorIs(t, err, transfer.ErrStale)
 	_, err = a.Service.Renew(t.Context(), a.Actor, job.ID)
 	require.ErrorIs(t, err, transfer.ErrStale)
 	unchanged, err := a.Store.GetJob(t.Context(), job.ID)

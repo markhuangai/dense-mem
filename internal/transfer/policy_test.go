@@ -100,6 +100,16 @@ func TestTeamTransferPeerCheckpointSurvivesWaitsAndRetries(t *testing.T) {
 	require.False(t, PeerJob(claim).PeerStepCompleted)
 }
 
+func TestTeamTransferSourceResumeKeepsDestinationPhaseRestrictions(t *testing.T) {
+	require.True(t, ResumablePhase("source", Snapshotting))
+	require.False(t, ResumablePhase("destination", Snapshotting))
+	require.False(t, ResumablePhase("source", Downloading))
+	require.False(t, ResumablePhase("source", Released))
+	require.False(t, ResumablePhase("unknown", Snapshotting))
+	require.True(t, ResumablePhase("destination", Downloading))
+	require.True(t, ResumablePhase("destination", Released))
+}
+
 func TestTeamTransferSourceAddressPolicy(t *testing.T) {
 	for _, raw := range []string{"https://source.example.test", "https://source.example.test/lab", "https://source.example.test:443/lab"} {
 		normalized, err := SourceBase(raw)

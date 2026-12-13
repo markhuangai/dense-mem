@@ -253,7 +253,13 @@ func DecisionRecovery(job Job) bool {
 	return phase == AwaitingHandoff && job.PreparedReceipt != "" || phase == Released && job.Decision != ""
 }
 
-func ResumablePhase(phase Phase) bool {
+func ResumablePhase(direction string, phase Phase) bool {
+	if direction == "source" {
+		return phase == Snapshotting
+	}
+	if direction != "destination" {
+		return false
+	}
 	switch phase {
 	case AwaitingSource, Downloading, Validating, Rebuilding, Preparing, AwaitingHandoff, Released:
 		return true
