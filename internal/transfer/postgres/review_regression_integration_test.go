@@ -4,17 +4,115 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
+	nethttp "net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v5"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	httptransport "github.com/markhuangai/dense-mem/internal/http"
+	"github.com/markhuangai/dense-mem/internal/httperr"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
+	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestTeamTransferPeerHTTPStorageFailureIsRetryable(t *testing.T) {
+	ctx := t.Context()
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	team, _ := a.team(t, "peer-http-storage-failure")
+	_, pairing := pairedTransfer(t, a, b, team)
+	source, err := a.Store.Identity(ctx)
+	require.NoError(t, err)
+	destination, err := b.Store.Identity(ctx)
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]string{"challenge": pairing.Request.Challenge})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	message := transfer.Message{Protocol: transfer.Protocol, Method: "POST", Route: transfer.Route, From: destination.Public.ID, To: source.Public.ID,
+		PairingID: pairing.Request.ID, OperationID: uuid.New(), Nonce: uuid.New(), Purpose: "hello", Payload: payload,
+		PayloadDigest: transfer.Digest(payload), IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+	envelope, err := transfer.Sign(destination, message)
+	require.NoError(t, err)
+	body, err := json.Marshal(transfer.WireRequest{PairingID: pairing.Request.ID, Envelope: envelope})
+	require.NoError(t, err)
+	server := echo.New()
+	server.HTTPErrorHandler = httperr.ErrorHandler
+	httptransport.RegisterTeamTransferRoutes(server, a.Service, accessservice.NewRateLimitService(inmem.NewInMemoryRateLimitStore()), nil, nil)
+	locked := a.Admin.WithContext(ctx).Begin()
+	require.NoError(t, locked.Error)
+	t.Cleanup(func() { locked.Rollback() })
+	require.NoError(t, locked.Exec("SELECT pg_advisory_xact_lock(28130001)").Error)
+	blockedCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	request := httptest.NewRequestWithContext(blockedCtx, nethttp.MethodPost, transfer.Route, strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	result := httptest.NewRecorder()
+	server.ServeHTTP(result, request)
+	require.Equal(t, nethttp.StatusServiceUnavailable, result.Code)
+	require.Contains(t, result.Body.String(), `"retryable":true`)
+	require.NotContains(t, result.Body.String(), "deadline")
+	require.NotContains(t, result.Body.String(), envelope)
+	require.NoError(t, locked.Rollback().Error)
+	request = httptest.NewRequestWithContext(ctx, nethttp.MethodPost, transfer.Route, strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	result = httptest.NewRecorder()
+	server.ServeHTTP(result, request)
+	require.Equal(t, nethttp.StatusOK, result.Code)
+}
+
+func TestTeamTransferPostReleaseFirstRebuildReview(t *testing.T) {
+	ctx := t.Context()
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	team, key := a.team(t, "post-release-first-rebuild")
+	evidence := a.remember(t, key, domain.MemorySpacePrivate, "Recover this private Evidence after destination deployment drift.")
+	job := confirmTransfer(t, a, b, team)
+	staged := stageTransferManually(t, a, b, job)
+	require.Nil(t, staged.RebuildReview)
+	stop := startTransferWorker(t, b.Service)
+	prepared := waitTransferPhase(t, b, job.ID, transfer.AwaitingHandoff)
+	waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
+	stop()
+	b.Provider.endpoint = "https://replacement.transfer.test"
+	released, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+	require.NoError(t, err)
+	stop = startTransferWorker(t, b.Service)
+	blocked := waitTransferPhase(t, b, job.ID, transfer.Attention)
+	stop()
+	require.Equal(t, "review_changed", blocked.LastReason)
+	require.Nil(t, blocked.RebuildReview)
+	require.False(t, blocked.Activated)
+	require.Equal(t, released.Decision, blocked.Decision)
+	refreshed, err := b.Service.RefreshRebuildReview(ctx, b.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.AwaitingRebuild, refreshed.Phase)
+	require.NotNil(t, refreshed.RebuildReview)
+	require.True(t, refreshed.RebuildReview.ContractChanged)
+	require.EqualValues(t, 1, refreshed.RebuildReview.PrivateDocuments)
+	require.Zero(t, b.Provider.calls.Load())
+	_, err = b.Service.Rebuild(ctx, b.Actor, job.ID, refreshed.RebuildReview.Version)
+	require.NoError(t, err)
+	peer := &transferFixturePeer{source: a.Service}
+	b.Service = transfer.NewService(b.Store, peer, b.Authority, transfer.NewSearchRebuilder(b.Store, semanticwrite.NewProviderExecutor(b.Provider), b.Config, nil), nil)
+	startTransferWorker(t, b.Service)
+	completed := waitTransferPhase(t, b, job.ID, transfer.Completed)
+	require.True(t, completed.Activated)
+	require.Positive(t, b.Provider.calls.Load())
+	require.Equal(t, released.Decision, completed.Decision)
+	require.Equal(t, prepared.PreparedReceipt, completed.PreparedReceipt)
+	waitTransferPhase(t, a, job.ID, transfer.Completed)
+	assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+}
 
 func TestTeamTransferReleasedStorageContentionRecovery(t *testing.T) {
 	ctx := t.Context()

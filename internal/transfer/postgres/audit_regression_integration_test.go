@@ -657,6 +657,13 @@ func TestTeamTransferPreparedDecisionRecoveryAfterExpiry(t *testing.T) {
 			waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
 			stop()
 			require.NotEmpty(t, prepared.PreparedReceipt)
+			_, err := b.Service.Cancel(ctx, b.Actor, job.ID)
+			require.ErrorIs(t, err, transfer.ErrConflict)
+			preserved, err := b.Store.GetJob(ctx, job.ID)
+			require.NoError(t, err)
+			require.Equal(t, transfer.AwaitingHandoff, preserved.Phase)
+			require.Equal(t, prepared.PreparedReceipt, preserved.PreparedReceipt)
+			require.Empty(t, preserved.Decision)
 			for _, host := range []*transferDatabaseFixture{a, b} {
 				require.NoError(t, host.RLS.WithSystemTx(ctx, host.App, func(tx *gorm.DB) error {
 					return tx.Exec("UPDATE team_transfer_jobs SET expires_at=clock_timestamp()-interval '1 microsecond',next_attempt_at=NULL WHERE id=?", job.ID).Error

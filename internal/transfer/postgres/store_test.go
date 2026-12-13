@@ -18,11 +18,18 @@ func TestTeamTransferStorageFailureClassification(t *testing.T) {
 		{"55P03", transfer.ErrStorageUnavailable},
 		{"40P01", transfer.ErrStorageUnavailable},
 		{"40001", transfer.ErrStorageUnavailable},
+		{"08006", transfer.ErrStorageUnavailable},
+		{"53300", transfer.ErrStorageUnavailable},
+		{"57P01", transfer.ErrStorageUnavailable},
+		{"57P02", transfer.ErrStorageUnavailable},
+		{"57P03", transfer.ErrStorageUnavailable},
 		{"23505", transfer.ErrConflict},
 		{"23503", transfer.ErrConflict},
 		{"23514", transfer.ErrConflict},
 		{"55000", transfer.ErrConflict},
 		{"42501", transfer.ErrIntegrity},
+		{"28000", transfer.ErrIntegrity},
+		{"08P01", transfer.ErrIntegrity},
 		{"XX001", transfer.ErrIntegrity},
 	} {
 		t.Run(test.code, func(t *testing.T) {

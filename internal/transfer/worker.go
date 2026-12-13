@@ -234,7 +234,13 @@ func (s *Service) step(ctx context.Context, job Job) error {
 		return s.repo.SavePeerState(ctx, job, status.Job)
 	case Downloading, Validating, Rebuilding, Preparing:
 		manifest := job.Manifest
-		if job.Phase != Downloading || !job.PeerStepCompleted {
+		localRebuild := job.Phase == Rebuilding && job.Decision != ""
+		if localRebuild {
+			if err := s.checkDecision(job, job.Decision, "release"); err != nil {
+				return err
+			}
+		}
+		if !localRebuild && (job.Phase != Downloading || !job.PeerStepCompleted) {
 			status, err := s.sourceStatus(ctx, *pairing, job)
 			if err != nil {
 				return err

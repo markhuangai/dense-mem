@@ -213,7 +213,7 @@ it.each(["destination", "source"] as const)("shows durable progress and a manual
 });
 
 it("offers a first rebuild review after contract drift without starting provider work", async () => {
-  const blocked = job({ phase: "needs_attention", last_reason: "review_changed", rebuild_review: undefined });
+  const blocked = job({ phase: "needs_attention", last_reason: "review_changed", rebuild_review: undefined, prepared: true });
   const refreshed = { ...blocked, phase: "awaiting_rebuild_approval", rebuild_review: {
     version: "first-rebuild-review", search: { ...review.inventory.search, model: "replacement-model" },
     unpriced_reason: "No configured price", unknown_batches: 0, completed_results_to_rebuild: 0, contract_changed: true,
@@ -226,8 +226,18 @@ it("offers a first rebuild review after contract drift without starting provider
   expect(details).toHaveTextContent("replacement-model");
   expectRebuildWarning(details);
   expect(screen.getByRole("button", { name: "Rebuild search" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Decline rebuild" })).toBeNull();
   expect(traffic.filter((call) => call.action === "refresh-rebuild-review").map((call) => call.body)).toEqual([{ job_id: blocked.id }]);
   expect(traffic.some((call) => ["rebuild", "resume", "release"].includes(call.action))).toBe(false);
+});
+
+it.each(["awaiting_handoff", "interrupted", "rebuilding"])("keeps cancellation on A while B retains prepared custody in %s", async (phase) => {
+  const prepared = job({ phase, prepared: true });
+  const traffic = setup(1, review, [prepared]);
+  await openTransfer(prepared);
+  expect(screen.getByText(/Cancel on A before handoff/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Stop importing" })).toBeNull();
+  expect(traffic.some((call) => call.action === "cancel")).toBe(false);
 });
 
 it.each([

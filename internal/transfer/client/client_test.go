@@ -41,6 +41,7 @@ func TestTeamTransferPeerResponseClassification(t *testing.T) {
 		{"redirect", 302, io.NopCloser(strings.NewReader("")), "application/json", "", false, false},
 		{"compressed response", 200, io.NopCloser(strings.NewReader("")), "application/json", "gzip", false, true},
 		{"rate limit", 429, io.NopCloser(strings.NewReader("")), "application/json", "", true, false},
+		{"temporary source failure", 503, io.NopCloser(strings.NewReader("")), "application/json", "", true, false},
 		{"authentication denial", 403, io.NopCloser(strings.NewReader("")), "application/json", "", false, false},
 	}
 	for _, test := range cases {

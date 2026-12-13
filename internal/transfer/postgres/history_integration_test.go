@@ -317,11 +317,17 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 }
 
 func TestTeamTransferCancelBeforePauseAllowsNewMove(t *testing.T) {
-	for _, recovery := range []string{"worker", "privacy"} {
+	for _, recovery := range []string{"worker", "privacy", "destination"} {
 		t.Run(recovery, func(t *testing.T) {
 			a, b := newTransferDatabase(t), newTransferDatabase(t)
 			team, _ := a.team(t, "early-cancel")
 			job := confirmTransfer(t, a, b, team)
+			if recovery == "destination" {
+				declined, err := b.Service.Cancel(t.Context(), b.Actor, job.ID)
+				require.NoError(t, err)
+				require.Equal(t, transfer.Attention, declined.Phase)
+				require.Equal(t, "destination_declined", declined.LastReason)
+			}
 			pairing, err := a.Store.GetPairing(t.Context(), job.PairingID)
 			require.NoError(t, err)
 			_, err = a.Store.ReceiveConfirmation(t.Context(), *pairing, transfer.PeerJob(*job))

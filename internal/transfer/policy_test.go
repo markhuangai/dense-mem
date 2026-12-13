@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -108,6 +109,15 @@ func TestTeamTransferSourceResumeKeepsDestinationPhaseRestrictions(t *testing.T)
 	require.False(t, ResumablePhase("unknown", Snapshotting))
 	require.True(t, ResumablePhase("destination", Downloading))
 	require.True(t, ResumablePhase("destination", Released))
+}
+
+func TestTeamTransferPeerFailureKindsKeepPolicyAndInfrastructureSeparate(t *testing.T) {
+	for _, err := range []error{ErrDenied, ErrInvalid, ErrStale, ErrBlocked, ErrConflict, ErrIntegrity, ErrNotFound, ErrLeaseLost, ErrProviderOutcomeUnknown} {
+		require.True(t, IsPolicyError(err), "%v", err)
+	}
+	for _, err := range []error{ErrStorageUnavailable, ErrPeerUnavailable, context.DeadlineExceeded, context.Canceled} {
+		require.False(t, IsPolicyError(err), "%v", err)
+	}
 }
 
 func TestTeamTransferSourceAddressPolicy(t *testing.T) {

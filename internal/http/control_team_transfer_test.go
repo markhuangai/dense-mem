@@ -316,6 +316,9 @@ func TestControlTeamTransferPublicProjectionOmitsPayloadAndPrivateAuthority(t *t
 			Inventory: transfer.Inventory{Fingerprint: "inventory-comparison-secret", Categories: []transfer.Category{{Name: "canonical_evidence", Rows: 2, Bytes: 45, Fingerprint: "category-secret"}}}}}
 	encoded, err := json.Marshal(publicTransferJob(job))
 	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"prepared":true`)
+	job.PreparedReceipt = ""
+	require.False(t, publicTransferJob(job).Prepared)
 	for _, private := range []string{"operator-proof", "private-authority", "manifest-secret", "part-secret", "prepared-secret", "decision-secret", "review-operator-secret", "destination-comparison-secret", "scope-comparison-secret", "inventory-comparison-secret", "category-secret", "\"manifest\"", "\"actor\""} {
 		require.NotContains(t, string(encoded), private)
 	}

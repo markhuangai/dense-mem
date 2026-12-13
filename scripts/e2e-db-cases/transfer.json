@@ -3,6 +3,20 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestTeamTransferPeerHTTPStorageFailureIsRetryable",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPeerHTTPStorageFailureIsRetryable$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferPostReleaseFirstRebuildReview",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferPostReleaseFirstRebuildReview$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
       "id": "transfer/TestTeamTransferReleasedStorageContentionRecovery",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferReleasedStorageContentionRecovery$",

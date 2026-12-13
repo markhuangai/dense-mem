@@ -38,13 +38,14 @@ and approved rebuild progress. Only complete, authenticated parts advance the
 verified prefix. Worker generations reject stale writers and recover lost
 responses through durable receipts.
 
-Transient PostgreSQL lock, deadlock and serialization failures use the same
+Transient PostgreSQL availability, lock, deadlock and serialization failures use the same
 bounded retry and explicit resume path, including after source release. Peer
 calls checkpoint intermediate progress before quota waits, so even one request
 per window can advance after a restart without repeating the first call.
 Interrupted source snapshots resume on A only while their paused fence remains
 valid. A changed destination search contract can require the first rebuild
-review after release; refreshing it never grants provider consent.
+review after release; refreshing it never grants provider consent. An approved
+post-release rebuild verifies A's saved release and uses B's retained staging.
 
 The existing access adapter decides identity and directory compatibility.
 Source-denied memberships retain their literal state and an additional denial
@@ -74,7 +75,9 @@ back those rows. Publication holds the destination fence and mapped foreign
 keys, rather than table-wide locks. Canonical writers participate in a short
 reservation lock at confirmation; unrelated team writers continue during
 publication. Relevant access or directory changes invalidate staging. Source
-release and destination activation remain separate atomic decisions. A signed
+release and destination activation remain separate atomic decisions. Once B
+has prepared, cancellation belongs on A before release; B retains custody and
+continues recovering A's decision. A signed
 abort caused by security or privacy invalidation keeps A paused until its
 operator explicitly reopens it. Release never reopens A automatically.
 

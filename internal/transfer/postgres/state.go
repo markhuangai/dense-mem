@@ -535,7 +535,7 @@ func (r *store) Cancel(ctx context.Context, actor transfer.Actor, id uuid.UUID, 
 			if err != nil {
 				return err
 			}
-			if job.Phase == transfer.Released || job.Phase == transfer.Completed || job.Activated {
+			if job.Phase == transfer.Released || job.Phase == transfer.Completed || job.Activated || job.PreparedReceipt != "" {
 				return transfer.ErrConflict
 			}
 			job.ResumePhase = job.Phase

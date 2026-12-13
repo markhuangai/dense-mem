@@ -94,7 +94,7 @@ func storageError(err error) error {
 	switch code {
 	case "23505", "23503", "23514", "55000":
 		kind = transfer.ErrConflict
-	case "55P03", "40P01", "40001":
+	case "55P03", "40P01", "40001", "08006", "53300", "57P01", "57P02", "57P03":
 		kind = transfer.ErrStorageUnavailable
 	}
 	return &persistenceFailure{kind: kind, code: code, constraint: constraint}

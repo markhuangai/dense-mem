@@ -202,6 +202,7 @@ type transferJobSummary struct {
 	ExpiresAt     time.Time               `json:"expires_at"`
 	LastReason    string                  `json:"last_reason,omitempty"`
 	RebuildReview *transferRebuildSummary `json:"rebuild_review,omitempty"`
+	Prepared      bool                    `json:"prepared"`
 	Activated     bool                    `json:"activated"`
 	CreatedAt     time.Time               `json:"created_at"`
 	UpdatedAt     time.Time               `json:"updated_at"`
@@ -268,7 +269,7 @@ func publicTransferJob(job transfer.Job) transferJobSummary {
 	}
 	return transferJobSummary{ID: job.ID, PairingID: job.PairingID, Direction: job.Direction, Review: publicTransferReview(job.Review), Phase: job.Phase,
 		VerifiedParts: job.VerifiedParts, VerifiedBytes: job.VerifiedBytes, Attempts: job.Attempts, NextAttemptAt: job.NextAttemptAt, ExpiresAt: job.ExpiresAt,
-		LastReason: job.LastReason, RebuildReview: rebuild, Activated: job.Activated, CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
+		LastReason: job.LastReason, RebuildReview: rebuild, Prepared: job.PreparedReceipt != "", Activated: job.Activated, CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
 }
 
 func transferCorrelation(c *echo.Context) {
@@ -742,10 +743,17 @@ func RegisterTeamTransferRoutes(e *echo.Echo, svc *transfer.Service, rateLimit a
 					return err
 				case httperr.VALIDATION_ERROR:
 					return deny(c, "peer_body", transferBodyRejection(apiErr))
+				case httperr.INTERNAL_ERROR:
+					return httperr.New(httperr.SERVICE_UNAVAILABLE, "transfer unavailable")
+				default:
+					return deny(c, "peer_authorization", "peer_denied")
 				}
 			}
 			if err != nil {
-				return deny(c, "peer_authorization", "peer_denied")
+				if transfer.IsPolicyError(err) {
+					return deny(c, "peer_authorization", "peer_denied")
+				}
+				return httperr.New(httperr.SERVICE_UNAVAILABLE, "transfer unavailable")
 			}
 			return nil
 		}
@@ -757,7 +765,7 @@ func RegisterTeamTransferRoutes(e *echo.Echo, svc *transfer.Service, rateLimit a
 		}
 		reply, err := svc.HandlePeer(c.Request().Context(), transfer.WireRequest{PairingID: body.PairingID, Envelope: body.Envelope})
 		if err != nil {
-			return httperr.New(httperr.AUTH_INVALID, "transfer authorization denied")
+			return err
 		}
 		return response.SuccessOK(c, reply)
 	}, transferNoStore, peerBoundary, httpmw.BindAndValidateStrict[transferWireRequest](teamTransferBodyKey))

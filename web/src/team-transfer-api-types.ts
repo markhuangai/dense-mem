@@ -95,6 +95,7 @@ export type TransferJob = {
   direction: "source" | "destination";
   review: TransferReview;
   phase: string;
+  prepared?: boolean;
   verified_parts: number;
   verified_bytes: number;
   attempts: number;

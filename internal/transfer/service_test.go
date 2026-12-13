@@ -530,6 +530,19 @@ func TestTeamTransferDecisionRecoveryCannotAuthorizePayloadPhases(t *testing.T) 
 	}
 }
 
+func TestTeamTransferLocalRebuildRequiresAValidRelease(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	f.BRepo.job.Phase = Rebuilding
+	f.BRepo.job.Decision = "forged-release"
+	called := false
+	f.B.peer = transferPeerFunc(func(context.Context, string, WireRequest) (*WireReply, time.Duration, error) {
+		called = true
+		return nil, 0, ErrPeerUnavailable
+	})
+	require.ErrorIs(t, f.B.step(t.Context(), f.BRepo.job), ErrDenied)
+	require.False(t, called)
+}
+
 type transferRebuildTestRepository struct {
 	batch       *RebuildBatch
 	beginErr    error

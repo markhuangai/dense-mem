@@ -697,7 +697,15 @@ func (s *Service) HandlePeer(ctx context.Context, wire WireRequest) (reply *Wire
 		}
 	}()
 	pairing, err := s.repo.GetPairing(ctx, wire.PairingID)
-	if err != nil || pairing.Direction != "source" {
+	if err != nil {
+		if IsPolicyError(err) {
+			return nil, ErrDenied
+		}
+		diagnostic.Reason = "pairing_store_unavailable"
+		diagnostic.NextAction = "retry_saved_operation"
+		return nil, err
+	}
+	if pairing.Direction != "source" {
 		return nil, ErrDenied
 	}
 	diagnostic.Reason = "installation_identity_unavailable"
@@ -728,7 +736,10 @@ func (s *Service) HandlePeer(ctx context.Context, wire WireRequest) (reply *Wire
 	}
 	diagnostic.Reason = "transport_replay_rejected"
 	if err := s.repo.AcceptNonce(ctx, wire.PairingID, request.Nonce, request.ExpiresAt); err != nil {
-		return nil, ErrDenied
+		if IsPolicyError(err) {
+			return nil, ErrDenied
+		}
+		return nil, err
 	}
 	diagnostic.Admitted = true
 	diagnostic.Actor = pairing.Actor
@@ -871,7 +882,13 @@ func (s *Service) dispatchPeer(ctx context.Context, pairing Pairing, message *Me
 		return PeerJob(*job), nil
 	}
 	job, err := s.repo.GetJob(ctx, message.JobID)
-	if err != nil || job.PairingID != pairing.Request.ID || job.Direction != "source" {
+	if err != nil {
+		if IsPolicyError(err) {
+			return nil, ErrDenied
+		}
+		return nil, err
+	}
+	if job.PairingID != pairing.Request.ID || job.Direction != "source" {
 		return nil, ErrDenied
 	}
 	diagnostic.ReviewID = job.Review.ID
@@ -1023,5 +1040,5 @@ func (s *Service) checkDecision(job Job, proof, decision string) error {
 }
 
 func IsPolicyError(err error) bool {
-	return errors.Is(err, ErrDenied) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || errors.Is(err, ErrBlocked) || errors.Is(err, ErrConflict) || errors.Is(err, ErrIntegrity)
+	return errors.Is(err, ErrDenied) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || errors.Is(err, ErrBlocked) || errors.Is(err, ErrConflict) || errors.Is(err, ErrIntegrity) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrProviderOutcomeUnknown)
 }
