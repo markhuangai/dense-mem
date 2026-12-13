@@ -678,20 +678,6 @@ func oauthSSOEntitlementStale() error {
 	return oauthReason(ErrOAuthTokenExpired, "sso_entitlement_stale")
 }
 
-func (s *OAuthASService) ssoEntitlementRenewal(ctx context.Context, providerID *uuid.UUID, subject string) (SSOEntitlementRenewal, error) {
-	if providerID == nil {
-		return SSOEntitlementRenewal{}, oauthReason(ErrOAuthAccessDenied, "sso_entitlement_lost")
-	}
-	renewal, err := s.sso.EntitlementRenewal(ctx, *providerID, subject)
-	switch {
-	case errors.Is(err, ErrSSOAccessDenied), errors.Is(err, ErrSSOProviderDisabled):
-		return SSOEntitlementRenewal{}, oauthReason(ErrOAuthAccessDenied, "sso_entitlement_lost")
-	case err != nil:
-		return SSOEntitlementRenewal{}, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "store_unavailable")
-	}
-	return renewal, nil
-}
-
 // ssoEntitlementFailure classifies a stale or denied SSO entitlement check.
 // An interactive-only entitlement that expired, or whose renewal failed, is
 // stale; a failed background renewal is a provider outage; anything else is

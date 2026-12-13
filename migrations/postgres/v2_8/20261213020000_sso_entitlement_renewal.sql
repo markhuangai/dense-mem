@@ -1,3 +1,8 @@
+-- Lock/rewrite impact: ACCESS EXCLUSIVE DDL locks remain until commit; constant defaults avoid table rewrites, but constraint validation scans providers and invalidation updates affected caches. Drain writers and check row counts before upgrade; lock acquisition times out after 10s.
+-- RLS impact: Existing forced system-only provider/cache policies remain; the SECURITY DEFINER grant reader validates and restores transaction-local scope.
+-- Backfill: Apply revision/order metadata defaults and expire legacy cache entries for providers with group endpoints and no active SCIM authority.
+-- Backward compatibility: Drain old writers before upgrade; new writers require the new authority/cache columns and must not coexist with older binaries.
+-- Rollback: Forward-only after activation; use forward recovery or restore a verified offline backup before reopening writes.
 -- +goose Up
 -- +goose StatementBegin
 SET LOCAL lock_timeout = '10s';
