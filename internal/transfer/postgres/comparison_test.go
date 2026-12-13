@@ -53,8 +53,14 @@ func TestTeamTransferClosedLocalTableClassification(t *testing.T) {
 		require.True(t, classifyLocal(name), name)
 		require.NotEmpty(t, exclusions[name], name)
 	}
+	for _, suffix := range []string{"runs", "corpus_items", "source_maps", "checkpoints", "errors", "exclusions", "gate_results", "operator_actions"} {
+		name := "v2_migration_" + suffix
+		require.True(t, classifyLocal(name), name)
+		require.NotEmpty(t, exclusions[name], name)
+	}
 	require.False(t, classifyLocal("team_transfer_unreviewed_payloads"))
 	require.False(t, classifyLocal("topic_maintenance_unreviewed_history"))
+	require.False(t, classifyLocal("v2_migration_unreviewed_payloads"))
 }
 
 func TestTeamTransferIncomingClientCannotCollideWithExistingHuman(t *testing.T) {
