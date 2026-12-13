@@ -84,10 +84,12 @@ async function diagnose() {
     for (const record of [data.erasure, data.cancel]) if (record) forbidden.push(record.api_key, record.content);
   }
   for (const host of ["server", "server-b"]) {
-    const failures = parseEvents(dockerLogs(host)).filter((event) => String(event.event).startsWith("transfer_") && event.level === "ERROR");
+    const failures = parseEvents(dockerLogs(host)).filter((event) => event.level === "ERROR" &&
+      (String(event.event).startsWith("transfer_") || (event.event === "postgres query" && event.db_sqlstate === "42501")));
     for (const event of failures.slice(-32)) {
       const diagnostic = { event: "team_transfer_failure_diagnosis", host, time: event.time, job_id: event.job_id,
-        stage: event.event, phase: event.phase, reason: event.reason, next_action: event.next_action, error: String(event.error ?? "") };
+        stage: event.event, phase: event.phase, reason: event.reason, next_action: event.next_action,
+        sqlstate: event.db_sqlstate, table: event.table, error: String(event.error ?? "") };
       const encoded = JSON.stringify(diagnostic);
       assert(!forbidden.filter(Boolean).some((value) => encoded.includes(value)), "private transfer diagnosis contains protected fixture content");
       assert(!/(?:prepared_receipt|envelope|ciphertext|key_hash|key_prefix|signing_key|encryption_key)/i.test(encoded), "private transfer diagnosis contains protected transfer material");
