@@ -38,6 +38,11 @@ and approved rebuild progress. Only complete, authenticated parts advance the
 verified prefix. Worker generations reject stale writers and recover lost
 responses through durable receipts.
 
+Transient PostgreSQL lock, deadlock and serialization failures use the same
+bounded retry and explicit resume path, including after source release. Peer
+calls checkpoint intermediate progress before quota waits, so even one request
+per window can advance after a restart without repeating the first call.
+
 The existing access adapter decides identity and directory compatibility.
 Source-denied memberships retain their literal state and an additional denial
 flag, including when a matching B identity is active. New providers and their

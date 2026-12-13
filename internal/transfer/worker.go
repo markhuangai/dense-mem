@@ -90,6 +90,11 @@ func (s *Service) runClaim(parent context.Context, job Job) {
 	retry := false
 	if err != nil {
 		reason = "required_step_failed"
+		if errors.Is(err, ErrStorageUnavailable) {
+			reason = "storage_unavailable"
+			retry = true
+			next = s.now().Add(retryDelay(job.Attempts + 1))
+		}
 		if parent.Err() != nil || errors.Is(err, context.Canceled) {
 			reason = "worker_stopped"
 			retry = true
@@ -213,9 +218,14 @@ func (s *Service) step(ctx context.Context, job Job) error {
 	}
 	switch job.Phase {
 	case AwaitingSource:
-		var confirmed Job
-		if _, err := s.call(ctx, *pairing, job.ID, "confirm", PeerJob(job), &confirmed); err != nil {
-			return err
+		if !job.PeerStepCompleted {
+			var confirmed Job
+			if _, err := s.call(ctx, *pairing, job.ID, "confirm", PeerJob(job), &confirmed); err != nil {
+				return err
+			}
+			if err := s.repo.CheckpointPeerStep(ctx, job); err != nil {
+				return err
+			}
 		}
 		status, err := s.sourceStatus(ctx, *pairing, job)
 		if err != nil {
@@ -223,26 +233,38 @@ func (s *Service) step(ctx context.Context, job Job) error {
 		}
 		return s.repo.SavePeerState(ctx, job, status.Job)
 	case Downloading, Validating, Rebuilding, Preparing:
-		status, err := s.sourceStatus(ctx, *pairing, job)
-		if err != nil {
-			return err
-		}
-		if status.Job.Phase == Aborted || status.Job.Phase == ReviewRequired {
-			return s.repo.SavePeerState(ctx, job, status.Job)
-		}
-		if status.Job.Phase != Downloading && !(recovery && (status.Job.Phase == Released || status.Job.Phase == Completed)) {
-			return ErrConflict
-		}
-		if !recovery {
-			if status.Job.Manifest == nil {
-				return ErrIntegrity
-			}
-			if err := ValidateManifest(*status.Job.Manifest, job.Review); err != nil {
+		manifest := job.Manifest
+		if job.Phase != Downloading || !job.PeerStepCompleted {
+			status, err := s.sourceStatus(ctx, *pairing, job)
+			if err != nil {
 				return err
+			}
+			if status.Job.Phase == Aborted || status.Job.Phase == ReviewRequired {
+				return s.repo.SavePeerState(ctx, job, status.Job)
+			}
+			if status.Job.Phase != Downloading && !(recovery && (status.Job.Phase == Released || status.Job.Phase == Completed)) {
+				return ErrConflict
+			}
+			if !recovery {
+				if status.Job.Manifest == nil {
+					return ErrIntegrity
+				}
+				if err := ValidateManifest(*status.Job.Manifest, job.Review); err != nil {
+					return err
+				}
+			}
+			manifest = status.Job.Manifest
+			if job.Phase == Downloading {
+				if err := s.repo.CheckpointPeerStep(ctx, job); err != nil {
+					return err
+				}
 			}
 		}
 		switch job.Phase {
 		case Downloading:
+			if manifest == nil {
+				return ErrIntegrity
+			}
 			if job.VerifiedParts == 0 {
 				if err := s.repo.CheckDestination(ctx, job); err != nil {
 					return err
@@ -252,11 +274,11 @@ func (s *Service) step(ctx context.Context, job Job) error {
 			payload := struct {
 				SnapshotID uuid.UUID `json:"snapshot_id"`
 				Ordinal    int       `json:"ordinal"`
-			}{status.Job.Manifest.SnapshotID, job.VerifiedParts}
+			}{manifest.SnapshotID, job.VerifiedParts}
 			if _, err := s.call(ctx, *pairing, job.ID, "part", payload, &part); err != nil {
 				return err
 			}
-			if err := s.repo.SavePart(ctx, job, *status.Job.Manifest, part); err != nil {
+			if err := s.repo.SavePart(ctx, job, *manifest, part); err != nil {
 				return err
 			}
 			s.partEvent(ctx, job, "transfer_part_committed", part.Ordinal, len(part.Data))
@@ -301,15 +323,20 @@ func (s *Service) step(ctx context.Context, job Job) error {
 		if job.PreparedReceipt == "" {
 			return ErrIntegrity
 		}
-		status, err := s.sourceStatus(ctx, *pairing, job)
-		if err != nil {
-			return err
-		}
-		if status.Job.Phase == Released || status.Job.Phase == Completed || status.Job.Phase == Aborted {
-			return s.repo.SavePeerState(ctx, job, status.Job)
-		}
-		if status.Job.Phase == Attention || !job.ExpiresAt.After(s.now()) || pairing.Revoked {
-			return nil
+		if !job.PeerStepCompleted || !job.ExpiresAt.After(s.now()) || pairing.Revoked {
+			status, err := s.sourceStatus(ctx, *pairing, job)
+			if err != nil {
+				return err
+			}
+			if status.Job.Phase == Released || status.Job.Phase == Completed || status.Job.Phase == Aborted {
+				return s.repo.SavePeerState(ctx, job, status.Job)
+			}
+			if status.Job.Phase == Attention || !job.ExpiresAt.After(s.now()) || pairing.Revoked {
+				return nil
+			}
+			if err := s.repo.CheckpointPeerStep(ctx, job); err != nil {
+				return err
+			}
 		}
 		var received struct{}
 		if _, err := s.call(ctx, *pairing, job.ID, "prepared", struct {
@@ -317,7 +344,7 @@ func (s *Service) step(ctx context.Context, job Job) error {
 		}{job.PreparedReceipt}, &received); err != nil {
 			return err
 		}
-		status, err = s.sourceStatus(ctx, *pairing, job)
+		status, err := s.sourceStatus(ctx, *pairing, job)
 		if err != nil {
 			return err
 		}
@@ -367,6 +394,8 @@ func (s *Service) workerLog(ctx context.Context, job Job, reason string, err err
 		}
 	}
 	switch reason {
+	case "storage_unavailable":
+		action, outcome = "retry_automatically", "retrying"
 	case "peer_rate_wait":
 		action, outcome = "wait_for_peer_capacity", "waiting"
 	case "authorization_expired":

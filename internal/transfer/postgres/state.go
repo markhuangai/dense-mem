@@ -189,6 +189,20 @@ func (r *store) RenewLease(ctx context.Context, claim transfer.Job, duration tim
 	}))
 }
 
+func (r *store) CheckpointPeerStep(ctx context.Context, claim transfer.Job) error {
+	return storageError(r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		job, err := checkLeaseTx(tx, claim)
+		if err != nil {
+			return err
+		}
+		if job.Direction != "destination" || job.Phase != transfer.AwaitingSource && job.Phase != transfer.Downloading && job.Phase != transfer.AwaitingHandoff {
+			return transfer.ErrConflict
+		}
+		job.PeerStepCompleted = true
+		return saveJobTx(tx, *job)
+	}))
+}
+
 func (r *store) SavePeerState(ctx context.Context, claim transfer.Job, peer transfer.Job) error {
 	return storageError(r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		job, err := checkLeaseTx(tx, claim)

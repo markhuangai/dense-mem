@@ -39,6 +39,7 @@ var (
 	ErrNotFound               = errors.New("transfer not found")
 	ErrLeaseLost              = errors.New("transfer worker lease lost")
 	ErrPeerUnavailable        = errors.New("transfer peer unavailable")
+	ErrStorageUnavailable     = errors.New("transfer storage temporarily unavailable")
 	ErrProviderOutcomeUnknown = errors.New("transfer provider outcome is unknown")
 )
 
@@ -235,6 +236,7 @@ type Job struct {
 	VerifiedParts             int            `json:"verified_parts"`
 	VerifiedBytes             int64          `json:"verified_bytes"`
 	ProgressVersion           int64          `json:"progress_version"`
+	PeerStepCompleted         bool           `json:"peer_step_completed,omitempty"`
 	Attempts                  int            `json:"attempts"`
 	NextAttemptAt             *time.Time     `json:"next_attempt_at,omitempty"`
 	ExpiresAt                 time.Time      `json:"expires_at"`
@@ -456,6 +458,7 @@ type Repository interface {
 	RenewLease(context.Context, Job, time.Duration) error
 	SavePart(context.Context, Job, Manifest, Part) error
 	SavePeerState(context.Context, Job, Job) error
+	CheckpointPeerStep(context.Context, Job) error
 	CheckDestination(context.Context, Job) error
 	ValidateStaging(context.Context, Job) error
 	ApproveRebuild(context.Context, Actor, uuid.UUID, string) (*Job, error)

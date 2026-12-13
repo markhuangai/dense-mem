@@ -72,6 +72,7 @@ func ScopeFingerprint(review Review) (string, error) {
 func PeerJob(job Job) Job {
 	job.Actor = Actor{}
 	job.Review.Actor = Actor{}
+	job.PeerStepCompleted = false
 	return job
 }
 
@@ -218,6 +219,9 @@ func ValidateReceipt(job Job, receipt ReadyReceipt, decision string) error {
 }
 
 func ApplyAttemptOutcome(current Job, claim Job, reason string, retry bool) Job {
+	if current.Phase != claim.Phase || current.VerifiedParts > claim.VerifiedParts || reason == "" && claim.PeerStepCompleted {
+		current.PeerStepCompleted = false
+	}
 	if reason != "" && current.Phase == claim.Phase {
 		current.Attempts++
 		current.LastReason = reason

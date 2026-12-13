@@ -345,6 +345,34 @@ func TestTeamTransferCancelBeforePauseAllowsNewMove(t *testing.T) {
 				require.Equal(t, "aborted", state)
 				return nil
 			}))
+			confirmation := transfer.Confirmation{ReviewID: job.Review.ID, Version: job.Review.Version, CompatibilityAccepted: true, ScopeAccepted: true, Warnings: []string{}}
+			for _, finding := range job.Review.Findings {
+				if finding.Level == "warning" {
+					confirmation.Warnings = append(confirmation.Warnings, finding.Code)
+				}
+			}
+			require.NoError(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
+				return tx.Raw("SELECT operation_id FROM team_transfer_start_receipts WHERE job_id=?", job.ID).Row().Scan(&confirmation.OperationID)
+			}))
+			replayed, err := b.Service.Confirm(t.Context(), b.Actor, confirmation)
+			require.NoError(t, err)
+			require.Equal(t, job.ID, replayed.ID)
+			require.Equal(t, transfer.Aborted, replayed.Phase)
+			confirmation.OperationID = uuid.New()
+			_, err = b.Service.Confirm(t.Context(), b.Actor, confirmation)
+			require.ErrorIs(t, err, transfer.ErrStale)
+			require.NoError(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
+				var jobs, receipts int
+				if err := tx.Raw("SELECT count(*) FROM team_transfer_jobs WHERE team_id=?", team).Row().Scan(&jobs); err != nil {
+					return err
+				}
+				if err := tx.Raw("SELECT count(*) FROM team_transfer_start_receipts WHERE review_id=?", job.Review.ID).Row().Scan(&receipts); err != nil {
+					return err
+				}
+				require.Equal(t, 1, jobs)
+				require.Equal(t, 1, receipts)
+				return nil
+			}))
 			next := confirmTransfer(t, a, b, team)
 			require.NotEqual(t, job.ID, next.ID)
 			require.Equal(t, transfer.AwaitingSource, next.Phase)

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,24 +82,22 @@ func storageError(err error) error {
 	}
 	var postgresError *pq.Error
 	var pgxError *pgconn.PgError
+	var code, constraint string
 	if errors.As(err, &pgxError) {
-		kind := transfer.ErrConflict
-		if pgxError.Code != "23505" && pgxError.Code != "23503" && pgxError.Code != "23514" && pgxError.Code != "55000" && pgxError.Code != "55P03" && pgxError.Code != "40P01" && pgxError.Code != "40001" {
-			kind = transfer.ErrIntegrity
-		}
-		return &persistenceFailure{kind: kind, code: pgxError.Code, constraint: pgxError.ConstraintName}
+		code, constraint = pgxError.Code, pgxError.ConstraintName
+	} else if errors.As(err, &postgresError) {
+		code, constraint = string(postgresError.Code), postgresError.Constraint
+	} else {
+		return err
 	}
-	if errors.As(err, &postgresError) {
-		switch postgresError.Code {
-		case "23505", "23503", "23514", "55000":
-			return fmt.Errorf("%w: storage invariant", transfer.ErrConflict)
-		case "55P03", "40P01", "40001":
-			return fmt.Errorf("%w: storage contention", transfer.ErrConflict)
-		default:
-			return &persistenceFailure{kind: transfer.ErrIntegrity, code: string(postgresError.Code), constraint: postgresError.Constraint}
-		}
+	kind := transfer.ErrIntegrity
+	switch code {
+	case "23505", "23503", "23514", "55000":
+		kind = transfer.ErrConflict
+	case "55P03", "40P01", "40001":
+		kind = transfer.ErrStorageUnavailable
 	}
-	return err
+	return &persistenceFailure{kind: kind, code: code, constraint: constraint}
 }
 
 type persistenceFailure struct {
@@ -577,6 +574,7 @@ func (r *store) Confirm(ctx context.Context, actor transfer.Actor, review transf
 			job.Review = review
 			job.StagingReservation = reservation
 			job.Phase = transfer.AwaitingSource
+			job.PeerStepCompleted = false
 			job.ExpiresAt = now.Add(transfer.GrantTTL)
 			job.Attempts = 0
 			job.LastReason = ""
@@ -625,8 +623,12 @@ func (r *store) Confirm(ctx context.Context, actor transfer.Actor, review transf
 		if err := tx.Exec("INSERT INTO team_transfer_start_receipts(actor_reference,operation_id,review_id,request_hash,job_id) VALUES(?,?,?,?,?)", actor.Reference, confirmation.OperationID, review.ID, transfer.Digest(body), job.ID).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec("UPDATE team_transfer_reviews SET consumed_by=? WHERE id=? AND consumed_by IS NULL", job.ID, review.ID).Error; err != nil {
-			return err
+		consumed := tx.Exec("UPDATE team_transfer_reviews SET consumed_by=? WHERE id=? AND consumed_by IS NULL", job.ID, review.ID)
+		if consumed.Error != nil {
+			return consumed.Error
+		}
+		if consumed.RowsAffected != 1 {
+			return transfer.ErrStale
 		}
 		result = &job
 		scope := jobAuditScope(job)

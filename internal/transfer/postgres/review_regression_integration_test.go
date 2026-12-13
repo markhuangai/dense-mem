@@ -1,0 +1,152 @@
+//go:build integration
+
+package postgres
+
+import (
+	"context"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/transfer"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func TestTeamTransferReleasedStorageContentionRecovery(t *testing.T) {
+	ctx := t.Context()
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	team, key := a.team(t, "released-storage-contention")
+	evidence := a.remember(t, key, domain.MemorySpacePrivate, "Recover publication after temporary PostgreSQL contention.")
+	job := confirmTransfer(t, a, b, team)
+	stageTransferManually(t, a, b, job)
+	stop := startTransferWorker(t, b.Service)
+	waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
+	stop()
+
+	locked := b.Admin.WithContext(ctx).Begin()
+	require.NoError(t, locked.Error)
+	t.Cleanup(func() { locked.Rollback() })
+	var revision string
+	require.NoError(t, locked.Raw("SELECT value FROM app_config WHERE key=? FOR UPDATE", domain.AppConfigUpdateTimeKey).Row().Scan(&revision))
+	released, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+	require.NoError(t, err)
+	stop = startTransferWorker(t, b.Service)
+	var waiting *transfer.Job
+	require.Eventually(t, func() bool {
+		waiting, err = b.Store.GetJob(ctx, job.ID)
+		return err == nil && waiting.LastReason == "storage_unavailable" && waiting.Attempts == 1
+	}, 30*time.Second, 20*time.Millisecond)
+	stop()
+	require.Equal(t, transfer.Released, waiting.Phase)
+	require.False(t, waiting.Activated)
+	require.Equal(t, released.Decision, waiting.Decision)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		current, err := jobTx(tx, job.ID, true)
+		if err != nil {
+			return err
+		}
+		current.Attempts = transfer.MaxRetries - 1
+		if err := saveJobTx(tx, *current); err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE team_transfer_jobs SET next_attempt_at=NULL WHERE id=?", job.ID).Error
+	}))
+	stop = startTransferWorker(t, b.Service)
+	interrupted := waitTransferPhase(t, b, job.ID, transfer.Interrupted)
+	stop()
+	require.Equal(t, transfer.Released, interrupted.ResumePhase)
+	require.Equal(t, transfer.MaxRetries, interrupted.Attempts)
+	require.Equal(t, "storage_unavailable", interrupted.LastReason)
+	require.Equal(t, released.Decision, interrupted.Decision)
+	_, err = a.Service.Cancel(ctx, a.Actor, job.ID)
+	require.ErrorIs(t, err, transfer.ErrConflict)
+	imported, err := accesspg.NewCredentialRepository(b.App, b.RLS, nil).GetByIDForTeam(ctx, team, key.ID)
+	require.NoError(t, err)
+	require.Nil(t, imported)
+	require.NoError(t, locked.Rollback().Error)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE team_transfer_jobs SET expires_at=clock_timestamp()-interval '1 microsecond' WHERE id=?", job.ID).Error
+	}))
+	resumed, err := b.Service.Resume(ctx, b.Actor, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, transfer.Released, resumed.Phase)
+	require.Equal(t, released.Decision, resumed.Decision)
+	startTransferWorker(t, b.Service)
+	completed := waitTransferPhase(t, b, job.ID, transfer.Completed)
+	require.True(t, completed.Activated)
+	require.Equal(t, released.Decision, completed.Decision)
+	waitTransferPhase(t, a, job.ID, transfer.Completed)
+	assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+}
+
+type pacedTransferPeer struct {
+	source           *transfer.Service
+	mu               sync.Mutex
+	limit, remaining int
+	reset            time.Time
+}
+
+func (p *pacedTransferPeer) Exchange(ctx context.Context, _ string, wire transfer.WireRequest) (*transfer.WireReply, time.Duration, error) {
+	p.mu.Lock()
+	if !p.reset.After(time.Now()) {
+		p.reset = time.Now().Add(1500 * time.Millisecond)
+		p.remaining = p.limit
+	}
+	if p.remaining == 0 {
+		delay := time.Until(p.reset)
+		p.mu.Unlock()
+		return nil, delay, &transfer.PeerFailure{Status: 429, Reason: "peer_http_rejection", Transient: true, RetryAfter: delay}
+	}
+	p.remaining--
+	delay := time.Duration(0)
+	if p.remaining == 0 {
+		delay = time.Until(p.reset)
+	}
+	p.mu.Unlock()
+	reply, err := p.source.HandlePeer(ctx, wire)
+	return reply, delay, err
+}
+
+func TestTeamTransferRatePacingSurvivesRestart(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			ctx := t.Context()
+			a, b := newTransferDatabase(t), newTransferDatabase(t)
+			team, key := a.team(t, "paced-transfer")
+			evidence := a.remember(t, key, domain.MemorySpacePrivate, "Preserve verified progress while waiting for peer quota.")
+			job := confirmTransfer(t, a, b, team)
+			peer := &pacedTransferPeer{source: a.Service, limit: limit}
+			b.Service = transfer.NewService(b.Store, peer, b.Authority, nil, nil)
+			startTransferWorker(t, a.Service)
+			stop := startTransferWorker(t, b.Service)
+			waitTransferPhase(t, a, job.ID, transfer.AwaitingSource)
+			_, err := a.Service.Pause(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			if limit == 1 {
+				var checkpoint *transfer.Job
+				require.Eventually(t, func() bool {
+					checkpoint, err = b.Store.GetJob(ctx, job.ID)
+					return err == nil && checkpoint.Phase == transfer.Downloading && checkpoint.PeerStepCompleted && checkpoint.VerifiedParts == 0
+				}, 30*time.Second, 20*time.Millisecond)
+				stop()
+				require.NotNil(t, checkpoint.NextAttemptAt)
+				require.Zero(t, checkpoint.Attempts)
+				require.Empty(t, checkpoint.LastReason)
+				b.Service = transfer.NewService(b.Store, peer, b.Authority, nil, nil)
+				startTransferWorker(t, b.Service)
+			}
+			waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
+			_, err = a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			completed := waitTransferPhase(t, b, job.ID, transfer.Completed)
+			require.True(t, completed.Activated)
+			require.Equal(t, len(completed.Manifest.Parts), completed.VerifiedParts)
+			waitTransferPhase(t, a, job.ID, transfer.Completed)
+			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+		})
+	}
+}

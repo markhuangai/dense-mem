@@ -74,7 +74,7 @@ func (c *client) Exchange(ctx context.Context, base string, wire transfer.WireRe
 	}
 	defer response.Body.Close()
 	delay := retryAfter(response.Header.Get("Retry-After"), time.Now().UTC())
-	if remaining, err := strconv.Atoi(response.Header.Get("X-RateLimit-Remaining")); err == nil && remaining <= 1 {
+	if remaining, err := strconv.Atoi(response.Header.Get("X-RateLimit-Remaining")); err == nil && remaining <= 0 {
 		if reset, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 			if wait := time.Until(time.Unix(reset, 0)); wait > delay {
 				delay = wait

@@ -85,6 +85,21 @@ func TestTeamTransferReviewHashSurvivesJSONRoundTrip(t *testing.T) {
 	require.Equal(t, review.ScopeFingerprint, scope)
 }
 
+func TestTeamTransferPeerCheckpointSurvivesWaitsAndRetries(t *testing.T) {
+	claim := Job{Phase: Downloading, VerifiedParts: 2}
+	checkpoint := claim
+	checkpoint.PeerStepCompleted = true
+	require.True(t, ApplyAttemptOutcome(checkpoint, claim, "", false).PeerStepCompleted)
+	claim = checkpoint
+	require.True(t, ApplyAttemptOutcome(checkpoint, claim, "connection_failed", true).PeerStepCompleted)
+	require.False(t, ApplyAttemptOutcome(checkpoint, claim, "", false).PeerStepCompleted)
+	checkpoint.VerifiedParts++
+	require.False(t, ApplyAttemptOutcome(checkpoint, claim, "", false).PeerStepCompleted)
+	checkpoint.Phase = Validating
+	require.False(t, ApplyAttemptOutcome(checkpoint, claim, "worker_stopped", true).PeerStepCompleted)
+	require.False(t, PeerJob(claim).PeerStepCompleted)
+}
+
 func TestTeamTransferSourceAddressPolicy(t *testing.T) {
 	for _, raw := range []string{"https://source.example.test", "https://source.example.test/lab", "https://source.example.test:443/lab"} {
 		normalized, err := SourceBase(raw)

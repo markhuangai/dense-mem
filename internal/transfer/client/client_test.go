@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,4 +80,32 @@ func TestTeamTransferClientProductionPolicy(t *testing.T) {
 	require.Greater(t, instance.http.Timeout, time.Duration(0))
 	_, _, err := instance.Exchange(context.Background(), "http://source.example.test", transfer.WireRequest{})
 	require.True(t, errors.Is(err, transfer.ErrInvalid))
+}
+
+func TestTeamTransferPeerUsesRemainingQuota(t *testing.T) {
+	identity, err := transfer.GenerateIdentity()
+	require.NoError(t, err)
+	body, err := json.Marshal(struct {
+		Data transfer.WireReply `json:"data"`
+	}{transfer.WireReply{Source: identity.Public, Envelope: "encrypted-response"}})
+	require.NoError(t, err)
+	for _, remaining := range []int{2, 1, 0} {
+		t.Run(strconv.Itoa(remaining), func(t *testing.T) {
+			instance := &client{http: &http.Client{Transport: transferRoundTrip(func(request *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+					"Content-Type":          []string{"application/json"},
+					"X-Ratelimit-Remaining": []string{strconv.Itoa(remaining)},
+					"X-Ratelimit-Reset":     []string{strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
+				}, Body: io.NopCloser(strings.NewReader(string(body))), Request: request}, nil
+			})}}
+			_, delay, err := instance.Exchange(t.Context(), "https://source.example.test", transfer.WireRequest{})
+			require.NoError(t, err)
+			if remaining > 0 {
+				require.Zero(t, delay)
+			} else {
+				require.Greater(t, delay, 58*time.Second)
+				require.LessOrEqual(t, delay, time.Minute)
+			}
+		})
+	}
 }

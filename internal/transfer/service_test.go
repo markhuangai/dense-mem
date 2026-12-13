@@ -156,6 +156,10 @@ func (r *transferServiceRepository) SavePeerState(_ context.Context, _ Job, peer
 	return nil
 }
 
+func (r *transferServiceRepository) CheckpointPeerStep(context.Context, Job) error {
+	return nil
+}
+
 type transferServiceFixture struct {
 	A, B         *Service
 	ARepo, BRepo *transferServiceRepository

@@ -3,6 +3,20 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestTeamTransferReleasedStorageContentionRecovery",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferReleasedStorageContentionRecovery$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTeamTransferRatePacingSurvivesRestart",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferRatePacingSurvivesRestart$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
       "id": "transfer/TestTeamTransferTwoHostPublication",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferTwoHostPublication$",
