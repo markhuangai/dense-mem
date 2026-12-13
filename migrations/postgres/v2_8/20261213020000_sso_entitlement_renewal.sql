@@ -105,5 +105,5 @@ CREATE TRIGGER sso_directory_authority_changed AFTER INSERT OR UPDATE OF status 
 
 -- +goose Down
 -- +goose StatementBegin
-DO $$ BEGIN RAISE EXCEPTION 'SSO entitlement renewal migration is forward only'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'SSO entitlement renewal migration is forward only and requires forward recovery'; END $$;
 -- +goose StatementEnd

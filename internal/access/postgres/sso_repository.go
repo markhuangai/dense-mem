@@ -889,7 +889,7 @@ func (r *sSORepository) SetEntitlementCache(ctx context.Context, cache domain.SS
 			return err
 		}
 		res := tx.Exec(`INSERT INTO sso_entitlement_cache (provider_id,subject,groups,status,checked_at,expires_at,error,authority_revision,check_order)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    VALUES($1,$2,COALESCE($3::text[],ARRAY[]::text[]),$4,$5,$6,$7,$8,$9)
     ON CONFLICT(provider_id,subject) DO UPDATE SET groups=EXCLUDED.groups,status=EXCLUDED.status,checked_at=EXCLUDED.checked_at,expires_at=EXCLUDED.expires_at,error=EXCLUDED.error,authority_revision=EXCLUDED.authority_revision,check_order=EXCLUDED.check_order
     WHERE sso_entitlement_cache.check_order<EXCLUDED.check_order OR sso_entitlement_cache.authority_revision<>EXCLUDED.authority_revision`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Status, cache.CheckedAt, cache.ExpiresAt, cache.Error, cache.Check.AuthorityRevision, cache.Check.Order)
 		if res.Error != nil {

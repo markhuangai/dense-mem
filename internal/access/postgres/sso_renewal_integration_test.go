@@ -51,6 +51,16 @@ func TestSSOEntitlementCheckOrderingAndAuthorityIsolation(t *testing.T) {
 	require.NoError(t, repo.SetEntitlementCache(ctx, cache(newer, "denied")))
 	require.ErrorIs(t, repo.SetEntitlementCache(ctx, cache(old, "active")), contract.ErrSSOEntitlementSuperseded)
 	require.Empty(t, grants())
+	for _, status := range []string{"error", "denied"} {
+		empty := cache(start(), status)
+		empty.Groups = nil
+		require.NoError(t, repo.SetEntitlementCache(ctx, empty))
+		stored, err := repo.GetEntitlementCache(ctx, provider.ID, identity.Subject)
+		require.NoError(t, err)
+		require.Equal(t, status, stored.Status)
+		require.Empty(t, stored.Groups)
+		require.Empty(t, grants())
+	}
 	current := start()
 	require.NoError(t, repo.SetEntitlementCache(ctx, cache(current, "active")))
 	require.ErrorIs(t, repo.SetEntitlementCache(ctx, cache(newer, "denied")), contract.ErrSSOEntitlementSuperseded)
@@ -94,7 +104,7 @@ func TestSSOEntitlementCheckOrderingAndAuthorityIsolation(t *testing.T) {
 	_, err = repo.UpsertTeamMembershipForMapping(contract.WithSSOEntitlementCheck(ctx, current), *identity, *mappings[0], "stale")
 	require.ErrorIs(t, err, contract.ErrSSOEntitlementSuperseded)
 	// A different provider with the same external subject keeps its own decision.
-	other := &domain.SSOProvider{ID: uuid.New(), Name: "other renewal", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://other.example.test", ClientID: "other", Enabled: true}
+	other := &domain.SSOProvider{ID: uuid.New(), Name: "other renewal", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://other.example.test", ClientID: "other", GroupsScopes: []string{}, Enabled: true}
 	require.NoError(t, repo.CreateProvider(ctx, other))
 	other, err = repo.GetProvider(ctx, other.ID)
 	require.NoError(t, err)
@@ -115,7 +125,7 @@ func TestSSOProviderLookupPatchPreservesIndependentSettings(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewSSORepository(app, rls)
-	provider := &domain.SSOProvider{Name: "lookup patch", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://id.example.test", IdentityClaim: "sub", ClientID: "browser", Enabled: true, EntitlementLookup: &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "p", OrganizationID: "o", CredentialAlias: "TEST"}}
+	provider := &domain.SSOProvider{Name: "lookup patch", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://id.example.test", IdentityClaim: "sub", ClientID: "browser", GroupsScopes: []string{}, Enabled: true, EntitlementLookup: &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "p", OrganizationID: "o", CredentialAlias: "TEST"}}
 	require.NoError(t, repo.CreateProvider(ctx, provider))
 	first, err := repo.GetProvider(ctx, provider.ID)
 	require.NoError(t, err)
@@ -133,7 +143,7 @@ func TestSSOProviderLookupPatchPreservesIndependentSettings(t *testing.T) {
 
 func renewalSSOFixture(t *testing.T, ctx context.Context, repo *sSORepository, teamID string) (domain.OAuthGrantSubject, *domain.SSOProvider, domain.SSOGroupMapping) {
 	t.Helper()
-	provider := &domain.SSOProvider{Name: "renewal lifecycle", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://renewal.example.test", IdentityClaim: "sub", ClientID: "browser", Enabled: true, EntitlementLookup: &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "p", OrganizationID: "o", CredentialAlias: "FIRST"}}
+	provider := &domain.SSOProvider{Name: "renewal lifecycle", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://renewal.example.test", IdentityClaim: "sub", ClientID: "browser", GroupsScopes: []string{}, Enabled: true, EntitlementLookup: &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "p", OrganizationID: "o", CredentialAlias: "FIRST"}}
 	require.NoError(t, repo.CreateProvider(ctx, provider))
 	stored, err := repo.GetProvider(ctx, provider.ID)
 	require.NoError(t, err)

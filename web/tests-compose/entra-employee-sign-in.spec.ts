@@ -247,7 +247,7 @@ test("Control Portal configures automatic renewal from ZITADEL project roles", a
   await page.getByLabel("Kind",{exact:true}).selectOption("generic_oidc");
   await page.getByLabel("Issuer URL").fill(issuer);
   await page.getByLabel("Client ID",{exact:true}).fill("native-browser");
-  await page.getByLabel("Membership source").selectOption("zitadel_project_roles");
+  await page.getByLabel("Membership source", { exact: true }).selectOption("zitadel_project_roles");
   await page.getByLabel("ZITADEL project ID").fill("native-project");
   await page.getByLabel("ZITADEL organization ID").fill("native-org");
   await page.getByLabel("Service credential alias").fill("E2E");

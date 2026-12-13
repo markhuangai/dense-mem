@@ -752,6 +752,9 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 	owner := createLedgerSSOIdentity(t, admin, rls, team)
 	repo := NewCredentialRepository(app, rls, nil)
 	credential := createOwnedCredential(t, repo, team, owner, "cache-refresh-key")
+	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE sso_providers SET groups_endpoint='https://issuer.example.test/users/{subject}/groups',client_secret_env='TEST_SERVICE',groups_scopes=ARRAY['read'] WHERE id=(SELECT provider_id FROM sso_identities WHERE id=?)`, owner).Error
+	}))
 	ssoRepo := NewSSORepository(app, rls)
 	for _, lookup := range []string{"prefix", "portal_id"} {
 		t.Run(lookup, func(t *testing.T) {
