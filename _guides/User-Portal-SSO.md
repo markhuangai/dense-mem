@@ -410,7 +410,7 @@ with the claim at the identity provider.
 ## Automatic MCP Renewal
 
 This behavior requires an application image containing
-[revision `dfbbc39c`](https://github.com/markhuangai/dense-mem/commit/dfbbc39cf9ce251ba699e90fce8a31b8ae3b823d).
+[revision `baae5c44`](https://github.com/markhuangai/dense-mem/commit/baae5c4496b08b2e3b5bc986edbfa60a338b8bde).
 Publishing this guide does not upgrade a deployment.
 
 MCP renewal uses the available membership source automatically. A separate renewal
