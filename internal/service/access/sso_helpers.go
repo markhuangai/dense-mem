@@ -27,7 +27,9 @@ import (
 	"golang.org/x/oauth2/clientcredentials"
 
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 type oidcLoginClaims struct {
@@ -134,6 +136,9 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 	if claims.Email == "" || claims.DisplayName == "" || len(claims.Groups) == 0 {
 		info, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
 		if err == nil && info != nil {
+			if info.Subject != idToken.Subject {
+				return oidcLoginClaims{}, fmt.Errorf("userinfo subject mismatch: %w", ErrSSOAccessDenied)
+			}
 			var userInfoRaw map[string]json.RawMessage
 			if err := info.Claims(&userInfoRaw); err == nil {
 				claims.UserInfoClaimNames = rawClaimNames(userInfoRaw)
@@ -148,10 +153,10 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 					claims.GroupsFromUserInfo = len(claims.Groups) > 0
 				}
 			} else {
-				claims.UserInfoClaimsError = err.Error()
+				claims.UserInfoClaimsError = "userinfo_claims_invalid"
 			}
 		} else if err != nil {
-			claims.UserInfoError = err.Error()
+			claims.UserInfoError = "userinfo_unavailable"
 		} else {
 			claims.UserInfoError = "userinfo response missing"
 		}
@@ -207,6 +212,9 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 	}
 	token := strings.TrimSpace(accessToken)
 	if token == "" {
+		if secret, ok := ssoClientCredentialsSecret(provider); ok {
+			ctx = observability.WithAuthenticationSecrets(ctx, secret)
+		}
 		credentialToken, err := r.clientCredentialsToken(ctx, provider)
 		if err != nil {
 			return nil, err
@@ -214,8 +222,8 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 		token = credentialToken
 	}
 
-	endpoint = strings.ReplaceAll(endpoint, "{{subject}}", url.PathEscape(subject))
-	endpoint = strings.ReplaceAll(endpoint, "{subject}", url.PathEscape(subject))
+	ctx = observability.WithAuthenticationSecrets(ctx, token)
+	endpoint = substituteSSOSubject(endpoint, subject)
 	method := http.MethodGet
 	var body io.Reader
 	if provider.Kind == domain.SSOProviderKindAzureAD && strings.Contains(endpoint, "getMemberGroups") {
@@ -241,24 +249,27 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("sso group endpoint returned status %d", resp.StatusCode)
+		return nil, &accesscontract.SSOLookupError{Reason: "groups_endpoint_unavailable"}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return nil, &accesscontract.SSOLookupError{Reason: "groups_read_failed"}
+	}
+	if len(data) > 1<<20 {
+		return nil, &accesscontract.SSOLookupError{Reason: "groups_response_too_large"}
 	}
 	var payload any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
-		return nil, err
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, &accesscontract.SSOLookupError{Reason: "groups_response_invalid"}
 	}
-	groups := extractGroupsFromPayload(payload)
-	if len(groups) == 0 {
-		return nil, ErrSSOAccessDenied
-	}
-	return groups, nil
+	return parseSSOGroups(payload)
 }
 
 // ssoClientCredentialsSecret returns the client secret used to refresh groups
 // without a user access token, or false when the provider is not configured
 // for it (no secret env, no groups scopes, or an empty secret value).
 func ssoClientCredentialsSecret(provider domain.SSOProvider) (string, bool) {
-	if provider.ClientSecretEnv == "" || len(provider.GroupsScopes) == 0 {
+	if provider.ClientSecretEnv == "" || strings.HasPrefix(provider.ClientSecretEnv, "DENSE_MEM_ZITADEL_") || len(provider.GroupsScopes) == 0 {
 		return "", false
 	}
 	secret := os.Getenv(provider.ClientSecretEnv)
@@ -272,11 +283,35 @@ func ssoClientCredentialsSecret(provider domain.SSOProvider) (string, bool) {
 // refresh a subject's groups without that user's access token. Otherwise an
 // expired claims-sourced entitlement can be renewed only by interactive login.
 func ssoBackgroundGroupRefreshConfigured(provider domain.SSOProvider) bool {
-	if strings.TrimSpace(provider.GroupsEndpoint) == "" {
-		return false
+	if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
+		return true
 	}
-	_, ok := ssoClientCredentialsSecret(provider)
-	return ok
+	return ssoSubjectBoundEndpoint(provider.GroupsEndpoint) && provider.ClientSecretEnv != "" && len(provider.GroupsScopes) > 0
+}
+
+func ssoSubjectBoundEndpoint(raw string) bool {
+	for _, placeholder := range []string{"{subject}", "{{subject}}"} {
+		if !strings.Contains(raw, placeholder) {
+			continue
+		}
+		parsed, err := url.Parse(strings.ReplaceAll(raw, placeholder, "SSOSUBJECT"))
+		if err != nil {
+			return false
+		}
+		for _, segment := range strings.Split(parsed.Path, "/") {
+			if segment == "SSOSUBJECT" {
+				return true
+			}
+		}
+		for _, values := range parsed.Query() {
+			for _, value := range values {
+				if value == "SSOSUBJECT" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provider domain.SSOProvider) (string, error) {
@@ -284,9 +319,10 @@ func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provi
 	if !ok {
 		return "", ErrSSOGroupRefreshUnavailable
 	}
+	ctx = observability.WithAuthenticationSecrets(ctx, secret)
 	oidcProvider, err := oidc.NewProvider(ctx, provider.IssuerURL)
 	if err != nil {
-		return "", err
+		return "", &accesscontract.SSOLookupError{Reason: "service_authentication_failed"}
 	}
 	conf := clientcredentials.Config{
 		ClientID:     provider.ClientID,
@@ -301,7 +337,7 @@ func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provi
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
 	token, err := conf.Token(ctx)
 	if err != nil {
-		return "", err
+		return "", &accesscontract.SSOLookupError{Reason: "service_authentication_failed"}
 	}
 	if token == nil || token.AccessToken == "" {
 		return "", ErrSSOGroupRefreshUnavailable
@@ -421,6 +457,68 @@ func groupsFromRawClaims(raw map[string]json.RawMessage, names []string) []strin
 	return dedupeStrings(groups)
 }
 
+func substituteSSOSubject(raw, subject string) string {
+	endpoint := strings.ReplaceAll(raw, "{{subject}}", "{subject}")
+	path, query, hasQuery := strings.Cut(endpoint, "?")
+	path = strings.ReplaceAll(path, "{subject}", url.PathEscape(subject))
+	if hasQuery {
+		return path + "?" + strings.ReplaceAll(query, "{subject}", url.QueryEscape(subject))
+	}
+	return path
+}
+
+func parseSSOGroups(payload any) ([]string, error) {
+	if object, ok := payload.(map[string]any); ok {
+		for _, name := range []string{"@odata.nextLink", "next", "nextPageToken"} {
+			if v, exists := object[name]; exists && v != "" && v != nil {
+				return nil, &accesscontract.SSOLookupError{Reason: "groups_incomplete"}
+			}
+		}
+		var child any
+		found := false
+		for _, key := range []string{"groups", "value", "items", "members"} {
+			if value, ok := object[key]; ok {
+				if found {
+					return nil, &accesscontract.SSOLookupError{Reason: "groups_response_invalid"}
+				}
+				child = value
+				found = true
+			}
+		}
+		if found {
+			return parseSSOGroups(child)
+		}
+		if embedded, ok := object["_embedded"].(map[string]any); ok && len(embedded) == 1 {
+			for _, value := range embedded {
+				return parseSSOGroups(value)
+			}
+		}
+	}
+	if values, ok := payload.([]any); ok {
+		result := make([]string, 0, len(values))
+		for _, raw := range values {
+			value := ""
+			switch v := raw.(type) {
+			case string:
+				value = v
+			case map[string]any:
+				for _, key := range []string{"id", "group_id", "groupId"} {
+					if id, ok := v[key].(string); ok && id != "" {
+						value = id
+						break
+					}
+				}
+			}
+			if value == "" || value != strings.TrimSpace(value) {
+				return nil, &accesscontract.SSOLookupError{Reason: "groups_response_invalid"}
+			}
+			result = append(result, value)
+		}
+		return dedupeStrings(result), nil
+	}
+	return nil, &accesscontract.SSOLookupError{Reason: "groups_response_invalid"}
+}
+
 func extractGroupsFromPayload(payload any) []string {
 	switch value := payload.(type) {
 	case []any:
@@ -463,6 +561,7 @@ func groupsFromArray(values []any) []string {
 }
 
 type teamEntitlement struct {
+	Check   *domain.SSOEntitlementCheck
 	Scopes  []string
 	Role    string
 	GroupID string
@@ -690,6 +789,17 @@ func normalizeSSOProvider(provider *domain.SSOProvider) error {
 		provider.GroupClaims = []string{"groups"}
 	}
 	provider.GroupsScopes = dedupeStrings(provider.GroupsScopes)
+	if err := domain.ValidateSSOEntitlementLookup(*provider); err != nil {
+		return err
+	}
+	if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode == "" {
+		provider.EntitlementLookup = nil
+	}
+	if lookup := provider.EntitlementLookup; lookup != nil && lookup.Mode != "" {
+		if credential, err := config.ZITADELServiceCredentialFor(lookup.CredentialAlias); err == nil && (credential.Issuer != provider.IssuerURL || credential.ClientID == provider.ClientID) {
+			return &domain.SSOConfigurationError{Reason: "lookup credential authority does not match provider"}
+		}
+	}
 	return nil
 }
 

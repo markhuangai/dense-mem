@@ -821,7 +821,7 @@ func TestSSOValidateCredentialRefreshesCache(t *testing.T) {
 	repo := &ssoRepositoryStub{
 		t: t,
 		providers: map[uuid.UUID]*domain.SSOProvider{
-			providerID: {ID: providerID, Name: "Enterprise", Enabled: true},
+			providerID: {ID: providerID, Name: "Enterprise", Enabled: true, GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: "TEST_SERVICE", GroupsScopes: []string{"read"}},
 		},
 		mappings: []*domain.SSOGroupMapping{
 			{ProviderID: providerID, TeamID: teamID, GroupID: "group-a", Scopes: []string{CredentialScopeRead, CredentialScopeWrite}, Role: CredentialRoleManager, Enabled: true},
@@ -856,7 +856,7 @@ func TestSSOValidateCredentialRefreshDeniesWhenNoTeamMapping(t *testing.T) {
 	repo := &ssoRepositoryStub{
 		t: t,
 		providers: map[uuid.UUID]*domain.SSOProvider{
-			providerID: {ID: providerID, Name: "Enterprise", Enabled: true},
+			providerID: {ID: providerID, Name: "Enterprise", Enabled: true, GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: "TEST_SERVICE", GroupsScopes: []string{"read"}},
 		},
 	}
 	svc := NewSSOService(repo, SSOConfig{

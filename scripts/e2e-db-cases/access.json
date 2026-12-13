@@ -344,6 +344,48 @@
       "run": "^TestTeamServiceUpdate$",
       "phase": "precheck",
       "source": "internal/service/team_service_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSOEntitlementCheckOrderingAndAuthorityIsolation",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSOEntitlementCheckOrderingAndAuthorityIsolation$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSOProviderLookupPatchPreservesIndependentSettings",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSOProviderLookupPatchPreservesIndependentSettings$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSORenewalTrustChangeRevokesButCredentialRotationPreserves",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalTrustChangeRevokesButCredentialRotationPreserves$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSORenewalDirectoryTransitionsDiscardOldResults",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalDirectoryTransitionsDiscardOldResults$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSORenewalOwnersScopesAndConcurrentPatch",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalOwnersScopesAndConcurrentPatch$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSORenewalIssuanceAndReplayKeepDatabaseFences",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSORenewalIssuanceAndReplayKeepDatabaseFences$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
     }
   ]
 }

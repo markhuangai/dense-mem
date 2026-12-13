@@ -291,3 +291,35 @@ session deletion fails. An old root cookie cannot sign that portal back in;
 root deployments and other mounts
 retain their own sessions. Sign out from the old portal before retiring it to
 clear its browser cookies and attempt revocation of its SSO session.
+
+## ZITADEL membership verification
+
+MCP connections renew automatically when Dense-Mem can verify current SSO access.
+For direct ZITADEL project roles, configure the provider's membership source and
+supply a separate read-only service account to the server container.
+
+```yaml
+services:
+  server:
+    environment:
+      DENSE_MEM_ZITADEL_CORPORATE_ISSUER: https://identity.example.com
+      DENSE_MEM_ZITADEL_CORPORATE_CLIENT_ID: ${ZITADEL_READER_CLIENT_ID}
+      DENSE_MEM_ZITADEL_CORPORATE_CLIENT_SECRET: ${ZITADEL_READER_CLIENT_SECRET}
+```
+
+Use `CORPORATE` as the service credential alias in Identity & access. Recreate the
+server container after changing its environment credentials. Configure the project and owning
+organization, then reconnect existing MCP clients once. Keep browser credentials
+separate. See the [SSO guide](https://markhuang.ai/docs/dense-mem/User-Portal-SSO/)
+for permissions, supported role assignments, expiry and recovery.
+
+Upgrade with previous server writers stopped. The migration invalidates old
+machine-backed cache entries and introduces ordered publication of entitlement
+checks. Do not run an older server against configured new membership sources.
+Recover by rolling forward or clearing the source through Control and signing in
+again. The migration cannot be rolled back after activation.
+
+Background group endpoints must receive the employee's subject in a complete
+`{subject}` path segment or query value. Static and `/me` endpoints keep an
+interactive expiry cap. Dense-Mem warns when such a source cannot verify the
+employee using machine credentials.

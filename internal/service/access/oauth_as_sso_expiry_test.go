@@ -140,8 +140,8 @@ func TestOAuthSSOStaleEntitlementOnRefreshIsInvalidGrant(t *testing.T) {
 	require.Equal(t, "WARN", record["level"])
 	require.Equal(t, f.teamA.String(), record["team_id"])
 
-	// The failed renewal is cached as an error; the outcome stays stale.
-	require.Equal(t, "error", f.ssoRepo.cache.Status)
+	// Expiry preserves the last evidence while denying further use.
+	require.Equal(t, "active", f.ssoRepo.cache.Status)
 	_, err = f.refresh(tokens.RefreshToken)
 	requireProtocolError(t, err, "invalid_grant", "sso_entitlement_stale")
 	f.requireNoSecretsLogged()
@@ -173,6 +173,7 @@ func TestOAuthSSOStaleEntitlementOnBearerIsExpired(t *testing.T) {
 // renewal as an outage, on first failure and while the failure is cached.
 func TestOAuthSSOBackgroundRefreshOutageStaysUnavailable(t *testing.T) {
 	f := newOAuthTestFixture(t)
+	configureOAuthFixtureBackgroundLookup(t, f)
 	resolver := &ssoGroupResolverStub{t: t, err: errors.New("groups endpoint unavailable")}
 	f.sso.groupResolver = resolver
 	f.setEntitlementExpiry(f.clock.Now().Add(2 * time.Hour))
@@ -230,7 +231,7 @@ func TestSSOEntitlementRenewalIdentifiesClaimsOnlyProviders(t *testing.T) {
 	renewal := func(repo *ssoRepositoryStub, resolver SSOGroupResolver) (SSOEntitlementRenewal, error) {
 		return NewSSOService(repo, SSOConfig{GroupResolver: resolver}).EntitlementRenewal(t.Context(), providerID, subject)
 	}
-	endpoint := domain.SSOProvider{GroupsEndpoint: "https://idp.example.test/groups", ClientSecretEnv: oauthTestGroupsSecretEnv, GroupsScopes: []string{"groups.read"}}
+	endpoint := domain.SSOProvider{GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: oauthTestGroupsSecretEnv, GroupsScopes: []string{"groups.read"}}
 
 	got, err := renewal(newRepo(domain.SSOProvider{}, "active"), nil)
 	require.NoError(t, err)
@@ -239,7 +240,7 @@ func TestSSOEntitlementRenewalIdentifiesClaimsOnlyProviders(t *testing.T) {
 	t.Setenv(oauthTestGroupsSecretEnv, "")
 	got, err = renewal(newRepo(endpoint, "active"), nil)
 	require.NoError(t, err)
-	require.True(t, got.InteractiveOnly, "a groups endpoint without a client secret value needs the user's token")
+	require.False(t, got.InteractiveOnly, "configured independent verification remains renewable when a secret is temporarily unavailable")
 
 	t.Setenv(oauthTestGroupsSecretEnv, "groups-client-secret")
 	got, err = renewal(newRepo(endpoint, "active"), nil)
@@ -253,7 +254,7 @@ func TestSSOEntitlementRenewalIdentifiesClaimsOnlyProviders(t *testing.T) {
 
 	got, err = renewal(newRepo(domain.SSOProvider{}, "active"), &ssoGroupResolverStub{t: t, unexpected: true})
 	require.NoError(t, err)
-	require.False(t, got.InteractiveOnly, "a configured resolver renews in the background")
+	require.True(t, got.InteractiveOnly, "a resolver for another provider cannot uncap this provider")
 
 	directory := newRepo(domain.SSOProvider{}, "active")
 	directory.directoryAuthorityActive = true
@@ -341,4 +342,23 @@ func TestOAuthSSOEntitlementCapReachedAtIssuanceKeepsCodeAndRefreshToken(t *test
 		_, err = f.refresh(tokens.RefreshToken)
 		require.NoError(t, err, "the refresh token was not rotated by the rejected attempt")
 	})
+}
+
+func configureOAuthFixtureBackgroundLookup(t *testing.T, f *oauthTestFixture) {
+	t.Helper()
+	t.Setenv(oauthTestGroupsSecretEnv, "fixture-service-credential")
+	provider := f.ssoRepo.providers[f.providerID]
+	provider.GroupsEndpoint = "https://idp.example.test/users/{subject}/groups"
+	provider.ClientSecretEnv = oauthTestGroupsSecretEnv
+	provider.GroupsScopes = []string{"groups.read"}
+}
+func TestOAuthSSOAuthorityRevisionInvalidationRequiresNewEvidence(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	f.setEntitlementExpiry(f.clock.Now().Add(2 * time.Hour))
+	tokens := f.connectSSO("", f.teamA)
+	f.ssoRepo.providers[f.providerID].AuthorityRevision = 2
+	_, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
+	require.ErrorIs(t, err, ErrOAuthTokenExpired)
+	_, err = f.refresh(tokens.RefreshToken)
+	requireProtocolError(t, err, "invalid_grant", "sso_entitlement_stale")
 }

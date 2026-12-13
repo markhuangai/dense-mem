@@ -1,6 +1,9 @@
 package domain
 
 import (
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,23 +18,49 @@ const (
 )
 
 type SSOProvider struct {
-	ID                uuid.UUID
-	Name              string
-	Kind              SSOProviderKind
-	IssuerURL         string
-	TenantID          string
-	IdentityClaim     string
-	ClientID          string
-	ClientSecretEnv   string
+	ID                      uuid.UUID
+	Name                    string
+	Kind                    SSOProviderKind
+	IssuerURL               string
+	TenantID                string
+	IdentityClaim           string
+	ClientID                string
+	ClientSecretEnv         string
+	Scopes                  []string
+	GroupClaims             []string
+	GroupsEndpoint          string
+	GroupsScopes            []string
+	EntitlementLookup       *SSOEntitlementLookup
+	AuthorityRevision       int64
+	RenewalSource           string
+	InvalidatedEntitlements int64
+	ProtectedResource       SSOProtectedResourceConfig
+	Enabled                 bool
+	RetiredAt               *time.Time
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+type SSOEntitlementLookup struct {
+	Mode            string `json:"mode"`
+	ProjectID       string `json:"project_id"`
+	OrganizationID  string `json:"organization_id"`
+	CredentialAlias string `json:"credential_alias"`
+}
+
+type SSOEntitlementCheck struct {
+	Source            string
+	IdentityID        uuid.UUID
+	TeamID            uuid.UUID
 	Scopes            []string
-	GroupClaims       []string
-	GroupsEndpoint    string
-	GroupsScopes      []string
-	ProtectedResource SSOProtectedResourceConfig
-	Enabled           bool
-	RetiredAt         *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ProviderID        uuid.UUID
+	Subject           string
+	AuthorityRevision int64
+	Order             int64
+	StartedAt         time.Time
+	ExpiresAt         time.Time
+	InteractiveOnly   bool
+	Directory         bool
 }
 
 // SSOProtectedResourceConfig enables the existing OAuth validator profile for
@@ -72,6 +101,7 @@ type SSOIdentity struct {
 }
 
 type SSOEntitlementCache struct {
+	Check      SSOEntitlementCheck
 	ProviderID uuid.UUID
 	Subject    string
 	Groups     []string
@@ -105,6 +135,7 @@ type SSOSession struct {
 }
 
 type Membership struct {
+	SSOCheck                    *SSOEntitlementCheck
 	TeamSharedSpaceID           uuid.UUID
 	TeamSharedSpaceGeneration   int64
 	ID                          uuid.UUID
@@ -139,6 +170,7 @@ type ActorIdentity struct {
 }
 
 type AuthenticatedActor struct {
+	SSOCheck   *SSOEntitlementCheck
 	Team       Team
 	Identity   ActorIdentity
 	Membership Membership
@@ -152,7 +184,8 @@ func AuthenticatedActorFromCredential(credential *Credential) *AuthenticatedActo
 		return nil
 	}
 	return &AuthenticatedActor{
-		Team: Team{ID: credential.TeamID, Name: credential.TeamName},
+		SSOCheck: credential.SSOCheck,
+		Team:     Team{ID: credential.TeamID, Name: credential.TeamName},
 		Identity: ActorIdentity{
 			ID:          credential.ActorIdentityID,
 			Kind:        "api_client",
@@ -171,4 +204,46 @@ func AuthenticatedActorFromCredential(credential *Credential) *AuthenticatedActo
 		OwnerID:    credential.OwnerID,
 		Credential: credential,
 	}
+}
+
+var ssoCredentialAliasPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+type SSOConfigurationError struct{ Reason string }
+
+func (e *SSOConfigurationError) Error() string { return "sso " + e.Reason }
+
+func (lookup *SSOEntitlementLookup) Authority() [3]string {
+	if lookup == nil || lookup.Mode == "" {
+		return [3]string{}
+	}
+	return [3]string{lookup.Mode, lookup.ProjectID, lookup.OrganizationID}
+}
+
+func ValidateSSOEntitlementLookup(provider SSOProvider) error {
+	if strings.HasPrefix(provider.ClientSecretEnv, "DENSE_MEM_ZITADEL_") {
+		return &SSOConfigurationError{Reason: "service credential cannot be used for browser login"}
+	}
+	lookup := provider.EntitlementLookup
+	if lookup == nil {
+		return nil
+	}
+	if lookup.Mode == "" {
+		if lookup.ProjectID != "" || lookup.OrganizationID != "" || lookup.CredentialAlias != "" {
+			return &SSOConfigurationError{Reason: "default membership source cannot include lookup fields"}
+		}
+		return nil
+	}
+	if lookup.Mode != "zitadel_project_roles" || lookup.ProjectID == "" || lookup.OrganizationID == "" || provider.Kind != SSOProviderKindGenericOIDC || provider.IdentityClaim != "sub" || provider.GroupsEndpoint != "" || len(provider.GroupsScopes) != 0 || !ssoCredentialAliasPattern.MatchString(lookup.CredentialAlias) {
+		return &SSOConfigurationError{Reason: "invalid entitlement lookup configuration"}
+	}
+	for _, value := range []string{lookup.ProjectID, lookup.OrganizationID} {
+		if strings.TrimSpace(value) != value || len(value) > 256 {
+			return &SSOConfigurationError{Reason: "invalid entitlement lookup identifier"}
+		}
+	}
+	issuer, err := url.Parse(provider.IssuerURL)
+	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
+		return &SSOConfigurationError{Reason: "invalid entitlement lookup issuer"}
+	}
+	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
@@ -229,6 +230,7 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 		}
 		return nil, err
 	}
+	tokens.issue.SSOCheck = actor.SSOCheck
 	ctx = withOAuthSecrets(ctx, tokens.access, tokens.refresh)
 	grant, err := s.store.RedeemAuthorizationCode(ctx, codeHash, now, func(code domain.OAuthAuthorizationCode) error {
 		if err := checkCode(code); err != nil {
@@ -253,6 +255,10 @@ func (s *OAuthASService) exchangeAuthorizationCode(ctx context.Context, authorit
 	s.log(ctx, slog.LevelInfo, "oauth_token_issued", stage, append(oauthGrantLogAttrs(grant),
 		observability.String("grant_type", req.GrantType),
 		oauthExpiryCapAttr(expiryCap),
+		observability.String("entitlement_source", oauthEntitlementSource(actor.SSOCheck)),
+		observability.String("entitlement_checked_at", oauthEntitlementCheckTime(actor.SSOCheck)),
+		observability.String("access_expires_at", tokens.issue.AccessToken.ExpiresAt.UTC().Format(time.RFC3339)),
+		observability.String("refresh_expires_at", tokens.issue.RefreshToken.ExpiresAt.UTC().Format(time.RFC3339)),
 		observability.ClientIP(req.ClientIP))...)
 	return oauthTokenResponse(tokens, intersectOAuthGrants(grant.Scopes, actor.Membership.Grants)), nil
 }
@@ -332,6 +338,7 @@ func (s *OAuthASService) refreshTokens(ctx context.Context, authority domain.OAu
 		}
 		return nil, err
 	}
+	tokens.issue.SSOCheck = actor.SSOCheck
 	ctx = withOAuthSecrets(ctx, tokens.access, tokens.refresh)
 	grant, err := s.store.RotateRefreshToken(ctx, tokenHash, now, func(grant domain.OAuthGrant, _ domain.OAuthRefreshToken) error {
 		if grant.ID != snapshot.ID || !sameOAuthGrantSubject(grant.Subject, snapshot.Subject) {
@@ -349,6 +356,10 @@ func (s *OAuthASService) refreshTokens(ctx context.Context, authority domain.OAu
 	s.log(ctx, slog.LevelInfo, "oauth_token_refreshed", stage, append(oauthGrantLogAttrs(grant),
 		observability.String("grant_type", req.GrantType),
 		oauthExpiryCapAttr(expiryCap),
+		observability.String("entitlement_source", oauthEntitlementSource(actor.SSOCheck)),
+		observability.String("entitlement_checked_at", oauthEntitlementCheckTime(actor.SSOCheck)),
+		observability.String("access_expires_at", tokens.issue.AccessToken.ExpiresAt.UTC().Format(time.RFC3339)),
+		observability.String("refresh_expires_at", tokens.issue.RefreshToken.ExpiresAt.UTC().Format(time.RFC3339)),
 		observability.ClientIP(req.ClientIP))...)
 	return oauthTokenResponse(tokens, scopes), nil
 }
@@ -391,6 +402,8 @@ func (s *OAuthASService) issuanceLiveError(err error) *OAuthProtocolError {
 func (s *OAuthASService) tokenStoreError(ctx context.Context, stage string, req OAuthTokenRequest, grant *domain.OAuthGrant, err error) error {
 	var protocolErr *OAuthProtocolError
 	switch {
+	case errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded):
+		return s.rejectToken(ctx, stage, req, grant, oauthTemporarilyUnavailable("sso_decision_superseded"))
 	case errors.As(err, &protocolErr):
 		return s.rejectToken(ctx, stage, req, grant, protocolErr)
 	case errors.Is(err, domain.ErrOAuthCodeReplayed):
@@ -427,6 +440,7 @@ func (s *OAuthASService) rejectToken(ctx context.Context, stage string, req OAut
 	attrs := []observability.LogAttr{
 		observability.String("grant_type", req.GrantType),
 		observability.String("oauth_error", err.Code),
+		observability.String("next_action", map[bool]string{true: "retry", false: "sign_in"}[err.Code == "temporarily_unavailable"]),
 		oauthReasonAttr(err.ReasonCode),
 		observability.ClientIP(req.ClientIP),
 	}
@@ -645,16 +659,16 @@ func (s *OAuthASService) issuanceActor(ctx context.Context, grant *domain.OAuthG
 	if grant.Subject.AuthSource != domain.OAuthAuthSourceSSO {
 		return actor, time.Time{}, nil
 	}
-	renewal, err := s.ssoEntitlementRenewal(ctx, grant.Subject.SSOProviderID, actor.Membership.SSOSubject)
-	switch {
-	case err != nil:
-		return nil, time.Time{}, err
-	case !renewal.InteractiveOnly:
+	if actor.SSOCheck == nil {
+		return nil, time.Time{}, oauthReason(ErrOAuthProviderUnavailable, "sso_decision_missing")
+	}
+	if !actor.SSOCheck.InteractiveOnly {
 		return actor, time.Time{}, nil
-	case renewal.RefreshFailed || renewal.ExpiresAt.IsZero():
+	}
+	if actor.SSOCheck.ExpiresAt.IsZero() {
 		return nil, time.Time{}, oauthSSOEntitlementStale()
 	}
-	return actor, renewal.ExpiresAt, nil
+	return actor, actor.SSOCheck.ExpiresAt, nil
 }
 
 // oauthSSOEntitlementStale reports an interactive-only SSO entitlement that
@@ -682,14 +696,15 @@ func (s *OAuthASService) ssoEntitlementRenewal(ctx context.Context, providerID *
 // An interactive-only entitlement that expired, or whose renewal failed, is
 // stale; a failed background renewal is a provider outage; anything else is
 // a lost entitlement.
-func (s *OAuthASService) ssoEntitlementFailure(ctx context.Context, providerID *uuid.UUID, subject string, cause error) error {
-	renewal, err := s.ssoEntitlementRenewal(ctx, providerID, subject)
-	switch {
-	case err != nil:
-		return err
-	case renewal.InteractiveOnly && (renewal.RefreshFailed || !renewal.ExpiresAt.After(s.now())):
-		return oauthSSOEntitlementStale()
-	case renewal.RefreshFailed || errors.Is(cause, ErrSSOEntitlementRefreshStale):
+func (s *OAuthASService) ssoEntitlementFailure(_ context.Context, _ *uuid.UUID, _ string, cause error) error {
+	var decision *ssoEntitlementFailureDecision
+	if errors.As(cause, &decision) {
+		if decision.Outcome == "expired" {
+			return oauthSSOEntitlementStale()
+		}
+		return oauthReason(ErrOAuthProviderUnavailable, "sso_entitlement_refresh_failed")
+	}
+	if errors.Is(cause, ErrSSOEntitlementRefreshStale) {
 		return oauthReason(ErrOAuthProviderUnavailable, "sso_entitlement_refresh_failed")
 	}
 	return oauthReason(ErrOAuthAccessDenied, "sso_entitlement_lost")
@@ -791,7 +806,21 @@ func (s *OAuthASService) liveSSOActor(ctx context.Context, grant *domain.OAuthGr
 			Kind:        "human",
 			DisplayName: identity.DisplayName,
 		},
+		SSOCheck:   validated.SSOCheck,
 		Membership: *validated,
 		OwnerID:    validated.OwnerID,
 	}, nil
+}
+
+func oauthEntitlementSource(check *domain.SSOEntitlementCheck) string {
+	if check == nil {
+		return "team_key"
+	}
+	return check.Source
+}
+func oauthEntitlementCheckTime(check *domain.SSOEntitlementCheck) string {
+	if check == nil || check.StartedAt.IsZero() {
+		return ""
+	}
+	return check.StartedAt.UTC().Format(time.RFC3339Nano)
 }

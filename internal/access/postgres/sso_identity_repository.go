@@ -90,6 +90,10 @@ func (r *sSORepository) UpsertIdentity(ctx context.Context, identity *domain.SSO
 		identity.ExternalID = identity.Subject
 	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := guardSSOCheckTx(ctx, tx); err != nil {
+			return err
+		}
+
 		directoryAuthority, err := directoryAuthorityActiveTx(tx, identity.ProviderID)
 		if err != nil {
 			return err

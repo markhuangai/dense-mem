@@ -28,6 +28,7 @@ type CredentialModel interface {
 
 // Credential is a stable API credential whose bearer material can rotate in place.
 type Credential struct {
+	SSOCheck        *SSOEntitlementCheck
 	ID              uuid.UUID
 	ActorIdentityID uuid.UUID
 	MembershipID    uuid.UUID

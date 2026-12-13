@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
@@ -1101,11 +1102,17 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 			CredentialID:             &credentialID,
 			CredentialKeyFingerprint: fingerprint,
 		}
+		if credential.SSOCheck != nil {
+			ctx = accesscontract.WithSSOEntitlementCheck(ctx, *credential.SSOCheck)
+		}
 		live = credential.Scopes
 	case OAuthApprovalSSO:
 		membership, membershipErr := s.ssoApprovalMembership(ctx, approval)
 		if membershipErr != nil {
 			return "", membershipErr
+		}
+		if membership.SSOCheck != nil {
+			ctx = accesscontract.WithSSOEntitlementCheck(ctx, *membership.SSOCheck)
 		}
 		teamID = &membership.TeamID
 		providerID := *membership.SSOProviderID
