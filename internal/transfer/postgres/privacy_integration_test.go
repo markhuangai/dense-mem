@@ -321,6 +321,12 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 		require.Positive(t, host.fragments(t, job, key.MemorySpaceID))
 	}
 	id, op := b.request(t, job, key.MemorySpaceID)
+	inventory, err := b.Store.InspectPrivacy(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, inventory.LocalInventory)
+	require.Positive(t, inventory.LocalInventory.CanonicalRows)
+	require.Positive(t, inventory.LocalInventory.Copies)
+	require.Positive(t, inventory.LocalInventory.HoldSpaces)
 	b.lifecycle(t, key.MemorySpaceID, domain.MemorySpaceSealed, key.MemorySpaceGeneration+1)
 	b.noClaim(t)
 	identity, err := b.Store.Identity(ctx)

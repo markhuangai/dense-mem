@@ -111,11 +111,11 @@ func (r *Store) InspectTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope
 		}
 	}
 	if err := tx.Exec(`INSERT INTO team_transfer_privacy_hold_spaces(operation_id,space_id)
-		SELECT DISTINCT ?,target.space_id FROM team_transfer_privacy_targets target WHERE target.operation_id=? AND target.origin='local' AND target.space_id IS NOT NULL ON CONFLICT DO NOTHING`, scope.ID, scope.ID).Error; err != nil {
+		SELECT DISTINCT ?::uuid,target.space_id FROM team_transfer_privacy_targets target WHERE target.operation_id=? AND target.origin='local' AND target.space_id IS NOT NULL ON CONFLICT DO NOTHING`, scope.ID, scope.ID).Error; err != nil {
 		return nil, err
 	}
 	if err := tx.Exec(`INSERT INTO team_transfer_privacy_hold_spaces(operation_id,space_id)
-		SELECT DISTINCT ?,lineage.space_id FROM team_transfer_privacy_hold_spaces affected
+		SELECT DISTINCT ?::uuid,lineage.space_id FROM team_transfer_privacy_hold_spaces affected
 		JOIN memory_spaces space ON space.id=affected.space_id AND space.team_id=?
 		CROSS JOIN LATERAL dense_mem_private_lineage_spaces(space.id) lineage WHERE affected.operation_id=? ON CONFLICT DO NOTHING`, scope.ID, scope.TeamID, scope.ID).Error; err != nil {
 		return nil, err
