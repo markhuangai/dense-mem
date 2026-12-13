@@ -1,5 +1,5 @@
 ---
-source_revision: 5c6b7e0237657a27f6338df454d673ab014feb6d
+source_revision: f8cb7d8a3ad81776f9bd9e5aba73230cad1e6d64
 slug: "control-teams"
 area: "control-portal"
 order: 1
