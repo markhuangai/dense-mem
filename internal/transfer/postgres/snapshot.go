@@ -82,7 +82,9 @@ func checkFenceTx(tx *gorm.DB, job transfer.Job, state string) error {
 
 func readSnapshotCursor(tx *gorm.DB, job uuid.UUID) (*snapshotCursor, error) {
 	var cursor snapshotCursor
-	err := tx.Raw("SELECT snapshot_id,section,cursor,record_key,record_offset,ordinal,rows,bytes,complete FROM team_transfer_snapshot_cursors WHERE job_id=? FOR UPDATE", job).Row().Scan(&cursor.SnapshotID, &cursor.Section, &cursor.Key, &cursor.RecordKey, &cursor.Offset, &cursor.Ordinal, &cursor.Rows, &cursor.Bytes, &cursor.Complete)
+	var recordKey []byte
+	err := tx.Raw("SELECT snapshot_id,section,cursor,record_key,record_offset,ordinal,rows,bytes,complete FROM team_transfer_snapshot_cursors WHERE job_id=? FOR UPDATE", job).Row().Scan(&cursor.SnapshotID, &cursor.Section, &cursor.Key, &recordKey, &cursor.Offset, &cursor.Ordinal, &cursor.Rows, &cursor.Bytes, &cursor.Complete)
+	cursor.RecordKey = recordKey
 	return &cursor, err
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
@@ -232,7 +233,7 @@ func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential,
 	}
 	id, ingest, assessment := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	actor := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
-	input := knowledge.SynchronousRememberCommitInput{TeamID: team, OwnerProfileID: owner, IngestID: ingest, SpaceID: space, SpaceGeneration: generation, IdempotencyKey: "transfer-" + uuid.NewString(), RequestHash: transfer.Digest([]byte(ingest)), SourceSummary: "transfer fixture", Metadata: map[string]any{"target_space": string(kind)}, Evidence: []knowledge.EvidenceInput{{FragmentID: id, Content: text, ContentHash: transfer.Digest([]byte(text)), SourceType: "manual", Authority: "primary"}}, AssessmentID: assessment, AssessmentJSON: json.RawMessage(`{"request_id":"transfer-fixture"}`), ProviderTurns: 1, EvidenceSecurityResults: []knowledge.EvidenceSecurityResult{{FragmentID: id, EvidenceID: "evidence:0", EvidenceIndex: 0, Decision: "pass", Safe: true}}, Commit: knowledge.CommitSubmissionAssessmentInput{AssessmentID: assessment, Items: []knowledge.SubmissionAssessmentItemInput{{FragmentID: id}}, Payload: map[string]any{"response_hash": transfer.Digest([]byte(assessment)), "model": "transfer-fixture-assessor", "tokenizer": "o200k_base", "candidate_context_tokens": 0, "candidate_context_truncated": false}}}
+	input := knowledge.SynchronousRememberCommitInput{TeamID: team, OwnerProfileID: owner, IngestID: ingest, SpaceID: space, SpaceGeneration: generation, IdempotencyKey: "transfer-" + uuid.NewString(), RequestHash: transfer.Digest([]byte(ingest)), SourceSummary: "transfer fixture", Metadata: map[string]any{"target_space": string(kind)}, Evidence: []knowledge.EvidenceInput{{FragmentID: id, Content: text, ContentHash: knowledgecontract.EvidenceContentHash(text), SourceType: "manual", Authority: "primary"}}, AssessmentID: assessment, AssessmentJSON: json.RawMessage(`{"request_id":"transfer-fixture"}`), ProviderTurns: 1, EvidenceSecurityResults: []knowledge.EvidenceSecurityResult{{FragmentID: id, EvidenceID: "evidence:0", EvidenceIndex: 0, Decision: "pass", Safe: true}}, Commit: knowledge.CommitSubmissionAssessmentInput{AssessmentID: assessment, Items: []knowledge.SubmissionAssessmentItemInput{{FragmentID: id}}, Payload: map[string]any{"response_hash": transfer.Digest([]byte(assessment)), "model": "transfer-fixture-assessor", "tokenizer": "o200k_base", "candidate_context_tokens": 0, "candidate_context_truncated": false}}}
 	plan, err := f.Knowledge.PlanRememberEmbeddings(actor, input)
 	require.NoError(t, err)
 	results := make([]knowledge.InlineEmbeddingResult, len(plan.Documents))
@@ -502,6 +503,23 @@ func TestTeamTransferLeasesPartsReservationsAndPauseGuard(t *testing.T) {
 	first, err := a.Store.Claim(t.Context(), "old-source-worker", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, first)
+	snapshotID := uuid.New()
+	require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
+		if _, err := checkLeaseTx(tx, *first); err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO team_transfer_snapshot_cursors(job_id,snapshot_id) VALUES(?,?)", job.ID, snapshotID).Error; err != nil {
+			return err
+		}
+		cursor, err := readSnapshotCursor(tx, job.ID)
+		if err != nil {
+			return err
+		}
+		require.Equal(t, snapshotID, cursor.SnapshotID)
+		require.JSONEq(t, `[]`, string(cursor.Key))
+		require.Nil(t, cursor.RecordKey)
+		return nil
+	}))
 	require.NoError(t, a.Store.BuildSnapshotBatch(t.Context(), *first))
 	require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
 		return tx.Exec("UPDATE team_transfer_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?", job.ID).Error
@@ -522,6 +540,7 @@ func TestTeamTransferLeasesPartsReservationsAndPauseGuard(t *testing.T) {
 	}
 	require.Equal(t, transfer.Downloading, source.Phase)
 	require.NotNil(t, source.Manifest)
+	require.Equal(t, snapshotID, source.Manifest.SnapshotID)
 	require.Greater(t, source.Manifest.Bytes, int64(1<<20))
 	require.Greater(t, len(source.Manifest.Parts), 1)
 	bClaim, err := b.Store.Claim(t.Context(), "destination-worker", time.Minute)
