@@ -180,6 +180,9 @@ run_playwright() {
   rm -r -- "$web_dir"
   if ((status != 0)); then
     log "failed Playwright specs: ${specs[*]} (exit ${status})"
+    if [[ "$SCENARIO" == "team_transfer" ]]; then
+      node "${ROOT_DIR}/tests/uat/team_transfer_e2e.mjs" diagnose
+    fi
     return "$status"
   fi
   log "passed Playwright specs: ${specs[*]}"

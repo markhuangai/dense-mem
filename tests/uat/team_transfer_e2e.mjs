@@ -15,7 +15,9 @@ const traceOptions = { include_evidence_content: true, max_fragment_content_rune
 const publicBase = (base) => base === aURL ? "https://transfer-a.example.test" : "https://transfer-b.example.test";
 assert.match(project, /^[a-z0-9][a-z0-9_-]+$/);
 
-if (process.argv[2] === "verify") await verify(); else await prepare();
+if (process.argv[2] === "verify") await verify();
+else if (process.argv[2] === "diagnose") await diagnose();
+else await prepare();
 
 async function prepare() {
   verifyIsolation();
@@ -69,6 +71,31 @@ async function prepare() {
   const fixture = { fixtures, hidden, previewExtra, settings, source_base: required("DENSE_MEM_E2E_TRANSFER_SOURCE_BASE") };
   await writeFile(privatePath, JSON.stringify(fixture), { mode: 0o600 });
   process.stdout.write(JSON.stringify({ event: "team_transfer_fixture_prepared", projects: Object.keys(fixtures), isolated_transport: true }) + "\n");
+}
+
+async function diagnose() {
+  const fixture = JSON.parse(await readFile(privatePath, "utf8"));
+  const forbidden = [aToken, bToken, "entra-mock-access-token", "entra-claims-fixture-secret"];
+  for (const data of Object.values(fixture.fixtures)) {
+    forbidden.push(data.ownerA.api_key, data.ownerB.api_key, data.retired.api_key, data.expired.api_key, data.unrelated.api_key, data.existingKey.api_key,
+      data.sharedInput.evidence[0].content, ...data.records.flatMap((record) => [record.sentinel, record.input.evidence[0].content]),
+      ...data.sessionInput.events.map((event) => event.text));
+    if (data.sso) forbidden.push(data.sso.sourceSession.split("=")[1]);
+    for (const record of [data.erasure, data.cancel]) if (record) forbidden.push(record.api_key, record.content);
+  }
+  for (const host of ["server", "server-b"]) {
+    const failures = parseEvents(dockerLogs(host)).filter((event) => String(event.event).startsWith("transfer_") && event.level === "ERROR");
+    for (const event of failures.slice(-32)) {
+      const diagnostic = { event: "team_transfer_failure_diagnosis", host, time: event.time, job_id: event.job_id,
+        stage: event.event, phase: event.phase, reason: event.reason, next_action: event.next_action, error: String(event.error ?? "") };
+      const encoded = JSON.stringify(diagnostic);
+      assert(!forbidden.filter(Boolean).some((value) => encoded.includes(value)), "private transfer diagnosis contains protected fixture content");
+      assert(!/(?:prepared_receipt|envelope|ciphertext|key_hash|key_prefix|signing_key|encryption_key)/i.test(encoded), "private transfer diagnosis contains protected transfer material");
+      diagnostic.error = diagnostic.error.slice(0, 512);
+      process.stdout.write(JSON.stringify(diagnostic) + "\n");
+    }
+    process.stdout.write(JSON.stringify({ event: "team_transfer_failure_capture", host, failures: failures.length, emitted: Math.min(failures.length, 32) }) + "\n");
+  }
 }
 
 async function verify() {
