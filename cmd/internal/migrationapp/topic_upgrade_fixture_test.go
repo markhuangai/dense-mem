@@ -78,7 +78,7 @@ func seedOntologyUpgrade(t *testing.T, db *gorm.DB) string {
 	team := &domain.Team{Name: "ontology-upgrade-fixture"}
 	require.NoError(t, access.NewTeamRepository(db, rls).Create(ctx, team))
 	credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "historical-owner", KeyHash: "synthetic-upgrade-key", KeyPrefix: "synthetic-upgrade", KeySuffix: "test", Scopes: []string{"read", "write"}}
-	require.NoError(t, access.NewCredentialRepository(db, rls, nil).CreateCredential(ctx, credential))
+	require.NoError(t, testfixture.CreateLegacyCredential(ctx, db, rls, credential))
 	var space string
 	var generation int64
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {

@@ -13,6 +13,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -24,7 +25,7 @@ func TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation(t *testin
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
 	third := &domain.Credential{ID: uuid.New(), TeamID: uuid.MustParse(f.team), Name: "third-owner", KeyHash: "synthetic-third", KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}
-	require.NoError(t, access.NewCredentialRepository(f.admin, f.rls, nil).CreateCredential(context.Background(), third))
+	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), f.admin, f.rls, third))
 	f.credentials = append(f.credentials, third)
 	f.owners = append(f.owners, third.ID.String())
 	a := f.organizationEvidence(t, 0, "Exact storage Evidence A. café 🧭", nil)

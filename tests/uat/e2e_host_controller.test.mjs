@@ -51,8 +51,8 @@ test("two-host transfer fixture isolates the destination and never forwards embe
     await writeFile(join(fixture, "transfer-ca.pem"), "transfer-public-ca");
     const base = { services: {
       server: { image: "candidate@sha256:fixture", environment: { POSTGRES_HOST: "postgres", POSTGRES_USER: "source", POSTGRES_PASSWORD: "source-database", CONTROL_PORTAL_TOKEN: "source-control", REDIS_ADDR: "redis:6379" }, labels: { "io.dense-mem.ci.contract": "dense-mem-ci-e2e.v1" }, networks: { ci: {} } },
-      postgres: { image: "pgvector/pgvector:0.8.2-pg18-trixie", healthcheck: { test: ["CMD", "pg_isready"] } },
-      redis: { image: "redis:7-alpine", command: ["sh", "-c", 'exec redis-server --requirepass "$REDIS_PASSWORD"'] },
+      postgres: { image: "pgvector/pgvector:0.8.2-pg18-trixie", healthcheck: { test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'] } },
+      redis: { image: "redis:7-alpine", command: ["sh", "-c", 'exec redis-server --requirepass "$$REDIS_PASSWORD"'], healthcheck: { test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG'] } },
     } };
     await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [join(scripts, "e2e-team-transfer.mjs"), "prepare", "transfer-fixture", fixture], { stdio: ["pipe", "pipe", "pipe"] });
@@ -68,7 +68,9 @@ test("two-host transfer fixture isolates the destination and never forwards embe
     assert.notEqual(destination.environment.POSTGRES_PASSWORD, base.services.server.environment.POSTGRES_PASSWORD);
     assert.equal(destination.environment.POSTGRES_HOST, "postgres-b");
     assert.equal(destination.environment.REDIS_ADDR, "redis-b:6379");
-    assert.equal(overlay.services["redis-b"].command[2], 'exec redis-server --requirepass "$$REDIS_PASSWORD"');
+    assert.equal(overlay.services["redis-b"].command[2], 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"');
+    assert.deepEqual(overlay.services["redis-b"].healthcheck.test, ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']);
+    assert.deepEqual(overlay.services["postgres-b"].healthcheck.test, ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']);
     assert.deepEqual(Object.keys(destination.networks).sort(), ["transfer-b", "transfer-public"]);
     assert.deepEqual(Object.keys(overlay.services["postgres-b"].networks), ["transfer-b"]);
     assert.deepEqual(Object.keys(overlay.services["redis-b"].networks), ["transfer-b"]);

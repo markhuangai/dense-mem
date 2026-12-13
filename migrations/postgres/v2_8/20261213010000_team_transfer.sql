@@ -481,8 +481,8 @@ BEGIN
         END LOOP;
     END IF;
     IF TG_TABLE_NAME IN ('actor_identities','sso_identities','sso_providers','identity_external_links') AND TG_OP<>'INSERT' THEN
-        UPDATE team_transfer_fences fence SET invalidated=true,invalidation_reason='shared_identity_or_provider_changed',updated_at=clock_timestamp()
-        WHERE fence.state='paused' AND EXISTS(SELECT 1 FROM team_memberships membership WHERE membership.team_id=fence.team_id
+        UPDATE team_transfer_fences source_fence SET invalidated=true,invalidation_reason='shared_identity_or_provider_changed',updated_at=clock_timestamp()
+        WHERE source_fence.state='paused' AND EXISTS(SELECT 1 FROM team_memberships membership WHERE membership.team_id=source_fence.team_id
             AND CASE WHEN TG_TABLE_NAME='sso_providers' THEN membership.sso_provider_id=(before_row->>'id')::uuid
                 WHEN TG_TABLE_NAME='identity_external_links' THEN membership.actor_identity_id=(before_row->>'identity_id')::uuid
                 ELSE membership.actor_identity_id=(before_row->>'id')::uuid END);

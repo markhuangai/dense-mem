@@ -864,7 +864,7 @@ start_stack() (
           printf '%s\n' 'destination startup log redaction material is unavailable' >&2
         fi
       done
-      if ((transfer_secrets_available)); then startup_servers+=(server-b); else cleanup_status=1; fi
+      if ((transfer_secrets_available)); then startup_servers+=(server-b postgres-b redis-b); else cleanup_status=1; fi
     fi
     ci_compose logs --no-color --timestamps "${startup_servers[@]}" 2>&1 |
       redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" "${startup_secrets[@]}" >&2

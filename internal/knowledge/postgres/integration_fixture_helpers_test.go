@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"net/url"
 	"os"
 	"strings"
@@ -243,7 +242,7 @@ func createLedgerProfile(t testing.TB, db *gorm.DB, rls *storagepostgres.RLS, te
 	t.Helper()
 	profileID := uuid.NewString()
 	keyPrefix := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
-	require.NoError(t, accesspostgres.NewCredentialRepository(db, rls, nil).CreateCredential(context.Background(), &domain.Credential{
+	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), db, rls, &domain.Credential{
 		ID: uuid.MustParse(profileID), TeamID: uuid.MustParse(teamID), Name: profileName,
 		KeyHash: "hash-" + profileID, KeyPrefix: keyPrefix, KeySuffix: keyPrefix[:6], Scopes: []string{"read", "write"},
 	}))

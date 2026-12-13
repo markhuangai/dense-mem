@@ -150,7 +150,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 			return err
 		}
 		require.Equal(t, 1, preserved)
-		return nil
+		return tx.Exec("UPDATE actor_identities SET active=false WHERE id=?", identity).Error
 	}))
 	assertTransferPolicies(t, app, f.RLS, team)
 	repository := NewStore(app, f.RLS)
