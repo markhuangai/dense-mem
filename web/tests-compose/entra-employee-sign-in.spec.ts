@@ -322,7 +322,11 @@ test("Control Portal configures automatic renewal from ZITADEL project roles", a
       expect(outcomes[0]).toMatchObject({ outcome: "denied", reason: "mapping_missing", group_count: 0, mapping_count: 0 });
     } else {
       expect(outcomes[0]).toMatchObject({ outcome: "session_created", entitlement_source: "zitadel_project_roles", selected_team_id: teamID });
-      expect(Date.parse(outcomes[0].entitlement_expires_at) - Date.parse(outcomes[0].checked_at)).toBe(300_000);
+      const expiresAt = Date.parse(outcomes[0].entitlement_expires_at);
+      const lastProviderPageAt = Math.max(...records.filter((event) => event.msg === "sso_lookup_page").map((event) => Date.parse(event.time)));
+      expect(expiresAt - lastProviderPageAt).toBeGreaterThanOrEqual(300_000);
+      // Timestamp parsing and elapsed logging truncate to milliseconds.
+      expect(expiresAt - Date.parse(outcomes[0].checked_at)).toBeLessThanOrEqual(300_000 + outcomes[0].elapsed_ms + 1);
     }
   }
 });
