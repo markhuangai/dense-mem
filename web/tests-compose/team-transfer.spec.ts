@@ -211,8 +211,8 @@ test("reviewed portal move resumes the interrupted part with both portals closed
     expect(await keyAccepted(aURL, data.unrelated.api_key)).toBe(true);
     expect(await keyAccepted(bURL, data.existingKey.api_key)).toBe(true);
     ingress("arm");
-    await source.getByRole("button", { name: "Approve pause", exact: true }).click();
-    await confirmAction(source, "Approve pause");
+    const paused = await clickTransfer<TransferJob>(source, "Approve pause", "pause", "Approve pause");
+    expect(paused.phase).toBe("snapshotting");
     await expect.poll(() => ingress("state").held, { timeout: 180000, intervals: [250, 500, 1000] }).toBe(true);
     await finishInspection(page, source);
     const held = ingress("state");
