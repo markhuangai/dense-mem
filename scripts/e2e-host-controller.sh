@@ -516,13 +516,13 @@ const directory = process.argv[2];
 const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
-// Runtime estimates from runs 43576725917, 46293647611, 46297717173, and 49123236992 include fresh fixtures;
-// package costs include compilation and batch startup. Transfer's 740.67-second cohort uses a 30-second per-case budget.
+// Runtime estimates from runs 43576725917, 46293647611, 46297717173, and 49126712182 include fresh fixtures;
+// shared capability budgets round up measured cohort means, while package costs include compilation and batch startup.
 const secondsPerCase = {
-  access: 7, audit: 6, conflict: 7, dream: 5, evaluation: 59, http: 2, "index-retirement": 4,
-  knowledge: 6, migration: 25, "migration-control-detachment": 5, operations: 9,
-  postgres: 5, privacy: 10, recall: 9, remember: 11, repository: 7, search: 8,
-  server: 28, "session-ingest": 11, settings: 8, trace: 11, transfer: 30,
+  access: 7, audit: 5, conflict: 7, dream: 5, evaluation: 78, http: 4, "index-retirement": 4,
+  knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 7,
+  postgres: 7, privacy: 10, recall: 9, remember: 10, repository: 6, search: 9,
+  server: 32, "session-ingest": 12, settings: 9, trace: 6, transfer: 23,
 };
 const packageSetupSeconds = {
   "./internal/topics/postgres": 41, "./cmd/internal/serverapp": 75,
