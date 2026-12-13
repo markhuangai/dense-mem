@@ -615,7 +615,7 @@ async function exerciseCancellation(source: Page, destination: Page, sourceBase:
 async function signIn(page: Page, url: string, token: string) {
   await page.goto(url); await page.getByLabel("Control token", { exact: true }).fill(token);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page.getByRole("link", { name: "All teams", exact: true })).toBeAttached();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
 }
 async function csrfToken(page: Page, base: string) {
   const cookie = (await page.context().cookies(base)).find((item) => item.name === "dense_mem_control_csrf");

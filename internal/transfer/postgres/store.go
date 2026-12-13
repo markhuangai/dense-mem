@@ -195,6 +195,9 @@ func (r *store) ApprovePairing(ctx context.Context, pairing transfer.Pairing, te
 			if unresolved {
 				return transfer.ErrBlocked
 			}
+			if err := tx.Exec("SELECT set_config('app.current_team_id',?,true)", team.String()).Error; err != nil {
+				return err
+			}
 			var name string
 			if err := tx.Raw("SELECT name FROM teams WHERE id=? AND status='active' AND deleted_at IS NULL FOR SHARE", team).Row().Scan(&name); err != nil {
 				return err
@@ -204,6 +207,9 @@ func (r *store) ApprovePairing(ctx context.Context, pairing transfer.Pairing, te
 				return err
 			}
 			pairing.Choices = append(pairing.Choices, transfer.Choice{Reference: reference, Name: name})
+		}
+		if err := tx.Exec("SELECT set_config('app.current_team_id','',true)").Error; err != nil {
+			return err
 		}
 		body, err := marshal(pairing)
 		if err != nil {

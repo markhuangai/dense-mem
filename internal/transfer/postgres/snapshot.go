@@ -32,7 +32,7 @@ type protectedFragment struct {
 }
 
 func transferTx(tx *gorm.DB, job uuid.UUID) error {
-	return tx.Exec("SELECT set_config('app.transfer_job_id',?,true),set_config('lock_timeout','5s',true)", job.String()).Error
+	return tx.Exec("SELECT set_config('app.transfer_job_id',?,true),set_config('app.current_team_id',COALESCE((SELECT team_id::text FROM team_transfer_jobs WHERE id=?),''),true),set_config('lock_timeout','5s',true)", job.String(), job).Error
 }
 
 func checkLeaseTx(tx *gorm.DB, claim transfer.Job) (*transfer.Job, error) {
