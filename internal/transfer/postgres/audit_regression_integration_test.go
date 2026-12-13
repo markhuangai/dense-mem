@@ -535,19 +535,22 @@ func assertTransferSearch(t *testing.T, f *transferDatabaseFixture, key *domain.
 
 func TestTeamTransferActivatedEvidenceAndTopicVectors(t *testing.T) {
 	a := newTransferDatabase(t)
-	for _, mode := range []string{"reuse", "rebuild"} {
+	for _, mode := range []string{"reuse", "rebuild", "endpoint"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			rebuild := mode == "rebuild"
+			rebuild := mode != "reuse"
 			model, dimensions := a.Provider.model, a.Provider.dimensions
-			if rebuild {
+			if mode == "rebuild" {
 				model, dimensions = "destination-orchard-model", 4
 			}
 			b := newTransferDatabaseWithSearch(t, model, dimensions)
+			if mode == "endpoint" {
+				b.Provider.endpoint = "https://replacement-embeddings.transfer.test"
+			}
 			if rebuild {
 				_, err := b.Settings.UpdateTelemetryPricingSettings(ctx, map[string]string{
 					domain.AppConfigTelemetryCostEmbeddingInputUSDPerMillionTokens: "20",
-					domain.AppConfigTelemetryCostModelPricesJSON:                   `[{"component":"embedding","model":"destination-orchard-model","input_usd_per_million_tokens":3.5}]`,
+					domain.AppConfigTelemetryCostModelPricesJSON:                   fmt.Sprintf(`[{"component":"embedding","model":%q,"input_usd_per_million_tokens":3.5}]`, model),
 				}, "control", "127.0.0.1", uuid.NewString())
 				require.NoError(t, err)
 			}

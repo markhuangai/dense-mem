@@ -88,12 +88,8 @@ func (p *transferFixtureProvider) Dimensions() int   { return p.dimensions }
 func (p *transferFixtureProvider) IsAvailable() bool { return true }
 
 type transferFixturePeer struct {
-	source       *transfer.Service
-	calls        atomic.Int64
-	mu           sync.Mutex
-	partOrdinals []int
-	failOrdinal  int
-	failed       bool
+	source *transfer.Service
+	calls  atomic.Int64
 }
 
 func (p *transferFixturePeer) Exchange(ctx context.Context, _ string, wire transfer.WireRequest) (*transfer.WireReply, time.Duration, error) {
@@ -253,7 +249,7 @@ func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential,
 
 func pairedTransfer(t *testing.T, a, b *transferDatabaseFixture, team uuid.UUID, additional ...uuid.UUID) (transfer.Choice, *transfer.Pairing) {
 	t.Helper()
-	peer := &transferFixturePeer{source: a.Service, failOrdinal: -1}
+	peer := &transferFixturePeer{source: a.Service}
 	logger := observability.NewWithProtector(slog.LevelWarn, observability.NewCredentialProtector("control-transfer-fixture"))
 	b.Service = transfer.NewService(b.Store, peer, b.Authority, transfer.NewSearchRebuilder(b.Store, semanticwrite.NewProviderExecutor(b.Provider), b.Config, logger), logger)
 	pairing, err := b.Service.Connect(t.Context(), b.Actor, "https://source.transfer.test/source-prefix")
@@ -1037,6 +1033,7 @@ func TestTeamTransferRetryExpiryAndFreshControlSession(t *testing.T) {
 	require.NoError(t, err)
 	sourceRenewed, err := a.Service.Renew(t.Context(), a.Actor, job.ID)
 	require.NoError(t, err)
+	require.True(t, sourceRenewed.ExpiresAt.After(time.Now().Add(23*time.Hour)))
 	sourceClaim, err := a.Store.Claim(t.Context(), "source-snapshot-checkpoint", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, sourceClaim)

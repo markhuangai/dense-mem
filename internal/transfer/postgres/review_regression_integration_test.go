@@ -155,20 +155,21 @@ func TestTeamTransferSSOLoginMetadataKeepsPreparedFence(t *testing.T) {
 			waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
 			stop()
 			repository := accesspg.NewSSORepository(b.App, b.RLS)
-			login := func(name string) {
-				now := time.Now().UTC()
-				identity.LastLoginAt, identity.LastEntitlementCheckAt = &now, &now
-				identity.DisplayName = name
-				require.NoError(t, repository.UpsertIdentity(ctx, identity))
-				_, err := repository.UpsertTeamMembershipForMapping(ctx, *identity, *mapping, name)
-				require.NoError(t, err)
-			}
 			invalidated := func() bool {
 				var invalid bool
 				require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 					return tx.Raw("SELECT invalidated FROM team_transfer_fences WHERE job_id=?", job.ID).Row().Scan(&invalid)
 				}))
 				return invalid
+			}
+			login := func(name string) {
+				now := time.Now().UTC()
+				identity.LastLoginAt, identity.LastEntitlementCheckAt = &now, &now
+				identity.DisplayName = name
+				require.NoError(t, repository.UpsertIdentity(ctx, identity))
+				require.False(t, invalidated())
+				_, err := repository.UpsertTeamMembershipForMapping(ctx, *identity, *mapping, name)
+				require.NoError(t, err)
 			}
 			login("Updated login profile")
 			require.False(t, invalidated())

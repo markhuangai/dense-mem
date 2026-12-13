@@ -31,6 +31,8 @@ func (r *store) planTransferSearchTx(ctx context.Context, tx *gorm.DB, config tr
 	if len(r.searchOwners) != 2 {
 		return nil, transfer.ErrBlocked
 	}
+	reuseCurrent := job.Review.Inventory.Search.Contract.Fingerprint == config.Contract.Fingerprint &&
+		(!job.SearchPlanned || job.SearchContractFingerprint == config.Contract.Fingerprint)
 	result := []protectedRebuildDocument{}
 	for _, owner := range r.searchOwners {
 		documents, err := owner.TransferSearchPlanTx(ctx, tx, job.Review.Inventory.TeamID.String(), config.ActiveContract)
@@ -38,7 +40,7 @@ func (r *store) planTransferSearchTx(ctx context.Context, tx *gorm.DB, config tr
 			return nil, err
 		}
 		for _, document := range documents {
-			if document.Current {
+			if document.Current && reuseCurrent {
 				continue
 			}
 			if document.TeamID != job.Review.Inventory.TeamID.String() || (document.SourceTable != "evidence_fragments" && document.SourceTable != "topics") || document.Text == "" || document.Hash != storage.SearchDocumentHash(document.Text) {

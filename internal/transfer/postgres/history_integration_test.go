@@ -468,13 +468,13 @@ func TestTeamTransferSiblingReservationsWithinPairing(t *testing.T) {
 		first.StagingReservation++
 		return saveJobTx(tx, *first)
 	}))
+	_, err = b.Service.Confirm(ctx, b.Actor, confirmation(atLimit))
+	require.ErrorIs(t, err, transfer.ErrStale)
 	overLimit := preview(2)
 	require.Equal(t, "blocked", overLimit.Status)
 	require.Contains(t, overLimit.Findings, transfer.Finding{Code: "staging_capacity", Level: "blocked",
 		Message: "The conservative encrypted staging and rebuild estimate exceeds available transfer capacity.",
 		Remedy:  "Complete tracked disposal of another transfer or reduce the selected team's size before repeating review."})
-	_, err = b.Service.Confirm(ctx, b.Actor, confirmation(atLimit))
-	require.ErrorIs(t, err, transfer.ErrStale)
 	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 		first.Phase = transfer.ReviewRequired
 		return saveJobTx(tx, *first)

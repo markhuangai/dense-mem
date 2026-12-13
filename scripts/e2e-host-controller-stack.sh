@@ -686,3 +686,169 @@ run_mcp_sdk_parity_driver() {
     -- \
     go test ./internal/mcp -run '^TestConformanceHarness$' -count=1
 }
+
+start_stack() (
+  local run_id="$1" attempt="$2" phase="$3" scenario="$4" image_ref="$5" source_dir="${6:-${PWD}}"
+  validate_decimal "$run_id"
+  validate_decimal "$attempt"
+  validate_phase "$phase"
+  validate_scenario "$scenario"
+  resolve_image_ref "$image_ref"
+  image_ref="$DENSE_MEM_CI_RESOLVED_IMAGE"
+  local digest="$DENSE_MEM_CI_RESOLVED_DIGEST"
+  local compose_image
+  compose_image="$(compose_image_ref "$image_ref" "$digest" "$source_dir")"
+  [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "stack source directory must be absolute"
+  validate_bundle
+
+  local project
+  project="$(managed_project_name "$run_id" "$attempt" "$phase" "$scenario")"
+  if [[ "$scenario" != "shared" ]]; then
+    validate_registered_scenario "$source_dir" "$scenario" "$phase"
+  fi
+  local helpers
+  helpers="$(scenario_helpers "$source_dir" "$phase" "$scenario")" || fail "scenario helper profiles are unavailable"
+  [[ "$helpers" =~ ^[a-z0-9_,]*$ ]] || fail "invalid helper profile list"
+  local created_at
+  created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
+    export DENSE_MEM_E2E_TELEMETRY_DISABLED=1
+    export DENSE_MEM_CI_TELEMETRY_ENABLED=false
+  fi
+  compose_base_env "$project" "$phase" "$scenario" "$digest" "$run_id" "$attempt" "$created_at" "$compose_image"
+  local run_root="${JOB_DIR}/${run_id}-${attempt}/${phase}-${scenario}"
+  mkdir -p "$run_root"
+  chmod 700 "$run_root"
+  local runtime_compose_path="${run_root}/runtime-compose.yml"
+  local phase_started=$SECONDS current_phase=fixture_preparation
+  cleanup_failed_start() {
+    local status=$?
+    trap - EXIT INT TERM
+    set +e
+    [[ -z "$current_phase" ]] || report_phase "$current_phase" "$phase_started" "$status"
+    local cleanup_status=0
+    printf 'dense-mem CI controller: startup server log window for %s\n' "$project" >&2
+    local -a startup_servers=(server) startup_secrets=()
+    if [[ "${scenario:-}" == "team_transfer" && -f "${DENSE_MEM_CI_HELPER_DIR}/team-transfer.env" ]]; then
+      local transfer_secret_name transfer_secret_value transfer_secrets_available=1
+      for transfer_secret_name in DENSE_MEM_E2E_TRANSFER_B_CONTROL_TOKEN DENSE_MEM_E2E_TRANSFER_B_POSTGRES_PASSWORD DENSE_MEM_E2E_TRANSFER_B_BOOTSTRAP_PASSWORD DENSE_MEM_E2E_TRANSFER_B_REDIS_PASSWORD; do
+        if transfer_secret_value="$(helper_env_value "${DENSE_MEM_CI_HELPER_DIR}/team-transfer.env" "$transfer_secret_name")"; then
+          startup_secrets+=("$transfer_secret_value")
+        else
+          transfer_secrets_available=0
+          printf '%s\n' 'destination startup log redaction material is unavailable' >&2
+        fi
+      done
+      if ((transfer_secrets_available)); then startup_servers+=(server-b postgres-b redis-b); else cleanup_status=1; fi
+    fi
+    ci_compose logs --no-color --timestamps "${startup_servers[@]}" 2>&1 |
+      redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" "${startup_secrets[@]}" >&2
+    local -a diagnostics_pipeline_status=("${PIPESTATUS[@]}")
+    if ((diagnostics_pipeline_status[0] != 0 || diagnostics_pipeline_status[1] != 0)); then
+      printf 'dense-mem CI controller: startup diagnostic capture incomplete for %s\n' "$project" >&2
+      cleanup_status=1
+    fi
+    cleanup_identity_cleanup_lock || cleanup_status=1
+    stop_stack "$project" || cleanup_status=1
+    if [[ -n "$runtime_compose_path" && -e "$runtime_compose_path" ]]; then
+      rm -f -- "$runtime_compose_path" || cleanup_status=1
+    fi
+    if [[ -n "$DENSE_MEM_CI_HELPER_DIR" && -e "$DENSE_MEM_CI_HELPER_DIR" ]]; then
+      rm -r -- "$DENSE_MEM_CI_HELPER_DIR" || cleanup_status=1
+    fi
+    if [[ -n "$DENSE_MEM_CI_PRIVATE_DIR" && -e "$DENSE_MEM_CI_PRIVATE_DIR" ]]; then
+      rm -r -- "$DENSE_MEM_CI_PRIVATE_DIR" || cleanup_status=1
+    fi
+    ((cleanup_status == 0)) || printf 'dense-mem CI controller: failed-start cleanup incomplete for %s (original status %s)\n' "$project" "$status" >&2
+    ((status != 0)) || status=$cleanup_status
+    exit "$status"
+  }
+  trap cleanup_failed_start EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  prepare_stack_helpers "$project" "$source_dir" "$helpers" "$run_id" "$attempt" "$phase" "$scenario" >/dev/null
+  assert_no_host_ports || fail "Compose bundle publishes a host port"
+  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
+    local rendered_telemetry_enabled
+    rendered_telemetry_enabled="$(ci_compose config --format json | node -e 'let input="";process.stdin.on("data",c=>input+=c);process.stdin.on("end",()=>{const value=JSON.parse(input).services?.server?.environment?.TELEMETRY_ENABLED;if(value===undefined)process.exit(1);process.stdout.write(String(value));});')" || fail "telemetry-disabled scenario environment is missing"
+    [[ "$rendered_telemetry_enabled" == "false" ]] || fail "telemetry-disabled scenario rendered TELEMETRY_ENABLED=${rendered_telemetry_enabled}"
+  fi
+
+  local -a profiles=(--profile client_env)
+  if [[ "${DENSE_MEM_CI_HOSTED:-0}" == "1" ]]; then
+    profiles+=(--profile verifier)
+  fi
+  if [[ -n "$helpers" ]]; then
+    local helper
+    local -a helper_values
+    IFS=',' read -r -a helper_values <<< "$helpers"
+    for helper in "${helper_values[@]}"; do
+      [[ -n "$helper" ]] || continue
+      profiles+=(--profile "$helper")
+    done
+  fi
+  report_phase fixture_preparation "$phase_started" 0
+  current_phase=""
+  if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
+    local service_names
+    local -a candidate_dependencies
+    service_names="$(ci_compose "${profiles[@]}" config --services)" || fail "candidate dependency discovery failed"
+    mapfile -t candidate_dependencies < <(printf '%s\n' "$service_names" | grep -vxE 'server|server-b')
+    ((${#candidate_dependencies[@]} > 0)) || fail "candidate dependencies are unavailable"
+    pull_images ci_compose "${profiles[@]}" pull --policy missing "${candidate_dependencies[@]}"
+  else
+    pull_images ci_compose "${profiles[@]}" pull --policy missing
+  fi
+  phase_started=$SECONDS
+  current_phase=fixture_preparation
+  seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"
+  if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 postgres >/dev/null; then
+    fail "PostgreSQL failed to start"
+  fi
+  wait_for_postgres_service
+  provision_postgres_runtime_role
+  if [[ "$scenario" == "team_transfer" ]]; then
+    ci_compose "${profiles[@]}" up -d --wait --wait-timeout 120 postgres-b redis-b >/dev/null || fail "destination dependencies failed to start"
+    wait_for_postgres_service postgres-b
+    provision_postgres_runtime_role "" server-b postgres-b
+  fi
+  if [[ "$scenario" == "mcp_oauth" ]]; then
+    verify_public_base_url_cutover_startup "$source_dir" "$project"
+  fi
+  if [[ "$scenario" == "identity_cleanup" ]]; then
+    run_identity_cleanup_startup_matrix "$source_dir" "$project"
+    if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 synchronous-write-provider >/dev/null; then
+      fail "identity cleanup provider helper failed to start"
+    fi
+  elif [[ "$scenario" == "ontology_upgrade" ]]; then
+    run_feature_storage_startup_matrix "$source_dir" "$project"
+    run_ontology_upgrade_startup_matrix "$source_dir" "$project"
+  elif ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 >/dev/null; then
+    fail "Compose stack failed to start"
+  else
+    verify_postgres_runtime_migration_state
+    if [[ "$scenario" == "team_transfer" ]]; then verify_postgres_runtime_migration_state server-b postgres-b; fi
+  fi
+  if ! ci_compose --profile client_env up -d --wait --wait-timeout 300 client-env >/dev/null; then
+    fail "client runtime environment failed to start"
+  fi
+  if ! ci_compose --profile client_env exec -T \
+    -e "DENSE_MEM_CI_USER_URL=http://server:8080" \
+    -e "DENSE_MEM_CI_CONTROL_URL=http://server:8090" \
+    -e "DENSE_MEM_CI_PROMETHEUS_URL=http://prometheus:9090" \
+    -e "DENSE_MEM_CI_NETWORK=${project}_ci" \
+    -e "DENSE_MEM_CI_SCENARIO=${scenario}" \
+    client-env sh -ec 'umask 077; printf "DENSE_MEM_USER_URL=%s\\nDENSE_MEM_CONTROL_URL=%s\\nDENSE_MEM_PROMETHEUS_URL=%s\\nDENSE_MEM_E2E_NETWORK=%s\\nDENSE_MEM_E2E_SCENARIO=%s\\n" "$DENSE_MEM_CI_USER_URL" "$DENSE_MEM_CI_CONTROL_URL" "$DENSE_MEM_CI_PROMETHEUS_URL" "$DENSE_MEM_CI_NETWORK" "$DENSE_MEM_CI_SCENARIO" > /client/runtime.env' >/dev/null; then
+    fail "failed to write the non-secret client runtime environment"
+  fi
+
+  if [[ "$scenario" != "ontology_upgrade" ]]; then
+    start_stack_helpers "$project" "$source_dir" "$helpers"
+  fi
+  write_runtime_compose "$runtime_compose_path" "$project" "$compose_image" "$scenario"
+
+  report_phase fixture_preparation "$phase_started" 0
+  printf '%s\n' "$project"
+  trap - EXIT INT TERM
+)

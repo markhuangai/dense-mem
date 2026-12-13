@@ -361,14 +361,6 @@ func providerBindingTx(tx *gorm.DB, challenge string, id uuid.UUID) (string, err
 	return comparisonTag(challenge, "sso_providers", "binding", binding), err
 }
 
-func compareIdentityTx(tx *gorm.DB, challenge string, incoming transfer.IdentityComparison) (uuid.UUID, bool, error) {
-	matches, err := compareIdentityBatchTx(tx, challenge, []transfer.IdentityComparison{incoming})
-	if err != nil {
-		return uuid.Nil, false, err
-	}
-	return matches[0].ID, matches[0].Conflict, nil
-}
-
 func (r *store) recheckIdentityMappingsTx(tx *gorm.DB, pairing uuid.UUID, challenge, fingerprint string) error {
 	rows, err := tx.Raw("SELECT identity_tag,subject_tag,external_tag,provider_binding,source_provider_id,destination_id,incoming_membership FROM team_transfer_identity_mappings WHERE pairing_id=? AND source_fingerprint=? ORDER BY identity_tag", pairing, fingerprint).Rows()
 	if err != nil {

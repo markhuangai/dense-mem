@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"github.com/stretchr/testify/require"
 )
@@ -59,7 +60,7 @@ func TestTeamTransferStorageFailureClassification(t *testing.T) {
 		t.Run(test.code, func(t *testing.T) {
 			for _, original := range []error{
 				&pgconn.PgError{Code: test.code, Message: "private diagnostic", Detail: "private payload"},
-				&pq.Error{Code: pq.ErrorCode(test.code), Message: "private diagnostic", Detail: "private payload"},
+				&pq.Error{Code: pqerror.Code(test.code), Message: "private diagnostic", Detail: "private payload"},
 			} {
 				err := storageError(fmt.Errorf("transaction: %w", original))
 				require.ErrorIs(t, err, test.want)

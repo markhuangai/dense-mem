@@ -2,6 +2,7 @@
 -- RLS impact: transfer state requires internal transactions; six history tables allow scoped staging inserts and two provenance tables receive the existing guarded erasure-rebase policy; forced RLS stays enabled.
 -- Constraints: preferred-position references remain immediate by default; imports validate deferred references before readiness and commit.
 -- Backfill: none. Snapshot and import work use durable application checkpoints.
+-- Backward compatibility: quiesce older instances before upgrading; transfer fences require transfer-aware writers.
 -- Rollback: refuses to discard grants, decisions, recoverable copies or privacy lineage.
 -- +goose Up
 -- +goose StatementBegin
@@ -594,24 +595,6 @@ BEGIN
                 WHEN TG_TABLE_NAME='identity_external_links' THEN membership.actor_identity_id=(before_row->>'identity_id')::uuid
                 ELSE membership.actor_identity_id=(before_row->>'id')::uuid END);
     END IF;
-    IF own_job IS NULL AND TG_TABLE_NAME IN ('actor_identities','sso_identities','sso_providers','identity_external_links','sso_group_mappings','team_memberships',
-        'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') AND
-        ((before_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
-            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name') IS DISTINCT FROM
-         (after_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
-            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name')) THEN
-        UPDATE team_transfer_fences destination SET invalidated=true,invalidation_reason='destination_access_changed',updated_at=clock_timestamp()
-        FROM team_transfer_jobs job WHERE job.id=destination.job_id AND destination.direction='destination' AND destination.state='staging' AND
-          ((TG_TABLE_NAME='team_memberships' AND EXISTS(SELECT 1 FROM team_transfer_mapping_snapshots mapping
-              WHERE mapping.job_id=job.id AND mapping.review_id=(job.body->'review'->>'id')::uuid AND mapping.kind='identity'
-                AND mapping.body->>'destination_id'=COALESCE(after_row->>'actor_identity_id',before_row->>'actor_identity_id'))) OR
-           EXISTS(SELECT 1 FROM jsonb_array_elements(job.body->'review'->'mappings') mapping
-              WHERE COALESCE(NULLIF(mapping->>'destination_id','00000000-0000-0000-0000-000000000000'),mapping->>'source_id')=
-                CASE WHEN TG_TABLE_NAME='sso_providers' THEN COALESCE(after_row->>'id',before_row->>'id')
-                     WHEN TG_TABLE_NAME IN ('actor_identities','identity_external_links') THEN COALESCE(after_row->>'provider',before_row->>'provider')
-                     WHEN TG_TABLE_NAME IN ('sso_identities','sso_group_mappings','sso_directory_connectors') THEN COALESCE(after_row->>'provider_id',before_row->>'provider_id')
-                     ELSE (SELECT provider_id::text FROM sso_directory_connectors WHERE id=COALESCE(after_row->>'connector_id',before_row->>'connector_id')::uuid) END));
-    END IF;
     team:=NULLIF(COALESCE(after_row->>'team_id',before_row->>'team_id'),'')::uuid;
     IF TG_TABLE_NAME='teams' THEN team:=NULLIF(COALESCE(after_row->>'id',before_row->>'id'),'')::uuid; END IF;
     IF team IS NULL AND TG_TABLE_NAME='membership_grants' THEN
@@ -773,6 +756,36 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN PERFORM set_config('app.tx_mode',COALESCE(previous_mode,''),true); RAISE;
 END $$;
 
+CREATE FUNCTION dense_mem_transfer_invalidate_access() RETURNS trigger LANGUAGE plpgsql AS $access$
+DECLARE before_row jsonb; after_row jsonb; own_job uuid;
+    previous_mode text:=current_setting('app.tx_mode',true);
+BEGIN
+    before_row:=CASE WHEN TG_OP='INSERT' THEN '{}'::jsonb ELSE to_jsonb(OLD) END;
+    after_row:=CASE WHEN TG_OP='DELETE' THEN '{}'::jsonb ELSE to_jsonb(NEW) END;
+    own_job:=NULLIF(current_setting('app.transfer_job_id',true),'')::uuid;
+    PERFORM set_config('app.tx_mode','system',true);
+    IF own_job IS NULL AND TG_TABLE_NAME IN ('actor_identities','sso_identities','sso_providers','identity_external_links','sso_group_mappings','team_memberships',
+        'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') AND
+        ((before_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
+            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name') IS DISTINCT FROM
+         (after_row-'updated_at'-'last_login_at'-'last_entitlement_check_at'-'display_name'-'email'
+            -'sso_last_login_at'-'sso_last_entitlement_checked_at'-'sso_profile_name')) THEN
+        UPDATE team_transfer_fences destination SET invalidated=true,invalidation_reason='destination_access_changed',updated_at=clock_timestamp()
+        FROM team_transfer_jobs job WHERE job.id=destination.job_id AND destination.direction='destination' AND destination.state='staging' AND
+          ((TG_TABLE_NAME='team_memberships' AND EXISTS(SELECT 1 FROM team_transfer_mapping_snapshots mapping
+              WHERE mapping.job_id=job.id AND mapping.review_id=(job.body->'review'->>'id')::uuid AND mapping.kind='identity'
+                AND mapping.body->>'destination_id'=COALESCE(after_row->>'actor_identity_id',before_row->>'actor_identity_id'))) OR
+           EXISTS(SELECT 1 FROM jsonb_array_elements(job.body->'review'->'mappings') mapping
+              WHERE COALESCE(NULLIF(mapping->>'destination_id','00000000-0000-0000-0000-000000000000'),mapping->>'source_id')=
+                CASE WHEN TG_TABLE_NAME='sso_providers' THEN COALESCE(after_row->>'id',before_row->>'id')
+                     WHEN TG_TABLE_NAME IN ('actor_identities','identity_external_links') THEN COALESCE(after_row->>'provider',before_row->>'provider')
+                     WHEN TG_TABLE_NAME IN ('sso_identities','sso_group_mappings','sso_directory_connectors') THEN COALESCE(after_row->>'provider_id',before_row->>'provider_id')
+                     ELSE (SELECT provider_id::text FROM sso_directory_connectors WHERE id=COALESCE(after_row->>'connector_id',before_row->>'connector_id')::uuid) END));
+    END IF;
+    PERFORM set_config('app.tx_mode',COALESCE(previous_mode,''),true);
+    RETURN NULL;
+END $access$;
+
 DO $guards$
 DECLARE relation record;
 BEGIN
@@ -783,6 +796,10 @@ BEGIN
               'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') OR EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='team_id' AND NOT a.attisdropped))
     LOOP
         EXECUTE format('CREATE TRIGGER team_transfer_write_guard BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dense_mem_transfer_guard()',relation.relname);
+        IF relation.relname IN ('actor_identities','sso_identities','sso_providers','identity_external_links','sso_group_mappings','team_memberships',
+            'sso_directory_connectors','sso_directory_groups','sso_directory_group_bindings','sso_directory_users','sso_directory_group_memberships') THEN
+            EXECUTE format('CREATE TRIGGER team_transfer_access_invalidation AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dense_mem_transfer_invalidate_access()',relation.relname);
+        END IF;
     END LOOP;
 END $guards$;
 -- +goose StatementEnd
