@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -37,7 +38,16 @@ func (s *SSOService) validCurrentSessionTeams(ctx context.Context, session *doma
 	return teams, selected, nil
 }
 
-func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, identity domain.SSOIdentity, existing []*domain.SSOTeamMembership) (bool, error) {
+type sessionReconciliation struct {
+	number, pass int
+	selected     domain.SSOSession
+	target       uuid.UUID
+	superseded   bool
+	details      []observability.LogAttr
+}
+
+func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, identity domain.SSOIdentity, existing []*domain.SSOTeamMembership, attempt *sessionReconciliation) (bool, error) {
+	attempt.pass++
 	provider, err := s.repo.GetProvider(ctx, identity.ProviderID)
 	if err != nil {
 		s.debugSSOFailure("sso current session provider lookup failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject))
@@ -51,6 +61,11 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 		s.debugSSOFailure("sso current session directory authority lookup failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject))
 		return false, err
 	}
+	source := ssoProviderEntitlementSource(*provider, nil)
+	if directoryAuthority {
+		source = "directory"
+	}
+	attempt.details = []observability.LogAttr{ssoHashLogAttr("subject", identity.Subject), observability.String("entitlement_source", source), observability.Int("authority_revision", int(provider.AuthorityRevision))}
 	if directoryAuthority {
 		return false, nil
 	}
@@ -58,6 +73,9 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 	if err != nil {
 		s.debugSSOFailure("sso current session entitlement cache lookup failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject))
 		return false, err
+	}
+	if cache != nil {
+		attempt.details = append(attempt.details, ssoHashesLogAttr("groups", cache.Groups), observability.Int("check_order", int(cache.Check.Order)), observability.String("entitlement_expires_at", cache.ExpiresAt.UTC().Format(time.RFC3339Nano)), observability.String("cache_status", cache.Status))
 	}
 	if cache == nil || cache.Check.AuthorityRevision != provider.AuthorityRevision || cache.Status != "active" || !cache.ExpiresAt.After(s.now()) {
 		return false, nil
@@ -95,6 +113,11 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 		}
 		if _, err := s.repo.UpsertTeamMembershipForMapping(ctx, identity, entitlement, name); err != nil {
 			s.debugSSOFailure("sso current session team membership upsert failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject), ssoUUIDLogAttr("team_id", entitlement.TeamID), ssoHashLogAttr("group_id", entitlement.GroupID), observability.String("role", entitlement.Role))
+			if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+				attempt.superseded = true
+				attempt.target = entitlement.TeamID
+				return false, err
+			}
 			if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
 				continue
 			}

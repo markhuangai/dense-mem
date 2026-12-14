@@ -235,24 +235,24 @@ func TestSSOCurrentSessionMembershipReconciliationBranches(t *testing.T) {
 	if teams, selected, err := svc.validCurrentSessionTeams(ctx, &domain.SSOSession{OwnerID: uuid.New()}, []*domain.SSOTeamMembership{nil, &domain.SSOTeamMembership{}}); err != nil || len(teams) != 0 || selected != nil {
 		t.Fatalf("invalid current teams = %#v, %#v, %v", teams, selected, err)
 	}
-	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, nil); err != nil || !changed {
+	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, nil, &sessionReconciliation{}); err != nil || !changed {
 		t.Fatalf("membership reconciliation = %v, %v", changed, err)
 	}
 	if len(repo.teamProfiles) != 1 {
 		t.Fatalf("reconciled team profiles = %d, want 1", len(repo.teamProfiles))
 	}
 	repo.directoryAuthorityActive = true
-	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles); err != nil || changed {
+	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles, &sessionReconciliation{}); err != nil || changed {
 		t.Fatalf("directory reconciliation = %v, %v", changed, err)
 	}
 	repo.directoryAuthorityActive = false
 	repo.cache = nil
-	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles); err != nil || changed {
+	if changed, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles, &sessionReconciliation{}); err != nil || changed {
 		t.Fatalf("empty-cache reconciliation = %v, %v", changed, err)
 	}
 	repo.cache = &domain.SSOEntitlementCache{ProviderID: providerID, Subject: "subject", Groups: []string{"group"}, Status: "active", ExpiresAt: now.Add(time.Hour)}
 	repo.mappingsForGroupsErr = errors.New("mapping lookup")
-	if _, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles); err == nil {
+	if _, err := svc.reconcileCurrentSessionMemberships(ctx, identity, repo.teamProfiles, &sessionReconciliation{}); err == nil {
 		t.Fatal("mapping lookup failure was swallowed")
 	}
 }

@@ -360,6 +360,13 @@
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
+      "id": "repository/TestSSOCurrentSessionSupersededReconciliation",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSOCurrentSessionSupersededReconciliation$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_renewal_integration_test.go"
+    },
+    {
       "id": "repository/TestSSOEntitlementCheckOrderingAndAuthorityIsolation",
       "package": "./internal/access/postgres",
       "run": "^TestSSOEntitlementCheckOrderingAndAuthorityIsolation$",
