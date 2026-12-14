@@ -96,9 +96,11 @@ func testScopedLexicalOverlap(t *testing.T) {
 		shared := input
 		shared.PreparedText = hits
 		shared.PreparedContract = contract
-		rejected, err := f.search.RecallEvidence(other, shared)
+		refreshed, err := f.search.RecallEvidence(other, shared)
 		require.NoError(t, err)
-		require.Empty(t, rejected.Results)
+		require.Len(t, refreshed.Results, 2)
+		require.Equal(t, strict.ID, refreshed.Results[0].EvidenceID)
+		require.Equal(t, peer.ID, refreshed.Results[1].EvidenceID)
 	}
 	testOverlapBranchErrors(t, ctx, f, contract)
 	early, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
@@ -117,6 +119,23 @@ func testScopedLexicalOverlap(t *testing.T) {
 	stale := *contract
 	stale.SearchIndexGenerationID = uuid.NewString()
 	input.PreparedContract = &stale
+	input.PreparedText = &rc.LexicalCandidates{Hits: early.Hits[:1], Strict: 1}
+	replaced, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, serial, replaced)
+	vector := input
+	vector.QueryEmbedding = []float32{1, 0, 0}
+	vector.PreparedText, vector.PreparedContract = nil, nil
+	current, err := f.search.RecallEvidence(ctx, vector)
+	require.NoError(t, err)
+	for _, prepared := range []*rc.LexicalCandidates{nil, input.PreparedText} {
+		vector.PreparedText, vector.PreparedContract = prepared, &stale
+		rotated, err := f.search.RecallEvidence(ctx, vector)
+		require.NoError(t, err)
+		require.Equal(t, current, rotated)
+	}
+	input.PreparedText = early
+	stale.QueryFormatVersion++
 	_, err = f.search.RecallEvidence(ctx, input)
 	require.ErrorIs(t, err, knowledge.ErrSearchContractMismatch)
 	input.PreparedContract = contract
@@ -161,10 +180,12 @@ func testScopedLexicalOverlap(t *testing.T) {
 	}
 	after, err := f.search.RecallEvidence(ctx, input)
 	require.NoError(t, err)
-	require.Empty(t, after.Results)
+	require.Len(t, after.Results, 1)
+	require.Equal(t, strict.ID, after.Results[0].EvidenceID)
 	fresh, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
 	require.NoError(t, err)
 	require.Len(t, fresh.Hits, 1)
+	require.Greater(t, fresh.Hits[0].DocumentVersion, early.Hits[0].DocumentVersion)
 	failed := failingHeldQuery{heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}}
 	empty := observedLexicalStore{store, make(chan struct{})}
 	fallback := recall.NewRecallService(recall.RecallDependencies{Search: empty, Provider: failed})

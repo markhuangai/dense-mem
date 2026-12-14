@@ -63,8 +63,12 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 	if err != nil {
 		return nil, err
 	}
-	if input.PreparedContract != nil && (contract == nil || *contract != *input.PreparedContract) {
-		return nil, knowledge.ErrSearchContractMismatch
+	if prepared := input.PreparedContract; prepared != nil && (contract == nil || *contract != *prepared) {
+		if contract == nil || !sameRecallEmbeddingContract(prepared, contract) {
+			return nil, knowledge.ErrSearchContractMismatch
+		}
+		input.PreparedText = nil
+		input.PreparedContract = nil
 	}
 	organizedShared := input.OrganizationEnabled && (input.SpaceKind == "" || input.SpaceKind == string(domain.MemorySpaceTeamShared))
 	candidateLimit := recallOverfetchLimit(input.Limit)
@@ -91,6 +95,14 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 		return r.finishDecisionEvidence(ctx, requestedInput, result)
 	}
 	return result, err
+}
+
+func sameRecallEmbeddingContract(a, b *searchcontract.ActiveSearchContract) bool {
+	return a.EmbeddingContractID == b.EmbeddingContractID &&
+		a.EmbeddingProvider == b.EmbeddingProvider && a.EmbeddingModel == b.EmbeddingModel &&
+		a.EmbeddingDimensions == b.EmbeddingDimensions && a.DistanceMetric == b.DistanceMetric &&
+		a.VectorNormalization == b.VectorNormalization && a.DocumentFormatVersion == b.DocumentFormatVersion &&
+		a.QueryFormatVersion == b.QueryFormatVersion
 }
 
 func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, candidateLimit int) (*recallcontract.RecallEvidenceResult, error) {

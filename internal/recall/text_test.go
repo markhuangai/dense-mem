@@ -17,7 +17,7 @@ import (
 )
 
 func TestRecallLocalProbes(t *testing.T) {
-	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3", "calibration -12 Celsius", "calibration +12 Celsius", "calibration −12 Celsius"} {
+	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3", "calibration -12 Celsius", "calibration +12 Celsius", "calibration −12 Celsius", "12.5", "calibration 12.5 Celsius", "calibration .5 Celsius", "calibration 12,5 Celsius", "calibration ١٢٫٥ Celsius"} {
 		require.Empty(t, planText(q), q)
 	}
 	require.Equal(t, []string{"12"}, planText("calibration 12 Celsius").Required)
@@ -57,6 +57,29 @@ func TestRecallLocalOrder(t *testing.T) {
 	require.Equal(t, []string{"0", "1", "10", "11", "4", "2", "3"}, recallCandidateIDs(ordered[:7]))
 	require.Equal(t, original[20:], recallCandidateIDs(ordered[20:]))
 }
+func TestRecallOverlapEmbeddingCompatibility(t *testing.T) {
+	original := search.ActiveSearchContract{EmbeddingContractID: uuid.NewString(), EmbeddingDimensions: 3}
+	replacement := original
+	replacement.SearchIndexGenerationID = uuid.NewString()
+	replacement.IndexGeneration++
+	replacement.PhysicalIndexName = "replacement"
+	require.True(t, sameRecallEmbeddingContract(&original, &replacement))
+	for _, change := range []func(*search.ActiveSearchContract){
+		func(c *search.ActiveSearchContract) { c.EmbeddingContractID = uuid.NewString() },
+		func(c *search.ActiveSearchContract) { c.EmbeddingProvider = "other" },
+		func(c *search.ActiveSearchContract) { c.EmbeddingModel = "other" },
+		func(c *search.ActiveSearchContract) { c.EmbeddingDimensions++ },
+		func(c *search.ActiveSearchContract) { c.DistanceMetric = "other" },
+		func(c *search.ActiveSearchContract) { c.VectorNormalization = "other" },
+		func(c *search.ActiveSearchContract) { c.DocumentFormatVersion++ },
+		func(c *search.ActiveSearchContract) { c.QueryFormatVersion++ },
+	} {
+		incompatible := replacement
+		change(&incompatible)
+		require.False(t, sameRecallEmbeddingContract(&original, &incompatible))
+	}
+}
+
 func TestRecallOverlapEligibility(t *testing.T) {
 	s := recallService{provider: &recallEmbeddingProviderStub{}}
 	r := recallExecutionRequest{RecallRequest: RecallRequest{Query: "Ada Lovelace"}}

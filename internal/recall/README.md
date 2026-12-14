@@ -9,7 +9,7 @@ the boundaries between browsing, ranked Recall and single-item Trace.
 ## Ranked reads
 
 Recall keeps strict full-text hits first and fills remaining text slots with bounded name and term pairs.
-Negated or weak queries stay strict. Numeric qualifiers must match. The text list contributes one vote to
+Negated or weak queries and signed or decimal numbers stay strict. Integer qualifiers must match. The text list contributes one vote to
 reciprocal rank fusion. On ambiguous queries, local refinement can promote two stronger matches among
 the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
 When enabled, Decisions scores the authorized shortlist before truncation. An optional failure preserves
@@ -17,6 +17,8 @@ the local order and reports degradation. Expansion remains opt-in and favors rar
 
 Current, unfiltered reads can run one embedding alongside sequential scoped text reads.
 Recall checks the search contract and document versions again before using those candidates.
+An index change discards prepared text. A vector can be reused only with the same embedding contract.
+If no vector is available and no prepared hits survive, Recall runs one fresh scoped text search.
 Use DEBUG events `recall_overlap`, `recall_ranking` and `recall_timing` to separate provider waits
 from SQL and selection time. Overlapping intervals cannot be summed into request latency.
 
