@@ -27,12 +27,15 @@ type HTTPClient struct {
 	contractMu      sync.Mutex
 	contractMode    contractMode
 	answerAdmission answerAdmission
+	answerProvider  bool
 }
 
 type HTTPStatusError struct {
-	StatusCode int
-	retryAt    time.Time
-	held       bool
+	StatusCode    int
+	retryAt       time.Time
+	held          bool
+	hintSource    string
+	ignoredHeader bool
 }
 
 type httpNetworkError struct{ kind string }
@@ -93,10 +96,11 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	}
 	httpStarted := time.Now()
 	response, err := client.Do(req)
+	received := time.Now()
 	if err != nil {
 		c.ExchangeCapture.recordHTTP(httpStarted)
 		if c.ExchangeCapture != nil {
-			if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_unavailable", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": "no_response", "error": c.ExchangeCapture.ProtectError(err)}); captureErr != nil {
+			if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_unavailable", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": "no_response", "http_ms": float64(received.Sub(httpStarted)) / float64(time.Millisecond), "error": c.ExchangeCapture.ProtectError(err)}); captureErr != nil {
 				return captureErr
 			}
 		} else if captureErr := c.logServiceTransportFailure(req, exchange, "request", 0, err); captureErr != nil {
@@ -111,6 +115,16 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	var statusErr *HTTPStatusError
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		statusErr = &HTTPStatusError{StatusCode: response.StatusCode}
+		if c.answerProvider && response.StatusCode == 524 {
+			values := response.Header.Values("Retry-After")
+			if len(values) == 1 {
+				statusErr.retryAt = answerRetryAfter(values[0], received)
+			}
+			statusErr.ignoredHeader = len(values) > 0 && statusErr.retryAt.IsZero()
+			if !statusErr.retryAt.IsZero() {
+				statusErr.hintSource = "header"
+			}
+		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			statusErr.retryAt = answerRetryAfter(response.Header.Get("Retry-After"), time.Now())
 			if hold, ok := ctx.Value(answerRateLimitKey{}).(func(time.Time) time.Time); ok {
@@ -120,13 +134,23 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (16<<20)+1))
+	finished := time.Now()
 	c.ExchangeCapture.recordHTTP(httpStarted)
+	if c.answerProvider && response.StatusCode == 524 && statusErr.retryAt.IsZero() {
+		statusErr.hintSource = "incomplete_body"
+		if err == nil && len(data) <= 16<<20 {
+			statusErr.retryAt, statusErr.hintSource = cloudflareRetry(data, received)
+		}
+	}
 	if c.ExchangeCapture != nil {
 		state := "captured"
 		if err != nil {
 			state = "interrupted"
 		}
-		if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_response", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": state, "status_code": response.StatusCode, "body": string(data)}); captureErr != nil {
+		if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_response", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": state, "status_code": response.StatusCode, "body": string(data),
+			"headers_ms": float64(received.Sub(httpStarted)) / float64(time.Millisecond),
+			"body_ms":    float64(finished.Sub(received)) / float64(time.Millisecond),
+			"http_ms":    float64(finished.Sub(httpStarted)) / float64(time.Millisecond)}); captureErr != nil {
 			return captureErr
 		}
 	}

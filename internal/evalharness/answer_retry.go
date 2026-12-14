@@ -1,16 +1,21 @@
 package evalharness
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"golang.org/x/sync/semaphore"
 )
 
 const maxAnswerTransportRetries = 2
@@ -37,6 +42,9 @@ func (a *answerAdmission) wait(ctx context.Context, retryAt time.Time) error {
 		a.mu.Unlock()
 		if retryAt.After(readyAt) {
 			readyAt = retryAt
+		}
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
 		}
 		if !time.Now().Before(readyAt) {
 			return ctx.Err()
@@ -79,7 +87,44 @@ func answerRetryAfter(value string, receivedAt time.Time) time.Time {
 	return time.Time{}
 }
 
+func cloudflareRetry(data []byte, received time.Time) (time.Time, string) {
+	if len(data) == 0 {
+		return time.Time{}, "absent"
+	}
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(data) || jsonstrict.Decode(bytes.NewReader(data), &fields, 16<<20) != nil || string(fields["status"]) != "524" || string(fields["retryable"]) != "true" {
+		return time.Time{}, "invalid_body"
+	}
+	seconds := string(fields["retry_after"])
+	if seconds == "" || strings.Trim(seconds, "0123456789") != "" {
+		return time.Time{}, "invalid_delay"
+	}
+	return answerRetryAfter(seconds, received), "body"
+}
+
+// A question owns its slot until completion except while parked on a 524.
+type answerSlot struct {
+	active *semaphore.Weighted
+	held   bool
+}
+
+func (s *answerSlot) acquire(ctx context.Context) error {
+	if err := s.active.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	s.held = true
+	return nil
+}
+
+func (s *answerSlot) release() {
+	if s.held {
+		s.held = false
+		s.active.Release(1)
+	}
+}
+
 type answerExchange struct {
+	slot       *answerSlot
 	client     *HTTPClient
 	transport  modelprovider.StructuredTransport
 	runID      string
@@ -88,13 +133,12 @@ type answerExchange struct {
 }
 
 func (e answerExchange) complete(ctx context.Context, request modelprovider.StructuredRequest, result *HostResult, regeneration int, retries *int) (modelprovider.StructuredResult, error) {
-	var retryAt time.Time
 	var response modelprovider.StructuredResult
 	var callErr error
 	operation := e.condition + ":" + result.Policy + ":" + e.questionID
 	capture := e.client.Capture
 	for {
-		if err := e.client.answerAdmission.wait(ctx, retryAt); err != nil {
+		if err := e.client.answerAdmission.wait(ctx, time.Time{}); err != nil {
 			return response, errors.Join(callErr, err)
 		}
 		number := len(result.Attempts) + 1
@@ -107,6 +151,9 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		event["temperature"] = request.Temperature
 		if err := capture.EmitContext(ctx, "answer_request", event); err != nil {
 			return response, err
+		}
+		if err := e.client.answerAdmission.wait(ctx, time.Time{}); err != nil {
+			return response, errors.Join(callErr, err)
 		}
 		called := time.Now()
 		callCtx := observability.WithExchangeScope(ctx, observability.ExchangeScope{RunID: e.runID, OperationID: operation, Attempt: number})
@@ -126,17 +173,34 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		if callErr != nil {
 			attempt.Error = capture.ProtectError(callErr)
 		}
-		next, status, network := e.retryTime(callErr, backoff)
-		retryAt = next
-		retry := !retryAt.IsZero() && *retries < maxAnswerTransportRetries && ctx.Err() == nil
-		if deadline, ok := ctx.Deadline(); ok && !retryAt.Before(deadline) {
-			retry = false
+		retryAt, status, network := e.retryTime(callErr, backoff)
+		reason := "scheduled"
+		deadline, bounded := ctx.Deadline()
+		switch {
+		case ctx.Err() != nil:
+			reason = ctx.Err().Error()
+		case *retries >= maxAnswerTransportRetries:
+			reason = "exhausted"
+		case bounded && !retryAt.Before(deadline):
+			reason = "deadline"
 		}
+		retry := !retryAt.IsZero() && reason == "scheduled"
 		result.Attempts = append(result.Attempts, attempt)
 		if !retryAt.IsZero() {
+			var statusErr *HTTPStatusError
+			var hint string
+			var ignoredHeader bool
+			if errors.As(callErr, &statusErr) {
+				hint, ignoredHeader = statusErr.hintSource, statusErr.ignoredHeader
+			}
+			var planned int64
+			if retry {
+				planned = max(0, time.Until(retryAt).Milliseconds())
+			}
 			if err := capture.EmitTerminal(ctx, "answer_transport_retry", map[string]any{
 				"operation_id": operation, "attempt": number, "http_status": status,
-				"network_failure": network, "wait_ms": max(0, time.Until(retryAt).Milliseconds()), "retrying": retry,
+				"network_failure": network, "wait_ms": planned, "due_at": retryAt.UTC(), "reason": reason,
+				"retries_remaining": maxAnswerTransportRetries - *retries, "hint_source": hint, "ignored_header": ignoredHeader, "retrying": retry,
 			}); err != nil {
 				return response, err
 			}
@@ -149,7 +213,34 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			return response, callErr
 		}
 		*retries = *retries + 1
+		started := time.Now()
+		waitErr := e.readmit(ctx, retryAt, status)
+		outcome := "admitted"
+		if waitErr != nil {
+			outcome = waitErr.Error()
+		}
+		if err := capture.EmitTerminal(ctx, "answer_retry_wait", map[string]any{
+			"operation_id": operation, "attempt": number, "actual_wait_ms": float64(time.Since(started)) / float64(time.Millisecond), "outcome": outcome,
+		}); err != nil {
+			return response, err
+		}
+		if waitErr != nil {
+			return response, errors.Join(callErr, waitErr)
+		}
 	}
+}
+
+func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) error {
+	if status == 524 && e.slot != nil {
+		e.slot.release()
+		if err := waitUntil(ctx, due); err != nil {
+			return err
+		}
+		if err := e.slot.acquire(ctx); err != nil {
+			return err
+		}
+	}
+	return e.client.answerAdmission.wait(ctx, due)
 }
 
 func (e answerExchange) holdRateLimit(retryAt time.Time, backoff time.Duration) time.Time {
@@ -172,7 +263,11 @@ func (e answerExchange) retryTime(err error, backoff time.Duration) (time.Time, 
 			return retryAt, status.StatusCode, ""
 		}
 		if isRetryableGatewayStatus(status.StatusCode) {
-			return time.Now().Add(backoff), status.StatusCode, ""
+			ready := time.Now().Add(backoff)
+			if status.StatusCode == 524 && status.retryAt.After(ready) {
+				ready = status.retryAt
+			}
+			return ready, status.StatusCode, ""
 		}
 	}
 	var network *httpNetworkError
