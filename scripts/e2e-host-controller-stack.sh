@@ -249,7 +249,7 @@ NODE
     chmod 600 "${DENSE_MEM_CI_HELPER_DIR}/runtime.env"
   fi
 
-  if [[ -n "$helpers" || "${DENSE_MEM_CI_HOSTED:-0}" == "1" || "$scenario" == "mcp_boundaries" ]]; then
+  if [[ -n "$helpers" || "${DENSE_MEM_CI_HOSTED:-0}" == "1" || "$scenario" == "mcp_boundaries" || "$scenario" == "memory_space_isolation" ]]; then
     DENSE_MEM_CI_COMPOSE_OVERLAY_FILE="${DENSE_MEM_CI_HELPER_DIR}/compose.yml"
     node - "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$helpers" "$oauth_token" "$harness_image" "$provider_model" "$provider_dimensions" "$scenario" "$project" "$embedding_timeout_seconds" <<'NODE'
 const fs = require("node:fs");
@@ -327,7 +327,7 @@ if (has("synchronous_write")) {
     AI_VERIFIER_DISABLE_TEMPERATURE: "true",
   })) serverEnvironment.set(key, value);
 }
-if (["synchronous_write", "session_ingest", "python_client"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
+if (["synchronous_write", "session_ingest", "python_client", "memory_space_isolation", "mcp_transport_cancellation"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
 if (scenario === "synchronous_write") {
   serverEnvironment.set("AI_VERIFIER_HEADERS_FILE", "/e2e/gateway/headers.json");
   serverVolumes.push("gateway-headers:/e2e/gateway:ro");

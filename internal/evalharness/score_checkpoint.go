@@ -74,7 +74,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 	checkIdentity := func(report Report) bool {
 		identity := report.Identity
 		identity.CanonicalHash, identity.SeedRelease, identity.SeedPreparationWorkers = "", "", 0
-		return identity == expected.Identity && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers
+		return identity == expected.Identity && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers && report.ExpectedSearches == expected.ExpectedSearches
 	}
 	final := filepath.Join(manifest.OutputDir, "scores.json")
 	var report Report
@@ -96,7 +96,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 	}
 	canonicalHash, hashErr := hex.DecodeString(report.Identity.CanonicalHash)
 	if !checkIdentity(report) || hashErr != nil || len(canonicalHash) != 32 || report.ImportedRows != corpusCount ||
-		len(report.Scores) != 0 || report.ModelVerified || report.CaptureComplete || report.Complete {
+		len(report.Scores) != 0 || len(report.Searches) != 0 || report.SearchSummary != nil || report.ModelVerified || report.CaptureComplete || report.Complete {
 		return Report{}, false, errors.New("evaluation checkpoint seed verification has a different identity")
 	}
 	hash, err := FileHash(header)

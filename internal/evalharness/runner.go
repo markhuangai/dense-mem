@@ -100,6 +100,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.Timings["runtime_log_capture"] = elapsedMS(captureStarted)
 		}
 		report.ServerUsage = native.ServerUsage
+		report.RetrievalCounters = native.RetrievalCounters
 		report.ElapsedMS = elapsedMS(started)
 		if runErr != nil {
 			report.Failure = stage + " incomplete"
@@ -223,6 +224,12 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	}
 	policies := []string{"single", "multi_turn"}
 	progress := captureProgress{Stage: "questions", Condition: condition, Unit: "answers", Total: len(questions) * len(policies)}
+	retrieval := manifest.Phase == "retrieval"
+	if retrieval {
+		progress.Unit = "searches"
+		progress.Total = len(questions)
+		policies = []string{"retrieval"}
+	}
 	if err := client.Capture.emitProgressContext(ctx, progress, false); err != nil {
 		return nil, err
 	}
@@ -268,18 +275,29 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 				fail(err)
 				return
 			}
-			scorer, err := newAnswerScorer(question, observation, bySource, mapping, canonical)
-			if err != nil {
-				fail(err)
-				return
+			var scorer func(HostResult) (CaseScore, error)
+			var err error
+			if !retrieval {
+				scorer, err = newAnswerScorer(question, observation, bySource, mapping, canonical)
+				if err != nil {
+					fail(err)
+					return
+				}
 			}
 			for _, policy := range policies {
 				if ctx.Err() != nil {
 					break
 				}
-				host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
-				observation.Hosts = append(observation.Hosts, host)
-				score, err := scorer(host)
+				var score CaseScore
+				if retrieval {
+					score, _, err = scoreInitial(question, observation, bySource, mapping, canonical)
+					score.Policy = policy
+					score.Completed = initial.Error == "" && !score.Degraded
+				} else {
+					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
+					observation.Hosts = append(observation.Hosts, host)
+					score, err = scorer(host)
+				}
 				if err != nil {
 					fail(err)
 					break
@@ -299,7 +317,9 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 				}
 				mu.Unlock()
 			}
-			err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
+			if !retrieval {
+				err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
+			}
 			// Workers can continue scoring while another worker publishes progress.
 			if err == nil && progressWriter.TryLock() {
 				if time.Since(lastProgress) >= time.Minute {

@@ -321,7 +321,7 @@ func TestRecallReadPerformanceMetricsCountMultiSpaceStagesOnce(t *testing.T) {
 		observability.ReadStageSearchState:      2,
 		observability.ReadStageTransactionSetup: 6,
 	}, stageCounts)
-	require.Equal(t, 2, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageFullText))
+	require.Equal(t, 4, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageFullText))
 	// Six transactions, one set_config statement each (W1 of #874).
 	require.Equal(t, 6, metrics.ReadSQLStatementCount(observability.ReadOperationEvidenceRecall, observability.ReadStageTransactionSetup))
 	// The search-state query moved from the Total stage to its own stage (W2 of #874).

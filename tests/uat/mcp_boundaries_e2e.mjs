@@ -300,6 +300,15 @@ async function assertTransportLogOutcomes() {
     const fixture = { providerURL: requiredEnv("DENSE_MEM_E2E_PROVIDER_URL").replace(/\/$/, ""), userURL, apiKey, controlJSON, markerFrom };
     await assertIdlePostHeartbeat(fixture, false);
     await assertIdlePostHeartbeat(fixture, true);
+    for (const disconnect of [true, false]) {
+      const correlationID = await assertIdlePostHeartbeat(fixture, disconnect, { tool: "recall_memory" });
+      const window = captureSemanticAssessmentWindow({
+        project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+        since: markerFrom, directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/recall-${correlationID}`,
+      });
+      const overlap = structuredLogRecords(window).find(row => row.correlation_id === correlationID && row.msg === "recall_overlap");
+      assert(overlap && overlap.cancelled === disconnect && Number.isSafeInteger(overlap.join_us) && overlap.join_us >= 0, "missing lexical and embedding join");
+    }
     await assertCancelledTransportOutcome(markerFrom);
   }
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") {

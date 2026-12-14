@@ -92,6 +92,41 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	actual, err = ReadManifest(file)
 	require.NoError(t, err)
 	require.Equal(t, frozen.SeedImage, actual.PostgresRuntimeImage())
+	t.Run("standalone preview digest", func(t *testing.T) {
+		t.Setenv("EVAL_PR_NUMBER", "")
+		m := valid
+		m.Image = "ghcr.io/markhuangai/dense-mem-preview@sha256:" + strings.Repeat("b", 64)
+		require.NoError(t, writeJSON(file, m))
+		_, err := ReadManifest(file)
+		require.NoError(t, err)
+		m.Image = strings.Replace(m.Image, "@sha256", ":test-43@sha256", 1)
+		require.NoError(t, writeJSON(file, m))
+		_, err = ReadManifest(file)
+		require.Error(t, err)
+	})
+	t.Run("own PR retrieval image", func(t *testing.T) {
+		t.Setenv("EVAL_PR_NUMBER", "43")
+		m := frozen
+		m.PR = "43"
+		m.Phase = "retrieval"
+		m.Pass = "b-live-1"
+		m.RunID = m.DatasetRunID()
+		for _, tag := range []string{"", ":test-43", ":test-44", ":test-0", ":latest"} {
+			m.Image = "ghcr.io/markhuangai/dense-mem-preview" + tag + "@sha256:" + strings.Repeat("a", 64)
+			require.NoError(t, writeJSON(file, m))
+			_, err := ReadManifest(file)
+			if tag == "" || tag == ":test-43" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		}
+		m.Image = frozen.Image
+		m.Pass = "unknown"
+		require.NoError(t, writeJSON(file, m))
+		_, err := ReadManifest(file)
+		require.ErrorContains(t, err, "retrieval pass")
+	})
 	for _, tc := range []struct {
 		name, message string
 		change        func(*Manifest)

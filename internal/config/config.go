@@ -18,6 +18,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 const (
@@ -136,6 +137,7 @@ type Config struct {
 	Decision                        DecisionProviderConfig
 	SessionIngestEnabled            bool
 	RecallExpansionEnabled          bool
+	RecallEvaluationProfile         recallcontract.EvaluationProfile `json:"-"`
 	RecallDisableQueryEmbedding     bool
 	DangerouslySkipAISecurityCheck  bool
 	PostgresDSN                     string `json:"-"`
@@ -539,6 +541,10 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 		return cfg, err
 	}
 	cfg.RecallExpansionEnabled, err = parseBoolOrDefault("RECALL_EXPANSION_ENABLED", false)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.RecallEvaluationProfile, err = loadEvaluationProfile(os.Getenv("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
 	if err != nil {
 		return cfg, err
 	}

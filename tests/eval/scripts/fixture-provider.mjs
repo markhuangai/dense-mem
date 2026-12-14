@@ -1,6 +1,10 @@
 import { createServer } from "node:http";
 import { fixtureChatResponse } from "../../uat/synchronous_write/provider-fixture.mjs";
 
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+
+const fixed = process.env.FIXED_VECTORS ? JSON.parse(fs.readFileSync("/vectors.json", "utf8")) : null;
 let partitionTimeoutsRemaining = 2;
 
 const server = createServer(async (request, response) => {
@@ -8,6 +12,7 @@ const server = createServer(async (request, response) => {
     let text = "";
     for await (const chunk of request) { text += chunk; if (text.length > (16 << 20)) throw new Error("request limit"); }
     const input = text ? JSON.parse(text) : {};
+    if (fixed && !request.url.endsWith("/embeddings")) throw new Error("fixed vector provider only");
     if (partitionTimeoutsRemaining && input.response_format?.json_schema?.name === "dense_mem_semantic_partition_response") {
       const partition = JSON.parse(input.messages.at(-1).content);
       const content = partition.items[0]?.boundary_text.replace(/⟦[^⟧]+⟧/g, "");
@@ -21,7 +26,12 @@ const server = createServer(async (request, response) => {
     let body;
     if (request.url.endsWith("/embeddings")) {
       const rows = Array.isArray(input.input) ? input.input : [input.input];
-      body = { data: rows.map((_, index) => ({ index, embedding: [1, ...Array(1535).fill(0)] })), usage: { prompt_tokens: rows.length, total_tokens: rows.length } };
+      if (fixed) {
+        const vector = fixed.vectors[createHash("sha256").update(rows[0]).digest("hex")];
+        if (rows.length !== 1 || input.model !== fixed.model || input.dimensions !== fixed.dimensions ||
+            !Array.isArray(vector) || vector.length !== fixed.dimensions || !vector.every(Number.isFinite)) throw new Error("unmatched frozen input");
+        body = { data: [{ index: 0, embedding: vector }] };
+      } else body = { data: rows.map((_, index) => ({ index, embedding: [1, ...Array(1535).fill(0)] })), usage: { prompt_tokens: rows.length, total_tokens: rows.length } };
     } else if (input.response_format?.json_schema?.name === "public_rag_answer_v1") {
       const context = [...input.messages].reverse().map((message) => { try { return JSON.parse(message.content); } catch { return null; } }).find((value) => value?.memory_calls);
       const hits = context.memory_calls[0].result.results;
