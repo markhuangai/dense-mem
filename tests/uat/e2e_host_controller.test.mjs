@@ -2039,6 +2039,8 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
     for (const selection of selections) {
       const work = selection.split(/[,|]/);
+      assert.ok(!["postgres", "migration", "session-ingest"].every((name) => work.includes(name)),
+        "postgres, migration and session ingestion shared the shard that timed out twice in run 49317286547");
       assert.ok(!["server", "recall", "session-ingest"].every((name) => work.includes(name)),
         "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
     }

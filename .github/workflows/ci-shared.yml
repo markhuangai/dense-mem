@@ -123,6 +123,21 @@ jobs:
       - name: Install browser test runtime
         run: cd web && npx --no-install playwright install --with-deps chromium
 
+      - name: Compare the IP ban case on this runner
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'markhuangai/dense-mem' && github.ref == 'refs/heads/fix/portal-and-validation-follow-ups' && inputs.source-repository == github.repository && inputs.source-revision == github.sha && github.event.inputs.evaluation == 'none'
+        id: comparison
+        timeout-minutes: 10
+        run: python3 tests/uat/browser_comparison.py
+
+      - name: Retain screened action traces and layout timings
+        if: always() && (steps.comparison.outcome == 'success' || steps.comparison.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison-screened/*.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Run standalone portal browser suites
         run: npm run playwright:mock --prefix web
 

@@ -112,7 +112,7 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const env = { ...process.env, EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
   const fixtureEnv = () => ({ ...env, GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}-fixture-${randomUUID()}` });
   const preparedEnv = fixtureEnv();
-  const runEnvs = Array.from({ length: 2 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
+  const runEnvs = Array.from({ length: 3 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
   const teardownEnvs = [preparedEnv, ...runEnvs];
   let seed;
   t.after(async () => {
@@ -190,6 +190,9 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const instrumentedDocker = path.join(fixture, "docker");
   fs.writeFileSync(instrumentedDocker, `#!/bin/sh
 set -eu
+if [ "$1" = container ] && [ "$2" = stop ]; then
+  printf "%s\\n" "$5" > "$EVAL_FIXTURE_STOP_PROOF"
+fi
 if [ "$1" = container ] && [ "$2" = logs ]; then
   "$EVAL_FIXTURE_DOCKER" container inspect --format '{{.State.Running}}' "$3" > "$EVAL_FIXTURE_EXIT_PROOF"
   while [ "$(date +%s)" -le "$EVAL_FIXTURE_PRESERVE_UNTIL" ]; do sleep 1; done
@@ -200,6 +203,7 @@ exec "$EVAL_FIXTURE_DOCKER" "$@"
   fs.writeFileSync(runner, `#!/bin/sh
 "$EVAL_FIXTURE_RUNNER" "$@" > "$EVAL_FIXTURE_LOG" 2>&1 &
 pid=$!
+printf "%s\\n" "$pid" > "$EVAL_FIXTURE_PID_FILE"
 trap 'printf "SIGTERM\\n" > "$EVAL_FIXTURE_SIGNAL_PROOF"; kill -TERM "$pid"; wait "$pid"; exit "$?"' TERM
 wait "$pid"
 `, { mode: 0o700 });
@@ -240,6 +244,9 @@ wait "$pid"
   t.after(() => { heldAnswer.closeAllConnections(); heldAnswer.close(); });
   for (const [index, runEnv] of runEnvs.entries()) {
     const verified = index === 1;
+    const direct = index === 2;
+    interruptedRequestObserved = false;
+    const pidFile = path.join(fixture, `go-pid-${index}`);
     const runtime = await setup(runEnv, seed);
     const container = `densemem-eval-${runtime.paths.runID}-server`;
     const marker = JSON.stringify({ level: "WARN", msg: "terminal capture canary", detail: runtime.state.environment.EVAL_CONTROL_TOKEN });
@@ -248,13 +255,15 @@ wait "$pid"
     runtime.manifest.model_deadline = new Date(deadline * 1000).toISOString();
     saveRuntimeJSON(runtime.paths.manifestFile, runtime.manifest);
     const proof = path.join(fixture, `exit-${index}`);
+    const stopProof = path.join(fixture, `stop-${index}`);
+    const ownedID = docker("container", "inspect", "--format", "{{.Id}}", container);
     const output = path.join(fixture, `console-${index}`);
     const signalProof = path.join(fixture, `signal-${index}`);
     const environment = {
       ...runEnv, PATH: `${fixture}:${runEnv.PATH}`, EVAL_MODEL_DEADLINE_EPOCH: String(deadline),
       EVAL_RUNNER_BINARY: runner, EVAL_FIXTURE_DOCKER: realDocker, EVAL_FIXTURE_EXIT_PROOF: proof,
       EVAL_FIXTURE_LOG: output, EVAL_FIXTURE_RUNNER: runEnv.EVAL_RUNNER_BINARY,
-      EVAL_FIXTURE_SIGNAL_PROOF: signalProof,
+      EVAL_FIXTURE_SIGNAL_PROOF: signalProof, EVAL_FIXTURE_PID_FILE: pidFile, EVAL_FIXTURE_STOP_PROOF: stopProof,
       EVAL_FIXTURE_PRESERVE_UNTIL: verified ? String(deadline) : "0",
     };
     const provider = `http://127.0.0.1:${heldAnswer.address().port}/${verified ? "saturated" : "interrupted"}/v1`;
@@ -304,18 +313,32 @@ wait "$pid"
         while (!(interruptedRequestObserved && completedQuestions() === questionCount - 1)) {
           assert.equal(await Promise.race([run, delay(100)]), undefined, "runner must enter the intended scoring state before cutoff");
         }
+        if (direct) {
+          const pid = Number(fs.readFileSync(pidFile, "utf8"));
+          assert.ok(Number.isSafeInteger(pid) && pid > 1);
+          assert.ok(Date.now() + 90_000 < deadline * 1000);
+          process.kill(pid, "SIGTERM");
+          outcome = await Promise.race([run, delay(90_000, null, { ref: false })]);
+          assert.ok(outcome, "direct signal exhausted the early shutdown budget");
+          assert.ok(Date.now() < deadline * 1000);
+          assert.doesNotMatch(messages, /eval_runner_stop_requested/);
+        }
       } finally {
-        child.kill("SIGTERM");
-        outcome = await run;
+        if (!outcome) {
+          child.kill("SIGTERM");
+          outcome = await run;
+        }
       }
       assert.deepEqual(outcome, [1, null]);
-      assert.match(messages, /"cause":"external_signal","signal":"SIGTERM"/);
+      if (!direct) assert.match(messages, /"cause":"external_signal","signal":"SIGTERM"/);
       assert.match(messages, /Runner binary operation failed/);
     }
     const report = JSON.parse(fs.readFileSync(path.join(runtime.manifest.output_dir, "scores.json"), "utf8"));
     const console = fs.readFileSync(output, "utf8");
     assert.equal(fs.readFileSync(proof, "utf8").trim(), "false", "capture opened only after owned exit");
-    assert.equal(fs.readFileSync(signalProof, "utf8").trim(), "SIGTERM", "workflow signaled the runner at cutoff");
+    if (direct) assert.equal(fs.readFileSync(stopProof, "utf8").trim(), ownedID);
+    if (direct) assert.equal(fs.existsSync(signalProof), false, "parent wrapper was not signalled");
+    else assert.equal(fs.readFileSync(signalProof, "utf8").trim(), "SIGTERM");
     assert.ok(console.includes("terminal capture canary"));
     assert.equal(console.includes(runtime.state.environment.EVAL_CONTROL_TOKEN), false, "terminal capture protects credentials");
     assert.equal(report.complete, verified);
@@ -341,6 +364,7 @@ wait "$pid"
       assert.equal(report.completed_answers, (questionCount - 1) * 2);
       const records = console.split("\n").filter((line) => line.startsWith("{")).map(JSON.parse);
       const final = records.find((record) => record.msg === "eval_dataset_outcome");
+      if (direct) assert.equal(final?.interrupted_before_deadline, true);
       assert.equal(final?.completed_answers, report.completed_answers);
       assert.equal(final?.capture_complete, true);
       assert.ok(Number.isFinite(final?.timings_ms?.runtime_log_capture));

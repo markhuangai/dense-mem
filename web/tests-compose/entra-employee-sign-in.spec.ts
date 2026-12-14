@@ -47,6 +47,16 @@ test("Control Portal configures Entra claims-only login and employees see their 
   await page.getByLabel("Tenant ID").fill("entra-tenant-1");
   await page.getByLabel("Client ID").fill("dense-mem-compose-entra-claims");
   await page.getByLabel("Client secret env").fill("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET");
+  const endpoint = page.getByLabel("Groups endpoint");
+  const scopes = page.getByLabel("Groups scopes");
+  const notice = page.getByLabel("Effective membership source");
+  await scopes.fill("groups");
+  await endpoint.fill(`${entraURL}/users/{subject}/groups`);
+  await expect(notice).toContainText("Background group verification configured");
+  await endpoint.fill(`${entraURL}/users/prefix{subject}/groups`);
+  await expect(notice).toContainText("Interactive sign-in evidence");
+  await endpoint.clear();
+  await scopes.clear();
   const providerSaved = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/control/api/sso/providers" && response.request().method() === "POST");
   await page.getByRole("button", { name: "Save provider" }).click();
@@ -109,6 +119,31 @@ test("Control Portal configures Entra claims-only login and employees see their 
         await expect(employeePage.getByText(/· Manager/)).toBeVisible();
         await expectPageContained(employeePage);
         expect(cookies.map(({ name }) => name).sort()).toEqual([...sessionCookies].sort());
+        const headers = { Authorization: `Bearer ${controlToken}` };
+        const teamsURL = `${controlURL}/control/api/teams`;
+        const created = await request.post(teamsURL, { headers, data: { name: `Entra secondary ${Date.now()}` } });
+        expect(created.status()).toBe(201);
+        const { data: extra } = await created.json();
+        try {
+          const url = `${controlURL}/control/api/sso/providers/${provider.id}/mappings`;
+          const data = { team_id: extra.id, group_id: mappedGroup, role: "member", scopes: ["read"], enabled: true };
+          const added = await request.post(url, { headers, data });
+          expect(added.status()).toBe(201);
+          const { data: secondary } = await added.json();
+          const checkTeams = async (count: number) => {
+            const response = await employee.request.get(`${userURL}/ui/api/session`);
+            expect(response.status()).toBe(200);
+            const { data: fresh } = await response.json();
+            expect(fresh.team.id).toBe(teamID);
+            expect(fresh.teams.filter(({ team }: { team: { id: string } }) => team.id === extra.id)).toHaveLength(count);
+          };
+          await checkTeams(1);
+          const disabled = await request.patch(`${url}/${secondary.id}`, { headers, data: { ...data, enabled: false } });
+          expect(disabled.status()).toBe(200);
+          await checkTeams(0);
+        } finally {
+          expect((await request.delete(`${teamsURL}/${extra.id}`, { headers })).status()).toBe(200);
+        }
         knownSecrets.push(...cookies.map(({ value }) => value));
       } else {
         expect(sessionResponse.status()).toBe(401);
