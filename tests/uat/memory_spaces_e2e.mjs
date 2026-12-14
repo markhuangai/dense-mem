@@ -305,7 +305,7 @@ async function verifyEvidenceInventory(sharedSubmission) {
 async function observedRecall(key, query, secrets) {
   const since = new Date().toISOString();
   const call = await progressCall({ apiKey: key, name: "recall_memory", args: { query, limit: 10 }, token: '"scoped-recall"' });
-  for (const stage of ["Preparing query embedding", "Searching authorized Evidence", "Recording the Recall snapshot"]) {
+  for (const stage of ["Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Reading Evidence conflicts", "Preparing result"]) {
     assert(call.progress.some(frame => frame.params.message.startsWith(stage)), "missing Recall progress " + stage);
   }
   assert(!call.terminal.error && !call.terminal.result.isError, "progress Recall failed");

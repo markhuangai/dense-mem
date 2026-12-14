@@ -214,6 +214,7 @@ func TestEvidenceOnlyPostgresTopicLogDiagnosis(t *testing.T) {
 	require.NotContains(t, string(body), presentedCredential)
 	summaries := []map[string]any{}
 	captures := map[string][]observability.DiagnosticBodyChunk{}
+	rankingIDs := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 		var record struct {
 			Message   string                             `json:"msg"`
@@ -226,10 +227,13 @@ func TestEvidenceOnlyPostgresTopicLogDiagnosis(t *testing.T) {
 		require.NotEqual(t, "TRACE", record.Level)
 		require.NotEqual(t, "diagnostic_body_unavailable", record.Message)
 		if record.Chunk != nil {
-			require.Contains(t, []string{"recall_topic_filter_payload", "recall_topic_selection_payload"}, record.Message)
+			require.Contains(t, []string{"recall_topic_filter_payload", "recall_topic_selection_payload", "recall_ranked_candidates"}, record.Message)
 			require.Equal(t, "DEBUG", record.Level)
 			require.Equal(t, f.team, record.TeamID)
 			require.NotEmpty(t, record.CaptureID)
+			if record.Message == "recall_ranked_candidates" {
+				rankingIDs[record.CaptureID] = true
+			}
 			captures[record.CaptureID] = append(captures[record.CaptureID], *record.Chunk)
 		} else if record.Message == "recall_topic_selection" || record.Message == "recall_topic_degraded" {
 			var summary map[string]any
@@ -250,8 +254,16 @@ func TestEvidenceOnlyPostgresTopicLogDiagnosis(t *testing.T) {
 		}
 		digest := sha256.Sum256([]byte(reconstructed.String()))
 		require.Equal(t, hex.EncodeToString(digest[:]), chunks[0].SHA256)
+		if rankingIDs[id] {
+			var ranking map[string]any
+			require.NoError(t, json.Unmarshal([]byte(reconstructed.String()), &ranking))
+			require.Contains(t, ranking, "order")
+			require.Contains(t, ranking, "selected")
+			continue
+		}
 		payloads[id] = []byte(reconstructed.String())
 	}
+	require.NotEmpty(t, rankingIDs)
 	filter, hints, optional := false, false, false
 	rejected := make(map[string]string)
 	for _, record := range summaries {

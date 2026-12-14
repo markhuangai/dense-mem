@@ -248,7 +248,7 @@ export async function progressCall(options) {
   return progressAttempt(options);
 }
 
-async function progressAttempt({ apiKey, name = "remember", args, token, accept = "application/json, text/event-stream", version = "2026-07-28", signal, onProgress }) {
+async function progressAttempt({ apiKey, base = required("DENSE_MEM_USER_URL"), name = "remember", args, token, accept = "application/json, text/event-stream", version = "2026-07-28", signal, onProgress }) {
   const id = randomUUID();
   const correlationID = randomUUID();
   const params = { name, arguments: args, _meta: {
@@ -256,7 +256,7 @@ async function progressAttempt({ apiKey, name = "remember", args, token, accept 
   } };
   let body = JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params });
   if (token !== undefined) body = body.replace('"_meta":{', '"_meta":{"progressToken":' + token + ",");
-  const response = await fetch(required("DENSE_MEM_USER_URL").replace(/\/$/, "") + "/mcp", {
+  const response = await fetch(base.replace(/\/$/, "") + "/mcp", {
     method: "POST", headers: { Authorization: "Bearer " + apiKey, Accept: accept, "Content-Type": "application/json",
       "MCP-Protocol-Version": version, "Mcp-Method": "tools/call", "Mcp-Name": name, "X-Correlation-ID": correlationID },
     body, signal,

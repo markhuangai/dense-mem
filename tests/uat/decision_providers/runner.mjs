@@ -403,13 +403,15 @@ async function verifyReranking(base, vendor, adminBase) {
     assert(malformed.degradations.some(item => item.code === "decision_reranking_unavailable"));
     const controller = new AbortController();
     const offset = (await fixture("hold-score")).exchanges.length;
-    const pending = callTool(base, apiKey, "recall_memory", args, { signal: controller.signal });
-    pending.catch(() => {});
-    const held = async () => (await fixture()).exchanges.slice(offset).find(item => item.mode === "hold-score" && item.vendor === vendor);
+    const held = async () => (await fixture()).exchanges.slice(offset).find(item => item.mode === "hold-score" && item.vendor === vendor && item.types.includes("score"));
     try {
-      await until(async () => (await held())?.held, 8000);
-      controller.abort();
-      await assert.rejects(pending);
+      await assert.rejects(progressCall({ base, apiKey, name: "recall_memory", args, token: '"cancel-ranking"', signal: controller.signal,
+        onProgress: async frame => {
+          if (!frame.params.message.startsWith("Ranking authorized Evidence")) return;
+          await until(async () => (await held())?.held, 8000, 50);
+          controller.abort();
+        },
+      }), { name: "AbortError" });
       await until(async () => (await held())?.held === false, 5000);
       assert(!(await held()).expired);
     } finally {
