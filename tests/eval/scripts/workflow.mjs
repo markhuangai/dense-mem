@@ -565,12 +565,15 @@ async function finishPass(mode, env) {
     }
     return;
   }
-  if (!fs.existsSync(path.join(output, "cleanup.json"))) await cleanup(env, { scoring: true });
-  const root = location({ ...env, EVAL_RETRIEVAL_PASS: "" }, true);
-  const destination = path.join(root.directory, "public", env.EVAL_RETRIEVAL_PASS);
-  fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-  for (const name of ["scores.json", "cleanup.json"]) {
-    if (fs.existsSync(path.join(output, name))) save(path.join(destination, name), read(path.join(output, name)));
+  try {
+    if (!fs.existsSync(path.join(output, "cleanup.json"))) await cleanup(env, { scoring: true });
+  } finally {
+    const root = location({ ...env, EVAL_RETRIEVAL_PASS: "" }, true);
+    const destination = path.join(root.directory, "public", env.EVAL_RETRIEVAL_PASS);
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+    for (const name of ["scores.json", "cleanup.json"]) {
+      if (fs.existsSync(path.join(output, name))) save(path.join(destination, name), read(path.join(output, name)));
+    }
   }
 }
 

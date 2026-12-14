@@ -739,6 +739,26 @@ test("a failed or missing dataset preserves a frozen denominator and other score
   assert.match(all(mixed).failure, /different scoring settings/);
 });
 
+test("retrieval retains scores and fails closed when cleanup rejects an unrelated runtime", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-cleanup-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const env = { ...hostedTest, RUNNER_TEMP: root, EVAL_PHASE: "retrieval", EVAL_MODE: "live", EVAL_PR_NUMBER: "12", EVAL_DATASET: "hotpotqa" };
+  const pass = retrievalPasses[0];
+  const paths = location({ ...env, EVAL_RETRIEVAL_PASS: pass }, true);
+  const scores = { identity: { run_id: paths.runID }, completed_questions: 1000 };
+  fs.mkdirSync(path.join(paths.directory, "public"), { recursive: true });
+  fs.writeFileSync(paths.stateFile, JSON.stringify({ runID: "different-job" }));
+  fs.writeFileSync(path.join(paths.directory, "public", "scores.json"), JSON.stringify(scores));
+  await assert.rejects(main("cleanup", env), error => {
+    assert(error instanceof AggregateError);
+    assert.match(error.errors[0].message, /does not belong to this job/);
+    return true;
+  });
+  const artifact = path.join(location(env, true).directory, "public", pass);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(artifact, "scores.json"))), scores);
+  assert.equal(fs.existsSync(path.join(artifact, "cleanup.json")), false);
+});
+
 test("retrieval requires every fresh pass, stable replay, matching images and cleanup", () => {
   const ds = { id: "hotpotqa", adapter: "hotpotqa", corpus: { rows: 2 }, questions: { rows: 1 } };
   const identity = { runID: "43", source: revision, image: pinnedImage, registryHash: "d".repeat(64), answerWorkers: 6, pins: { hotpotqa: { image: "seed" } }, pr: "12" };

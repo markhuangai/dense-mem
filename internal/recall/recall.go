@@ -157,6 +157,20 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
 	}
+	if !recallBranchMetricsSuppressed(ctx) {
+		started := time.Now()
+		defer func() {
+			outcome := "ok"
+			resultCount := 0
+			if err != nil {
+				outcome = "error"
+			}
+			if result != nil {
+				resultCount = len(result.Results)
+			}
+			observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
+		}()
+	}
 	if !req.organizationReady {
 		req.organizationReady = true
 		if s.topicMaintenanceConfig != nil {
@@ -188,20 +202,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	branch, _ := recallBranchFromContext(ctx)
 	spaceKind := branchKind(branch)
 	teamSharedBranch := spaceKind == string(domain.MemorySpaceTeamShared)
-	if !recallBranchMetricsSuppressed(ctx) {
-		started := time.Now()
-		defer func() {
-			outcome := "ok"
-			resultCount := 0
-			if err != nil {
-				outcome = "error"
-			}
-			if result != nil {
-				resultCount = len(result.Results)
-			}
-			observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
-		}()
-	}
 	req.RecallRequest = normalizeRecallRequest(req.RecallRequest)
 	contract := req.recallContract
 	if contract == nil {
@@ -231,6 +231,11 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	early := req.prepared[branchID(branch)]
 	if early.err != nil {
 		return nil, early.err
+	}
+	// A fresh lexical read has no prepared data tied to the earlier index generation.
+	if len(queryEmbedding) == 0 && (early.text == nil || len(early.text.Hits) == 0) {
+		early.text = nil
+		req.recallContract = nil
 	}
 	recalled, err := s.retrieval.RecallEvidence(ctx, recallcontract.RecallEvidenceInput{
 		TextPlan: req.textPlan, PreparedText: early.text, PreparedContract: req.recallContract,

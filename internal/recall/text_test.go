@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
@@ -16,9 +17,10 @@ import (
 )
 
 func TestRecallLocalProbes(t *testing.T) {
-	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3"} {
+	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3", "calibration -12 Celsius", "calibration +12 Celsius", "calibration −12 Celsius"} {
 		require.Empty(t, planText(q), q)
 	}
+	require.Equal(t, []string{"12"}, planText("calibration 12 Celsius").Required)
 	p := planText("Was Ada Lovelace born in London England 1815? Ada Lovelace science mathematics algorithm")
 	require.Len(t, p.Terms, 6)
 	require.Contains(t, p.Phrases, "ada lovelace")
@@ -129,7 +131,8 @@ func TestRecallOverlapJoinsAllBranches(t *testing.T) {
 			ctx = requestctx.WithProgressObserver(ctx, func(_ context.Context, u requestctx.ProgressUpdate) { progress = append(progress, u.Stage) })
 			p := &overlapEmbedding{started: make(chan struct{}), released: make(chan struct{}), joined: make(chan struct{}), fail: mode == "embedding"}
 			r := &overlapReader{spaceRecallStub: &spaceRecallStub{contract: &search.ActiveSearchContract{EmbeddingModel: "recall-model", EmbeddingDimensions: 3}}, mode: mode, started: p.started, lexicalDone: make(chan struct{})}
-			service := NewRecallService(RecallDependencies{Search: r, Provider: p})
+			metrics := observability.NewInMemoryDiscoverabilityMetrics()
+			service := NewRecallService(RecallDependencies{Search: r, Provider: p, Metrics: metrics})
 			var result *RecallResult
 			var err error
 			done := make(chan struct{})
@@ -159,6 +162,14 @@ func TestRecallOverlapJoinsAllBranches(t *testing.T) {
 			default:
 				t.Fatal("embedding still running")
 			}
+			samples := metrics.RecallSamples()
+			require.Len(t, samples, 1)
+			if mode == "cancel" || mode == "team_shared" {
+				require.Equal(t, "error", samples[0].Outcome)
+			} else {
+				require.Equal(t, "ok", samples[0].Outcome)
+				require.Equal(t, len(result.Results), samples[0].ResultCount)
+			}
 			require.Contains(t, progress, "recall_search")
 			if mode == "cancel" {
 				require.ErrorIs(t, err, context.Canceled)
@@ -171,7 +182,13 @@ func TestRecallOverlapJoinsAllBranches(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, progress, "provider_wait")
 			for _, in := range r.inputs {
-				require.NotNil(t, in.PreparedText)
+				if mode == "embedding" {
+					require.Nil(t, in.PreparedText)
+					require.Nil(t, in.PreparedContract)
+				} else {
+					require.NotNil(t, in.PreparedText)
+					require.NotNil(t, in.PreparedContract)
+				}
 			}
 			if mode == "private" {
 				require.Len(t, result.Results, 1)

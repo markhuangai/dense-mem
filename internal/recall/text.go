@@ -2,6 +2,7 @@ package recall
 
 import (
 	"math/bits"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,7 +16,12 @@ func splitTerms(query string) []string {
 	return strings.FieldsFunc(query, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 }
 
+var signedNumber = regexp.MustCompile(`[+−-]\p{N}`)
+
 func planText(query string) recallcontract.TextPlan {
+	if signedNumber.MatchString(query) {
+		return recallcontract.TextPlan{}
+	}
 	var plan recallcontract.TextPlan
 	words := splitTerms(query)
 	stops := topic.VocabularyStopWords()

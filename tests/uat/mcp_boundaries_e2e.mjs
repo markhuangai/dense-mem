@@ -456,7 +456,7 @@ async function assertIdlePostHeartbeat(markerFrom, disconnect, tool = "remember"
             since: markerFrom, directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/recall-${correlationID}`,
           });
           const overlap = structuredLogRecords(window).find(row => row.correlation_id === correlationID && row.msg === "recall_overlap");
-          assert(overlap && overlap.cancelled === disconnect && overlap.join_us > 0, "missing lexical and embedding join");
+          assert(overlap && overlap.cancelled === disconnect && Number.isSafeInteger(overlap.join_us) && overlap.join_us >= 0, "missing lexical and embedding join");
         }
         console.log(JSON.stringify({ tool, idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
         return;

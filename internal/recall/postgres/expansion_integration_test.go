@@ -53,9 +53,12 @@ func testScopedEvidenceExpansion(t *testing.T) {
 	input.LengthFirst = true
 	legacy, err := f.search.RecallEvidence(ctx, input)
 	require.NoError(t, err)
+	var legacyIDs []string
 	for _, hit := range legacy.Results {
-		require.NotEqual(t, objection.ID, hit.EvidenceID)
+		legacyIDs = append(legacyIDs, hit.EvidenceID)
 	}
+	require.Contains(t, legacyIDs, seed.ID)
+	require.NotContains(t, legacyIDs, objection.ID)
 	input.LengthFirst = false
 	expanded, err := f.search.RecallEvidence(ctx, input)
 	require.NoError(t, err)

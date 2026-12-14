@@ -4,7 +4,6 @@ import (
 	"context"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -48,18 +47,6 @@ func branchKind(branch domain.MemorySpaceAccess) string {
 }
 
 func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecutionRequest, actor requestctx.Actor) (fused *RecallResult, err error) {
-	started := time.Now()
-	defer func() {
-		outcome := "ok"
-		resultCount := 0
-		if err != nil {
-			outcome = "error"
-		}
-		if fused != nil {
-			resultCount = len(fused.Results)
-		}
-		observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
-	}()
 	req.RecallRequest = normalizeRecallRequest(req.RecallRequest)
 	if !req.recallEmbeddingReady {
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_contract"})

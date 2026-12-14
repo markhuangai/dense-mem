@@ -37,6 +37,15 @@ func (heldQuery) EmbedBatch(context.Context, []string) ([][]float32, string, err
 	panic("unexpected batch")
 }
 
+type failingHeldQuery struct{ heldQuery }
+
+func (p failingHeldQuery) Embed(ctx context.Context, query string) ([]float32, string, error) {
+	if _, _, err := p.heldQuery.Embed(ctx, query); err != nil {
+		return nil, "", err
+	}
+	return nil, "", context.DeadlineExceeded
+}
+
 type observedLexicalStore struct {
 	*Store
 	finished chan struct{}
@@ -156,6 +165,29 @@ func testScopedLexicalOverlap(t *testing.T) {
 	fresh, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
 	require.NoError(t, err)
 	require.Len(t, fresh.Hits, 1)
+	failed := failingHeldQuery{heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}}
+	empty := observedLexicalStore{store, make(chan struct{})}
+	fallback := recall.NewRecallService(recall.RecallDependencies{Search: empty, Provider: failed})
+	go func() {
+		res, err := fallback.Recall(ctx, recall.RecallRequest{Query: "Latelexicalmatch", Limit: 10})
+		done <- outcome{res, err}
+	}()
+	for _, ready := range []chan struct{}{failed.started, empty.finished} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	late := f.evidence(t, 0, "Latelexicalmatch appeared during embedding.", nil)
+	close(failed.release)
+	recovered := <-done
+	require.NoError(t, recovered.err)
+	require.Len(t, recovered.result.Results, 1)
+	require.Equal(t, late.ID, recovered.result.Results[0].EvidenceID)
+	require.Equal(t, "full_text", recovered.result.RankingMethod)
+	require.NotEmpty(t, recovered.result.Degradations)
+
 	input.PreparedText = fresh
 	delayed := heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}
 	second := observedLexicalStore{store, make(chan struct{})}
