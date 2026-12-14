@@ -42,6 +42,7 @@ type Native struct {
 	RuntimeLogs         func(context.Context) error
 	ServerUsage         map[string]UsageTotals
 	RequireRuntimeUsage bool
+	RetrievalCounters   map[string]int64
 }
 
 type NativeAttempt struct {

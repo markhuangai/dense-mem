@@ -19,11 +19,11 @@ import (
 
 func testScopedEvidenceExpansion(t *testing.T) {
 	f := newRecallOntologyFixture(t)
-	seed := f.evidence(t, 0, "Launchcode cytomorphism hyperthermia", nil)
+	seed := f.evidence(t, 0, "Launchcode cytomorphism hyperthermia characteristically intercontinental internationalization", nil)
 	objection := f.evidence(t, 1, "Cytomorphism disproves the original hypothesis through bridgingtest.", nil)
 	f.evidence(t, 1, "Bridgingtest appears only past the first hop.", nil)
 	for i := range peersPerBridge + 1 {
-		f.evidence(t, 2, fmt.Sprintf("Hyperthermia also occurs in unrelated work %d.", i), nil)
+		f.evidence(t, 2, fmt.Sprintf("Hyperthermia characteristically intercontinental internationalization also occurs in unrelated work %d.", i), nil)
 	}
 	topicPeer := f.evidence(t, 2, "Independent trial observation.", nil)
 	def := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "clinical trial", Label: "Clinical trial"}}
@@ -50,6 +50,13 @@ func testScopedEvidenceExpansion(t *testing.T) {
 	require.Equal(t, seed.ID, ordinary.Results[0].EvidenceID)
 
 	input.ExpansionEnabled = true
+	input.LengthFirst = true
+	legacy, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	for _, hit := range legacy.Results {
+		require.NotEqual(t, objection.ID, hit.EvidenceID)
+	}
+	input.LengthFirst = false
 	expanded, err := f.search.RecallEvidence(ctx, input)
 	require.NoError(t, err)
 	paths := map[string]string{}
@@ -57,7 +64,7 @@ func testScopedEvidenceExpansion(t *testing.T) {
 		require.NotContains(t, []string{forbiddenPrivate, forbiddenForeign}, hit.EvidenceID)
 		if hit.Bridge != nil {
 			require.Equal(t, seed.ID, hit.Bridge.SeedID)
-			require.Equal(t, "Launchcode cytomorphism hyperthermia", hit.Bridge.SeedExcerpt)
+			require.Equal(t, "Launchcode cytomorphism hyperthermia characteristically intercontinental internationalization", hit.Bridge.SeedExcerpt)
 			paths[hit.EvidenceID] = hit.Bridge.TopicID + hit.Bridge.Term
 		}
 	}

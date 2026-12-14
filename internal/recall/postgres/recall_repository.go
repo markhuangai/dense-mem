@@ -30,6 +30,7 @@ var _ recallcontract.Repository = (*Store)(nil)
 
 func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidenceInput, contract *ActiveSearchContract, candidateLimit int) (*recallcontract.RecallCandidateBatch, error) {
 	var textHits, vectorHits, organizationHits []SearchHit
+	strict := 0
 	searchState := string(domain.SearchProjectionCurrent)
 	organizationCode := ""
 	err := r.withRecallTx(ctx, input.TeamID, input.OrganizationEnabled, func(tx *gorm.DB) error {
@@ -43,7 +44,15 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 		}
 		if input.Query != "" {
 			stageCtx, stage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFullText)
-			textHits, err = searchRecallFullText(stageCtx, tx, input, contract, candidateLimit)
+			var channel *recallcontract.LexicalCandidates
+			if input.PreparedText != nil {
+				channel, err = validateLexical(stageCtx, tx, input, contract)
+			} else {
+				channel, err = lexicalCandidates(stageCtx, tx, input, contract, candidateLimit)
+			}
+			if channel != nil {
+				textHits, strict = channel.Hits, channel.Strict
+			}
 			stage.Finish(err, len(textHits))
 			if err != nil {
 				return err
@@ -114,7 +123,7 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 	}
 	return &recallcontract.RecallCandidateBatch{
 		OrganizationDegradation: organizationCode,
-		TextHits:                textHits, VectorHits: vectorHits, OrganizationHits: organizationHits, SearchState: searchState,
+		StrictTextCount:         strict, TextHits: textHits, VectorHits: vectorHits, OrganizationHits: organizationHits, SearchState: searchState,
 	}, nil
 }
 

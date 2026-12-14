@@ -15,6 +15,13 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
   const state = vendor === "openai" ? JSON.parse(payload.input) : payload.state;
   const questions = vendor === "openai" ? payload.questions : Object.entries(payload.questions).map(([name, question]) => ({ ...question, name }));
   exchanges.push({ vendor, mode, question_count: questions.length, names: questions.map((question) => question.name), types: questions.map((question) => question.type) });
+  if (mode === "hold-score" && questions.some(question => question.type === "score")) {
+    const exchange = exchanges.at(-1);
+    exchange.held = true;
+    const deadline = setTimeout(() => { exchange.expired = true; response.destroy(); }, 15000);
+    response.once("close", () => { clearTimeout(deadline); exchange.held = false; });
+    return true;
+  }
   if (mode === "community-partial-outage" && Object.values(state).some((group) => group?.topic?.name === "memory-storage") && questions.some((question) => /^parent(?:_\d+)?$/.test(question.name))) {
     send(response, 529, { error: { message: "community placement fixture outage", code: "fixture_community_unavailable" } });
     return true;

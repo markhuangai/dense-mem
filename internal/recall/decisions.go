@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -28,6 +29,7 @@ func recallDecisions(ctx context.Context) (recallDecisionSnapshot, bool) {
 
 func (s *recallService) decisionContext(ctx context.Context) (context.Context, *RecallDegradationResult, error) {
 	if s.decisions == nil {
+		s.logTopics(ctx, slog.LevelDebug, "recall_decision_route", []observability.LogAttr{observability.String("reason", "provider_absent")})
 		return ctx, nil, nil
 	}
 	var snapshot domain.DecisionRuntimeConfig
@@ -48,6 +50,11 @@ func (s *recallService) decisionContext(ctx context.Context) (context.Context, *
 		degradation := rerankDegradation("evidence", "decision_settings_unavailable")
 		return ctx, &degradation, nil
 	}
+	reason := "task_disabled"
+	if snapshot.Effective.RecallReranking {
+		reason = "provider_enabled"
+	}
+	s.logTopics(ctx, slog.LevelDebug, "recall_decision_route", []observability.LogAttr{observability.String("reason", reason), observability.String("settings_revision", snapshot.Revision), observability.String("provider", snapshot.Provider.Provider), observability.String("configured_model", snapshot.Provider.Model)})
 	return context.WithValue(ctx, recallDecisionContextKey{}, recallDecisionSnapshot{settings: snapshot, operationID: uuid.NewString()}), nil, nil
 }
 
@@ -111,7 +118,11 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 			}
 			groups = append(groups, modelprovider.DecisionGroup{ID: name, Reference: hit.EvidenceID, Input: candidate, Questions: []modelprovider.DecisionQuestion{question}})
 		}
+		started := time.Now()
 		stage, err := r.rank(ctx, "evidence", input, groups)
+		if logger, ok := r.logger.(observability.ContextLogProvider); ok {
+			logger.LogContext(ctx, slog.LevelDebug, "recall_decision_time", observability.String("reason", stage.Reason), observability.Int("elapsed_us", int(time.Since(started).Microseconds())))
+		}
 		if errors.Is(err, context.Canceled) {
 			return nil, err
 		}

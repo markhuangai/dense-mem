@@ -319,6 +319,8 @@ async function assertTransportLogOutcomes() {
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_transport_cancellation") {
     await assertIdlePostHeartbeat(markerFrom, false);
     await assertIdlePostHeartbeat(markerFrom, true);
+    await assertIdlePostHeartbeat(markerFrom, true, "recall_memory");
+    await assertIdlePostHeartbeat(markerFrom, false, "recall_memory");
     await assertCancelledTransportOutcome(markerFrom);
   }
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") {
@@ -367,7 +369,7 @@ async function assertTransportLogOutcomes() {
   }
 }
 
-async function assertIdlePostHeartbeat(markerFrom, disconnect) {
+async function assertIdlePostHeartbeat(markerFrom, disconnect, tool = "remember") {
   const providerURL = requiredEnv("DENSE_MEM_E2E_PROVIDER_URL").replace(/\/$/, "");
   const fixtureMode = (mode) => httpJSON(`${providerURL}/admission-fixture`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }),
@@ -388,8 +390,10 @@ async function assertIdlePostHeartbeat(markerFrom, disconnect) {
       method: "POST",
       signal: controller.signal,
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream", "Content-Type": "application/json",
-        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "remember", "X-Correlation-ID": correlationID },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "remember", arguments: {
+        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": tool, "X-Correlation-ID": correlationID },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: tool === "recall_memory" ? {
+        query: "Dense Memory [fixture-fault:admission-hold]", limit: 3,
+      } : {
         target_space: "team_shared", idempotency_key: id,
         evidence: [{ content: `Dense-Mem keeps exact Evidence in PostgreSQL. [fixture:heartbeat-${id}] [fixture-fault:admission-hold]`,
           source_type: "manual", force_insert: true }],
@@ -432,7 +436,8 @@ async function assertIdlePostHeartbeat(markerFrom, disconnect) {
         assert.equal(terminal.id, id);
         assert.equal(terminal.error, undefined);
         assert.equal(terminal.result.isError || false, false);
-        assert.equal(terminal.result.structuredContent.processing_state, "completed");
+        if (tool === "recall_memory") assert(Array.isArray(terminal.result.structuredContent.results));
+        else assert.equal(terminal.result.structuredContent.processing_state, "completed");
       }
       assert(terminal, "heartbeat cannot acknowledge success before the terminal result");
     }
@@ -443,7 +448,17 @@ async function assertIdlePostHeartbeat(markerFrom, disconnect) {
       const outcome = rows.find((row) => row.message === "mcp_tool_outcome" && row.attrs?.application_outcome === expected);
       const disconnected = rows.some((row) => row.message === "http_request" && row.attrs?.delivery_stage === "disconnect_observed");
       if (outcome && (!disconnect || disconnected)) {
-        console.log(JSON.stringify({ idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
+        if (tool === "recall_memory") {
+          const health = await httpJSON(`${providerURL}/health`);
+          if (health.held_admission_requests !== 0) { await delay(100); continue; }
+          const window = captureSemanticAssessmentWindow({
+            project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+            since: markerFrom, directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/recall-${correlationID}`,
+          });
+          const overlap = structuredLogRecords(window).find(row => row.correlation_id === correlationID && row.msg === "recall_overlap");
+          assert(overlap && overlap.cancelled === disconnect && overlap.join_us > 0, "missing lexical and embedding join");
+        }
+        console.log(JSON.stringify({ tool, idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
         return;
       }
       await delay(250);

@@ -61,30 +61,22 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
 	}()
 	req.RecallRequest = normalizeRecallRequest(req.RecallRequest)
-	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_contract"})
-	contract, err := s.search.GetActiveSearchContract(ctx)
-	if err != nil {
-		return nil, err
-	}
-	req.recallContract = contract
-	req.recallEmbeddingReady = true
-	if req.Query != "" && !s.disableQueryEmbedding {
-		embedCtx := observability.WithAIOperation(ctx, observability.AIOperationRecallEmbedding, 1)
-		req.recallEmbedding, req.recallEmbeddingDegradation = s.queryEmbedding(embedCtx, contract, req.Query)
+	if !req.recallEmbeddingReady {
+		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_contract"})
+		contract, err := s.search.GetActiveSearchContract(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.recallContract = contract
+		req.recallEmbeddingReady = true
+		if req.Query != "" && !s.disableQueryEmbedding {
+			embedCtx := observability.WithAIOperation(ctx, observability.AIOperationRecallEmbedding, 1)
+			req.recallEmbedding, req.recallEmbeddingDegradation = s.queryEmbedding(embedCtx, contract, req.Query)
+		}
 	}
 	embeddingDegradation := req.recallEmbeddingDegradation
 	req.recallEmbeddingDegradation = nil
-	branches := append([]domain.MemorySpaceAccess(nil), actor.AllowedSpaces...)
-	if len(branches) == 0 {
-		branches = []domain.MemorySpaceAccess{{Kind: domain.MemorySpaceTeamShared}}
-	}
-	sort.SliceStable(branches, func(i, j int) bool {
-		ki, kj := branchKind(branches[i]), branchKind(branches[j])
-		if ki != kj {
-			return ki < kj
-		}
-		return branchID(branches[i]) < branchID(branches[j])
-	})
+	branches := recallBranches(actor)
 	results := make([]*RecallResult, 0, len(branches))
 	var teamErr error
 	for _, branch := range branches {
@@ -250,4 +242,19 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func recallBranches(actor requestctx.Actor) []domain.MemorySpaceAccess {
+	branches := append([]domain.MemorySpaceAccess(nil), actor.AllowedSpaces...)
+	if len(branches) == 0 {
+		branches = []domain.MemorySpaceAccess{{Kind: domain.MemorySpaceTeamShared}}
+	}
+	sort.SliceStable(branches, func(i, j int) bool {
+		ki, kj := branchKind(branches[i]), branchKind(branches[j])
+		if ki != kj {
+			return ki < kj
+		}
+		return branchID(branches[i]) < branchID(branches[j])
+	})
+	return branches
 }

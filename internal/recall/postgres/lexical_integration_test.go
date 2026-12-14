@@ -1,0 +1,221 @@
+//go:build integration
+
+package postgres
+
+import (
+	"context"
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/recall"
+	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"testing"
+	"time"
+)
+
+type heldQuery struct {
+	started, release chan struct{}
+	model            string
+}
+
+func (p heldQuery) ModelName() string { return p.model }
+func (heldQuery) Dimensions() int     { return 3 }
+func (heldQuery) IsAvailable() bool   { return true }
+func (p heldQuery) Embed(ctx context.Context, _ string) ([]float32, string, error) {
+	close(p.started)
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case <-p.release:
+		return []float32{1, 0, 0}, p.model, nil
+	}
+}
+func (heldQuery) EmbedBatch(context.Context, []string) ([][]float32, string, error) {
+	panic("unexpected batch")
+}
+
+type observedLexicalStore struct {
+	*Store
+	finished chan struct{}
+}
+
+func (r observedLexicalStore) ReadLexicalCandidates(ctx context.Context, in RecallEvidenceInput, c *ActiveSearchContract, n int) (*rc.LexicalCandidates, error) {
+	result, err := r.Store.ReadLexicalCandidates(ctx, in, c, n)
+	close(r.finished)
+	return result, err
+}
+func testScopedLexicalOverlap(t *testing.T) {
+	f := newRecallOntologyFixture(t)
+	ctx, cancel := context.WithTimeout(f.actor(0, "member"), 60*time.Second)
+	defer cancel()
+	contract, err := f.search.GetActiveSearchContract(ctx)
+	require.NoError(t, err)
+	strict := f.evidence(t, 1, "Where was Ada Lovelace born in 1815?", nil)
+	peer := f.evidence(t, 0, "Ada Lovelace lived in London in 1815.", nil)
+	f.evidence(t, 2, "Ada Lovelace worked on mathematics in 1843.", nil)
+	input := RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, SpaceKind: "team_shared", Query: "Where was Ada Lovelace born in 1815?", Limit: 10,
+		TextPlan: rc.TextPlan{Terms: []string{"ada", "lovelace", "1815"}, Pairs: []string{"ada lovelace"}, Phrases: []string{"ada lovelace"}, Required: []string{"1815"}}}
+	store := f.search.recall
+	foreign := createLedgerTeam(t, f.admin, f.rls, "lexical foreign")
+	owner := createLedgerProfile(t, f.admin, f.rls, foreign, "lexical foreign owner")
+	addExpansionDocument(t, t.Context(), f, foreign, owner, "", 0, "Foreign Ada Lovelace in 1815.")
+	for i, cred := range f.credentials[:2] {
+		space := domain.MemorySpaceAccess{ID: cred.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: cred.MemorySpaceGeneration}
+		actor, ok := requestctx.ActorFromContext(f.actor(i, "member"))
+		require.True(t, ok)
+		actor.AllowedSpaces = []domain.MemorySpaceAccess{space}
+		scoped := requestctx.WithActor(ctx, actor)
+		id := addExpansionDocument(t, scoped, f, f.team, f.owners[i], space.ID.String(), space.Generation, "Private Ada Lovelace in 1815.")
+		private := input
+		private.SpaceKind = "private"
+		private.SpaceID = space.ID.String()
+		hits, err := store.ReadLexicalCandidates(scoped, private, contract, 60)
+		require.NoError(t, err)
+		require.Zero(t, hits.Strict)
+		require.Len(t, hits.Hits, 1)
+		require.Equal(t, id, hits.Hits[0].SourceID)
+		private.PreparedText = hits
+		private.PreparedContract = contract
+		result, err := f.search.RecallEvidence(scoped, private)
+		require.NoError(t, err)
+		require.Len(t, result.Results, 1)
+		require.Equal(t, id, result.Results[0].EvidenceID)
+		other := f.actor(1-i, "member")
+		shared := input
+		shared.PreparedText = hits
+		shared.PreparedContract = contract
+		rejected, err := f.search.RecallEvidence(other, shared)
+		require.NoError(t, err)
+		require.Empty(t, rejected.Results)
+	}
+	testOverlapBranchErrors(t, ctx, f, contract)
+	early, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
+	require.NoError(t, err)
+	require.Equal(t, 1, early.Strict)
+	require.Len(t, early.Hits, 2)
+	require.Equal(t, strict.ID, early.Hits[0].SourceID)
+	require.Equal(t, peer.ID, early.Hits[1].SourceID)
+	serial, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	input.PreparedText = early
+	input.PreparedContract = contract
+	reused, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, serial, reused)
+	stale := *contract
+	stale.SearchIndexGenerationID = uuid.NewString()
+	input.PreparedContract = &stale
+	_, err = f.search.RecallEvidence(ctx, input)
+	require.ErrorIs(t, err, knowledge.ErrSearchContractMismatch)
+	input.PreparedContract = contract
+	provider := heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}
+	observer := observedLexicalStore{store, make(chan struct{})}
+	service := recall.NewRecallService(recall.RecallDependencies{Search: observer, Provider: provider})
+	db, err := f.app.DB()
+	require.NoError(t, err)
+	before := db.Stats().InUse
+	type outcome struct {
+		result *recall.RecallResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := service.Recall(ctx, recall.RecallRequest{Query: input.Query, Limit: 10})
+		done <- outcome{res, err}
+	}()
+	for _, ready := range []chan struct{}{provider.started, observer.finished} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.Equal(t, before, db.Stats().InUse)
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE search_documents SET document_version=document_version+1 WHERE team_id=?::uuid AND source_id=?::uuid`, f.team, strict.ID).Error
+	}))
+	revised, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	require.Len(t, revised.Results, 1)
+	require.Equal(t, peer.ID, revised.Results[0].EvidenceID)
+	_, err = f.knowledge.RetractEvidence(ctx, knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{peer.ID}, Reason: "withdraw during embedding", IdempotencyKey: uuid.NewString(), RequestHash: sha256Hex("withdraw during embedding")})
+	require.NoError(t, err)
+	close(provider.release)
+	got := <-done
+	require.NoError(t, got.err)
+	require.NotEmpty(t, got.result.Results)
+	for _, h := range got.result.Results {
+		require.NotEqual(t, peer.ID, h.EvidenceID)
+	}
+	after, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, after.Results)
+	fresh, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
+	require.NoError(t, err)
+	require.Len(t, fresh.Hits, 1)
+	input.PreparedText = fresh
+	delayed := heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}
+	second := observedLexicalStore{store, make(chan struct{})}
+	next := recall.NewRecallService(recall.RecallDependencies{Search: second, Provider: delayed})
+	go func() {
+		res, err := next.Recall(ctx, recall.RecallRequest{Query: input.Query, Limit: 10})
+		done <- outcome{res, err}
+	}()
+	for _, ready := range []chan struct{}{delayed.started, second.finished} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE memory_spaces SET generation=generation+1 WHERE team_id=?::uuid AND id=?::uuid`, f.team, f.space).Error
+	}))
+	close(delayed.release)
+	staleSpace := <-done
+	require.NoError(t, staleSpace.err)
+	require.Empty(t, staleSpace.result.Results)
+	expired, err := f.search.RecallEvidence(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, expired.Results)
+}
+
+type cancelledBranchStore struct {
+	*Store
+	kind string
+}
+
+func (r cancelledBranchStore) ReadLexicalCandidates(ctx context.Context, in RecallEvidenceInput, c *ActiveSearchContract, n int) (*rc.LexicalCandidates, error) {
+	if in.SpaceKind == r.kind {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		cancel()
+	}
+	return r.Store.ReadLexicalCandidates(ctx, in, c, n)
+}
+func testOverlapBranchErrors(t *testing.T, ctx context.Context, f *recallOntologyFixture, c *ActiveSearchContract) {
+	actor, ok := requestctx.ActorFromContext(ctx)
+	require.True(t, ok)
+	cred := f.credentials[0]
+	actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: cred.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: cred.MemorySpaceGeneration})
+	for _, kind := range []string{"private", "team_shared"} {
+		p := heldQuery{make(chan struct{}), make(chan struct{}), c.EmbeddingModel}
+		close(p.release)
+		service := recall.NewRecallService(recall.RecallDependencies{Search: cancelledBranchStore{f.search.recall, kind}, Provider: p})
+		result, err := service.Recall(requestctx.WithActor(ctx, actor), recall.RecallRequest{Query: "Ada Lovelace", Limit: 10})
+		if kind == "team_shared" {
+			require.ErrorIs(t, err, context.Canceled)
+			continue
+		}
+		require.NoError(t, err)
+		require.NotEmpty(t, result.Results)
+		for _, h := range result.Results {
+			require.Equal(t, "team_shared", h.SpaceKind)
+		}
+		require.NotEmpty(t, result.Degradations)
+		require.Equal(t, "space_branch_unavailable", result.Degradations[0].Code)
+	}
+}

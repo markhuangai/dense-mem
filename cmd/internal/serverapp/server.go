@@ -322,6 +322,7 @@ func RunActiveServer(
 		SessionAssessor:             assessorProvider,
 		SessionEnabled:              cfg.SessionIngestEnabled && cfg.GetAIVerifierAPIURL() != "" && cfg.GetAIVerifierAPIKey() != "" && cfg.IsEmbeddingConfigured(),
 		RememberModel:               sessionModels.remember,
+		RecallEvaluationProfile:     cfg.RecallEvaluationProfile,
 		RecallExpansionEnabled:      cfg.RecallExpansionEnabled,
 		RecallDisableQueryEmbedding: cfg.RecallDisableQueryEmbedding,
 		GeneratorTransport:          assessorProvider,

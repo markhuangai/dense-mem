@@ -293,7 +293,7 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
     const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const hosted of ["0", "1"]) for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", ...traceWithoutTelemetry]) {
+    for (const hosted of ["0", "1"]) for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
         generator, destination, "synchronous_write", "", "", "fixture-model", "1536",
@@ -315,7 +315,7 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
         assert.match(overlay, /TELEMETRY_ENABLED: "false"/);
       } else if (name === "ontology_organization") {
         assert.match(overlay, /LOG_LEVEL: ""/);
-      } else if (["python_client", "session_ingest", "synchronous_write"].includes(name)) {
+      } else if (["python_client", "session_ingest", "synchronous_write", "memory_space_isolation", "mcp_transport_cancellation"].includes(name)) {
         assert.match(overlay, /LOG_LEVEL: "debug"/);
       } else {
         assert.doesNotMatch(overlay, /LOG_LEVEL/);

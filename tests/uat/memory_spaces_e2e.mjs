@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { progressCall } from "./synchronous_write/cases/progress.mjs";
 import { spawnSync } from "node:child_process";
 import { reconstructDiagnosticBody } from "./topic_assessment_diagnostics.mjs";
 
@@ -123,6 +124,22 @@ if (scenario === "credential_memory_binding") {
   await verifyRecallMetadata(sharedWrite.apiKey, privateWrite.apiKey, privateRead.apiKey);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
 } else if (scenario === "memory_space_isolation") {
+  const needle = "Caldera Marigold";
+  const put = async (text, key, space) => {
+    const input = rememberInput(text, "", "", "", space);
+    input.evidence[0].force_insert = true;
+    return (await mcpSuccess("remember", input, key)).evidence[0].evidence_id;
+  };
+  const shared = await put(`${needle} was born in April.`, sharedWrite.apiKey, "team_shared");
+  const hidden = await put(`${needle} holds a private diary.`, privateWrite.apiKey, "private");
+  const find = async extra => (await mcpSuccess("recall_memory", { query: `Which month was ${needle} born?`, limit: 10, ...extra }, sharedRead.apiKey)).results.map(hit => hit.evidence_id);
+  const local = await observedRecall(sharedRead.apiKey, `Which month was ${needle} born?`, [privateWrite.apiKey, sharedWrite.apiKey]);
+  assert(local.receipt.results.some(item => item.evidence_id === shared), "multi-word progress read missed authorized Evidence");
+  assert(!JSON.stringify(local.records).includes(hidden), "private candidate leaked into local diagnostics");
+  const first = await find({});
+  assert(first.includes(shared) && !first.includes(hidden), "name recovery violated scope");
+  assert(JSON.stringify(first) === JSON.stringify(await find({})), "unstable local ordering");
+  assert(!(await find({ known_evidence_ids: [shared] })).includes(shared), "known name returned");
   const otherTeam = await createTeam("E2E isolated team");
   const other = await createCredential(otherTeam.id, "isolated key", { scopes: ["read", "write"] });
   created.push(other);
@@ -285,6 +302,26 @@ async function verifyEvidenceInventory(sharedSubmission) {
   console.log(JSON.stringify({ scenario, evidence_inventory_catalog: true, evidence_inventory_three_pages: true, evidence_inventory_unicode_trace: true, evidence_inventory_actor_isolation: true, evidence_inventory_fresh_authorization: true }));
 }
 
+async function observedRecall(key, query, secrets) {
+  const since = new Date().toISOString();
+  const call = await progressCall({ apiKey: key, name: "recall_memory", args: { query, limit: 10 }, token: '"scoped-recall"' });
+  for (const stage of ["Preparing query embedding", "Searching authorized Evidence", "Recording the Recall snapshot"]) {
+    assert(call.progress.some(frame => frame.params.message.startsWith(stage)), "missing Recall progress " + stage);
+  }
+  assert(!call.terminal.error && !call.terminal.result.isError, "progress Recall failed");
+  const receipt = call.terminal.result.structuredContent;
+  const logs = spawnSync("docker", [
+    "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+    "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
+  ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  assert(logs.status === 0, "Recall console log capture failed");
+  for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
+  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
+  assert(records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id), "missing correlated selection");
+  assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
+  return { receipt, records };
+}
+
 async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const bridge = "zirconograph";
   async function store(text, key, space) {
@@ -295,7 +332,7 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
     return receipt.evidence[0].evidence_id;
   }
   const passages = [
-    "The lighthouse ledger lists a zirconograph.",
+    "The Lighthouse Ledger lists a zirconograph under internationalization.",
     "A brass crate contains the zirconograph.",
     "A clerk sealed the zirconograph.",
     "The zirconograph manual has a torn page.",
@@ -305,6 +342,9 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const shared = [];
   for (const passage of passages) shared.push(await store(passage, sharedKey, "team_shared"));
   assert(new Set(shared).size === passages.length, "expansion fixture must exceed the five-seed cap");
+  for (let i = 0; i < 14; i++) await store(`Internationalization appears in unrelated archive ${i}.`, sharedKey, "team_shared");
+  const recovered = await observedRecall(sharedKey, "Which Lighthouse Ledger mentions the missing object?", [privateKey]);
+  assert(recovered.receipt.results.some(item => item.evidence_id === shared[0]), "missing multi-word seed");
   const privateID = await store("A private log describes the zirconograph.", privateKey, "private");
   const since = new Date().toISOString();
   const receipt = await mcpSuccess("recall_memory", { query: "lighthouse", limit: 10 }, sharedKey);
@@ -318,6 +358,8 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
     assert(!logs.stdout.includes(secret), "Recall console diagnostics exposed a credential");
   }
   const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  assert(records.some(row => row.msg === "recall_timing" && row.statements > 0 && row.elapsed_us > 0), "missing scoped SQL timings");
+  assert(records.some(row => row.msg === "recall_ranking" && row.strict > 0 && !row.overlap), "missing strict snapshot ranking");
   const selected = records.find((row) => row.msg === "recall_expansion_selected" && row.recall_id === receipt.recall_id);
   assert(selected?.correlation_id && selected.level === "DEBUG" && selected.method === "hybrid_rrf_one_hop", "Recall selection must carry the hybrid method and correlation");
   assert(JSON.stringify(selected.evidence_ids) === JSON.stringify(resultIDs), "Recall stdout must identify the exact final ranking");
@@ -331,6 +373,8 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const candidates = Array.from(captures.values(), (chunks) => reconstructDiagnosticBody(chunks.sort((left, right) => left.payload_chunk.index - right.payload_chunk.index)));
   const selection = candidates.find((item) => item.paths?.some((path) => path.Term === bridge && resultIDs.includes(path.EvidenceID)));
   assert(selection?.seed_ids.includes(shared[0]) && selection.seed_ids.length <= 5, "protected stdout must explain a returned bridge from the bounded seed set");
+  assert(selection.probes.some(probe => probe.Term === "internationalization" && probe.Reason === "high_fanout" && probe.Fanout === 9), "missing noise rejection");
+  assert(!selection.paths.some(path => path.Term === "internationalization"), "high-fanout noise admitted as a bridge");
   assert(selection.ranked_peers.some((item) => resultIDs.includes(item.SourceID)), "Recall stdout must show a ranked peer retained after hydration");
   assert(!resultIDs.includes(privateID) && !JSON.stringify(candidates).includes(privateID), "another credential's private Evidence appeared in Recall diagnostics");
   console.log(JSON.stringify({ scenario, recall_id: receipt.recall_id, correlation_id: selected.correlation_id, protected_expansion_diagnostics: true }));

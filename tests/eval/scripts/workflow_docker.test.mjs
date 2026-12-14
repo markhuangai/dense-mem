@@ -113,10 +113,11 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const fixtureEnv = () => ({ ...env, GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}-fixture-${randomUUID()}` });
   const preparedEnv = fixtureEnv();
   const runEnvs = Array.from({ length: 2 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
+  const teardownEnvs = [preparedEnv, ...runEnvs];
   let seed;
   t.after(async () => {
     const failures = [];
-    for (const ownedEnv of [preparedEnv, ...runEnvs]) {
+    for (const ownedEnv of teardownEnvs) {
       const scoring = ownedEnv !== preparedEnv;
       const { directory, stateFile } = location(ownedEnv, scoring);
       try {
@@ -139,6 +140,50 @@ test("hosted cutoff stops the owned server before capture and preserves verified
     fs.rmSync(fixture, { recursive: true });
   });
   seed = await prepareFixtureSeed(preparedEnv);
+  if (env.EVAL_PR_NUMBER) {
+    const job = { ...env, EVAL_PHASE: "retrieval", GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}01` };
+    const passes = ["b-live-1", "l-fixed-1", "default-fixed-1"].map(pass => ({ ...job, EVAL_RETRIEVAL_PASS: pass }));
+    teardownEnvs.push(...passes);
+    const first = location(passes[0], true);
+    const vectors = path.join(first.directory, "vectors.json");
+    try {
+      for (const [index, pass] of passes.entries()) {
+        const runtime = await setup(pass, seed);
+        const { directory, runID } = runtime.paths;
+        const result = path.join(directory, "public", "scores.json");
+        const load = file => JSON.parse(fs.readFileSync(file, "utf8"));
+        if (index === 1) {
+          const controller = new AbortController();
+          const pending = runBinary("run", runtime, pass, controller.signal);
+          const checkpoint = path.join(directory, "score-checkpoint", "verified-seed.json");
+          const reached = async () => {
+            while (!fs.existsSync(checkpoint)) await delay(10, undefined, { signal: controller.signal });
+          };
+          try {
+            await Promise.race([reached(), pending.then(() => assert.fail("pass completed before interruption"))]);
+          } finally { controller.abort(); }
+          await assert.rejects(pending);
+          if (!fs.existsSync(result)) {
+            const recovered = spawnSync(env.EVAL_RUNNER_BINARY, ["recover", runtime.paths.manifestFile], { env: pass });
+            assert.equal(recovered.status, 0);
+          }
+          assert.equal(load(result).complete, false);
+        } else {
+          await runBinary("run", runtime, pass);
+          const report = load(result);
+          assert.equal(report.complete, true);
+          assert.equal(report.searches.length, questionCount);
+          assert.equal(report.expected_answers, 0);
+          assert.equal(report.identity.run_id, runID);
+          assert.equal(fs.existsSync(vectors), true);
+        }
+        await cleanup(pass, { scoring: true });
+        assert.deepEqual(load(path.join(directory, "public", "cleanup.json")), { run_id: runID, complete: true });
+        assert.equal(exists("volume", runtime.state.volume), false);
+        assert.equal(load(path.join(first.directory, "public", "scores.json")).complete, true);
+      }
+    } finally { fs.rmSync(vectors, { force: true }); }
+  }
   const foreign = scope(t, true);
   const realDocker = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
   assert.ok(path.isAbsolute(realDocker));

@@ -109,7 +109,7 @@ try {
   await fixture("normal");
   const recalled = await rpc(userURL, "recall_memory", { query: `${prefix} Normal`, limit: 2 });
   assert(recalled.results.some((item) => item.evidence_id === stored.result.evidence[0].evidence_id));
-  await verifyReranking(userURL, "openai");
+  await verifyReranking(userURL, "openai", controlURL);
   await verifyTopicRouting(userURL, controlURL, "openai");
   await control(controlURL, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "false" }]);
   const saved = await control(controlURL);
@@ -168,7 +168,7 @@ try {
   assert.equal((await fixture()).exchanges.length, beforeBudget, "preflight rejects the request before Decision API dispatch");
   assert(oversized.receipt.evidence.every((item) => item.disposition === "not_stored"));
   await rpc(typesafeUser, "recall_memory", { query: `${prefix} TypeSafe`, limit: 2 });
-  await verifyReranking(typesafeUser, "typesafe");
+  await verifyReranking(typesafeUser, "typesafe", typesafeControl);
   await verifyTopicRouting(typesafeUser, typesafeControl, "typesafe");
   const exchanges = (await fixture()).exchanges;
   assert(exchanges.some((item) => item.vendor === "openai"));
@@ -368,7 +368,7 @@ async function verifyTopicRouting(base, adminBase, vendor) {
   }
 }
 
-async function verifyReranking(base, vendor) {
+async function verifyReranking(base, vendor, adminBase) {
   for (const frontier of ["evidence"]) {
     await fixture("normal");
     const args = { query: prefix, limit: 3 };
@@ -376,6 +376,18 @@ async function verifyReranking(base, vendor) {
     const field = "results";
     const id = "evidence_id";
     assert(original[field].length >= 2, `${vendor} ${frontier} needs distinguishable authorized candidates`);
+    const key = "DECISION_RECALL_RERANKING_ENABLED";
+    const ids = result => result.results.map(item => item.evidence_id);
+    const before = (await fixture()).exchanges.length;
+    await control(adminBase, [{ key, value: "false" }]);
+    try {
+      const local = await rpc(base, "recall_memory", args);
+      assert.deepEqual(ids(local), ids(original), "equal scores must preserve local ties");
+      assert(!(await fixture()).exchanges.slice(before).some(item => item.types.includes("score")));
+      assert(!local.degradations?.some(item => item.code === "decision_reranking_unavailable"));
+    } finally {
+      await control(adminBase, [{ key, value: "true" }]);
+    }
     const preferred = original[field].at(-1)[id];
     assert.notEqual(preferred, original[field][0][id]);
     const start = (await fixture()).exchanges.length;
@@ -385,6 +397,26 @@ async function verifyReranking(base, vendor) {
     if (frontier === "evidence") assert.equal(ranked.results.length, 1);
     const scoring = (await fixture()).exchanges.slice(start);
     assert(scoring.some((item) => item.vendor === vendor && item.names.some((name) => name.startsWith("evidence_")) && item.types.includes("score")), `${vendor} ${frontier} must reach the score endpoint`);
+    await fixture("malformed");
+    const malformed = await rpc(base, "recall_memory", args);
+    assert.deepEqual(ids(malformed), ids(original));
+    assert(malformed.degradations.some(item => item.code === "decision_reranking_unavailable"));
+    const controller = new AbortController();
+    const offset = (await fixture("hold-score")).exchanges.length;
+    const pending = callTool(base, apiKey, "recall_memory", args, { signal: controller.signal });
+    pending.catch(() => {});
+    const held = async () => (await fixture()).exchanges.slice(offset).find(item => item.mode === "hold-score" && item.vendor === vendor);
+    try {
+      await until(async () => (await held())?.held, 8000);
+      controller.abort();
+      await assert.rejects(pending);
+      await until(async () => (await held())?.held === false, 5000);
+      assert(!(await held()).expired);
+    } finally {
+      controller.abort();
+      await fixture("normal");
+    }
+    assert.deepEqual(ids(await rpc(base, "recall_memory", args)), ids(original));
     await fixture("429");
     const degraded = await rpc(base, "recall_memory", args);
     assert.deepEqual(degraded[field].map((item) => item[id]), original[field].map((item) => item[id]), `${vendor} ${frontier} failure must retain original ranking`);

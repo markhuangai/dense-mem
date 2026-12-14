@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
+import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, aggregateRetrieval, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { evaluationSummary } from "./report.mjs";
 
@@ -85,7 +85,9 @@ export function location(env, scoring = false) {
   const seedBuildID = env.EVAL_LOCAL_SEED_ID;
   if (seedBuildID && (env.GITHUB_ACTIONS === "true" || !/^local-[a-f0-9]{32}$/.test(seedBuildID) || !path.isAbsolute(env.EVAL_LOCAL_SEED_ROOT || ""))) throw new Error("Invalid local seed runtime identity");
   const condition = scoring ? "off" : "";
-  const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}`;
+  const pass = env.EVAL_RETRIEVAL_PASS || "";
+  if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
+  const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}`;
   const directory = path.join(seedBuildID ? env.EVAL_LOCAL_SEED_ROOT : env.RUNNER_TEMP, `dense-mem-eval-${runID}`);
   return { dataset, condition, runID, directory, seedBuildID, stateFile: path.join(directory, "runtime.json"), manifestFile: path.join(directory, "manifest.json"),
     checkpointFile: path.join(directory, "import-checkpoint.json") };
@@ -154,6 +156,9 @@ export async function setup(env, options = {}) {
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
   const fixture = env.EVAL_MODE === "fixtures";
+  const pass = env.EVAL_RETRIEVAL_PASS;
+  const fixed = pass?.includes("-fixed-");
+  const profile = pass?.split("-")[0];
   const preparing = operation === "prepare" || operation === "bootstrap";
   const { signal, intakeProof = false, skipAISecurityReview = false, resumable = false } = options;
   const seedImage = options.seedImage ?? env.EVAL_SEED_IMAGE ?? "";
@@ -193,17 +198,24 @@ export async function setup(env, options = {}) {
   const deadline = new Date(Number(env.EVAL_MODEL_DEADLINE_EPOCH) * 1000);
   if (!Number.isFinite(deadline.getTime()) || deadline <= new Date() || deadline > Date.now() + 330 * 60_000) throw new Error("Runner model deadline is invalid");
   const manifest = { version: 1, run_id: paths.runID, workflow_run_id: paths.seedBuildID ? "" : env.GITHUB_RUN_ID, seed_build_id: paths.seedBuildID, source_revision: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, registry_sha256: sha256(registryBytes), dataset: paths.dataset, mode: env.EVAL_MODE, operation, model: configured.model, embedding_model: "text-embedding-3-small", embedding_dimensions: 1536, context_window_tokens: configured.context, import_workers: configured.importWorkers, base_release: env.EVAL_BASE_RELEASE || (fixture ? "v0.0.0" : ""), seed_image: seedImage, seed_dir: seedDir, model_deadline: deadline.toISOString(), data_dir: dataDir, output_dir: outputDir, timings_ms: {}, intake_proof: intakeProof, skip_ai_security_review: skipAISecurityReview };
+  if (!paths.seedBuildID) {
+    manifest.pr_number = env.EVAL_PR_NUMBER || "";
+    if (operation === "run") {
+      manifest.evaluation_phase = env.EVAL_PHASE || "answers";
+      if (pass) manifest.retrieval_pass = pass;
+    }
+  }
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
   save(paths.manifestFile, manifest);
   const prefix = `densemem-eval-${paths.runID}`;
-  const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture ? [`${prefix}-provider`] : [])], environment: {} };
+  const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
   const password = fixture ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
   const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
   for (const value of [password, apiKey, controlToken]) mask(value, env);
-  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
+  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
   for (const key of ["DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY"]) mask(state.environment[key], env);
   save(paths.stateFile, state);
   let seed;
@@ -234,7 +246,16 @@ export async function setup(env, options = {}) {
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
   if (operation !== "bootstrap") {
     if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
-    else await downloadSources(registry, dataset, dataDir, signal);
+    else {
+      if (pass && pass !== "b-live-1") {
+        const original = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
+        fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+        for (const source of [dataset.corpus, dataset.questions]) {
+          fs.linkSync(path.join(original.directory, "data", source.path), path.join(dataDir, source.path));
+        }
+      }
+      await downloadSources(registry, dataset, dataDir, signal);
+    }
     save(paths.manifestFile, manifest);
     const validation = spawnSync(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { stdio: "inherit", env: privateEnvironment(state, env) });
     if (validation.status !== 0) throw new Error("Source validation failed before runtime allocation");
@@ -256,13 +277,34 @@ export async function setup(env, options = {}) {
   }
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
   let serverVerifier = configured.verifier; let serverEmbedding = configured.embedding;
-  if (fixture) {
-    docker(["run", "--detach", "--name", `${prefix}-provider`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--network-alias", "fixture-provider", "--publish", "127.0.0.1::8787", "--mount", `type=bind,source=${env.GITHUB_WORKSPACE},target=/workspace,readonly`, "--workdir", "/workspace", "node:24-bookworm-slim", "node", "tests/eval/scripts/fixture-provider.mjs"]);
+  if (fixture || fixed) {
+    const mount = [];
+    if (fixed) {
+      const source = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
+      const file = path.join(source.directory, "vectors.json");
+      const frozen = read(file);
+      if (frozen.run_id !== source.runID || frozen.source !== manifest.source_revision || frozen.registry !== manifest.registry_sha256 ||
+          frozen.seed !== seedImage || frozen.model !== manifest.embedding_model || frozen.dimensions !== manifest.embedding_dimensions) throw new Error("Frozen vector identity mismatch");
+      const inputs = read(path.join(dataDir, dataset.questions.path));
+      if (inputs.length !== dataset.questions.rows || inputs.some(row => {
+        const vector = frozen.vectors?.[sha256(Buffer.from(row.question.trim()))];
+        return !Array.isArray(vector) || vector.length !== frozen.dimensions || !vector.every(Number.isFinite) || !vector.some(x => x !== 0);
+      })) throw new Error("Missing or invalid fixed query embedding");
+      mount.push("--env", "FIXED_VECTORS=1", "--mount", `type=bind,source=${file},target=/vectors.json,readonly`);
+    }
+    docker(["run", "--detach", "--name", `${prefix}-provider`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--network-alias", "fixture-provider", "--publish", "127.0.0.1::8787", "--mount", `type=bind,source=${env.GITHUB_WORKSPACE},target=/workspace,readonly`, ...mount, "--workdir", "/workspace", "node:24-bookworm-slim", "node", "tests/eval/scripts/fixture-provider.mjs"]);
     serverVerifier = serverEmbedding = "http://fixture-provider:8787/v1";
     configured.verifier = configured.embedding = `http://127.0.0.1:${port(`${prefix}-provider`, 8787)}/v1`;
   }
   const serverEnv = serverEnvironment({ ...configured, verifier: serverVerifier, embedding: serverEmbedding }, state.environment);
   const admissionMount = [];
+  if (profile && profile !== "default") {
+    const binding = path.join(paths.directory, "profile.json");
+    fs.writeFileSync(binding, JSON.stringify({ run_id: paths.runID, profile }), { flag: "wx", mode: 0o444 });
+    admissionMount.push("--mount", `type=bind,source=${binding},target=/run/dense-mem-recall.json,readonly`);
+    serverEnv.DENSE_MEM_EVAL_RECALL_RUN = paths.runID;
+    serverEnv.RECALL_EXPANSION_ENABLED = String(["legacy", "e", "le", "ler"].includes(profile));
+  }
   if (skipAISecurityReview) {
     serverEnv.DANGEROUSLY_SKIP_AI_SECURITY_CHECK = "true";
     admissionMount.push("--mount", "type=bind,source=" + path.join(paths.directory, "seed-admission.json") + ",target=/run/dense-mem-seed-admission.json,readonly");
@@ -343,7 +385,7 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
     if (owned.some((name) => kind !== "volume" || !retainVolume || name !== state.volume)) throw new Error("Owned storage or network cleanup is incomplete");
   }
   for (const file of ["server.env", "postgres.env"]) { const target = path.join(paths.directory, file); if (fs.existsSync(target)) fs.unlinkSync(target); }
-  if (paths.condition && fs.existsSync(path.join(paths.directory, "public", "scores.json"))) {
+  if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
     save(path.join(paths.directory, "public", "cleanup.json"), { run_id: paths.runID, complete: true });
   }
   delete state.environment; save(paths.stateFile, state);
@@ -377,6 +419,10 @@ export async function main(mode, env = process.env, signal) {
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
+  const phase = env.EVAL_PHASE || "answers";
+  if (!["answers", "retrieval", "previous_prompt"].includes(phase) ||
+      (phase !== "answers" && (!live || !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER || "")))) throw new Error("Invalid PR evaluation phase");
+  if (phase === "retrieval" && ["run", "diagnostics", "recover", "cleanup"].includes(mode)) return retrievalCampaign(mode, env, signal);
   const registryPath = live ? "tests/eval/datasets.json" : "tests/eval/fixtures/datasets.json";
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   if (mode === "matrix") {
@@ -468,11 +514,23 @@ export async function main(mode, env = process.env, signal) {
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    const report = { ...aggregate({ ...registry, datasets }, reports, {
+    if (phase === "retrieval") {
+      const comparison = aggregateRetrieval(datasets, reports, { runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
+        registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers, pins: JSON.parse(env.EVAL_PINNED_SEEDS) });
+      fs.mkdirSync(path.join(root, "aggregate"), { recursive: true });
+      save(path.join(root, "aggregate/comparison.json"), comparison);
+      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, ["### Initial Recall", "", "|Dataset|Pass|Complete|R@5|R@10|All@10|p50 ms|p95 ms|p99 ms|",
+        "|---|---|---|---|---|---|---|---|---|", ...comparison.passes.map(p => [p.dataset, p.pass, p.complete, p.summary?.recall_at_5,
+          p.summary?.recall_at_10, p.summary?.all_support_at_10, p.summary?.p50_ms, p.summary?.p95_ms, p.summary?.p99_ms]
+          .map(v => typeof v === "number" ? v.toFixed(4) : v ?? "unavailable").join("|")), ""].join("\n"));
+      if (!comparison.complete) process.exitCode = 1;
+      return;
+    }
+    const report = { ...aggregate({ ...registry, datasets }, reports, { phase, pr: env.EVAL_PR_NUMBER,
       runID: env.GITHUB_RUN_ID, source, image,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS) : undefined,
-    }), full_public_campaign: live && datasets.length === registry.datasets.length };
+    }), full_public_campaign: live && phase === "answers" && datasets.length === registry.datasets.length };
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
     const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
     const markdown = evaluationSummary(report, { heading, source, image, workers });
@@ -494,6 +552,57 @@ export async function main(mode, env = process.env, signal) {
   const { seedImage, apiKey } = await prepareFixtureSeed(env, signal);
   const runtime = await setup(env, { seedImage, apiKey, signal });
   return runBinary("run", runtime, env, signal);
+}
+
+async function finishPass(mode, env) {
+  const paths = location(env, true);
+  if (!fs.existsSync(paths.stateFile)) return;
+  if (mode === "diagnostics") return fs.existsSync(path.join(paths.directory, "public", "cleanup.json")) ? undefined : diagnostics(env, { scoring: true });
+  const output = path.join(paths.directory, "public");
+  if (mode === "recover") {
+    if (fs.existsSync(path.join(paths.directory, "score-checkpoint/verified-seed.json")) && !fs.existsSync(path.join(output, "scores.json"))) {
+      await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
+    }
+    return;
+  }
+  if (!fs.existsSync(path.join(output, "cleanup.json"))) await cleanup(env, { scoring: true });
+  const root = location({ ...env, EVAL_RETRIEVAL_PASS: "" }, true);
+  const destination = path.join(root.directory, "public", env.EVAL_RETRIEVAL_PASS);
+  fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+  for (const name of ["scores.json", "cleanup.json"]) {
+    if (fs.existsSync(path.join(output, name))) save(path.join(destination, name), read(path.join(output, name)));
+  }
+}
+
+async function retrievalCampaign(mode, env, signal) {
+  const base = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
+  const vectorFile = path.join(base.directory, "vectors.json");
+  const errors = [];
+  try {
+    for (const pass of retrievalPasses) {
+      const job = { ...env, EVAL_RETRIEVAL_PASS: pass };
+      if (mode !== "run") {
+        try { await finishPass(mode, job); } catch (error) { errors.push(error); }
+        continue;
+      }
+      signal?.throwIfAborted();
+      try {
+        const runtime = await setup(job, { signal });
+        await runBinary("run", runtime, job, signal);
+      } catch (error) {
+        errors.push(error);
+        for (const stage of ["diagnostics", "recover"]) {
+          try { await finishPass(stage, job); } catch (cause) { errors.push(cause); }
+        }
+      } finally {
+        await finishPass("cleanup", job);
+      }
+      if (errors.length) break;
+    }
+    if (errors.length) throw new AggregateError(errors, "Retrieval pass or preservation failed");
+  } finally {
+    if (mode === "cleanup" || mode === "run") fs.rmSync(vectorFile, { force: true });
+  }
 }
 
 export async function prepareFixtureSeed(env, signal) {

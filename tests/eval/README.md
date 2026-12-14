@@ -133,6 +133,24 @@ connections. Each Dense-Mem runtime generates its own control token.
 
 ## Run an evaluation
 
+For a PR comparison, require clean reviews, passing CI and full production-image E2E for the same head.
+Run fixtures first. On the validated own-PR branch use `production-image-e2e.yml` in live mode with
+`evaluation_phase` set to `retrieval`, then `previous_prompt`, then `answers`. Keep the seed version,
+three packs, model settings and six workers fixed. Each dispatch must be a fresh Actions run.
+
+Retrieval measures initial Recall only. B is the strict serial control, L adds lexical recovery,
+overlap schedules L concurrently, and default runs without a profile. E uses selective expansion
+and legacy uses length-first expansion. LE combines lexical and expansion, and LER adds refinement.
+Each dataset job runs twelve live passes and two fixed-vector passes for each of eight profiles.
+The private replay file comes from the first B pass and is removed on exit. Only live calls support
+latency and provider usage comparisons. Check each pass for missing searches, degradation, replay
+order differences, capture failure and owned cleanup before interpreting gains.
+
+The two answer phases share retrieval settings. Compare per-question initial digests across runs
+before attributing changes to prompt wording. Report both policies and retain failed and missing
+answers in the denominator. If a digest, seed or image differs, withhold the matched comparison.
+Use protected CI logs to diagnose the first failed stage. Never publish captures or vectors.
+
 Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
 Dense-Mem image tag such as `test-777` (resolved to
 `ghcr.io/markhuangai/dense-mem-preview:test-777`) or a release/prerelease tag

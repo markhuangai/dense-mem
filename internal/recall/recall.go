@@ -34,6 +34,7 @@ type TopicMaintenanceConfigProvider interface {
 	TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error)
 }
 type RecallDependencies struct {
+	EvaluationProfile      recallcontract.EvaluationProfile
 	ExpansionEnabled       bool
 	DisableQueryEmbedding  bool
 	Decisions              modelprovider.DecisionProvider
@@ -46,6 +47,7 @@ type RecallDependencies struct {
 	Metrics                observability.DiscoverabilityMetrics
 }
 type recallService struct {
+	profile                recallcontract.EvaluationProfile
 	expansionEnabled       bool
 	disableQueryEmbedding  bool
 	decisions              modelprovider.DecisionProvider
@@ -64,7 +66,7 @@ func NewRecallService(deps RecallDependencies) RecallService {
 	if metrics == nil {
 		metrics = observability.NoopDiscoverabilityMetrics()
 	}
-	return &recallService{expansionEnabled: deps.ExpansionEnabled, disableQueryEmbedding: deps.DisableQueryEmbedding, decisions: deps.Decisions, decisionSettings: deps.DecisionSettings, logger: deps.Logger, diagnosticProtector: deps.DiagnosticProtector, search: deps.Search,
+	return &recallService{profile: deps.EvaluationProfile, expansionEnabled: deps.ExpansionEnabled, disableQueryEmbedding: deps.DisableQueryEmbedding, decisions: deps.Decisions, decisionSettings: deps.DecisionSettings, logger: deps.Logger, diagnosticProtector: deps.DiagnosticProtector, search: deps.Search,
 		retrieval: &Retrieval{repository: deps.Search, decisions: deps.Decisions, logger: deps.Logger, protector: deps.DiagnosticProtector}, provider: deps.Provider, topicMaintenanceConfig: deps.TopicMaintenanceConfig, metrics: metrics}
 }
 
@@ -75,6 +77,8 @@ type recallExecutionRequest struct {
 	recallEmbedding            []float32
 	recallEmbeddingDegradation *RecallDegradationResult
 	recallEmbeddingReady       bool
+	prepared                   map[string]preparedBranch
+	textPlan                   recallcontract.TextPlan
 	organizationReady          bool
 	organizationEnabled        bool
 	organizationConfigDegraded bool
@@ -95,6 +99,15 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 	}
 	req = normalizeRecallRequest(req)
 	ctx = observability.WithReadPerformance(ctx, s.metrics)
+	if s.logger != nil {
+		var timings *observability.ReadTimings
+		ctx, timings = observability.WithReadTimings(ctx)
+		start := time.Now()
+		defer func() {
+			s.logTopics(ctx, slog.LevelDebug, "recall_timing", []observability.LogAttr{{Key: "stages_us", Value: timings.Durations()},
+				observability.Int("statements", timings.Statements()), observability.Int("elapsed_us", int(time.Since(start).Microseconds()))})
+		}()
+	}
 	actor, ok := requestctx.ActorFromContext(ctx)
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
@@ -124,6 +137,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 			})
 		}
 		reconcileDecisionSelections(ctx, s.logger, result)
+		s.logTopics(ctx, slog.LevelDebug, "recall_selected", []observability.LogAttr{observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod), {Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)}, observability.Int("degradations", len(result.Degradations))})
 		if s.expansionEnabled && req.Query != "" {
 			s.logTopics(ctx, slog.LevelDebug, "recall_expansion_selected", []observability.LogAttr{
 				observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod),
@@ -152,6 +166,17 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 			}
 			req.organizationEnabled = configErr == nil && config.Enabled
 			req.organizationConfigDegraded = configErr != nil
+		}
+	}
+	if _, selected := recallBranchFromContext(ctx); !selected {
+		if s.profile.Relax() {
+			req.textPlan = planText(req.Query)
+		}
+		if reader, ok := s.search.(recallcontract.LexicalRepository); ok && s.canOverlap(req) {
+			ctx = requestctx.WithSynchronizedProgress(ctx)
+			if err := s.prepareRecall(ctx, actor, &req, reader); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, branchSelected := recallBranchFromContext(ctx); !branchSelected && len(actor.AllowedSpaces) > 1 {
@@ -203,7 +228,13 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 			degradations = append(degradations, *vectorDegradation)
 		}
 	}
+	early := req.prepared[branchID(branch)]
+	if early.err != nil {
+		return nil, early.err
+	}
 	recalled, err := s.retrieval.RecallEvidence(ctx, recallcontract.RecallEvidenceInput{
+		TextPlan: req.textPlan, PreparedText: early.text, PreparedContract: req.recallContract,
+		SkipRefinement: !s.profile.Refine(), LengthFirst: s.profile == "legacy",
 		OrganizationEnabled: req.organizationEnabled && teamSharedBranch,
 		ExpansionEnabled:    s.expansionEnabled && req.Query != "",
 		TopicIDs:            req.TopicIDs,
@@ -239,6 +270,28 @@ func (s *recallService) queryEmbedding(
 	contract *searchcontract.ActiveSearchContract,
 	query string,
 ) ([]float32, *RecallDegradationResult) {
+	started := time.Now()
+	var queued time.Time
+	var wait time.Duration
+	if s.logger != nil {
+		parent := ctx
+		ctx = requestctx.WithProgressObserver(ctx, func(_ context.Context, u requestctx.ProgressUpdate) {
+			if u.Stage == "provider_wait" && queued.IsZero() {
+				queued = time.Now()
+			}
+			if u.Stage == "provider_request" && !queued.IsZero() {
+				wait += time.Since(queued)
+				queued = time.Time{}
+			}
+			requestctx.ReportProgress(parent, u)
+		})
+		defer func() {
+			if !queued.IsZero() {
+				wait += time.Since(queued)
+			}
+			s.logTopics(ctx, slog.LevelDebug, "recall_embedding_time", []observability.LogAttr{observability.Int("elapsed_us", int(time.Since(started).Microseconds())), observability.Int("queue_us", int(wait.Microseconds())), {Key: "cancelled", Value: ctx.Err() != nil}})
+		}()
+	}
 	ctx = requestctx.WithProgressOperation(ctx, "recall_embedding")
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_embedding"})
 	if s.provider == nil || !s.provider.IsAvailable() {

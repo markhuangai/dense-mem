@@ -35,6 +35,7 @@ type applicationCompositionDependencies struct {
 	DecisionSettings            modelprovider.DecisionSettings
 	SessionAssessor             assessor.Provider
 	SessionEnabled              bool
+	RecallEvaluationProfile     recallcontract.EvaluationProfile
 	RecallExpansionEnabled      bool
 	RecallDisableQueryEmbedding bool
 	RememberModel               string
@@ -84,6 +85,7 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 	recallService := buildRecallApplication(recallApplicationDependencies{
 		DiagnosticProtector:    deps.DiagnosticProtector,
 		Search:                 deps.RecallSearch,
+		EvaluationProfile:      deps.RecallEvaluationProfile,
 		ExpansionEnabled:       deps.RecallExpansionEnabled,
 		DisableQueryEmbedding:  deps.RecallDisableQueryEmbedding,
 		Provider:               deps.RetryEmbeddingProvider,
