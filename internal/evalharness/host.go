@@ -44,6 +44,10 @@ func memoryCall(ctx context.Context, client *HTTPClient, tool string, arguments 
 }
 
 func RunHost(ctx context.Context, client *HTTPClient, transport modelprovider.StructuredTransport, manifest Manifest, question HostQuestion, initial MemoryCall, policy, condition string) (result HostResult) {
+	return runHost(ctx, client, transport, manifest, question, initial, policy, condition, nil)
+}
+
+func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.StructuredTransport, manifest Manifest, question HostQuestion, initial MemoryCall, policy, condition string, slot *answerSlot) (result HostResult) {
 	started := time.Now()
 	result = HostResult{Policy: policy, Citations: []Citation{}, Calls: []MemoryCall{}, Attempts: []ProviderAttempt{}}
 	defer func() { result.ElapsedMS = float64(time.Since(started)) / float64(time.Millisecond) }()
@@ -72,7 +76,7 @@ func RunHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		return result
 	}
 	messages := []modelprovider.Message{{Role: "system", Content: answerInstruction(manifest)}}
-	exchange := answerExchange{client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
+	exchange := answerExchange{slot: slot, client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
 	for {
 		body, err := json.Marshal(map[string]any{"question": question.Query, "policy": policy, "memory_calls": result.Calls, "remaining_memory_calls": 8 - len(result.Calls)})
 		if err != nil {

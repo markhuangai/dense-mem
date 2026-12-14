@@ -266,13 +266,22 @@ Answer turns can retry two confirmed transport failures across response
 regeneration. Connection interruptions and HTTP 429, 502, 503, 504 and 524 use
 one- and two-second backoffs. On 429, new answer dispatches for that dataset wait
 through the longer of the backoff and a valid `Retry-After`. The model deadline
-bounds every wait. Each attempt and any unavailable usage remain visible.
+bounds every wait. A 524 delays only the affected turn. A single valid
+`Retry-After` (seconds or HTTP date) takes precedence over a complete Cloudflare
+524 JSON body with `retryable: true` and integer `retry_after` seconds.
+The longer of the hint and backoff applies. While waiting, the question
+keeps its conversation and frees a worker slot. At most twice the worker
+count can have questions in progress. Each attempt and any unavailable usage remain visible.
 
 Use `gh run view <run> --job <job> --log` to collect the credential-protected
 DEBUG console records for a dataset job. Reassemble chunks by run and sequence
 and check the SHA-256. Match requests, responses and explicit no-response
 records by exchange ID, and join attempt usage and retries by operation and
-attempt. Both policy observations reference the same `initial_recall` record
+attempt. For client-observed latency, compare `headers_ms`, `body_ms` and
+`http_ms` on wire events. These cannot distinguish queue time from inference.
+Check `answer_transport_retry` for hint source, rejected headers, budget,
+due time and reason. Compare its planned wait with `answer_retry_wait`
+for actual time through readmission or cancellation. Both policy observations reference the same `initial_recall` record
 by question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
