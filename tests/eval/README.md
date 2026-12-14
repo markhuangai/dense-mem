@@ -277,6 +277,9 @@ unavailable billing remains unavailable rather than an inferred monetary cost.
 
 Model work stops after 330 minutes per dataset. Hosted jobs end after
 360 minutes. The runner stops the owned server before collecting terminal logs.
+A direct interrupt before cutoff makes the runner stop its owned server immediately,
+skip the maintenance drain and confirm exit before protected capture. At the
+model deadline the workflow initiates the stop.
 The preservation window allows up to two minutes for shutdown and up to twenty
 minutes for capture. A verified pre-cutoff result can finish capture during
 that window. Interrupted model work or incomplete capture fails the dataset.

@@ -96,6 +96,14 @@ test("production image reference validation accepts production and preview repos
   assert.equal(isPreviewTag("test-42"), true);
   assert.equal(isPreviewTag("test-0"), false);
   assert.equal(isPreviewTag("v2.8.1"), false);
+  for (const suffix of ["", `@${digest}`]) {
+    for (const [repository, prefix] of [["dense-mem", "v"], ["dense-mem-preview", "test-"]]) {
+      const image = `ghcr.io/markhuangai/${repository}:${prefix.padEnd(128, "1")}`;
+      assert.equal(validateProductionImageReference(image + suffix, "markhuangai/dense-mem").valid, true);
+      assert.deepEqual(validateProductionImageReference(image + "1" + suffix, "markhuangai/dense-mem"),
+        { valid: false, reason: "the image tag is invalid" });
+    }
+  }
   assert.deepEqual(
     validateProductionImageReference("ghcr.io/markhuangai/dense-mem:v2.8.1", "markhuangai/dense-mem"),
     {
@@ -888,10 +896,17 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
 
   const notFound = () => Object.assign(new Error("Not Found"), { status: 404 });
 
-  const createGithubMock = () => ({
+  const cutover = "71ff70d3c6c9f60d86250e7c1968d4066b9564f7";
+  const createGithubMock = (ancestry) => ({
     rest: {
       repos: {
         compareCommitsWithBasehead: async ({ basehead }) => {
+          if (basehead === `main...${cutover}`) return { data: { status: "behind" } };
+          if (basehead.startsWith(`${cutover}...`)) {
+            if (ancestry === "unavailable") throw notFound();
+            if (basehead === `${cutover}...${cutover}`) return { data: { status: "identical" } };
+            return { data: { status: ancestry } };
+          }
           if (basehead === `main...${mainSha}`) return { data: { status: "identical" } };
           if (basehead === `main...${ancestorSha}`) return { data: { status: "behind" } };
           if (basehead === `main...${branchSha}`) return { data: { status: "ahead" } };
@@ -943,6 +958,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
     dispatchRef = "refs/heads/main",
     requested = "",
     sha = mainSha,
+    ancestry = "ahead",
   } = {}) => {
     const outputs = {};
     const errors = [];
@@ -955,7 +971,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
       info: (msg) => { infos.push(msg); },
     };
     await runAuthorize(
-      createGithubMock(),
+      createGithubMock(ancestry),
       { eventName, workflow: workflowName, actor, sha, repo: { owner: "markhuangai", repo: "dense-mem" } },
       core,
       {
@@ -993,6 +1009,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
   }
 
   for (const [label, params, expectedSha] of [
+    ["cutover itself is eligible", { requested: cutover }, cutover],
     ["default empty dispatch resolves main SHA", { requested: "" }, mainSha],
     ["short branch resolves exact commit", { requested: "feat/migration" }, branchSha],
     ["full refs/heads/ branch resolves exact commit", { requested: "refs/heads/feat/migration" }, branchSha],
@@ -1006,6 +1023,13 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
     assert.equal(res.failed, null, `${label} must succeed: ${res.failed}`);
     assert.equal(res.outputs.revision, expectedSha, `${label} resolved SHA`);
     assert.match(res.infos[0] ?? "", /result=authorized/, `${label} must log structured authorization`);
+    if (expectedSha === cutover) continue;
+    for (const ancestry of ["behind", "diverged", null, "unavailable"]) {
+      const rejected = await invoke({ ...params, ancestry });
+      assert.equal(rejected.outputs.revision, undefined, label);
+      assert.match(rejected.failed, /ephemeral rehearsal/, label);
+      assert.ok(rejected.failed.includes(expectedSha) && rejected.failed.includes(cutover), label);
+    }
   }
 });
 

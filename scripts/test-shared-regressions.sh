@@ -17,6 +17,7 @@ node --test \
   tests/uat/fork_e2e_workspace.test.mjs \
   tests/uat/github_cleanup_api.test.mjs \
   tests/uat/go_vulnerability_scan_policy.test.mjs \
+  tests/uat/mcp_heartbeat.test.mjs \
   tests/uat/image_release_policy.test.mjs \
   tests/uat/npm_vulnerability_scan_policy.test.mjs \
   tests/uat/oci_registry_client.test.mjs \

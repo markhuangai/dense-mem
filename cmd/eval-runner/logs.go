@@ -43,7 +43,11 @@ func stopRuntime(ctx context.Context, runID string, cutoff bool) error {
 	}
 	if !cutoff {
 		if err := exec.CommandContext(ctx, "docker", "container", "stop", "--signal=SIGTERM", "--timeout=60", id).Run(); err != nil {
-			return errors.New("owned evaluation server stop failed")
+			// The workflow can finish stopping this same container on a simultaneous parent signal.
+			current, active, inspectErr := ownedRuntimeContainer(ctx, runID)
+			if inspectErr != nil || current != id || active {
+				return errors.Join(errors.New("owned evaluation server stop failed"), inspectErr)
+			}
 		}
 	}
 	// The workflow owns the immediate stop at cutoff. Wait for the same container's terminal state.

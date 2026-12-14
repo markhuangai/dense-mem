@@ -95,3 +95,21 @@ func (s *SSOService) traceEntitlementStep(ctx context.Context, provider domain.S
 		logger.TraceContext(ctx, "sso_entitlement_step", append(ssoProviderLogAttrs(&provider), ssoHashLogAttr("subject", subject), observability.String("step", step))...)
 	}
 }
+
+func (s *SSOService) logSessionReplacement(ctx context.Context, attempt sessionReconciliation, started time.Time, reason, action string) {
+	logger, ok := s.logger.(observability.ContextLogProvider)
+	if !ok {
+		return
+	}
+	attrs := append(ssoSessionLogAttrs(&attempt.selected), attempt.details...)
+	attrs = append(attrs, observability.Int("attempt", attempt.number), observability.Int("pass", attempt.pass), ssoUUIDLogAttr("target_team_id", attempt.target), observability.String("reason_code", reason), observability.String("next_action", action), observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())))
+	const event = "sso_session_reconciliation"
+	switch reason {
+	case "revalidated":
+		logger.InfoContext(ctx, event, attrs...)
+	case "superseded", "denied", "selection_changed", "cancelled":
+		logger.WarnContext(ctx, event, attrs...)
+	default:
+		logger.ErrorContext(ctx, event, nil, attrs...)
+	}
+}
