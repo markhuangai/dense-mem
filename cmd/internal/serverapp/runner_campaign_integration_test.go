@@ -5,10 +5,16 @@ package serverapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +39,7 @@ func (f runnerAnswerTransport) Complete(ctx context.Context, request modelprovid
 }
 
 func TestRunnerCampaignConditionsAndCapture(t *testing.T) {
-	for _, scenario := range []string{"verified", "active ontology at restore", "ontology changed during scoring", "terminal capture failed"} {
+	for _, scenario := range []string{"verified", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed"} {
 		t.Run(scenario, func(t *testing.T) { testRunnerOffCampaign(t, scenario) })
 	}
 }
@@ -58,7 +64,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	questions := []evalharness.Question{{ID: "question-one", Query: "Where does Project Alpha store durable memory?", Answers: []string{"PostgreSQL", "private-gold-answer-canary"}, GoldSources: []string{"source-one"}}}
 	var calls atomic.Int32
 	var initialPackets [2]evalharness.MemoryCall
-	transport := runnerAnswerTransport(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+	var transport modelprovider.StructuredTransport = runnerAnswerTransport(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
 		position := calls.Add(1) - 1
 		if position >= int32(len(initialPackets)) {
 			return modelprovider.StructuredResult{}, errors.New("unexpected extra answer call")
@@ -107,6 +113,24 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 			return errors.New("runtime collector unavailable: " + f.native.ControlToken + " " + requestCredential)
 		}
 	}
+	if scenario == "answer 524" {
+		const key = "answer-provider-credential-canary"
+		ctx = observability.WithAuthenticationSecrets(ctx, requestCredential)
+		protector := evalharness.NewRunnerCredentialProtector(f.native.Client.APIKey, f.native.ControlToken, key)
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+		capture := evalharness.NewConsoleCapture(&logs, logger.ContextSlog(), protector, manifest.RunID)
+		f.native.Client.Capture = capture
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 2 {
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"topic_id\":\"\",\"evidence_id\":\"\",\"answer\":\"PostgreSQL\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`)
+				return
+			}
+			w.WriteHeader(524)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": 524, "retryable": true, "retry_after": 2, "ray_id": "public-ray", "detail": strings.Repeat("public detail ", 1100), "configured": key, "request": requestCredential, "encoded": base64.StdEncoding.EncodeToString([]byte(requestCredential)), "encoded_key": base64.StdEncoding.EncodeToString([]byte(key))})
+		}))
+		defer server.Close()
+		transport = evalharness.AnswerTransport{URL: server.URL, Key: key, Client: server.Client(), Capture: capture}
+	}
 	providerCalls := f.provider.calls
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, f.native.Client, transport, f.native)
 	require.Equal(t, providerCalls, f.provider.calls, "scoring never imports the corpus again")
@@ -116,6 +140,32 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	require.False(t, strings.Contains(logs.String(), f.native.ControlToken), "console contains the configured control credential")
 	require.False(t, strings.Contains(logs.String(), requestCredential), "console contains the presented request credential")
 	switch scenario {
+	case "answer 524":
+		require.NoError(t, err)
+		require.EqualValues(t, 5, calls.Load())
+		require.True(t, report.ModelVerified && report.CaptureComplete)
+		require.False(t, report.Complete)
+		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
+		require.Equal(t, manifest.SourceRevision, report.Identity.SourceRevision)
+		require.Len(t, report.Scores, 2)
+		require.Equal(t, 1, report.CompletedAnswers)
+		require.Len(t, report.Matrix, 2)
+		require.Equal(t, 1, report.Matrix[0].Completed)
+		require.Equal(t, 2, report.Matrix[0].ProviderCalls)
+		require.Equal(t, 1, report.Matrix[0].UsageUnavailable)
+		require.Equal(t, 1, report.Matrix[1].Failed)
+		require.Equal(t, 3, report.Matrix[1].ProviderCalls)
+		require.Equal(t, 3, report.Matrix[1].UsageUnavailable)
+		require.Zero(t, report.Matrix[0].Missing+report.Matrix[1].Missing)
+		saved, readErr := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
+		require.NoError(t, readErr)
+		var persisted evalharness.Report
+		require.NoError(t, json.Unmarshal(saved, &persisted))
+		require.False(t, persisted.Complete)
+		require.Equal(t, report.Scores, persisted.Scores)
+		require.Equal(t, report.Identity, persisted.Identity)
+		verifyRunner524Console(t, logs.Bytes(), manifest.RunID, requestCredential, "answer-provider-credential-canary", f.native.Client.APIKey, f.native.ControlToken)
+		return
 	case "active ontology at restore":
 		require.ErrorContains(t, err, "unexpected native Topic maintenance state")
 		require.Zero(t, calls.Load())
@@ -333,4 +383,138 @@ func TestRunnerCampaignNativeMappingsFreezeAndRecall(t *testing.T) {
 	}
 	require.True(t, foundEquivalence)
 	require.NoError(t, evalharness.NativeReady(withEquivalence, true, true, f.manifest, f.native.Scope.TeamID))
+}
+
+func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...string) {
+	t.Helper()
+	for _, secret := range secrets {
+		require.False(t, bytes.Contains(logs, []byte(secret)))
+		require.False(t, bytes.Contains(logs, []byte(base64.StdEncoding.EncodeToString([]byte(secret)))))
+	}
+	type envelope struct {
+		evalharness.Event
+		Run       string                             `json:"run_id"`
+		Seq       int                                `json:"sequence"`
+		Chunk     *observability.DiagnosticBodyChunk `json:"payload_chunk"`
+		Message   string                             `json:"msg"`
+		Level     string                             `json:"level"`
+		Completed int                                `json:"completed_answers"`
+		Expected  int                                `json:"expected_answers"`
+	}
+	var pending envelope
+	var body strings.Builder
+	index := 0
+	kinds := map[string]int{}
+	exchanges := map[string]string{}
+	requests := map[string]string{}
+	statuses := map[string]int{}
+	reasons := map[string]string{}
+	waits := map[string]float64{}
+	for _, line := range bytes.Split(bytes.TrimSpace(logs), []byte("\n")) {
+		var row envelope
+		require.NoError(t, json.Unmarshal(line, &row))
+		if row.Message == "eval_dataset_outcome" {
+			require.Equal(t, "ERROR", row.Level)
+			require.Equal(t, 1, row.Completed)
+			require.Equal(t, 2, row.Expected)
+			kinds[row.Message]++
+		}
+		if row.Kind == "" {
+			continue
+		}
+		require.Equal(t, run, row.Run)
+		if chunk := row.Chunk; chunk != nil {
+			if index == 0 {
+				pending = row
+				body.Reset()
+			}
+			require.Equal(t, "captured", chunk.State)
+			require.Equal(t, pending.Seq, row.Seq)
+			require.Equal(t, pending.Kind, row.Kind)
+			require.Equal(t, pending.Chunk.Count, chunk.Count)
+			require.Equal(t, pending.Chunk.OriginalBytes, chunk.OriginalBytes)
+			require.Equal(t, pending.Chunk.SHA256, chunk.SHA256)
+			require.Equal(t, index, chunk.Index)
+			body.WriteString(chunk.Body)
+			index++
+			if index < chunk.Count {
+				continue
+			}
+			require.Equal(t, chunk.Count, index)
+			require.Equal(t, chunk.OriginalBytes, body.Len())
+			sum := sha256.Sum256([]byte(body.String()))
+			require.Equal(t, chunk.SHA256, hex.EncodeToString(sum[:]))
+			var event evalharness.Event
+			require.NoError(t, json.Unmarshal([]byte(body.String()), &event))
+			require.Equal(t, row.Kind, event.Kind)
+			row.Payload = event.Payload
+			index = 0
+		}
+		require.Zero(t, index)
+		kinds[row.Kind]++
+		if row.Kind == "observation" {
+			var obs evalharness.Observation
+			require.NoError(t, json.Unmarshal(row.Payload, &obs))
+			require.Len(t, obs.Hosts, 2)
+			require.Equal(t, "PostgreSQL", obs.Hosts[0].Answer)
+			require.Len(t, obs.Hosts[0].Attempts, 2)
+			require.Len(t, obs.Hosts[1].Attempts, 3)
+			require.Contains(t, obs.Hosts[1].Error, "524")
+		}
+		if row.Kind != "answer_wire_request" && row.Kind != "answer_wire_response" && row.Kind != "answer_transport_retry" && row.Kind != "answer_retry_wait" {
+			continue
+		}
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(row.Payload, &data))
+		op := fmt.Sprint(data["operation_id"])
+		id := fmt.Sprint(data["exchange_id"])
+		attempt := fmt.Sprintf("%s/%v", op, data["attempt"])
+		switch row.Kind {
+		case "answer_wire_request":
+			require.Empty(t, exchanges[id])
+			exchanges[id] = attempt
+			payload, err := json.Marshal(data["body"])
+			require.NoError(t, err)
+			require.True(t, bytes.Contains(payload, []byte("Project Alpha")))
+			if prev := requests[op]; prev != "" {
+				require.True(t, prev == string(payload))
+			}
+			requests[op] = string(payload)
+		case "answer_wire_response":
+			require.Equal(t, attempt, exchanges[id])
+			require.Equal(t, "captured", data["state"])
+			require.GreaterOrEqual(t, data["headers_ms"].(float64), 0.0)
+			require.GreaterOrEqual(t, data["body_ms"].(float64), 0.0)
+			require.InDelta(t, data["http_ms"], data["headers_ms"].(float64)+data["body_ms"].(float64), 0.001)
+			statuses[attempt] = int(data["status_code"].(float64))
+			if statuses[attempt] == 524 {
+				require.NotNil(t, row.Chunk)
+				require.True(t, strings.Contains(data["body"].(string), "public-ray"))
+				require.True(t, strings.Contains(data["body"].(string), observability.CredentialProtectionRedacted))
+			}
+		case "answer_transport_retry":
+			require.Equal(t, "WARN", row.Level)
+			require.Equal(t, "body", data["hint_source"])
+			reasons[attempt] = data["reason"].(string)
+			if reasons[attempt] == "exhausted" {
+				require.Zero(t, data["wait_ms"])
+				require.Equal(t, false, data["retrying"])
+			}
+		case "answer_retry_wait":
+			require.Equal(t, "admitted", data["outcome"])
+			waits[attempt] = data["actual_wait_ms"].(float64)
+		}
+	}
+	require.Zero(t, index)
+	for kind, count := range map[string]int{"seed_verified": 1, "initial_recall": 1, "observation": 1, "finished": 1, "eval_dataset_outcome": 1, "answer_wire_request": 5, "answer_wire_response": 5, "answer_transport_retry": 4, "answer_retry_wait": 3} {
+		require.Equal(t, count, kinds[kind], kind)
+	}
+	const single = "off:single:question-one/"
+	const multi = "off:multi_turn:question-one/"
+	require.Equal(t, map[string]int{single + "1": 524, single + "2": 200, multi + "1": 524, multi + "2": 524, multi + "3": 524}, statuses)
+	require.Equal(t, "exhausted", reasons[multi+"3"])
+	for _, attempt := range []string{single + "1", multi + "1", multi + "2"} {
+		require.Equal(t, "scheduled", reasons[attempt])
+		require.Greater(t, waits[attempt], 1000.0)
+	}
 }
