@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -569,4 +570,27 @@ func TestActualConsoleCaptureAnswerUnavailable(t *testing.T) {
 	require.Contains(t, response, "http_ms")
 	require.NotContains(t, response, "headers_ms")
 	require.NotContains(t, response, "body_ms")
+}
+
+func TestActualConsoleCapture524RequestCredentials(t *testing.T) {
+	var logs bytes.Buffer
+	capture := newRunnerCaptureFixture(&logs, "protected-wire")
+	const presented = "request-only-canary-524"
+	variants := []string{presented, base64.StdEncoding.EncodeToString([]byte(presented)), hex.EncodeToString([]byte(presented))}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(524)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": 524, "retryable": true, "retry_after": 2, "detail": strings.Repeat("public detail ", 1100), "values": variants})
+	}))
+	defer upstream.Close()
+	ctx := observability.WithAuthenticationSecrets(t.Context(), presented)
+	transport := AnswerTransport{URL: upstream.URL, Client: upstream.Client(), Capture: capture}
+	_, err := transport.Complete(ctx, modelprovider.StructuredRequest{})
+	require.ErrorContains(t, err, "524")
+	events := capturedEvents(t, logs.Bytes())
+	require.Len(t, events, 2)
+	for _, value := range variants {
+		require.False(t, bytes.Contains(events[1].Payload, []byte(value)))
+	}
+	require.True(t, bytes.Contains(events[1].Payload, []byte("public detail")))
+	require.Equal(t, len(variants), bytes.Count(events[1].Payload, []byte(observability.CredentialProtectionRedacted)))
 }

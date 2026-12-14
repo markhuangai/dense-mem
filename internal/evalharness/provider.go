@@ -2,10 +2,14 @@ package evalharness
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 type AnswerTransport struct {
@@ -39,6 +43,9 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 		} `json:"usage"`
 	}
 	client := HTTPClient{answerProvider: true, Client: transport.Client, ExchangeCapture: transport.Capture}
+	if transport.Capture != nil {
+		ctx = answerCaptureContext(ctx)
+	}
 	if err := client.doJSON(ctx, http.MethodPost, endpoint(transport.URL, "/chat/completions"), transport.Key, body, &response); err != nil {
 		if errors.Is(err, errMalformedHTTPJSON) {
 			return modelprovider.StructuredResult{}, &incompleteAnswer{reason: "answer provider returned malformed JSON"}
@@ -67,4 +74,20 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 		return result, &incompleteAnswer{reason: "answer provider did not finish a complete response"}
 	}
 	return result, nil
+}
+
+// Request-scoped credentials need the same encoded forms as configured runner credentials.
+func answerCaptureContext(ctx context.Context) context.Context {
+	secrets := observability.AuthenticationSecretsFromContext(ctx)
+	if len(secrets) == 0 {
+		return ctx
+	}
+	for _, secret := range secrets {
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			secrets = append(secrets, encoding.EncodeToString([]byte(secret)))
+		}
+		encoded := hex.EncodeToString([]byte(secret))
+		secrets = append(secrets, encoded, strings.ToUpper(encoded))
+	}
+	return observability.WithAuthenticationSecrets(ctx, secrets...)
 }
