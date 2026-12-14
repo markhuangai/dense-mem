@@ -68,7 +68,7 @@ Use these steps when Dense-Mem owns MCP sign-in and the host supports Streamable
 2. On Dense-Mem’s consent page, enter the control portal’s API key in **Team key** and select **Verify key**. Check the team in the preview. Alternatively, use configured company SSO and choose an eligible team. Keep the key out of the URL and OAuth client settings.
 3. Select **Connect**. The client exchanges a single-use authorization code using S256 PKCE and uses its access token for MCP. Clients that support automatic renewal replace their refresh token after each successful refresh. Verify the team and available tools in the host.
 
-Dense-Mem’s [built-in OAuth implementation](https://github.com/markhuangai/dense-mem/blob/95199accc72b23b428dd6e3977eb2d47d34659bc/internal/service/access/oauth_as_tokens.go) supports public clients without a shared secret. Check the deployed build for support for clients advertising multiple authentication methods or grants. The client must offer public authentication (`none`) and authorization code flow. A client requiring a private key or client secret needs a compatible authorization server.
+Dense-Mem’s [built-in OAuth implementation](https://github.com/markhuangai/dense-mem/blob/73e15e05950ffbea3328060ccd0d1ec0a44c57f0/internal/service/access/oauth_as_tokens.go) supports public clients without a shared secret. Check the deployed build for support for clients advertising multiple authentication methods or grants. The client must offer public authentication (`none`) and authorization code flow. A client requiring a private key or client secret needs a compatible authorization server.
 
 | URL | Use |
 | --- | --- |
