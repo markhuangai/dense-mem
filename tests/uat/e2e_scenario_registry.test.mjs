@@ -109,7 +109,7 @@ test("production E2E registry is complete and valid", () => {
   assert.deepEqual(validateRegistry(registry), []);
   assert.equal(new Set(registry.scenarios.map(({ name }) => name)).size, registry.scenarios.length);
   assert.doesNotThrow(() => assertValidRegistry(registry));
-  assert.equal(matrixFor(registry, "all").include[0].name, "ontology_organization");
+  assert.deepEqual(matrixFor(registry, "all").include.map(({ name }) => name), registry.scenarios.map(({ name }) => name));
 });
 
 test("registry partitions exclusive and team-scoped scenarios", () => {
@@ -235,7 +235,12 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     readPreviewWorkflow(),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
-  assert.equal(matrixFor(registry, "all").include.length, 32);
+  assert.equal(matrixFor(registry, "all").include.length, 33);
+  const transfer = classifyScenario(registry, "team_transfer");
+  assert.equal(transfer.isolation, "exclusive");
+  assert.equal(transfer.playwright, true);
+  assert.equal(transfer.timeout_minutes, 30);
+  assert.deepEqual(transfer.helper_profiles, ["synchronous_write", "oauth_compatibility", "playwright"]);
   const loggingBrowser = classifyScenario(registry, "operation_logging_browser");
   assert.equal(loggingBrowser.isolation, "exclusive");
   assert.equal(loggingBrowser.playwright, true);

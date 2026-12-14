@@ -37,6 +37,10 @@ type failingPublicRateLimitService struct {
 	err error
 }
 
+func (r *userPortalAuthRepo) GetRevocationTarget(ctx context.Context, team, id uuid.UUID) (*domain.Credential, error) {
+	return r.GetByIDForTeam(ctx, team, id)
+}
+
 func (s failingPublicRateLimitService) Check(context.Context, string, string, int) (bool, int, time.Time, error) {
 	return false, 0, time.Time{}, s.err
 }

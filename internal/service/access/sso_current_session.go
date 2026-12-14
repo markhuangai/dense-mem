@@ -95,7 +95,7 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 		}
 		if _, err := s.repo.UpsertTeamMembershipForMapping(ctx, identity, entitlement, name); err != nil {
 			s.debugSSOFailure("sso current session team membership upsert failed", err, ssoUUIDLogAttr("provider_id", identity.ProviderID), ssoHashLogAttr("subject", identity.Subject), ssoUUIDLogAttr("team_id", entitlement.TeamID), ssoHashLogAttr("group_id", entitlement.GroupID), observability.String("role", entitlement.Role))
-			if errors.Is(err, accesscontract.ErrTeamInactive) {
+			if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
 				continue
 			}
 			return false, err

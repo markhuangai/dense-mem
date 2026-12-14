@@ -19,6 +19,7 @@ import (
 var (
 	ErrSSOEntitlementSuperseded         = errors.New("sso entitlement check superseded")
 	ErrTeamInactive                     = knowledgecontract.ErrTeamInactive
+	ErrImportedMembershipDenied         = errors.New("imported membership access remains denied")
 	ErrCredentialNameConflict           = errors.New("credential name is already in use")
 	ErrCredentialOwnerConflict          = errors.New("credential owner is already in use")
 	ErrOAuthIssuerConflict              = errors.New("OAuth issuer is already in use")

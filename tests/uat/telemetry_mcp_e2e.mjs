@@ -412,8 +412,18 @@ async function validateGrafanaDashboardParity(credentialID) {
     .replaceAll("$team", teamID)
     .replaceAll("$credential", credentialID)
     .replaceAll("$window", "15m");
-  const usageResult = await query(usageExpression);
-  assert(grafanaFrameNumber(usageResult.results?.A?.frames ?? []) > 0, "Grafana could not query the real credential request series");
+  let usageValue = null;
+  let usageFrames = 0;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const usageResult = await query(usageExpression);
+    const result = usageResult.results?.A;
+    assert(result && !result.error, `Grafana credential usage query failed: ${result?.error ?? "missing query result"}`);
+    usageFrames = result.frames?.length ?? 0;
+    usageValue = grafanaFrameNumber(result.frames ?? []);
+    if (usageValue > 0) break;
+    if (attempt < 11) await delay(5_000);
+  }
+  assert(usageValue > 0, `Grafana could not query the real credential request series: last_value=${usageValue}, frames=${usageFrames}`);
   const otherCredentialResult = await query(usageExpression.replaceAll(credentialID, "00000000-0000-4000-8000-000000000002"));
   assert(grafanaFrameNumber(otherCredentialResult.results?.A?.frames ?? []) === null, "Grafana showed another credential's usage in the selected key view");
   for (const [uid, panel] of teamLinkPanels) {

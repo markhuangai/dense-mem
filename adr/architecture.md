@@ -170,6 +170,68 @@ A page of previews cannot supply batch provenance. Memory packs, import,
 export and the export prompt remain retired. See the [inventory contract](../internal/recall/README.md#mcp-inventory-contract)
 for continuation and truncation rules.
 
+## Control-authorized team transfer
+
+A complete team move preserves knowledge across installations without making
+private memory or operational credentials into a browser export. This separate
+operator-authorized operation does not restore MCP memory packs, import or
+export. The maintainer approved transfer plan revision 4, fingerprint
+`9d2bf3414e92855d2d83fffb55aa2128f3f2d526d1c55d0f37cee3ad5d8ce569`,
+for [the implementation](https://github.com/markhuangai/dense-mem/pull/1015).
+Deployment and actual data movement need their own operational authorization.
+
+Move one complete team into a separate team on another installation through
+independently authenticated Control Portals. B pulls from a dedicated,
+authenticated transfer route on A's regular HTTPS service. Keep both control
+listeners private. Browsers carry a public pairing request, approvals and
+bounded summaries. Transfer payloads and credential verifiers travel directly
+between servers with recipient encryption and authenticated messages. Pin peer
+identities and enforce TLS and public-address checks on every connection.
+
+A authorizes a limited set of teams for preview. B requires explicit selection,
+a current compatibility review, acknowledgement of warnings and confirmation
+of the complete scope before recording a job. Preview cannot pause a team,
+reserve a destination, stage or download business data, or invoke a provider.
+Bind confirmation to its operator, peers, selected team, inventory, mappings,
+effective settings, compatibility results and expiry. Revalidate on confirmation
+and after the separately approved source pause. Changed terms require renewed
+review. Consume an approval once and return the original job for a matching retry.
+
+Preserve canonical Evidence and exact provenance, lifecycle, history, private
+ownership, users, memberships, eligible API credentials, team settings and
+privacy obligations. Reject identifier and credential lookup collisions. Match
+people by verified provider and subject, with consistent external identity.
+Reuse only compatible providers. Add new provider configuration disabled and
+without secret bindings or administrative grants. Sessions, OAuth grants,
+upstream secrets, deployment policy and host authority remain local. Require
+separate informed consent before sending memory to B's embedding provider to
+rebuild search.
+
+PostgreSQL owns grants, immutable snapshots, staging, checkpoints, worker
+leases, reservations and receipts. Pause and drain all selected-team writers.
+Save each complete verified part with its checkpoint atomically. Retry bounded
+transient failures and resume from verified progress. Retry and resume cannot
+grant missing approval. Keep prepared data until A's durable decision is recovered.
+
+A records a single signed release and fences source access before B can
+activate. B publishes once after validating that release. Recover lost responses
+from durable receipts. Before release, A may cancel and reopen only after
+recording its abort. After release, recover forward on B. A retains the source
+inactive without automatic deletion.
+
+Track retained, staged and supporting copies under the [privacy rules](domain-model.md#lifecycle-and-privacy).
+Revocation, hold and erasure changes invalidate an unreleased snapshot. Later
+privacy operations need separate authority for the affected lineage on both
+hosts. Keep erasure pending while any recoverable copy is unaccounted for.
+An offline peer cannot be treated as successful disposal.
+
+Require real policy and PostgreSQL regressions for preview isolation, consent,
+unchanged-count drift, replay, RLS, ownership, leases, checkpoints and handoff.
+A two-installation production-entry scenario verifies portal selection and
+review, credential continuity, SSO restrictions, rebuild consent, interruption
+and recovery, and later privacy handling. Retain hosted CI, production-image
+and live evaluation gates.
+
 ## Decision providers
 
 Configured providers propose structured results. The service validates the

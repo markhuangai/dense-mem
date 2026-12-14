@@ -361,7 +361,7 @@ func (m *PrometheusMetrics) ObserveAIOperationUsage(ctx context.Context, usage A
 		m.observeAIOperationUnpriced(ctx, operation.operation, component, model, "pricing_unavailable")
 		return
 	}
-	cost, priced := aiOperationCostUSD(component, usage, pricing)
+	cost, priced := EstimateAIOperationCostUSD(component, usage, pricing)
 	if !priced {
 		m.observeAIOperationUnpriced(ctx, operation.operation, component, model, "missing_price")
 		return
@@ -387,7 +387,8 @@ func (m *PrometheusMetrics) observeAIOperationUnpriced(ctx context.Context, oper
 	m.observeProviderUnpriced(operation, component, reason)
 }
 
-func aiOperationCostUSD(component string, usage AIOperationUsage, pricing AIPricing) (float64, bool) {
+// EstimateAIOperationCostUSD applies the operator rate card to provider or estimated token usage.
+func EstimateAIOperationCostUSD(component string, usage AIOperationUsage, pricing AIPricing) (float64, bool) {
 	const tokensPerMillion = 1_000_000
 	model := strings.TrimSpace(usage.Model)
 	var inputRate, outputRate *float64

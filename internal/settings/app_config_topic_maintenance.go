@@ -185,3 +185,39 @@ func topicMaintenanceSettingsPayload(settings *domain.TopicMaintenanceSettings) 
 	sortPayloadItems(items)
 	return map[string]any{"update_time": settings.UpdateTime, "items": items}
 }
+
+func (s *AppConfigServiceImpl) PrepareTeamTransferOverride(entries map[string]domain.AppConfigEntry, team string, limit *int) (map[string]string, error) {
+	if limit == nil {
+		return nil, nil
+	}
+	parsed, err := uuid.Parse(team)
+	if err != nil || parsed == uuid.Nil || parsed.String() != team {
+		return nil, fmt.Errorf("%w: transfer team identifier", ErrInvalidAppConfig)
+	}
+	values, err := normalizeTopicMaintenanceConfigValues(map[string]string{domain.AppConfigTopicMaintenanceConcurrency: entries[domain.AppConfigTopicMaintenanceConcurrency].Value, domain.AppConfigTopicMaintenanceTeamOverrides: entries[domain.AppConfigTopicMaintenanceTeamOverrides].Value})
+	if err != nil {
+		return nil, err
+	}
+	capacity, err := strconv.Atoi(values[domain.AppConfigTopicMaintenanceConcurrency])
+	if err != nil || *limit < 1 || *limit > capacity {
+		return nil, fmt.Errorf("%w: incoming team override exceeds host capacity", ErrInvalidAppConfig)
+	}
+	overrides, err := parseTopicTeamOverrides(values[domain.AppConfigTopicMaintenanceTeamOverrides])
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range overrides {
+		if existing.TeamID == team {
+			if existing.MaxConcurrency != *limit {
+				return nil, fmt.Errorf("%w: destination team override conflicts", ErrInvalidAppConfig)
+			}
+			return nil, nil
+		}
+	}
+	overrides = append(overrides, domain.TopicTeamConcurrencyOverride{TeamID: team, MaxConcurrency: *limit})
+	raw, err := json.Marshal(overrides)
+	if err != nil {
+		return nil, err
+	}
+	return normalizeTopicMaintenanceConfigValues(map[string]string{domain.AppConfigTopicMaintenanceTeamOverrides: string(raw)})
+}

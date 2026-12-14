@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -341,6 +341,7 @@ func disableDirectoryProvisioningForProviderTx(tx *gorm.DB, providerID uuid.UUID
 			    updated_at = $1
 			WHERE membership.sso_provider_id = $2
 			  AND membership.status = 'active'
+				AND NOT membership.transfer_access_denied
 			  AND EXISTS (
 				SELECT 1
 				FROM sso_group_mappings m
@@ -676,6 +677,13 @@ type canonicalSSOMembershipInput struct {
 func upsertCanonicalSSOMembershipTx(tx *gorm.DB, input canonicalSSOMembershipInput) (uuid.UUID, uuid.UUID, time.Time, error) {
 	var membershipID uuid.UUID
 	var createdAt time.Time
+	var denied bool
+	if err := tx.Raw("SELECT COALESCE((SELECT transfer_access_denied FROM team_memberships WHERE actor_identity_id=? AND team_id=? FOR UPDATE),false)", input.IdentityID, input.TeamID).Row().Scan(&denied); err != nil {
+		return uuid.Nil, uuid.Nil, time.Time{}, err
+	}
+	if denied {
+		return uuid.Nil, uuid.Nil, time.Time{}, accesscontract.ErrImportedMembershipDenied
+	}
 	if err := tx.Raw(`
 		INSERT INTO team_memberships (
 			actor_identity_id, team_id, status, team_admin, maximum_grants,
@@ -693,7 +701,7 @@ func upsertCanonicalSSOMembershipTx(tx *gorm.DB, input canonicalSSOMembershipInp
 			sso_last_entitlement_checked_at = EXCLUDED.sso_last_entitlement_checked_at,
 			sso_last_login_at = COALESCE(EXCLUDED.sso_last_login_at, team_memberships.sso_last_login_at),
 			updated_at = EXCLUDED.updated_at
-		WHERE team_memberships.status <> 'revoked'
+		WHERE team_memberships.status <> 'revoked' AND NOT team_memberships.transfer_access_denied
 		RETURNING id, created_at
 	`, input.IdentityID, input.TeamID, input.Role == "manager", pq.Array(input.Scopes),
 		input.ProviderID, input.GroupID, input.MembershipName, input.LastEntitlementCheckedAt, input.LastLoginAt, input.Now).Row().Scan(&membershipID, &createdAt); err != nil {
@@ -765,6 +773,7 @@ func (r *sSORepository) ListTeamMembershipsForIdentity(ctx context.Context, iden
 			JOIN teams t ON t.id = membership.team_id
 			WHERE membership.actor_identity_id = $1
 				AND membership.status = 'active'
+				AND NOT membership.transfer_access_denied
 				AND membership.sso_entitlement_status = 'active'
 				AND actor.active = true
 				AND t.status = 'active'
@@ -817,6 +826,7 @@ func (r *sSORepository) GetTeamMembershipByOwnerID(ctx context.Context, id uuid.
 			WHERE alias.legacy_owner_id = $1
 				AND alias.credential_id IS NULL
 				AND membership.status = 'active'
+				AND NOT membership.transfer_access_denied
 				AND membership.sso_entitlement_status = 'active'
 				AND actor.active = true
 				AND t.status = 'active'
@@ -1101,6 +1111,7 @@ func (r *sSORepository) UpdateSessionTeam(ctx context.Context, sessionHash strin
 			WHERE membership.team_id = $1
 			  AND membership.actor_identity_id = session.identity_id
 			  AND membership.status = 'active'
+				AND NOT membership.transfer_access_denied
 			  AND membership.sso_entitlement_status = 'active'
 			  AND session.session_hash = $3
 			  AND session.expires_at > $2

@@ -118,10 +118,11 @@ run_scenario() {
   if [[ -f "${helper_dir}/compose.yml" ]]; then
     helper_overlay="${helper_dir}/compose.yml"
   fi
+  local DENSE_MEM_CI_COMPOSE_OVERLAY_FILE="$helper_overlay"
   mkdir -p "${run_root}"
   chmod 700 "${run_root}"
   local runtime_compose_host="${run_root}/runtime-compose.yml"
-  write_runtime_compose "$runtime_compose_host" "$project" "$compose_image"
+  write_runtime_compose "$runtime_compose_host" "$project" "$compose_image" "$stack_scenario"
 
   local test_image="$SCENARIO_TEST_IMAGE" control_token telemetry_token embedding_api_url upstream_api_key embedding_model embedding_dimensions embedding_batch_items remember_model postgres_user postgres_password postgres_db
   control_token="$(env_value CONTROL_PORTAL_TOKEN 2>/dev/null || true)"
@@ -137,6 +138,13 @@ run_scenario() {
   postgres_db="$(env_value POSTGRES_DB 2>/dev/null || true)"
   [[ "$test_image" != *$'\n'* && "$test_image" != *$'\r'* ]] || fail "invalid scenario test image"
   [[ -n "$control_token" ]] || fail "control portal token is missing"
+  local transfer_control_token="" transfer_postgres_password="" transfer_bootstrap_password="" transfer_redis_password=""
+  if [[ "$scenario" == "team_transfer" ]]; then
+    transfer_control_token="$(helper_env_value "${helper_dir}/team-transfer.env" DENSE_MEM_E2E_TRANSFER_B_CONTROL_TOKEN)" || fail "destination control credential is missing"
+    transfer_postgres_password="$(helper_env_value "${helper_dir}/team-transfer.env" DENSE_MEM_E2E_TRANSFER_B_POSTGRES_PASSWORD)" || fail "destination database credential is missing"
+    transfer_bootstrap_password="$(helper_env_value "${helper_dir}/team-transfer.env" DENSE_MEM_E2E_TRANSFER_B_BOOTSTRAP_PASSWORD)" || fail "destination database bootstrap credential is missing"
+    transfer_redis_password="$(helper_env_value "${helper_dir}/team-transfer.env" DENSE_MEM_E2E_TRANSFER_B_REDIS_PASSWORD)" || fail "destination coordination credential is missing"
+  fi
 
   local identity_upgrade_team_id="" identity_upgrade_profile_id="" identity_upgrade_api_key=""
   if [[ "$scenario" == "identity_cleanup" ]]; then
@@ -149,9 +157,12 @@ run_scenario() {
 
 
   if [[ -n "${DENSE_MEM_CI_CANDIDATE_ALIAS:-}" ]]; then
-    local server_container
-    server_container="$(ci_compose ps -q server)"
+    local server_container candidate_service
+    for candidate_service in server server-b; do
+    [[ "$candidate_service" == "server" || "$scenario" == "team_transfer" ]] || continue
+    server_container="$(ci_compose ps -q "$candidate_service")"
     [[ "$(docker inspect "$server_container" --format '{{.Image}}')" == "$DENSE_MEM_CI_CANDIDATE_IMAGE_ID" ]] || fail "running server differs from verified candidate"
+    done
   fi
 
   docker_cli_paths
@@ -292,6 +303,15 @@ run_scenario() {
   if [[ "$scenario" == "oauth_provider_compatibility" || "$scenario" == "user_portal_prefix" ]]; then
     docker_args+=(-e "DENSE_MEM_ENTRA_MOCK_URL=https://entra-mock:9443")
   fi
+  if [[ "$scenario" == "team_transfer" ]]; then
+    docker_args+=(
+      -e "DENSE_MEM_ENTRA_MOCK_URL=https://entra-mock:9443"
+      -e "DENSE_MEM_E2E_TRANSFER_B_USER_URL=http://server-b:8080"
+      -e "DENSE_MEM_E2E_TRANSFER_B_CONTROL_URL=http://server-b:8090"
+      -e "DENSE_MEM_E2E_TRANSFER_B_CONTROL_TOKEN=${transfer_control_token}"
+      -e "DENSE_MEM_E2E_TRANSFER_SOURCE_BASE=https://source.transfer.test/source-prefix"
+    )
+  fi
   if has_helper "$helpers" verifier || has_helper "$helpers" synchronous_write; then
     docker_args+=(-e "DENSE_MEM_E2E_PROVIDER_URL=http://synchronous-write-provider:8787")
   fi
@@ -335,7 +355,7 @@ run_scenario() {
         printf '%s\n' '--- Last 200 lines per Compose service ---'
         ci_compose logs --no-color --timestamps --tail 200
       } 2>&1
-    ) | redact_diagnostics "$ENV_FILE" "$control_token" "$telemetry_token" "$postgres_password" "$api_key" "$identity_upgrade_api_key" "$oauth_token" "$grafana_password"
+    ) | redact_diagnostics "$ENV_FILE" "$control_token" "$telemetry_token" "$postgres_password" "$api_key" "$identity_upgrade_api_key" "$oauth_token" "$grafana_password" "$transfer_control_token" "$transfer_postgres_password" "$transfer_bootstrap_password" "$transfer_redis_password"
     local -a diagnostics_pipeline_status=("${PIPESTATUS[@]}")
     set -e
     if ((diagnostics_pipeline_status[0] != 0)); then
@@ -367,6 +387,10 @@ run_scenario() {
   trap 'cleanup_scenario_container 130' INT
   trap 'cleanup_scenario_container 143' TERM
   container="$(docker "${docker_args[@]}")"
+  if [[ "$scenario" == "team_transfer" ]]; then
+    docker network connect "${project}_transfer-b" "$container" || fail "test controller cannot reach destination"
+    docker network connect bridge "$container" || fail "test controller package network is unavailable"
+  fi
   copy_git_source "$container" "$source_dir"
   copy_file_into_container "$container" "$runtime_compose_host" /tmp/dense-mem-runtime-compose.yml
   copy_file_into_container "$container" "$DENSE_MEM_CI_DOCKER_BIN" /tmp/dense-mem-docker
@@ -381,7 +405,7 @@ run_scenario() {
   set +e
   local execution_started=$SECONDS
   node "$source_dir/scripts/ci-resource-report.mjs" "$scenario" --source-dir "$source_dir" -- docker start --attach "$container" 2>&1 |
-    redact_diagnostics "$ENV_FILE" "$control_token" "$telemetry_token" "$postgres_password" "$api_key" "$identity_upgrade_api_key" "$oauth_token" "$grafana_password"
+    redact_diagnostics "$ENV_FILE" "$control_token" "$telemetry_token" "$postgres_password" "$api_key" "$identity_upgrade_api_key" "$oauth_token" "$grafana_password" "$transfer_control_token" "$transfer_postgres_password" "$transfer_bootstrap_password" "$transfer_redis_password"
   local -a scenario_pipeline_status=("${PIPESTATUS[@]}")
   set -e
   ((scenario_pipeline_status[1] == 0)) || fail "diagnostic redaction failed"

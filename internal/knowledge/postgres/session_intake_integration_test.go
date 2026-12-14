@@ -22,6 +22,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/session/extraction"
 	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -31,7 +32,7 @@ func sessionIntakeFixture(t *testing.T, admin, app *gorm.DB, rls *storage.RLS, t
 	space, err := ensurePrivateSpaceForOwner(t, app, rls, context.Background(), uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	generation := space.Generation
-	credential, err := accesspostgres.NewCredentialRepository(app, rls, nil).GetByIDForTeam(context.Background(), uuid.MustParse(team), uuid.MustParse(owner))
+	credential, err := testfixture.LegacyCredential(context.Background(), app, rls, uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	require.NotNil(t, credential)
 	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})

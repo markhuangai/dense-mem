@@ -171,6 +171,9 @@ func (r *PrivateMemoryRepositoryImpl) PlaceLegalHold(ctx context.Context, spaceI
 	created := false
 	now := r.currentTime()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := lockTransferLegalHoldTx(ctx, tx, spaceID, "hold"); err != nil {
+			return err
+		}
 		space, err := privateMemorySpaceByIDTx(ctx, tx, spaceID)
 		if err != nil {
 			return err
@@ -213,6 +216,9 @@ func (r *PrivateMemoryRepositoryImpl) ReleaseLegalHold(ctx context.Context, spac
 	released := false
 	now := r.currentTime()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := lockTransferLegalHoldTx(ctx, tx, spaceID, "release_hold"); err != nil {
+			return err
+		}
 		if _, err := privateMemorySpaceByIDTx(ctx, tx, spaceID); err != nil {
 			return err
 		}
@@ -345,6 +351,7 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 			       space.retired_at, space.created_at, space.updated_at
 			FROM memory_spaces AS space
 			WHERE space.kind = 'private' AND NOT space.migration_archive
+			  AND dense_mem_team_transfer_available(space.team_id)
 			  AND space.lifecycle_state = 'active'
 			  AND space.private_content_at IS NOT NULL
 			  AND space.private_content_at < $1
@@ -415,6 +422,7 @@ func backfillPrivateContentAgeTx(ctx context.Context, tx *gorm.DB, batchSize int
 			SELECT space.id, space.team_id
 			FROM memory_spaces AS space
 			WHERE space.kind = 'private' AND NOT space.migration_archive
+			  AND dense_mem_team_transfer_available(space.team_id)
 			  AND space.private_content_at IS NULL
 			  AND (EXISTS (
 				SELECT 1 FROM knowledge_ingests AS ingest
@@ -506,6 +514,11 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 				   OR (status = 'processing' AND lease_until < $1))
 				  AND attempt_count < $4
 				  AND NOT dense_mem_private_space_held(space_id,legacy_source_space_id)
+				  AND NOT EXISTS(SELECT 1 FROM team_transfer_privacy_operations transfer_privacy
+				      WHERE transfer_privacy.local_operation_id=private_memory_erasure_operations.id
+				      AND (transfer_privacy.phase<>'purging' OR transfer_privacy.local_receipt<>''
+				        OR COALESCE((transfer_privacy.body->>'claim_fence')::bigint,0)<>private_memory_erasure_operations.fence+1
+				        OR COALESCE((transfer_privacy.body->>'claim_authorized_until')::timestamptz,'-infinity'::timestamptz)<=clock_timestamp()))
 				ORDER BY requested_at, id
 				LIMIT 1
 				FOR UPDATE SKIP LOCKED
@@ -597,6 +610,10 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			space.LifecycleState != domain.MemorySpaceSealed || space.Generation != *operation.TargetGeneration+1 {
 			return ErrPrivateMemoryClaimLost
 		}
+		transferScope, err := transferCanonicalClaimTx(tx, operation)
+		if err != nil {
+			return err
+		}
 		if err := ensureNoPrivateMemoryLegalHoldTx(ctx, tx, space.ID, operation.LegacySourceSpaceID); err != nil {
 			return err
 		}
@@ -660,6 +677,30 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			}
 		}
 
+		if transferScope != nil {
+			var rows int64
+			if err := tx.Raw("SELECT count(*) FROM private_memory_purge_rows").Row().Scan(&rows); err != nil {
+				return err
+			}
+			if _, err := disposeTransferPrivacyCopiesTx(ctx, tx, *transferScope, rows); err != nil {
+				return err
+			}
+			countsJSON, err := json.Marshal(counts)
+			if err != nil {
+				return err
+			}
+			result := tx.Exec(`UPDATE private_memory_erasure_operations SET status='queued',manifest_position=?,deleted_counts=?::jsonb,
+				worker_id='',lease_until=NULL,next_attempt_at=NULL,last_error_code='transfer_peer_pending',updated_at=clock_timestamp()
+				WHERE id=? AND status='processing' AND worker_id=? AND fence=? AND lease_until>clock_timestamp()`, len(ordered), string(countsJSON), operation.ID, workerID, fence)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrPrivateMemoryClaimLost
+			}
+			completed, err = scanPrivateMemoryOperation(tx.Raw(privateMemoryOperationSelect+" WHERE id=?", operation.ID).Row())
+			return err
+		}
 		now := r.currentTime()
 		lifecycle := domain.MemorySpaceActive
 		var retiredAt any

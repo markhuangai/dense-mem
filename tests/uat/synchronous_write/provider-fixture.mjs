@@ -34,6 +34,8 @@ let assessmentCalls = 0;
 let embeddingCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
+const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
+let invalidTransferEmbeddings = false;
 const gatewayCredential = "Bearer synthetic-gateway-acceptance-credential";
 const gateway = { enabled: gatewayEnabled, accepted_chat: 0, refused_chat: 0, rejected_embedding: 0, clean_embedding: 0 };
 
@@ -95,6 +97,16 @@ const server = createServer(async (request, response) => {
     payload = body ? JSON.parse(body) : {};
   } catch {
     sendJSON(response, 400, { error: { message: "invalid fixture request" } });
+    return;
+  }
+
+  if (transferEmbeddings && request.method === "POST" && request.url === "/transfer-fixture") {
+    if (typeof payload?.invalid !== "boolean") {
+      sendJSON(response, 400, { error: "invalid transfer fixture mode" });
+      return;
+    }
+    invalidTransferEmbeddings = payload.invalid;
+    sendJSON(response, 200, { invalid: invalidTransferEmbeddings });
     return;
   }
 
@@ -244,6 +256,22 @@ const server = createServer(async (request, response) => {
       if (response.destroyed) return;
     }
     const embeddingStarted = performance.now();
+    if (transferEmbeddings) {
+      if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 4096 || inputs.some((input) => typeof input !== "string")) {
+        sendJSON(response, 400, { error: { message: "invalid deterministic transfer embedding request" } });
+        return;
+      }
+      const data = inputs.map((input, index) => {
+        const digest = createHash("sha256").update(input).digest();
+        const embedding = Array.from({ length: dimensions }, (_, component) => (digest[component % digest.length] + 1) / 256);
+        const length = Math.sqrt(embedding.reduce((sum, value) => sum + value * value, 0));
+        return { object: "embedding", index, embedding: embedding.map((value) => value / length) };
+      });
+      if (invalidTransferEmbeddings) data.pop();
+      recordTiming(embeddingTiming, invalidTransferEmbeddings ? "transfer_fixture_incomplete" : "transfer_fixture_completed", { sequence, item_count: inputs.length, elapsed_ms: performance.now() - embeddingStarted });
+      sendJSON(response, 200, { object: "list", model: payload.model, data, usage: { prompt_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0), total_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0) } });
+      return;
+    }
     const upstream = await forwardEmbedding(payload, response);
     const timing = recordTiming(embeddingTiming, "upstream_completed", { sequence, fault: routeFault, call: embeddingFaultCall, item_count: inputs.length,
       input_sha256: createHash("sha256").update(JSON.stringify(inputs)).digest("hex"), dimensions_present: Object.hasOwn(payload, "dimensions"),

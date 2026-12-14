@@ -40,6 +40,7 @@ var (
 )
 
 type ControlIdentityConfig struct {
+	ControlToken  string
 	RuntimeConfig SSORuntimeConfigProvider
 	HTTPClient    *http.Client
 	GroupResolver SSOGroupResolver
@@ -47,6 +48,7 @@ type ControlIdentityConfig struct {
 }
 
 type ControlIdentityService struct {
+	controlToken        string
 	repo                ControlIdentityStore
 	ssoRepo             SSOStore
 	runtimeConfigSource SSORuntimeConfigProvider
@@ -72,6 +74,7 @@ func NewControlIdentityService(repo ControlIdentityStore, ssoRepo SSOStore, cfg 
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &ControlIdentityService{
+		controlToken:        cfg.ControlToken,
 		repo:                repo,
 		ssoRepo:             ssoRepo,
 		runtimeConfigSource: cfg.RuntimeConfig,

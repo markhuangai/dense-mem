@@ -61,6 +61,8 @@ merge-only rerun can retain an earlier successful producer. The selected profile
 must match the checked-out source, run, and producer attempt; core's nested
 PostgreSQL support must match core. A corrupt newest artifact fails without
 falling back. The log records each selection before checksum and threshold checks.
+Parallel and revalidation maintenance coverage runs in core's sealed PostgreSQL
+support set so the ordinary PostgreSQL job can finish within its existing deadline.
 
 ## Publish documentation
 

@@ -155,6 +155,7 @@ complete_paths() {
 	evidence_only_profile="${support_directory}/go-evidence-only-complete.raw"
 	audit_profile="${support_directory}/go-audit-complete.raw"
 	session_profile="${support_directory}/go-session-complete.raw"
+	parallel_profile="${support_directory}/go-postgres-parallel.raw"
 	e2e_profile="$(complete_part_dir core)/go-e2e-complete.raw"
 	root_dedup_profile="${COVERAGE_DIR}/go-root-complete.out"
 	postgres_dedup_profile="${COVERAGE_DIR}/go-postgres-complete.out"
@@ -166,7 +167,7 @@ complete_paths() {
 	complete_report="${COVERAGE_DIR}/go-complete.txt"
 	core_profiles=("${root_profile}" "${e2e_profile}")
 	postgres_profiles=("${postgres_profile}")
-	postgres_support_profiles=("${evidence_only_profile}" "${audit_profile}" "${session_profile}")
+	postgres_support_profiles=("${evidence_only_profile}" "${audit_profile}" "${session_profile}" "${parallel_profile}")
 }
 
 coverage_identity() {
@@ -288,15 +289,12 @@ run_complete_part() {
 		seal_complete_part core "${core_profiles[@]}"
 		run_complete_part postgres-support
 	elif [[ "$part" == postgres ]]; then
-		local ordinary_profile="${directory}/go-postgres-ordinary.raw" parallel_profile="${directory}/go-postgres-parallel.raw"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres ./cmd/internal/serverapp ./cmd/eval-runner \
-			-run '^(TestTopicMaintenanceFiveStageInterleaving|TestTopicMaintenancePartialAssignmentCommitAndRetry|TestTopicMaintenanceReassessmentReplayAndIsolation|TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork|TestConcurrentTopicProposalsReuseScopedName|TestOntologyMaintenance(Finalization.*|Parallel.*|Revalidation.*|CurrentReceiptCompletion|DiscoveryCommittedDiagnostics|Cohort|MatchingCohort|RegenerationFailureRetry|ProviderPauseDrain|AccountingFailurePreventsPublication|ContextConfigurationAndManualReuse|BudgetRetirement.*|GlobalAccounting|LeaseInterruptionReturnsPending|ProgressBeyondFormerBudgets|ProviderFailureReleasesCapacity|DirectOrganizationRejectsMissingContext|ControlInterruptionResumesSameWindow|PauseCommandsAndWindows|OperatorHTTPAndScheduler|CommandAuditIsAtomic)|TestOntologyMatching.*|TestOntologyAutomaticRetirementPreservesGroupingOverrides|TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges|TestOntologyGroupingOverridesPreserveAssignmentFreshness|TestOntologyCurrentReadersReportCanonicalFingerprintAndVersionChanges|TestOntologyVocabularyUsesCurrentCandidateWindow|TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse|TestOntologyFollowupCohort|TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes|TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete|TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason|TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures|TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork|TestOntologyMixedSeparationOverrideProtectsEvidenceGroups|TestOntologyManagement.*|TestOntologySemantic.*|TestServerLifecycle.*|TestRunActiveServerCanceledBeforeWorkersDoesNotBuildRuntimeWorker|TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating|TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers|TestRunnerCampaign.*|TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity|TestBootstrapSeedIdentityAndCredentialRejection|TestRememberEvaluationImporterAdmission|TestRememberEvaluationAuthenticatedSustainedImport|TestRuntimeLog.*|TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads|TestOntologyCoverageFailureWitnesses)$' \
-			-skip '^(TestOntologyMaintenanceCoalescingMeasurement|TestOntologyMaintenanceRevalidationDiscoveryMeasurement|TestOntologyMaintenanceParallel.*)$' \
+		local ordinary_profile="${directory}/go-postgres-ordinary.raw"
+		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres ./cmd/internal/serverapp ./cmd/eval-runner ./internal/transfer/postgres \
+			-run '^(TestTopicMaintenanceFiveStageInterleaving|TestTopicMaintenancePartialAssignmentCommitAndRetry|TestTopicMaintenanceReassessmentReplayAndIsolation|TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork|TestConcurrentTopicProposalsReuseScopedName|TestOntologyMaintenance(Finalization.*|Parallel.*|Revalidation.*|CurrentReceiptCompletion|DiscoveryCommittedDiagnostics|Cohort|MatchingCohort|RegenerationFailureRetry|ProviderPauseDrain|AccountingFailurePreventsPublication|ContextConfigurationAndManualReuse|BudgetRetirement.*|GlobalAccounting|LeaseInterruptionReturnsPending|ProgressBeyondFormerBudgets|ProviderFailureReleasesCapacity|DirectOrganizationRejectsMissingContext|ControlInterruptionResumesSameWindow|PauseCommandsAndWindows|OperatorHTTPAndScheduler|CommandAuditIsAtomic)|TestOntologyMatching.*|TestOntologyAutomaticRetirementPreservesGroupingOverrides|TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges|TestOntologyGroupingOverridesPreserveAssignmentFreshness|TestOntologyCurrentReadersReportCanonicalFingerprintAndVersionChanges|TestOntologyVocabularyUsesCurrentCandidateWindow|TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse|TestOntologyFollowupCohort|TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes|TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete|TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason|TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures|TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork|TestOntologyMixedSeparationOverrideProtectsEvidenceGroups|TestOntologyManagement.*|TestOntologySemantic.*|TestServerLifecycle.*|TestOAuthASServerCompositionIntegration|TestRunActiveServerCanceledBeforeWorkersDoesNotBuildRuntimeWorker|TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating|TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers|TestRunnerCampaign.*|TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity|TestBootstrapSeedIdentityAndCredentialRejection|TestRememberEvaluationImporterAdmission|TestRememberEvaluationAuthenticatedSustainedImport|TestRuntimeLog.*|TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads|TestOntologyCoverageFailureWitnesses|TestTeamTransfer.*)$' \
+			-skip '^(TestOntologyMaintenanceCoalescingMeasurement|TestOntologyMaintenanceRevalidationDiscoveryMeasurement|TestOntologyMaintenance(Parallel|Revalidation).*)$' \
 			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${ordinary_profile}"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres \
-			-run '^TestOntologyMaintenanceParallel.*$' \
-			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${parallel_profile}"
-		merge_profiles "${postgres_profile}" "${ordinary_profile}" "${parallel_profile}"
+		merge_profiles "${postgres_profile}" "${ordinary_profile}"
 		seal_complete_part postgres "${postgres_profiles[@]}"
 	else
 		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/storage/postgres ./internal/knowledge/postgres ./internal/recall/postgres ./internal/trace/postgres ./internal/privacy/postgres ./internal/operations/postgres ./cmd/internal/migrationapp ./cmd/internal/serverapp \
@@ -304,8 +302,12 @@ run_complete_part() {
 			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${evidence_only_profile}"
 		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/service \
 			-run '^TestAudit' -count=1 -timeout=5m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${audit_profile}"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go test -tags integration ./internal/knowledge/postgres ./internal/settings \
-			-run '^Test(Session|Decision|EvidenceInsertPreservesDriverFailures)' -count=1 -timeout=15m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${session_profile}"
+		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go test -tags integration ./internal/knowledge/postgres ./internal/settings ./internal/http \
+			-run '^Test(Session|Decision|EvidenceInsertPreservesDriverFailures|SettingsControlPortal|PublicBaseURLCutoverControlAndDestinationGuard|OAuthASDiscoveryAndAuthorizationCodeFlowIntegration|SSOOIDCCallbackSkipsArchivedTeamMappingIntegration|MCPConnectionCutoverHistoricalOAuthStateIntegration)' -count=1 -timeout=15m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${session_profile}"
+		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres \
+			-run '^TestOntologyMaintenance(Parallel|Revalidation).*$' \
+			-skip '^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$' \
+			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${parallel_profile}"
 		seal_complete_part postgres-support "${postgres_support_profiles[@]}"
 	fi
 }
@@ -317,7 +319,7 @@ merge_complete() {
 	complete_paths
 	verify_complete_parts
 	merge_profiles "${root_dedup_profile}" "${root_profile}"
-	merge_profiles "${postgres_dedup_profile}" "${postgres_profile}" "${evidence_only_profile}" "${audit_profile}" "${session_profile}"
+	merge_profiles "${postgres_dedup_profile}" "${postgres_profile}" "${evidence_only_profile}" "${audit_profile}" "${session_profile}" "${parallel_profile}"
 	merge_profiles "${e2e_dedup_profile}" "${e2e_profile}"
 	merge_profiles "${merged_profile}" "${root_dedup_profile}" "${postgres_dedup_profile}" "${e2e_dedup_profile}"
 	report_total "${root_dedup_profile}" "${root_report}" "${ROOT_DIR}"

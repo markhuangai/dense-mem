@@ -10,6 +10,7 @@ import (
 )
 
 type accessApplicationDependencies struct {
+	ControlToken          string
 	UserPortalBasePath    string
 	TeamRepo              accessservice.TeamStore
 	CredentialRepo        accessservice.CredentialStore
@@ -115,6 +116,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 			CredentialVerifier: credentialVerifier,
 		}),
 		ControlIdentity: accessservice.NewControlIdentityService(deps.ControlIdentityRepo, deps.SSORepo, accessservice.ControlIdentityConfig{
+			ControlToken:  deps.ControlToken,
 			RuntimeConfig: deps.RuntimeConfig,
 		}),
 		OAuthAS:            oauthAS,

@@ -24,6 +24,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	trace "github.com/markhuangai/dense-mem/internal/trace/contract"
 	tracepg "github.com/markhuangai/dense-mem/internal/trace/postgres"
 	"github.com/stretchr/testify/require"
@@ -341,10 +342,11 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 	})})
 	team, credential := uuid.New(), uuid.New()
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "partition-once-" + team.String()}))
-	require.NoError(t, access.NewCredentialRepository(admin, rls, nil).CreateCredential(t.Context(), &domain.Credential{ID: credential, TeamID: team,
+	seededCredential := &domain.Credential{ID: credential, TeamID: team,
 		Name: "partition once " + credential.String(), Role: "member", KeyHash: credential.String(),
-		KeyPrefix: strings.ReplaceAll(credential.String(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}))
-	actorCtx := rememberProcessorActorContext(t, t.Context(), admin, rls, team, credential)
+		KeyPrefix: strings.ReplaceAll(credential.String(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
+	require.NoError(t, testfixture.CreateLegacyCredential(t.Context(), admin, rls, seededCredential))
+	actorCtx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: team, OwnerID: seededCredential.OwnerID, IdentityID: seededCredential.ActorIdentityID, MembershipID: seededCredential.MembershipID, CredentialID: &seededCredential.ID, AuthMethod: "api_key", Role: seededCredential.Role, Grants: seededCredential.Scopes, AllowedSpaces: seededCredential.MemorySpaces()})
 	actor, _ := requestctx.ActorFromContext(actorCtx)
 	base, err := service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
 		Evidence: []remember.RememberEvidenceInput{{Content: "Partition base one.\nPartition base two.", SourceType: "manual", ForceInsert: true}}})
@@ -521,7 +523,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		}
 		require.Less(t, version, partitionValidationVersion)
 		require.NotEqual(t, current, definition(), "down must restore the previous validator")
-		require.NoError(t, migrator.RunUp(t.Context()))
+		require.NoError(t, migrator.RunUpTo(t.Context(), partitionValidationVersion))
 		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")
 		_, err = service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
 			Evidence: []remember.RememberEvidenceInput{{Content: "Partition round trip one.\nPartition round trip two.", SourceType: "manual", ForceInsert: true}}})

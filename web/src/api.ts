@@ -1,5 +1,7 @@
 import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
+import type { TransferConfirmation, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview } from "./team-transfer-api-types";
+export type { TransferChoice, TransferConfirmation, TransferFinding, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview, TransferSearch } from "./team-transfer-api-types";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
@@ -528,6 +530,86 @@ export class ControlApi {
 
   session(): Promise<ControlSession> {
     return this.requestEnvelope<ControlSession>("/session");
+  }
+
+  connectTeamTransfer(sourceBase: string, signal?: AbortSignal): Promise<TransferPairing> {
+    return this.transferRequest("connect", { source_base: sourceBase }, signal);
+  }
+
+  allowTeamTransferPreview(request: TransferPairingRequest, teamIDs: string[], signal?: AbortSignal): Promise<TransferPairing> {
+    return this.transferRequest("allow-preview", { request, team_ids: teamIDs }, signal);
+  }
+
+  checkTeamTransferHost(pairingID: string, signal?: AbortSignal): Promise<TransferHostCheck> {
+    return this.transferRequest("check-host", { pairing_id: pairingID }, signal);
+  }
+
+  pinTeamTransferSource(pairingID: string, source: TransferIdentity, signal?: AbortSignal): Promise<TransferHostCheck> {
+    return this.transferRequest("pin-source", { pairing_id: pairingID, source }, signal);
+  }
+
+  previewTeamTransfer(pairingID: string, choice: string, destinationName: string, signal?: AbortSignal): Promise<TransferReview> {
+    return this.transferRequest("preview", { pairing_id: pairingID, choice, destination_name: destinationName }, signal);
+  }
+
+  confirmTeamTransfer(input: TransferConfirmation, signal?: AbortSignal): Promise<TransferJob> {
+    return this.transferRequest("confirm", input, signal);
+  }
+
+  getTeamTransferReview(reviewID: string, signal?: AbortSignal): Promise<TransferReview> {
+    return this.transferRequest("review", { review_id: reviewID }, signal);
+  }
+
+  refreshTeamTransferReview(jobID: string, signal?: AbortSignal): Promise<TransferReview> {
+    return this.transferRequest("refresh-review", { job_id: jobID }, signal);
+  }
+
+  revokeTeamTransferPairing(pairingID: string, signal?: AbortSignal): Promise<{ revoked: boolean }> {
+    return this.transferRequest("revoke-pairing", { pairing_id: pairingID }, signal);
+  }
+
+  listTeamTransfers(limit: number, offset: number, signal?: AbortSignal): Promise<TransferJob[]> {
+    return this.transferRequest("list", { limit, offset }, signal);
+  }
+
+  getTeamTransfer(jobID: string, signal?: AbortSignal): Promise<TransferJob> {
+    return this.transferRequest("job", { job_id: jobID }, signal);
+  }
+
+  getTeamTransferHistory(jobID: string, limit: number, offset: number, signal?: AbortSignal): Promise<TransferHistoryEntry[]> {
+    return this.transferRequest("history", { job_id: jobID, limit, offset }, signal);
+  }
+
+  listTeamTransferPrivacy(jobID: string, limit: number, offset: number, signal?: AbortSignal): Promise<TransferPrivacyOperation[]> {
+    return this.transferRequest("privacy-list", { job_id: jobID, limit, offset }, signal);
+  }
+
+  reviewTeamTransferPrivacy(privacyID: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
+    return this.transferRequest("privacy-review", { privacy_id: privacyID }, signal);
+  }
+
+  approveTeamTransferPrivacy(privacyID: string, version: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
+    return this.transferRequest("privacy-approve", { privacy_id: privacyID, version }, signal);
+  }
+
+  setTeamTransferPrivacyHold(privacyID: string, place: boolean, version: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
+    return this.transferRequest("privacy-hold", { privacy_id: privacyID, place, version }, signal);
+  }
+
+  refreshTeamTransferRebuildReview(jobID: string, signal?: AbortSignal): Promise<TransferJob> {
+    return this.transferRequest("refresh-rebuild-review", { job_id: jobID }, signal);
+  }
+
+  teamTransferAction(action: "pause" | "rebuild" | "release" | "resume" | "renew" | "cancel", jobID: string, version?: string, signal?: AbortSignal): Promise<TransferJob> {
+    return this.transferRequest(action, { job_id: jobID, ...(version ? { version } : {}) }, signal);
+  }
+
+  private async transferRequest<T>(action: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    const result = await requestJson<{ data: T }>(`${this.baseUrl}/team-transfers/${action}`, {
+      method: "POST", body, signal, credentials: "include", cache: "no-store",
+      csrf: { cookieName: "dense_mem_control_csrf", headerName: "X-Dense-Mem-Control-CSRF" },
+    });
+    return result.data;
   }
 
   listTeams(limit?: number, offset = 0, signal?: AbortSignal): Promise<Page<Team>> {

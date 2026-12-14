@@ -23,6 +23,7 @@ import (
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -118,7 +119,7 @@ func seedProgressMigration(t testing.TB, db *gorm.DB, recordCount, logCount int)
 	team := &domain.Team{Name: "progress-fixture"}
 	require.NoError(t, access.NewTeamRepository(db, rls).Create(ctx, team))
 	owner := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "progress owner", KeyHash: "synthetic", KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}
-	require.NoError(t, access.NewCredentialRepository(db, rls, nil).CreateCredential(ctx, owner))
+	require.NoError(t, testfixture.CreateLegacyCredential(ctx, db, rls, owner))
 	var shared string
 	var generation int64
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
