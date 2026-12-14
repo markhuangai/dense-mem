@@ -288,6 +288,8 @@ identity must also remain an active SCIM user. Keep the control listener private
 or behind dedicated administrative ingress, and retain the break-glass token
 outside browser-accessible configuration.
 
+For unattended team transfers, the server must also be able to verify current administrative group membership after a browser session ends. Configure background group resolution for the administrative SSO provider or sign in with a control-token browser session. Transfer preflight reports this prerequisite before any team pause. Ordinary browser login can continue to use its supported sign-in claims.
+
 ## Generic OIDC Group And Role Mapping
 
 Dense-Mem is not tied to a specific SSO vendor. A provider without an active
@@ -406,6 +408,14 @@ Create a Dense-Mem group mapping whose `Group` value is the ZITADEL role key:
 A successful ZITADEL login records the selected team and role in
 `sso_login_outcome`. When checking a mapping, compare the configured role key
 with the claim at the identity provider.
+
+## Providers After A Team Transfer
+
+For deployments containing team transfer, the compatibility summary shows how each incoming provider will be handled. A matching issuer alone does not establish the same user. Reuse requires compatible provider kind, issuer, tenant, identity claim and subject namespace, with consistent subject and external identity. A matching email or display name cannot merge users.
+
+New providers and their mappings remain disabled until B's operator reviews local configuration, binds required credentials, verifies entitlement and previews any directory provisioning effects. Missing provider secrets or IdP callback registration can require deployment or IdP administration outside the portals. Affected users and their personal API keys remain blocked until setup is ready. Imported configuration cannot enable protected-resource OAuth or grant Control Portal administration.
+
+Users sign in again after moving. OAuth clients grant consent against B's local authority. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) owns the full move and recovery sequence.
 
 ## Automatic MCP Renewal
 

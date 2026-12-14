@@ -1,5 +1,5 @@
 {
-  "revision": "4101b22f68966f999137bb3cfc1e8757e53dfb8f",
+  "revision": "e2286a3e8b6274fb116fa7ceeea61338ea67c840",
   "tools": {
     "ingest_session": {
       "request": [
@@ -492,6 +492,16 @@
           "constraints": {
             "minimum": 1,
             "maximum": 50
+          }
+        },
+        {
+          "path": "metadata_filter",
+          "type": "object",
+          "required": false,
+          "purpose": "Literal top-level caller metadata string equalities, ANDed on one visible occurrence before ranking. Reserved: contract_authority, contract_source_group, supersedes_evidence_ids, conflict_resolution_deletion_only.",
+          "constraints": {
+            "maxProperties": 50,
+            "x-max-bytes": 16384
           }
         },
         {

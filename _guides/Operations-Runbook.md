@@ -256,6 +256,77 @@ Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-a
 
 Diagnostic fields and reason codes are in [Telemetry]({{ '/Telemetry/#mcp-oauth-diagnostics' | relative_url }}).
 
+## Transfer A Team Between Installations
+
+This workflow requires a release containing team transfer on both hosts. Documentation availability does not establish deployment availability. Verify the deployed versions before proceeding. The transfer moves one complete team from A into a separate team on B. Repeat the procedure for another team after resolving any outstanding move for that team.
+
+B becomes a custodian of the team's shared and private memory. Review that change before authorizing the destination. Keep operator access to both installations while A retains a recoverable copy, including for later privacy requests.
+
+```mermaid
+flowchart TD
+    A[Pair the hosts for preview] --> B[Check compatibility and select a team]
+    B --> C[Review the complete transfer summary]
+    C -->|Blocked or changed| B
+    C -->|Confirm on B| D[Approve the pause on A]
+    D --> E[Pull and verify data on B]
+    E -->|Search rebuild required| F[Review and approve provider use]
+    F --> G[Verify destination readiness]
+    E -->|Compatible search| G
+    G --> H[Approve handoff on A]
+    H --> I[Activate B and retain A inactive]
+```
+
+1. **Connect for preview.** Open **Teams → Import from another host** on B and enter A's regular HTTPS address, including its public mount prefix. Copy the five-minute public pairing request to **Team transfers → Allow preview** on A. Sign in separately on each portal. Compare B's fingerprint between the portals and authorize only the teams B may preview. Compare A's fingerprint on B with A's authenticated portal. The pairing request carries public keys and a challenge. It carries no control session or download permission. **Discard preview** on B and **Revoke preview authorization** on A revoke their respective preview grants.
+2. **Select and review.** Check host compatibility, explicitly select one authorized team on B and choose **Check compatibility**. No team is selected automatically. Review the proposed destination name, category counts, versions, size, capacity, retention, permissions, provider mappings and search impact. The summary identifies what will move, what stays local and what needs attention. Resolve every blocker and acknowledge each warning. An incomplete check cannot be overridden. Until confirmation, both teams remain operational and no import job, reservation, pause, payload download or embedding work begins.
+3. **Confirm the move and pause.** On B, accept the current compatibility result and full scope, then choose **Confirm and start import**. On A, review the same team, destination and findings before approving the pause. A drains writers and checks the frozen state again. A changed key, owner, memory or mapping requires renewed review, including changes that preserve the displayed counts. If A is already paused, keep it paused for review or explicitly cancel there. Never infer consent from an open tab, a retry or **Resume**.
+4. **Wait for readiness.** B pulls encrypted data directly from A and records verified progress. Both tabs may close after approval. If search needs rebuilding, review B's provider and model, private and shared document counts, expected input volume, downtime and available cost estimate. An unavailable estimate is shown as unknown. Choose **Rebuild search** separately before any provider call. Private memory may leave B for its configured provider, and cancellation cannot recall disclosed text or incurred charges. Search rankings may change. Declining the rebuild prevents readiness and allows cancellation on A.
+5. **Hand over authority.** When B reports readiness, approve final handoff on A. A records its release and stops serving the team before B activates. Update clients to B's URL and verify access. Eligible active API keys keep their identities, permissions and private spaces. Users sign in again and MCP OAuth clients grant consent again. A keeps the original team inactive. A retained source cannot be reopened automatically after release.
+
+### Transfer Contents And Limits
+
+The complete scope includes users, memberships, API credential verification data, permissions, team settings, shared and private memory, original submissions, provenance, lifecycle, history, Topics and privacy records. After activation, choose **View imported history** on the destination job for the separate paginated historical view. It preserves bounded event metadata and attribution, omits authentication material and host diagnostics, and does not present imported events as new local actions. Existing teams on B remain separate. Choose an unused destination display name when necessary. Identifier collisions require resolution without overwriting records or combining teams.
+
+Host security policy, administrative rights, public URLs, model configuration and upstream secrets remain local. Sessions, OAuth tokens, consent, control credentials, SCIM credentials and cached entitlements do not travel. New SSO providers remain disabled until local setup and entitlement checks are complete. [Provider setup after transfer]({{ '/User-Portal-SSO/#providers-after-a-team-transfer' | relative_url }}) describes that boundary.
+
+Each team must fit within 512 MiB of serialized data and 500,000 rows. A host allows 2 GiB of staging across jobs, including other teams authorized through the same pairing and retained encrypted transfer copies. Preflight checks capacity and compatibility before the pause. Transfer speed and rebuild time depend on the deployment, ingress limits and provider capacity. Review the displayed estimate and any unknowns before confirming.
+
+### Interrupted Transfer
+
+| Observation | Recovery |
+| --- | --- |
+| A browser closes | Reopen the portal to see the same approved job. Server work continues until a decision or authorization boundary. |
+| A connection drops partway through a part | B discards the incomplete response and requests that part again from the same snapshot. Earlier verified parts remain saved. |
+| A server restarts | The replacement worker recovers the durable checkpoint. Progress shown by a browser cannot advance it. |
+| Automatic retries are exhausted | The affected host shows **Connection interrupted**. Correct the reported failure and choose **Resume** for the existing job. On A, this continues snapshot creation; on B, import or activation. Renew expired authorization first. Before release, A remains paused; after release, finish recovery on B. |
+| A handoff or activation response is lost | Recover the original signed decision and completion receipt. Repeated confirmation cannot activate a second copy. |
+
+Temporary transport failures, peer service outages and PostgreSQL availability or contention failures receive up to ten consecutive automatic retries with increasing delay. Peer quota waits preserve progress between requests, including across a server restart. Authentication, certificate, integrity, version and policy failures require correction. A changed snapshot needs fresh review. An uncertain provider charge needs review before retrying the potentially billed request.
+
+Use **Team transfers → Transfers** to reopen a job. **Refresh compatibility review** keeps a changed review attached to the same paused move and clears earlier acceptance. Review and confirm its new scope on B, then approve the matching pause on A. **Refresh search rebuild review** updates the provider disclosure and cost decision without making a provider call. It can create the first required rebuild review if previously compatible vectors become incompatible after A releases the team. After explicit approval, B verifies the saved release and rebuilds from its retained staging without downloading the source again. Review any uncertain charges before explicitly approving another attempt. A changed model, dimensions or search contract requires a fresh plan and review for all affected documents, including completed results that no longer match. Earlier derived copies remain tracked until approved disposal. The review shows the number of completed results that need rebuilding; no replacement provider call starts before the new approval.
+
+Download authorization lasts 24 hours and requires fresh local approval to renew for the same peers and snapshot. Unprepared staging can become eligible for retirement after 24 hours without verified progress. Observe its displayed deadline. Prepared staging remains recoverable until A's signed abort or release is reconciled. Decision and disposal recovery use their own narrow authority after download access expires.
+
+Changing only the embedding provider endpoint can require a new rebuild review even when the model and dimensions stay the same. After approval, B replaces the imported vectors during publication; existing teams keep their current vectors.
+
+Before release, cancel on A to record an abort and reopen the source. Before B is prepared, **Stop importing** or **Decline rebuild** on B stops further import work but leaves A paused until its operator cancels. Once B is prepared for handoff, those actions are unavailable: B keeps recovering A's signed decision, and cancellation belongs on A before release. After release, use forward recovery on B. Keep an uncertain outcome blocked and use the displayed reason and correlation reference to inspect private operator logs. Transfer payloads and signing proofs must remain absent from logs and diagnostic exports.
+
+A restored backup can predate the transfer decision or source fence. Keep a restored installation offline until its saved decisions, peer receipts and copy obligations are reconciled with the other host. Restore the matching current transfer metadata or perform forward repair before allowing service. Never serve an old A backup after B has taken authority. Missing installation keys or an unexpected pinned identity require recovery of the original identity; creating a replacement identity cannot resume an existing move.
+
+### Privacy After Transfer
+
+A retained source and interrupted staging remain recoverable copies. Legal holds, erasure and retention continue to cover the original writer's complete affected lineage. A privacy or revocation change before release invalidates the snapshot and prevents activation.
+
+After handoff, submit new erasure, retention and credential retirement requests on B. A remains inactive and accepts only the narrow privacy procedure. Before release, requests on A invalidate the snapshot and deliver a signed abort to B. A stays paused until its operator explicitly chooses **Reopen source team** or cancels the transfer. A private generation sealed for erasure remains sealed while its copy obligations are pending.
+
+1. Open the job on each host and choose **View privacy operations**. While an erasure is pending, the receiving host rejects a second erasure ID for the same transfer and private space. Retries use the existing ID. Other spaces can proceed independently. Select the same operation and choose **Review privacy operation**. Check the owner, affected generations, canonical row and copy counts, holds, and any credential retirement consequence. The two hosts have independent review versions and approvals.
+2. Resolve holds through the host that owns each hold. **Place copy hold on A/B** protects this operation's local transfer copies. **Release copy hold on A/B** releases only that local copy hold; it cannot release an imported canonical legal hold. A successful purge preparation freezes its scope. A conflicting new hold returns a visible conflict and must not be treated as placed.
+3. Confirm **Approve erasure on A/B** independently on both hosts. B coordinates the fixed peer route. Both hosts check the complete affected lineage and holds before either purges. An unreachable peer or missing approval leaves the operation pending and does not consume local erasure attempts. If the approving operator loses authority before its local purge, review and approve the same frozen scope using an eligible local operator.
+4. Use **Refresh privacy operations** to see both purge results and their reconciled receipts. A locally finished purge is still pending until both hosts verify removal. Quota waits and server restarts retain verified copy-page progress; changed inventories require renewed review. Discovery and pending operations share the source's request budget across teams and pairings. The displayed retry time includes that source's next availability. In private operator logs, `transfer_privacy_peer_wait_scheduled` records the job, operation, queue due time and peer availability; let the scheduled work continue rather than resetting it. A lost response reuses the existing durable decision and receipt. Never manually reopen a generation, reset an operation or treat an offline host as forgotten.
+
+Completed and aborted moves can also show **Approve staging disposal on A/B**. This is a separate decision that removes temporary encrypted fragments and derived search copies. It preserves canonical memory. An aborted source becomes the sole authority only after its operator reopens it; held staging stays tracked. After a completed move, removing temporary files does not remove A's retained canonical-copy obligations.
+
+Keep access to both control portals until every covered copy is accounted for, and resolve those obligations before decommissioning either installation. Decision and receipt recovery remain available independently of expired or revoked download access. Ordinary download permission cannot authorize a later purge.
+
 ## Backup
 
 Use a PostgreSQL backup/PITR policy matching durability requirements. For a custom-format logical backup of the bundled base Compose stack, run this from the directory containing its Compose file and private `.env`. It uses `pg_dump` from the running `postgres` container, with that container's database/user settings:

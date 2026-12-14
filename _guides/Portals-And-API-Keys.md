@@ -77,6 +77,10 @@ Team managers can open **Team** in the user portal; control administrators can o
 
 These instructions describe [source revision `0904d84`](https://github.com/markhuangai/dense-mem/tree/0904d849aac174f672eb8dfd8843ce62dad930a2/web/src). Check that your release or deployed build includes the change.
 
+## Move An Existing Team
+
+Deployments containing team transfer expose **Teams → Import from another host** on the private Control Portal. B checks compatibility and offers only the teams A has authorized for preview. Select a team explicitly and review its contents, permissions, settings and required setup before confirming. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) covers the separate source pause, rebuild consent, handoff and interrupted-transfer recovery.
+
 ## SSO-Owned Credentials
 
 SSO members use **My credentials**; managers use **Team**. Operations address a selected stable credential ID, not an arbitrary newest key.
