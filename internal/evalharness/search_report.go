@@ -1,0 +1,89 @@
+package evalharness
+
+import (
+	"errors"
+	"sort"
+)
+
+type SearchObservation struct {
+	ID        string  `json:"question_id"`
+	Digest    string  `json:"initial_sha256"`
+	Completed bool    `json:"completed"`
+	Degraded  bool    `json:"degraded"`
+	Empty     bool    `json:"empty"`
+	MS        float64 `json:"elapsed_ms"`
+	R1        float64 `json:"recall_at_1"`
+	R5        float64 `json:"recall_at_5"`
+	R10       float64 `json:"recall_at_10"`
+	Coverage  float64 `json:"initial_supporting_text_coverage"`
+}
+type SearchSummary struct {
+	Completed int      `json:"completed"`
+	Missing   int      `json:"missing"`
+	Failed    int      `json:"failed"`
+	Empty     int      `json:"empty"`
+	Degraded  int      `json:"degraded"`
+	R1        float64  `json:"recall_at_1"`
+	R5        float64  `json:"recall_at_5"`
+	R10       float64  `json:"recall_at_10"`
+	All5      float64  `json:"all_support_at_5"`
+	All10     float64  `json:"all_support_at_10"`
+	Coverage  float64  `json:"initial_supporting_text_coverage"`
+	P50       *float64 `json:"p50_ms"`
+	P95       *float64 `json:"p95_ms"`
+	P99       *float64 `json:"p99_ms"`
+}
+
+func finalizeSearches(report *Report) error {
+	n := report.ExpectedSearches
+	if n <= 0 || len(report.Scores) > n || report.ExpectedAnswers != 0 || report.Identity.Condition != scoringCondition || !passPattern.MatchString(report.Identity.Pass) {
+		return errors.New("invalid retrieval denominator or identity")
+	}
+	summary := &SearchSummary{Missing: n - len(report.Scores)}
+	seen := map[string]bool{}
+	var elapsed []float64
+	for _, s := range report.Scores {
+		if s.Policy != "retrieval" || s.Condition != scoringCondition || s.QuestionID == "" || seen[s.QuestionID] || len(s.InitialDigest) != 64 || s.InitialMS < 0 {
+			return errors.New("invalid or duplicate retrieval observation")
+		}
+		seen[s.QuestionID] = true
+		if s.Degraded {
+			summary.Degraded++
+		}
+		if s.InitialEmpty {
+			summary.Empty++
+		}
+		if s.Completed && !s.Degraded {
+			summary.Completed++
+			summary.R1 += s.Recall1
+			summary.R5 += s.Recall5
+			summary.R10 += s.Recall10
+			if s.AllSupport5 {
+				summary.All5++
+			}
+			if s.AllSupport {
+				summary.All10++
+			}
+			summary.Coverage += s.InitialTextCoverage
+		} else {
+			summary.Failed++
+		}
+		if s.Completed && !s.Degraded {
+			elapsed = append(elapsed, s.InitialMS)
+		}
+		report.Searches = append(report.Searches, SearchObservation{ID: s.QuestionID, Digest: s.InitialDigest, Completed: s.Completed, Degraded: s.Degraded, Empty: s.InitialEmpty, MS: s.InitialMS, R1: s.Recall1, R5: s.Recall5, R10: s.Recall10, Coverage: s.InitialTextCoverage})
+	}
+	sort.Slice(report.Searches, func(i, j int) bool { return report.Searches[i].ID < report.Searches[j].ID })
+	for _, x := range []*float64{&summary.R1, &summary.R5, &summary.R10, &summary.All5, &summary.All10, &summary.Coverage} {
+		*x /= float64(n)
+	}
+	sort.Float64s(elapsed)
+	if len(elapsed) > 0 {
+		quantile := func(p int) *float64 { return &elapsed[(len(elapsed)*p-1)/100] }
+		summary.P50, summary.P95, summary.P99 = quantile(50), quantile(95), quantile(99)
+	}
+	report.Scores = nil
+	report.SearchSummary = summary
+	report.Complete = summary.Completed == n && report.Failure == "" && report.CaptureComplete && report.CaptureFailure == nil && report.ModelVerified && report.ImportedRows == report.CorpusRows
+	return nil
+}

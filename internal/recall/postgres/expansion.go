@@ -88,9 +88,13 @@ func (r *Store) ReadEvidenceBridges(ctx context.Context, input RecallEvidenceInp
 
 func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, seeds []string) ([]recallcontract.EvidenceBridge, error) {
 	filter, filterArgs := recallEvidenceEligibility(input, "fragment", true)
-	args := []any{input.Query, pq.Array(topiccontract.VocabularyStopWords()), termsPerSeed, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt), pq.Array(seeds)}
+	probes := 2 * termsPerSeed
+	if input.LengthFirst {
+		probes = termsPerSeed
+	}
+	args := []any{input.Query, pq.Array(topiccontract.VocabularyStopWords()), probes, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt), pq.Array(seeds)}
 	args = append(args, filterArgs...)
-	args = append(args, peersPerBridge+1, peersPerBridge)
+	args = append(args, peersPerBridge+1, peersPerBridge, termsPerSeed)
 	rows, err := tx.WithContext(ctx).Raw(`
 		WITH terms AS MATERIALIZED (
 			SELECT seed.fragment_id AS seed_id, terms.term
@@ -106,9 +110,9 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 			WHERE seed.fragment_id=ANY(?::uuid[]) AND seed.team_id=?::uuid
 		), peers AS (
 			SELECT terms.seed_id, terms.term, peer.id,
-			       count(*) OVER (PARTITION BY terms.seed_id, terms.term) AS fanout
+			       count(peer.id) OVER (PARTITION BY terms.seed_id, terms.term) AS fanout
 			FROM terms
-			CROSS JOIN LATERAL (
+			LEFT JOIN LATERAL (
 				SELECT fragment.fragment_id AS id FROM search_documents AS document
 				JOIN evidence_fragments AS fragment ON fragment.team_id=document.team_id AND fragment.fragment_id=document.source_id
 				WHERE document.team_id=?::uuid AND document.embedding_contract_id=?::uuid AND document.source_kind='evidence'
@@ -116,10 +120,17 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 				  AND document.search_tsv @@ plainto_tsquery('simple',terms.term)
 				  AND fragment.fragment_id<>ALL(?::uuid[])`+filter+`
 				LIMIT ?
-			) AS peer
-		)
-		SELECT seed_id::text,id::text,term,fanout FROM peers WHERE fanout<=?
-		ORDER BY seed_id,id,term`, args...).Rows()
+			) AS peer ON TRUE
+		), selective AS (
+      SELECT *, dense_rank() OVER (PARTITION BY seed_id ORDER BY NULLIF(fanout,0),term) AS choice
+      FROM peers
+    ), classified AS (
+      SELECT *, CASE WHEN fanout=0 THEN 'no_eligible_peer' WHEN fanout>? THEN 'high_fanout'
+        WHEN choice>? THEN 'term_limit' ELSE 'selected' END AS reason FROM selective
+    )
+    SELECT DISTINCT seed_id::text, CASE WHEN reason='selected' THEN id::text ELSE '' END AS peer_id,
+      term,fanout,reason FROM classified
+    ORDER BY 1,2,3`, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -127,10 +138,19 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 	var paths []recallcontract.EvidenceBridge
 	for rows.Next() {
 		var path recallcontract.EvidenceBridge
-		if err := rows.Scan(&path.SeedID, &path.EvidenceID, &path.Term, &path.Fanout); err != nil {
+		var reason string
+		if err := rows.Scan(&path.SeedID, &path.EvidenceID, &path.Term, &path.Fanout, &reason); err != nil {
 			return nil, err
 		}
-		paths = append(paths, path)
+		if input.Probes != nil {
+			probe := recallcontract.BridgeProbe{SeedID: path.SeedID, Term: path.Term, Reason: reason, Fanout: path.Fanout}
+			if !slices.Contains(*input.Probes, probe) {
+				*input.Probes = append(*input.Probes, probe)
+			}
+		}
+		if reason == "selected" {
+			paths = append(paths, path)
+		}
 	}
 	return paths, rows.Err()
 }

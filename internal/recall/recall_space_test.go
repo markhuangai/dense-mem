@@ -67,6 +67,7 @@ func TestRecallAcrossSpacesEmbedsQueryOnceAndReusesVector(t *testing.T) {
 	require.Equal(t, 1, provider.calls)
 	for _, branch := range search.inputs {
 		require.Empty(t, branch.QueryEmbedding)
+		require.Nil(t, branch.PreparedContract)
 	}
 }
 

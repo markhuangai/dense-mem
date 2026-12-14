@@ -9,6 +9,9 @@ import (
 )
 
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var previewPattern = regexp.MustCompile(`^ghcr\.io/markhuangai/dense-mem-preview(?::test-([1-9][0-9]*))?@sha256:[0-9a-f]{64}$`)
+var passPattern = regexp.MustCompile(`^(b|l|overlap|default|legacy|e|le|ler)-(fixed-[12]|live-1)$|^(b|l|overlap|default)-live-2$`)
+var prPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 var imagePattern = regexp.MustCompile(`^ghcr\.io/markhuangai/dense-mem(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$`)
 var modelPattern = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9_./:-]{0,127}$`)
 var seedBuildPattern = regexp.MustCompile(`^local-[a-f0-9]{32}$`)
@@ -38,6 +41,20 @@ func ReadManifest(path string) (Manifest, error) {
 		return manifest, errors.New("local execution permits only public seed preparation and restore verification")
 	}
 	imageValid := imagePattern.MatchString(manifest.Image)
+	if manifest.SeedBuildID == "" {
+		if preview := previewPattern.FindStringSubmatch(manifest.Image); preview != nil {
+			imageValid = manifest.PR == os.Getenv("EVAL_PR_NUMBER") && (manifest.PR == "" || prPattern.MatchString(manifest.PR)) && (preview[1] == "" || preview[1] == manifest.PR)
+		}
+	}
+	if manifest.Phase != "" && manifest.Phase != "answers" {
+		if manifest.SeedBuildID != "" || manifest.Operation != "run" || !prPattern.MatchString(manifest.PR) || manifest.PR != os.Getenv("EVAL_PR_NUMBER") ||
+			(manifest.Phase != "retrieval" && manifest.Phase != "previous_prompt") {
+			return manifest, errors.New("invalid PR evaluation phase")
+		}
+	}
+	if manifest.Phase == "retrieval" && !passPattern.MatchString(manifest.Pass) || manifest.Phase != "retrieval" && manifest.Pass != "" {
+		return manifest, errors.New("invalid retrieval pass")
+	}
 	if manifest.IntakeProof {
 		imageValid = manifest.SeedBuildID != "" && localImagePattern.MatchString(manifest.Image) && (manifest.Operation == "prepare" || manifest.Operation == "verify-seed")
 	}
@@ -127,6 +144,9 @@ func (m Manifest) DatasetRunID() string {
 	id := m.ExecutionID() + "-" + m.Dataset
 	if m.Condition != "" {
 		id += "-" + m.Condition
+	}
+	if m.Pass != "" {
+		id += "-" + m.Pass
 	}
 	return id
 }

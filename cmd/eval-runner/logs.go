@@ -99,6 +99,11 @@ func logFile(ctx context.Context, path string, capture *evalharness.Capture) err
 }
 
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
+	search, _ := ctx.Value(searchLogKey{}).(*searchLogs)
+	timings := search
+	if timings == nil {
+		timings = &searchLogs{}
+	}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	type captured struct {
@@ -151,6 +156,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			CaptureState   string                             `json:"capture_state"`
 		}
 		if json.Unmarshal([]byte(line), &record) != nil {
+			if search != nil {
+				if err := search.diagnostic(ctx, capture, "unstructured", line); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
 				return errors.Join(payloadErr, err)
 			}
@@ -185,10 +196,22 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			rejectPayload(failure, "runtime_transport_"+record.TransportState, "required runtime payload capture is unavailable or interrupted")
 			continue
 		}
-		switch strings.ToUpper(record.Level) {
-		case "WARN", "ERROR", "FATAL":
-			if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
-				return errors.Join(payloadErr, err)
+		if err := timings.timing(ctx, capture, record.Message, line); err != nil {
+			return err
+		}
+		if search != nil {
+			switch level := strings.ToUpper(record.Level); level {
+			case "WARN", "ERROR", "FATAL":
+				if err := search.diagnostic(ctx, capture, level, line); err != nil {
+					return err
+				}
+			}
+		} else {
+			switch strings.ToUpper(record.Level) {
+			case "WARN", "ERROR", "FATAL":
+				if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
+					return errors.Join(payloadErr, err)
+				}
 			}
 		}
 		if chunk == nil {
@@ -251,7 +274,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if record.Direction == "transport_error" {
 				kind = "runtime_transport_failure"
 			}
-			if err := capture.EmitContext(ctx, kind, map[string]any{"identity": identity, "body": string(body)}); err != nil {
+			if search != nil {
+				if err := search.exchange(ctx, capture, record.Exchange, record.Direction, identity, body); err != nil {
+					return err
+				}
+			} else if err := capture.EmitContext(ctx, kind, map[string]any{"identity": identity, "body": string(body)}); err != nil {
 				return errors.Join(payloadErr, err)
 			}
 			item := exchanges[record.Exchange]

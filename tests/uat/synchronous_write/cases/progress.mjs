@@ -6,7 +6,7 @@ import { diagnoseProviderHTTPLog } from "./diagnostics.mjs";
 import { rememberWithEmbeddingRetry } from "../remember_retry.mjs";
 
 export const name = "progress";
-const messages = ["Checking session ownership", "Preparing extraction windows", "Waiting for extraction window capacity", "Extracting exact session excerpts", "Validating session excerpts", "Regenerating session excerpts", "Saving validated session excerpts", "Preparing Recall policy", "Reading the search contract", "Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Reading Evidence conflicts", "Ranking authorized Evidence", "Selecting related topics", "Recording the Recall snapshot", "Reading the authorized Evidence trace", "Applying Evidence retraction", "Recording Recall feedback", "Recording evaluation audit", "Listing authorized evaluation references", "Validating input", "Checking previous result", "Returning saved result", "Preparing intake", "Preparing semantic boundaries", "Partitioning submitted text", "Validating partitions", "Regenerating partitions", "Preparing duplicate-search embeddings", "Checking duplicate Evidence", "Assessing Evidence", "Validating assessment", "Regenerating assessment", "Preparing search state", "Committing", "Preparing result", "Recording failure result", "Waiting for an identical request", "Preparing embedding batch"];
+const messages = ["Checking session ownership", "Preparing extraction windows", "Waiting for extraction window capacity", "Extracting exact session excerpts", "Validating session excerpts", "Regenerating session excerpts", "Saving validated session excerpts", "Preparing Recall policy", "Reading the search contract", "Preparing query embedding", "Searching authorized Evidence", "Following terms and topic memberships in authorized Evidence", "Reading authorized Evidence", "Reading Evidence conflicts", "Ranking authorized Evidence", "Selecting related topics", "Recording the Recall snapshot", "Reading the authorized Evidence trace", "Applying Evidence retraction", "Recording Recall feedback", "Recording evaluation audit", "Listing authorized evaluation references", "Validating input", "Checking previous result", "Returning saved result", "Preparing intake", "Preparing semantic boundaries", "Partitioning submitted text", "Validating partitions", "Regenerating partitions", "Preparing duplicate-search embeddings", "Checking duplicate Evidence", "Assessing Evidence", "Validating assessment", "Regenerating assessment", "Preparing search state", "Committing", "Preparing result", "Recording failure result", "Waiting for an identical request", "Preparing embedding batch"];
 const providerMessage = /^(Waiting for (partition|assessment|intake security|duplicate embedding|embedding|session extraction|query embedding|Recall ranking) provider capacity|Waiting before retrying (partition|assessment|intake security|duplicate embedding|embedding|session extraction|query embedding|Recall ranking) provider|Calling (partition|assessment|intake security|duplicate embedding|embedding|session extraction|query embedding|Recall ranking) provider)$/;
 const rememberModel = "dense-mem-synchronous-write-e2e-remember";
 
@@ -248,7 +248,7 @@ export async function progressCall(options) {
   return progressAttempt(options);
 }
 
-async function progressAttempt({ apiKey, name = "remember", args, token, accept = "application/json, text/event-stream", version = "2026-07-28", signal, onProgress }) {
+async function progressAttempt({ apiKey, base = required("DENSE_MEM_USER_URL"), name = "remember", args, token, accept = "application/json, text/event-stream", version = "2026-07-28", signal, onProgress }) {
   const id = randomUUID();
   const correlationID = randomUUID();
   const params = { name, arguments: args, _meta: {
@@ -256,7 +256,7 @@ async function progressAttempt({ apiKey, name = "remember", args, token, accept 
   } };
   let body = JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params });
   if (token !== undefined) body = body.replace('"_meta":{', '"_meta":{"progressToken":' + token + ",");
-  const response = await fetch(required("DENSE_MEM_USER_URL").replace(/\/$/, "") + "/mcp", {
+  const response = await fetch(base.replace(/\/$/, "") + "/mcp", {
     method: "POST", headers: { Authorization: "Bearer " + apiKey, Accept: accept, "Content-Type": "application/json",
       "MCP-Protocol-Version": version, "Mcp-Method": "tools/call", "Mcp-Name": name, "X-Correlation-ID": correlationID },
     body, signal,

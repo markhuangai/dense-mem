@@ -56,6 +56,11 @@ on:
         type: choice
         default: none
         options: [none, fixtures, live]
+      evaluation_phase:
+        description: PR-only comparison on the validated image
+        type: choice
+        default: answers
+        options: [answers, retrieval, previous_prompt]
       seed_version:
         description: Public evaluation seed suffix (latest or UTCtimestamp-release)
         type: string
@@ -129,6 +134,7 @@ jobs:
           INPUT_REVISION: ${{ inputs.source_revision }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           INPUT_EVALUATION: ${{ inputs.evaluation }}
+          INPUT_PHASE: ${{ inputs.evaluation_phase }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
@@ -167,6 +173,8 @@ jobs:
                 }
                 const evaluation = process.env.INPUT_EVALUATION || "none";
                 if (!["none", "fixtures", "live"].includes(evaluation)) throw new Error("invalid evaluation mode");
+                const phase = process.env.INPUT_PHASE || "answers";
+                if (!["answers", "retrieval", "previous_prompt"].includes(phase) || (evaluation !== "live" && phase !== "answers")) throw new Error("Invalid evaluation phase");
                 if (evaluation !== "none") {
                   if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
                   const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
@@ -385,6 +393,8 @@ jobs:
       source_repository: ${{ needs.authorize.outputs.source_repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.evaluation }}
+      evaluation_phase: ${{ inputs.evaluation_phase || 'answers' }}
+      pr_number: ${{ format('{0}', inputs.pr_number) }}
       seed_version: ${{ inputs.seed_version || 'latest' }}
       answer_workers: ${{ inputs.answer_workers }}
       benchmark_base: ${{ needs.authorize.outputs.migration_base_ref }}
@@ -486,6 +496,7 @@ jobs:
     needs: [authorize, evaluation]
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.evaluation == 'live' &&
+      (inputs.evaluation_phase == 'answers' || inputs.evaluation_phase == '') &&
       inputs.run_hotpotqa && inputs.run_musique && inputs.run_2wikimultihopqa && inputs.run_nq_rear && inputs.run_popqa &&
       needs.authorize.result == 'success' && needs.evaluation.result == 'success'
     runs-on: ubuntu-latest

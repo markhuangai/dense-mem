@@ -9,6 +9,13 @@ import (
 )
 
 type CaseScore struct {
+	InitialMS           float64 `json:"initial_ms"`
+	InitialDigest       string  `json:"initial_sha256"`
+	AnswerWords         int     `json:"answer_words"`
+	FullMS              float64 `json:"full_ms"`
+	InitialEmpty        bool    `json:"initial_empty"`
+	AllSupport5         bool    `json:"all_support_at_5"`
+	Degraded            bool    `json:"degraded"`
 	QuestionID          string  `json:"question_id"`
 	Condition           string  `json:"condition"`
 	Policy              string  `json:"policy"`
@@ -35,6 +42,8 @@ type CaseScore struct {
 }
 
 type AxisSummary struct {
+	MeanAnswerWords     float64   `json:"mean_answer_words"`
+	Degraded            int       `json:"degraded_initial_searches"`
 	Condition           string    `json:"condition"`
 	Policy              string    `json:"policy"`
 	Expected            int       `json:"expected"`
@@ -59,6 +68,10 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
+	Phase                  string `json:"evaluation_phase"`
+	Pass                   string `json:"retrieval_pass,omitempty"`
+	PromptHash             string `json:"prompt_sha256,omitempty"`
+	PR                     string `json:"pr_number,omitempty"`
 	Version                int    `json:"version"`
 	RunID                  string `json:"run_id"`
 	WorkflowRunID          string `json:"workflow_run_id"`
@@ -80,6 +93,10 @@ type Reproducibility struct {
 }
 
 type Report struct {
+	RetrievalCounters  map[string]int64       `json:"retrieval_counters,omitempty"`
+	ExpectedSearches   int                    `json:"expected_searches,omitempty"`
+	Searches           []SearchObservation    `json:"searches,omitempty"`
+	SearchSummary      *SearchSummary         `json:"search_summary,omitempty"`
 	Identity           Reproducibility        `json:"identity"`
 	Complete           bool                   `json:"complete"`
 	CaptureComplete    bool                   `json:"capture_complete"`
@@ -177,19 +194,19 @@ func ScoreObservation(question Question, observation Observation, corpus map[str
 	return result, nil
 }
 
-func newAnswerScorer(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (func(HostResult) (CaseScore, error), error) {
+func scoreInitial(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (CaseScore, func([]MemoryCall) float64, error) {
 	if question.ID != observation.QuestionID || observation.Condition != scoringCondition {
-		return nil, errors.New("observation identity mismatch")
+		return CaseScore{}, nil, errors.New("observation identity mismatch")
 	}
 	gold := map[string]bool{}
 	for _, id := range question.GoldSources {
 		if _, ok := corpus[id]; !ok {
-			return nil, errors.New("unmapped gold source")
+			return CaseScore{}, nil, errors.New("unmapped gold source")
 		}
 		gold[id] = true
 	}
 	if len(gold) == 0 {
-		return nil, errors.New("question has no gold sources")
+		return CaseScore{}, nil, errors.New("question has no gold sources")
 	}
 	recall := func(k int) float64 {
 		if observation.Initial.Error != "" {
@@ -238,6 +255,43 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 		}
 		return float64(recovered) / float64(len(gold))
 	}
+
+	initial := observation.Initial
+	rows, _ := initial.Result["results"].([]any)
+	degraded, _ := initial.Result["degradations"].([]any)
+	ordered := make([][]string, 0, len(rows))
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		id := stringValue(row["evidence_id"])
+		ordered = append(ordered, []string{canonical[id].SourceID, id, stringValue(row["context"])})
+	}
+	packet, err := json.Marshal(ordered)
+	if err != nil {
+		return CaseScore{}, nil, err
+	}
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if _, ok := canonical[stringValue(row["evidence_id"])]; !ok && initial.Error == "" {
+			return CaseScore{}, nil, errors.New("unmapped initial Evidence")
+		}
+	}
+	score := CaseScore{QuestionID: question.ID, Condition: scoringCondition, Recall1: recall(1), Recall5: recall(5), Recall10: recall(10),
+		InitialMS: initial.ElapsedMS, InitialEmpty: len(rows) == 0, InitialDigest: bytesHash(packet), Degraded: len(degraded) > 0,
+		InitialTextCoverage: coverage([]MemoryCall{initial})}
+	score.AllSupport5 = score.Recall5 == 1
+	score.AllSupport = score.Recall10 == 1
+	return score, coverage, nil
+}
+
+func newAnswerScorer(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (func(HostResult) (CaseScore, error), error) {
+	first, coverage, err := scoreInitial(question, observation, corpus, mapping, canonical)
+	if err != nil {
+		return nil, err
+	}
+	gold := map[string]bool{}
+	for _, id := range question.GoldSources {
+		gold[id] = true
+	}
 	return func(host HostResult) (CaseScore, error) {
 		if host.Policy != "single" && host.Policy != "multi_turn" {
 			return CaseScore{}, errors.New("duplicate or invalid answer policy")
@@ -250,8 +304,12 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 		if string(initial) != string(shared) {
 			return CaseScore{}, errors.New("host initial Recall packet changed")
 		}
-		score := CaseScore{QuestionID: question.ID, Condition: observation.Condition, Policy: host.Policy, Completed: host.Error == "", Recall1: recall(1), Recall5: recall(5), Recall10: recall(10), InitialTextCoverage: coverage([]MemoryCall{observation.Initial}), FinalTextCoverage: coverage(host.Calls), MemoryCalls: len(host.Calls), ProviderCalls: len(host.Attempts), ElapsedMS: host.ElapsedMS}
-		score.AllSupport = score.Recall10 == 1
+		score := first
+		score.Policy, score.Completed = host.Policy, host.Error == ""
+		score.FinalTextCoverage = coverage(host.Calls)
+		score.MemoryCalls, score.ProviderCalls = len(host.Calls), len(host.Attempts)
+		score.ElapsedMS, score.FullMS = host.ElapsedMS, host.ElapsedMS+score.InitialMS
+		score.AnswerWords = len(strings.Fields(host.Answer))
 		if score.Completed {
 			score.EM, score.F1 = AnswerScore(host.Answer, question.Answers)
 		}
@@ -303,11 +361,25 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 }
 
 func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
-	return Report{Identity: Reproducibility{Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: "public-rag-em-f1-canonical-sources-v1"}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	phase := manifest.Phase
+	if phase == "" {
+		phase = "answers"
+	}
+	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: "public-rag-em-f1-canonical-sources-v1"}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	if phase == "retrieval" {
+		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
+		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0
+	} else {
+		report.Identity.PromptHash = bytesHash([]byte(answerInstruction(manifest)))
+	}
+	return report
 }
 
 func FinalizeReport(report *Report) error {
 	report.Complete = false
+	if report.Identity.Phase == "retrieval" {
+		return finalizeSearches(report)
+	}
 	questions := report.ExpectedAnswers / 2
 	if report.Identity.Condition != scoringCondition {
 		return errors.New("invalid scoring condition")
@@ -339,12 +411,18 @@ func FinalizeReport(report *Report) error {
 				continue
 			}
 			axis.Observed++
+			if score.Degraded {
+				axis.Degraded++
+			}
+			axis.MeanAnswerWords += float64(score.AnswerWords)
 			if score.Completed {
 				axis.Completed++
 				report.CompletedAnswers++
 			} else {
 				axis.Failed++
 			}
+			axis.Mean.InitialMS += score.InitialMS
+			axis.Mean.FullMS += score.FullMS
 			axis.Mean.Recall1 += score.Recall1
 			axis.Mean.Recall5 += score.Recall5
 			axis.Mean.Recall10 += score.Recall10
@@ -385,6 +463,9 @@ func FinalizeReport(report *Report) error {
 		axis.Mean.F1 /= denominator
 		axis.Mean.CitedGoldCoverage /= denominator
 		if axis.Observed > 0 {
+			axis.MeanAnswerWords /= float64(axis.Observed)
+			axis.Mean.InitialMS /= float64(axis.Observed)
+			axis.Mean.FullMS /= float64(axis.Observed)
 			axis.Mean.ElapsedMS = axis.HostElapsedMS / float64(axis.Observed)
 		}
 		if axis.HostElapsedMS > 0 {
@@ -395,5 +476,12 @@ func FinalizeReport(report *Report) error {
 	}
 	report.Complete = report.Failure == "" && report.CaptureComplete && report.ModelVerified &&
 		report.CompletedAnswers == report.ExpectedAnswers && report.ImportedRows == report.CorpusRows
+	if report.Identity.PR != "" {
+		for _, axis := range report.Matrix {
+			if axis.Degraded > 0 {
+				report.Complete = false
+			}
+		}
+	}
 	return nil
 }

@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, ownedResource, manualEvaluationRequest, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, manualEvaluationRequest, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
 import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup } from "./workflow.mjs";
 
@@ -737,4 +737,52 @@ test("a failed or missing dataset preserves a frozen denominator and other score
   mixed[0].identity.model = "other";
   assert.equal(all(mixed).complete, false);
   assert.match(all(mixed).failure, /different scoring settings/);
+});
+
+test("retrieval retains scores and fails closed when cleanup rejects an unrelated runtime", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-cleanup-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const env = { ...hostedTest, RUNNER_TEMP: root, EVAL_PHASE: "retrieval", EVAL_MODE: "live", EVAL_PR_NUMBER: "12", EVAL_DATASET: "hotpotqa" };
+  const pass = retrievalPasses[0];
+  const paths = location({ ...env, EVAL_RETRIEVAL_PASS: pass }, true);
+  const scores = { identity: { run_id: paths.runID }, completed_questions: 1000 };
+  fs.mkdirSync(path.join(paths.directory, "public"), { recursive: true });
+  fs.writeFileSync(paths.stateFile, JSON.stringify({ runID: "different-job" }));
+  fs.writeFileSync(path.join(paths.directory, "public", "scores.json"), JSON.stringify(scores));
+  await assert.rejects(main("cleanup", env), error => {
+    assert(error instanceof AggregateError);
+    assert.match(error.errors[0].message, /does not belong to this job/);
+    return true;
+  });
+  const artifact = path.join(location(env, true).directory, "public", pass);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(artifact, "scores.json"))), scores);
+  assert.equal(fs.existsSync(path.join(artifact, "cleanup.json")), false);
+});
+
+test("retrieval requires every fresh pass, stable replay, matching images and cleanup", () => {
+  const ds = { id: "hotpotqa", adapter: "hotpotqa", corpus: { rows: 2 }, questions: { rows: 1 } };
+  const identity = { runID: "43", source: revision, image: pinnedImage, registryHash: "d".repeat(64), answerWorkers: 6, pins: { hotpotqa: { image: "seed" } }, pr: "12" };
+  const reports = retrievalPasses.map(pass => ({
+    identity: { dataset: ds.id, run_id: `43-hotpotqa-off-${pass}`, workflow_run_id: "43", retrieval_pass: pass,
+      evaluation_phase: "retrieval", pr_number: "12", condition: "off", source_revision: revision, image: pinnedImage,
+      registry_sha256: identity.registryHash, answer_workers: 6, seed_image: "seed", scoring_policy: "initial-recall-canonical-sources-v1",
+      canonical_sha256: "e".repeat(64), embedding_model: "text-embedding-3-small", embedding_dimensions: 1536, model: "dense-mem-testing", context_window_tokens: 500000 },
+    complete: true, capture_complete: true, owned_cleanup: true, model_verified_before_cutoff: true,
+    corpus_rows: 2, restored_rows: 2, expected_searches: 1, expected_answers: 0,
+    retrieval_counters: { recall_timing: 1, recall_embedding_time: 1, sql_statements: 1 },
+    search_summary: { completed: 1, failed: 0, missing: 0, degraded: 0 },
+    searches: [{ question_id: "hotpotqa:0", completed: true, degraded: false, initial_sha256: "a".repeat(64), elapsed_ms: 1,
+      recall_at_1: 0, recall_at_5: 0.5, recall_at_10: 1, initial_supporting_text_coverage: 0.5 }],
+  }));
+  const check = rows => aggregateRetrieval([ds], rows, identity).complete;
+  assert.equal(new Set(retrievalPasses).size, 28);
+  assert.equal(check(reports), true);
+  assert.equal(check(reports.slice(1)), false);
+  assert.equal(check([...reports, reports[0]]), false);
+  for (const change of [r => r.identity.image = "other", r => r.owned_cleanup = false,
+    r => r.searches[0].degraded = true, r => r.searches[0].initial_sha256 = "f".repeat(64)]) {
+    const copy = structuredClone(reports);
+    change(copy.find(r => r.identity.retrieval_pass === "overlap-fixed-2"));
+    assert.equal(check(copy), false);
+  }
 });

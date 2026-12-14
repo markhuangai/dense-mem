@@ -121,7 +121,7 @@ export function ownedResource(resource, runID) {
   return true;
 }
 
-export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins }) {
+export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, phase, pr }) {
   const configs = new Set();
   const datasets = registry.datasets.map(({ id, questions, corpus }) => {
     const expected = questions.rows * 2;
@@ -136,6 +136,10 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         identity.image !== image || identity.registry_sha256 !== registryHash ||
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
       return unavailable("report identity differs from the planned dataset");
+    }
+    if (identity.retrieval_pass || (identity.evaluation_phase || "answers") !== (phase || "answers") ||
+        (pr && (identity.pr_number !== pr || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")))) {
+      return unavailable("answer phase, PR or prompt identity mismatch");
     }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
@@ -156,7 +160,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       else if (!scored) failure = "policy answers failed or missing";
       else failure = "terminal report incomplete";
     }
-    configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy]));
+    configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
       dataset: id, expected, completed: report.completed_answers, complete, identity, matrix,
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
@@ -171,4 +175,80 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     datasets,
     failure: configs.size > 1 ? "datasets used different scoring settings" : "",
   };
+}
+
+const profiles = ["b", "l", "overlap", "default", "legacy", "e", "le", "ler"];
+export const retrievalPasses = Object.freeze([
+  ...profiles.map(p => `${p}-live-1`),
+  ...profiles.slice(0, 4).reverse().map(p => `${p}-live-2`),
+  ...[1, 2].flatMap(n => profiles.map(p => `${p}-fixed-${n}`)),
+]);
+
+function validSearchRows(rows, dataset) {
+  if (!Array.isArray(rows) || rows.length !== dataset.questions.rows) return false;
+  const expected = new Set(rows.map((_, index) => `${dataset.adapter}:${index}`));
+  return rows.every(row => expected.delete(row.question_id) && row.completed === true && row.degraded === false &&
+    /^[a-f0-9]{64}$/.test(row.initial_sha256) && Number.isFinite(row.elapsed_ms) && row.elapsed_ms >= 0 &&
+    [row.recall_at_1, row.recall_at_5, row.recall_at_10, row.initial_supporting_text_coverage].every(x => Number.isFinite(x) && x >= 0 && x <= 1) &&
+    row.recall_at_1 <= row.recall_at_5 && row.recall_at_5 <= row.recall_at_10);
+}
+
+export function aggregateRetrieval(datasets, reports, { runID, source, image, registryHash, answerWorkers, pins, pr }) {
+  const passes = [];
+  const failures = [];
+  for (const dataset of datasets) {
+    const { id, questions, corpus } = dataset;
+    const byPass = new Map();
+    const settings = new Set();
+    for (const pass of retrievalPasses) {
+      const matches = reports.filter(r => r.identity?.dataset === id && r.identity.retrieval_pass === pass);
+      const report = matches.length === 1 ? matches[0] : null;
+      const ident = report?.identity;
+      const summary = report?.search_summary;
+      const complete = Boolean(ident && ident.run_id === `${runID}-${id}-off-${pass}` && ident.workflow_run_id === runID &&
+        ident.evaluation_phase === "retrieval" && ident.pr_number === pr && ident.condition === "off" &&
+        ident.source_revision === source && ident.registry_sha256 === registryHash && ident.image === image &&
+        ident.answer_workers === answerWorkers && ident.seed_image && ident.seed_image === pins?.[id]?.image &&
+        ident.scoring_policy === "initial-recall-canonical-sources-v1" && !ident.prompt_sha256 &&
+        /^[a-f0-9]{64}$/.test(ident.canonical_sha256) && ident.embedding_model === "text-embedding-3-small" &&
+        ident.embedding_dimensions === 1536 && ident.model === "dense-mem-testing" && ident.context_window_tokens === 500000 &&
+        report.model_verified_before_cutoff && report.capture_complete && !report.capture_failure && report.owned_cleanup &&
+        report.corpus_rows === corpus.rows && report.restored_rows === corpus.rows && report.complete === true &&
+        report.expected_searches === questions.rows && report.expected_answers === 0 && !report.comparison_matrix?.length &&
+        report.retrieval_counters?.recall_timing === questions.rows && report.retrieval_counters?.recall_embedding_time === questions.rows &&
+        report.retrieval_counters?.sql_statements > 0 && summary?.completed === questions.rows && summary.missing === 0 && summary.failed === 0 && summary.degraded === 0 &&
+        validSearchRows(report.searches, dataset));
+      const item = { dataset: id, pass, expected: questions.rows, complete, identity: ident, summary, failure: report?.failure,
+        counters: report?.retrieval_counters,
+        server_usage: pass.includes("-live-") ? report?.server_usage : undefined, timings_ms: report?.timings_ms };
+      passes.push(item);
+      if (!complete) { failures.push(`${id}/${pass}: missing, invalid or incomplete`); continue; }
+      settings.add(ident.canonical_sha256);
+      byPass.set(pass, new Map(report.searches.map(row => [row.question_id, row])));
+    }
+    if (settings.size !== 1) failures.push(`${id}: inconsistent canonical state`);
+    for (const item of passes.filter(p => p.dataset === id && p.complete)) {
+      const [name, kind, ordinal] = item.pass.split("-");
+      const rows = byPass.get(item.pass);
+      const reference = byPass.get(`b-${kind}-${ordinal}`);
+      if (reference) {
+        let wins = 0, losses = 0;
+        for (const [key, row] of rows) {
+          const delta = row.recall_at_5 - reference.get(key).recall_at_5;
+          if (delta > 0) wins++;
+          if (delta < 0) losses++;
+        }
+        item.paired_r5 = { wins, losses, ties: rows.size - wins - losses };
+      }
+      if (kind !== "fixed") continue;
+      const prior = byPass.get(`${name === "overlap" ? "l" : name}-fixed-1`);
+      const stable = (row) => [row.initial_sha256, row.recall_at_1, row.recall_at_5, row.recall_at_10, row.initial_supporting_text_coverage];
+      if (!prior || [...rows].some(([key, row]) => JSON.stringify(stable(row)) !== JSON.stringify(stable(prior.get(key))))) {
+        failures.push(`${id}/${item.pass}: fixed vector ordering or score mismatch`);
+        item.complete = false;
+      }
+    }
+  }
+  if (reports.length !== passes.length) failures.push("Unexpected retrieval report count");
+  return { evaluation_phase: "retrieval", complete: passes.length > 0 && failures.length === 0, full_public_campaign: false, passes, failures };
 }

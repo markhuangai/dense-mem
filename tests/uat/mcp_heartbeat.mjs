@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 export async function assertIdlePostHeartbeat({ providerURL, userURL, apiKey, controlJSON, markerFrom }, disconnect,
-  { timeoutMS = 25_000, cleanupMS = 5_000 } = {}) {
+  { tool = "remember", timeoutMS = 25_000, cleanupMS = 5_000 } = {}) {
   const correlationID = randomUUID();
   const id = `heartbeat-${randomUUID()}`;
   const signal = AbortSignal.timeout(timeoutMS);
@@ -32,8 +32,10 @@ export async function assertIdlePostHeartbeat({ providerURL, userURL, apiKey, co
       method: "POST",
       signal: AbortSignal.any([signal, controller.signal]),
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream", "Content-Type": "application/json",
-        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "remember", "X-Correlation-ID": correlationID },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "remember", arguments: {
+        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": tool, "X-Correlation-ID": correlationID },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: tool === "recall_memory" ? {
+        query: "Dense Memory [fixture-fault:admission-hold]", limit: 3,
+      } : {
         target_space: "team_shared", idempotency_key: id,
         evidence: [{ content: `Dense-Mem keeps exact Evidence in PostgreSQL. [fixture:heartbeat-${id}] [fixture-fault:admission-hold]`,
           source_type: "manual", force_insert: true }],
@@ -80,7 +82,8 @@ export async function assertIdlePostHeartbeat({ providerURL, userURL, apiKey, co
         assert.equal(terminal.id, id);
         assert.equal(terminal.error, undefined);
         assert.equal(terminal.result.isError || false, false);
-        assert.equal(terminal.result.structuredContent.processing_state, "completed");
+        if (tool === "recall_memory") assert(Array.isArray(terminal.result.structuredContent.results));
+        else assert.equal(terminal.result.structuredContent.processing_state, "completed");
       }
       assert(terminal, "heartbeat cannot acknowledge success before the terminal result");
     }
@@ -92,8 +95,12 @@ export async function assertIdlePostHeartbeat({ providerURL, userURL, apiKey, co
       const outcome = rows.find((row) => row.message === "mcp_tool_outcome" && row.attrs?.application_outcome === expected);
       const disconnected = rows.some((row) => row.message === "http_request" && row.attrs?.delivery_stage === "disconnect_observed");
       if (outcome && (!disconnect || disconnected)) {
-        console.log(JSON.stringify({ idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
-        return;
+        if (tool === "recall_memory" && (await healthCheck()).held_admission_requests !== 0) {
+          await delay(100, undefined, { signal });
+          continue;
+        }
+        console.log(JSON.stringify({ tool, idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
+        return correlationID;
       }
       await delay(250, undefined, { signal });
     }

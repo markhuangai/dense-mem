@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -82,6 +83,9 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return errors.New("registry digest differs from execution manifest")
 	}
 	if args[0] == "validate" && os.Getenv("EVAL_SERVER_LOG_FILE") != "" {
+		if manifest.Phase == "retrieval" {
+			ctx = context.WithValue(ctx, searchLogKey{}, &searchLogs{})
+		}
 		return logFile(ctx, os.Getenv("EVAL_SERVER_LOG_FILE"), evalharness.NewConsoleCapture(console, logger.ContextSlog(), protector, manifest.RunID))
 	}
 	registry, err := evalharness.ReadRegistry(registryPath)
@@ -150,7 +154,30 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		if manifest.Operation == "run" {
 			requireUsage = native.RequireRuntimeUsage
 		}
-		return runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run")
+		var logs *searchLogs
+		if manifest.Phase == "retrieval" {
+			logs = &searchLogs{collect: true}
+			ctx = context.WithValue(ctx, searchLogKey{}, logs)
+		}
+		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
+			return err
+		}
+		if logs != nil && logs.collect && requireUsage {
+			native.RetrievalCounters = logs.counts
+			n := int64(len(questions))
+			if logs.counts["recall_timing"] != n || logs.counts["recall_embedding_time"] != n || logs.counts["recall_ranking"] < n || logs.counts["sql_statements"] == 0 {
+				return errors.New("incomplete retrieval timing capture")
+			}
+			expected := int64(0)
+			if strings.HasPrefix(manifest.Pass, "overlap-") || strings.HasPrefix(manifest.Pass, "default-") {
+				expected = n
+			}
+			if logs.counts["recall_overlap"] != expected {
+				return errors.New("unexpected retrieval scheduling")
+			}
+			return logs.freeze(manifest, questions)
+		}
+		return nil
 	}
 	if manifest.Operation == "run" {
 		native.StopRuntime = func(ctx context.Context, cutoff bool) error {

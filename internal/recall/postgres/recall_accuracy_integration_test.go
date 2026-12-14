@@ -134,6 +134,7 @@ func (f *recallAccuracyFixture) groupAccuracySources(t *testing.T, sources []eva
 
 func TestRecallAccuracyIsolation(t *testing.T) {
 	t.Run("bounded_one_hop", testScopedEvidenceExpansion)
+	t.Run("scoped_lexical_overlap", testScopedLexicalOverlap)
 	accuracyFrozenLock(t)
 	f := newRecallOntologyFixture(t)
 	source := evalharness.RecallAccuracyCohort()[0].Sources[0]
