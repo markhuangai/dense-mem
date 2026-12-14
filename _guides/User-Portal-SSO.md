@@ -454,8 +454,9 @@ flowchart TD
 ```
 
 Generic machine lookups require a subject-specific endpoint, a server credential
-reference and the required scopes. Include `{subject}` or `{{subject}}` as a
-complete path segment or query value. Dense-Mem encodes it for its location.
+reference and the required scopes. Use `{subject}` as a complete path segment
+or query value. You can also enclose `subject` in two pairs of braces.
+Dense-Mem encodes the placeholder for its location.
 A static groups endpoint or `/me` can resolve groups with an employee token at
 sign-in. It cannot independently verify that employee later with a machine token.
 After upgrading, such configurations keep an interactive expiry cap until the
