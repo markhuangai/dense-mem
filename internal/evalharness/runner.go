@@ -63,14 +63,14 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		logsComplete := true
 		shutdownStarted := time.Now()
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		cutoff := !time.Now().Before(manifest.ModelDeadline) || (native.StopRuntime != nil && ctx.Err() != nil)
-		if !cutoff && !pausedAndDrained {
+		interrupted := native.StopRuntime != nil && ctx.Err() != nil && time.Now().Before(manifest.ModelDeadline)
+		if !interrupted && !pausedAndDrained && time.Now().Before(manifest.ModelDeadline) {
 			if err := native.Pause(shutdown); err != nil {
 				runErr = errors.Join(runErr, err)
 			}
 		}
 		if native.StopRuntime != nil {
-			cutoff = cutoff || !time.Now().Before(manifest.ModelDeadline) || ctx.Err() != nil
+			cutoff := !time.Now().Before(manifest.ModelDeadline)
 			if err := native.StopRuntime(shutdown, cutoff); err != nil {
 				logsComplete = false
 				if runErr == nil {
@@ -144,6 +144,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 			fields := []slog.Attr{
 				slog.String("run_id", manifest.RunID), slog.String("dataset", manifest.Dataset),
+				slog.Bool("interrupted_before_deadline", interrupted), slog.Time("model_deadline", manifest.ModelDeadline),
 				slog.Int("completed_answers", report.CompletedAnswers), slog.Int("expected_answers", report.ExpectedAnswers),
 				slog.Bool("model_verified_before_cutoff", report.ModelVerified), slog.Bool("capture_complete", report.CaptureComplete),
 				slog.Bool("complete", report.Complete), slog.Any("timings_ms", report.Timings),

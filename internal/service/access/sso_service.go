@@ -721,6 +721,52 @@ func (s *SSOService) CurrentSession(ctx context.Context, sessionToken string) (*
 	if err != nil {
 		return nil, err
 	}
+	original := *session
+	started := time.Now()
+	attempt := sessionReconciliation{number: 1, selected: original}
+	info, err := s.currentSessionAttempt(ctx, session, &attempt)
+	if !attempt.superseded {
+		return info, err
+	}
+	s.logSessionReplacement(ctx, attempt, started, "superseded", "reload_session")
+	if err := ctx.Err(); err != nil {
+		s.logSessionReplacement(ctx, attempt, started, "cancelled", "stop")
+		return nil, err
+	}
+	attempt = sessionReconciliation{number: 2, selected: original, target: attempt.target}
+	session, err = s.sessionFromToken(ctx, sessionToken)
+	if err == nil {
+		if original.IdentityID != session.IdentityID || original.ProviderID != session.ProviderID ||
+			original.TeamID != session.TeamID || original.MembershipID != session.MembershipID || original.OwnerID != session.OwnerID {
+			s.logSessionReplacement(ctx, attempt, started, "selection_changed", "reload_session")
+			return nil, ErrSSOSessionInvalid
+		}
+		info, err = s.currentSessionAttempt(ctx, session, &attempt)
+	}
+	switch {
+	case attempt.superseded:
+		s.logSessionReplacement(ctx, attempt, started, "exhausted", "check_concurrent_refresh")
+	case err == nil:
+		retained := false
+		for _, team := range info.Teams {
+			if team.Membership.TeamID == attempt.target {
+				retained = true
+				break
+			}
+		}
+		attempt.details = append(attempt.details, observability.Bool("target_retained", retained), observability.Int("team_count", len(info.Teams)))
+		s.logSessionReplacement(ctx, attempt, started, "revalidated", "continue")
+	case ssoVerificationUnavailable(err):
+		s.logSessionReplacement(ctx, attempt, started, "unavailable", "restore_provider")
+	case errors.Is(err, ErrSSOAccessDenied), errors.Is(err, ErrSSOSessionInvalid), errors.Is(err, ErrSSOProviderDisabled):
+		s.logSessionReplacement(ctx, attempt, started, "denied", "check_role_mapping")
+	default:
+		s.logSessionReplacement(ctx, attempt, started, "failed", "inspect_session_lookup")
+	}
+	return info, err
+}
+
+func (s *SSOService) currentSessionAttempt(ctx context.Context, session *domain.SSOSession, attempt *sessionReconciliation) (*SSOSessionInfo, error) {
 	identity, err := s.repo.GetIdentity(ctx, session.IdentityID)
 	if err != nil {
 		s.debugSSOFailure("sso current session identity lookup failed", err, ssoSessionLogAttrs(session)...)
@@ -735,7 +781,7 @@ func (s *SSOService) CurrentSession(ctx context.Context, sessionToken string) (*
 		s.debugSSOFailure("sso current session team list failed", err, append(ssoSessionLogAttrs(session), ssoUUIDLogAttr("identity_id", identity.ID))...)
 		return nil, err
 	}
-	if changed, err := s.reconcileCurrentSessionMemberships(ctx, *identity, allTeams); err != nil {
+	if changed, err := s.reconcileCurrentSessionMemberships(ctx, *identity, allTeams, attempt); err != nil {
 		s.debugSSOFailure("sso current session team reconciliation failed", err, append(ssoSessionLogAttrs(session), ssoUUIDLogAttr("identity_id", identity.ID))...)
 		return nil, err
 	} else if changed {
@@ -749,7 +795,7 @@ func (s *SSOService) CurrentSession(ctx context.Context, sessionToken string) (*
 	if err != nil {
 		return nil, err
 	}
-	if changed, err := s.reconcileCurrentSessionMemberships(ctx, *identity, allTeams); err != nil {
+	if changed, err := s.reconcileCurrentSessionMemberships(ctx, *identity, allTeams, attempt); err != nil {
 		s.debugSSOFailure("sso current session post-validation team reconciliation failed", err, append(ssoSessionLogAttrs(session), ssoUUIDLogAttr("identity_id", identity.ID))...)
 		return nil, err
 	} else if changed {
