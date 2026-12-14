@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"golang.org/x/sync/semaphore"
 )
 
 type completion struct {
@@ -229,7 +230,9 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	for _, item := range corpus {
 		bySource[item.SourceDocID] = item
 	}
-	jobs := make(chan int)
+	workers := int64(manifest.effectiveAnswerWorkers())
+	active := semaphore.NewWeighted(workers)
+	resident := semaphore.NewWeighted(2 * workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var scores []CaseScore
@@ -244,82 +247,75 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 		mu.Unlock()
 		cancel()
 	}
-	for range manifest.effectiveAnswerWorkers() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ordinal := range jobs {
-				question := questions[ordinal]
-				initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
-				if err := validateInitial(initial); err != nil {
-					initial.Error = err.Error()
-				}
-				observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
-				if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "call": initial}); err != nil {
-					fail(err)
-					return
-				}
-				scorer, err := newAnswerScorer(question, observation, bySource, mapping, canonical)
-				if err != nil {
-					fail(err)
-					return
-				}
-				for _, policy := range policies {
-					if ctx.Err() != nil {
-						break
-					}
-					host := RunHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition)
-					observation.Hosts = append(observation.Hosts, host)
-					score, err := scorer(host)
-					if err != nil {
-						fail(err)
-						break
-					}
-					if checkpoint != nil {
-						if err := checkpoint.save(ordinal, score); err != nil {
-							fail(fmt.Errorf("persist evaluation score checkpoint for question %d policy %s: %w", ordinal, policy, err))
-							break
-						}
-					}
-					mu.Lock()
-					scores = append(scores, score)
-					if score.Completed {
-						progress.Completed++
-					} else {
-						progress.Failed++
-					}
-					mu.Unlock()
-				}
-				err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
-				// Workers can continue scoring while another worker publishes progress.
-				if err == nil && progressWriter.TryLock() {
-					if time.Since(lastProgress) >= time.Minute {
-						mu.Lock()
-						current := progress
-						mu.Unlock()
-						err = client.Capture.emitProgressContext(ctx, current, true)
-						lastProgress = time.Now()
-					}
-					progressWriter.Unlock()
-				}
-				if err != nil {
-					fail(err)
-				}
-				if ctx.Err() != nil {
-					return
-				}
-			}
-		}()
-	}
-schedule:
 	for ordinal := range questions {
-		select {
-		case jobs <- ordinal:
-		case <-ctx.Done():
-			break schedule
+		if resident.Acquire(ctx, 1) != nil {
+			break
 		}
+		wg.Go(func() {
+			defer resident.Release(1)
+			slot := &answerSlot{active: active}
+			if slot.acquire(ctx) != nil {
+				return
+			}
+			defer slot.release()
+			question := questions[ordinal]
+			initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
+			if err := validateInitial(initial); err != nil {
+				initial.Error = err.Error()
+			}
+			observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
+			if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "call": initial}); err != nil {
+				fail(err)
+				return
+			}
+			scorer, err := newAnswerScorer(question, observation, bySource, mapping, canonical)
+			if err != nil {
+				fail(err)
+				return
+			}
+			for _, policy := range policies {
+				if ctx.Err() != nil {
+					break
+				}
+				host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
+				observation.Hosts = append(observation.Hosts, host)
+				score, err := scorer(host)
+				if err != nil {
+					fail(err)
+					break
+				}
+				if checkpoint != nil {
+					if err := checkpoint.save(ordinal, score); err != nil {
+						fail(fmt.Errorf("persist evaluation score checkpoint for question %d policy %s: %w", ordinal, policy, err))
+						break
+					}
+				}
+				mu.Lock()
+				scores = append(scores, score)
+				if score.Completed {
+					progress.Completed++
+				} else {
+					progress.Failed++
+				}
+				mu.Unlock()
+			}
+			err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
+			// Workers can continue scoring while another worker publishes progress.
+			if err == nil && progressWriter.TryLock() {
+				if time.Since(lastProgress) >= time.Minute {
+					mu.Lock()
+					current := progress
+					mu.Unlock()
+					err = client.Capture.emitProgressContext(ctx, current, true)
+					lastProgress = time.Now()
+				}
+				progressWriter.Unlock()
+			}
+			if err != nil {
+				fail(err)
+			}
+		})
 	}
-	close(jobs)
 	wg.Wait()
 	if err := client.Capture.emitProgressContext(ctx, progress, true); first == nil {
 		first = err

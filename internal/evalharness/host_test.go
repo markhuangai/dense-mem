@@ -5,10 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/stretchr/testify/require"
@@ -232,4 +239,159 @@ func TestHostRetainsFailedAttemptsAndStopsAfterInitialRecallFailure(t *testing.T
 	require.Empty(t, result.Attempts)
 	result = RunHost(context.Background(), client, nil, manifest, HostQuestion{}, observation.Initial, "single", "off")
 	require.Equal(t, "answer transport unavailable", result.Error)
+}
+
+func TestCondition524Admission(t *testing.T) {
+	for _, mode := range []string{"drain", "all parked", "cancel queued"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q, observation, bySource, mapping, canonical := scoringFixture()
+				corpus := []CorpusItem{}
+				for _, item := range bySource {
+					corpus = append(corpus, item)
+				}
+				questions := make([]Question, 18)
+				for i := range questions {
+					q.ID = fmt.Sprint(i)
+					q.Query = "question " + q.ID
+					questions[i] = q
+				}
+				manifest := Manifest{AnswerWorkers: 6, Model: "fixture", ContextWindowTokens: 300000}
+				checkpoint, err := newScoreCheckpoint(filepath.Join(t.TempDir(), "output"), Report{})
+				require.NoError(t, err)
+				var recalls, calls, active, peak atomic.Int32
+				packet, err := json.Marshal(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}})
+				require.NoError(t, err)
+				client := &HTTPClient{BaseURL: "https://memory", APIKey: "fixture", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+					recalls.Add(1)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(packet))}, nil
+				})}}
+				release := make(chan struct{})
+				timeout := make(chan struct{})
+				var original []byte
+				var retried atomic.Bool
+				transport := AnswerTransport{URL: "https://fixture", Client: &http.Client{Transport: importStatusTransport(func(r *http.Request) (*http.Response, error) {
+					current := active.Add(1)
+					defer active.Add(-1)
+					for old := peak.Load(); current > old; old = peak.Load() {
+						if peak.CompareAndSwap(old, current) {
+							break
+						}
+					}
+					n := calls.Add(1)
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					if n == 6 || mode == "all parked" {
+						if mode != "all parked" {
+							original = body
+							<-timeout
+						}
+						return &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
+					}
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					if n > 7 && bytes.Equal(original, body) {
+						retried.Store(true)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completeFixtureAnswer))}, nil
+				})}}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var scores []CaseScore
+				var runErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					scores, runErr = runCondition(ctx, manifest, corpus, questions, mapping, canonical, client, transport, checkpoint)
+				}()
+				synctest.Wait()
+				if mode == "all parked" {
+					require.EqualValues(t, 12, recalls.Load())
+					require.EqualValues(t, 12, calls.Load())
+				} else {
+					require.EqualValues(t, 6, calls.Load())
+					close(timeout)
+					synctest.Wait()
+					require.EqualValues(t, 7, recalls.Load())
+					require.EqualValues(t, 7, calls.Load())
+					require.EqualValues(t, 6, active.Load())
+					time.Sleep(121 * time.Second)
+					synctest.Wait()
+					require.EqualValues(t, 7, calls.Load())
+				}
+				files, err := os.ReadDir(checkpoint.directory)
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+				if mode != "drain" {
+					cancel()
+					<-done
+					require.ErrorIs(t, runErr, context.Canceled)
+					require.Zero(t, active.Load())
+					return
+				}
+				close(release)
+				<-done
+				require.True(t, retried.Load())
+				require.NoError(t, runErr)
+				require.EqualValues(t, 6, peak.Load())
+				require.EqualValues(t, 18, recalls.Load())
+				require.EqualValues(t, 37, calls.Load())
+				require.Len(t, scores, 36)
+				for i := range questions {
+					for _, policy := range []string{"single", "multi_turn"} {
+						data, err := os.ReadFile(filepath.Join(checkpoint.directory, scoreFilename(i, policy)))
+						require.NoError(t, err)
+						var record checkpointScore
+						require.NoError(t, json.Unmarshal(data, &record))
+						require.True(t, record.Score.Completed)
+						require.Equal(t, questions[i].ID, record.Score.QuestionID)
+						require.Equal(t, policy, record.Score.Policy)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestAnswer524MultiTurn(t *testing.T) {
+	q, observation, _, _, _ := scoringFixture()
+	var recalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recalls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}})
+	}))
+	defer server.Close()
+	var inputs []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		inputs = append(inputs, string(data))
+		switch len(inputs) {
+		case 1:
+			action, _ := json.Marshal(hostAction{Action: "recall", Query: "more memory", Citations: []Citation{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(action)}, "finish_reason": "stop"}}})
+		case 2:
+			w.WriteHeader(524)
+		default:
+			_, _ = io.WriteString(w, completeFixtureAnswer)
+		}
+	}))
+	client := &HTTPClient{BaseURL: server.URL, APIKey: "fixture", Client: server.Client(), Capture: captureFixture(&bytes.Buffer{})}
+	result := RunHost(t.Context(), client, AnswerTransport{URL: upstream.URL, Client: upstream.Client()}, Manifest{Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: q.ID, Query: q.Query}, observation.Initial, "multi_turn", "off")
+	upstream.Close()
+	require.Empty(t, result.Error)
+	require.Len(t, result.Calls, 2)
+	require.Len(t, inputs, 3)
+	require.NotEqual(t, inputs[0], inputs[1])
+	require.Equal(t, inputs[1], inputs[2])
+	require.EqualValues(t, 1, recalls.Load())
+	require.GreaterOrEqual(t, result.ElapsedMS, 1000.0)
 }
