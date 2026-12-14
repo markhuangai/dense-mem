@@ -217,23 +217,38 @@ func (s *Service) CheckHost(ctx context.Context, actor Actor, id uuid.UUID) (*Ho
 	if err != nil {
 		return nil, err
 	}
-	var check HostCheck
-	if _, err := s.call(ctx, *pairing, uuid.Nil, "hello", struct {
-		Challenge string `json:"challenge"`
-	}{pairing.Request.Challenge}, &check); err != nil {
-		return nil, err
-	}
+	return s.checkHost(ctx, *pairing)
+}
+
+type hostChallenge struct {
+	Challenge string `json:"challenge"`
+	Schema    string `json:"schema,omitempty"`
+}
+
+func (s *Service) checkHost(ctx context.Context, pairing Pairing) (*HostCheck, error) {
 	schema, err := s.repo.Schema(ctx)
 	if err != nil {
 		return nil, err
 	}
+	purpose := "hello"
+	request := hostChallenge{Challenge: pairing.Request.Challenge}
+	if pairing.Verified {
+		purpose = "choices"
+		request.Schema = schema
+	}
+	var check HostCheck
+	source, err := s.call(ctx, pairing, uuid.Nil, purpose, request, &check)
+	if err != nil {
+		return nil, err
+	}
+	if ValidateIdentity(check.Identity) != nil || check.Identity.Fingerprint != source.Fingerprint {
+		return nil, ErrDenied
+	}
 	if check.Protocol != Protocol || check.Schema != schema {
 		check.Findings = append(check.Findings, Finding{Code: "schema_incompatible", Level: "blocked", Message: "The hosts use incompatible transfer schemas.", Remedy: "Install compatible Dense-Mem releases on both hosts."})
 	}
-	if pairing.Verified && ReviewStatus(check.Findings) != "blocked" {
-		if _, err := s.call(ctx, *pairing, uuid.Nil, "choices", struct{}{}, &check.Choices); err != nil {
-			return nil, err
-		}
+	if !pairing.Verified || ReviewStatus(check.Findings) == "blocked" {
+		check.Choices = []Choice{}
 	}
 	return &check, nil
 }
@@ -246,17 +261,19 @@ func (s *Service) PinSource(ctx context.Context, actor Actor, id uuid.UUID, sour
 	if ValidateIdentity(source) != nil || source.ID == pairing.Request.Destination.ID {
 		return nil, ErrDenied
 	}
-	check, err := s.CheckHost(ctx, actor, id)
+	if pairing.Source != nil && pairing.Source.Fingerprint != source.Fingerprint {
+		return nil, ErrDenied
+	}
+	candidate := *pairing
+	candidate.Source, candidate.Verified = &source, true
+	check, err := s.checkHost(ctx, candidate)
 	if err != nil {
 		return nil, err
-	}
-	if check.Identity.Fingerprint != source.Fingerprint {
-		return nil, ErrDenied
 	}
 	if err := s.repo.PinSource(ctx, id, actor, source); err != nil {
 		return nil, err
 	}
-	return s.CheckHost(ctx, actor, id)
+	return check, nil
 }
 
 func (s *Service) Preview(ctx context.Context, actor Actor, id uuid.UUID, selection Selection) (*Review, error) {
@@ -817,10 +834,8 @@ func (s *Service) dispatchPeer(ctx context.Context, pairing Pairing, message *Me
 	defer func() { s.rejection(ctx, started, diagnostic, resultErr) }()
 	if message.JobID == uuid.Nil {
 		switch message.Purpose {
-		case "hello":
-			var challenge struct {
-				Challenge string `json:"challenge"`
-			}
+		case "hello", "choices":
+			var challenge hostChallenge
 			if DecodePayload(message, &challenge) != nil || challenge.Challenge != pairing.Request.Challenge {
 				diagnostic.Reason = "challenge_or_payload_invalid"
 				return nil, ErrDenied
@@ -830,9 +845,14 @@ func (s *Service) dispatchPeer(ctx context.Context, pairing Pairing, message *Me
 				return nil, err
 			}
 			schema, err := s.repo.Schema(ctx)
-			return HostCheck{Identity: identity.Public, Protocol: Protocol, Schema: schema, Choices: []Choice{}, Findings: []Finding{}}, err
-		case "choices":
-			return pairing.Choices, nil
+			if err != nil {
+				return nil, err
+			}
+			check := HostCheck{Identity: identity.Public, Protocol: Protocol, Schema: schema, Choices: []Choice{}, Findings: []Finding{}}
+			if message.Purpose == "choices" && challenge.Schema == schema {
+				check.Choices = pairing.Choices
+			}
+			return check, nil
 		case "inventory":
 			var selected Selection
 			if err := DecodePayload(message, &selected); err != nil {

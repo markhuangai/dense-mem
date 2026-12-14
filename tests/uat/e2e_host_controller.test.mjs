@@ -2034,6 +2034,9 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
     assert.ok(!coalescingWork.includes("migration") || !coalescingWork.includes("operations"),
       "the measured coalescing stages leave insufficient time for both migration and operations before the shared deadline");
     assert.ok(selections[2].includes("|"), "use the remaining time after dedicated Topic cases");
+    const dedicatedWork = selections[2].split("|").slice(1).join(",").split(",");
+    assert.ok(!dedicatedWork.includes("migration") && !dedicatedWork.includes("evaluation"),
+      "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
     for (const selection of selections) {
       const work = selection.split(/[,|]/);
       assert.ok(!["server", "recall", "session-ingest"].every((name) => work.includes(name)),

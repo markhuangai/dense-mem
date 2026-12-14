@@ -92,7 +92,10 @@ test("reviewed portal move resumes the interrupted part with both portals closed
     await expect(source.getByRole("region", { name: "Preview authorization" })).toContainText(`${choiceCount} team(s)`);
     const connected = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/team-transfers/check-host"));
     await page.getByRole("button", { name: "Check source connection", exact: true }).click();
-    expect((await connected).status()).toBe(200);
+    const hostResponse = await connected;
+    expect(hostResponse.status()).toBe(200);
+    expect((await hostResponse.json()).data.choices).toEqual([]);
+    await expect(page.getByLabel("Source team", { exact: true })).toHaveCount(0);
     await page.getByRole("checkbox", { name: /I compared A's fingerprint/ }).check();
     await page.getByRole("button", { name: "Verify source identity", exact: true }).click();
     await expect(page.getByLabel("Source team", { exact: true })).toHaveValue("");

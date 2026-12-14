@@ -662,8 +662,15 @@ func TestTeamTransferHostCompatibilityAndSelection(t *testing.T) {
 	require.ErrorIs(t, err, ErrDenied)
 	id := f.BRepo.pairing.Request.ID
 	f.ARepo.pairing.Choices = []Choice{{Reference: f.ARepo.review.Choice, Name: "Engineering"}}
+	peer := f.B.peer
+	calls := 0
+	f.B.peer = transferPeerFunc(func(ctx context.Context, address string, request WireRequest) (*WireReply, time.Duration, error) {
+		calls++
+		return peer.Exchange(ctx, address, request)
+	})
 	check, err := f.B.CheckHost(ctx, f.Actor, id)
 	require.NoError(t, err)
+	require.Equal(t, 1, calls)
 	require.Equal(t, f.ARepo.pairing.Choices, check.Choices)
 	f.BRepo.inventory.Schema = "incompatible"
 	check, err = f.B.CheckHost(ctx, f.Actor, id)

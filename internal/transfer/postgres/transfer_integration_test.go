@@ -261,8 +261,10 @@ func pairedTransfer(t *testing.T, a, b *transferDatabaseFixture, team uuid.UUID,
 	check, err := b.Service.CheckHost(t.Context(), b.Actor, pairing.Request.ID)
 	require.NoError(t, err)
 	require.Empty(t, check.Choices)
+	require.Equal(t, int64(1), peer.calls.Load())
 	check, err = b.Service.PinSource(t.Context(), b.Actor, pairing.Request.ID, check.Identity)
 	require.NoError(t, err)
+	require.Equal(t, int64(2), peer.calls.Load())
 	require.Len(t, check.Choices, len(teams))
 	return check.Choices[0], pairing
 }
