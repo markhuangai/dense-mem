@@ -123,24 +123,6 @@ jobs:
       - name: Install browser test runtime
         run: cd web && npx --no-install playwright install --with-deps chromium
 
-      - name: Check out base browser case
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'markhuangai/dense-mem' && github.ref == 'refs/heads/fix/portal-and-validation-follow-ups' && inputs.source-repository == github.repository && inputs.source-revision == github.sha && github.event.inputs.evaluation == 'none'
-        uses: actions/checkout@v7
-        with:
-          ref: 01394bb5929c8c52a365dc06f67b76bc3b66840f
-          path: tmp/browser-base
-          persist-credentials: false
-          sparse-checkout: web
-
-      - name: Check out old browser case
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'markhuangai/dense-mem' && github.ref == 'refs/heads/fix/portal-and-validation-follow-ups' && inputs.source-repository == github.repository && inputs.source-revision == github.sha && github.event.inputs.evaluation == 'none'
-        uses: actions/checkout@v7
-        with:
-          ref: 8a4a55d0726ca9ec45e51858b67556d46269cb57
-          path: tmp/browser-old
-          persist-credentials: false
-          sparse-checkout: web
-
       - name: Compare the IP ban case on this runner
         if: github.event_name == 'workflow_dispatch' && github.repository == 'markhuangai/dense-mem' && github.ref == 'refs/heads/fix/portal-and-validation-follow-ups' && inputs.source-repository == github.repository && inputs.source-revision == github.sha && github.event.inputs.evaluation == 'none'
         id: comparison

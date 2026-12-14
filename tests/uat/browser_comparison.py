@@ -80,8 +80,17 @@ def screen(trace):
     return events
 
 
-def compare(name, sha, tree, revisions, project):
-    repo = ROOT if name == "head" else ROOT / "tmp" / f"browser-{name}"
+def historical_checkout(repo, sha):
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+    subprocess.run(
+        ["git", "fetch", "--depth=1", "--no-tags", "https://github.com/markhuangai/dense-mem.git", sha],
+        cwd=repo, check=True,
+    )
+    subprocess.run(["git", "sparse-checkout", "set", "web"], cwd=repo, check=True)
+    subprocess.run(["git", "checkout", "--quiet", "--detach", sha], cwd=repo, check=True)
+
+
+def compare(repo, name, sha, tree, revisions, project):
     if revision(repo, "HEAD") != sha or revision(repo, "HEAD:web") != tree:
         raise ValueError("unexpected browser revision")
     if revision(repo, "HEAD:web/package-lock.json") != revision(ROOT, "HEAD:web/package-lock.json"):
@@ -128,12 +137,17 @@ def compare(name, sha, tree, revisions, project):
 SCREENED.mkdir()
 head = os.environ["GITHUB_SHA"]
 results = []
-for case in [
+for name, sha, tree, revisions in [
     ("base", BASE, "cf724f08656bae5febc7aa7e70aa9c4a5442d118", [BASE]),
     ("old", OLD, "abf1ec08713dd9203d49323dfd50680f5bca2aaa", SAME_TREE),
     ("head", head, revision(ROOT, "HEAD:web"), [head]),
 ]:
-    for browser in ("chromium", "mobile"):
-        results.append(compare(*case, browser))
+    with tempfile.TemporaryDirectory() as work:
+        repo = ROOT
+        if name != "head":
+            repo = Path(work) / name
+            historical_checkout(repo, sha)
+        for browser in ("chromium", "mobile"):
+            results.append(compare(repo, name, sha, tree, revisions, browser))
 if not all(results):
     raise SystemExit("Unexpected browser failure or incomplete comparison")
