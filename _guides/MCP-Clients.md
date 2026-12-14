@@ -62,11 +62,13 @@ Replace the example URL with your actual scoped endpoint from **Connect**, and t
 
 ## Browser Sign-In
 
-Use these steps for a custom MCP app in Gemini on Windows when Dense-Mem owns MCP sign-in. The shared `PUBLIC_BASE_URL` setting applies to images containing the public URL migration. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
+Use these steps when Dense-Mem owns MCP sign-in and the host supports Streamable HTTP and OAuth. Configure `PUBLIC_BASE_URL` for the public HTTPS address. If an external authorization server owns sign-in, follow its registration and login requirements. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
-1. In Gemini’s custom app configuration, enter the complete `https://memory.example.com/mcp` URL for your deployment and start the OAuth connection.
-2. In the browser, enter your team API key on Dense-Mem’s consent page and select **Verify key**. The key belongs in this page’s **Team key** field. Built-in OAuth registers public clients and uses PKCE without a client secret. The preview shows the team assigned to that key. For company SSO, sign in with your identity provider and choose one of your eligible teams.
-3. Select **Connect** to approve. Dense-Mem returns the browser to Gemini’s registered callback with a single-use code. Gemini exchanges it for tokens. Ask Gemini to use Dense-Mem and verify the selected team’s tools.
+1. Enter your deployment’s complete URL, such as `https://memory.example.com/mcp`, and start the OAuth connection. Leave optional client ID and secret fields blank. The client supplies a URL identifying its metadata document or registers dynamically.
+2. On Dense-Mem’s consent page, enter the control portal’s API key in **Team key** and select **Verify key**. Check the team in the preview. Alternatively, use configured company SSO and choose an eligible team. Keep the key out of the URL and OAuth client settings.
+3. Select **Connect**. The client exchanges a single-use authorization code using S256 PKCE and uses its access token for MCP. Clients that support automatic renewal replace their refresh token after each successful refresh. Verify the team and available tools in the host.
+
+Dense-Mem’s [built-in OAuth implementation](https://github.com/markhuangai/dense-mem/blob/95199accc72b23b428dd6e3977eb2d47d34659bc/internal/service/access/oauth_as_tokens.go) supports public clients without a shared secret. Check the deployed build for support for clients advertising multiple authentication methods or grants. The client must offer public authentication (`none`) and authorization code flow. A client requiring a private key or client secret needs a compatible authorization server.
 
 | URL | Use |
 | --- | --- |
@@ -88,7 +90,9 @@ Either connection also ends when you revoke it in [Connected apps]({{ '/Portals-
 
 | Host | Browser sign-in setup |
 | --- | --- |
+| ChatGPT | Add the HTTPS MCP URL as a custom app, choose OAuth and complete browser sign-in. Leave optional OAuth credentials blank. |
 | Claude Desktop, Claude.ai | Add a custom connector with the URL, then complete the browser sign-in. Repeat with another `/mcp/c/<name>` URL for each additional team. |
+| Gemini on Windows | Enter the complete MCP URL in the custom app configuration and start the OAuth connection. |
 | Claude Code | `claude mcp add --transport http dense-mem-research "https://memory.example.com/mcp/c/research"`, then `claude mcp login dense-mem-research`. |
 | Codex | `codex mcp add dense-mem-research --url "https://memory.example.com/mcp/c/research"`, then `codex mcp login dense-mem-research`. Keep `tool_timeout_sec = 240` as in the [Codex](#codex) example. |
 
@@ -357,7 +361,10 @@ Use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) fo
 
 | Symptom | Check |
 | --- | --- |
-| 401/403 | Correct bearer source, selected team, current credential/membership, and permitted scopes. |
+| Initial `401` before sign-in | Expected for a protected MCP request. Check that the gateway forwards the `WWW-Authenticate` challenge and the client can read the advertised resource and authorization server metadata. The client opens the browser. |
+| `405` before sign-in | Compare the time, HTTP method, path without query, status, challenge presence and server correlation ID in gateway and application logs. Check the upstream status and routing for the failing path. Omit raw headers, cookies, keys and authorization links from support reports. |
+| `invalid_client` before consent | Check the deployed version, the client’s public HTTPS metadata document, its exact client ID, compatible authentication methods and grants, and the registered callback. A team key cannot resolve a client verification error. |
+| `401` or `403` after sign-in | Check the bearer source, selected team, current credential or membership, and permitted scopes. |
 | Missing tool | Current discovery, feature/provider configuration, and effective access. |
 | Invalid parameters | Refresh schemas; remove retired graph fields and old trace handles. |
 | Timeout or lost response | Preserve request/key and follow [unchanged-request recovery]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}). |
