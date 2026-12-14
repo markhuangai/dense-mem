@@ -183,6 +183,8 @@ jobs:
 
   promote-images:
     name: Promote release and demo images
+    outputs:
+      digest: ${{ steps.promote.outputs.digest }}
     needs:
       - prepare-release
       - create-release-tag
@@ -213,6 +215,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Promote image tags
+        id: promote
         shell: bash
         run: |
           set -euo pipefail
@@ -250,8 +253,10 @@ jobs:
             exit 1
           fi
 
+          echo "digest=sha256:${release_digest}" >> "$GITHUB_OUTPUT"
+
   create-github-release:
-    name: Create GitHub Release
+    name: Create GitHub Release ${{ needs.prepare-release.outputs.release_tag }} ${{ needs.prepare-release.outputs.source_commit }} ${{ needs.promote-images.outputs.digest }}
     needs:
       - prepare-release
       - create-release-tag

@@ -8,6 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { hashFile, postgresImage, publishSeed, sealSeed, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
+import { datasets, freezeBatch, promoteAliases } from "../../../.github/scripts/seed-refresh.mjs";
+import { refreshLabels } from "./refresh-seeds.mjs";
 import { docker } from "./workflow.mjs";
 
 const exec = promisify(execFile);
@@ -82,7 +85,9 @@ async function worker(address, publisherDirectory, dataset, selected, discrimina
         await fs.writeFile(barrier, "ready");
         await until(() => fs.access(barrier + ".release").then(() => true, () => false));
       }
-    }, { runID, previousLatest: predecessor || null, bootableImage }, { github, publisherDirectory });
+    }, { runID, previousLatest: predecessor || null, bootableImage }, { github, publisherDirectory,
+      promote: item => promoteAliases(new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length) }), github, [item], () => {}),
+    });
     process.stdout.write(JSON.stringify({ image }) + "\n");
   } catch (error) {
     process.stdout.write(JSON.stringify({ error: error.message, diagnostic: error.diagnostic }) + "\n");
@@ -111,7 +116,14 @@ if (process.argv[2] === "--publisher") {
     t.after(() => docker(["stop", container]));
     const address = docker(["port", container, "5000/tcp"]);
     await until(() => nativeFetch("http://" + address + "/v2/", { signal: AbortSignal.timeout(1000) }).then(response => response.ok, () => false));
-    const { inspect } = registryClient(address);
+    const { inspect, github } = registryClient(address);
+    const binary = path.join(directory, "regctl");
+    const config = path.join(directory, "regctl.json");
+    await exec("bash", [path.join(repoRoot, ".github/scripts/install-regctl.sh"), binary, config], { env: { ...process.env, GITHUB_ENV: "" } });
+    process.env.REGCTL_BIN = binary;
+    process.env.REGCTL_CONFIG = config;
+    await exec(binary, ["registry", "set", address, "--tls", "disabled"]);
+    const client = new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length), binary });
     const locks = path.join(directory, "publisher-state");
 
     async function build(worktree, dataset, identity, date) {
@@ -210,5 +222,63 @@ if (process.argv[2] === "--publisher") {
     assert.match(await inspect("bootstrap-" + secondBootstrap.selected), /^sha256:/);
     assert.equal(await inspect("bootstrap-latest"), bootstrapDigest);
     assert.deepEqual(await firstBootstrap.publish(), first);
+
+    const version = seedBuildVersion("v2.9.5", new Date("2026-12-08"));
+    const candidates = [];
+    const tag = (dataset, suffix) => seedReference(dataset, suffix).replace(seedRepository, client.image);
+    const copy = (digest, target) => client.runRegctl(["image", "copy", client.image + "@" + digest, target]);
+    for (const dataset of datasets) {
+      if (dataset !== "hotpotqa") {
+        await copy(newestDigest, tag(dataset, newer.selected));
+        await copy(newestDigest, tag(dataset));
+      }
+    }
+    const release = { version, tag: "v2.9.5", run: 51 };
+    const { batch } = await freezeBatch(github, client, release);
+    const expected = [];
+    for (const dataset of datasets) {
+      const labels = refreshLabels(batch, dataset, { version: 5 });
+      const target = tag(dataset, version);
+      const context = path.join(directory, dataset);
+      await fs.mkdir(context);
+      await fs.writeFile(path.join(context, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY Dockerfile /seed/NOTICE.md\n');
+      docker(["build", "--quiet", "--network=none", "--platform=linux/amd64",
+        ...Object.entries(labels).flatMap(([key, value]) => ["--label", key + "=" + value]), "-t", target, context]);
+      localTags.push(target);
+      docker(["push", "--quiet", target]);
+      const digest = await client.head(target);
+      expected.push(digest);
+      candidates.push({ dataset, version, image: seedRepository + "@" + digest, previous: winner.image });
+      const partial = await freezeBatch(github, client, release);
+      assert.deepEqual(partial.batch, batch);
+      assert.equal(partial.existing[dataset], seedRepository + "@" + digest);
+    }
+    await assert.rejects(freezeBatch(github, client, { ...release, run: 52 }), /another batch/);
+    const bad = structuredClone(candidates);
+    bad.at(-1).image = winner.image;
+    await assert.rejects(promoteAliases(client, github, bad, () => {}), /Dated target changed/);
+    const aliases = () => Promise.all(datasets.map(dataset => client.head(tag(dataset))));
+    assert.deepEqual(await aliases(), datasets.map(() => newestDigest));
+    let written = 0;
+    await assert.rejects(promoteAliases(client, github, candidates, event => {
+      if (event === "seed_alias_verified" && ++written === 2) throw new Error("interrupted");
+    }), /interrupted/);
+    assert.deepEqual(await aliases(), datasets.map((_, i) => i < 2 ? expected[i] : newestDigest));
+    assert.deepEqual((await freezeBatch(github, client, release)).batch, batch);
+    await promoteAliases(client, github, candidates, () => {});
+    await promoteAliases(client, github, candidates, () => {});
+    for (const [index, dataset] of datasets.entries()) {
+      assert.equal(await client.head(tag(dataset)), expected[index]);
+      assert.equal(await client.head(tag(dataset, version)), expected[index]);
+      assert.equal(await client.head(tag(dataset, newer.selected)), newestDigest);
+    }
+    const competing = await build(worktrees[1], "popqa", "e", "2026-12-09");
+    localTags.push(competing.builtTag, competing.imageTag);
+    const local = await competing.publish(candidates.at(-1).image);
+    assert.ok(local.image, JSON.stringify(local));
+    await assert.rejects(promoteAliases(client, github, candidates, () => {}), /predecessor changed/);
+    await assert.rejects(freezeBatch(github, client, release), /predecessor changed/);
+    assert.equal(await inspect("popqa-latest"), local.image.split("@")[1]);
+    assert.equal(await inspect("bootstrap-latest"), bootstrapDigest);
   });
 }

@@ -404,3 +404,85 @@ wait "$pid"
   }
   assert.equal(docker("container", "inspect", "--format", "{{.State.Running}}", foreign.container), "true");
 });
+
+test("a real older PostgreSQL seed migrates once and survives re-export, recovery and a no-op release", { timeout: 900_000 }, async t => {
+  requireRunner(process.env);
+  const { refreshSeed } = await import("./refresh-seeds.mjs");
+  const env = { ...process.env, GITHUB_RUN_ID: process.env.GITHUB_RUN_ID + "-migration-" + randomUUID(), EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
+  const old = { ...env, EVAL_IMAGE: "ghcr.io/markhuangai/dense-mem@sha256:64d19663fd27e67017c1aac55525ddfa19fe15e9a48d7be00d6cf311076c1b2c",
+    EVAL_SOURCE_REVISION: "5fbfc3ed8d78f90a4693cfd4bb96ad268a6f729f", EVAL_BASE_RELEASE: "v2.9.4", EVAL_PR_NUMBER: "" };
+  const images = new Set();
+  t.after(async () => {
+    await cleanup(env);
+    for (const image of images) docker("image", "rm", image);
+    fs.rmSync(location(env).directory, { recursive: true, force: true });
+  });
+  const { seedImage, apiKey } = await prepareFixtureSeed(old);
+  images.add(seedImage);
+  const batch = { release: { image: env.EVAL_IMAGE, source: env.EVAL_SOURCE_REVISION, tag: "v2.9.5" }, parents: { hotpotqa: { image: seedImage } } };
+  const owned = "densemem-eval-" + location(env).runID;
+  const log = (event, fields) => {
+    if (event === "seed_verified") {
+      assert.equal(exists("container", owned + "-provider"), false);
+      const state = JSON.parse(fs.readFileSync(location(env).stateFile));
+      assert.equal(state.environment.AI_API_URL, "https://127.0.0.1:1/v1");
+      assert.equal(state.environment.AI_VERIFIER_API_URL, "https://127.0.0.1:1/v1");
+    }
+    process.stdout.write(JSON.stringify({ event, ...fields }) + "\n");
+  };
+  const first = await refreshSeed(env, batch, null, log, apiKey);
+  images.add(first.image);
+  assert.ok(first.history.entries > first.original.entries);
+  assert.ok(first.history.version > first.original.version);
+  const reused = await refreshSeed(env, batch, first.image, log, apiKey);
+  assert.equal(reused.image, first.image);
+  const { seedReference, extractSeed, verifySeedFiles } = await import("../../../.github/scripts/evaluation-seeds.mjs");
+  const { docker: runDocker } = await import("./workflow.mjs");
+  const { sha256 } = await import("../../../.github/scripts/evaluation-policy.mjs");
+  const bytes = fs.readFileSync("tests/eval/fixtures/datasets.json");
+  const rows = JSON.parse(bytes).datasets.find(entry => entry.id === "hotpotqa").corpus.rows;
+  const versions = ["20261116T150001234Z-v2.9.4", "20261201T150001234Z-v2.9.5", undefined];
+  const prefix = "localhost/" + randomUUID() + "/";
+  for (const [index, version] of versions.entries()) {
+    const tag = prefix + seedReference("hotpotqa", version);
+    const expected = index ? first.image : seedImage;
+    docker("tag", expected, tag);
+    try {
+      const resolved = docker("image", "inspect", "--format", "{{.Id}}", tag);
+      assert.equal(resolved, expected);
+      const directory = path.join(location(env).directory, "pin-" + index);
+      extractSeed(runDocker, resolved, directory, "pin-" + env.GITHUB_RUN_ID, env.GITHUB_RUN_ID, { bootable: true, allowLocal: true });
+      const pin = await verifySeedFiles(directory, "hotpotqa", sha256(bytes), rows, { bootable: true });
+      assert.equal(pin.schema_version, (index ? first.history : first.original).version);
+    } finally { docker("image", "rm", tag); }
+  }
+  const next = { release: { ...batch.release, tag: "v2.9.6" }, parents: { hotpotqa: { image: first.image } } };
+  const current = await refreshSeed(env, next, null, log, apiKey);
+  images.add(current.image);
+  assert.notEqual(current.image, first.image);
+  assert.deepEqual(current.history, first.history);
+  await assert.rejects(refreshSeed(env, next, first.image, log, apiKey), /lineage differs/);
+  const damaged = path.join(location(env).directory, "pin-1");
+  fs.appendFileSync(path.join(damaged, "mapping.json"), "corrupt");
+  fs.writeFileSync(path.join(damaged, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY seed.json mapping.json NOTICE.md /seed/\n');
+  const corrupt = docker("build", "--network=none", "--quiet", damaged);
+  images.add(corrupt);
+  const canary = "private-refresh-" + randomUUID();
+  const encoded = Buffer.from(canary).toString("base64");
+  const diagnostic = path.join(location(env).directory, "postgres-failure.log");
+  fs.writeFileSync(diagnostic, "refresh corruption canary " + canary + " " + encoded, { mode: 0o600 });
+  const attempt = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { refreshSeed } from "./tests/eval/scripts/refresh-seeds.mjs";
+    await refreshSeed(process.env, { parents: { hotpotqa: { image: process.env.CORRUPT_IMAGE } } }, null,
+      (event) => console.log(event), process.env.REFRESH_CANARY);
+  `], { env: { ...env, CORRUPT_IMAGE: corrupt, REFRESH_CANARY: canary }, encoding: "utf8", timeout: 90_000 });
+  assert.equal(attempt.status, 1);
+  const output = attempt.stdout.split("\n").filter(line => !line.startsWith("::add-mask::")).join("\n");
+  assert.match(output, /Seed mapping checksum differs/);
+  assert.match(output, /refresh corruption canary/);
+  assert.ok(output.indexOf("refresh corruption canary") < output.indexOf("seed_cleanup"));
+  for (const value of [canary, encoded]) assert.equal((output + attempt.stderr).includes(value), false);
+  for (const kind of ["volume", "network", "container"]) {
+    assert.equal(docker(kind, "ls", ...(kind === "container" ? ["--all"] : []), "--filter", "label=" + ownershipLabel + "=" + location(env).runID, "--quiet"), "");
+  }
+});

@@ -166,16 +166,21 @@ export async function setup(env, options = {}) {
   const seedOptions = { intakeProof: intakeProof && !preparing, bootable, allowLocal: fixture || operation === "verify-seed" };
   signal?.throwIfAborted();
   if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
+  const refreshing = !paths.seedBuildID && operation === "verify-seed" && seedImage && env.EVAL_REFRESH_IMAGE === seedImage &&
+    (fixture || (env.EVAL_MODE === "live" && env.GITHUB_WORKFLOW_REF === "markhuangai/dense-mem/.github/workflows/refresh-evaluation-seeds.yml@refs/heads/main"));
   if (!paths.seedBuildID) {
     requireRunner(env);
-    if (operation !== "run" && !(fixture && operation === "prepare")) throw new Error("Hosted runtime permits only scoring and synthetic fixture preparation");
+    if (!refreshing && operation !== "run" && !(fixture && operation === "prepare")) throw new Error("Hosted runtime permits only scoring and synthetic fixture preparation");
   }
   if (intakeProof && (!paths.seedBuildID || !options.dataDirectory || (operation !== "prepare" && operation !== "verify-seed"))) throw new Error("Intake proof requires a local seed runtime and frozen public inputs");
   if (skipAISecurityReview && (!paths.seedBuildID || operation !== "prepare" || !seedImage)) throw new Error("AI security review can only be skipped during local preparation from a public bootstrap");
   if (resumable && (!paths.seedBuildID || operation !== "prepare" || intakeProof || !seedImage)) throw new Error("Only local public seed preparation supports checkpoints");
   if (bootable && !seedImage) throw new Error("Evaluation requires a bootable PostgreSQL seed image");
   const checkpoint = resumable && fs.existsSync(paths.checkpointFile) ? read(paths.checkpointFile) : null;
-  const configured = fixture ? { model: "fixture", context: 300_000, verifier: "", embedding: "" } : configuration(env, { allowHTTPVerifier: Boolean(paths.seedBuildID) });
+  const configured = refreshing ? {
+    model: fixture ? "fixture" : "dense-mem-testing", context: fixture ? 300_000 : 500_000,
+    verifier: "https://127.0.0.1:1/v1", embedding: "https://127.0.0.1:1/v1",
+  } : fixture ? { model: "fixture", context: 300_000, verifier: "", embedding: "" } : configuration(env, { allowHTTPVerifier: Boolean(paths.seedBuildID) });
   configured.importWorkers = preparing ? resolveImportWorkers(env.DENSE_MEM_EVAL_IMPORT_WORKERS) : 0;
   const validImage = intakeProof
     ? /^sha256:[a-f0-9]{64}$/.test(env.EVAL_IMAGE || "")
@@ -211,11 +216,11 @@ export async function setup(env, options = {}) {
   save(paths.manifestFile, manifest);
   const prefix = `densemem-eval-${paths.runID}`;
   const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
-  const password = fixture ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
+  const password = fixture || refreshing ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
   const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
   for (const value of [password, apiKey, controlToken]) mask(value, env);
-  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
+  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || refreshing || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || refreshing || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
   for (const key of ["DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY"]) mask(state.environment[key], env);
   save(paths.stateFile, state);
   let seed;
@@ -276,8 +281,9 @@ export async function setup(env, options = {}) {
     await verifySeedCredentialExclusions(docker, `${prefix}-postgres`, inputSeedDir, [password, controlToken, apiKey, state.environment.DENSE_MEM_EVAL_API_KEY, state.environment.DENSE_MEM_EVAL_EMBED_API_KEY]);
   }
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
+  if (refreshing) options.beforeStartup?.(prefix + "-postgres");
   let serverVerifier = configured.verifier; let serverEmbedding = configured.embedding;
-  if (fixture || fixed) {
+  if (!refreshing && (fixture || fixed)) {
     const mount = [];
     if (fixed) {
       const source = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);

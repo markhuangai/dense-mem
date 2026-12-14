@@ -33,7 +33,12 @@ func ReadManifest(path string) (Manifest, error) {
 		if err := RequireRunner(); err != nil {
 			return manifest, err
 		}
-		if manifest.WorkflowRunID != os.Getenv("GITHUB_RUN_ID") || (manifest.Mode == "live" && manifest.Operation != "run") {
+		refresh := manifest.Operation == "verify-seed" && manifest.Mode == "live" &&
+			os.Getenv("GITHUB_WORKFLOW_REF") == "markhuangai/dense-mem/.github/workflows/refresh-evaluation-seeds.yml@refs/heads/main" &&
+			manifest.Dataset == os.Getenv("EVAL_DATASET") && manifest.PR == "" && manifest.Phase == "" &&
+			manifest.SourceRevision == os.Getenv("EVAL_SOURCE_REVISION") && manifest.Image == os.Getenv("EVAL_IMAGE") &&
+			imagePattern.MatchString(manifest.Image) && manifest.SeedImage == os.Getenv("EVAL_REFRESH_IMAGE")
+		if manifest.WorkflowRunID != os.Getenv("GITHUB_RUN_ID") || (manifest.Mode == "live" && manifest.Operation != "run" && !refresh) {
 			return manifest, errors.New("hosted execution manifest identity or operation is invalid")
 		}
 	} else if os.Getenv("GITHUB_ACTIONS") == "true" || manifest.WorkflowRunID != "" || manifest.Mode != "live" || !seedBuildPattern.MatchString(manifest.SeedBuildID) || manifest.SeedBuildID != os.Getenv("EVAL_LOCAL_SEED_ID") ||
@@ -104,7 +109,8 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.SeedDir == "" || (manifest.Operation == "run" && manifest.Mode == "live" && !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("immutable seed identity and directory are required")
 	}
-	if manifest.Operation == "verify-seed" && !manifest.IntakeProof && !localImagePattern.MatchString(manifest.SeedImage) {
+	hostedParent := manifest.SeedBuildID == "" && manifest.Mode == "live" && seedImagePattern.MatchString(manifest.SeedImage)
+	if manifest.Operation == "verify-seed" && !manifest.IntakeProof && !hostedParent && !localImagePattern.MatchString(manifest.SeedImage) {
 		return manifest, errors.New("seed boot verification requires an immutable local PostgreSQL image")
 	}
 	if manifest.Operation == "run" && manifest.Mode == "fixtures" && !localImagePattern.MatchString(manifest.SeedImage) {

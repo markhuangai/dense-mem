@@ -1,6 +1,6 @@
 # Runner evaluation and public dataset seeds
 
-Build public dataset seeds with local Docker. Evaluation campaigns and benchmarks
+Import new public datasets with local Docker. Stable releases refresh existing seeds on GitHub Actions. Evaluation campaigns and benchmarks
 run on GitHub-hosted runners. Selective synthetic unit and policy checks use
 `bash scripts/test-evaluation.sh`.
 
@@ -98,14 +98,17 @@ hotpotqa-20261116T150001234Z-v2.8.1-rc.5
 hotpotqa-latest
 ```
 
-Dated tags are immutable. Their release suffix is the release associated with
-current main, including release candidates; during PR testing it names that base
-release. The timestamp prevents same-day rebuild collisions. Each successful
-build updates only its dataset's latest alias. Run the publisher from one
-designated Linux host and OS account. Builds from different checkouts on that
-host share a per-alias lock during publication. A competing publisher or a
-stale or ambiguous latest generation produces an explicit conflict and keeps
-the verified build available to resume. The bootstrap alias is created once.
+Dated tags are immutable. A local build uses a UTC timestamp and the release
+associated with main, including release candidates. A PR build uses its base
+release. The builder retains a per-alias lock on the designated Linux host.
+Before switching to the new builder, finish any older direct publishers.
+The updated builder needs GitHub CLI access with Actions write permission to
+dispatch the active workflow on main. It uploads the verified dated image
+and waits up to 90 minutes for the queued publisher's exact run, successful
+job and matching alias digest. Use `--resume` after an interruption. An
+ambiguous dispatch requires reconciling the run ID in the private promotion
+receipt before continuing. The bootstrap alias is created once locally.
+
 Dataset images contain a
 PostgreSQL 18/pgvector cluster on the pinned base, metadata, mappings and source
 notices. The private archive is a build input. The shared bootstrap uses a
@@ -130,6 +133,39 @@ keys and database login passwords stay outside the images. A mismatched team
 key fails before ingestion. The seeded PostgreSQL entrypoint applies the
 configured database password through a local socket before accepting TCP
 connections. Each Dense-Mem runtime generates its own control token.
+
+## Stable seed refresh
+
+After the **Release** workflow on main promotes the production image and creates
+a stable GitHub Release, **Refresh evaluation seeds** pins that image and the
+five current seeds. Python package publication is independent. Five isolated
+jobs use the production server to migrate copies, verify the original corpus,
+scope and fingerprints, and rebuild clean PostgreSQL images. A second boot
+must preserve the complete migration history. Refresh uses the evaluation
+team credential and no model keys. It never imports the corpus or scores it.
+
+All five dated tags share the release publication time in UTC and the stable
+version, even if there were no pending migrations. Import provenance stays in
+`seed.json`. The image labels record the release and predecessor digests.
+The publisher verifies all five dated images before advancing any dataset
+alias, then checks all ten tags. Local imports use this same queue to promote
+one dataset. A stale or ambiguous predecessor blocks promotion.
+
+GHCR updates aliases one at a time. For a consistent batch during publication
+select the common dated suffix after all five dated images are verified. Use
+the prior dated suffix recorded in the run for an older binary when necessary.
+To recover an interruption, inspect `seed_alias_progress` and the release and
+dataset digests. An administrator can start a fresh dispatch on main with
+the **original Release run ID**. Leave the local candidate fields empty.
+
+```bash
+gh workflow run refresh-evaluation-seeds.yml --ref main -f release_run="$release_run_id"
+```
+
+Recovery checks the original parents and reuses verified outputs. It stops
+on a newer release, conflicting digest or changed alias. Never roll back an
+alias or overwrite a dated tag. Check package write access and the first
+local dispatch after rollout. Only future qualifying releases trigger refresh.
 
 ## Run an evaluation
 

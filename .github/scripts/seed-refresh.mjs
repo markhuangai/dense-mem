@@ -1,0 +1,246 @@
+import fs from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { RegistryClient } from "./oci-registry-client.cjs";
+import { oneSuccess, jobsThroughAttempt } from "./prerelease-history.cjs";
+import { workflowEvents } from "./workflow-events.cjs";
+import { registryMatrix, requireRunner, resolveEvaluationImage, sha256 } from "./evaluation-policy.mjs";
+import { currentSeedVersion, extractSeed, hashFile, requireLocalVersion, resolveSeedBuildSource, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "./evaluation-seeds.mjs";
+import { docker } from "../../tests/eval/scripts/workflow.mjs";
+import { refreshLabels, saveCandidate } from "../../tests/eval/scripts/refresh-seeds.mjs";
+
+const repo = "markhuangai/dense-mem";
+const production = "ghcr.io/" + repo;
+const pinned = /^ghcr\.io\/markhuangai\/dense-mem-eval-postgres@sha256:[0-9a-f]{64}$/;
+const configID = /^sha256:[0-9a-f]{64}$/;
+const registryBytes = fs.readFileSync(new URL("../../tests/eval/datasets.json", import.meta.url));
+const registry = JSON.parse(registryBytes);
+export const datasets = registryMatrix(registry).dataset;
+const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
+const same = (expected, observed, reason) => {
+  if (!isDeepStrictEqual(expected, observed)) throw new Error(reason + " " + JSON.stringify({ expected, observed }));
+};
+
+export function releaseIdentity(run, jobs, attempt) {
+  if (run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+      run.head_branch !== "main" || run.path !== ".github/workflows/release.yml" || run.event !== "workflow_dispatch" ||
+      run.status !== "completed" || run.run_attempt !== attempt || !oneSuccess(jobs, "Promote release and demo images")) {
+    throw new Error("Untrusted, stale or incomplete release promotion");
+  }
+  const published = jobs.filter(job => job.name.startsWith("Create GitHub Release "));
+  const match = /^Create GitHub Release (v\d+\.\d+\.\d+) ([a-f0-9]{40}) (sha256:[a-f0-9]{64})$/.exec(published[0]?.name);
+  if (published.length !== 1 || !match || !oneSuccess(jobs, published[0].name)) throw new Error("Missing successful stable GitHub Release");
+  return { tag: match[1], source: match[2], image: production + "@" + match[3], run: run.id };
+}
+
+export function dispatchRequest(inputs, permissions) {
+  if (permissions.length !== 2 || permissions.some(value => value !== "admin")) throw new Error("Both dispatch actors must be admins");
+  const { release_run, candidate, request_id } = inputs;
+  if (release_run && !candidate && !request_id && /^[1-9]\d*$/.test(release_run) && Number.isSafeInteger(Number(release_run))) return { run: Number(release_run) };
+  if (release_run || !candidate || !/^[0-9a-f]{64}$/.test(request_id || "")) throw new Error("Select exactly one seed publication operation");
+  const local = JSON.parse(candidate);
+  if (!datasets.includes(local.dataset) || !local.version || local.version === "latest" || !pinned.test(local.image) ||
+      (local.previous !== null && !pinned.test(local.previous)) || !configID.test(local.config) ||
+      !/^[0-9a-f]{40}$/.test(local.checkout) || (local.pr !== null && (!Number.isSafeInteger(local.pr) || local.pr < 1))) {
+    throw new Error("Invalid local seed candidate");
+  }
+  seedReference(local.dataset, local.version);
+  return { local };
+}
+
+async function request(github, context) {
+  requireRunner();
+  if (process.env.GITHUB_REPOSITORY !== repo || context.ref !== "refs/heads/main") throw new Error("Only trusted main may publish");
+  if (context.eventName === "workflow_run") {
+    const run = context.payload.workflow_run;
+    return { run: run.id, attempt: run.run_attempt };
+  }
+  if (context.eventName !== "workflow_dispatch") throw new Error("Unsupported seed request");
+  const permissions = await Promise.all([context.actor, process.env.GITHUB_TRIGGERING_ACTOR].map(async username =>
+    (await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username })).data.permission));
+  return dispatchRequest(context.payload.inputs, permissions);
+}
+
+async function stableRelease(github, context, selection) {
+  const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: selection.run });
+  const jobs = await jobsThroughAttempt(github, context.repo, run.id, run.run_attempt);
+  const identity = releaseIdentity(run, jobs, selection.attempt ?? run.run_attempt);
+  const { data: release } = await github.rest.repos.getLatestRelease(context.repo);
+  if (release.tag_name !== identity.tag || release.draft || release.prerelease || !release.published_at) throw new Error("Release is unpublished or superseded");
+  const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: "tags/" + identity.tag });
+  same(identity.source, commit.sha, "Stable tag moved");
+  const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: identity.source + "...main" });
+  if (!["ahead", "identical"].includes(comparison.status)) throw new Error("Release source is outside main");
+  const app = new RegistryClient({ image: production });
+  for (const tag of [identity.tag, "latest"]) same(identity.image, production + "@" + await app.head(production + ":" + tag), "Promotion changed at " + tag);
+  docker(["pull", "--quiet", "--platform=linux/amd64", identity.image]);
+  const image = resolveEvaluationImage(identity.image, repo, JSON.parse(docker(["image", "inspect", identity.image]))[0]);
+  same(identity.source, image.revision, "Release image revision differs");
+  return { ...identity, id: release.id, version: seedBuildVersion(identity.tag, new Date(release.published_at)) };
+}
+
+const ref = (client, dataset, version) => seedReference(dataset, version).replace(seedRepository, client.image);
+async function resolve(client, dataset, version) {
+  try { return seedRepository + "@" + await client.head(ref(client, dataset, version)); }
+  catch (error) { if (error.status === 404) return null; throw error; }
+}
+
+export async function freezeBatch(github, client, release) {
+  const existing = {};
+  let parents;
+  for (const dataset of datasets) {
+    const image = existing[dataset] = await resolve(client, dataset, release.version);
+    if (!image) continue;
+    const labels = await client.labels(image.replace(seedRepository, client.image), "linux/amd64");
+    const prior = JSON.parse(labels["io.dense-mem.eval.refresh"]);
+    parents ??= prior.parents;
+    same({ release, parents }, prior, "Dated seed belongs to another batch");
+    same(dataset, labels["io.dense-mem.eval.dataset"], "Dated seed dataset differs");
+  }
+  const recovered = Boolean(parents);
+  parents ??= {};
+  for (const dataset of datasets) {
+    const latest = await resolve(client, dataset);
+    if (!latest) throw new Error("Missing seed " + dataset);
+    const image = recovered ? parents[dataset]?.image : latest;
+    if (!pinned.test(image) || (latest !== image && latest !== existing[dataset])) throw new Error("Seed predecessor changed for " + dataset);
+    const version = await currentSeedVersion(github, dataset, image);
+    if (!version || version.split("-")[0] >= release.version.split("-")[0]) throw new Error("Missing, ambiguous or newer parent for " + dataset);
+    same(image, await resolve(client, dataset, version), "Prior dated tag moved for " + dataset);
+    if (recovered) same({ image, version }, parents[dataset], "Original seed identity changed");
+    else parents[dataset] = { image, version };
+  }
+  return { batch: { release, parents }, existing };
+}
+
+export async function promoteAliases(client, github, candidates, log) {
+  const pending = new Set(candidates.map(item => item.dataset));
+  const changed = [], held = [];
+  async function check(item) {
+    const { dataset, version, image, previous } = item;
+    same(image, await resolve(client, dataset, version), "Dated target changed for " + dataset);
+    const latest = await resolve(client, dataset);
+    if (latest === image) return false;
+    same(previous, latest, "Latest predecessor changed for " + dataset);
+    if (latest) {
+      const generation = await currentSeedVersion(github, dataset, latest);
+      if (!generation || generation.split("-")[0] >= version.split("-")[0]) throw new Error("Ambiguous or newer alias for " + dataset);
+    }
+    return true;
+  }
+  try {
+    for (const candidate of candidates) await check(candidate);
+    for (const item of candidates) {
+      const { dataset, image } = item;
+      if (await check(item)) {
+        await client.runRegctl(["image", "copy", image.replace(seedRepository, client.image), ref(client, dataset)]);
+        same(image, await resolve(client, dataset), "Latest readback failed for " + dataset);
+        changed.push(dataset);
+      } else held.push(dataset);
+      pending.delete(dataset);
+      log("seed_alias_verified", { ...item, held: held.includes(dataset) });
+    }
+    for (const { dataset, version, image } of candidates) {
+      for (const tag of [version, "latest"]) same(image, await resolve(client, dataset, tag), "Final digest mismatch for " + dataset + "-" + tag);
+    }
+  } finally {
+    log("seed_alias_progress", { pending: [...pending], changed, held });
+  }
+}
+
+async function authorizeLocal(github, context, client, local) {
+  const source = await resolveSeedBuildSource(github, local.pr ?? undefined, local.checkout, context.actor);
+  const { dataset, version, image, config } = local;
+  if (!version.endsWith("-" + source.baseRelease)) throw new Error("Local base release changed");
+  const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: source.baseRelease });
+  requireLocalVersion(version, release);
+  same(image, await resolve(client, dataset, version), "Local candidate digest changed");
+  const directory = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "local-seed-"));
+  const run = process.env.GITHUB_RUN_ID;
+  try {
+    extractSeed(docker, image, directory, "local-candidate-" + run, run, { bootable: true });
+    same(config, docker(["image", "inspect", "--format", "{{.Id}}", image]), "Local candidate image differs");
+    const rows = registry.datasets.find(entry => entry.id === dataset).corpus.rows;
+    const metadata = await verifySeedFiles(directory, dataset, sha256(registryBytes), rows, { bootable: true });
+    same(source.sourceRevision, metadata.source_revision, "Local seed source changed");
+    same(source.baseRelease, metadata.base_release, "Local seed release changed");
+  } finally { fs.rmSync(directory, { recursive: true }); }
+}
+
+async function publishBatch(github, context, selection, client, expected, log) {
+  const release = await stableRelease(github, context, selection);
+  const current = await freezeBatch(github, client, release);
+  same(expected, current, "Seed inputs changed while waiting to publish");
+  const { batch, existing } = current;
+  const candidates = [];
+  const archive = dataset => path.join(process.env.RUNNER_TEMP, "verified", dataset, "image.tar");
+  for (const dataset of datasets) {
+    const receipt = read(path.join(path.dirname(archive(dataset)), "receipt.json"));
+    const { run, attempt, image, history, checksum } = receipt;
+    same([batch, dataset, existing[dataset], process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT],
+      [receipt.batch, receipt.dataset, receipt.existing, run, attempt], "Mismatched verification receipt");
+    if (!configID.test(image)) throw new Error("Missing verified image ID");
+    if (!existing[dataset]) {
+      same(checksum, await hashFile(archive(dataset)), "Archive checksum differs");
+      docker(["load", "--quiet", "--input", archive(dataset)], { timeout: 20 * 60_000 });
+      const loaded = JSON.parse(docker(["image", "inspect", image]))[0];
+      same(image, loaded.Id, "Unverified seed image");
+      for (const [key, value] of Object.entries(refreshLabels(batch, dataset, history))) same(value, loaded.Config.Labels[key], "Unexpected seed label " + key);
+      fs.unlinkSync(archive(dataset));
+    }
+    candidates.push({ dataset, version: release.version, previous: batch.parents[dataset].image, image: existing[dataset], config: image });
+  }
+  for (const item of candidates) {
+    const { dataset, version, config } = item;
+    if (!item.image) {
+      same(null, await resolve(client, dataset, version), "Dated target already exists");
+      const tagged = seedReference(dataset, version);
+      docker(["tag", config, tagged]);
+      docker(["push", "--quiet", tagged], { timeout: 20 * 60_000 });
+      item.image = await resolve(client, dataset, version);
+    }
+    if (!item.image) throw new Error("Missing dated seed after upload");
+    docker(["pull", "--quiet", "--platform=linux/amd64", item.image]);
+    same(config, docker(["image", "inspect", "--format", "{{.Id}}", item.image]), "Dated image differs from verification");
+    log("dated_seed_verified", item);
+  }
+  same(release, await stableRelease(github, context, selection), "Release changed before alias publication");
+  await promoteAliases(client, github, candidates, log);
+}
+
+export async function execute({ github, context, core }, stage) {
+  const emit = workflowEvents({ context: { ...context, repo: context.repo, runAttempt: process.env.GITHUB_RUN_ATTEMPT }, core });
+  const log = (event, fields = {}) => emit(event, { authorization_policy: "stable_release_or_admin_seed_dispatch",
+    level: "INFO", stage, dataset: process.env.EVAL_DATASET, time: new Date().toISOString(), ...fields });
+  try {
+    const client = new RegistryClient({ image: seedRepository, logger: (level, event, fields) => log(event, { ...fields, level }) });
+    if (stage === "migrate") {
+      const { batch, existing } = JSON.parse(process.env.FROZEN);
+      const env = { ...process.env, EVAL_MODE: "live", EVAL_SOURCE_REVISION: batch.release.source, EVAL_IMAGE: batch.release.image,
+        EVAL_MODEL_DEADLINE_EPOCH: String(Math.floor(Date.now() / 1000) + 89 * 60) };
+      log("seed_migration_started", { release: batch.release, parent: batch.parents[env.EVAL_DATASET] });
+      await saveCandidate(env, batch, existing[env.EVAL_DATASET], log);
+    } else {
+      const selection = await request(github, context);
+      if (stage === "admit") {
+        if (!selection.local) {
+          const release = await stableRelease(github, context, selection);
+          const frozen = await freezeBatch(github, client, release);
+          log("stable_refresh_admitted", { ...frozen, level: Object.values(frozen.existing).some(Boolean) ? "WARN" : "INFO" });
+          core.setOutput("frozen", JSON.stringify(frozen));
+          core.setOutput("matrix", JSON.stringify({ dataset: datasets }));
+        }
+        core.setOutput("operation", selection.local ? "local" : "refresh");
+      } else if (stage === "publish") {
+        if (selection.local) {
+          await authorizeLocal(github, context, client, selection.local);
+          await promoteAliases(client, github, [selection.local], log);
+        } else await publishBatch(github, context, selection, client, JSON.parse(process.env.FROZEN), log);
+      } else throw new Error("Unknown seed stage");
+    }
+    log("seed_stage_complete", { outcome: "success" });
+  } catch (error) {
+    log("seed_stage_failed", { level: "ERROR", outcome: "failure", reason: error.message });
+    throw error;
+  }
+}

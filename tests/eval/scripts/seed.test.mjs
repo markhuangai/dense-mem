@@ -5,9 +5,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -189,10 +189,15 @@ test("seed publication resume checks the verified image identity before updating
       const github = { request: async () => ({ data: [{ name: previous.split("@")[1], metadata: { container: { tags } } }] }) };
       const result = publishSeed(docker, directory, dataset, version, {}, async () => { gated = true; }, { runID, previousLatest, bootableImage }, {
         github, publisherDirectory: path.join(directory, "locks"),
+        promote: async candidate => {
+          assert.ok(gated);
+          assert.deepEqual(candidate, { dataset, version, previous: previousLatest, image: pinned, config: bootableImage });
+          currentAlias = candidate.image;
+        },
       });
       if (scenario.error) await assert.rejects(result, scenario.error);
       else assert.equal(await result, pinned);
-      assert.deepEqual(mutations, scenario.push ? [["tag", pinned, latest], ["push", "--quiet", latest]] : []);
+      assert.deepEqual(mutations, bootstrap && scenario.push ? [["tag", pinned, latest], ["push", "--quiet", latest]] : []);
     });
   }
 });
@@ -286,7 +291,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
     assert.ok(routes.has(endpoint), `Unexpected API route ${route}`);
     return { data: routes.get(endpoint) };
   } };
-  return { github, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
+  return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
 
 test("local seed builds require current-head checks and a verified publisher attempt", async () => {
@@ -408,4 +413,37 @@ test('seed preview receipts accept the exact queued-workflow publisher and rejec
   assert.equal(source.sourceRevision, f.source);
   f.jobs.jobs.push({ ...f.jobs.jobs[0], name: 'Publish trusted preview' });
   await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source), /trusted preview publication/);
+});
+
+test("a local receipt requires its own fresh main publisher run", () => {
+  const run = { id: 19, event: "workflow_dispatch", path: ".github/workflows/refresh-evaluation-seeds.yml", head_branch: "main",
+    run_attempt: 1, actor: { login: "owner" }, display_title: "Seed publication abc", status: "completed", conclusion: "success" };
+  const check = changes => checkPublicationRun({ ...run, ...changes }, 19, "abc", "owner");
+  assert.equal(check({}), true);
+  assert.equal(check({ status: "in_progress" }), false);
+  for (const invalid of [{ id: 20 }, { run_attempt: 2 }, { display_title: "other" }, { actor: {} }, { head_branch: "pr" }, { conclusion: "failure" }]) assert.throws(() => check(invalid));
+});
+
+test("main publication binds the dispatching admin separately from the release PR author", async t => {
+  const f = seedGitHubFixture();
+  Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
+  f.routes.delete("user");
+  f.routes.set("collaborators/publisher/permission", { permission: "admin" });
+  const source = await resolveSeedBuildSource(f.github, undefined, f.main, "publisher");
+  assert.equal(source.dispatcher, "publisher");
+  assert.equal(source.validation.actor, f.pull.user.login);
+  const release = { tag_name: "v2.9.5", published_at: "2026-11-16T15:00:01Z" };
+  const reserved = seedBuildVersion(release.tag_name, new Date(release.published_at));
+  assert.throws(() => requireLocalVersion(reserved, release), /reserved/);
+  requireLocalVersion(seedBuildVersion(release.tag_name, new Date("2026-11-16T15:00:01.001Z")), release);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "promotion-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "promotion.json");
+  const requestID = "d".repeat(64);
+  const candidate = { dataset: "musique", checkout: f.main };
+  assert.deepEqual(promotionDispatch(candidate, requestID), { ref: "main", inputs: { candidate: JSON.stringify(candidate), request_id: requestID } });
+  assert.throws(() => recordDispatch(file, requestID, {}), /no run identity/);
+  assert.equal(recordDispatch(file, requestID, { workflow_run_id: 73 }), 73);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID, id: 73 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });

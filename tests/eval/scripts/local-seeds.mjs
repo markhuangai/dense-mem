@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { configuration, resolveEvaluationImage, requireEvaluationImportSupport, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
-import { seedBuildRequest, seedBuildVersion, resolveSeedBuildSource, requireSeedBuildValidation, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { seedBuildRequest, seedBuildVersion, requireLocalVersion, resolveSeedBuildSource, requireSeedBuildValidation, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { setup, cleanup, diagnostics, docker, location, runBinary, seedSecrets, saveRuntimeJSON as save } from "./workflow.mjs";
 
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -42,8 +43,8 @@ export function savedSeedRequest(receipt, id, registry, registryHash) {
   return { pr: receipt.pr ?? undefined, dataset, workers, skipAISecurityReview: receipt.skip_ai_security_review };
 }
 
-function command(binary, args) {
-  const result = spawnSync(binary, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 16 << 20 });
+function command(binary, args, input) {
+  const result = spawnSync(binary, args, { input, encoding: "utf8", timeout: 60_000, maxBuffer: 16 << 20 });
   if (result.status !== 0) throw new Error(`${binary} seed preflight failed`);
   return result.stdout.trim();
 }
@@ -198,7 +199,9 @@ async function buildDataset(env, build, signal, beforePublication, skipAISecurit
       prepareSeedExport(env, signal, { skipAISecurityReview, resumable: true, exportDirectory, dataDirectory: path.join(paths.directory, "data") }));
     if (seed.source_revision !== build.source_revision || seed.base_release !== env.EVAL_BASE_RELEASE || seed.import_workers !== build.workers ||
         (seed.ai_security_review === "skipped") !== skipAISecurityReview) throw new Error("Seed build verified export differs from the pinned build settings");
-    const image = await publishSeed(docker, directory, dataset, version, {}, beforePublication, { runID: paths.runID, previousLatest, bootableImage }, { github });
+    const image = await publishSeed(docker, directory, dataset, version, {}, beforePublication, { runID: paths.runID, previousLatest, bootableImage }, {
+      github, promote: candidate => requestPromotion(paths, build, candidate, signal),
+    });
     const receipt = { dataset, image, version, corpus_rows: seed.corpus_rows, canonical_sha256: seed.canonical_sha256, workers: seed.import_workers, dump_bytes: seed.dump_bytes, preparation_ms: seed.elapsed_ms, base_release: seed.base_release, source_revision: seed.source_revision, ai_security_review: seed.ai_security_review || "ordinary" };
     save(finished, receipt);
     process.stdout.write(`${JSON.stringify({ event: "seed_published", ...receipt })}\n`);
@@ -246,6 +249,9 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   const env = localSeedEnvironment(settings, request.workers);
   if (command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed building requires a clean tracked checkout of the tested PR head");
   const source = await resolveSeedBuildSource(github, request.pr, command("git", ["rev-parse", "HEAD"]));
+  const { data: workflow } = await github.request("GET " + publisher);
+  if (workflow.state !== "active" || workflow.path !== ".github/workflows/refresh-evaluation-seeds.yml") throw new Error("Seed publication requires an active main publisher");
+  const { data: release } = await github.request("GET " + repository + "/releases/tags/" + source.baseRelease);
   const { data: pkg } = await github.request("GET /users/markhuangai/packages/container/dense-mem-eval-postgres");
   if (pkg.visibility !== "public") throw new Error("Seed publication requires a public dense-mem-eval-postgres package");
   try {
@@ -262,8 +268,9 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
     throw new Error("Seed build checkpoint source or trusted image changed");
   }
   const version = saved?.version ?? seedBuildVersion(source.baseRelease);
+  requireLocalVersion(version, release);
   const build = { resume_version: 1, build_id: id, registry_sha256: registryHash, pr: request.pr ?? null, image: image.image,
-    source_revision: source.sourceRevision, checkout_revision: source.checkoutRevision, version, validation: source.validation,
+    source_revision: source.sourceRevision, checkout_revision: source.checkoutRevision, version, validation: source.validation, dispatcher: source.dispatcher,
     workers: request.workers, datasets: request.dataset, skip_ai_security_review: request.skipAISecurityReview, bootstrap_image: saved?.bootstrap_image };
   save(receipt, build);
   process.stdout.write(`Seed build receipts: ${path.relative(process.cwd(), directory)}\n`);
@@ -300,11 +307,75 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   }
 }
 
+const repository = "/repos/markhuangai/dense-mem";
+const publisher = repository + "/actions/workflows/refresh-evaluation-seeds.yml";
+
+export function checkPublicationRun(run, id, requestID, actor) {
+  if (!Number.isSafeInteger(id) || id <= 0 || run.id !== id || run.event !== "workflow_dispatch" ||
+      run.path !== ".github/workflows/refresh-evaluation-seeds.yml" || run.head_branch !== "main" ||
+      run.run_attempt !== 1 || run.actor?.login !== actor || run.display_title !== "Seed publication " + requestID) {
+    throw new Error("Seed publication run identity differs from the request");
+  }
+  if (run.status !== "completed") return false;
+  if (run.conclusion !== "success") throw new Error("Seed publication run failed, inspect its receipt before recovery");
+  return true;
+}
+
+export function promotionDispatch(request, requestID) {
+  return { ref: "main", inputs: { candidate: JSON.stringify(request), request_id: requestID } };
+}
+
+export function recordDispatch(file, requestID, response) {
+  const id = response.workflow_run_id;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Seed publication dispatch returned no run identity");
+  save(file, { requestID, id });
+  return id;
+}
+
+async function requestPromotion(paths, build, candidate, signal) {
+  const file = path.join(paths.directory, "promotion.json");
+  const request = { ...candidate, checkout: build.checkout_revision, pr: build.pr };
+  const actor = build.dispatcher;
+  const requestID = sha256(actor + paths.runID + JSON.stringify(request));
+  const receipt = fs.existsSync(file) ? read(file) : null;
+  if (receipt && receipt.requestID !== requestID) throw new Error("Seed publication request changed on resume");
+  let id = receipt?.id;
+  if (!receipt) {
+    save(file, { requestID });
+    const body = promotionDispatch(request, requestID);
+    const response = command("gh", ["api", "--hostname", "github.com", "--method", "POST", publisher + "/dispatches",
+      "-H", "X-GitHub-Api-Version: 2026-03-10", "--input", "-"], JSON.stringify(body));
+    id = recordDispatch(file, requestID, JSON.parse(response));
+  } else if (!id) {
+    const { data } = await github.request("GET " + publisher + "/runs", { event: "workflow_dispatch", branch: "main", actor, per_page: 100 });
+    const matches = data.workflow_runs.filter(run => run.display_title === "Seed publication " + requestID);
+    if (matches.length !== 1) throw new Error("Seed publication request is ambiguous, reconcile the dispatch before resuming");
+    id = recordDispatch(file, requestID, { workflow_run_id: matches[0].id });
+  }
+  const endpoint = repository + "/actions/runs/" + id;
+  process.stdout.write(JSON.stringify({ event: "seed_promotion_requested", dataset: candidate.dataset, run_id: id }) + "\n");
+  const deadline = Date.now() + 90 * 60_000;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    const { data: run } = await github.request("GET " + endpoint);
+    if (checkPublicationRun(run, id, requestID, actor)) {
+      const { data } = await github.request("GET " + endpoint + "/attempts/1/jobs");
+      const jobs = data.jobs.filter(job => job.name === "Publish verified evaluation seeds");
+      if (jobs.length !== 1 || jobs[0].conclusion !== "success" || await resolveSeedImage(seedReference(candidate.dataset), {}) !== candidate.image) {
+        throw new Error("Seed publication job or alias readback differs from the request");
+      }
+      return;
+    }
+    await delay(10_000, undefined, { signal });
+  }
+  throw new Error("Seed publication wait expired, resume to reconcile the existing run");
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main(process.argv.slice(2)).catch((error) => {
     process.exitCode = 1;
     const message = error.message;
-    if (/^(Public seed creation requires|Missing local seed settings:|Seed build |Seed building requires|Seed checkout |Seed PR image must be|Seed validation |Seed main CI |Seed publication requires|Invalid public seed dataset|Invalid Actions setting: DENSE_MEM_EVAL_|Invalid private runtime configuration|Local seed runtime differs|Evaluation requires a production image supporting locked public seed admission|Could not build the seed helper)/.test(message)) process.stderr.write(`${message}\n`);
+    if (/^(Public seed creation requires|Missing local seed settings:|Seed build |Seed building requires|Seed checkout |Seed PR image must be|Seed validation |Seed main CI |Seed publication |Invalid public seed dataset|Invalid Actions setting: DENSE_MEM_EVAL_|Invalid private runtime configuration|Local seed runtime differs|Evaluation requires a production image supporting locked public seed admission|Could not build the seed helper)/.test(message)) process.stderr.write(`${message}\n`);
     else process.stderr.write("Local seed build failed; inspect protected output or private evidence. No automatic rebuild was requested.\n");
   });
 }
