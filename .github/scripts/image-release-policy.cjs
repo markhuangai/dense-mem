@@ -157,7 +157,7 @@ function validateProductionImageReference(image, repository) {
     const taggedReference = image.slice(expected.length + 1);
     const at = taggedReference.indexOf("@");
     const tag = at === -1 ? taggedReference : taggedReference.slice(0, at);
-    if (!(isPreview ? PREVIEW_TAG_PATTERN : TAG_PATTERN).test(tag)) {
+    if (!TAG_PATTERN.test(tag) || (isPreview && !PREVIEW_TAG_PATTERN.test(tag))) {
       return { valid: false, reason: "the image tag is invalid" };
     }
     if (at !== -1 && !DIGEST_PATTERN.test(taggedReference.slice(at + 1))) {

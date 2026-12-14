@@ -157,3 +157,42 @@ func TestRunnerRejectsInvalidSetupBeforeScoring(t *testing.T) {
 	_, err = Run(t.Context(), manifest, nil, nil, client, nil, native)
 	require.ErrorContains(t, err, "DEBUG benchmark console capture is required")
 }
+
+func TestRunnerEarlyCancellationStopsBeforeCapture(t *testing.T) {
+	for _, cutoff := range []bool{false, true} {
+		var logs bytes.Buffer
+		capture := captureFixture(&logs)
+		var pauses atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			pauses.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		client := &HTTPClient{Capture: capture, Client: server.Client()}
+		var steps []string
+		native := &Native{Scope: Scope{TeamID: "invalid"}, Client: client, ControlURL: server.URL, ControlToken: "fixture",
+			StopRuntime: func(ctx context.Context, waitOnly bool) error {
+				require.NoError(t, ctx.Err())
+				require.Equal(t, cutoff, waitOnly)
+				steps = append(steps, "stop")
+				return nil
+			},
+			RuntimeLogs: func(ctx context.Context) error {
+				require.NoError(t, ctx.Err())
+				steps = append(steps, "capture")
+				return nil
+			}}
+		deadline := time.Now().Add(time.Minute)
+		if cutoff {
+			deadline = time.Now().Add(-time.Minute)
+		}
+		manifest := Manifest{RunID: capture.RunID, Condition: "off", OutputDir: t.TempDir(), ModelDeadline: deadline}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		report, err := Run(ctx, manifest, nil, nil, client, nil, native)
+		require.Error(t, err)
+		require.False(t, report.Complete)
+		require.Zero(t, pauses.Load())
+		require.Equal(t, []string{"stop", "capture"}, steps)
+	}
+}

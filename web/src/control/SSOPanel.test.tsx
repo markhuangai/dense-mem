@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ControlApi, ControlOAuthGrant, SSOGroupMapping, SSOProvider, SSOProviderInput, Team } from "../api";
@@ -97,6 +97,29 @@ describe("SSOPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
     await waitFor(() => expect(api.updateSSOProvider).toHaveBeenLastCalledWith(native.id, expect.objectContaining({ entitlement_lookup: null })));
     expect(screen.getByLabelText("Effective membership source")).toHaveTextContent("Interactive sign-in evidence");
+  });
+
+  it("only advertises background renewal for a subject-bound request with credentials and scopes", async () => {
+    await renderMappingWorkspace([{ ...providerA, client_secret_env: "", groups_scopes: [] }]);
+    const notice = screen.getByLabelText("Effective membership source");
+    const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const endpoint = (path: string) => set("Groups endpoint", `https://example.org/${path}`);
+    endpoint("{subject}");
+    set("Groups scopes", "groups");
+    expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    set("Groups scopes", "");
+    set("Client secret env", "GROUPS_SECRET");
+    expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    set("Groups scopes", "groups");
+    for (const path of ["{subject}/groups", "{{subject}}", "?user={subject}", "?id=1&user={{subject}}"]) {
+      endpoint(path);
+      expect(notice).toHaveTextContent("Background group verification configured");
+    }
+    for (const path of ["me", "prefix{subject}", "{subject}x", "#{subject}", "?{subject}=x", "?user=a{{subject}}",
+      "SSOSUBJECT/#{subject}", "?user=%53SOSUBJECT#{subject}", "%7Bsubject%7D", "%xx/{subject}"]) {
+      endpoint(path);
+      expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    }
   });
 
   it("shows directory precedence for an Entra provider", async () => {

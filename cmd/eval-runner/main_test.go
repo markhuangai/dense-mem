@@ -664,3 +664,59 @@ func TestRuntimeLogCollectorRejectsCorruptionAndIncompleteExchanges(t *testing.T
 		})
 	}
 }
+
+func TestRuntimeLogCollectorConcurrentStop(t *testing.T) {
+	const runID = "concurrent-stop"
+	id := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, inspection string
+		wantExit         bool
+	}{
+		{"already exited", id + " false " + runID, true},
+		{"name reused", strings.Repeat("b", 64) + " false " + runID, false},
+		{"running", id + " true " + runID, false},
+		{"foreign", id + " false other-run", false},
+		{"inspection failed", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("EVAL_SERVER_CONTAINER", "densemem-eval-"+runID+"-server")
+			t.Setenv("PROOF", filepath.Join(dir, "state"))
+			t.Setenv("INITIAL_ID", id)
+			t.Setenv("AFTER_STOP", tc.inspection)
+			const cli = `#!/bin/sh
+set -eu
+case "$1 $2" in
+  "container inspect")
+    [ "$5" = "$EVAL_SERVER_CONTAINER" ]
+    if [ -e "$PROOF" ]; then
+      [ -n "$AFTER_STOP" ]
+      echo "$AFTER_STOP"
+    else
+      echo "$INITIAL_ID true concurrent-stop"
+    fi ;;
+  "container stop")
+    [ "$5" = "$INITIAL_ID" ]
+    echo stop > "$PROOF"
+    exit 1 ;;
+  "container wait")
+    [ "$3" = "$INITIAL_ID" ]
+    echo wait >> "$PROOF" ;;
+  *) exit 2 ;;
+esac
+`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(cli), 0700))
+			err := stopRuntime(t.Context(), runID, false)
+			proof, readErr := os.ReadFile(os.Getenv("PROOF"))
+			require.NoError(t, readErr)
+			if tc.wantExit {
+				require.NoError(t, err)
+				require.Equal(t, "stop\nwait\n", string(proof))
+			} else {
+				require.ErrorContains(t, err, "owned evaluation server stop failed")
+				require.Equal(t, "stop\n", string(proof))
+			}
+		})
+	}
+}

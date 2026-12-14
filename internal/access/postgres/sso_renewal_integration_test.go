@@ -3,7 +3,9 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -11,8 +13,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -423,4 +428,225 @@ func TestSSORenewalIssuanceAndReplayKeepDatabaseFences(t *testing.T) {
 	}
 	require.Equal(t, 1, successes)
 	require.Equal(t, 1, replays)
+}
+
+// Pause real repository calls so the test controls publication without replacing any decisions.
+type sessionRaceStore struct {
+	accessservice.SSOStore
+	onValidation func() error
+	beforeWrite  func(domain.SSOGroupMapping) error
+	reads        int
+}
+
+func (r *sessionRaceStore) GetEntitlementCache(ctx context.Context, id uuid.UUID, subject string) (*domain.SSOEntitlementCache, error) {
+	r.reads++
+	if r.reads == 2 && r.onValidation != nil {
+		if err := r.onValidation(); err != nil {
+			return nil, err
+		}
+	}
+	return r.SSOStore.GetEntitlementCache(ctx, id, subject)
+}
+
+func (r *sessionRaceStore) UpsertTeamMembershipForMapping(ctx context.Context, identity domain.SSOIdentity, mapping domain.SSOGroupMapping, name string) (*domain.Membership, error) {
+	if err := r.beforeWrite(mapping); err != nil {
+		return nil, err
+	}
+	return r.SSOStore.UpsertTeamMembershipForMapping(ctx, identity, mapping, name)
+}
+
+type sessionRaceSink struct {
+	reasons     []any
+	correlation string
+}
+
+func (sink *sessionRaceSink) WriteLog(_ context.Context, record observability.LogRecord) error {
+	if record.Message == "sso_session_reconciliation" && record.CorrelationID == sink.correlation {
+		sink.reasons = append(sink.reasons, record.Attrs["reason_code"])
+	}
+	return nil
+}
+
+func TestSSOCurrentSessionSupersededReconciliation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pass   int
+		reason string
+		want   error
+	}{
+		{"replacement", 1, "revalidated", nil},
+		{"no new rows", 2, "revalidated", nil},
+		{"withdraw selected", 2, "denied", accessservice.ErrSSOAccessDenied},
+		{"prior insert", 1, "revalidated", nil},
+		{"switch", 1, "selection_changed", accessservice.ErrSSOSessionInvalid},
+		{"outage", 1, "unavailable", accessservice.ErrSSOEntitlementRefreshStale},
+		{"directory", 1, "denied", accessservice.ErrSSOAccessDenied},
+		{"exhausted", 1, "exhausted", contract.ErrSSOEntitlementSuperseded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+			defer cleanup()
+			cid := uuid.NewString()
+			ctx, cancel := context.WithTimeout(correlation.WithID(t.Context(), cid), 30*time.Second)
+			var workers sync.WaitGroup
+			defer func() { cancel(); workers.Wait() }()
+			repo := NewSSORepository(app, rls)
+			selected, provider, base := renewalSSOFixture(t, ctx, repo, createLedgerTeam(t, admin, rls, "selected"))
+			token := uuid.NewString()
+			session := domain.SSOSession{SessionHash: accessservice.HashSSOToken(token), IdentityID: selected.IdentityID, ProviderID: provider.ID, TeamID: selected.TeamID, MembershipID: selected.MembershipID, OwnerID: selected.OwnerID, CSRFHash: accessservice.HashSSOToken(uuid.NewString()), CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+			require.NoError(t, repo.CreateSession(ctx, session))
+			mapping := func(name string) domain.SSOGroupMapping {
+				m := base
+				m.ID = uuid.New()
+				m.TeamID = uuid.MustParse(createLedgerTeam(t, admin, rls, name))
+				m.GroupID = name
+				return m
+			}
+			prior, stale, fresh := mapping("a-prior"), mapping("b-stale"), mapping("c-replacement")
+			require.NoError(t, repo.CreateMapping(ctx, &fresh))
+			other := domain.SSOIdentity{ProviderID: provider.ID, Subject: "other-employee", Active: true}
+			require.NoError(t, repo.UpsertIdentity(ctx, &other))
+			foreign, err := repo.UpsertTeamMembershipForMapping(ctx, other, fresh, "other")
+			require.NoError(t, err)
+			groups := []string{"reader", stale.GroupID}
+			replacement := []string{"reader", fresh.GroupID}
+			if tc.name == "prior insert" || tc.name == "switch" {
+				require.NoError(t, repo.CreateMapping(ctx, &prior))
+				groups = append(groups, prior.GroupID)
+				replacement = append(replacement, prior.GroupID)
+			}
+			if tc.name == "withdraw selected" {
+				replacement = []string{}
+			}
+			if tc.name == "no new rows" {
+				replacement = []string{"reader"}
+			}
+			a := publishRenewalFixture(t, ctx, repo, provider, "employee", groups)
+			store := &sessionRaceStore{SSOStore: repo}
+			if tc.pass == 2 {
+				store.onValidation = func() error { return repo.CreateMapping(ctx, &stale) }
+			} else {
+				require.NoError(t, repo.CreateMapping(ctx, &stale))
+			}
+			writing := make(chan string)
+			resume := make(chan struct{}, 1)
+			store.beforeWrite = func(m domain.SSOGroupMapping) error {
+				if m.GroupID != stale.GroupID && !(tc.name == "exhausted" && m.GroupID == fresh.GroupID) {
+					return nil
+				}
+				select {
+				case writing <- m.GroupID:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				select {
+				case <-resume:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			var logs bytes.Buffer
+			logger := observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector(token), &logs)
+			sink := &sessionRaceSink{correlation: cid}
+			require.NoError(t, logger.AttachSink(sink))
+			svc := accessservice.NewSSOService(store, accessservice.SSOConfig{Logger: logger})
+			var info *accessservice.SSOSessionInfo
+			done := make(chan error, 1)
+			workers.Go(func() { result, err := svc.CurrentSession(ctx, token); info = result; done <- err })
+			publish := func(group string) int64 {
+				t.Helper()
+				select {
+				case actual := <-writing:
+					require.Equal(t, group, actual)
+				case err := <-done:
+					t.Fatalf("ended before guarded write: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				if tc.name == "switch" {
+					require.NoError(t, repo.UpdateSessionTeam(ctx, session.SessionHash, prior.TeamID))
+				}
+				tx := app.WithContext(ctx).Begin()
+				require.NoError(t, tx.Error)
+				defer tx.Rollback()
+				var pid int64
+				require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+				var order int64
+				if tc.name == "directory" {
+					connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorActive, GroupPattern: "^(?P<team>.+)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{}, MaxAutoTeams: 5, CredentialVersion: 1}
+					require.NoError(t, NewDirectoryIdentityRepository(tx, rls).CreateDirectoryConnector(ctx, connector))
+				} else {
+					check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, AuthorityRevision: provider.AuthorityRevision, Subject: "employee"})
+					require.NoError(t, err)
+					order = check.Order
+					cache := domain.SSOEntitlementCache{ProviderID: provider.ID, Subject: "employee", Check: check, Groups: replacement, Status: "active", CheckedAt: check.StartedAt, ExpiresAt: check.StartedAt.Add(time.Minute)}
+					if tc.name == "outage" {
+						cache.Status = "error"
+						cache.Error = "lookup_timeout"
+						cache.Groups = nil
+					}
+					require.NoError(t, NewSSORepository(tx, rls).SetEntitlementCache(ctx, cache))
+				}
+				resume <- struct{}{}
+				waitForOAuthASBlockedBackend(t, ctx, admin, pid, done, "guarded reconciliation")
+				require.NoError(t, tx.Commit().Error)
+				return order
+			}
+			b := publish(stale.GroupID)
+			if tc.name == "exhausted" {
+				publish(fresh.GroupID)
+			}
+			select {
+			case err = <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				require.Nil(t, info)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, selected.OwnerID, info.Selected.Membership.OwnerID)
+				want := []uuid.UUID{selected.TeamID}
+				if tc.name != "no new rows" {
+					want = append(want, fresh.TeamID)
+				}
+				if tc.name == "prior insert" {
+					want = append(want, prior.TeamID)
+				}
+				var got []uuid.UUID
+				for _, team := range info.Teams {
+					require.NotEqual(t, foreign.OwnerID, team.Membership.OwnerID)
+					got = append(got, team.Membership.TeamID)
+				}
+				require.ElementsMatch(t, want, got)
+			}
+			rows, err := repo.ListTeamMembershipsForIdentity(ctx, selected.IdentityID)
+			require.NoError(t, err)
+			for _, row := range rows {
+				require.NotEqual(t, stale.TeamID, row.Membership.TeamID)
+			}
+			require.Less(t, logs.Len(), 1<<20)
+			require.NotContains(t, logs.String(), token)
+			var events []map[string]any
+			for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+				var event map[string]any
+				require.NoError(t, json.Unmarshal(line, &event))
+				if event["correlation_id"] == cid && event["msg"] == "sso_session_reconciliation" {
+					events = append(events, event)
+				}
+			}
+			require.Equal(t, []any{"superseded", tc.reason}, sink.reasons)
+			require.Len(t, events, 2)
+			require.Equal(t, "superseded", events[0]["reason_code"])
+			require.EqualValues(t, tc.pass, events[0]["pass"])
+			require.EqualValues(t, a.Order, events[0]["check_order"])
+			require.Equal(t, tc.reason, events[1]["reason_code"])
+			require.EqualValues(t, 2, events[1]["attempt"])
+			if tc.name != "switch" && tc.name != "directory" {
+				require.EqualValues(t, b, events[1]["check_order"])
+			}
+		})
+	}
 }

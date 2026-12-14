@@ -77,7 +77,22 @@ jobs:
               );
               core.setFailed(reason);
             };
-            const accept = (revisionClass, sha) => {
+            const accept = async (revisionClass, sha) => {
+              const cutover = "71ff70d3c6c9f60d86250e7c1968d4066b9564f7";
+              let status;
+              try {
+                const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner, repo, basehead: `${cutover}...${sha}`,
+                });
+                status = data?.status;
+              } catch (error) {
+                reject(revisionClass, `Cannot verify ephemeral rehearsal support for ${sha} against ${cutover} (HTTP ${error.status ?? "unknown"}).`);
+                return;
+              }
+              if (status !== "identical" && status !== "ahead") {
+                reject(revisionClass, `Revision ${sha} must include ephemeral rehearsal cutover ${cutover} (#996).`);
+                return;
+              }
               core.info(
                 `authorize event=${eventName} workflow=${workflowName} actor=${actor} ref=${dispatchRef} revision_class=${revisionClass} resolved_sha=${sha} result=authorized`,
               );
@@ -161,7 +176,7 @@ jobs:
                   reject("default_main", "Default main commit SHA is invalid.");
                   return;
                 }
-                accept("default_main", context.sha.toLowerCase());
+                await accept("default_main", context.sha.toLowerCase());
                 return;
               }
               if (hasUnsafeRefSyntax(rawRequested)) {
@@ -174,7 +189,7 @@ jobs:
                   reject("commit_sha", "Requested commit is not proven to belong to this repository.");
                   return;
                 }
-                accept("commit_sha", sha);
+                await accept("commit_sha", sha);
                 return;
               }
               if (rawRequested.startsWith("refs/heads/")) {
@@ -184,7 +199,7 @@ jobs:
                   reject("branch", "Requested branch was not found in this repository.");
                   return;
                 }
-                accept("branch", sha);
+                await accept("branch", sha);
                 return;
               }
               if (rawRequested.startsWith("refs/tags/")) {
@@ -194,7 +209,7 @@ jobs:
                   reject("tag", "Requested tag was not found in this repository.");
                   return;
                 }
-                accept("tag", sha);
+                await accept("tag", sha);
                 return;
               }
               if (rawRequested.startsWith("refs/")) {
@@ -203,12 +218,12 @@ jobs:
               }
               const branchSha = await resolveExactRef("heads", rawRequested);
               if (branchSha) {
-                accept("branch", branchSha);
+                await accept("branch", branchSha);
                 return;
               }
               const tagSha = await resolveExactRef("tags", rawRequested);
               if (tagSha) {
-                accept("tag", tagSha);
+                await accept("tag", tagSha);
                 return;
               }
               reject("invalid", "Requested revision did not resolve to a branch or tag in this repository.");
@@ -225,7 +240,7 @@ jobs:
                 reject("commit_sha", "Release prerelease commit is not proven to belong to this repository.");
                 return;
               }
-              accept("commit_sha", sha);
+              await accept("commit_sha", sha);
               return;
             }
 

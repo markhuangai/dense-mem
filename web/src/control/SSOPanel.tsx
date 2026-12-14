@@ -457,6 +457,24 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
   );
 }
 
+function subjectBoundEndpoint(raw: string): boolean {
+  if (!raw.includes("{subject}")) return false;
+  try {
+    const decoded = decodeURIComponent(raw);
+    let marker = "SSOSUBJECT";
+    while (raw.includes(marker) || decoded.includes(marker)) marker += "X";
+    return ["{subject}", "{{subject}}"].some((placeholder) => {
+      if (!raw.includes(placeholder)) return false;
+      const url = new URL(raw.replaceAll(placeholder, marker));
+      return decodeURIComponent(url.pathname).split("/").includes(marker) ||
+        Array.from(url.searchParams.values()).includes(marker);
+    });
+  } catch (error) {
+    if (error instanceof URIError || error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
 function SSOProviderForm({
   draft,
   renewalSource,
@@ -549,7 +567,7 @@ function SSOProviderForm({
 		<FieldRow label="Groups scopes" htmlFor="sso-groups-scopes">
     <ListInput id="sso-groups-scopes" value={draft.groups_scopes} onChange={(groups_scopes) => onChange({ ...draft, groups_scopes })} />
   </FieldRow>
-      <p aria-label="Effective membership source">{renewalSource === "directory" ? "Current SCIM directory membership" : draft.entitlement_lookup?.mode === "zitadel_project_roles" ? "Current ZITADEL project roles" : draft.groups_endpoint.includes("{subject}") && draft.client_secret_env && draft.groups_scopes.length ? "Background group verification configured" : "Interactive sign-in evidence"}. Renewal is automatic when current membership can be verified. An active SCIM directory takes precedence. Background lookup requires available server credentials. Changing membership authority requires reconnecting affected clients.</p>
+      <p aria-label="Effective membership source">{renewalSource === "directory" ? "Current SCIM directory membership" : draft.entitlement_lookup?.mode === "zitadel_project_roles" ? "Current ZITADEL project roles" : subjectBoundEndpoint(draft.groups_endpoint) && draft.client_secret_env.trim() && draft.groups_scopes.length ? "Background group verification configured" : "Interactive sign-in evidence"}. Renewal is automatic when current membership can be verified. An active SCIM directory takes precedence. Background lookup requires available server credentials. Changing membership authority requires reconnecting affected clients.</p>
       {draft.kind === "generic_oidc" && <>
         <FieldRow label="Membership source" htmlFor="sso-membership-source">
           <NativeSelect id="sso-membership-source" value={draft.entitlement_lookup?.mode ?? ""} onChange={(event) => onChange({ ...draft, entitlement_lookup: { mode: event.target.value as "" | "zitadel_project_roles", project_id: "", organization_id: "", credential_alias: "" }, groups_endpoint: "", groups_scopes: [] })}>

@@ -126,6 +126,8 @@ before replaying.
 
 ## Local Checkout
 
+Run these commands from the repository root.
+
 For development before publishing or while testing local changes, run the proxy
 directly from the repository after installing its locked dependencies:
 
