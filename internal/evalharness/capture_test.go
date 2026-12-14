@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/stretchr/testify/require"
 )
@@ -524,4 +526,47 @@ func TestQueuedCaptureBoundsBlockedWriter(t *testing.T) {
 		<-capture.queue.done
 		require.Len(t, capturedEvents(t, output.Bytes()), 1)
 	})
+}
+
+func TestActualConsoleCapture524Cancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		capture := newRunnerCaptureFixture(&logs, "cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		transport := AnswerTransport{URL: "https://fixture", Capture: capture, Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
+		})}}
+		exchange := answerExchange{client: &HTTPClient{Capture: capture}, transport: transport, questionID: "one", condition: "off"}
+		result := HostResult{Policy: "single"}
+		retries := 0
+		time.AfterFunc(10*time.Second, cancel)
+		_, err := exchange.complete(ctx, modelprovider.StructuredRequest{}, &result, 0, &retries)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 1, calls)
+		events := capturedEvents(t, logs.Bytes())
+		last := events[len(events)-1]
+		require.Equal(t, "answer_retry_wait", last.Kind)
+		require.JSONEq(t, `{"attempt":1,"operation_id":"off:single:one","actual_wait_ms":10000,"outcome":"context canceled"}`, string(last.Payload))
+	})
+}
+
+func TestActualConsoleCaptureAnswerUnavailable(t *testing.T) {
+	var logs bytes.Buffer
+	capture := newRunnerCaptureFixture(&logs, "unavailable")
+	transport := AnswerTransport{URL: "https://fixture", Capture: capture, Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })}}
+	_, err := transport.Complete(t.Context(), modelprovider.StructuredRequest{})
+	require.Error(t, err)
+	events := capturedEvents(t, logs.Bytes())
+	require.Len(t, events, 2)
+	require.Equal(t, "answer_wire_unavailable", events[1].Kind)
+	var request, response map[string]any
+	require.NoError(t, json.Unmarshal(events[0].Payload, &request))
+	require.NoError(t, json.Unmarshal(events[1].Payload, &response))
+	require.Equal(t, request["exchange_id"], response["exchange_id"])
+	require.Contains(t, response, "http_ms")
+	require.NotContains(t, response, "headers_ms")
+	require.NotContains(t, response, "body_ms")
 }

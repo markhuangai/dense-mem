@@ -38,7 +38,7 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 			Total  *int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	client := HTTPClient{Client: transport.Client, ExchangeCapture: transport.Capture}
+	client := HTTPClient{answerProvider: true, Client: transport.Client, ExchangeCapture: transport.Capture}
 	if err := client.doJSON(ctx, http.MethodPost, endpoint(transport.URL, "/chat/completions"), transport.Key, body, &response); err != nil {
 		if errors.Is(err, errMalformedHTTPJSON) {
 			return modelprovider.StructuredResult{}, &incompleteAnswer{reason: "answer provider returned malformed JSON"}
