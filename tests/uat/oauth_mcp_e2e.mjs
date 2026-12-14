@@ -829,6 +829,20 @@ async function assertBuiltinDiscovery() {
       bearer_methods_supported: ["header"],
     });
     await assertChallenge(path, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}`);
+    const accept = "application/json, text/event-stream";
+    for (const probe of [
+      { headers: { Accept: "text/event-stream" } },
+      { headers: { Accept: "*/*" } },
+      { method: "POST", headers: { Accept: accept }, json: { jsonrpc: "2.0", id: ++rpcID, method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "connector", version: "1" } } } },
+      { method: "POST", headers: { Accept: accept, "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover" },
+        json: { jsonrpc: "2.0", id: ++rpcID, method: "server/discover",
+          params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } } } },
+    ]) {
+      const response = await httpRaw(path, { ...probe, signal: AbortSignal.timeout(10000) });
+      assert(response.status === 401 && response.headers.get("www-authenticate") === `Bearer resource_metadata="${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}"`,
+        `${probe.method ?? "GET"} ${path} did not advertise OAuth before sign-in`);
+    }
   }
   assertNotFound(await httpRaw("/.well-known/oauth-protected-resource/mcp/c/-invalid"), "RFC 9728 metadata for an invalid connection alias");
   // The alias is validated before the challenge and before credentials are evaluated.
@@ -1476,8 +1490,8 @@ function apiError(response) {
   return { code: body?.code, message: body?.message };
 }
 
-async function httpRaw(path, { method = "GET", headers = {}, json, form } = {}) {
-  const init = { method, redirect: "manual", headers: { Accept: "application/json", ...headers } };
+async function httpRaw(path, { method = "GET", headers = {}, json, form, signal } = {}) {
+  const init = { method, redirect: "manual", headers: { Accept: "application/json", ...headers }, signal };
   if (json !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(json);

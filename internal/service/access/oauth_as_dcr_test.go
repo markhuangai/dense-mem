@@ -47,6 +47,8 @@ func TestRegisterClientRejectsUnsupportedMetadata(t *testing.T) {
 		name, body, code, reason string
 	}{
 		{"private_key_jwt", `{"redirect_uris":["https://a.example/cb"],"token_endpoint_auth_method":"private_key_jwt"}`, "invalid_client_metadata", "invalid_client_metadata"},
+		{"CIMD methods do not override registration", `{"redirect_uris":["https://a.example/cb"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none"]}`, "invalid_client_metadata", "invalid_client_metadata"},
+		{"additional grant", `{"redirect_uris":["https://a.example/cb"],"grant_types":["authorization_code","urn:ietf:params:oauth:grant-type:jwt-bearer"]}`, "invalid_client_metadata", "invalid_client_metadata"},
 		{"duplicate field", `{"redirect_uris":["https://a.example/cb"],"redirect_uris":["https://evil.example/cb"]}`, "invalid_client_metadata", "invalid_client_metadata"},
 		{"not an object", `["https://a.example/cb"]`, "invalid_client_metadata", "invalid_client_metadata"},
 		{"wrong type", `{"redirect_uris":"https://a.example/cb"}`, "invalid_client_metadata", "invalid_client_metadata"},

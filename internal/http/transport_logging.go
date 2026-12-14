@@ -32,6 +32,9 @@ func transportRequestAttrs(c *echo.Context, values middleware.RequestLoggerValue
 	ctx := context.Background()
 	if c != nil && c.Request() != nil {
 		ctx = c.Request().Context()
+		if values.Status == http.StatusUnauthorized || values.Status == http.StatusMethodNotAllowed {
+			attrs = append(attrs, httpcontract.LogAttr{Key: "challenge_present", Value: c.Response().Header().Get(echo.HeaderWWWAuthenticate) != ""})
+		}
 	}
 	metrics := domain.MCPToolMetricsFromContext(ctx)
 	calls, failures := metrics.Snapshot()
