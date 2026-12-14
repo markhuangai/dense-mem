@@ -233,7 +233,7 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		return nil, early.err
 	}
 	// A fresh lexical read has no prepared data tied to the earlier index generation.
-	if len(queryEmbedding) == 0 && (early.text == nil || len(early.text.Hits) == 0) {
+	if len(queryEmbedding) == 0 {
 		early.text = nil
 		req.recallContract = nil
 	}

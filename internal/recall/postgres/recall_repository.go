@@ -48,7 +48,7 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 			if input.PreparedText != nil {
 				channel, err = validateLexical(stageCtx, tx, input, contract)
 			}
-			if err == nil && (channel == nil || (len(channel.Hits) == 0 && len(input.QueryEmbedding) == 0)) {
+			if err == nil && channel == nil {
 				channel, err = lexicalCandidates(stageCtx, tx, input, contract, candidateLimit)
 			}
 			if channel != nil {

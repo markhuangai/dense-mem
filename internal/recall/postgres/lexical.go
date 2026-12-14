@@ -130,16 +130,15 @@ func validateLexical(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i, h := range prepared.Hits {
+	for _, h := range prepared.Hits {
 		v, ok := current[h.SearchDocumentID]
 		if !ok || h.SourceID != v.SourceID || h.DocumentVersion != v.DocumentVersion || h.SourceVersion != v.SourceVersion {
-			continue
+			// A partial ranking can omit newly eligible hits, so refresh the entire bounded channel.
+			return nil, nil
 		}
 		h.SearchState = v.SearchState
 		channel.Hits = append(channel.Hits, h)
-		if i < prepared.Strict {
-			channel.Strict++
-		}
 	}
+	channel.Strict = prepared.Strict
 	return channel, nil
 }

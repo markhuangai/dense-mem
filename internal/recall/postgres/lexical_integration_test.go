@@ -165,10 +165,15 @@ func testScopedLexicalOverlap(t *testing.T) {
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE search_documents SET document_version=document_version+1 WHERE team_id=?::uuid AND source_id=?::uuid`, f.team, strict.ID).Error
 	}))
-	revised, err := f.search.RecallEvidence(ctx, input)
+	partial := input
+	partial.QueryEmbedding = []float32{1, 0, 0}
+	revised, err := store.ReadEvidenceCandidates(ctx, partial, contract, 60)
 	require.NoError(t, err)
-	require.Len(t, revised.Results, 1)
-	require.Equal(t, peer.ID, revised.Results[0].EvidenceID)
+	require.Len(t, revised.TextHits, 2)
+	require.Equal(t, 1, revised.StrictTextCount)
+	require.Equal(t, strict.ID, revised.TextHits[0].SourceID)
+	require.Greater(t, revised.TextHits[0].DocumentVersion, early.Hits[0].DocumentVersion)
+	require.Equal(t, peer.ID, revised.TextHits[1].SourceID)
 	_, err = f.knowledge.RetractEvidence(ctx, knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{peer.ID}, Reason: "withdraw during embedding", IdempotencyKey: uuid.NewString(), RequestHash: sha256Hex("withdraw during embedding")})
 	require.NoError(t, err)
 	close(provider.release)
@@ -186,28 +191,37 @@ func testScopedLexicalOverlap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fresh.Hits, 1)
 	require.Greater(t, fresh.Hits[0].DocumentVersion, early.Hits[0].DocumentVersion)
-	failed := failingHeldQuery{heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}}
-	empty := observedLexicalStore{store, make(chan struct{})}
-	fallback := recall.NewRecallService(recall.RecallDependencies{Search: empty, Provider: failed})
-	go func() {
-		res, err := fallback.Recall(ctx, recall.RecallRequest{Query: "Latelexicalmatch", Limit: 10})
-		done <- outcome{res, err}
-	}()
-	for _, ready := range []chan struct{}{failed.started, empty.finished} {
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+	checkFallback := func(query string, survivors ...string) {
+		t.Helper()
+		failed := failingHeldQuery{heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}}
+		observed := observedLexicalStore{store, make(chan struct{})}
+		fallback := recall.NewRecallService(recall.RecallDependencies{Search: observed, Provider: failed})
+		go func() {
+			res, err := fallback.Recall(ctx, recall.RecallRequest{Query: query, Limit: 10})
+			done <- outcome{res, err}
+		}()
+		for _, ready := range []chan struct{}{failed.started, observed.finished} {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
 		}
+		late := f.evidence(t, 0, query+" appeared during embedding.", nil)
+		close(failed.release)
+		recovered := <-done
+		require.NoError(t, recovered.err)
+		require.Len(t, recovered.result.Results, len(survivors)+1)
+		require.Equal(t, late.ID, recovered.result.Results[0].EvidenceID)
+		for i, id := range survivors {
+			require.Equal(t, id, recovered.result.Results[i+1].EvidenceID)
+		}
+		require.Equal(t, "full_text", recovered.result.RankingMethod)
+		require.NotEmpty(t, recovered.result.Degradations)
 	}
-	late := f.evidence(t, 0, "Latelexicalmatch appeared during embedding.", nil)
-	close(failed.release)
-	recovered := <-done
-	require.NoError(t, recovered.err)
-	require.Len(t, recovered.result.Results, 1)
-	require.Equal(t, late.ID, recovered.result.Results[0].EvidenceID)
-	require.Equal(t, "full_text", recovered.result.RankingMethod)
-	require.NotEmpty(t, recovered.result.Degradations)
+	checkFallback("Latelexicalmatch")
+	relaxed := f.evidence(t, 0, "Silver Birch grows nearby.", nil)
+	checkFallback("Silver Birch habitat", relaxed.ID)
 
 	input.PreparedText = fresh
 	delayed := heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}

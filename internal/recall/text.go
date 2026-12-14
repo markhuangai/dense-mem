@@ -16,7 +16,10 @@ func splitTerms(query string) []string {
 	return strings.FieldsFunc(query, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 }
 
-var strictNumber = regexp.MustCompile(`[+−.,٫-]\p{N}`)
+const numericPart = `[+＋−－.,．，٫-]\p{N}+`
+
+var strictNumber = regexp.MustCompile(numericPart)
+var numericTerms = regexp.MustCompile(`\p{N}*(?:` + numericPart + `)+|[\p{L}\p{N}]+`)
 
 func planText(query string) recallcontract.TextPlan {
 	if strictNumber.MatchString(query) {
@@ -110,7 +113,14 @@ func localOrder(candidates []recallCandidate, batch *recallcontract.RecallCandid
 			}
 			seen[group] = true
 		}
-		text := " " + strings.Join(splitTerms(strings.ToLower(hit.Context)), " ") + " "
+		context := strings.ToLower(hit.Context)
+		var terms []string
+		if len(plan.Required) > 0 {
+			terms = numericTerms.FindAllString(context, -1)
+		} else {
+			terms = splitTerms(context)
+		}
+		text := " " + strings.Join(terms, " ") + " "
 		m := match{}
 		for j, t := range plan.Terms {
 			if strings.Contains(text, " "+t+" ") {

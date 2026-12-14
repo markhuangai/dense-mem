@@ -17,7 +17,7 @@ import (
 )
 
 func TestRecallLocalProbes(t *testing.T) {
-	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3", "calibration -12 Celsius", "calibration +12 Celsius", "calibration −12 Celsius", "12.5", "calibration 12.5 Celsius", "calibration .5 Celsius", "calibration 12,5 Celsius", "calibration ١٢٫٥ Celsius"} {
+	for _, q := range []string{"the and who", "Ada not Lovelace", "Ada without Lovelace", "Ada Ada", "1 2 3", "calibration -12 Celsius", "calibration +12 Celsius", "calibration −12 Celsius", "12.5", "calibration 12.5 Celsius", "calibration 12．5 Celsius", "calibration １２．５ Celsius", "calibration .5 Celsius", "calibration 12,5 Celsius", "calibration ١٢٫٥ Celsius"} {
 		require.Empty(t, planText(q), q)
 	}
 	require.Equal(t, []string{"12"}, planText("calibration 12 Celsius").Required)
@@ -29,6 +29,31 @@ func TestRecallLocalProbes(t *testing.T) {
 	require.Equal(t, []string{"1815"}, p.Required)
 	require.Contains(t, planText(`"alpha beta" ? | !`).Phrases, "alpha beta")
 }
+func TestRecallLocalNumericPromotion(t *testing.T) {
+	input := rc.RecallEvidenceInput{TextPlan: planText("calibration 12 Celsius")}
+	batch := &rc.RecallCandidateBatch{VectorHits: []search.SearchHit{{SourceID: "a"}, {SourceID: "b"}, {SourceID: "c"}}}
+	for _, tc := range []struct {
+		value   string
+		promote bool
+	}{
+		{"12.", true}, {"12.5 and 12", true}, {"12.5", false}, {"12．5", false}, {"12,5", false},
+		{"0.12", false}, {"-12", false}, {"−12", false}, {"+12", false}, {"A12", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			candidates := []recallCandidate{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+			h := &rc.EvidenceHydration{Hits: map[string]rc.RecallEvidenceHit{
+				"a": {Context: "unrelated"}, "b": {Context: "other"}, "c": {Context: "calibration " + tc.value},
+			}}
+			ordered, _ := localOrder(candidates, batch, h, input)
+			want := []string{"a", "b", "c"}
+			if tc.promote {
+				want = []string{"a", "c", "b"}
+			}
+			require.Equal(t, want, recallCandidateIDs(ordered))
+		})
+	}
+}
+
 func TestRecallLocalOrder(t *testing.T) {
 	h := &rc.EvidenceHydration{Hits: map[string]rc.RecallEvidenceHit{}}
 	var candidates []recallCandidate
@@ -119,6 +144,9 @@ func (r *overlapReader) ReadLexicalCandidates(ctx context.Context, input rc.Reca
 	}
 	if r.mode == input.SpaceKind {
 		return nil, errors.New("lexical read failed")
+	}
+	if r.mode == "embedding" && input.SpaceKind == "team_shared" {
+		return &rc.LexicalCandidates{Hits: []search.SearchHit{{SourceID: "early"}}}, nil
 	}
 	return &rc.LexicalCandidates{}, nil
 }
