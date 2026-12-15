@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -224,6 +226,58 @@ func TestStructuredCaptureLogsInterruptedAndOverBudgetResponses(t *testing.T) {
 				require.Equal(t, http.StatusUnauthorized, result.StatusCode)
 				require.Equal(t, modelprovider.ProviderFailureClassHTTPClient, modelprovider.ProviderFailureDetails(failure).Class)
 				require.Contains(t, string(raw), "fixture rejected configured authentication")
+			}
+		})
+	}
+}
+
+func TestMCPStageTimingStructuredTimeout(t *testing.T) {
+	for _, mode := range []string{"cancel_wait", "deadline_wait", "cancel_attempt", "timeout_attempt"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "cancel_attempt" {
+					cancel()
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			gate := modelprovider.NewConcurrencyGate(1)
+			client := server.Client()
+			client.Timeout = time.Second
+			provider := NewOpenAIWithModel(transportConfig(server.URL, "fixture", "model"), client, gate, "model")
+			stage, outcome := "provider_attempt", "deadline_exceeded"
+			if strings.HasSuffix(mode, "wait") {
+				stage = "provider_wait"
+				require.NoError(t, modelprovider.AcquireConcurrency(ctx, gate))
+				defer modelprovider.ReleaseConcurrency(gate)
+				if mode == "cancel_wait" {
+					cancel()
+				} else {
+					var stop context.CancelFunc
+					ctx, stop = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+					defer stop()
+				}
+			}
+			if strings.HasPrefix(mode, "cancel") {
+				outcome = "cancellation"
+			}
+			metrics := observability.NewPrometheusMetrics()
+			ctx, call := observability.NewMCPObserver([]string{"remember"}, metrics, nil).Start(ctx, "remember", time.Now(), nil)
+			_, err := provider.Complete(ctx, transportRequest("model"))
+			require.ErrorIs(t, err, modelprovider.ErrVerifierTimeout)
+			call.Finish(ctx, time.Now(), "tool_error")
+			w := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+			require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} 1\n", outcome, stage, "remember"))
+			if stage == "provider_wait" {
+				require.NotContains(t, w.Body.String(), "stage=\"provider_attempt\"")
 			}
 		})
 	}

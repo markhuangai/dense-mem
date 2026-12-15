@@ -53,7 +53,9 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 		var branch preparedBranch
 		branch.err = validateRecallEvidenceInput(input)
 		if branch.err == nil {
+			lexicalTiming := observability.StartMCPStage(work, "lexical")
 			branch.text, branch.err = reader.ReadLexicalCandidates(withRecallBranch(work, space), input, contract, recallOverfetchLimit(limit))
+			lexicalTiming.Finish(branch.err)
 		}
 		if branch.err != nil && domain.MemorySpaceKind(input.SpaceKind) != domain.MemorySpacePrivate {
 			err = fmt.Errorf("recall: search evidence: %w", branch.err)
@@ -62,8 +64,10 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 		}
 		req.prepared[input.SpaceID] = branch
 	}
+	joinTiming := observability.StartMCPStage(ctx, "join")
 	join := time.Now()
 	<-done
+	joinTiming.Finish(work.Err())
 	req.recallEmbeddingReady = true
 	s.logTopics(ctx, slog.LevelDebug, "recall_overlap", []observability.LogAttr{observability.String("team_id", actor.TeamID.String()),
 		observability.String("contract", contract.EmbeddingContractID), observability.String("generation", contract.SearchIndexGenerationID),

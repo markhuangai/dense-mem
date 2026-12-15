@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -18,7 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRememberProgressFollowsReachedStagesAndReplay(t *testing.T) {
+func TestRememberProgressFollowsReachedStagesAndReplay(t *testing.T) { testRememberProgress(t, false) }
+func TestMCPStageTimingRemember(t *testing.T)                        { testRememberProgress(t, true) }
+func testRememberProgress(t *testing.T, timed bool) {
 	all := []ProgressStage{ProgressCheckingReplay, ProgressPreparingIntake,
 		ProgressPreparingBoundaries, ProgressPartitioning, ProgressValidatingPartitions,
 		ProgressDuplicateEmbeddings, ProgressCheckingDuplicates, ProgressAssessingEvidence,
@@ -68,7 +71,45 @@ func TestRememberProgressFollowsReachedStagesAndReplay(t *testing.T) {
 					require.Empty(t, ledger.commitInput.TeamID, "notification must precede the semantic transaction")
 				}
 			})
+			var call *observability.MCPCall
+			metrics := observability.NewPrometheusMetrics()
+			if timed {
+				ctx, call = observability.NewMCPObserver([]string{"remember"}, metrics, nil).Start(ctx, "remember", time.Now(), nil)
+			}
 			_, err := (&rememberSynchronousProcessor{ledger: ledger, provider: provider}).ProcessRemember(ctx, input)
+			if timed {
+				terminal := "success"
+				if err != nil {
+					terminal = "tool_error"
+				}
+				call.Finish(ctx, time.Now(), terminal)
+				w := httptest.NewRecorder()
+				metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+				body := ""
+				for line := range strings.SplitSeq(w.Body.String(), "\n") {
+					if strings.HasPrefix(line, "densemem_mcp_stage_duration_seconds_count{") {
+						body += line + "\n"
+					}
+				}
+				require.Contains(t, body, "stage=\"lock_wait\"")
+				if outcome != "security" {
+					require.Contains(t, body, "stage=\"replay_lookup\"")
+				}
+				for _, stage := range []string{"partition", "duplicate_preparation", "assessment", "embedding", "commit"} {
+					if outcome == "success" {
+						require.Contains(t, body, "stage=\""+stage+"\"")
+					}
+					if outcome == "replay" {
+						require.NotContains(t, body, "stage=\""+stage+"\"")
+					}
+				}
+				if outcome == "replay" {
+					require.NotContains(t, body, "stage=\"provider_attempt\"")
+				}
+				if outcome == "assessment" || outcome == "commit" || outcome == "duplicate" || outcome == "embedding" {
+					require.Contains(t, body, "stage=\"failure_record\"")
+				}
+			}
 			if outcome == "success" || outcome == "replay" {
 				require.NoError(t, err)
 			} else {

@@ -118,8 +118,15 @@ if (scenario === "credential_memory_binding") {
   const privateRecall = await waitForRecall(sharedNeedle, sharedNeedle, privateRead.apiKey);
   assert((privateRecall.results ?? []).some((item) => item.context?.includes(sharedNeedle)), "credential-private recall did not retain the authorized team-shared branch");
   for (const item of privateRecall.results ?? []) assert(item.space_kind === "team_shared", "private-bound read-only recall exposed an unexpected private result");
+  const beforeRepeat = await readPrometheusMetrics();
   const repeat = await mcpSuccess("recall_memory", { query: sharedNeedle, limit: 20 }, privateRead.apiKey);
   assert(JSON.stringify(privateRecall.results ?? []) === JSON.stringify(repeat.results ?? []), "space-aware recall was not deterministic");
+  const afterRepeat = await readPrometheusMetrics();
+  for (const [stage, expected] of [["", 1], ["candidate_fetch", 2], ["space_merge", 1]]) {
+    const labels = { tool: "recall_memory", outcome: "success", ...(stage ? { stage } : {}) };
+    const metric = stage ? "densemem_mcp_stage_duration_seconds_count" : "densemem_mcp_tool_duration_seconds_count";
+    assert(readReadStageCount(afterRepeat, labels, metric) - readReadStageCount(beforeRepeat, labels, metric) === expected, `wrong Recall count for ${stage || "tool"}`);
+  }
   await verifyEvidenceInventory(sharedSubmission);
   await verifyRecallMetadata(sharedWrite.apiKey, privateWrite.apiKey, privateRead.apiKey);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
@@ -200,7 +207,12 @@ async function verifyEvidenceInventory(sharedSubmission) {
   assert(tool?.inputSchema?.additionalProperties === false, "read-only catalog must advertise closed list_evidence input");
   assert(tool.inputSchema.required.includes("space"), "list_evidence catalog must require an explicit space");
   const list = (key, args = {}) => mcpSuccess("list_evidence", { space: "private", page_size: 2, ...args }, key);
+  const beforeList = await readPrometheusMetrics();
   const empty = await list(privateRead.apiKey);
+  const afterList = await readPrometheusMetrics();
+  const labels = { tool: "list_evidence", stage: "page_read", outcome: "success" };
+  const metric = "densemem_mcp_stage_duration_seconds_count";
+  assert(readReadStageCount(afterList, labels, metric) - readReadStageCount(beforeList, labels, metric) === 1, "missing inventory read timing");
   assert(empty.space === "private" && empty.evidence.length === 0 && !Object.hasOwn(empty, "next_cursor"), "fresh private inventory must be empty and exhausted");
 
   async function store(content, key) {
@@ -401,9 +413,9 @@ async function readPrometheusMetrics() {
   return response.text();
 }
 
-function readReadStageCount(body, expected) {
+function readReadStageCount(body, expected, metric = "densemem_read_stage_duration_seconds_count") {
   for (const line of body.split("\n")) {
-    if (!line.startsWith("densemem_read_stage_duration_seconds_count{")) continue;
+    if (!line.startsWith(metric + "{")) continue;
     const labelsText = line.slice(line.indexOf("{") + 1, line.indexOf("}"));
     const labels = Object.fromEntries([...labelsText.matchAll(/([a-z_]+)="([^"]*)"/g)].map((match) => [match[1], match[2]]));
     if (Object.entries(expected).every(([key, value]) => labels[key] === value)) {

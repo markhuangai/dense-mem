@@ -752,7 +752,11 @@ func TestRuntimeLogCollectorRetrieval(t *testing.T) {
 	require.Error(t, search.exchange(ctx, capture, "bad", "response", nil, []byte(`{"data":[{"index":0,"embedding":[1]}]}`)))
 }
 
-func TestRuntimeLogCollectorRoutingAndStartup(t *testing.T) {
+func TestRuntimeLogCollectorRoutingAndStartup(t *testing.T) { testRuntimeLogRouting(t, "") }
+func TestMCPStageTimingEvaluatorCompatibility(t *testing.T) {
+	testRuntimeLogRouting(t, "{\"msg\":\"mcp_tool_timing\",\"tool\":\"recall_memory\",\"elapsed_us\":123,\"intervals\":[{\"stage\":\"join\",\"duration_us\":34}]}\n")
+}
+func testRuntimeLogRouting(t *testing.T, timing string) {
 	for _, retrieval := range []bool{false, true} {
 		ctx := t.Context()
 		search := &searchLogs{}
@@ -763,7 +767,7 @@ func TestRuntimeLogCollectorRoutingAndStartup(t *testing.T) {
 		protector := evalharness.NewRunnerCredentialProtector("fixture-private-key")
 		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
 		capture := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "startup")
-		logs := `{"msg":"recall_decision_route","reason":"task_disabled","configured_model":"fixture-model"}
+		logs := timing + `{"msg":"recall_decision_route","reason":"task_disabled","configured_model":"fixture-model"}
 {"msg":"recall_overlap","lexical_us":12,"join_us":34}
 {"msg":"recall_timing","stages_us":{"evidence_recall.vector.success":33}}
 {"level":"FATAL","msg":"startup failed","body":"private unclassified data"}

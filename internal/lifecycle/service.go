@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/observability"
 
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
@@ -65,6 +66,7 @@ func (s *lifecycleService) RetractEvidence(
 		return nil, err
 	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "retraction_apply"})
+	retractionTiming := observability.StartMCPStage(ctx, "retraction")
 	result, err := s.port.RetractEvidence(ctx, knowledgecontract.RetractEvidenceInput{
 		TeamID:         actor.TeamID.String(),
 		OwnerProfileID: actor.OwnerID.String(),
@@ -73,6 +75,7 @@ func (s *lifecycleService) RetractEvidence(
 		IdempotencyKey: req.IdempotencyKey,
 		RequestHash:    requestHash,
 	})
+	retractionTiming.Finish(err)
 	if err != nil {
 		return nil, translateEvidenceLifecycleError(err)
 	}

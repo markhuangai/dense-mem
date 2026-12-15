@@ -141,14 +141,19 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 			}
 			group.Go(func() error {
 				started := time.Now()
-				if err := modelprovider.AcquireConcurrency(queueCtx, p.gate); err != nil {
+				wait := observability.StartMCPStage(queueCtx, "provider_wait")
+				acquireErr := modelprovider.AcquireConcurrency(queueCtx, p.gate)
+				wait.Finish(acquireErr)
+				if acquireErr != nil {
 					return nil
 				}
 				defer modelprovider.ReleaseConcurrency(p.gate)
 				if queueCtx.Err() != nil {
 					return nil
 				}
+				providerTiming := observability.StartMCPStage(ctx, "provider_attempt")
 				partial, receipt, callErr := p.call(ctx, item, attrs, index+1, attempt, started)
+				providerTiming.Finish(callErr)
 				batchResults[index] = batchResult{partial, receipt, callErr, true}
 				if callErr != nil && !onlyMalformed(callErr) {
 					stopPending()

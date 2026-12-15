@@ -1,8 +1,16 @@
 package service
 
 import (
+	"bytes"
+	"context"
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	"github.com/stretchr/testify/require"
@@ -84,5 +92,42 @@ func TestSessionAdmissionRejectsInvalidIdentityTextAndOccurrence(t *testing.T) {
 		request := sessionRequest(session.Event{EventID: "one", Text: "Ari uses Go."})
 		change(&request)
 		require.ErrorIs(t, ValidateRequest(request), session.ErrInvalidInput)
+	}
+}
+
+type timingReplayStore struct {
+	session.Repository
+	session.Preparer
+	session.Extractor
+	saved session.Submission
+}
+
+func (s *timingReplayStore) WithSessionLock(_ context.Context, _ session.Scope, _ session.Request, fn func() error) error {
+	return fn()
+}
+func (s *timingReplayStore) LookupSession(context.Context, session.Scope, string) (*session.Submission, error) {
+	return &s.saved, nil
+}
+
+func TestMCPStageTimingSessionReplay(t *testing.T) {
+	ctx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), Grants: []string{"read", "write"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1}}})
+	scope, err := PrivateScope(ctx)
+	require.NoError(t, err)
+	req := sessionRequest(session.Event{EventID: "one", Text: "Ari uses Go."})
+	hash, err := RequestHash(req)
+	require.NoError(t, err)
+	store := &timingReplayStore{saved: session.Submission{Intake: session.Intake{Scope: scope, RequestHash: hash}, Result: &session.Result{ProcessingState: "completed"}}}
+	svc := NewService(Dependencies{Enabled: true, Repository: store, Extractor: store, Preparer: store})
+	var logs bytes.Buffer
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, nil, &logs)
+	ctx, call := observability.NewMCPObserver([]string{"ingest_session"}, nil, nil).Start(ctx, "ingest_session", time.Now(), logger.ContextSlog())
+	result, err := svc.Ingest(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, "completed", result.ProcessingState)
+	call.Finish(ctx, time.Now(), "success")
+	require.Contains(t, logs.String(), "lock_wait")
+	require.Contains(t, logs.String(), "replay_lookup")
+	for _, stage := range []string{"session_staging", "extraction", "checkpoint", "provider_attempt", "commit"} {
+		require.NotContains(t, logs.String(), stage)
 	}
 }
