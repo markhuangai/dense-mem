@@ -66,6 +66,32 @@ Other answers retain normalized exact match and token F1, taking the best
 score for each metric across eligible aliases. Keep historical v1 results
 separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 
+### Comparing reader inputs
+
+For each dataset, use the locked question list to check both runs’ `scores.json`
+files. Match each entry in `scores` by `question_id`, `condition` and `policy`.
+Expect one `single` and one `multi_turn` row per question in condition `off`.
+Flag every missing, extra or duplicate row before interpreting score changes.
+
+| Compare | What a match establishes |
+| --- | --- |
+| `initial_sha256` | Recall delivered the same ordered canonical sources, Evidence IDs and context. |
+| `reader_input_version` and `reader_input_sha256` | The same projection produced the same first user message for that policy. |
+| `identity.prompt_sha256` | Both runs used the same system instruction. |
+
+The [reader at application revision `0198cf747841`](https://github.com/markhuangai/dense-mem/blob/0198cf7478414f1c5e94f26c4fdae91ef9a776f9/internal/evalharness/host.go)
+uses `memory-calls-v1`. A slower Recall or a new request ID leaves the reader
+hash unchanged. Changing a conflict quote can change the reader hash even
+when the retrieval hash matches. Check every mismatch. A missing version or
+hash, including on legacy rows, leaves the comparison unverified.
+
+For a prompt-only control, allow just the declared change between the previous
+and current system instructions. Keep both row hashes and the reader version
+matched. For other host comparisons, require the same instruction hash too.
+Matching first messages leave later calls, answers and live accuracy open.
+The [comparison code](https://github.com/markhuangai/dense-mem/blob/0198cf7478414f1c5e94f26c4fdae91ef9a776f9/internal/evalharness/report.go)
+describes this source revision. Check release and deployment status separately.
+
 ## Validate And Smoke-Test
 
 Use `mode=fixtures` in **Run evaluation** on `main`, or `evaluation=fixtures`
