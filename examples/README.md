@@ -310,7 +310,7 @@ services:
 Use `CORPORATE` as the service credential alias in Identity & access. Recreate the
 server container after changing its environment credentials. Configure the project and owning
 organization, then reconnect existing MCP clients once. Keep browser credentials
-separate. See the [SSO guide](https://markhuang.ai/docs/dense-mem/User-Portal-SSO/)
+separate. See the [SSO guide](https://markhuang.ai/docs/dense-mem/guides/user-portal-sso)
 for permissions, supported role assignments, expiry and recovery.
 
 Upgrade with previous server writers stopped. The migration invalidates old
