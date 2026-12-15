@@ -405,12 +405,13 @@ func (w *credentialSnapshotWalker) protectText(text string, budget *credentialSn
 	if !utf8.ValidString(text) {
 		return "", CredentialProtectionInvalidEncoding
 	}
-	protected, ok, reason := redactCredentialTextBounded(text, w.index, budget.remainingEncoded(), budget)
-	if !ok {
-		if reason == CredentialProtectionAvailable {
-			reason = CredentialProtectionEncodedBudgetExceeded
-		}
+	protected, changed, reason := redactCredentialTextBounded(text, w.index, budget.remainingEncoded(), budget)
+	if reason != CredentialProtectionAvailable {
 		return "", reason
+	}
+	// A complete no-match pass already checked every candidate, but replacements can create new matches.
+	if !changed {
+		return protected, CredentialProtectionAvailable
 	}
 	contains, exhausted := w.index.contains(protected, budget, true)
 	if budget.matchWorkExceeded {
@@ -791,7 +792,7 @@ func redactCredentialTextBounded(text string, variants *credentialVariantIndex, 
 		if len(text) > maxOutput {
 			return "", false, CredentialProtectionEncodedBudgetExceeded
 		}
-		return text, true, CredentialProtectionAvailable
+		return text, false, CredentialProtectionAvailable
 	}
 
 	type credentialTextMatch struct {
@@ -836,7 +837,7 @@ func redactCredentialTextBounded(text string, variants *credentialVariantIndex, 
 		outputLength += increment
 	}
 	if len(matches) == 0 {
-		return text, true, CredentialProtectionAvailable
+		return text, false, CredentialProtectionAvailable
 	}
 
 	output := make([]byte, outputLength)

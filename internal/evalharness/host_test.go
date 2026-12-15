@@ -375,11 +375,11 @@ func TestAnswer524MultiTurn(t *testing.T) {
 		}
 		inputs = append(inputs, string(data))
 		switch len(inputs) {
-		case 1:
+		case 1, 2, 3, 5, 6, 7:
+			w.WriteHeader(524)
+		case 4:
 			action, _ := json.Marshal(hostAction{Action: "recall", Query: "more memory", Citations: []Citation{}})
 			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(action)}, "finish_reason": "stop"}}})
-		case 2:
-			w.WriteHeader(524)
 		default:
 			_, _ = io.WriteString(w, completeFixtureAnswer)
 		}
@@ -389,9 +389,11 @@ func TestAnswer524MultiTurn(t *testing.T) {
 	upstream.Close()
 	require.Empty(t, result.Error)
 	require.Len(t, result.Calls, 2)
-	require.Len(t, inputs, 3)
-	require.NotEqual(t, inputs[0], inputs[1])
-	require.Equal(t, inputs[1], inputs[2])
+	require.Len(t, inputs, 8)
+	require.NotEqual(t, inputs[0], inputs[4])
+	for i, input := range inputs {
+		require.Equal(t, inputs[i/4*4], input)
+	}
 	require.EqualValues(t, 1, recalls.Load())
-	require.GreaterOrEqual(t, result.ElapsedMS, 1000.0)
+	require.GreaterOrEqual(t, result.ElapsedMS, 10000.0)
 }

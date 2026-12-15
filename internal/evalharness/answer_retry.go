@@ -174,12 +174,16 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			attempt.Error = capture.ProtectError(callErr)
 		}
 		retryAt, status, network := e.retryTime(callErr, backoff)
+		limit := maxAnswerTransportRetries
+		if status == 524 {
+			limit++
+		}
 		reason := "scheduled"
 		deadline, bounded := ctx.Deadline()
 		switch {
 		case ctx.Err() != nil:
 			reason = ctx.Err().Error()
-		case *retries >= maxAnswerTransportRetries:
+		case *retries >= limit:
 			reason = "exhausted"
 		case bounded && !retryAt.Before(deadline):
 			reason = "deadline"
@@ -200,7 +204,8 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			if err := capture.EmitTerminal(ctx, "answer_transport_retry", map[string]any{
 				"operation_id": operation, "attempt": number, "http_status": status,
 				"network_failure": network, "wait_ms": planned, "due_at": retryAt.UTC(), "reason": reason,
-				"retries_remaining": maxAnswerTransportRetries - *retries, "hint_source": hint, "ignored_header": ignoredHeader, "retrying": retry,
+				"retry_limit": limit, "retries_remaining": max(0, limit-*retries),
+				"hint_source": hint, "ignored_header": ignoredHeader, "retrying": retry,
 			}); err != nil {
 				return response, err
 			}

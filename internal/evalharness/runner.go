@@ -157,7 +157,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			if failure := report.CaptureFailure; failure != nil {
 				fields = append(fields, slog.Group("capture_failure", "phase", failure.Phase, "kind", failure.Kind,
 					"sequence", failure.Sequence, "reason", failure.Reason, "bytes", failure.Bytes,
-					"protection", failure.Protection, "source", failure.Source, "exchange_id", failure.ExchangeID))
+					"check", failure.Check, "protection", failure.Protection, "source", failure.Source, "exchange_id", failure.ExchangeID))
 			}
 			logger.LogAttrs(context.WithoutCancel(ctx), level, "eval_dataset_outcome", fields...)
 		}

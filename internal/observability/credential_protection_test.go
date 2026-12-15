@@ -983,3 +983,12 @@ func TestCredentialProtectorOmitsUnavailableMetadataFromJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"Value":null}`, string(encoded))
 }
+
+func TestCredentialProtectorRescansAfterReplacement(t *testing.T) {
+	protector := NewCredentialProtector("replace-me", "prefix"+CredentialProtectionRedacted)
+	for _, text := range []string{"prefixreplace-me", "prefix%72eplace-me"} {
+		got := protector.Snapshot(text, 1024)
+		require.Equal(t, CredentialProtectionFormattingFailed, got.UnavailableReason)
+		require.Nil(t, got.Value)
+	}
+}

@@ -61,6 +61,7 @@ type CaptureFailure struct {
 	Sequence   int    `json:"sequence,omitempty"`
 	Reason     string `json:"reason"`
 	Bytes      int    `json:"bytes,omitempty"`
+	Check      string `json:"check,omitempty"`
 	Protection string `json:"protection,omitempty"`
 	Source     string `json:"source,omitempty"`
 	ExchangeID string `json:"exchange_id,omitempty"`
@@ -100,9 +101,11 @@ func (c *Capture) unavailable(ctx context.Context, failure CaptureFailure) {
 	c.recordFailure(failure)
 	c.failed.Store(true)
 	if c.Logger != nil {
+		scope := observability.ExchangeScopeFromContext(ctx)
 		c.Logger.ErrorContext(ctx, "eval_capture_unavailable", "run_id", c.RunID, "phase", failure.Phase,
 			"kind", failure.Kind, "sequence", failure.Sequence, "reason", failure.Reason,
-			"bytes", failure.Bytes, "protection", failure.Protection)
+			"bytes", failure.Bytes, "protection", failure.Protection, "check", failure.Check,
+			"operation_id", scope.OperationID, "attempt", scope.Attempt, "exchange_id", scope.ExchangeID)
 	}
 }
 
@@ -257,8 +260,8 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		return errors.New("DEBUG benchmark console capture is required")
 	}
 	secrets := observability.AuthenticationSecretsFromContext(ctx)
-	protectionFailure := func(reason observability.CredentialProtectionUnavailableReason) error {
-		c.unavailable(ctx, CaptureFailure{Phase: phase, Kind: kind, Sequence: c.sequence + 1, Reason: reason.Code(), Bytes: len(body), Protection: reason.CaptureReason(captureLimit)})
+	protectionFailure := func(check string, reason observability.CredentialProtectionUnavailableReason) error {
+		c.unavailable(ctx, CaptureFailure{Phase: phase, Kind: kind, Sequence: c.sequence + 1, Check: check, Reason: reason.Code(), Bytes: len(body), Protection: reason.CaptureReason(captureLimit)})
 		return errors.New("benchmark payload protection unavailable")
 	}
 	var protected []byte
@@ -267,7 +270,7 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		protected, reason = c.Protector.ProtectDiagnosticBytes(body, captureLimit, secrets...)
 	}
 	if reason != observability.CredentialProtectionAvailable {
-		return protectionFailure(reason)
+		return protectionFailure("payload", reason)
 	}
 	var event Event
 	if err := json.Unmarshal(protected, &event); err != nil {
@@ -281,7 +284,7 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 	}
 	for _, chunk := range chunks {
 		if chunk.State != "captured" {
-			return protectionFailure(observability.CredentialProtectionUnavailableReason(chunk.Reason))
+			return protectionFailure("chunking", observability.CredentialProtectionUnavailableReason(chunk.Reason))
 		}
 	}
 	level, message := slog.LevelDebug, "eval_capture"
@@ -307,13 +310,13 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		}
 		check := c.Protector.Snapshot(metadata, captureLimit, secrets...)
 		if check.UnavailableReason != observability.CredentialProtectionAvailable {
-			return protectionFailure(check.UnavailableReason)
+			return protectionFailure("metadata", check.UnavailableReason)
 		}
 		if !reflect.DeepEqual(check.Value, metadata) {
-			return protectionFailure(observability.CredentialProtectionFormattingFailed)
+			return protectionFailure("metadata", observability.CredentialProtectionFormattingFailed)
 		}
 		if reason := c.Protector.CheckDiagnosticChunkSerialization(chunks, captureLimit, secrets...); reason != observability.CredentialProtectionAvailable {
-			return protectionFailure(reason)
+			return protectionFailure("chunk_serialization", reason)
 		}
 	}
 	c.sequence++

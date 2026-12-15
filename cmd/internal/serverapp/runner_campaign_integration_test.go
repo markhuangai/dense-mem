@@ -39,7 +39,7 @@ func (f runnerAnswerTransport) Complete(ctx context.Context, request modelprovid
 }
 
 func TestRunnerCampaignConditionsAndCapture(t *testing.T) {
-	for _, scenario := range []string{"verified", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed"} {
+	for _, scenario := range []string{"verified", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed", "terminal protection failed"} {
 		t.Run(scenario, func(t *testing.T) { testRunnerOffCampaign(t, scenario) })
 	}
 }
@@ -113,6 +113,15 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 			return errors.New("runtime collector unavailable: " + f.native.ControlToken + " " + requestCredential)
 		}
 	}
+	if scenario == "terminal protection failed" {
+		protector := f.native.Client.Capture.Protector
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+		capture := evalharness.NewConsoleCapture(&logs, logger.ContextSlog(), protector, manifest.RunID)
+		f.native.Client.Capture = capture
+		f.native.RuntimeLogs = func(ctx context.Context) error {
+			return capture.EmitContext(observability.WithAuthenticationSecrets(ctx, manifest.RunID), "runtime_log", "withheld fixture")
+		}
+	}
 	if scenario == "answer 524" {
 		const key = "answer-provider-credential-canary"
 		ctx = observability.WithAuthenticationSecrets(ctx, requestCredential)
@@ -121,7 +130,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		capture := evalharness.NewConsoleCapture(&logs, logger.ContextSlog(), protector, manifest.RunID)
 		f.native.Client.Capture = capture
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if calls.Add(1) == 2 {
+			if calls.Add(1) == 4 {
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"topic_id\":\"\",\"evidence_id\":\"\",\"answer\":\"PostgreSQL\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`)
 				return
 			}
@@ -142,7 +151,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	switch scenario {
 	case "answer 524":
 		require.NoError(t, err)
-		require.EqualValues(t, 5, calls.Load())
+		require.EqualValues(t, 8, calls.Load())
 		require.True(t, report.ModelVerified && report.CaptureComplete)
 		require.False(t, report.Complete)
 		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
@@ -151,11 +160,11 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		require.Equal(t, 1, report.CompletedAnswers)
 		require.Len(t, report.Matrix, 2)
 		require.Equal(t, 1, report.Matrix[0].Completed)
-		require.Equal(t, 2, report.Matrix[0].ProviderCalls)
-		require.Equal(t, 1, report.Matrix[0].UsageUnavailable)
+		require.Equal(t, 4, report.Matrix[0].ProviderCalls)
+		require.Equal(t, 3, report.Matrix[0].UsageUnavailable)
 		require.Equal(t, 1, report.Matrix[1].Failed)
-		require.Equal(t, 3, report.Matrix[1].ProviderCalls)
-		require.Equal(t, 3, report.Matrix[1].UsageUnavailable)
+		require.Equal(t, 4, report.Matrix[1].ProviderCalls)
+		require.Equal(t, 4, report.Matrix[1].UsageUnavailable)
 		require.Zero(t, report.Matrix[0].Missing+report.Matrix[1].Missing)
 		saved, readErr := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
 		require.NoError(t, readErr)
@@ -177,6 +186,18 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		require.ErrorContains(t, err, "unexpected native Topic maintenance state")
 		require.False(t, report.ModelVerified)
 		require.False(t, report.Complete)
+	case "terminal protection failed":
+		require.ErrorContains(t, err, "capture did not drain")
+		require.True(t, report.ModelVerified)
+		require.False(t, report.Complete || report.CaptureComplete)
+		require.NotNil(t, report.CaptureFailure)
+		require.Equal(t, "metadata", report.CaptureFailure.Check)
+		require.NotContains(t, logs.String(), "withheld fixture")
+		saved, readErr := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
+		require.NoError(t, readErr)
+		var persisted evalharness.Report
+		require.NoError(t, json.Unmarshal(saved, &persisted))
+		require.Equal(t, report.CaptureFailure, persisted.CaptureFailure)
 	case "terminal capture failed":
 		require.ErrorContains(t, err, "protected runtime capture")
 		require.True(t, report.ModelVerified)
@@ -234,7 +255,12 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	}
 	require.Equal(t, 1, kinds["initial_recall"])
 	require.Equal(t, 1, kinds["seed_verified"])
-	require.Equal(t, 1, kinds["finished"])
+	if scenario == "terminal protection failed" {
+		require.Equal(t, report.CaptureFailure, outcome.CaptureFailure)
+		require.Zero(t, kinds["finished"])
+	} else {
+		require.Equal(t, 1, kinds["finished"])
+	}
 	require.Zero(t, kinds["mapping"])
 	require.Zero(t, kinds["canonical"])
 }
@@ -457,8 +483,8 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 			require.NoError(t, json.Unmarshal(row.Payload, &obs))
 			require.Len(t, obs.Hosts, 2)
 			require.Equal(t, "PostgreSQL", obs.Hosts[0].Answer)
-			require.Len(t, obs.Hosts[0].Attempts, 2)
-			require.Len(t, obs.Hosts[1].Attempts, 3)
+			require.Len(t, obs.Hosts[0].Attempts, 4)
+			require.Len(t, obs.Hosts[1].Attempts, 4)
 			require.Contains(t, obs.Hosts[1].Error, "524")
 		}
 		if row.Kind != "answer_wire_request" && row.Kind != "answer_wire_response" && row.Kind != "answer_transport_retry" && row.Kind != "answer_retry_wait" {
@@ -495,6 +521,8 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 		case "answer_transport_retry":
 			require.Equal(t, "WARN", row.Level)
 			require.Equal(t, "body", data["hint_source"])
+			require.EqualValues(t, 3, data["retry_limit"])
+			require.Equal(t, 4-data["attempt"].(float64), data["retries_remaining"])
 			reasons[attempt] = data["reason"].(string)
 			if reasons[attempt] == "exhausted" {
 				require.Zero(t, data["wait_ms"])
@@ -506,14 +534,15 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 		}
 	}
 	require.Zero(t, index)
-	for kind, count := range map[string]int{"seed_verified": 1, "initial_recall": 1, "observation": 1, "finished": 1, "eval_dataset_outcome": 1, "answer_wire_request": 5, "answer_wire_response": 5, "answer_transport_retry": 4, "answer_retry_wait": 3} {
+	for kind, count := range map[string]int{"seed_verified": 1, "initial_recall": 1, "observation": 1, "finished": 1, "eval_dataset_outcome": 1, "answer_wire_request": 8, "answer_wire_response": 8, "answer_transport_retry": 7, "answer_retry_wait": 6} {
 		require.Equal(t, count, kinds[kind], kind)
 	}
 	const single = "off:single:question-one/"
 	const multi = "off:multi_turn:question-one/"
-	require.Equal(t, map[string]int{single + "1": 524, single + "2": 200, multi + "1": 524, multi + "2": 524, multi + "3": 524}, statuses)
-	require.Equal(t, "exhausted", reasons[multi+"3"])
-	for _, attempt := range []string{single + "1", multi + "1", multi + "2"} {
+	require.Equal(t, map[string]int{single + "1": 524, single + "2": 524, single + "3": 524, single + "4": 200,
+		multi + "1": 524, multi + "2": 524, multi + "3": 524, multi + "4": 524}, statuses)
+	require.Equal(t, "exhausted", reasons[multi+"4"])
+	for _, attempt := range []string{single + "1", single + "2", single + "3", multi + "1", multi + "2", multi + "3"} {
 		require.Equal(t, "scheduled", reasons[attempt])
 		require.Greater(t, waits[attempt], 1000.0)
 	}

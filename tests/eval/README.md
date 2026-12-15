@@ -306,9 +306,15 @@ Variable, repository Secret, then explicit error; invalid supplied values fail.
 Embedding concurrency is two. The report records the effective answer worker
 count, and the local import builder records its requested import workers.
 
-Answer turns can retry two confirmed transport failures across response
-regeneration. Connection interruptions and HTTP 429, 502, 503, 504 and 524 use
-one- and two-second backoffs. On 429, new answer dispatches for that dataset wait
+Each answer turn shares two transport retries across response regenerations.
+Connection interruptions and HTTP 429, 502, 503, 504 and 524 use one- and
+two-second backoffs. Once both retries are spent, only a current HTTP 524
+allows one more retry, with a two-second minimum. For example, two 503s
+followed by a 524 permit a fourth attempt. Two 524s followed by a 503 end
+the turn. Four consecutive 524s fail the turn. Retries reuse the same request
+without repeating Recall. Only a new turn resets the counter.
+
+On 429, new answer dispatches for that dataset wait
 through the longer of the backoff and a valid `Retry-After`. The model deadline
 bounds every wait. A 524 delays only the affected turn. A single valid
 `Retry-After` (seconds or HTTP date) takes precedence over a complete Cloudflare
@@ -319,18 +325,47 @@ count can have questions in progress. Each attempt and any unavailable usage rem
 
 Use `gh run view <run> --job <job> --log` to collect the credential-protected
 DEBUG console records for a dataset job. Reassemble chunks by run and sequence
-and check the SHA-256. Match requests, responses and explicit no-response
+and check each index, chunk count, protected byte length and SHA-256. Match requests, responses and explicit no-response
 records by exchange ID, and join attempt usage and retries by operation and
 attempt. For client-observed latency, compare `headers_ms`, `body_ms` and
 `http_ms` on wire events. These cannot distinguish queue time from inference.
-Check `answer_transport_retry` for hint source, rejected headers, budget,
+Check `answer_transport_retry` for hint source, rejected headers, effective
+retry limit and retries remaining before scheduling,
 due time and reason. Compare its planned wait with `answer_retry_wait`
 for actual time through readmission or cancellation. Both policy observations reference the same `initial_recall` record
 by question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
-phase, record kind, sequence when assigned, and budget or sink error. The same
-cause is retained in the numeric report when the console sink fails.
+phase, record kind, sequence when assigned, and budget or sink error.
+Protection failures name the check (`payload`, `chunking`, `metadata` or
+`chunk_serialization`). Use the protected operation, attempt and exchange ID
+on the error to locate the wire request, since concurrent records interleave.
+The failed body stays withheld. A matching work failure depends on the
+contents and credential inventory, so byte length alone cannot reproduce it.
+The numeric report and recovered checkpoint retain the first failure and
+its check even when the console fails.
+
+### Investigate a gateway timeout
+
+1. Collect the UTC window, route, model alias and any available provider
+   request or Ray ID. The runner exchange ID is local. For the MuSiQue
+   incident, use 2026-12-15 06:50:55–07:03:28 UTC and `dense-mem-testing`.
+   Correlate gateway and origin logs to separate queue time, inference,
+   first byte, proxy expiry, cancellation and late completion. Record missing
+   evidence if the responsible hop cannot be identified.
+2. The gateway operator records the owner, route, previous setting, change
+   reference, time, request volume, latency, 524 rate and in-flight work.
+   Address observed queue or inference delays first. Only if a read timeout
+   is confirmed and a change is authorized, increase it on the affected
+   route with room for response transfer below the five-minute client timeout.
+   Dense-Mem has no gateway timeout setting.
+3. Compare equivalent authorized traffic windows with the same backend,
+   alias, concurrency and scoring. Require fewer 524s and valid responses.
+   Restore the recorded setting if benefit is unclear or queue pressure,
+   abandoned work or client timeouts increase. Record the verification
+   window and rollback result. Synthetic CI cannot verify the gateway.
+
+### Interpret the report
 
 Reports include seed identity, pull, PostgreSQL startup, migration, readiness,
 scoring through log flush, queue wait and HTTP timing. Current-run usage excludes historical seed

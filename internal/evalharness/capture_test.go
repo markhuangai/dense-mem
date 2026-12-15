@@ -232,6 +232,7 @@ func TestActualConsoleCaptureFailsClosedForMetadataAndSink(t *testing.T) {
 	require.NotContains(t, output.String(), runnerCaptureCanary)
 	require.Contains(t, output.String(), "eval_capture_unavailable")
 	require.Equal(t, "formatting_failed", capture.FirstFailure().Reason)
+	require.Equal(t, "metadata", capture.FirstFailure().Check)
 	capture = newRunnerCaptureFixture(failedCaptureWriter{}, "runner-832")
 	require.ErrorContains(t, capture.Emit("started", "public"), "console write failed")
 	require.Equal(t, "console_write_failed", capture.FirstFailure().Reason)
@@ -343,6 +344,7 @@ func capturedEvents(t *testing.T, logs []byte) []Event {
 		nextIndex++
 		if nextIndex == pending.count {
 			sum := sha256.Sum256([]byte(payload.String()))
+			require.Equal(t, chunk.OriginalBytes, payload.Len())
 			require.Equal(t, pending.digest, hex.EncodeToString(sum[:]))
 			var event Event
 			require.NoError(t, json.Unmarshal([]byte(payload.String()), &event))
@@ -593,4 +595,94 @@ func TestActualConsoleCapture524RequestCredentials(t *testing.T) {
 	}
 	require.True(t, bytes.Contains(events[1].Payload, []byte("public detail")))
 	require.Equal(t, len(variants), bytes.Count(events[1].Payload, []byte(observability.CredentialProtectionRedacted)))
+}
+
+func TestActualConsoleCaptureAnswerBudgetBoundary(t *testing.T) {
+	// Long shared prefixes consume matching work across the wire body and its serialized forms.
+	for _, tc := range []struct {
+		name    string
+		prefix  int
+		padding int
+		fail    bool
+	}{
+		{"near limit", 1419, 27000, false},
+		{"larger ordinary response", 0, 42000, false},
+		{"over limit", 2200, 26500, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A literal separator ends the candidate before spaces can become URL escapes.
+			const sentence = "Public text. "
+			content := "public answer: " + strings.Repeat("z", tc.prefix) + ". " + strings.Repeat(sentence, tc.padding/len(sentence)) + "end of response"
+			body := strings.Replace(completeFixtureAnswer, "Postgres", content, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}))
+			defer upstream.Close()
+			var logs bytes.Buffer
+			capture := newRunnerCaptureFixture(&logs, "capture-limit")
+			capture.setPhase("scoring")
+			scope := observability.ExchangeScope{RunID: capture.RunID, OperationID: "off:single:synthetic", Attempt: 3}
+			ctx := observability.WithExchangeScope(t.Context(), scope)
+			ctx, cancel := context.WithCancel(observability.WithAuthenticationSecrets(ctx, strings.Repeat("z", 1023)+"x"))
+			defer cancel()
+			capture.startQueue(cancel)
+			transport := AnswerTransport{URL: upstream.URL, Client: upstream.Client(), Capture: capture}
+			answer, err := transport.Complete(ctx, modelprovider.StructuredRequest{Model: "fixture"})
+			drainErr := capture.finishQueue(t.Context())
+			require.NoError(t, err)
+			require.Contains(t, answer.Content, content)
+			if !tc.fail {
+				if failure := capture.FirstFailure(); failure != nil {
+					t.Fatalf("unexpected %s failure at %s: %s", failure.Kind, failure.Check, failure.Reason)
+				}
+				require.NoError(t, drainErr)
+				events := capturedEvents(t, logs.Bytes())
+				require.Len(t, events, 2)
+				require.Equal(t, "answer_wire_response", events[1].Kind)
+				var response struct{ Body string }
+				require.NoError(t, json.Unmarshal(events[1].Payload, &response))
+				require.Equal(t, body, response.Body)
+				return
+			}
+			require.Error(t, drainErr)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.NotContains(t, logs.String(), "end of response")
+			failure := capture.FirstFailure()
+			require.NotNil(t, failure)
+			require.Equal(t, "matching_work_exceeded", failure.Reason)
+			require.Equal(t, "payload", failure.Check)
+			require.Equal(t, 2, failure.Sequence)
+			lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+			require.Len(t, lines, 2)
+			var request Event
+			require.NoError(t, json.Unmarshal(lines[0], &request))
+			var wire, diagnostic map[string]any
+			require.NoError(t, json.Unmarshal(request.Payload, &wire))
+			require.NoError(t, json.Unmarshal(lines[1], &diagnostic))
+			require.Equal(t, "ERROR", diagnostic["level"])
+			require.Equal(t, "eval_capture_unavailable", diagnostic["msg"])
+			require.Equal(t, "answer_wire_response", diagnostic["kind"])
+			require.Equal(t, "scoring", diagnostic["phase"])
+			require.Equal(t, failure.Check, diagnostic["check"])
+			require.Equal(t, failure.Reason, diagnostic["reason"])
+			require.Contains(t, diagnostic["protection"], "8388608")
+			require.NotEmpty(t, wire["exchange_id"])
+			for _, key := range []string{"exchange_id", "operation_id", "attempt"} {
+				require.Equal(t, wire[key], diagnostic[key])
+			}
+			require.NotContains(t, diagnostic, "payload")
+		})
+	}
+}
+
+func TestActualConsoleCaptureChunkBoundary(t *testing.T) {
+	var logs bytes.Buffer
+	capture := newRunnerCaptureFixture(&logs, "chunk-boundary")
+	const prefix = `{"kind":"answer_wire_response","payload":"`
+	payload := strings.Repeat("a", 2048-len(prefix)) + "fragment-start" + strings.Repeat("b", captureInlineLimit)
+	ctx := observability.WithAuthenticationSecrets(t.Context(), `"fragment-start`)
+	require.ErrorContains(t, capture.EmitContext(ctx, "answer_wire_response", payload), "protection unavailable")
+	require.Equal(t, "chunk_serialization", capture.FirstFailure().Check)
+	require.NotContains(t, logs.String(), "fragment-start")
+	require.NotContains(t, logs.String(), "payload_chunk")
 }

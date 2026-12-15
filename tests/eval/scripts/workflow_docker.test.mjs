@@ -411,14 +411,35 @@ test("a real older PostgreSQL seed migrates once and survives re-export, recover
   const env = { ...process.env, GITHUB_RUN_ID: process.env.GITHUB_RUN_ID + "-migration-" + randomUUID(), EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
   const old = { ...env, EVAL_IMAGE: "ghcr.io/markhuangai/dense-mem@sha256:64d19663fd27e67017c1aac55525ddfa19fe15e9a48d7be00d6cf311076c1b2c",
     EVAL_SOURCE_REVISION: "5fbfc3ed8d78f90a4693cfd4bb96ad268a6f729f", EVAL_BASE_RELEASE: "v2.9.4", EVAL_PR_NUMBER: "" };
-  const images = new Set();
+  const imageIDs = () => new Set(docker("image", "ls", "--all", "--quiet", "--no-trunc").split("\n"));
+  const existing = imageIDs();
+  const images = new Map();
+  const tagsOf = id => JSON.parse(docker("image", "inspect", "--format", "{{json .RepoTags}}", id)) ?? [];
+  function track(id) {
+    assert.match(id, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(!existing.has(id) && !images.has(id), "expected a new fixture image");
+    assert.deepEqual(tagsOf(id), [], "fixture build must be untagged");
+    images.set(id, []);
+  }
+  function release(id) {
+    const tags = images.get(id);
+    assert.deepEqual(tagsOf(id).sort(), tags.toSorted(), "unexpected fixture image aliases");
+    if (!tags.length) docker("image", "rm", id);
+    for (const tag of tags) {
+      assert.equal(docker("image", "inspect", "--format", "{{.Id}}", tag), id);
+      docker("image", "rm", tag);
+    }
+    images.delete(id);
+    assert.ok(!imageIDs().has(id), "fixture image survived removal of its final reference");
+  }
   t.after(async () => {
-    await cleanup(env);
-    for (const image of images) docker("image", "rm", image);
-    fs.rmSync(location(env).directory, { recursive: true, force: true });
+    try { await cleanup(env); } finally {
+      for (const id of images.keys()) release(id);
+      fs.rmSync(location(env).directory, { recursive: true, force: true });
+    }
   });
   const { seedImage, apiKey } = await prepareFixtureSeed(old);
-  images.add(seedImage);
+  track(seedImage);
   const batch = { release: { image: env.EVAL_IMAGE, source: env.EVAL_SOURCE_REVISION, tag: "v2.9.5" }, parents: { hotpotqa: { image: seedImage } } };
   const owned = "densemem-eval-" + location(env).runID;
   const log = (event, fields) => {
@@ -431,7 +452,7 @@ test("a real older PostgreSQL seed migrates once and survives re-export, recover
     process.stdout.write(JSON.stringify({ event, ...fields }) + "\n");
   };
   const first = await refreshSeed(env, batch, null, log, apiKey);
-  images.add(first.image);
+  track(first.image);
   assert.ok(first.history.entries > first.original.entries);
   assert.ok(first.history.version > first.original.version);
   const reused = await refreshSeed(env, batch, first.image, log, apiKey);
@@ -446,19 +467,26 @@ test("a real older PostgreSQL seed migrates once and survives re-export, recover
   for (const [index, version] of versions.entries()) {
     const tag = prefix + seedReference("hotpotqa", version);
     const expected = index ? first.image : seedImage;
-    docker("tag", expected, tag);
     try {
+      const tags = images.get(expected);
+      assert.deepEqual(tagsOf(expected).sort(), tags.toSorted());
+      docker("tag", expected, tag);
+      tags.push(tag);
       const resolved = docker("image", "inspect", "--format", "{{.Id}}", tag);
       assert.equal(resolved, expected);
       const directory = path.join(location(env).directory, "pin-" + index);
       extractSeed(runDocker, resolved, directory, "pin-" + env.GITHUB_RUN_ID, env.GITHUB_RUN_ID, { bootable: true, allowLocal: true });
       const pin = await verifySeedFiles(directory, "hotpotqa", sha256(bytes), rows, { bootable: true });
       assert.equal(pin.schema_version, (index ? first.history : first.original).version);
-    } finally { docker("image", "rm", tag); }
+      // The old seed has no more readers. Its only tag demonstrates why the refreshed aliases must survive.
+      if (index === 0) release(expected);
+    } catch (error) {
+      throw new Error("Migration fixture pin failed at index " + index, { cause: error });
+    }
   }
   const next = { release: { ...batch.release, tag: "v2.9.6" }, parents: { hotpotqa: { image: first.image } } };
   const current = await refreshSeed(env, next, null, log, apiKey);
-  images.add(current.image);
+  track(current.image);
   assert.notEqual(current.image, first.image);
   assert.deepEqual(current.history, first.history);
   await assert.rejects(refreshSeed(env, next, first.image, log, apiKey), /lineage differs/);
@@ -466,7 +494,7 @@ test("a real older PostgreSQL seed migrates once and survives re-export, recover
   fs.appendFileSync(path.join(damaged, "mapping.json"), "corrupt");
   fs.writeFileSync(path.join(damaged, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY seed.json mapping.json NOTICE.md /seed/\n');
   const corrupt = docker("build", "--network=none", "--quiet", damaged);
-  images.add(corrupt);
+  track(corrupt);
   const canary = "private-refresh-" + randomUUID();
   const encoded = Buffer.from(canary).toString("base64");
   const diagnostic = path.join(location(env).directory, "postgres-failure.log");

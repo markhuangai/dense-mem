@@ -72,6 +72,8 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	exchange := uuid.NewString()
 	scope := observability.ExchangeScopeFromContext(ctx)
 	if c.ExchangeCapture != nil {
+		scope.ExchangeID = exchange
+		ctx = observability.WithExchangeScope(ctx, scope)
 		if err := c.ExchangeCapture.EmitContext(ctx, "answer_wire_request", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "body": json.RawMessage(payload)}); err != nil {
 			return err
 		}
