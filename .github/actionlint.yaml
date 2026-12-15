@@ -44,3 +44,6 @@ paths:
   .github/workflows/ci-pr.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/refresh-evaluation-seeds.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

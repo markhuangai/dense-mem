@@ -249,3 +249,47 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 		})
 	}
 }
+
+func TestReadManifestHostedSeedRefresh(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_WORKFLOW_REF", "markhuangai/dense-mem/.github/workflows/refresh-evaluation-seeds.yml@refs/heads/main")
+	m := Manifest{Version: 1, WorkflowRunID: "42", RunID: "42-hotpotqa", Dataset: "hotpotqa", Mode: "live", Operation: "verify-seed",
+		SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64),
+		RegistryHash: strings.Repeat("c", 64), SeedDir: "seed", DataDir: "data", OutputDir: "public", Model: "dense-mem-testing",
+		EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().Add(time.Hour)}
+	t.Setenv("EVAL_DATASET", m.Dataset)
+	t.Setenv("EVAL_SOURCE_REVISION", m.SourceRevision)
+	t.Setenv("EVAL_IMAGE", m.Image)
+	file := filepath.Join(t.TempDir(), "manifest.json")
+	for _, image := range []string{"ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64), "sha256:" + strings.Repeat("e", 64)} {
+		m.SeedImage = image
+		t.Setenv("EVAL_REFRESH_IMAGE", image)
+		require.NoError(t, writeJSON(file, m))
+		got, err := ReadManifest(file)
+		require.NoError(t, err)
+		require.Equal(t, image, got.PostgresRuntimeImage())
+	}
+	for _, mutate := range []func(*Manifest){
+		func(m *Manifest) { m.Operation = "prepare" },
+		func(m *Manifest) { m.Operation = "bootstrap" },
+		func(m *Manifest) { m.IntakeProof = true },
+		func(m *Manifest) { m.SkipAISecurityReview = true },
+		func(m *Manifest) { m.ResumeScope = &Scope{} },
+		func(m *Manifest) { m.SourceRevision = strings.Repeat("0", 40) },
+		func(m *Manifest) { m.Image += "1" },
+		func(m *Manifest) { m.SeedImage = "sha256:" + strings.Repeat("a", 64) },
+	} {
+		invalid := m
+		mutate(&invalid)
+		require.NoError(t, writeJSON(file, invalid))
+		_, err := ReadManifest(file)
+		require.Error(t, err)
+	}
+	t.Setenv("GITHUB_WORKFLOW_REF", "markhuangai/dense-mem/.github/workflows/evaluation.yml@refs/heads/main")
+	require.NoError(t, writeJSON(file, m))
+	_, err := ReadManifest(file)
+	require.Error(t, err)
+}

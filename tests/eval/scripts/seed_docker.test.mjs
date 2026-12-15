@@ -121,7 +121,7 @@ test("production seed exporter preserves data, excludes payloads and protects re
   assert.match(bootLogs, /Skipping initialization/);
   assert.ok(!bootLogs.includes(canary) && !bootLogs.includes(bootCanary));
 
-  for (const file of ["seed.json", "mapping.json"]) {
+  for (const file of ["seed.json", "mapping.json", "NOTICE.md"]) {
     const target = path.join(seedDir, file);
     const original = fs.readFileSync(target);
     fs.writeFileSync(target, JSON.stringify({ canary }));
