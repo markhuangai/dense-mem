@@ -10,7 +10,7 @@
 | Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. The [PR phase sequence](../../tests/eval/README.md#run-an-evaluation) separates retrieval and prompt controls from ordinary answers. Only complete ordinary campaigns can publish a QA summary. |
 | Refresh evaluation seeds | `refresh-evaluation-seeds.yml` follows stable image promotion and GitHub Release creation on main. | The [seed publisher](../../tests/eval/README.md#stable-seed-refresh) shares a queue with stable image promotion and GitHub Release creation. Migrations run outside the queue. |
 | Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
-| Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
+| Publish documentation | Merge a checked documentation PR to `docs-source`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
 
 Interrupted automatic prerelease publications must retry only failed jobs in the original
 run, preserving its successful candidate producers and test receipts. OCI
@@ -68,8 +68,8 @@ support set so the ordinary PostgreSQL job can finish within its existing deadli
 ## Publish documentation
 
 The [documentation site](https://markhuang.ai/docs/dense-mem) uses the
-`gh-pages` branch as its structured source. Start a separate documentation worktree
-from freshly fetched `origin/gh-pages`. Keep application changes in their own
+`docs-source` branch as its structured source. Start a separate documentation worktree
+from freshly fetched `origin/docs-source`. Keep application changes in their own
 worktree from `origin/main` and synchronize each PR with its matching base.
 
 For documented behavior changes, link the non-draft site PR and feature PR to
@@ -78,13 +78,13 @@ implemented behavior from release or deployment availability. A documentation
 change by itself can ship in a single site PR. The feature PR retains the
 applicable product review, CI, E2E, and evaluation gates.
 
-Use the `gh-pages` contributor README and **Documentation site** check in
+Use the `docs-source` contributor README and **Documentation site** check in
 `docs-check.yml`. It validates the structured source and runs `tests/contracts.py`
 against the application checkout pinned by `lesson_source_revision`; it does not
 build Jekyll. Verify source references, examples, and affected routes for the
 final PR head. Keep one explanation per subject and reuse shared data.
 
-`content.markhuang.ai` pulls `gh-pages` every 30 minutes. After a site merge,
+`content.markhuang.ai` pulls `docs-source` every 30 minutes. After a site merge,
 wait for that sync or, when authorized, run:
 
 ```bash
@@ -92,8 +92,8 @@ gh workflow run sync-docs.yml --repo markhuangai/content.markhuang.ai -f project
 ```
 
 1. Read `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json`. Verify that
-   `repo` is `markhuangai/dense-mem`, `branch` is `gh-pages`, and `commitSha`
-   is a full commit SHA. Fetch `origin/gh-pages` and verify that the receipt SHA
+   `repo` is `markhuangai/dense-mem`, `branch` is `docs-source`, and `commitSha`
+   is a full commit SHA. Fetch `origin/docs-source` and verify that the receipt SHA
    resolves to a commit in that branch's history.
 2. Record the site's merge SHA and the receipt SHA. If they match, verify
    exact-commit publication. If they differ, run
@@ -115,7 +115,7 @@ For failures, inspect the sync run and source commit. Fix source errors
 through a documentation PR. Contact the `content.markhuang.ai` service owner
 for service or authorization failures. Verify the resulting sync.
 Publish and verify new destinations before merging a PR that replaces links.
-GitHub Pages is retired; the repository owner disables it after cutover.
+Keep GitHub Pages disabled. Only `content.markhuang.ai` publishes the site.
 
 ## Publish a prerelease image
 
