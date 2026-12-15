@@ -12,7 +12,11 @@ func recallEvidenceConflictSummaries(records []recallcontract.EvidenceConflictCa
 	for _, record := range records {
 		positionsTruncated := len(record.Positions) > recallConflictPositionLimit
 		positionRecords := record.Positions
+		var omitted []string
 		if positionsTruncated {
+			for _, position := range positionRecords[recallConflictPositionLimit:] {
+				omitted = append(omitted, position.CanonicalEvidenceID)
+			}
 			positionRecords = positionRecords[:recallConflictPositionLimit]
 		}
 		positions := make([]RecallConflictPosition, 0, len(positionRecords))
@@ -33,21 +37,63 @@ func recallEvidenceConflictSummaries(records []recallcontract.EvidenceConflictCa
 		out = append(out, RecallConflictSummary{
 			ConflictID: record.ConflictID, Version: record.Version, Kind: "evidence_conflict",
 			Status: record.Status, PreferredPositionID: preferred, Positions: positions,
-			PositionsTruncated: positionsTruncated,
+			PositionsTruncated: positionsTruncated, OmittedEvidenceIDs: omitted,
 		})
 	}
 	return out
 }
 
-func limitRecallConflictSummaries(values []RecallConflictSummary, limit int) []RecallConflictSummary {
-	result := []RecallConflictSummary{}
+type conflictSelection struct {
+	ID            string `json:"conflict_id"`
+	Reason        string `json:"reason"`
+	Truncated     bool   `json:"positions_truncated"`
+	PositionCount int    `json:"position_count"`
+}
+
+func selectRecallConflicts(result *RecallResult, branches []*RecallResult, report func(int, []conflictSelection)) {
+	selected := map[string]bool{}
+	for _, id := range recallResultEvidenceIDs(result.Results) {
+		selected[id] = true
+	}
+	kept := []RecallConflictSummary{}
 	seen := map[string]bool{}
-	for _, value := range values {
-		if seen[value.ConflictID] || len(result) >= limit {
+	for index, branch := range branches {
+		if branch == nil {
 			continue
 		}
-		seen[value.ConflictID] = true
-		result = append(result, value)
+		decisions := []conflictSelection{}
+		for _, c := range branch.Conflicts {
+			relevant := matchesConflict(selected, c.Positions, func(p RecallConflictPosition) string { return p.EvidenceID }) ||
+				matchesConflict(selected, c.OmittedEvidenceIDs, func(id string) string { return id })
+			reason := "retained"
+			switch {
+			case !relevant:
+				reason = "no_retained_evidence"
+			case seen[c.ConflictID]:
+				reason = "duplicate"
+			case len(kept) >= 20:
+				reason = "case_limit"
+			default:
+				seen[c.ConflictID] = true
+				c.OmittedEvidenceIDs = nil
+				kept = append(kept, c)
+			}
+			if report != nil {
+				decisions = append(decisions, conflictSelection{c.ConflictID, reason, c.PositionsTruncated, len(c.Positions)})
+			}
+		}
+		if report != nil {
+			report(index, decisions)
+		}
 	}
-	return result
+	result.Conflicts = kept
+}
+
+func matchesConflict[T any](selected map[string]bool, positions []T, evidenceID func(T) string) bool {
+	for _, position := range positions {
+		if id := evidenceID(position); id != "" && selected[id] {
+			return true
+		}
+	}
+	return false
 }

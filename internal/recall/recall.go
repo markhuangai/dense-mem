@@ -267,6 +267,9 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		return nil, err
 	}
 	result = recallResultFromRepository(recalled, degradations)
+	if !recallBranchMetricsSuppressed(ctx) {
+		selectRecallConflicts(result, []*RecallResult{result}, nil)
+	}
 	result.RankingMethod = recallRankingMethod(req.Query, len(queryEmbedding) != 0, s.expansionEnabled)
 	appendEvidenceVectorFailureDegradation(result, recalled.SearchState)
 	if len(result.Degradations) > 0 {
@@ -452,7 +455,6 @@ func recallResultFromRepository(
 			})
 		}
 		conflicts = append(conflicts, recallEvidenceConflictSummaries(recalled.EvidenceConflicts)...)
-		conflicts = limitRecallConflictSummaries(conflicts, 20)
 	}
 	result := &RecallResult{
 		RecallID:      "rec_" + uuid.NewString(),

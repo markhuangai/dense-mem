@@ -319,7 +319,7 @@ func TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible(t *testing.
 
 	input := citedEvidenceRememberInput(teamID, ownerID, "evidence-conflict-recall-eligibility", "Alice approved the change.", "Alice rejected the change.", spaceID, generation)
 	commitCitedEvidenceFixture(t, ctx, ledger, input)
-	validAt := time.Now().UTC()
+	validAt := serverBoundary(t, adminDB)
 	before, err := newSearchFixtureStore(appDB, rls).RecallEvidence(ctx, RecallEvidenceInput{TeamID: teamID, Query: "approved", Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, before.EvidenceConflicts, 1)
@@ -336,4 +336,96 @@ func TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible(t *testing.
 	historical, err := newSearchFixtureStore(appDB, rls).RecallEvidence(ctx, RecallEvidenceInput{TeamID: teamID, Query: "approved", ValidAt: &validAt, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, historical.EvidenceConflicts, 1, "valid_at before the retraction should retain the cited conflict")
+}
+
+func measureConflictTimes(t *testing.T, f *recallOntologyFixture, submitted knowledgepostgres.SynchronousRememberCommitInput, original EvidenceConflictCaseRecord) {
+	approved, rejected := submitted.Evidence[0].FragmentID, submitted.Evidence[1].FragmentID
+	owner, reader := f.actor(0, "member"), f.actor(2, "member")
+	outside, foreign, space := historyReader(t, f)
+	before := serverBoundary(t, f.admin)
+	probe := func(query string, valid, known *time.Time) RecallEvidenceInput {
+		return RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, Query: query, MetadataFilter: map[string]string{"decision": query}, Limit: 10, KnownAt: known, ValidAt: valid}
+	}
+	for _, query := range []string{"approved", "rejected"} {
+		current, err := f.search.RecallEvidence(reader, probe(query, nil, nil))
+		require.NoError(t, err)
+		require.Len(t, current.Results, 1)
+		require.Len(t, current.EvidenceConflicts, 1)
+		foreignInput := probe(query, nil, nil)
+		foreignInput.TeamID = foreign
+		foreignInput.SpaceID = space
+		denied, err := f.search.RecallEvidence(outside, foreignInput)
+		require.NoError(t, err)
+		require.Empty(t, denied.Results)
+		require.Empty(t, denied.EvidenceConflicts)
+	}
+	_, err := f.knowledge.RetractEvidence(owner, RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{rejected}, Reason: "time matrix withdrawal", IdempotencyKey: uuid.NewString(), RequestHash: sha256Hex("time matrix")})
+	require.NoError(t, err)
+	var transition time.Time
+	require.NoError(t, f.admin.Raw("SELECT created_at FROM evidence_lifecycle_events WHERE team_id=?::uuid AND target_fragment_id=?::uuid AND action='retract'", f.team, rejected).Row().Scan(&transition))
+	after := serverBoundary(t, f.admin)
+	require.True(t, before.Before(transition))
+	require.False(t, after.Before(transition))
+	for _, tc := range []struct {
+		name         string
+		valid, known *time.Time
+	}{
+		{"current", nil, nil}, {"valid-before", &before, nil}, {"valid-after", &after, nil}, {"known-before", nil, &before}, {"known-at", nil, &transition}, {"known-after", nil, &after}, {"both-before", &before, &before}, {"both-after", &after, &after}, {"valid-earlier", &before, &after}, {"known-earlier", &after, &before},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var direct, opposing bool
+			for _, query := range []string{"approved", "rejected"} {
+				input := probe(query, tc.valid, tc.known)
+				result, err := f.search.RecallEvidence(reader, input)
+				require.NoError(t, err)
+				require.LessOrEqual(t, len(result.Results), 1)
+				require.LessOrEqual(t, len(result.EvidenceConflicts), 1)
+				if query == "approved" {
+					require.Len(t, result.Results, 1)
+					require.Equal(t, approved, result.Results[0].EvidenceID)
+					opposing = len(result.EvidenceConflicts) > 0
+				} else {
+					direct = len(result.Results) > 0
+					if direct {
+						require.Equal(t, rejected, result.Results[0].EvidenceID)
+					}
+				}
+				for _, c := range result.EvidenceConflicts {
+					require.Equal(t, original.ConflictID, c.ConflictID)
+					require.Equal(t, f.team, c.TeamID)
+					require.Equal(t, f.space, c.SpaceID)
+					require.Equal(t, f.generation, c.SpaceGeneration)
+					require.Equal(t, original.Status, c.Status)
+					require.Equal(t, original.Version, c.Version)
+					var ids []string
+					for _, p := range c.Positions {
+						ids = append(ids, p.CanonicalEvidenceID)
+						if tc.known != nil {
+							require.False(t, p.CreatedAt.After(*tc.known))
+						}
+					}
+					require.ElementsMatch(t, []string{approved, rejected}, ids)
+				}
+				t.Logf("query=%s direct=%d conflict=%d projection=%s", query, len(result.Results), len(result.EvidenceConflicts), result.SearchState)
+			}
+			if tc.known != nil || tc.valid == nil {
+				eligible := tc.known != nil && tc.known.Before(transition)
+				require.Equal(t, eligible, direct)
+				require.Equal(t, eligible, opposing)
+			} else if tc.valid.Before(transition) {
+				require.True(t, opposing)
+			}
+			t.Logf("retracted_direct=%t opposing=%t divergent=%t valid_only=%t", direct, opposing, direct != opposing, tc.known == nil && tc.valid != nil)
+		})
+	}
+	_, err = f.knowledge.AppendSecurityEvent(owner, knowledgepostgres.SecurityEventInput{TeamID: f.team, OwnerProfileID: f.owners[0], FragmentID: approved, IngestID: submitted.IngestID, SecurityEventDraft: knowledgepostgres.SecurityEventDraft{EventKind: "deterministic_scan", Decision: "quarantine", Reason: "historical visibility control"}})
+	require.NoError(t, err)
+	for _, query := range []string{"approved", "rejected"} {
+		result, err := f.search.RecallEvidence(reader, probe(query, nil, &before))
+		require.NoError(t, err)
+		require.Empty(t, result.EvidenceConflicts)
+		if query == "approved" {
+			require.Empty(t, result.Results)
+		}
+	}
 }

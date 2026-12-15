@@ -271,3 +271,46 @@ func (s *spaceRecallStub) HydrateEvidence(_ context.Context, input recallcontrac
 func (s *spaceRecallStub) LoadRecallConflicts(context.Context, recallcontract.RecallEvidenceInput, []recallcontract.RecallEvidenceHit) (*recallcontract.RecallConflicts, error) {
 	return &recallcontract.RecallConflicts{}, nil
 }
+
+func TestFuseRecallResultsLabeledTargets(t *testing.T) {
+	for _, target := range []string{"private", "team_shared", "both"} {
+		t.Run(target, func(t *testing.T) {
+			var branches []*RecallResult
+			for _, kind := range []string{"team_shared", "private"} {
+				context := "The archive holds a diary."
+				if target == kind || target == "both" {
+					context = "The archive opens in April."
+				}
+				branches = append(branches, &RecallResult{Results: []RecallResultItem{{EvidenceID: kind, SpaceKind: kind, Rank: 1, Context: context}}})
+			}
+			for limit := 1; limit <= 2; limit++ {
+				fused := fuseRecallResults(branches, limit)
+				require.Len(t, fused.Results, limit)
+				require.Equal(t, "private", fused.Results[0].EvidenceID)
+				if limit == 2 {
+					require.Equal(t, "team_shared", fused.Results[1].EvidenceID)
+				}
+				rank := 0
+				for _, hit := range fused.Results {
+					if hit.Context == "The archive opens in April." {
+						rank = hit.Rank
+						break
+					}
+				}
+				expected := 1
+				if target == "team_shared" {
+					expected = 0
+					if limit == 2 {
+						expected = 2
+					}
+				}
+				require.Equal(t, expected, rank)
+				t.Logf("target=%s limit=%d rank=%d", target, limit, rank)
+				for _, branch := range branches {
+					require.Equal(t, branch.Results, fuseRecallResults([]*RecallResult{branch, {}}, limit).Results)
+				}
+				require.Empty(t, fuseRecallResults(nil, limit).Results)
+			}
+		})
+	}
+}

@@ -686,3 +686,79 @@ func TestActualConsoleCaptureChunkBoundary(t *testing.T) {
 	require.NotContains(t, logs.String(), "fragment-start")
 	require.NotContains(t, logs.String(), "payload_chunk")
 }
+
+type replayCaptureFixture struct {
+	initial    json.RawMessage
+	initialErr error
+	finished   bool
+}
+
+func (r *replayCaptureFixture) Initial(raw json.RawMessage) error {
+	if r.initialErr != nil {
+		return r.initialErr
+	}
+	r.initial = raw
+	return nil
+}
+func (r *replayCaptureFixture) Finish(_ context.Context, _ Scope, _ map[string]CanonicalEvidence, _ Report, emit func(string, any) error) error {
+	r.finished = true
+	return emit("retrieval_replay_comparison", map[string]bool{"verified": true})
+}
+func TestQueuedCaptureReplayAfterDrain(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		var logs bytes.Buffer
+		var sink io.Writer = &logs
+		if fail {
+			sink = failedCaptureWriter{}
+		}
+		c := newRunnerCaptureFixture(sink, "fixed")
+		index := &replayCaptureFixture{}
+		c.Replay = index
+		c.BeginCapture(func() {})
+		payload := map[string]string{"question_id": "first"}
+		require.NoError(t, c.Emit("initial_recall", payload))
+		payload["question_id"] = "mutated"
+		require.JSONEq(t, `{"question_id":"first"}`, string(index.initial))
+		require.False(t, index.finished)
+		err := c.DrainCapture(t.Context(), Scope{}, nil, Report{}, true)
+		if fail {
+			require.Error(t, err)
+			require.False(t, index.finished)
+			require.Equal(t, "console_write_failed", c.FirstFailure().Reason)
+			continue
+		}
+		require.NoError(t, err)
+		require.True(t, index.finished)
+		require.Equal(t, "retrieval_replay_comparison", capturedEvents(t, logs.Bytes())[1].Kind)
+	}
+}
+
+func TestCaptureReplayFilteringAndProtection(t *testing.T) {
+	var logs bytes.Buffer
+	c := newRunnerCaptureFixture(&logs, "l-fixed-1")
+	event := map[string]string{"question_id": "q1", "credential": runnerCaptureCanary, "stage": "order"}
+	require.NoError(t, c.Emit("retrieval_replay_comparison", event))
+	require.NotContains(t, logs.String(), runnerCaptureCanary)
+	require.Contains(t, logs.String(), `"stage":"order"`)
+	logs.Reset()
+	info := observability.NewConsoleWithProtector(slog.LevelInfo, c.Protector, &logs)
+	limited := &Capture{Logger: info.ContextSlog(), Protector: c.Protector}
+	require.Error(t, limited.Emit("retrieval_replay_comparison", event))
+	require.Equal(t, "debug_capture_disabled", limited.FirstFailure().Reason)
+	require.Empty(t, logs.String())
+}
+
+func TestQueuedCaptureInterruptedReplay(t *testing.T) {
+	var logs bytes.Buffer
+	c := newRunnerCaptureFixture(&logs, "l-fixed-1")
+	replay := &replayCaptureFixture{}
+	c.Replay = replay
+	c.BeginCapture(func() {})
+	first := CaptureFailure{Kind: "initial_recall", Reason: "interrupted"}
+	c.recordFailure(first)
+	require.NoError(t, c.DrainCapture(t.Context(), Scope{}, nil, Report{Identity: Reproducibility{Pass: "l-fixed-1"}}, false))
+	require.False(t, replay.finished)
+	require.Equal(t, first, *c.FirstFailure())
+	require.Contains(t, logs.String(), "incomplete_capture_no_comparison")
+	require.Contains(t, logs.String(), `"level":"ERROR"`)
+}

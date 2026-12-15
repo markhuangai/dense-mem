@@ -130,6 +130,7 @@ if (scenario === "credential_memory_binding") {
   await verifyEvidenceInventory(sharedSubmission);
   await verifyRecallMetadata(sharedWrite.apiKey, privateWrite.apiKey, privateRead.apiKey);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
+  await verifySpaceTies();
 } else if (scenario === "memory_space_isolation") {
   const needle = "Caldera Marigold";
   const put = async (text, key, space) => {
@@ -314,24 +315,29 @@ async function verifyEvidenceInventory(sharedSubmission) {
   console.log(JSON.stringify({ scenario, evidence_inventory_catalog: true, evidence_inventory_three_pages: true, evidence_inventory_unicode_trace: true, evidence_inventory_actor_isolation: true, evidence_inventory_fresh_authorization: true }));
 }
 
-async function observedRecall(key, query, secrets) {
+async function observedRecall(key, query, secrets, options) {
   const since = new Date().toISOString();
-  const call = await progressCall({ apiKey: key, name: "recall_memory", args: { query, limit: 10 }, token: '"scoped-recall"' });
+  const call = await progressCall({ apiKey: key, name: "recall_memory", args: { query, limit: 10, ...options }, token: '"scoped-recall"' });
   for (const stage of ["Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Reading Evidence conflicts", "Preparing result"]) {
     assert(call.progress.some(frame => frame.params.message.startsWith(stage)), "missing Recall progress " + stage);
   }
   assert(!call.terminal.error && !call.terminal.result.isError, "progress Recall failed");
   const receipt = call.terminal.result.structuredContent;
-  const logs = spawnSync("docker", [
-    "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
-    "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
-  ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-  assert(logs.status === 0, "Recall console log capture failed");
-  for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
-  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
-  assert(records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id), "missing correlated selection");
-  assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
-  return { receipt, records };
+  // Compose can expose the server's final DEBUG records after the MCP response arrives.
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 250));
+    const logs = spawnSync("docker", [
+      "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+      "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
+    ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    assert(logs.status === 0, "Recall console log capture failed");
+    for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
+    const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
+    if (!records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id)) continue;
+    if (!options) assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
+    return { receipt, records };
+  }
+  throw new Error("missing correlated selection after 10 Compose log reads");
 }
 
 async function verifyExpandedRecallLogs(sharedKey, privateKey) {
@@ -505,4 +511,41 @@ function rememberInput(content, subject, predicate, object, targetSpace = "team_
     evidence: [{ content, source_type: "document", source: "memory-space-e2e", source_group: "memory-space-e2e" }],
 
   };
+}
+
+async function verifySpaceTies() {
+  const outsider = await createCredential((await createTeam("E2E tie outsider")).id, "outsider", { scopes: ["read"] });
+  const owner = privateWrite.apiKey;
+  const peer = sharedRead.apiKey;
+  const query = "When does the Solstice archive open?";
+  for (const target of ["team_shared", "private", "both"]) {
+    const metadata_filter = { tie: target + Date.now() };
+    const ids = [];
+    for (const space of ["private", "team_shared"]) {
+      const relevant = target === "both" || target === space;
+      const text = relevant ? "opens in April" : "has a guest book";
+      const input = rememberInput(`The Solstice archive ${text} according to the ${space} register ${metadata_filter.tie}.`, "", "", "", space);
+      Object.assign(input.evidence[0], { metadata: metadata_filter, force_insert: true });
+      ids.push((await mcpSuccess("remember", input, owner)).evidence[0].evidence_id);
+    }
+    for (const limit of [1, 2]) {
+      const options = { limit, metadata_filter };
+      const { receipt, records } = await observedRecall(owner, query, [peer, outsider.apiKey], options);
+      const actual = receipt.results.map(item => item.evidence_id);
+      assert(JSON.stringify(actual) === JSON.stringify(ids.slice(0, limit)), "unexpected cross-space tie order");
+      assert(records.filter(row => row.msg === "recall_ranking" && row.returned === 1).length === 2, "expected two singleton branches");
+      assert(!records.some(row => row.msg === "decision.reranking.selected"), "unexpected reranking");
+      const chunks = records.filter(row => row.msg === "recall_ranked_candidates");
+      const spaces = new Set(chunks.map(row => row.space_id));
+      assert(spaces.size === 2 && !spaces.has(undefined), "missing branch identity");
+      const selected = [...spaces].flatMap(space => reconstructDiagnosticBody(chunks.filter(row => row.space_id === space)).selected);
+      assert(ids.every(id => selected.includes(id)), "both candidates must reach fusion");
+      const rank = actual.indexOf(ids[target === "team_shared" ? 1 : 0]) + 1;
+      console.log(JSON.stringify({ target, limit, rank, decisions: false, shortlist: [1, 1] }));
+      for (const [key, expected, extra] of [[peer, [ids[1]], {}], [outsider.apiKey, [], {}], [owner, [ids[0]], { known_evidence_ids: [ids[1]] }]]) {
+        const result = await mcpSuccess("recall_memory", { query, ...options, ...extra }, key);
+        assert(JSON.stringify(result.results.map(hit => hit.evidence_id)) === JSON.stringify(expected), "single-space or empty control failed");
+      }
+    }
+  }
 }

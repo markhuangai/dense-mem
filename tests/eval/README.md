@@ -416,3 +416,56 @@ timings across cutoff outcomes, protected failure capture and owned cleanup.
 The registered PostgreSQL regressions cover seed identity, native state,
 migrations and sustained Remember intake. Record the tested source and image,
 seed pins and run receipts with any measured result.
+
+### Comparing reader inputs
+
+Use the pinned dataset question roster and both answer policies. Match each
+row in `scores.json` by question ID, condition and policy. Check these fields
+separately with `evalharness.CompareReaderInputs`.
+
+| Field | Scope |
+| --- | --- |
+| `initial_sha256` | Ordered canonical source, Evidence ID and context |
+| `reader_input_version`, `reader_input_sha256` | Projection and exact UTF-8 bytes of the first user message for that policy |
+| `identity.prompt_sha256` | System instruction shared by the run |
+
+The `memory-calls-v1` projection omits call elapsed time, result correlation
+ID, Recall ID and suggested-action Recall event IDs on every turn. Arguments,
+order, errors, guidance, quotes, topics, conflicts, remaining call allowance
+and nested metadata survive. A clock change leaves the reader hash stable.
+An opposing quote can change it even when retrieval matches. Raw calls stay
+in protected capture for scoring and recovery.
+
+Inspect every missing, extra, duplicate, unverifiable and differing row.
+Legacy scores and failed initial calls without identities cannot prove parity.
+Only the previous-prompt control permits the known pair of different system
+instructions. Equal first messages cannot establish equal later turns,
+answers or live accuracy. Compare the combined host in the later campaign.
+
+Join protected DEBUG `initial_recall` by run and question to
+`reader_input_identity`, then match policy, condition, operation, turn and
+attempt to `answer_request` and `answer_wire_request`. Reassemble chunks in
+sequence and verify their count and SHA-256 before inspecting content. Hash
+the decoded first user content, excluding outer JSON quoting. Protection may
+replace credentials, so only verify exact bytes on an unmodified fixture.
+
+### Fixed retrieval replay diagnostics
+
+For #1063, keep every fixed pass and the aggregate result. In the protected
+hosted job log (`gh run view "$run" --job "$job" --log`), group
+`retrieval_replay_comparison` by dataset, pass and question. Check both
+overlap runs against L fixed-1 and other second runs against their own
+fixed-1. Reconstruct any split event by run and sequence, validating chunk
+indices, count and SHA-256. Follow its correlation ID and space to the
+`retrieval_replay_candidates` packet. The initial score digest trims outer
+whitespace as the scorer does. Delivered context digests retain exact bytes.
+Strict counts are unordered at request level only.
+
+Inspect the first differing stage and rank, membership versus permutation,
+context length and digest, then compare source recall and coverage. Private
+references contain digests, so no character offset is available across runs.
+An upstream-only difference leaves final parity intact. A changed final
+packet emits `retrieval_replay_divergence` and fails the aggregate after
+collection. Missing joins or frozen-vector mismatches invalidate comparison.
+The earlier historical drift remains unexplained. Timing alone cannot
+attribute it to an index or a scheduling decision.

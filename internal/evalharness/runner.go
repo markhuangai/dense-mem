@@ -50,7 +50,8 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	work, stop := context.WithDeadline(ctx, manifest.ModelDeadline)
 	defer stop()
 	var scoringStarted time.Time
-	client.Capture.startQueue(stop)
+	client.Capture.BeginCapture(stop)
+	var canonical map[string]CanonicalEvidence
 	client.Capture.setPhase(stage)
 	advance := func(next, key string) {
 		report.Timings[timing] = elapsedMS(phaseStarted)
@@ -115,7 +116,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.CaptureComplete = logsComplete
 		}
 		flushStarted := time.Now()
-		if err := client.Capture.finishQueue(preserve); err != nil {
+		if err := client.Capture.DrainCapture(preserve, native.Scope, canonical, report, runErr == nil && report.CaptureComplete); err != nil {
 			runErr = errors.Join(runErr, err)
 			report.CaptureComplete = false
 			report.Failure = "log capture incomplete"

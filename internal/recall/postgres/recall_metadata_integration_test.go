@@ -113,6 +113,28 @@ func TestRecallMetadataSameOccurrenceAndHistoricalAlias(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, retained.Results, 1)
 	require.Equal(t, peer.ID, retained.Results[0].EvidenceID)
+	t.Run("alias-and-retraction", func(t *testing.T) {
+		contract, err := f.search.GetActiveSearchContract(ctx)
+		require.NoError(t, err)
+		for _, at := range []*time.Time{&beforeAlias, nil} {
+			for _, metadata := range []map[string]string{nil, {"right": "yes"}} {
+				probe := input
+				probe.KnownAt = at
+				probe.MetadataFilter = metadata
+				probe.QueryEmbedding = []float32{1, 0, 0}
+				batch, err := f.search.recall.ReadEvidenceCandidates(ctx, probe, contract, 10)
+				require.NoError(t, err)
+				rows, err := f.search.recall.HydrateEvidence(ctx, probe, contract, []string{root.ID, peer.ID})
+				require.NoError(t, err)
+				if at == nil {
+					require.NotContains(t, rows, peer.ID)
+				} else {
+					require.Contains(t, rows, peer.ID)
+				}
+				t.Logf("historical=%t filtered=%t lexical=%d vector=%d hydrated=%d", at != nil, metadata != nil, len(batch.TextHits), len(batch.VectorHits), len(rows))
+			}
+		}
+	})
 }
 
 func TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit(t *testing.T) {
@@ -257,6 +279,7 @@ func TestRecallMetadataKeepsAuthorizedConflictContext(t *testing.T) {
 	require.Equal(t, submitted.Evidence[0].FragmentID, result.Results[0].EvidenceID)
 	require.Len(t, result.EvidenceConflicts, 1)
 	require.Len(t, result.EvidenceConflicts[0].Positions, 2)
+	t.Run("conflicting-time-inputs", func(t *testing.T) { measureConflictTimes(t, f, submitted, result.EvidenceConflicts[0]) })
 }
 
 func TestRecallMetadataEquivalenceAndKnownEvidence(t *testing.T) {

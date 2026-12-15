@@ -3,6 +3,7 @@ package evalharness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
@@ -128,4 +129,40 @@ func TestRetrievalPhaseNoCompletedTiming(t *testing.T) {
 	require.Nil(t, recovered.SearchSummary.P50)
 	require.Nil(t, recovered.SearchSummary.P95)
 	require.Nil(t, recovered.SearchSummary.P99)
+}
+
+func TestRetrievalPhaseReplayFailurePreservesScores(t *testing.T) {
+	q, _, bySource, mapping, canonical := scoringFixture()
+	next := q
+	next.ID = "second"
+	questions := []Question{q, next}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusBadRequest)
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	capture := captureFixture(&logs)
+	capture.Replay = &replayCaptureFixture{initialErr: errors.New("invalid_initial_recall")}
+	capture.BeginCapture(func() {})
+	client := &HTTPClient{BaseURL: server.URL, APIKey: "synthetic", Client: server.Client(), Capture: capture}
+	var corpus []CorpusItem
+	for _, item := range bySource {
+		corpus = append(corpus, item)
+	}
+	m := Manifest{Phase: "retrieval", Condition: "off", Pass: "l-fixed-1", OutputDir: filepath.Join(t.TempDir(), "public")}
+	require.NoError(t, os.Mkdir(m.OutputDir, 0700))
+	report := NewReport(m, len(corpus), len(questions))
+	report.ImportedRows = len(corpus)
+	report.Identity.CanonicalHash = strings.Repeat("a", 64)
+	checkpoint, err := newScoreCheckpoint(m.OutputDir, report)
+	require.NoError(t, err)
+	scores, err := runCondition(t.Context(), m, corpus, questions, mapping, canonical, client, nil, checkpoint)
+	require.NoError(t, err)
+	require.Len(t, scores, 2)
+	require.ErrorContains(t, capture.DrainCapture(t.Context(), Scope{}, canonical, report, true), "incomplete replay capture")
+	recovered, saved, err := RecoverScores(m, len(corpus), questions)
+	require.NoError(t, err)
+	require.True(t, saved)
+	require.Equal(t, 2, recovered.SearchSummary.Failed)
+	require.Zero(t, recovered.SearchSummary.Missing)
 }

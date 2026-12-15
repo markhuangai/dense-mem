@@ -191,6 +191,7 @@ type RecallConflictPosition struct {
 }
 
 type RecallConflictSummary struct {
+	OmittedEvidenceIDs  []string                 `json:"-"`
 	ConflictID          string                   `json:"conflict_id"`
 	Version             int                      `json:"version"`
 	Kind                string                   `json:"kind"`
