@@ -688,12 +688,19 @@ func TestActualConsoleCaptureChunkBoundary(t *testing.T) {
 }
 
 type replayCaptureFixture struct {
-	initial  json.RawMessage
-	finished bool
+	initial    json.RawMessage
+	initialErr error
+	finished   bool
 }
 
-func (r *replayCaptureFixture) Initial(raw json.RawMessage) error { r.initial = raw; return nil }
-func (r *replayCaptureFixture) Finish(_ Scope, _ map[string]CanonicalEvidence, _ Report, emit func(string, any) error) error {
+func (r *replayCaptureFixture) Initial(raw json.RawMessage) error {
+	if r.initialErr != nil {
+		return r.initialErr
+	}
+	r.initial = raw
+	return nil
+}
+func (r *replayCaptureFixture) Finish(_ context.Context, _ Scope, _ map[string]CanonicalEvidence, _ Report, emit func(string, any) error) error {
 	r.finished = true
 	return emit("retrieval_replay_comparison", map[string]bool{"verified": true})
 }

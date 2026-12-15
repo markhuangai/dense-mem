@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -213,7 +214,7 @@ func (r *retrievalReplay) row(scope evalharness.Scope, canonical map[string]eval
 		if source == "" {
 			return replayRow{}, errors.New("unknown_source")
 		}
-		ordered = append(ordered, []string{source, hit.ID, hit.Context})
+		ordered = append(ordered, []string{source, hit.ID, strings.TrimSpace(hit.Context)})
 		row.Delivered = append(row.Delivered, replayItem{source, hit.ID, hashBytes([]byte(hit.Context)), len(hit.Context)})
 		for _, id := range append([]string{hit.ID}, hit.Equivalents...) {
 			if !slices.Contains(selected, id) {
@@ -234,13 +235,16 @@ type replayReference struct {
 	Digest   string
 }
 
-func publishReplay(path string, ref replayReference) (err error) {
+func publishReplay(ctx context.Context, path string, ref replayReference) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), ".replay-*")
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.Remove(f.Name())) }()
 	if err = errors.Join(json.NewEncoder(f).Encode(ref), f.Close()); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Link(f.Name(), path)
@@ -253,7 +257,7 @@ func replayHash(value any) (string, error) {
 	return hashBytes(b), nil
 }
 
-func (r *retrievalReplay) Finish(scope evalharness.Scope, canonical map[string]evalharness.CanonicalEvidence, report evalharness.Report, emit func(string, any) error) error {
+func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, canonical map[string]evalharness.CanonicalEvidence, report evalharness.Report, emit func(string, any) error) error {
 	m := r.manifest
 	n := len(r.expected)
 	if n == 0 || len(r.initial) != n || len(r.requests) != n || len(report.Scores) != n || r.successful != n || report.Identity.Pass != m.Pass || report.Identity.RunID != m.RunID || report.Identity.CanonicalHash == "" {
@@ -272,6 +276,9 @@ func (r *retrievalReplay) Finish(scope evalharness.Scope, canonical map[string]e
 	}
 	rows := map[string]replayRow{}
 	for _, score := range report.Scores {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, ok := rows[score.QuestionID]; ok || !r.expected[score.QuestionID] || !score.Completed || score.Policy != "retrieval" || score.Condition != "off" {
 			return errors.New("invalid_replay_score")
 		}
@@ -303,6 +310,14 @@ func (r *retrievalReplay) Finish(scope evalharness.Scope, canonical map[string]e
 			return errors.New("missing_reference_question")
 		}
 		after := rows[qid]
+		for _, space := range slices.Sorted(maps.Keys(after.Spaces)) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := emit("retrieval_replay_candidates", map[string]any{"pass": m.Pass, "question_id": qid, "correlation_id": after.Correlation, "space_id": space, "packet": after.Spaces[space]}); err != nil {
+				return err
+			}
+		}
 		diff := compareReplay(before, after)
 		changed := before.Initial != after.Initial || before.Metrics != after.Metrics
 		if changed {
@@ -318,16 +333,22 @@ func (r *retrievalReplay) Finish(scope evalharness.Scope, canonical map[string]e
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if prior == m.Pass {
 		ref.Digest, err = replayHash(rows)
 		if err != nil {
 			return err
 		}
-		if err := publishReplay(path, ref); err != nil {
+		if err := publishReplay(ctx, path, ref); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return errors.New("reference_publication_failed")
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 type replayDifference struct {

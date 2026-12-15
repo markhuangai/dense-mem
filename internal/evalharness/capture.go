@@ -26,7 +26,7 @@ const captureInlineLimit = observability.MaxOperationMetadataBytes / 2
 
 type RetrievalReplay interface {
 	Initial(json.RawMessage) error
-	Finish(Scope, map[string]CanonicalEvidence, Report, func(string, any) error) error
+	Finish(context.Context, Scope, map[string]CanonicalEvidence, Report, func(string, any) error) error
 }
 
 type Capture struct {
@@ -213,10 +213,8 @@ func (c *Capture) emitRecord(ctx context.Context, kind string, payload any, term
 			err = c.queue.enqueue(c.queue.preservation(ctx), event)
 		}
 		if err == nil && c.Replay != nil && kind == "initial_recall" {
-			if err = c.Replay.Initial(data); err != nil {
+			if err := c.Replay.Initial(data); err != nil {
 				c.recordFailure(CaptureFailure{Phase: phase, Kind: "retrieval_replay", Reason: "invalid_initial_join"})
-				c.lost.Store(true)
-				return err
 			}
 		}
 		if err != nil {
@@ -399,11 +397,20 @@ func (c *Capture) DrainCapture(ctx context.Context, scope Scope, canonical map[s
 	if c.Replay == nil {
 		return nil
 	}
-	emit := func(kind string, value any) error { return c.emit(ctx, c.currentPhase(), kind, value) }
-	if !complete || c.FirstFailure() != nil {
-		return emit("retrieval_replay_divergence", map[string]string{"pass": report.Identity.Pass, "reason": "incomplete_capture_no_comparison"})
+	emit := func(kind string, value any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return c.emit(ctx, c.currentPhase(), kind, value)
 	}
-	if err := c.Replay.Finish(scope, canonical, report, emit); err != nil {
+	if !complete || c.FirstFailure() != nil {
+		err := emit("retrieval_replay_divergence", map[string]string{"pass": report.Identity.Pass, "reason": "incomplete_capture_no_comparison"})
+		if complete {
+			return errors.Join(errors.New("incomplete replay capture"), err)
+		}
+		return err
+	}
+	if err := c.Replay.Finish(ctx, scope, canonical, report, emit); err != nil {
 		c.recordFailure(CaptureFailure{Phase: c.currentPhase(), Kind: "retrieval_replay", Reason: "comparison_unavailable"})
 		return errors.Join(err, emit("retrieval_replay_divergence", map[string]string{"pass": report.Identity.Pass, "reason": err.Error()}))
 	}

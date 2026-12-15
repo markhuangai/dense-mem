@@ -19,6 +19,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type cancelReplayWriter struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelReplayWriter) Write(b []byte) (int, error) {
+	if w.cancel != nil && bytes.Contains(b, []byte(`"kind":"retrieval_replay_comparison"`)) && bytes.Contains(b, []byte(`"question_id":"q6"`)) {
+		w.cancel()
+	}
+	return w.Buffer.Write(b)
+}
+
 func TestRetrievalReplayFixedPair(t *testing.T) {
 	root := t.TempDir()
 	scope := h.Scope{TeamID: uuid.NewString(), OwnerID: uuid.NewString(), CredentialID: uuid.NewString(), SpaceID: uuid.NewString(), Generation: 1}
@@ -44,7 +56,13 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 	run := func(pass, variant string) (string, error) {
 		m := manifest(pass)
 		replay := newRetrievalReplay(m, questions)
-		var raw, out bytes.Buffer
+		var raw bytes.Buffer
+		var out cancelReplayWriter
+		preserve, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if variant == "deadline" {
+			out.cancel = cancel
+		}
 		protector := observability.NewCredentialProtector("secret-replay-canary")
 		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
 		c := h.NewConsoleCapture(&out, logger.ContextSlog(), protector, m.RunID)
@@ -58,7 +76,7 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 		var selections []func()
 		for i, q := range questions {
 			ids := []string{"a", "b", "c"}
-			text := "passage"
+			text := "passage\n"
 			if variant == "drift" {
 				switch i {
 				case 0:
@@ -77,10 +95,16 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 					content = text
 				}
 				rows = append(rows, map[string]any{"evidence_id": id, "context": content})
-				ordered = append(ordered, []string{"source", id, content})
+				ordered = append(ordered, []string{"source", id, strings.TrimSpace(content)})
 			}
 			recall := uuid.NewString()
 			call := h.MemoryCall{Tool: "recall_memory", Result: map[string]any{"recall_id": recall, "results": rows}, ElapsedMS: float64(i)}
+			if variant == "failed" && i == 0 {
+				call.Error = "recall unavailable"
+				call.Result = nil
+				require.NoError(t, c.Emit("initial_recall", map[string]any{"question_id": q.ID, "condition": "off", "call": call}))
+				continue
+			}
 			if strings.HasSuffix(pass, "2") {
 				call.ElapsedMS += 42
 			}
@@ -159,10 +183,15 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 		if variant == "interrupted" {
 			c.RecordRuntimeLogFailure(h.CaptureFailure{Kind: "original", Reason: "interrupted"})
 		}
-		drain := c.DrainCapture(ctx, scope, canonical, report, err == nil && variant != "interrupted")
+		drain := c.DrainCapture(preserve, scope, canonical, report, err == nil && variant != "interrupted")
 		if variant == "interrupted" {
 			require.Equal(t, "original", c.FirstFailure().Kind)
 			require.Contains(t, out.String(), "incomplete_capture_no_comparison")
+		}
+		if variant == "failed" {
+			require.Equal(t, "invalid_initial_join", c.FirstFailure().Reason)
+			require.Equal(t, 7, strings.Count(out.String(), `"kind":"initial_recall"`))
+			require.NotContains(t, out.String(), "retrieval_replay_comparison")
 		}
 		if variant == "no-reference" {
 			require.Equal(t, "retrieval_replay", c.FirstFailure().Kind)
@@ -173,6 +202,12 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 		}
 		return out.String(), drain
 	}
+	_, failed := run("l-fixed-1", "failed")
+	require.ErrorContains(t, failed, "incomplete replay capture")
+	expired, err := run("l-fixed-1", "deadline")
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 7, strings.Count(expired, `"kind":"retrieval_replay_comparison"`))
+	require.NoFileExists(t, filepath.Join(filepath.Dir(base.OutputDir), "replay-l-fixed-1.json"))
 	_, interrupted := run("l-fixed-1", "interrupted")
 	require.NoError(t, interrupted)
 	require.NoFileExists(t, filepath.Join(filepath.Dir(base.OutputDir), "replay-l-fixed-1.json"))
@@ -183,6 +218,10 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 7, strings.Count(out, `"kind":"retrieval_replay_comparison"`))
 		require.NotContains(t, out, "retrieval_replay_divergence")
+		require.Equal(t, 14, strings.Count(out, `"kind":"retrieval_replay_candidates"`))
+		require.Contains(t, out, `"space_id":"`+private+`"`)
+
+		require.NotContains(t, out, "secret-replay-canary")
 		if strings.HasPrefix(pass, "overlap") {
 			require.Contains(t, out, "l-fixed-1")
 		}
@@ -200,18 +239,35 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 	require.Equal(t, 3, strings.Count(out, `"kind":"retrieval_replay_divergence"`))
 	require.NotContains(t, out, "secret-replay-canary")
 	seen := map[string]int{}
+	packets := map[string]map[string]replayPacket{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		var record struct {
 			Level, Kind string
 			Payload     struct {
-				Question   string           `json:"question_id"`
-				Difference replayDifference `json:"first_difference"`
-				Parity     bool
+				Question    string `json:"question_id"`
+				Correlation string `json:"correlation_id"`
+				Space       string `json:"space_id"`
+				Packet      replayPacket
+				Difference  replayDifference `json:"first_difference"`
+				Parity      bool
 			}
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &record))
 		switch record.Kind {
+		case "retrieval_replay_candidates":
+			require.Equal(t, "DEBUG", record.Level)
+			if packets[record.Payload.Correlation] == nil {
+				packets[record.Payload.Correlation] = map[string]replayPacket{}
+			}
+			packets[record.Payload.Correlation][record.Payload.Space] = record.Payload.Packet
+			continue
 		case "retrieval_replay_comparison":
+			pair := packets[record.Payload.Correlation]
+			require.Len(t, pair, 2)
+			require.Equal(t, "a", pair[private].Text[0].SourceID)
+			require.Equal(t, "b", pair[scope.SpaceID].Vector[0].SourceID)
+			require.Equal(t, []string{"a"}, pair[private].Selected)
+			require.Equal(t, []string{"a", "b", "c"}, pair[private].Order)
 			require.Equal(t, "DEBUG", record.Level)
 		case "retrieval_replay_divergence":
 			require.Equal(t, "ERROR", record.Level)
