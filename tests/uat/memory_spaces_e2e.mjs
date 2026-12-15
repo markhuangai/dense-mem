@@ -323,16 +323,21 @@ async function observedRecall(key, query, secrets, options) {
   }
   assert(!call.terminal.error && !call.terminal.result.isError, "progress Recall failed");
   const receipt = call.terminal.result.structuredContent;
-  const logs = spawnSync("docker", [
-    "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
-    "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
-  ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-  assert(logs.status === 0, "Recall console log capture failed");
-  for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
-  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
-  assert(records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id), "missing correlated selection");
-  if (!options) assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
-  return { receipt, records };
+  // Compose can expose the server's final DEBUG records after the MCP response arrives.
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 250));
+    const logs = spawnSync("docker", [
+      "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+      "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
+    ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    assert(logs.status === 0, "Recall console log capture failed");
+    for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
+    const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
+    if (!records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id)) continue;
+    if (!options) assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
+    return { receipt, records };
+  }
+  throw new Error("missing correlated selection after 10 Compose log reads");
 }
 
 async function verifyExpandedRecallLogs(sharedKey, privateKey) {
