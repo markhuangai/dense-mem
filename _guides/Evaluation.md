@@ -79,7 +79,7 @@ Flag every missing, extra or duplicate row before interpreting score changes.
 | `reader_input_version` and `reader_input_sha256` | The same projection produced the same first user message for that policy. |
 | `identity.prompt_sha256` | Both runs used the same system instruction. |
 
-The [reader at application revision `0182fc88143d`](https://github.com/markhuangai/dense-mem/blob/0182fc88143d077f990a6c3302d01b968fc5845c/internal/evalharness/host.go)
+The [reader at application revision `ef5148fe2aca`](https://github.com/markhuangai/dense-mem/blob/ef5148fe2acaa90317d1803d66b49a8f44c25ca7/internal/evalharness/host.go)
 uses `memory-calls-v1`. A slower Recall or a new request ID leaves the reader
 hash unchanged. Changing a conflict quote can change the reader hash even
 when the retrieval hash matches. Check every mismatch. A missing version or
@@ -89,7 +89,7 @@ For a prompt-only control, allow just the declared change between the previous
 and current system instructions. Keep both row hashes and the reader version
 matched. For other host comparisons, require the same instruction hash too.
 Matching first messages leave later calls, answers and live accuracy open.
-The [comparison code](https://github.com/markhuangai/dense-mem/blob/0182fc88143d077f990a6c3302d01b968fc5845c/internal/evalharness/report.go)
+The [comparison code](https://github.com/markhuangai/dense-mem/blob/ef5148fe2acaa90317d1803d66b49a8f44c25ca7/internal/evalharness/report.go)
 describes this source revision. Check release and deployment status separately.
 
 ## Validate And Smoke-Test
