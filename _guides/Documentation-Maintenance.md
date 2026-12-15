@@ -33,7 +33,7 @@ Source implementation does not establish the state of a deployed image or databa
 | --- | --- |
 | Root READMEs on main | Short overview, working quickstart and navigation. |
 | Directory READMEs on main | File-specific instructions for examples, scripts, packages, and test fixtures. |
-| gh-pages branch | Canonical source for guides, interactive steps, and examples. |
+| `docs-source` branch | Canonical source for guides, interactive steps, and examples. |
 | markhuang.ai | Published documentation compiled from the structured source. |
 
 Follow the [repository documentation delivery policy](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#publish-documentation) for companion PRs and separate worktrees.
@@ -43,7 +43,7 @@ Follow the [repository documentation delivery policy](https://github.com/markhua
 ```mermaid
 flowchart LR
   Change[Guide change] --> Check[Check source and contracts]
-  Check --> Merge[Merge to gh-pages]
+  Check --> Merge[Merge to docs-source]
   Merge --> Sync[Content sync pulls the merged commit]
   Sync --> Verify[Verify the public routes]
 ```

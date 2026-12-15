@@ -21,12 +21,12 @@ frames:
   - id: publish
     title: "Check the published page"
     behavior: "After merge, the contributor opens the published example and its bookmark."
-    mechanics: "The content service syncs gh-pages. Check the merged commit in the sync receipt and load the affected public links."
+    mechanics: "The content service syncs docs-source. Check the merged commit in the sync receipt and load the affected public links."
     story:
       - ["change", "Documentation source", "Merged revision", ""]
       - ["check", "Published site", "Open the rendered lesson", "result"]
     flow:
-      - ["change", "gh-pages commit", "Sync the source", ""]
+      - ["change", "docs-source commit", "Sync the source", ""]
       - ["check", "Public URL", "Verify the same revision and deep links", "result"]
     fields: ["pages-revision"]
 ---
