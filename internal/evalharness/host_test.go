@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -396,4 +397,164 @@ func TestAnswer524MultiTurn(t *testing.T) {
 	}
 	require.EqualValues(t, 1, recalls.Load())
 	require.GreaterOrEqual(t, result.ElapsedMS, 10000.0)
+}
+
+func TestReaderInputProjection(t *testing.T) {
+	q, o, _, _, _ := scoringFixture()
+	call := o.Initial
+	call.ElapsedMS = 123
+	call.Arguments = map[string]any{"query": q.Query, "limit": 10}
+	call.Result["recall_id"] = "rec-random"
+	call.Result["correlation_id"] = "operational"
+	call.Result["suggested_actions"] = []any{map[string]any{"recall_event_id": "feedback", "guidance": "retain"}}
+	call.Result["conflicts"] = []any{map[string]any{"quote": "original", "correlation_id": "semantic"}}
+	original, err := json.Marshal(call)
+	require.NoError(t, err)
+	run := func(policy string, call MemoryCall) string {
+		var logs bytes.Buffer
+		capture := captureFixture(&logs)
+		require.NoError(t, capture.Emit("initial_recall", map[string]any{"call": call, "question_id": q.ID}))
+		var wire string
+		transport := scriptedAnswer(func(_ context.Context, r modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+			wire = r.Messages[1].Content
+			data, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+			return modelprovider.StructuredResult{Content: string(data)}, err
+		})
+		got := RunHost(t.Context(), &HTTPClient{Capture: capture}, transport, Manifest{Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: q.ID, Query: q.Query}, call, policy, "off")
+		require.Empty(t, got.Error)
+		require.Equal(t, readerVersion, got.ReaderVersion)
+		require.Equal(t, bytesHash([]byte(wire)), got.ReaderDigest)
+		previous, err := json.Marshal(map[string]any{"memory_calls": got.Calls, "question": q.Query, "policy": policy, "remaining_memory_calls": 7})
+		require.NoError(t, err)
+		var old map[string]any
+		require.NoError(t, json.Unmarshal(previous, &old))
+		raw := old["memory_calls"].([]any)[0].(map[string]any)
+		delete(raw, "elapsed_ms")
+		result := raw["result"].(map[string]any)
+		delete(result, "correlation_id")
+		delete(result, "recall_id")
+		delete(result["suggested_actions"].([]any)[0].(map[string]any), "recall_event_id")
+		expected, err := json.Marshal(old)
+		require.NoError(t, err)
+		require.JSONEq(t, string(expected), wire)
+		events := capturedEvents(t, logs.Bytes())
+		require.Equal(t, "initial_recall", events[0].Kind)
+		require.Contains(t, string(events[0].Payload), "elapsed_ms")
+		require.Equal(t, "reader_input_identity", events[1].Kind)
+		require.Contains(t, string(events[1].Payload), got.ReaderDigest)
+		require.Equal(t, "answer_request", events[2].Kind)
+		return wire
+	}
+	first := run("single", call)
+	after, err := json.Marshal(call)
+	require.NoError(t, err)
+	require.Equal(t, original, after)
+	call.ElapsedMS++
+	call.Result["recall_id"] = "another"
+	call.Result["correlation_id"] = "different"
+	call.Result["suggested_actions"] = []any{map[string]any{"guidance": "retain", "recall_event_id": "changed"}}
+	call.Arguments = map[string]any{"limit": 10, "query": q.Query}
+	require.Equal(t, first, run("single", call))
+	require.NotEqual(t, first, run("multi_turn", call))
+	call.Result["conflicts"].([]any)[0].(map[string]any)["quote"] = "changed"
+	second := run("single", call)
+	require.NotEqual(t, first, second)
+	rows := call.Result["results"].([]any)
+	rows[0], rows[1] = rows[1], rows[0]
+	require.NotEqual(t, second, run("single", call))
+	multi, err := readerMessage(q.Query, "multi_turn", []MemoryCall{call, {Tool: "trace_memory", Error: "unavailable", ElapsedMS: 8}})
+	require.NoError(t, err)
+	require.Contains(t, string(multi), `"remaining_memory_calls":6`)
+	require.Contains(t, string(multi), "unavailable")
+	require.NotContains(t, string(multi), "elapsed_ms")
+	for _, bad := range []MemoryCall{{Error: "failed"}, {Result: map[string]any{"invalid": make(chan int)}}} {
+		failed := RunHost(t.Context(), &HTTPClient{}, nil, Manifest{}, HostQuestion{}, bad, "single", "off")
+		require.NotEmpty(t, failed.Error)
+		require.Empty(t, failed.ReaderDigest)
+		require.Empty(t, failed.ReaderVersion)
+	}
+}
+
+func TestReaderInputWireConcurrent(t *testing.T) {
+	q, o, corpus, mapping, canonical := scoringFixture()
+	o.Initial.ElapsedMS = 39
+	o.Initial.Result["recall_id"] = "generated"
+	original, err := json.Marshal(o.Initial)
+	require.NoError(t, err)
+	initial, _, err := scoreInitial(q, o, corpus, mapping, canonical)
+	require.NoError(t, err)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+runnerCaptureCanary {
+			t.Error("missing provider authentication")
+		}
+		_, _ = io.WriteString(w, completeFixtureAnswer)
+	}))
+	defer upstream.Close()
+	policies := []string{"single", "multi_turn", "single", "multi_turn"}
+	hosts := make([]HostResult, len(policies))
+	logs := make([]bytes.Buffer, len(policies))
+	var wg sync.WaitGroup
+	for i, policy := range policies {
+		wg.Go(func() {
+			run := fmt.Sprintf("wire-%d", i)
+			c := newRunnerCaptureFixture(&logs[i], run)
+			if err := c.Emit("initial_recall", map[string]any{"question_id": q.ID, "condition": "off", "call": o.Initial}); err != nil {
+				t.Error(err)
+				return
+			}
+			transport := AnswerTransport{URL: upstream.URL, Key: runnerCaptureCanary, Client: upstream.Client(), Capture: c}
+			hosts[i] = RunHost(t.Context(), &HTTPClient{Capture: c}, transport, Manifest{RunID: run, Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: q.ID, Query: q.Query}, o.Initial, policy, "off")
+		})
+	}
+	wg.Wait()
+	for i, host := range hosts {
+		require.Empty(t, host.Error)
+		require.Equal(t, hosts[i%2].ReaderDigest, host.ReaderDigest)
+		require.NotContains(t, logs[i].String(), runnerCaptureCanary)
+		for _, line := range bytes.Split(bytes.TrimSpace(logs[i].Bytes()), []byte("\n")) {
+			var row struct {
+				Run   string `json:"run_id"`
+				Level string
+			}
+			require.NoError(t, json.Unmarshal(line, &row))
+			require.Equal(t, fmt.Sprintf("wire-%d", i), row.Run)
+			require.Equal(t, "DEBUG", row.Level)
+		}
+		records := map[string]map[string]any{}
+		for _, event := range capturedEvents(t, logs[i].Bytes()) {
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(event.Payload, &fields))
+			records[event.Kind] = fields
+		}
+		for _, kind := range []string{"initial_recall", "reader_input_identity", "answer_request"} {
+			require.Equal(t, q.ID, records[kind]["question_id"])
+			require.Equal(t, "off", records[kind]["condition"])
+		}
+		for _, kind := range []string{"reader_input_identity", "answer_request", "answer_wire_request"} {
+			require.Equal(t, "off:"+host.Policy+":"+q.ID, records[kind]["operation_id"])
+			require.Equal(t, float64(1), records[kind]["attempt"])
+			if kind != "answer_wire_request" {
+				require.Equal(t, float64(1), records[kind]["turn"])
+				require.Equal(t, host.Policy, records[kind]["policy"])
+			}
+		}
+		messages := records["answer_wire_request"]["body"].(map[string]any)["messages"].([]any)
+		identity := records["reader_input_identity"]
+		require.Equal(t, readerVersion, identity["reader_input_version"])
+		require.Equal(t, bytesHash([]byte(messages[0].(map[string]any)["content"].(string))), identity["prompt_sha256"])
+		user := messages[1].(map[string]any)["content"].(string)
+		require.Equal(t, bytesHash([]byte(user)), identity["reader_input_sha256"])
+		require.Equal(t, host.ReaderDigest, identity["reader_input_sha256"])
+		require.NotEqual(t, host.ReaderDigest, identity["prompt_sha256"])
+		require.NotEqual(t, host.ReaderDigest, initial.InitialDigest)
+		require.NotContains(t, user, "elapsed_ms")
+		require.NotContains(t, user, "generated")
+		require.Equal(t, "generated", records["initial_recall"]["call"].(map[string]any)["result"].(map[string]any)["recall_id"])
+	}
+	require.NotEqual(t, hosts[0].ReaderDigest, hosts[1].ReaderDigest)
+	hosts[0].Calls[0].Result["recall_id"] = "local"
+	require.Equal(t, "generated", hosts[1].Calls[0].Result["recall_id"])
+	after, err := json.Marshal(o.Initial)
+	require.NoError(t, err)
+	require.Equal(t, original, after)
 }

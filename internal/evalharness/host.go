@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -78,10 +80,22 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 	messages := []modelprovider.Message{{Role: "system", Content: answerInstruction(manifest)}}
 	exchange := answerExchange{slot: slot, client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
 	for {
-		body, err := json.Marshal(map[string]any{"question": question.Query, "policy": policy, "memory_calls": result.Calls, "remaining_memory_calls": 8 - len(result.Calls)})
+		body, err := readerMessage(question.Query, policy, result.Calls)
 		if err != nil {
 			result.Error = "conversation encoding failed"
 			return result
+		}
+		if len(result.Calls) == 1 {
+			result.ReaderVersion, result.ReaderDigest = readerVersion, bytesHash(body)
+			if err := client.Capture.EmitContext(ctx, "reader_input_identity", map[string]any{
+				"question_id": question.ID, "condition": condition, "policy": policy, "turn": 1, "attempt": 1,
+				"operation_id": condition + ":" + policy + ":" + question.ID, "reader_input_version": readerVersion,
+				"reader_input_sha256": result.ReaderDigest, "scope": "first_user_content",
+				"prompt_sha256": bytesHash([]byte(messages[0].Content)),
+			}); err != nil {
+				result.Error = err.Error()
+				return result
+			}
 		}
 		messages = append(messages, modelprovider.Message{Role: "user", Content: string(body)})
 		actions := []string{"answer", "recall", "topic", "trace"}
@@ -301,4 +315,36 @@ func validateInitial(call MemoryCall) error {
 		seen[id] = true
 	}
 	return nil
+}
+
+const readerVersion = "memory-calls-v1"
+
+func readerMessage(question, policy string, calls []MemoryCall) ([]byte, error) {
+	type readerCall struct {
+		Tool      string         `json:"tool"`
+		Arguments map[string]any `json:"arguments"`
+		Result    map[string]any `json:"result"`
+		Error     string         `json:"error,omitempty"`
+	}
+	projected := make([]readerCall, 0, len(calls))
+	for _, call := range calls {
+		result := maps.Clone(call.Result)
+		delete(result, "correlation_id")
+		if call.Tool == "recall_memory" {
+			delete(result, "recall_id")
+			if actions, ok := result["suggested_actions"].([]any); ok {
+				actions = slices.Clone(actions)
+				for i, value := range actions {
+					if action, ok := value.(map[string]any); ok {
+						copy := maps.Clone(action)
+						delete(copy, "recall_event_id")
+						actions[i] = copy
+					}
+				}
+				result["suggested_actions"] = actions
+			}
+		}
+		projected = append(projected, readerCall{call.Tool, call.Arguments, result, call.Error})
+	}
+	return json.Marshal(map[string]any{"question": question, "policy": policy, "memory_calls": projected, "remaining_memory_calls": 8 - len(calls)})
 }

@@ -583,7 +583,7 @@ async function finishPass(mode, env) {
   }
 }
 
-async function retrievalCampaign(mode, env, signal) {
+export async function retrievalCampaign(mode, env, signal) {
   const base = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
   const vectorFile = path.join(base.directory, "vectors.json");
   const errors = [];
@@ -610,7 +610,16 @@ async function retrievalCampaign(mode, env, signal) {
     }
     if (errors.length) throw new AggregateError(errors, "Retrieval pass or preservation failed");
   } finally {
-    if (mode === "cleanup" || mode === "run") fs.rmSync(vectorFile, { force: true });
+    if (mode === "cleanup" || mode === "run") {
+      fs.rmSync(vectorFile, { force: true });
+      if (fs.existsSync(base.directory)) {
+        for (const file of fs.readdirSync(base.directory)) {
+          if (/^(?:replay-(?:b|l|default|legacy|e|le|ler)-fixed-1\.json|\.replay-[0-9]+)$/.test(file)) {
+            fs.rmSync(path.join(base.directory, file), { force: true });
+          }
+        }
+      }
+    }
   }
 }
 

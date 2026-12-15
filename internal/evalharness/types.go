@@ -108,13 +108,15 @@ type ProviderAttempt struct {
 }
 
 type HostResult struct {
-	Policy    string            `json:"policy"`
-	Answer    string            `json:"answer"`
-	Citations []Citation        `json:"citations"`
-	Calls     []MemoryCall      `json:"calls"`
-	Attempts  []ProviderAttempt `json:"attempts"`
-	ElapsedMS float64           `json:"elapsed_ms"`
-	Error     string            `json:"error,omitempty"`
+	ReaderVersion string            `json:"-"`
+	ReaderDigest  string            `json:"-"`
+	Policy        string            `json:"policy"`
+	Answer        string            `json:"answer"`
+	Citations     []Citation        `json:"citations"`
+	Calls         []MemoryCall      `json:"calls"`
+	Attempts      []ProviderAttempt `json:"attempts"`
+	ElapsedMS     float64           `json:"elapsed_ms"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type Observation struct {

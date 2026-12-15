@@ -151,6 +151,8 @@ func TestScoreCheckpointRecoversAfterWorkerKill(t *testing.T) {
 	require.Equal(t, "matching_work_exceeded", report.CaptureFailure.Reason)
 	require.Equal(t, "payload", report.CaptureFailure.Check)
 	require.Equal(t, 1, report.CompletedAnswers)
+	require.Equal(t, readerVersion, report.Scores[0].ReaderVersion)
+	require.Len(t, report.Scores[0].ReaderDigest, 64)
 	require.Equal(t, 2, report.ExpectedAnswers)
 	require.Equal(t, 1, report.Matrix[1].Missing)
 	require.Equal(t, 1.0, report.Matrix[0].Mean.EM)
@@ -158,4 +160,15 @@ func TestScoreCheckpointRecoversAfterWorkerKill(t *testing.T) {
 	_, recovered, err = RecoverScores(manifest, len(bySource), []Question{question})
 	require.NoError(t, err)
 	require.False(t, recovered, "published report takes precedence over scratch records")
+}
+
+func TestScoreCheckpointLegacyReaderFields(t *testing.T) {
+	raw, err := json.Marshal(CaseScore{Policy: "single"})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "reader_input")
+	var score CaseScore
+	require.NoError(t, json.Unmarshal(raw, &score))
+	encoded, err := json.Marshal(score)
+	require.NoError(t, err)
+	require.Equal(t, bytesHash(raw), bytesHash(encoded))
 }

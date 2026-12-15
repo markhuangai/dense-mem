@@ -86,3 +86,13 @@ Unicode previews and indexed seek access. `TestInventoryRejectsInvalidAndUnautho
 covers deterministic service rejection and cancellation without provider work.
 The production `space_aware_recall` scenario enters through MCP for private
 and shared browsing, continuation, Trace and rejection cases.
+
+### Conflict relevance at the result limit
+
+After space fusion, a conflict must involve a returned Evidence ID or one of
+its displayed eligible equivalents. Selection checks all authorized positions
+before deduplicating cases and keeping the first 20. Each case retains up to
+ten positions, including opposing context, with explicit truncation. The
+protected DEBUG event `recall_conflict_selection` records the decision for
+each candidate case. Join it to `recall_selected` by Recall ID and to
+`mcp_tool_timing` by correlation ID.

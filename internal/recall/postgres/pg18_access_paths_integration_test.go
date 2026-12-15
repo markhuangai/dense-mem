@@ -20,6 +20,7 @@ import (
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	"github.com/markhuangai/dense-mem/internal/testfixture/pgplan"
+	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -68,7 +69,7 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 		})
 	}
 	privateScope := recallPlanScope{f.team, private.OwnerID.String(), private.MemorySpaceID.String(), private.MemorySpaceGeneration}
-	privateIDs := seedRecallPlannerDocuments(t, f, privateScope, allowed(private, shared), contract, 1, 4)
+	privateIDs := seedRecallPlannerDocuments(t, f, privateScope, allowed(private, shared), contract, 16, 4)
 	for _, index := range []struct{ expression, operator string }{
 		{"embedding::halfvec(1024)", "halfvec_cosine_ops"},
 		{"binary_quantize(embedding)::bit(1024)", "bit_hamming_ops"},
@@ -126,6 +127,47 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 		}))
 	})
 
+	definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "planner-tail", Label: "Planner tail"}}
+	records := []topic.Record{definition}
+	for _, id := range live[240:] {
+		records = append(records, f.assignment(t, definition.ID, topic.SourceHandle{Kind: topic.EvidenceSource, ID: id, Version: 1}))
+	}
+	f.publication(t, records...)
+	for _, sample := range []struct {
+		name     string
+		ctx      context.Context
+		scope    recallPlanScope
+		pool     []string
+		known    []string
+		topics   []string
+		metadata map[string]string
+	}{
+		{"dense", allowed(foreignReader, foreign), foreign, large, nil, nil, nil},
+		{"ordinary", allowed(reader, shared), shared, live, nil, nil, nil},
+		{"private", allowed(private, shared), privateScope, privateIDs, nil, nil, nil},
+		{"known", allowed(reader, shared), shared, live[50:], live[:50], nil, nil},
+		{"topic", allowed(reader, shared), shared, live[240:], nil, []string{definition.ID}, nil},
+		{"metadata", allowed(reader, shared), shared, live[255:], nil, nil, map[string]string{"planner_selection": "255"}},
+	} {
+		t.Run("selection/"+sample.name, func(t *testing.T) {
+			recorder := pgplan.NewRecorder()
+			db := f.app.Session(&gorm.Session{Logger: recorder})
+			require.NoError(t, f.rls.WithTeamReadOnlyRepeatableTx(sample.ctx, db, sample.scope.team, func(tx *gorm.DB) error {
+				pgplan.Configure(t, tx, false, "force_custom_plan")
+				input := RecallEvidenceInput{TeamID: sample.scope.team, SpaceID: sample.scope.space, QueryEmbedding: make([]float32, dimensions), KnownEvidenceIDs: sample.known, TopicIDs: sample.topics, OrganizationEnabled: sample.topics != nil, MetadataFilter: sample.metadata}
+				if sample.name == "private" {
+					input.SpaceKind = string(domain.MemorySpacePrivate)
+				}
+				input.QueryEmbedding[0] = 1
+				if input.TopicIDs != nil {
+					require.NoError(t, f.search.recall.resolveTopicFilter(sample.ctx, tx, &input))
+					require.ElementsMatch(t, sample.pool, input.TopicEvidenceIDs)
+				}
+				measureFilteredVector(t, tx, recorder, input, contract, sample.pool, sample.name)
+				return nil
+			}))
+		})
+	}
 	service := recallservice.NewRecallService(recallservice.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true})
 	for _, owner := range []struct {
 		credential *domain.Credential
@@ -291,12 +333,7 @@ func measureRecallMetadataPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgpl
 		require.Equal(t, initialIterative, restored)
 		require.NoError(t, tx.Exec("SET LOCAL hnsw.iterative_scan = relaxed_order").Error)
 		plan := pgplan.Explain(t, tx, annStatement, 1)[0]
-		usedHNSW := false
-		for _, name := range hnswIndexes {
-			encoded, err := json.Marshal(name)
-			require.NoError(t, err)
-			usedHNSW = usedHNSW || strings.Contains(string(plan.Plan), `"Index Name": `+string(encoded))
-		}
+		usedHNSW := executedRecallHNSW(t, plan, hnswIndexes)
 		require.True(t, usedHNSW, "forced %s plan must use a real HNSW index", strategy)
 		t.Logf("pg18_metadata strategy=%s scope=%d forced_hnsw=true execution_ms=%g", strategy, len(eligible), plan.ExecutionTime)
 		require.NoError(t, tx.Exec("SELECT set_config('hnsw.iterative_scan', ?, true)", initialIterative).Error)
@@ -362,4 +399,80 @@ func recallPlanSourceIDs(hits []SearchHit) []string {
 		ids = append(ids, hit.SourceID)
 	}
 	return ids
+}
+
+func executedRecallHNSW(t *testing.T, result pgplan.Result, indexes []string) bool {
+	type node struct {
+		Index string  `json:"Index Name"`
+		Loops float64 `json:"Actual Loops"`
+		Plans []node
+	}
+	var root node
+	require.NoError(t, json.Unmarshal(result.Plan, &root))
+	var visit func(node) bool
+	visit = func(n node) bool {
+		if n.Loops > 0 && slices.Contains(indexes, n.Index) {
+			return true
+		}
+		return slices.ContainsFunc(n.Plans, visit)
+	}
+	return visit(root)
+}
+
+func measureFilteredVector(t *testing.T, tx *gorm.DB, recorder *pgplan.Recorder, input RecallEvidenceInput, contract *ActiveSearchContract, pool []string, label string) {
+	var indexes []string
+	require.NoError(t, tx.Raw(`SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am a ON a.oid=c.relam WHERE i.indrelid='search_documents'::regclass AND a.amname='hnsw'`).Scan(&indexes).Error)
+	require.NotEmpty(t, indexes)
+	exact := *contract
+	exact.IndexStrategy = string(domain.VectorIndexExact)
+	ctx := tx.Statement.Context
+	for _, limit := range []int{10, 100} {
+		recorder.Statements = nil
+		reference, err := searchRecallVector(ctx, tx, input, &exact, limit)
+		require.NoError(t, err)
+		ids := recallPlanSourceIDs(reference)
+		require.Equal(t, pool[:min(limit, len(pool))], ids)
+		plan := pgplan.Explain(t, tx, recorder.One(t, "ORDER BY search_documents.embedding <=>"), 1)[0]
+		require.False(t, executedRecallHNSW(t, plan, indexes))
+		recorder.Statements = nil
+		hits, err := searchRecallVector(ctx, tx, input, contract, limit)
+		require.NoError(t, err)
+		observed := recallPlanSourceIDs(hits)
+		require.Subset(t, pool, observed)
+		require.LessOrEqual(t, len(observed), len(ids))
+		require.Len(t, slices.Compact(slices.Sorted(slices.Values(observed))), len(observed))
+		stmt := recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
+		fallback := slices.ContainsFunc(recorder.Statements, func(s pgplan.Statement) bool {
+			return strings.Contains(s.SQL, "ORDER BY search_documents.embedding <=>")
+		})
+		if fallback {
+			require.NotNil(t, input.MetadataFilter)
+			require.Equal(t, ids, observed)
+		}
+		var ef int
+		var initial string
+		require.NoError(t, tx.Raw("SELECT current_setting('hnsw.ef_search')::int,current_setting('hnsw.iterative_scan')").Row().Scan(&ef, &initial))
+		depth := recallANNCandidateLimit(contract, limit)
+		require.Equal(t, recallANNQueryEFSearch(contract, depth), ef)
+		if input.MetadataFilter != nil {
+			require.NoError(t, tx.Exec("SET LOCAL hnsw.iterative_scan = relaxed_order").Error)
+		}
+		ann := pgplan.Explain(t, tx, stmt, 1)[0]
+		if input.MetadataFilter != nil {
+			require.NoError(t, tx.Exec("SELECT set_config('hnsw.iterative_scan',?,true)", initial).Error)
+		}
+		indexed := executedRecallHNSW(t, ann, indexes)
+		pgplan.Log(t, "natural_"+label, ann)
+		first := 0
+		for i, id := range ids {
+			if !slices.Contains(observed, id) {
+				first = i + 1
+				break
+			}
+		}
+		t.Logf("vector scope=%s requested=%d depth=%d ef_search=%d eligible=%d exact=%d returned=%d shortfall=%d insufficient=%t first_missing=%d reordered=%t executed_hnsw=%t metadata_fallback=%t", label, limit, depth, ef, len(pool), len(ids), len(observed), len(ids)-len(observed), len(pool) < limit, first, first == 0 && !slices.Equal(ids, observed), indexed, fallback)
+		for _, k := range []int{1, 5, 10} {
+			pgplan.CompareOrder(t, fmt.Sprintf("%s@%d", label, k), ids[:min(k, len(ids))], observed[:min(k, len(observed))])
+		}
+	}
 }

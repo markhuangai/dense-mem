@@ -24,7 +24,13 @@ import (
 const captureLimit = 16 << 20
 const captureInlineLimit = observability.MaxOperationMetadataBytes / 2
 
+type RetrievalReplay interface {
+	Initial(json.RawMessage) error
+	Finish(context.Context, Scope, map[string]CanonicalEvidence, Report, func(string, any) error) error
+}
+
 type Capture struct {
+	Replay               RetrievalReplay
 	Logger               *slog.Logger
 	Protector            *observability.CredentialProtector
 	RunID                string
@@ -206,6 +212,11 @@ func (c *Capture) emitRecord(ctx context.Context, kind string, payload any, term
 		if err != nil && terminal && ctx.Err() != nil && c.queue.ctx.Err() == nil {
 			err = c.queue.enqueue(c.queue.preservation(ctx), event)
 		}
+		if err == nil && c.Replay != nil && kind == "initial_recall" {
+			if err := c.Replay.Initial(data); err != nil {
+				c.recordFailure(CaptureFailure{Phase: phase, Kind: "retrieval_replay", Reason: "invalid_initial_join"})
+			}
+		}
 		if err != nil {
 			reason := "enqueue_interrupted"
 			if len(data) > captureLimit {
@@ -296,7 +307,7 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		level = slog.LevelInfo
 	} else if event.Kind == "answer_transport_retry" || event.Kind == "runtime_transport_failure" {
 		level = slog.LevelWarn
-	} else if event.Kind == "campaign_failed" || event.Kind == "seed_verification_failed" {
+	} else if event.Kind == "retrieval_replay_divergence" || event.Kind == "campaign_failed" || event.Kind == "seed_verification_failed" {
 		level = slog.LevelError
 	}
 	if c.console != nil {
@@ -375,4 +386,33 @@ func writeJSON(path string, value any) error {
 		return err
 	}
 	return os.WriteFile(path, append(data, '\n'), 0600)
+}
+
+func (c *Capture) BeginCapture(cancel context.CancelFunc) { c.startQueue(cancel) }
+
+func (c *Capture) DrainCapture(ctx context.Context, scope Scope, canonical map[string]CanonicalEvidence, report Report, complete bool) error {
+	if err := c.finishQueue(ctx); err != nil {
+		return err
+	}
+	if c.Replay == nil {
+		return nil
+	}
+	emit := func(kind string, value any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return c.emit(ctx, c.currentPhase(), kind, value)
+	}
+	if !complete || c.FirstFailure() != nil {
+		err := emit("retrieval_replay_divergence", map[string]string{"pass": report.Identity.Pass, "reason": "incomplete_capture_no_comparison"})
+		if complete {
+			return errors.Join(errors.New("incomplete replay capture"), err)
+		}
+		return err
+	}
+	if err := c.Replay.Finish(ctx, scope, canonical, report, emit); err != nil {
+		c.recordFailure(CaptureFailure{Phase: c.currentPhase(), Kind: "retrieval_replay", Reason: "comparison_unavailable"})
+		return errors.Join(err, emit("retrieval_replay_divergence", map[string]string{"pass": report.Identity.Pass, "reason": err.Error()}))
+	}
+	return nil
 }

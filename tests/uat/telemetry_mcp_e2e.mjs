@@ -443,6 +443,16 @@ async function validateGrafanaDashboardParity(credentialID) {
       assert(resolved.searchParams.get("remember_view") === "attempts" || resolved.searchParams.get("section") === "logs", `${uid} row link has an unexpected destination`);
     }
   }
+  // Recall can finish just after a scrape, and increase() needs two samples of the new histogram.
+  let recallSamples = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const result = await query('max(count_over_time(densemem_mcp_tool_duration_seconds_count{job="dense-mem",tool="recall_memory"}[15m]))');
+    assert(!result.results?.A?.error, "Grafana Recall histogram sample query failed");
+    recallSamples = grafanaFrameNumber(result.results?.A?.frames ?? []);
+    if (recallSamples >= 2) break;
+    if (attempt < 11) await delay(5_000);
+  }
+  assert(recallSamples >= 2, `Recall histogram needs two Prometheus scrapes, got ${recallSamples}`);
   const stagePanel = panels.find((panel) => panel.title === "Read stage p95");
   assert(stagePanel, "Grafana omitted the read-stage p95 drilldown");
   const stageExpression = stagePanel.targets[0].expr.replaceAll("$job", "dense-mem").replaceAll("$read_operation", ".*");

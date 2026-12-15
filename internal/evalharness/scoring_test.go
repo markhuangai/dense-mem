@@ -336,3 +336,37 @@ func (w *edgeFailureWriter) Write(p []byte) (int, error) {
 	}
 	return w.Buffer.Write(p)
 }
+
+func TestReaderInputRoster(t *testing.T) {
+	q, o, corpus, mapping, canonical := scoringFixture()
+	for i := range o.Hosts {
+		o.Hosts[i].ReaderVersion = readerVersion
+		o.Hosts[i].ReaderDigest = bytesHash([]byte(o.Hosts[i].Policy))
+	}
+	scores, err := ScoreObservation(q, o, corpus, mapping, canonical)
+	require.NoError(t, err)
+	left := NewReport(Manifest{Dataset: "hotpotqa", Phase: "answer"}, len(corpus), 1)
+	left.Identity.PromptHash = bytesHash([]byte(answerInstruction(Manifest{})))
+	left.Scores = scores
+	right := left
+	right.Scores = []CaseScore{scores[1], scores[0]}
+	check := func(control bool) string {
+		var logs bytes.Buffer
+		issues, err := CompareReaderInputs([]Question{q}, left, right, control, captureFixture(&logs))
+		require.NoError(t, err)
+		require.Equal(t, "reader_input_comparison", capturedEvents(t, logs.Bytes())[0].Kind)
+		return strings.Join(issues, "\n")
+	}
+	require.Empty(t, check(false))
+	right.Identity.PromptHash = bytesHash([]byte(hostInstruction))
+	require.NotEmpty(t, check(false))
+	require.Empty(t, check(true))
+	right.Scores[0].ReaderDigest = ""
+	right.Scores[0].InitialDigest = bytesHash([]byte("changed"))
+	right.Scores[1] = right.Scores[0]
+	right.Scores = append(right.Scores, CaseScore{QuestionID: "unexpected"})
+	result := check(true)
+	for _, kind := range []string{"missing", "extra", "duplicate", "unverifiable", "reader mismatch", "retrieval mismatch"} {
+		require.Contains(t, result, kind)
+	}
+}

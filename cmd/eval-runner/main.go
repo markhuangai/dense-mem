@@ -149,6 +149,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	client := &evalharness.HTTPClient{BaseURL: os.Getenv("EVAL_MCP_URL"), APIKey: os.Getenv("EVAL_API_KEY"), Capture: capture}
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
+	var replay *retrievalReplay
+	if manifest.Operation == "run" && manifest.Phase == "retrieval" && strings.Contains(manifest.Pass, "-fixed-") {
+		replay = newRetrievalReplay(manifest, questions)
+		capture.Replay = replay
+	}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
 		if manifest.Operation == "run" {
@@ -156,7 +161,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		var logs *searchLogs
 		if manifest.Phase == "retrieval" {
-			logs = &searchLogs{collect: true, pass: manifest.Pass}
+			logs = &searchLogs{collect: true, pass: manifest.Pass, replay: replay}
 			ctx = context.WithValue(ctx, searchLogKey{}, logs)
 		}
 		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
