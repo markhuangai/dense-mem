@@ -786,3 +786,83 @@ test("retrieval requires every fresh pass, stable replay, matching images and cl
     assert.equal(check(copy), false);
   }
 });
+
+test("a fresh boot must preserve the original import and full migration history even on a no-op release", async () => {
+  const { refreshLabels, verifyImport, verifyHistory } = await import("./refresh-seeds.mjs");
+  const seed = { dataset: "hotpotqa", mapping_sha256: "a", canonical_sha256: "b", search_sha256: "c", scope: { team_id: "team" },
+    schema_version: 1, source_revision: revision, base_release: "v2.9.4" };
+  verifyImport(seed, { ...seed, schema_version: 2, dump_bytes: 3, dump_sha256: "d" });
+  for (const key of ["mapping_sha256", "search_sha256", "canonical_sha256", "base_release", "source_revision", "scope"]) {
+    assert.throws(() => verifyImport(seed, { ...seed, [key]: "changed" }));
+  }
+  const history = { version: 2, entries: 3, hash: "a" };
+  verifyHistory(history, { ...history });
+  assert.throws(() => verifyHistory(history, { ...history, hash: "b" }));
+  const parents = { hotpotqa: { image: seedPin } };
+  const labels = tag => refreshLabels({ release: { tag }, parents }, "hotpotqa", history);
+  assert.notDeepEqual(labels("v2.9.5"), labels("v2.9.6"));
+});
+
+test("refresh admission recovers original predecessors and rejects stale or split batches", async () => {
+  const { freezeBatch, promoteAliases, datasets, verifyAdmission } = await import("../../../.github/scripts/seed-refresh.mjs");
+  const { seedReference, seedRepository } = await import("../../../.github/scripts/evaluation-seeds.mjs");
+  const release = { version: "20261201T120000000Z-v2.9.5", run: 101 };
+  const prior = "20261101T120000000Z-v2.9.4";
+  const digests = new Map(), labels = new Map();
+  const image = index => seedRepository + "@sha256:" + index.toString(16).padStart(64, "0");
+  const versions = [];
+  const github = { request: async () => ({ data: versions }) };
+  const client = {
+    image: seedRepository,
+    async head(tag) {
+      if (!digests.has(tag)) throw Object.assign(new Error("absent"), { status: 404 });
+      return digests.get(tag).split("@")[1];
+    },
+    async labels(pin) { return labels.get(pin); },
+    async runRegctl() { assert.fail("No writes permitted for conflicts or already verified retries"); },
+  };
+  const candidates = datasets.map((dataset, index) => {
+    const previous = image(index + 1);
+    digests.set(seedReference(dataset), previous);
+    digests.set(seedReference(dataset, prior), previous);
+    versions.push({ name: previous.split("@")[1], metadata: { container: { tags: [dataset + "-" + prior] } } });
+    return { dataset, previous, version: release.version, image: image(index + 10) };
+  });
+  const { batch } = await freezeBatch(github, client, release);
+  const jobs = [{ name: "admit", status: "completed", conclusion: "success" },
+    { name: "Migrate " + datasets[0] + " " + sha256(JSON.stringify(batch)), conclusion: "failure" }];
+  verifyAdmission(batch, jobs);
+  assert.throws(() => verifyAdmission(batch, jobs.slice(0, 1)), /admission/);
+  const moved = structuredClone(batch);
+  moved.parents[datasets[4]].image = image(99);
+  assert.throws(() => verifyAdmission(moved, jobs), /admission/);
+  for (const [index, item] of candidates.entries()) {
+    const { dataset, image, version } = item;
+    assert.deepEqual(batch.parents[dataset], { image: item.previous, version: prior });
+    labels.set(image, { "io.dense-mem.eval.refresh": JSON.stringify(batch), "io.dense-mem.eval.dataset": dataset });
+    digests.set(seedReference(dataset, version), image);
+    if (index < 2) digests.set(seedReference(dataset), image);
+    assert.deepEqual((await freezeBatch(github, client, release)).batch, batch);
+  }
+  await assert.rejects(freezeBatch(github, client, { ...release, run: 102 }), /another batch/);
+  const tags = versions[0].metadata.container.tags;
+  tags.push(datasets[0] + "-" + release.version);
+  await assert.rejects(freezeBatch(github, client, release), /ambiguous/);
+  tags.shift();
+  await assert.rejects(freezeBatch(github, client, release), /newer/);
+  tags[0] = datasets[0] + "-" + prior;
+  digests.set(seedReference(datasets[4]), image(99));
+  await assert.rejects(freezeBatch(github, client, release), /predecessor changed/);
+  const events = [];
+  const log = (event, fields) => events.push({ event, ...fields });
+  await assert.rejects(promoteAliases(client, github, candidates, log), /predecessor changed/);
+  assert.deepEqual(events.at(-1).pending, datasets);
+  for (const { dataset, image } of candidates) digests.set(seedReference(dataset), image);
+  await assert.rejects(promoteAliases(client, github, candidates, (event, fields) => {
+    log(event, fields);
+    if (event === "seed_alias_verified" && fields.dataset === datasets[1]) throw new Error("interrupted");
+  }), /interrupted/);
+  assert.deepEqual(events.at(-1).pending, datasets.slice(2));
+  await promoteAliases(client, github, candidates, log);
+  assert.deepEqual(events.at(-1), { event: "seed_alias_progress", held: datasets, changed: [], pending: [] });
+});

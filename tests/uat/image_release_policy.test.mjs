@@ -1511,3 +1511,46 @@ test("RC reuse API policy requires the trusted preview run", () => {
     false,
   );
 });
+
+test("stable seed refresh requires trusted successful promotion and release even if Python publishing fails", async () => {
+  const { releaseIdentity, dispatchRequest } = await import("../../.github/scripts/seed-refresh.mjs");
+  const repository = { full_name: "markhuangai/dense-mem" };
+  const run = { id: 51, status: "completed", conclusion: "failure", repository, head_repository: repository, event: "workflow_dispatch",
+    path: ".github/workflows/release.yml", head_branch: "main", run_attempt: 2 };
+  const source = "b".repeat(40), digest = "sha256:" + "d".repeat(64);
+  const jobs = ["Promote release and demo images", "Create GitHub Release v2.9.6 " + source + " " + digest, "Verify changed Python stable release"]
+    .map((name, i) => ({ name, status: "completed", conclusion: i === 2 ? "failure" : "success" }));
+  assert.deepEqual(releaseIdentity(run, jobs, 2), { run: 51, source, tag: "v2.9.6", image: "ghcr.io/markhuangai/dense-mem@" + digest });
+  for (const change of [{ head_branch: "other" }, { head_repository: {} }, { path: "release.yml" }, { run_attempt: 3 }, { event: "push" }]) {
+    assert.throws(() => releaseIdentity({ ...run, ...change }, jobs, 2));
+  }
+  for (const invalid of [jobs.slice(1), jobs.slice(0, 1), [...jobs, jobs[1]], [jobs[0], { ...jobs[1], conclusion: "failure" }],
+    [jobs[0], { ...jobs[1], name: jobs[1].name.replace("v2.9.6", "v2.9.6-rc.1") }]]) assert.throws(() => releaseIdentity(run, invalid, 2));
+  const admins = ["admin", "admin"];
+  assert.deepEqual(dispatchRequest({ release_run: "51" }, admins), { run: 51 });
+  for (const permissions of [["admin", "write"], ["write", "admin"]]) assert.throws(() => dispatchRequest({ release_run: "51" }, permissions));
+  assert.throws(() => dispatchRequest({ candidate: "{}", release_run: "51" }, admins));
+  const candidate = { dataset: "popqa", version: "20261116T150001234Z-v2.9.6", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@" + digest,
+    config: digest, checkout: source, previous: null, pr: null };
+  const request_id = "d".repeat(64);
+  assert.throws(() => dispatchRequest({ release_run: "51", request_id }, admins));
+  for (const id of ["", "unknown", undefined]) assert.throws(() => dispatchRequest({ candidate: JSON.stringify(candidate), request_id: id }, admins));
+  const local = changes => dispatchRequest({ candidate: JSON.stringify({ ...candidate, ...changes }), request_id }, admins);
+  assert.deepEqual(local({}), { local: candidate });
+  for (const invalid of [{ dataset: "bootstrap" }, { version: "latest" }, { image: digest }, { previous: "latest" }, { checkout: "main" }]) assert.throws(() => local(invalid));
+  const workflow = await readWorkflow("refresh-evaluation-seeds.yml");
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["Release"], types: ["completed"], branches: ["main"] });
+  assert.equal(workflow.permissions.packages, "read");
+  for (const name of ["admit", "migrate", "publish"]) assertHostedJob(workflow, name);
+  assert.equal(workflow.jobs.publish.permissions.packages, "write");
+  assert.equal(workflow.jobs.publish.concurrency.queue, "max");
+  assert.equal(workflow.jobs.publish.concurrency["cancel-in-progress"], false);
+  const stable = await readWorkflow("release.yml");
+  for (const job of ["promote-images", "create-github-release"]) {
+    assert.deepEqual(stable.jobs[job].concurrency, workflow.jobs.publish.concurrency);
+  }
+  assert.equal(workflow.jobs.migrate.name, "Migrate ${{ matrix.dataset }} ${{ needs.admit.outputs.fingerprint }}");
+  assert.match(workflow.jobs.publish.if, /needs.migrate.result == 'success'/);
+  assert.deepEqual(workflow.jobs.publish.needs, ["admit", "migrate"]);
+  assert.match((await readWorkflow("release.yml")).jobs["create-github-release"].name, /needs.promote-images.outputs.digest/);
+});
