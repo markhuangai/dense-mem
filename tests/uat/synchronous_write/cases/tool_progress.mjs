@@ -52,6 +52,12 @@ export async function run({ runStep }) {
     const feedback = await call("submit_recall_session_feedback", { recalls: [{ recall_event_id: recall.recall_id, used: true,
       answer_supported: true, quality: "high", missing_context: false, irrelevant: false }] }, { version });
     assert.equal(success(feedback).recorded_count, 1);
+    const partial = await call("submit_recall_session_feedback", { recalls: [
+      { recall_event_id: recall.recall_id, used: true, answer_supported: true, quality: "high" },
+      { recall_event_id: "missing-" + randomUUID(), used: false, answer_supported: false, quality: "low", feedback_comment: "The requested context was missing." },
+    ] }, { version });
+    assert.equal(success(partial).partial_success, true);
+    assert.equal(success(partial).recorded_count, 1);
     stages(feedback, ["Validating input", "Recording Recall feedback", "Preparing result"]);
     for (const options of [{ accept: "application/json", token: "0" }, { token: undefined }]) {
       const terminalOnly = await call("trace_memory", { evidence_id: evidenceID }, { version, ...options });
@@ -128,6 +134,36 @@ export async function run({ runStep }) {
     directory: (process.env.DENSE_MEM_E2E_REMEMBER_FAILURE_DIR || "/tmp/dense-mem-remember-failures") + "/tool-progress" });
   for (const actor of actors) assert(!window.includes(actor.apiKey));
   const records = window.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  for (const capture of captures) {
+    const timings = records.filter(row => row.msg === "mcp_tool_timing" && row.correlation_id === capture.correlationID);
+    assert.equal(timings.length, 1, capture.name);
+    const [timing] = timings;
+    assert(timing.team_id && timing.profile_id && timing.tool === capture.name);
+    assert(!JSON.stringify(timing.intervals).includes(evidenceID));
+    assert(timing.intervals.every(item => item.offset_us >= 0 && item.duration_us >= 0 && item.offset_us + item.duration_us <= timing.elapsed_us));
+    const stages = timing.intervals.map(item => item.stage);
+    if (capture.terminal.error) { assert(!stages.includes("invoke")); continue; }
+    assert(stages.includes("invoke"));
+    if (capture.name === "trace_memory") assert(stages.includes("trace_read"));
+    if (capture.name === "retract_evidence") assert(stages.includes("retraction"));
+    if (capture.name === "recall_memory") assert(stages.includes("feedback_snapshot"));
+    if (capture.terminal.result?.structuredContent?.partial_success) {
+      assert.deepEqual(timing.intervals.filter(item => item.stage === "feedback_write").map(item => item.outcome), ["success", "error"]);
+      assert(timing.intervals.some(item => item.stage === "feedback_batch" && item.outcome === "partial"));
+    }
+    if (capture.name === "ingest_session") {
+      assert(stages.includes("lock_wait") && stages.includes("replay_lookup"));
+      if (capture.progress.some(frame => frame.params.message.startsWith("Returning saved result"))) {
+        assert(!stages.some(stage => ["session_staging", "extraction", "checkpoint", "provider_attempt", "commit"].includes(stage)));
+      } else if (capture.terminal.result.isError) {
+        assert(stages.includes("session_staging") && stages.includes("extraction"));
+        assert(stages.includes("failure_record") && !stages.includes("commit"));
+      } else {
+        assert(stages.includes("session_staging") && stages.includes("extraction"));
+        assert(stages.includes("checkpoint") && stages.includes("commit"));
+      }
+    }
+  }
   for (const capture of captures.filter((item) => item.progress.length)) {
     const delivered = records.filter((row) => row.correlation_id === capture.correlationID && row.msg === "mcp_progress_delivered");
     assert.equal(delivered.length, capture.progress.length);

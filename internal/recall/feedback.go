@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/observability"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
@@ -95,6 +96,7 @@ func SubmitRecallFeedbackBatch(
 	submissions []domain.RecallFeedbackSubmission,
 ) RecallFeedbackBatchResult {
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "validating_input"})
+	batchTiming := observability.StartMCPStage(ctx, "feedback_batch")
 	result := RecallFeedbackBatchResult{}
 	for index, submission := range submissions {
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "feedback_record", Batch: index + 1, Batches: len(submissions)})
@@ -102,9 +104,16 @@ func SubmitRecallFeedbackBatch(
 		if recorder == nil {
 			err = errors.New("recall feedback recorder unavailable")
 		} else {
+			feedbackTiming := observability.StartMCPStage(ctx, "feedback_write")
 			err = recorder.RecordRecallFeedback(ctx, submission)
+			feedbackTiming.Finish(err)
 		}
 		if err != nil {
+			if result.RecordedCount > 0 {
+				batchTiming.End("partial")
+			} else {
+				batchTiming.Finish(err)
+			}
 			guidance := recallFeedbackFailureGuidance(err)
 			result.Failure = &RecallFeedbackBatchFailure{
 				PartialSuccess: result.RecordedCount > 0,
@@ -127,6 +136,7 @@ func SubmitRecallFeedbackBatch(
 		})
 		result.RecordedCount++
 	}
+	batchTiming.Finish(nil)
 	result.Recorded = result.RecordedCount > 0
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_result"})
 	return result

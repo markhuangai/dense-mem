@@ -537,3 +537,23 @@ func TestRecallFeedbackPreservesPriorDegradations(t *testing.T) {
 	require.Equal(t, "recall_feedback_snapshot_unavailable", result.Degradations[1].Code)
 	require.True(t, result.Degradations[1].Optional)
 }
+
+func TestMCPStageTimingFeedbackBatch(t *testing.T) {
+	const tool = "submit_recall_session_feedback"
+	for failAt, outcome := range []string{"error", "partial", "success"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, scrape := timedRecallContext(t.Context(), tool)
+			recorder := &recallFeedbackBatchRecorder{failAt: failAt, err: errors.New("database unavailable")}
+			result := SubmitRecallFeedbackBatch(ctx, recorder, nil, []domain.RecallFeedbackSubmission{{RecallID: "first", Quality: "high"}, {RecallID: "second", Quality: "low"}})
+			require.Equal(t, failAt, result.RecordedCount)
+			body := scrape()
+			require.Contains(t, body, stageCount(tool, "feedback_batch", outcome, 1))
+			if failAt > 0 {
+				require.Contains(t, body, stageCount(tool, "feedback_write", "success", failAt))
+			}
+			if failAt < 2 {
+				require.Contains(t, body, stageCount(tool, "feedback_write", "error", 1))
+			}
+		})
+	}
+}

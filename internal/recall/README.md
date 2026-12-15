@@ -22,6 +22,14 @@ If no vector is available and no prepared hits survive, Recall runs one fresh sc
 Use DEBUG events `recall_overlap`, `recall_ranking` and `recall_timing` to separate provider waits
 from SQL and selection time. Overlapping intervals cannot be summed into request latency.
 
+For a dispatched MCP call, the DEBUG console event `mcp_tool_timing` also covers
+policy, embedding, reranking, space merge, related topics and feedback snapshot
+when reached. Compare `lexical` and `query_embedding` offsets. The `join`
+interval measures only the remaining wait after the lexical branches finish.
+The read-stage `total` can occur once per space. Use the handler's `elapsed_us`
+for the complete call. Check retrieval quality separately with matched Recall
+and supporting-text scores. See [Grafana](../../examples/grafana/README.md#find-a-slow-mcp-call).
+
 ## MCP inventory contract
 
 ```json

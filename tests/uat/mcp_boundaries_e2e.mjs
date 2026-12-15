@@ -306,6 +306,23 @@ async function assertTransportLogOutcomes() {
         project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
         since: markerFrom, directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/recall-${correlationID}`,
       });
+      const timeline = structuredLogRecords(window).filter(row => row.correlation_id === correlationID && row.msg === "mcp_tool_timing");
+      assert.equal(timeline.length, 1);
+      const [timing] = timeline;
+      assert.equal(timing.application_outcome, disconnect ? "cancelled" : "success");
+      const find = name => timing.intervals.find(interval => interval.stage === name);
+      const embedding = find("query_embedding"), join = find("join"), lexical = find("lexical");
+      const end = interval => interval.offset_us + interval.duration_us;
+      assert(embedding && lexical && join && find("provider_wait") && find("provider_attempt"));
+      assert(end(lexical) <= join.offset_us && join.offset_us < end(embedding));
+      assert(end(embedding) <= end(join) + 1 && end(join) <= timing.elapsed_us);
+      assert.equal(join.outcome, disconnect ? "cancellation" : "success");
+      if (disconnect) {
+        assert(!find("candidate_fetch"), "cancelled join reached downstream retrieval");
+        assert.equal(embedding.outcome, "cancellation");
+        assert(structuredLogRecords(window).some(row => row.correlation_id === correlationID && row.msg === "http_request" && row.delivery_stage === "disconnect_observed"),
+          "correlate the cancelled provider request with its client disconnect");
+      }
       const overlap = structuredLogRecords(window).find(row => row.correlation_id === correlationID && row.msg === "recall_overlap");
       assert(overlap && overlap.cancelled === disconnect && Number.isSafeInteger(overlap.join_us) && overlap.join_us >= 0, "missing lexical and embedding join");
     }
@@ -325,6 +342,12 @@ async function assertTransportLogOutcomes() {
     assert(record.profile_id, "the console log must identify the authenticated profile");
     assert.equal(record.tool, "remember");
     assert.equal(record.reason_code, "contract_validation_failed");
+    const summaries = structuredLogRecords(window).filter(row => row.msg === "mcp_tool_timing");
+    assert(!summaries.some(row => row.correlation_id === lookupCorrelationID));
+    const rejection = summaries.find(row => row.correlation_id === rejectionCorrelationID);
+    assert.equal(rejection.application_outcome, "rpc_error");
+    assert(rejection.intervals.some(item => item.stage === "validation" && item.outcome === "error"));
+    assert(!rejection.intervals.some(item => item.stage === "invoke"));
     assert(!window.includes(marker), "console retained rejected input");
     assert(!window.includes(apiKey), "console exposed the authenticated credential");
   }

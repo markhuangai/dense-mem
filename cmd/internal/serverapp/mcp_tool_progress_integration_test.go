@@ -197,6 +197,7 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	b, c := newActor(actors[a].TeamID), newActor(uuid.Nil)
 	e := echo.New()
 	h := handler.NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, logger.ContextSlog(), nil, toolProgressConfig{})
+	h.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), nil, nil))
 	e.POST("/mcp", h.HandlePost)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := actors[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
@@ -243,6 +244,38 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.NotEmpty(t, frames)
+		var matched int
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			var record struct {
+				Message     string `json:"msg"`
+				Tool        string `json:"tool"`
+				Correlation string `json:"correlation_id"`
+				Team        string `json:"team_id"`
+				Profile     string `json:"profile_id"`
+				Intervals   []struct {
+					Stage    string `json:"stage"`
+					Duration int64  `json:"duration_us"`
+				} `json:"intervals"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			if record.Message != "mcp_tool_timing" || record.Correlation != req.Header.Get("X-Correlation-ID") {
+				continue
+			}
+			matched++
+			require.Equal(t, name, record.Tool)
+			require.Equal(t, actors[actor].TeamID.String(), record.Team)
+			require.Equal(t, actors[actor].OwnerID.String(), record.Profile)
+			require.NotEmpty(t, record.Intervals)
+			if name == "recall_memory" && embedder.gate != nil {
+				var wait, retry bool
+				for _, interval := range record.Intervals {
+					wait = wait || interval.Stage == "query_embedding" && interval.Duration > 0
+					retry = retry || interval.Stage == "backoff" && interval.Duration > 0
+				}
+				require.True(t, wait && retry)
+			}
+		}
+		require.Equal(t, 1, matched)
 		for index, frame := range frames[:len(frames)-1] {
 			require.Equal(t, "notifications/progress", frame.Method)
 			require.Equal(t, token, string(frame.Params.Token))

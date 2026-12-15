@@ -12,6 +12,11 @@ import (
 func (p *rememberSynchronousProcessor) observeRememberPhase(ctx context.Context, input RememberProcessRequest, attemptID, phase string, err error, started time.Time, diagnostics map[string]any, extra ...observability.LogAttr) {
 	duration := time.Since(started)
 	outcome := rememberMetricPhaseOutcome(err)
+	stage := phase
+	if phase == "duplicate_embedding" {
+		stage = "duplicate_preparation"
+	}
+	observability.RecordMCPStage(ctx, stage, started, err)
 	metricPhase := phase
 	if phase == "duplicate_embedding" {
 		metricPhase = "embedding"

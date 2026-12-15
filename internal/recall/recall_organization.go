@@ -167,7 +167,13 @@ func (s *recallService) relatedTopics(ctx context.Context, req RecallRequest, re
 		} else if reader, ok := s.search.(recallcontract.TopicDiscoveryRepository); ok {
 			input.OrganizationEnabled = true
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_topics"})
+			relatedTiming := observability.StartMCPStage(ctx, "related_topics")
 			selection, err = reader.RelatedEvidenceTopics(ctx, input, recallResultEvidenceIDs(result.Results), limit)
+			if err != nil && ctx.Err() == nil && req.TopicIDs == nil {
+				relatedTiming.End("degraded")
+			} else {
+				relatedTiming.Finish(err)
+			}
 		} else {
 			err = ErrTopicUnavailable
 		}

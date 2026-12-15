@@ -105,9 +105,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		deps.appConfig,
 	)
 	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
-	if deps.telemetry.Exports != nil {
-		mcpHandler.SetOperationObserver(deps.telemetry.Exports)
-	}
+	mcpHandler.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), deps.telemetry.Metrics, deps.telemetry.Exports))
 
 	checks := []densehttp.HealthCheck{
 		{Name: "postgres", Check: func(ctx context.Context) error {

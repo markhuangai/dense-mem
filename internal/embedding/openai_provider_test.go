@@ -1208,3 +1208,47 @@ func TestOpenAIProvider_FixedWidthEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPStageTimingCapacityDeadlineAndRetry(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) { testMCPStageRetry(t, mode) })
+	}
+}
+func testMCPStageRetry(t *testing.T, mode string) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer server.Close()
+	p := NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: "key", AIEmbeddingModel: "embedding-model", AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 1}, server.Client())
+	metrics := observability.NewPrometheusMetrics()
+	observer := observability.NewMCPObserver([]string{"recall_memory"}, metrics, nil)
+	p.sem <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	ctx, call := observer.Start(ctx, "recall_memory", time.Now(), nil)
+	_, _, err := p.Embed(ctx, "waiting")
+	call.Finish(ctx, time.Now(), "cancelled")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, requests.Load())
+	<-p.sem
+	ctx, call = observer.Start(t.Context(), "recall_memory", time.Now(), nil)
+	retry := NewRetryEmbeddingProvider(p, nil)
+	if mode == "batch" {
+		_, _, err = retry.EmbedBatch(ctx, []string{"retry"})
+	} else {
+		_, _, err = retry.Embed(ctx, "retry")
+	}
+	call.Finish(ctx, time.Now(), "success")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, requests.Load())
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, pair := range [][2]string{{"deadline_exceeded", "provider_wait"}, {"error", "provider_attempt"}, {"success", "backoff"}, {"success", "provider_attempt"}} {
+		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="`+pair[0]+`",stage="`+pair[1]+`",tool="recall_memory"} 1`+"\n")
+	}
+}

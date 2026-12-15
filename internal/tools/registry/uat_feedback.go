@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/recall"
 )
 
@@ -32,6 +33,7 @@ func recordRecallFeedbackSnapshot(
 	if len(res.DecisionStages) > 0 {
 		metadata["decision_stages"] = res.DecisionStages
 	}
+	feedbackTiming := observability.StartMCPStage(ctx, "feedback_snapshot")
 	err := deps.Core.RecallFeedbackEvents.RecordRecallSnapshot(ctx, domain.RecallFeedbackEvent{
 		RecallID:         res.RecallID,
 		RankingMethod:    res.RankingMethod,
@@ -44,6 +46,11 @@ func recordRecallFeedbackSnapshot(
 		Degradation:      degradation,
 		SnapshotMetadata: metadata,
 	})
+	if err != nil && ctx.Err() == nil {
+		feedbackTiming.End("degraded")
+	} else {
+		feedbackTiming.Finish(err)
+	}
 	if err != nil {
 		recall.MarkFeedbackSnapshotUnavailable(res)
 		return false

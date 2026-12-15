@@ -18,6 +18,7 @@ densemem_recall_requests_total densemem_recall_duration_seconds densemem_recall_
 densemem_remember_acknowledgements_total densemem_remember_acknowledgement_duration_seconds
 densemem_ai_operation_tokens_total densemem_ai_operation_cost_usd_total densemem_ai_operation_items_total densemem_ai_operation_unpriced_total
 densemem_assessor_requests_total densemem_assessor_duration_seconds densemem_assessor_tokens_total
+densemem_mcp_tool_duration_seconds densemem_mcp_stage_duration_seconds
 densemem_mcp_transport_requests_total densemem_mcp_transport_duration_seconds densemem_mcp_tool_results_total
 densemem_logical_operation_attempts_total densemem_logical_operation_duration_seconds densemem_logical_operation_recoveries_total
 densemem_remember_phase_duration_seconds densemem_operation_provider_tokens_total densemem_operation_provider_usage_unpriced_total
@@ -25,7 +26,7 @@ densemem_read_stage_duration_seconds densemem_read_sql_statements_total densemem
 `)
 
 var exportLabelValues = map[string]string{
-	"outcome":        "ok success error failure cancelled rpc_error tool_error missing_result accepted rejected partial stored not_stored completed failed unknown provider_error malformed_exhausted catalog_error replayed evaluated_zero conflict skipped attempted succeeded timeout malformed rate_limited network_error provider_quota_exhausted provider_authentication_failed provider_permission_denied provider_contract_rejected provider_response_invalid cancellation deadline_exceeded",
+	"outcome":        "ok success error failure cancelled rpc_error tool_error missing_result degraded accepted rejected partial stored not_stored completed failed unknown provider_error malformed_exhausted catalog_error replayed evaluated_zero conflict skipped attempted succeeded timeout malformed rate_limited network_error provider_quota_exhausted provider_authentication_failed provider_permission_denied provider_contract_rejected provider_response_invalid cancellation deadline_exceeded",
 	"operation":      "remember recall trace semantic_assessment recall_embedding recall_reranking search_document_embedding ontology_organization topic_assignment community_placement evidence_equivalence search evidence_recall search_contract search_readiness full_text_search vector_search",
 	"component":      "verifier embedding assessor decision",
 	"kind":           "input output prompt completion total",
@@ -36,13 +37,14 @@ var exportLabelValues = map[string]string{
 }
 
 type exportGatherer struct {
+	tools  string
 	source prometheus.Gatherer
 	models map[string]bool
 	health *exportHealthState
 }
 
 func exportAllowed(value, allowlist string) string {
-	for _, allowed := range strings.Fields(allowlist) {
+	for allowed := range strings.FieldsSeq(allowlist) {
 		if value == allowed {
 			return value
 		}
@@ -50,15 +52,37 @@ func exportAllowed(value, allowlist string) string {
 	return "other"
 }
 
-func (g exportGatherer) labels(metric *dto.Metric) ([]*dto.LabelPair, string) {
+func (g exportGatherer) labels(family string, metric *dto.Metric) ([]*dto.LabelPair, string) {
 	labels := make([]*dto.LabelPair, 0)
 	for _, label := range metric.GetLabel() {
 		name, value := label.GetName(), label.GetValue()
-		if name == "model" {
+		switch name {
+		case "tool":
+			if family != "densemem_mcp_tool_duration_seconds" && family != "densemem_mcp_stage_duration_seconds" {
+				continue
+			}
+			value = exportAllowed(value, g.tools)
+		case "phase":
+			if family != "densemem_remember_phase_duration_seconds" {
+				continue
+			}
+			value = exportAllowed(value, "assessment embedding commit")
+		case "stage":
+			switch family {
+			case "densemem_mcp_stage_duration_seconds":
+				value = exportAllowed(value, mcpStages)
+			case "densemem_read_stage_duration_seconds", "densemem_read_stage_items", "densemem_read_sql_statements_total":
+				if !validReadStage(ReadStage(value)) {
+					value = "other"
+				}
+			default:
+				continue
+			}
+		case "model":
 			if !g.models[value] {
 				value = "other"
 			}
-		} else {
+		default:
 			allowlist, ok := exportLabelValues[name]
 			if !ok {
 				continue
@@ -104,7 +128,7 @@ func (g exportGatherer) Gather() (result []*dto.MetricFamily, err error) {
 		}
 		groups := make(map[string]*dto.Metric)
 		for _, metric := range family.Metric {
-			labels, key := g.labels(metric)
+			labels, key := g.labels(family.GetName(), metric)
 			target := groups[key]
 			if target == nil {
 				target = &dto.Metric{Label: labels}

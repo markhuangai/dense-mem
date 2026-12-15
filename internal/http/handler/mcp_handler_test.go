@@ -19,6 +19,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/mcp"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/recall"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -634,4 +635,41 @@ func mcpTestContext(ctx context.Context, profileID uuid.UUID, scopes []string) c
 
 func testMCPLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
+}
+
+func TestMCPStageTimingHTTPCorrelation(t *testing.T) {
+	reg, err := registry.BuildActive(registry.Dependencies{RecallBindings: registry.RecallBindings{Inventory: recall.NewInventoryService(inventoryProgressRepository{}, nil)}})
+	require.NoError(t, err)
+	names := registry.ContractToolNames()
+	require.Len(t, names, 7)
+	for _, name := range names {
+		_, ok := reg.Get(name)
+		require.True(t, ok, name)
+	}
+	var logs bytes.Buffer
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &logs)
+	h := NewMCPHandler(reg, logger.ContextSlog())
+	h.SetOperationObserver(observability.NewMCPObserver(names, nil, nil))
+	actor := requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), Grants: []string{"read"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1}}}
+	ctx := correlation.WithID(requestctx.WithActor(t.Context(), actor), "timing-http")
+	ctx = middleware.SetResolvedTeamIDForTest(ctx, actor.TeamID)
+	ctx = middleware.SetPrincipalForTest(ctx, &middleware.Principal{TeamID: actor.TeamID, OwnerID: actor.OwnerID, AllowedSpaces: actor.AllowedSpaces, Grants: actor.Grants})
+	req := httptest.NewRequestWithContext(ctx, "POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_evidence","arguments":{"space":"private"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	require.NoError(t, h.HandlePost(echo.New().NewContext(req, rec)))
+	require.Contains(t, rec.Body.String(), "inventory-preview-must-stay-in-result")
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if !strings.Contains(line, "mcp_tool_timing") {
+			continue
+		}
+		count++
+		for _, value := range []string{"timing-http", actor.TeamID.String(), actor.OwnerID.String(), "page_read", "list_evidence"} {
+			require.Contains(t, line, value)
+		}
+		require.NotContains(t, line, "inventory-preview")
+	}
+	require.Equal(t, 1, count)
 }
