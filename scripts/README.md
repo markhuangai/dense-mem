@@ -122,7 +122,7 @@ Never place credentials in inputs, PR comments, or committed files.
 ## Documentation branches
 
 Feature PRs target `main`. Link an affected documentation PR targeting
-`gh-pages`, or explain why the site needs no update. Update file-specific
+`docs-source`, or explain why the site needs no update. Update file-specific
 instructions in their owning directory guide. See the
 [documentation delivery policy](../.github/workflows/README.md#publish-documentation).
 

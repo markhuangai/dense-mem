@@ -126,7 +126,7 @@ curl -fsS http://127.0.0.1:8080/ready
 | 开发与测试 | [Scripts](scripts/README.md) · [Evaluation](tests/eval/README.md) · [ADRs](adr/) |
 
 文档站提供交互式流程演示和详细参考。与仓库文件配套的操作说明放在对应目录的 README。
-行为变更应关联配套的 `gh-pages` PR，或说明文档站为何无需更新。
+行为变更应关联以 `docs-source` 为目标分支的配套 PR，或说明文档站为何无需更新。
 
 Dense-Mem 也是这篇研究预印本的一部分：
 [Governed Enterprise AI Memory Beyond RAG: From Vector Retrieval to Permissioned
