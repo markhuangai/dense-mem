@@ -135,20 +135,54 @@ func NormalizeAnswer(answer string) string {
 	return strings.Join(out, " ")
 }
 
+const answerScoringPolicy = "public-rag-em-f1-canonical-sources-v2"
+
+type normalizationEdge struct {
+	Blank           bool `json:"blank"`
+	Stripped        bool `json:"stripped"`
+	BlankAlias      bool `json:"blank_alias"`
+	StrippedAlias   bool `json:"stripped_alias"`
+	LiteralFallback bool `json:"literal_fallback"`
+	Winner          *int `json:"winning_alias_ordinal"`
+}
+
 func AnswerScore(answer string, aliases []string) (float64, float64) {
+	em, f1, _ := scoreAnswer(answer, aliases)
+	return em, f1
+}
+
+func scoreAnswer(answer string, aliases []string) (float64, float64, *normalizationEdge) {
+	answer = strings.TrimSpace(answer)
 	normalized := NormalizeAnswer(answer)
 	predicted := strings.Fields(normalized)
+	edge := normalizationEdge{Blank: answer == "", Stripped: answer != "" && normalized == ""}
 	em, f1 := 0.0, 0.0
-	for _, alias := range aliases {
+	for i, alias := range aliases {
+		alias = strings.TrimSpace(alias)
+		if alias == "" {
+			edge.BlankAlias = true
+			continue
+		}
 		gold := NormalizeAnswer(alias)
-		if gold == normalized {
-			em = 1
+		edge.StrippedAlias = edge.StrippedAlias || gold == ""
+		if edge.Blank {
+			continue
+		}
+		if normalized == gold {
+			if gold == "" {
+				edge.LiteralFallback = true
+				if !strings.EqualFold(answer, alias) {
+					continue
+				}
+			}
+			if em == 0 {
+				edge.Winner = &i
+			}
+			em, f1 = 1, 1
+			continue
 		}
 		expected := strings.Fields(gold)
 		if len(predicted) == 0 || len(expected) == 0 {
-			if normalized == gold {
-				f1 = 1
-			}
 			continue
 		}
 		counts := map[string]int{}
@@ -164,10 +198,16 @@ func AnswerScore(answer string, aliases []string) (float64, float64) {
 		}
 		if common > 0 {
 			candidate := 2 * float64(common) / float64(len(predicted)+len(expected))
-			f1 = max(f1, candidate)
+			if candidate > f1 {
+				f1 = candidate
+				edge.Winner = &i
+			}
 		}
 	}
-	return em, f1
+	if edge.Blank || edge.Stripped || edge.BlankAlias || edge.StrippedAlias {
+		return em, f1, &edge
+	}
+	return em, f1, nil
 }
 
 func ScoreObservation(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) ([]CaseScore, error) {
@@ -182,7 +222,7 @@ func ScoreObservation(question Question, observation Observation, corpus map[str
 			return nil, errors.New("duplicate or invalid answer policy")
 		}
 		seen[host.Policy] = true
-		score, err := scorer(host)
+		score, _, err := scorer(host)
 		if err != nil {
 			return nil, err
 		}
@@ -283,7 +323,7 @@ func scoreInitial(question Question, observation Observation, corpus map[string]
 	return score, coverage, nil
 }
 
-func newAnswerScorer(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (func(HostResult) (CaseScore, error), error) {
+func newAnswerScorer(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (func(HostResult) (CaseScore, *normalizationEdge, error), error) {
 	first, coverage, err := scoreInitial(question, observation, corpus, mapping, canonical)
 	if err != nil {
 		return nil, err
@@ -292,17 +332,17 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 	for _, id := range question.GoldSources {
 		gold[id] = true
 	}
-	return func(host HostResult) (CaseScore, error) {
+	return func(host HostResult) (CaseScore, *normalizationEdge, error) {
 		if host.Policy != "single" && host.Policy != "multi_turn" {
-			return CaseScore{}, errors.New("duplicate or invalid answer policy")
+			return CaseScore{}, nil, errors.New("duplicate or invalid answer policy")
 		}
 		if len(host.Calls) == 0 || len(host.Calls) > 8 || host.Policy == "single" && len(host.Calls) != 1 {
-			return CaseScore{}, errors.New("invalid memory call count")
+			return CaseScore{}, nil, errors.New("invalid memory call count")
 		}
 		initial, _ := json.Marshal(observation.Initial)
 		shared, _ := json.Marshal(host.Calls[0])
 		if string(initial) != string(shared) {
-			return CaseScore{}, errors.New("host initial Recall packet changed")
+			return CaseScore{}, nil, errors.New("host initial Recall packet changed")
 		}
 		score := first
 		score.Policy, score.Completed = host.Policy, host.Error == ""
@@ -310,8 +350,9 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 		score.MemoryCalls, score.ProviderCalls = len(host.Calls), len(host.Attempts)
 		score.ElapsedMS, score.FullMS = host.ElapsedMS, host.ElapsedMS+score.InitialMS
 		score.AnswerWords = len(strings.Fields(host.Answer))
+		var edge *normalizationEdge
 		if score.Completed {
-			score.EM, score.F1 = AnswerScore(host.Answer, question.Answers)
+			score.EM, score.F1, edge = scoreAnswer(host.Answer, question.Answers)
 		}
 		texts := map[string][]string{}
 		for _, call := range host.Calls {
@@ -353,10 +394,10 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 				score.OutputTokens += attempt.Output
 				score.TotalTokens += attempt.Total
 			default:
-				return CaseScore{}, errors.New("unknown answer usage state")
+				return CaseScore{}, nil, errors.New("unknown answer usage state")
 			}
 		}
-		return score, nil
+		return score, edge, nil
 	}, nil
 }
 
@@ -365,7 +406,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	if phase == "" {
 		phase = "answers"
 	}
-	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: "public-rag-em-f1-canonical-sources-v1"}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
 	if phase == "retrieval" {
 		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
 		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0

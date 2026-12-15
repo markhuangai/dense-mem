@@ -275,7 +275,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 				fail(err)
 				return
 			}
-			var scorer func(HostResult) (CaseScore, error)
+			var scorer func(HostResult) (CaseScore, *normalizationEdge, error)
 			var err error
 			if !retrieval {
 				scorer, err = newAnswerScorer(question, observation, bySource, mapping, canonical)
@@ -289,6 +289,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					break
 				}
 				var score CaseScore
+				var edge *normalizationEdge
 				if retrieval {
 					score, _, err = scoreInitial(question, observation, bySource, mapping, canonical)
 					score.Policy = policy
@@ -296,7 +297,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 				} else {
 					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
 					observation.Hosts = append(observation.Hosts, host)
-					score, err = scorer(host)
+					score, edge, err = scorer(host)
 				}
 				if err != nil {
 					fail(err)
@@ -316,6 +317,14 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					progress.Failed++
 				}
 				mu.Unlock()
+				if edge != nil {
+					if err := client.Capture.EmitTerminal(ctx, "answer_normalization_edge", map[string]any{
+						"ordinal": ordinal, "question_id": question.ID, "condition": condition, "policy": policy, "scoring_policy": answerScoringPolicy, "decision": edge, "em": score.EM, "f1": score.F1,
+					}); err != nil {
+						fail(err)
+						break
+					}
+				}
 			}
 			if !retrieval {
 				err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))

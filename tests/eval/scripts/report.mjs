@@ -64,6 +64,24 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   for (const { dataset, timings_ms: timings } of report.datasets) {
     lines.push(`| ${label(dataset)} | ${seconds(timings?.ontology_off_scoring)} | ${seconds(timings?.capture_sink_ms)} | ${seconds(timings?.runtime_log_capture)} |`);
   }
+  lines.push("", "### Initial canonical sources", "",
+    "Hit counts questions with any labeled source. Recall averages the fraction of distinct labeled sources found. All requires every label, even when passages are alternatives. Each uses all expected questions and the first k Evidence slots. Multiple fragments of one source count once.",
+    "", "| Dataset | Policy | Available / expected | Failed / missing / degraded | Hit@1 / 5 / 10 | Recall@1 / 5 / 10 | All@5 / 10 | Delivered text (initial / final) |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+  for (const row of report.datasets) {
+    for (const policy of policies) {
+      const metric = row.source_metrics?.[policy];
+      const mean = row.matrix?.find(axis => axis.policy === policy)?.mean;
+      const rates = (name, ranks) => ranks.map(k => fraction(metric?.[`${name}_at_${k}`])).join(" / ");
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / 2)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", [5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
+    }
+  }
+  lines.push("", "Multi-turn EM versus single on completed answers with identical initial packets.", "",
+    "| Dataset | Wins | Losses | Ties | Unpaired |", "| --- | ---: | ---: | ---: | ---: |");
+  for (const row of report.datasets) {
+    const pair = row.source_metrics?.paired_em;
+    lines.push(`| ${label(row.dataset)} | ${number(pair?.wins)} | ${number(pair?.losses)} | ${number(pair?.ties)} | ${number(pair?.unpaired)} |`);
+  }
   if (report.failure) failures.unshift(`- ${label(report.failure)}`);
   if (failures.length) lines.push("", "### Incomplete results", "", ...failures.map((line) => line.replaceAll("@", "&#64;")));
   return `${lines.join("\n")}\n`;

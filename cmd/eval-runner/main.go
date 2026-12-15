@@ -84,7 +84,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	}
 	if args[0] == "validate" && os.Getenv("EVAL_SERVER_LOG_FILE") != "" {
 		if manifest.Phase == "retrieval" {
-			ctx = context.WithValue(ctx, searchLogKey{}, &searchLogs{})
+			ctx = context.WithValue(ctx, searchLogKey{}, &searchLogs{pass: manifest.Pass})
 		}
 		return logFile(ctx, os.Getenv("EVAL_SERVER_LOG_FILE"), evalharness.NewConsoleCapture(console, logger.ContextSlog(), protector, manifest.RunID))
 	}
@@ -156,7 +156,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		var logs *searchLogs
 		if manifest.Phase == "retrieval" {
-			logs = &searchLogs{collect: true}
+			logs = &searchLogs{collect: true, pass: manifest.Pass}
 			ctx = context.WithValue(ctx, searchLogKey{}, logs)
 		}
 		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
@@ -175,7 +175,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 			if logs.counts["recall_overlap"] != expected {
 				return errors.New("unexpected retrieval scheduling")
 			}
-			return logs.freeze(manifest, questions)
+			return logs.freeze(ctx, capture, manifest, questions)
 		}
 		return nil
 	}

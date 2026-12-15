@@ -121,9 +121,77 @@ export function ownedResource(resource, runID) {
   return true;
 }
 
+function sourceMetrics(dataset, report, pass = "") {
+  const expected = dataset.questions.rows;
+  const { workflow_run_id: run, scoring_policy: scorer } = report.identity;
+  const scope = {
+    run: /^[1-9][0-9]{0,19}$/.test(String(run)) ? String(run) : undefined,
+    dataset: ["hotpotqa", "2wikimultihopqa", "musique", "popqa", "nq_rear"].includes(dataset.id) ? dataset.id : undefined,
+    scorer: ["initial-recall-canonical-sources-v1", "public-rag-em-f1-canonical-sources-v1", "public-rag-em-f1-canonical-sources-v2"].includes(scorer) ? scorer : undefined,
+    expected,
+  };
+  const unavailable = reason => {
+    console.warn("source_metric_summary", JSON.stringify({ ...scope, pass, reason }));
+    return { unavailable: reason };
+  };
+  const rows = pass ? report.searches : report.scores;
+  if (!Array.isArray(rows) || !scope.scorer || Boolean(pass) !== scorer.startsWith("initial-")) return unavailable("unsupported_format");
+  const axes = pass ? [pass] : ["single", "multi_turn"];
+  const groups = new Map(axes.map(axis => [axis, new Map()]));
+  const ids = new Set(Array.from({ length: expected }, (_, i) => `${dataset.adapter}:${i}`));
+  for (const row of rows) {
+    const group = groups.get(pass || row?.policy);
+    if (!group || !ids.has(row?.question_id) || (!pass && row.condition !== "off")) return unavailable("invalid_identity");
+    if (group.has(row.question_id)) return unavailable("duplicate_observation");
+    const values = [row.recall_at_1, row.recall_at_5, row.recall_at_10];
+    if (typeof row.completed !== "boolean" || typeof row.degraded !== "boolean" ||
+        typeof row.initial_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(row.initial_sha256) ||
+        (!pass && ![0, 1].includes(row.exact_match)) ||
+        !values.every((v, i) => Number.isFinite(v) && v >= 0 && v <= 1 && (!i || values[i - 1] <= v))) {
+      return unavailable("invalid_or_missing_fields");
+    }
+    group.set(row.question_id, row);
+  }
+
+  const result = {};
+  if (!pass) {
+    const pairs = { wins: 0, losses: 0, ties: 0, unpaired: expected };
+    for (const [id, single] of groups.get("single")) {
+      const multi = groups.get("multi_turn").get(id);
+      if (!single.completed || !multi?.completed || single.initial_sha256 !== multi.initial_sha256) continue;
+      const delta = multi.exact_match - single.exact_match;
+      pairs[delta > 0 ? "wins" : delta < 0 ? "losses" : "ties"]++;
+      pairs.unpaired--;
+    }
+    result.paired_em = pairs;
+  }
+  for (const [axis, group] of groups) {
+    const observed = [...group.values()];
+    const eligible = observed.filter(row => row.completed && (!pass || !row.degraded));
+    const credited = pass ? eligible : observed;
+    const counts = { expected, available: observed.length, failed: observed.length - eligible.length,
+      missing: expected - observed.length, degraded: observed.filter(row => row.degraded).length };
+    const metrics = { ...counts };
+    for (const k of [1, 5, 10]) {
+      const values = credited.map(row => row[`recall_at_${k}`]);
+      const hits = values.filter(v => v > 0).length;
+      const all = values.filter(v => v === 1).length;
+      const recall_sum = values.reduce((sum, v) => sum + v, 0);
+      metrics[`hit_at_${k}`] = hits / expected;
+      metrics[`recall_at_${k}`] = recall_sum / expected;
+      if (k > 1) metrics[`all_at_${k}`] = all / expected;
+      console.info("source_metric_summary", JSON.stringify({ ...scope, axis, k, ...counts, hits, all, recall_sum, unpaired: result.paired_em?.unpaired }));
+    }
+    if (pass) return metrics;
+    result[axis] = metrics;
+  }
+  return result;
+}
+
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, phase, pr }) {
   const configs = new Set();
-  const datasets = registry.datasets.map(({ id, questions, corpus }) => {
+  const datasets = registry.datasets.map(dataset => {
+    const { id, questions, corpus } = dataset;
     const expected = questions.rows * 2;
     const unavailable = (reason) => ({ dataset: id, expected, completed: 0, complete: false, unavailable: reason });
     if (pins && !pins[id]?.image) return unavailable(pins[id]?.failure || "seed pin missing");
@@ -162,7 +230,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     }
     configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
-      dataset: id, expected, completed: report.completed_answers, complete, identity, matrix,
+      dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: sourceMetrics(dataset, report),
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
       capture_failure: report.capture_failure, failure,
     };
@@ -205,20 +273,23 @@ export function aggregateRetrieval(datasets, reports, { runID, source, image, re
       const report = matches.length === 1 ? matches[0] : null;
       const ident = report?.identity;
       const summary = report?.search_summary;
-      const complete = Boolean(ident && ident.run_id === `${runID}-${id}-off-${pass}` && ident.workflow_run_id === runID &&
+      const validIdentity = Boolean(ident && ident.run_id === `${runID}-${id}-off-${pass}` && ident.workflow_run_id === runID &&
         ident.evaluation_phase === "retrieval" && ident.pr_number === pr && ident.condition === "off" &&
         ident.source_revision === source && ident.registry_sha256 === registryHash && ident.image === image &&
         ident.answer_workers === answerWorkers && ident.seed_image && ident.seed_image === pins?.[id]?.image &&
         ident.scoring_policy === "initial-recall-canonical-sources-v1" && !ident.prompt_sha256 &&
         /^[a-f0-9]{64}$/.test(ident.canonical_sha256) && ident.embedding_model === "text-embedding-3-small" &&
-        ident.embedding_dimensions === 1536 && ident.model === "dense-mem-testing" && ident.context_window_tokens === 500000 &&
+        ident.embedding_dimensions === 1536 && ident.model === "dense-mem-testing" && ident.context_window_tokens === 500000 && report.corpus_rows === corpus.rows &&
+        report.expected_searches === questions.rows && report.expected_answers === 0);
+      const complete = Boolean(validIdentity &&
         report.model_verified_before_cutoff && report.capture_complete && !report.capture_failure && report.owned_cleanup &&
-        report.corpus_rows === corpus.rows && report.restored_rows === corpus.rows && report.complete === true &&
-        report.expected_searches === questions.rows && report.expected_answers === 0 && !report.comparison_matrix?.length &&
+        report.restored_rows === corpus.rows && report.complete === true &&
+        !report.comparison_matrix?.length &&
         report.retrieval_counters?.recall_timing === questions.rows && report.retrieval_counters?.recall_embedding_time === questions.rows &&
         report.retrieval_counters?.sql_statements > 0 && summary?.completed === questions.rows && summary.missing === 0 && summary.failed === 0 && summary.degraded === 0 &&
         validSearchRows(report.searches, dataset));
       const item = { dataset: id, pass, expected: questions.rows, complete, identity: ident, summary, failure: report?.failure,
+        source_metrics: validIdentity ? sourceMetrics(dataset, report, pass) : { unavailable: "invalid_identity" },
         counters: report?.retrieval_counters,
         server_usage: pass.includes("-live-") ? report?.server_usage : undefined, timings_ms: report?.timings_ms };
       passes.push(item);
