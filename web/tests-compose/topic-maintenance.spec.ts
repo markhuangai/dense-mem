@@ -97,7 +97,9 @@ test("operators inspect topic coverage and pause or resume durable admission", a
   await expect(page.getByRole("group", { name: "Schedule", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Processing", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Model capacity", exact: true })).toBeVisible();
-  await expectCompactNumberField(page, "Cadence (hours)");
+  const cadence = page.getByRole("combobox", { name: "Cadence (hours)", exact: true });
+  await expect(cadence).toBeVisible();
+  expect(await cadence.locator("option").evaluateAll(options => options.map(option => option.getAttribute("value")))).toEqual(["12", "24"]);
   await expectCompactNumberField(page, "Window start time");
   await expectCompactNumberField(page, "Concurrent assessments");
   await expectPageContained(page);

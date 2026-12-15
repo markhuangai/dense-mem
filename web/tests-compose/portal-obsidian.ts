@@ -42,8 +42,11 @@ for (const theme of ["Light", "Dark"] as const) {
       await expect(page.getByRole("tooltip", { name: "Logs", exact: true })).toHaveCount(1);
       await expand.click();
     } else {
-      await expect(page.getByRole("button", { name: "Command", exact: true })).toHaveCSS("padding-left", "0px");
-      await expect(page.getByRole("button", { name: "Sign out", exact: true })).toHaveCSS("padding-left", "0px");
+      for (const name of ["Command", "Sign out"]) {
+        const button = page.getByRole("button", { name, exact: true });
+        await expect(button).toBeInViewport({ ratio: 1 });
+        await button.click({ trial: true });
+      }
     }
 
     await waitForTeamSamples(request);

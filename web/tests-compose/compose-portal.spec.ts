@@ -256,7 +256,12 @@ test("Prometheus telemetry remains available without portal dashboards", async (
   await expect(page.getByRole("button", { name: /^Metrics$/ })).toHaveCount(0);
   await openNavigation(page);
   await expect(page.getByRole("link", { name: "Logs" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Remember history", exact: true })).toBeVisible();
+  const history = page.getByRole("link", { name: "Remember history", exact: true });
+  await expect(history).toHaveCount(0);
+  await page.getByRole("link", { name: "All teams", exact: true }).click();
+  await expect(page.locator(".mobile-navigation")).toBeHidden();
+  await page.locator(".team-directory-card").filter({ has: page.getByText(seedTeamName, { exact: true }) }).click();
+  await expect(history).toBeVisible();
   await openUserPortal(page, seedApiKey);
   await expect(page.getByRole("button", { name: "Usage" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Dream history" })).toHaveCount(0);
@@ -1053,6 +1058,7 @@ test("two operators change independent settings and review literal model prices"
     await target.getByRole("button", {name:"Save config"}).click();
     const saved = await patch;
     expect(saved.ok()).toBe(true);
+    await expect(target.getByRole("dialog", { name: "Review changes" })).toBeHidden();
     await expect(target.getByText("Changes saved")).toBeVisible();
     return saved.request().postDataJSON().items;
   }
@@ -1077,6 +1083,8 @@ test("two operators change independent settings and review literal model prices"
     }
     await days.clear();
     expect(await commit(page)).toEqual([{key:"OPERATION_LOG_RETENTION_DAYS",value:""}]);
+    await page.getByRole("button", { name: "Close details panel" }).click();
+    await expect(page.locator(".contextual-sheet")).toBeHidden();
     await navigate(page,"Service settings");
     await page.getByRole("button",{name:/^Model pricing/}).click();
     const add = page.getByRole("button",{name:"Add model"});
