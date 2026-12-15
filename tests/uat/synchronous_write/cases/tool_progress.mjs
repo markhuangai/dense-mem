@@ -54,7 +54,7 @@ export async function run({ runStep }) {
     assert.equal(success(feedback).recorded_count, 1);
     const partial = await call("submit_recall_session_feedback", { recalls: [
       { recall_event_id: recall.recall_id, used: true, answer_supported: true, quality: "high" },
-      { recall_event_id: "missing-" + randomUUID(), used: false, answer_supported: false, quality: "low" },
+      { recall_event_id: "missing-" + randomUUID(), used: false, answer_supported: false, quality: "low", feedback_comment: "The requested context was missing." },
     ] }, { version });
     assert.equal(success(partial).partial_success, true);
     assert.equal(success(partial).recorded_count, 1);

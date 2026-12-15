@@ -369,9 +369,6 @@ async function validateGrafanaDashboardParity(credentialID) {
     });
   };
 
-  const legacy = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
-  const snapshot = legacy.data;
-  assert(snapshot?.window?.key === "15m", "legacy telemetry parity snapshot omitted the 15-minute window");
   const panels = [];
   const teamLinkPanels = new Map();
   for (const uid of expectedUIDs) {
@@ -473,6 +470,11 @@ async function validateGrafanaDashboardParity(credentialID) {
       parityPanels.set(key, panel);
     }
   }
+  const legacy = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
+  // Freeze instant queries at receipt so later scrapes cannot shift sparse counter extrapolation during the panel loop.
+  const cardTime = Date.now().toString();
+  const snapshot = legacy.data;
+  assert(snapshot?.window?.key === "15m", "legacy telemetry parity snapshot omitted the 15-minute window");
   const cards = [...(snapshot.windowed_cards ?? snapshot.cards ?? []), ...(snapshot.current_cards ?? [])];
   const series = [...(snapshot.activity_series ?? snapshot.series ?? []), ...(snapshot.state_series ?? [])];
   const evaluated = [];
@@ -492,9 +494,8 @@ async function validateGrafanaDashboardParity(credentialID) {
         assert(lastPoint, `ready series ${item.id} had no API sample`);
       }
       const from = Date.parse(snapshot.window.from).toString();
-      // Cards use live instant queries; the snapshot timestamp bounds series reads.
       const to = presentation === "card"
-        ? Date.now().toString()
+        ? cardTime
         : Date.parse(lastPoint?.timestamp ?? snapshot.window.to).toString();
       const queryOptions = {
         from,
