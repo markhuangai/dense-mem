@@ -52,7 +52,7 @@ share the initial Recall. The multi-turn policy may make supported follow-up
 calls within its memory-call budget. Scoring uses the locked answer aliases,
 citations and canonical source mappings.
 
-The [answer scorer at application revision `7f0efee70528`](https://github.com/markhuangai/dense-mem/blob/7f0efee70528706022893750054e146c009868a5/internal/evalharness/report.go)
+The [answer scorer at application revision `ab7d27e446de`](https://github.com/markhuangai/dense-mem/blob/ab7d27e446deabe092f323732cb4aa212a2e3ae1/internal/evalharness/report.go)
 records `public-rag-em-f1-canonical-sources-v2` for both the current and
 previous prompts. Check the report’s scoring policy before comparing runs.
 The source revision alone does not establish release or deployment availability.
