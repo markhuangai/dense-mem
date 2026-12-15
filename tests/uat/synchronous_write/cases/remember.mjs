@@ -205,26 +205,29 @@ async function runEvidenceConflictCase({ rpc, expect }) {
   const outside = await read(outsider, 2);
   assert.deepEqual(outside.results, []);
   assert.deepEqual(outside.conflicts, []);
-  const window = captureSemanticAssessmentWindow({ project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
-    composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), since,
-    directory: (process.env.DENSE_MEM_E2E_REMEMBER_FAILURE_DIR || "/tmp/dense-mem-remember-failures") + "/conflict-selection" });
-  for (const member of [actor, peer, outsider]) assert(!window.includes(member.apiKey));
-  const records = structuredLogRecords(window);
-  for (const [result, reason] of [[one, "no_retained_evidence"], [two, "retained"]]) {
-    const selected = records.find(row => row.msg === "recall_selected" && row.recall_id === result.recall_id);
-    assert(selected?.correlation_id);
-    const request = records.filter(row => row.correlation_id === selected.correlation_id);
-    assert(request.some(row => row.msg === "mcp_tool_timing" && row.tool === "recall_memory"));
-    const chunks = request.filter(row => row.msg === "recall_conflict_selection" && row.space_kind === "team_shared");
-    assert(chunks.every(row => row.team_id === teamID && row.owner_profile_id === actor.profileID && row.recall_id === result.recall_id && row.diagnostic_capture_id));
-    const packet = reconstructDiagnosticBody(chunks);
-    assert.equal(packet.limit, result.results.length);
-    assert.deepEqual(packet.selected_ids, selected.evidence_ids);
-    assert.equal(packet.cases[0].conflict_id, conflictID);
-    assert.equal(packet.cases[0].reason, reason);
-    assert.equal(packet.retained_count, result.conflicts.length);
-    const ranking = reconstructDiagnosticBody(request.filter(row => row.msg === "recall_ranked_candidates" && row.space_id === chunks[0].space_id));
-    assert(ranking.selected.includes(two.results[1].evidence_id));
+  // The primitives stack runs the same MCP assertions at INFO, without DEBUG capture.
+  if (process.env.DENSE_MEM_E2E_SCENARIO !== "synchronous_write_primitives") {
+    const window = captureSemanticAssessmentWindow({ project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
+      composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), since,
+      directory: (process.env.DENSE_MEM_E2E_REMEMBER_FAILURE_DIR || "/tmp/dense-mem-remember-failures") + "/conflict-selection" });
+    for (const member of [actor, peer, outsider]) assert(!window.includes(member.apiKey));
+    const records = structuredLogRecords(window);
+    for (const [result, reason] of [[one, "no_retained_evidence"], [two, "retained"]]) {
+      const selected = records.find(row => row.msg === "recall_selected" && row.recall_id === result.recall_id);
+      assert(selected?.correlation_id);
+      const request = records.filter(row => row.correlation_id === selected.correlation_id);
+      assert(request.some(row => row.msg === "mcp_tool_timing" && row.tool === "recall_memory"));
+      const chunks = request.filter(row => row.msg === "recall_conflict_selection" && row.space_kind === "team_shared");
+      assert(chunks.every(row => row.team_id === teamID && row.owner_profile_id === actor.profileID && row.recall_id === result.recall_id && row.diagnostic_capture_id));
+      const packet = reconstructDiagnosticBody(chunks);
+      assert.equal(packet.limit, result.results.length);
+      assert.deepEqual(packet.selected_ids, selected.evidence_ids);
+      assert.equal(packet.cases[0].conflict_id, conflictID);
+      assert.equal(packet.cases[0].reason, reason);
+      assert.equal(packet.retained_count, result.conflicts.length);
+      const ranking = reconstructDiagnosticBody(request.filter(row => row.msg === "recall_ranked_candidates" && row.space_id === chunks[0].space_id));
+      assert(ranking.selected.includes(two.results[1].evidence_id));
+    }
   }
 
   const recurrenceArgs = JSON.parse(JSON.stringify(firstArgs));
