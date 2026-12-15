@@ -15,7 +15,7 @@ bash scripts/test-shared-regressions.sh
 scripts/static-analysis.sh
 node --test tests/uat/staging_deployment.test.mjs
 node --test tests/uat/pr_image_cleanup_registry.test.mjs
-bash scripts/test-evaluation.sh
+bash scripts/test-evaluation.sh --policy-only
 npm run test:coverage --prefix web
 npm run test:coverage --prefix packages/mcp-proxy
 

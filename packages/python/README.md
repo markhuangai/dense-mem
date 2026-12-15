@@ -311,7 +311,17 @@ are release gates. Package releases and documentation publication run independen
 Run packages/python/scripts/check.sh for lint/type/async tests, installed-wheel
 checks, reproducible wheel/sdist builds, vulnerability scanning and SBOM. Run
 packages/python/scripts/matrix.sh with a new output directory for the Python
-version matrix, and scripts/e2e.sh python_client for real server boundaries.
+version matrix. Each matrix job runs the full package checks.
+
+Run `scripts/e2e.sh` with `python_client`, `google_adk_memory` or
+`langchain_retriever` for the corresponding real server checks. Each scenario
+builds a wheel from the tested source, installs it in a fresh environment with
+the dependencies for that scenario, and runs `pip check` before calling the server.
+The `python_client` scenario runs the full package checks on Ubuntu Noble and
+uses the wheel they verified. The two adapter scenarios build their own wheels
+without repeating the package suite. Include `python_client` when you need the
+full Ubuntu package checks alongside an adapter test.
+
 The example scripts require DENSEMEM_ENDPOINT, DENSEMEM_TOKEN and a retained
 DENSEMEM_OPERATION_KEY. Keep the exact request unchanged when rerunning them.
 

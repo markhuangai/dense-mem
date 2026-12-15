@@ -569,8 +569,9 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
+const isolatedMeasurements = [];
+const discoveryCapabilities = shardCount === 7 ? ["access", "privacy"] : [];
 let topicAllocationGroups = [];
-let discoveryStage = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
   const dedicated = [
@@ -612,12 +613,12 @@ if (shardCount >= 6) {
     ],
   ].map((ids) => ids.filter((id) => topics?.caseIds.includes(id)).sort());
   if (shardCount === 7) {
+    // These three cases consumed almost three minutes before shard 2 timed out in run 49374157150.
+    overflow[0].push("repository/TestOntologyMaintenanceCoalescingPages");
+    overflow[1].push("repository/TestOntologyMaintenanceCohort", "repository/TestOntologyMaintenanceMatchingCohort");
     dedicated.push(
       "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
       "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-      "repository/TestOntologyMaintenanceCohort",
-      "repository/TestOntologyMaintenanceCoalescingPages",
-      "repository/TestOntologyMaintenanceMatchingCohort",
     );
     if (!topics?.caseIds.includes(coalescing)) throw new Error("seven precheck shards require both complete measurement cohorts");
   }
@@ -626,25 +627,20 @@ if (shardCount >= 6) {
   if (!topics || isolated.some((id) => !topics.caseIds.includes(id)) || topics.caseIds.length <= isolated.length || records.length < 5) {
     throw new Error("six precheck shards require dedicated Topic cases, discovery measurement, remaining Topic cases, and four populated capability groups; seven also isolates coalescing");
   }
-  const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort().join(",");
+  const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort();
   if (shardCount === 7) {
-    const discoveryCapabilities = ["access", "privacy"];
-    discoveryStage = discoveryCapabilities.filter((name) => records.some((record) => record.capability === name));
-    for (const [index, id] of [coalescing, measurement].entries()) {
-      const stages = [id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`);
-      if (id === measurement && discoveryStage.length > 0) stages.push(discoveryStage.join(","));
-      caseSelections.push(stages.join("|"));
-    }
-    caseSelections.push(`cases:${dedicated.sort().join(",")}`, `cases:${remaining}`);
+    isolatedMeasurements.push(...measurements);
+    caseSelections.push(...overflow, dedicated.sort(), remaining);
   } else {
-    caseSelections.push(`cases:${dedicated.join(",")}`, `cases:${measurements.join(",")}`, `cases:${remaining}`);
+    caseSelections.push(dedicated, measurements, remaining);
   }
   const reservedGroups = groups.splice(0, caseSelections.length);
   if (shardCount === 7) {
     topicAllocationGroups = reservedGroups.slice(0, 3);
-    // Run 49181337740 took 20 minutes for dedicated Topic cases.
+    // Keep the existing allocation budgets for non-Topic work as the Topic cases move between these shards.
     for (const [index, group] of topicAllocationGroups.entries()) group.load = [17 * 60, 9 * 60, 20 * 60][index];
-    for (const record of records.filter((record) => discoveryStage.includes(record.capability))) {
+    for (const record of records.filter((record) => discoveryCapabilities.includes(record.capability))) {
+      topicAllocationGroups[1].capabilities.push(record.capability);
       topicAllocationGroups[1].load += record.load;
       for (const [packageName, count] of record.packageCounts) {
         topicAllocationGroups[1].packageCounts.set(packageName, (topicAllocationGroups[1].packageCounts.get(packageName) || 0) + count);
@@ -674,7 +670,7 @@ function measuredSetup(packageCounts) {
 }
 
 for (const record of records) {
-  if (discoveryStage.includes(record.capability)) continue;
+  if (discoveryCapabilities.includes(record.capability)) continue;
   let selected = null;
   for (let index = 0; index < allocationGroups.length; index += 1) {
     const projected = new Map(allocationGroups[index].packageCounts);
@@ -703,7 +699,10 @@ if (shardCount >= 6 && groups.some((group) => group.capabilities.length === 0)) 
 }
 for (const [index, selection] of caseSelections.entries()) {
   const additional = topicAllocationGroups[index]?.capabilities || [];
-  process.stdout.write(`${selection}${additional.length ? `|${additional.join(",")}` : ""}\n`);
+  // Each stage starts a cold Go container, so only the two measurements need their own stage.
+  const extraIds = records.filter((record) => additional.includes(record.capability)).flatMap((record) => record.caseIds);
+  const stages = [isolatedMeasurements[index], [...selection, ...extraIds].join(",")].filter(Boolean);
+  process.stdout.write(stages.map((ids) => `cases:${ids}`).join("|") + "\n");
 }
 if (isolateTopics && shardCount === 3) process.stdout.write("topics\n");
 for (const group of groups) {

@@ -44,6 +44,17 @@
       "playwright": true
     },
     {
+      "name": "python_client",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "oauth",
+        "synchronous_write"
+      ],
+      "timeout_minutes": 60,
+      "playwright": false
+    },
+    {
       "name": "ontology_upgrade",
       "isolation": "exclusive",
       "runtime": "production",
@@ -71,38 +82,6 @@
         "verifier"
       ],
       "timeout_minutes": 35,
-      "playwright": false
-    },
-    {
-      "name": "langchain_retriever",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "oauth",
-        "synchronous_write"
-      ],
-      "timeout_minutes": 60,
-      "playwright": false
-    },
-    {
-      "name": "python_client",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "oauth",
-        "synchronous_write"
-      ],
-      "timeout_minutes": 60,
-      "playwright": false
-    },
-    {
-      "name": "google_adk_memory",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "synchronous_write"
-      ],
-      "timeout_minutes": 60,
       "playwright": false
     },
     {
@@ -138,10 +117,42 @@
       "playwright": false
     },
     {
+      "name": "mcp_oauth",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "oauth",
+        "playwright"
+      ],
+      "timeout_minutes": 45,
+      "playwright": true
+    },
+    {
       "name": "synchronous_write_telemetry_disabled",
       "isolation": "exclusive",
       "runtime": "production",
       "helper_profiles": [
+        "synchronous_write"
+      ],
+      "timeout_minutes": 60,
+      "playwright": false
+    },
+    {
+      "name": "google_adk_memory",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "synchronous_write"
+      ],
+      "timeout_minutes": 60,
+      "playwright": false
+    },
+    {
+      "name": "langchain_retriever",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "oauth",
         "synchronous_write"
       ],
       "timeout_minutes": 60,
@@ -158,6 +169,17 @@
       "playwright": false
     },
     {
+      "name": "user_portal_prefix",
+      "isolation": "exclusive",
+      "runtime": "production",
+      "helper_profiles": [
+        "oauth_compatibility",
+        "playwright"
+      ],
+      "timeout_minutes": 35,
+      "playwright": true
+    },
+    {
       "name": "mcp_sdk_parity",
       "isolation": "shared_team",
       "runtime": "production",
@@ -172,17 +194,6 @@
       "helper_profiles": [],
       "timeout_minutes": 35,
       "playwright": false
-    },
-    {
-      "name": "mcp_oauth",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "oauth",
-        "playwright"
-      ],
-      "timeout_minutes": 45,
-      "playwright": true
     },
     {
       "name": "enterprise_exports",
@@ -306,17 +317,6 @@
       "helper_profiles": [],
       "timeout_minutes": 35,
       "playwright": false
-    },
-    {
-      "name": "user_portal_prefix",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "oauth_compatibility",
-        "playwright"
-      ],
-      "timeout_minutes": 35,
-      "playwright": true
     }
   ]
 }

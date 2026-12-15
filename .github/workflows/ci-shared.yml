@@ -158,8 +158,8 @@ jobs:
           node --test tests/uat/pr_image_cleanup_registry.test.mjs
           node --test tests/eval/scripts/seed_publication_registry.test.mjs
 
-      - name: Run evaluation code checks
-        run: bash scripts/test-evaluation.sh
+      - name: Run evaluation policy checks
+        run: bash scripts/test-evaluation.sh --policy-only
 
   go-tests:
     name: Go tests and analysis

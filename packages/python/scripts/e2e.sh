@@ -39,19 +39,25 @@ setupPhase("apt_package_install", "apt-get", ["install", "-y", "--no-install-rec
 NODE
 OUTPUT="$(mktemp -d /tmp/densemem-python-e2e.XXXXXX)"
 trap 'rm -r -- "$OUTPUT"' EXIT
-bash /workspace/packages/python/scripts/check.sh --output "$OUTPUT/artifacts"
 python3 -m venv "$OUTPUT/client"
 "$OUTPUT/client/bin/python" -m pip install 'pip==26.2.1'
-WHEEL="$(find "$OUTPUT/artifacts/dist" -name '*.whl' -print -quit)"
+if [[ "${1:-python_client}" == python_client ]]; then
+  bash /workspace/packages/python/scripts/check.sh --output "$OUTPUT/artifacts"
+else
+  "$OUTPUT/client/bin/python" -m pip wheel --no-deps --wheel-dir "$OUTPUT/artifacts/dist" /workspace/packages/python
+fi
+wheels=("$OUTPUT/artifacts/dist"/densemem-*.whl)
+[[ ${#wheels[@]} == 1 && -f "${wheels[0]}" ]] || { printf 'Expected one Dense-Mem wheel\n' >&2; exit 1; }
+WHEEL="${wheels[0]}"
 case "${1:-python_client}" in
   google_adk_memory) "$OUTPUT/client/bin/python" -m pip install "${WHEEL}[adk]" ;;
   langchain_retriever)
     "$OUTPUT/client/bin/python" -m pip install "${WHEEL}[langchain]" 'langchain>=1.5.2,<2'
-    "$OUTPUT/client/bin/python" -m pip check
     ;;
   python_client) "$OUTPUT/client/bin/python" -m pip install "$WHEEL" ;;
   *) printf 'Unknown Python E2E scenario\n' >&2; exit 2 ;;
 esac
+"$OUTPUT/client/bin/python" -m pip check
 cp -a /workspace/packages/python/tests "$OUTPUT/tests"
 cp -a /workspace/packages/python/examples "$OUTPUT/examples"
 export DENSEMEM_E2E_EXAMPLES="$OUTPUT/examples"
