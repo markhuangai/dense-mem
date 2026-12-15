@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	tracecontract "github.com/markhuangai/dense-mem/internal/trace/contract"
 	"github.com/stretchr/testify/require"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestEvidenceOnlyUnitTraceDiagnosticsPreserveLimitsThroughProtection(t *testing.T) {
@@ -108,4 +111,32 @@ func TestEvidenceOnlyUnitTracePreservesLimitsAndOmissions(t *testing.T) {
 	require.False(t, *store.input.IncludeTransitions)
 	require.Equal(t, []string{"occurrences_max_events"}, result.Semantic.Omissions)
 	require.True(t, result.Semantic.Truncated)
+}
+
+func TestMCPStageTimingTraceRead(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		team := uuid.New()
+		ctx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: team, OwnerID: uuid.New()})
+		id := uuid.NewString()
+		store := &semanticTraceStoreStub{err: tracecontract.ErrEvidenceNotFound}
+		if success {
+			store.err = nil
+			store.result = &tracecontract.EvidenceTraceResult{Evidence: &tracecontract.TraceEvidenceFragment{FragmentID: id, TeamID: team.String()}}
+		}
+		metrics := observability.NewPrometheusMetrics()
+		ctx, call := observability.NewMCPObserver([]string{"trace_memory"}, metrics, nil).Start(ctx, "trace_memory", time.Now(), nil)
+		_, err := NewSemantic(store).Trace(ctx, "ignored", TraceRequest{EvidenceID: id})
+		expected, terminal := "success", "success"
+		if success {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+			expected = "error"
+			terminal = "tool_error"
+		}
+		call.Finish(ctx, time.Now(), terminal)
+		w := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} 1\n", expected, "trace_read", "trace_memory"))
+	}
 }

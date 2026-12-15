@@ -63,6 +63,7 @@ assert.equal(remembered.processing_state, "completed");
 const evidenceID = remembered.evidence[0].evidence_id;
 const trace = await tool("trace_memory", { evidence_id: evidenceID }); assert.equal(trace.evidence.evidence_id, evidenceID);
 await tool("recall_memory", { query: "Dense-Mem durable memory PostgreSQL" });
+await tool("list_evidence", { space: "private", page_size: 1 });
 const failed = assertTerminalRememberResult(await tool("remember", rememberArguments("provider-failure", "[fixture-fault:unavailable]"), { allowError: true }));
 assert.equal(failed.processing_state, "failed"); assert.ok(failed.errors.length > 0);
 const foreign = await controlJSON(`/teams/${second.id}/credentials`, { method: "POST", body: { name: "exports-foreign", scopes: ["read", "write"] } });
@@ -153,12 +154,26 @@ try {
   for (let attempt = 0; attempt < 40; attempt++) {
     const destination = path.join(temporary, "telemetry.json");
     const copied = spawnSync("docker", ["cp", `${collectorID}:/telemetry.json`, destination], { encoding: "utf8", timeout: 10000 });
-    if (copied.status === 0) { payload = fs.readFileSync(destination, "utf8"); if (payload.includes("resourceMetrics") && payload.includes("resourceSpans")) break; }
+    if (copied.status === 0) { payload = fs.readFileSync(destination, "utf8"); if (payload.includes("densemem_mcp_stage_duration_seconds") && payload.includes("mcp.stage.page_read") && payload.endsWith("\n")) break; }
     await delay(2000);
   }
   scan(payload); assert.ok(payload.includes("resourceMetrics") && payload.includes("resourceSpans"), "Collector did not receive both signals");
   for (const name of ["mcp.remember", "mcp.recall_memory", "mcp.trace_memory"]) assert.ok(payload.includes(name), `missing ${name} span`);
   assert.ok(payload.includes("densemem_mcp_tool_results_total"));
+  const batches = payload.trim().split(/\r?\n/).map(JSON.parse);
+  const spans = batches.flatMap(batch => batch.resourceSpans ?? []).flatMap(resource => resource.scopeSpans).flatMap(scope => scope.spans);
+  const metrics = batches.flatMap(batch => batch.resourceMetrics ?? []).flatMap(resource => resource.scopeMetrics).flatMap(scope => scope.metrics);
+  for (const [toolName, stage] of [["list_evidence", "page_read"], ["recall_memory", "candidate_fetch"], ["remember", "assessment"]]) {
+    const child = spans.find(span => span.name === "mcp.stage." + stage);
+    const root = spans.find(span => span.name === "mcp." + toolName && span.spanId === child?.parentSpanId && span.traceId === child.traceId);
+    assert.ok(child && root && !root.parentSpanId, `missing local parent for ${stage}`);
+    assert.ok(BigInt(root.startTimeUnixNano) <= BigInt(child.startTimeUnixNano) && BigInt(child.endTimeUnixNano) <= BigInt(root.endTimeUnixNano));
+  }
+  for (const [name, key, value] of [["mcp_tool", "tool", "list_evidence"], ["mcp_stage", "stage", "candidate_fetch"],
+    ["read_stage", "stage", "fusion"], ["remember_phase", "phase", "assessment"]]) {
+    const points = metrics.filter(metric => metric.name === `densemem_${name}_duration_seconds`).flatMap(metric => metric.histogram.dataPoints);
+    assert.ok(points.some(point => Number(point.count) > 0 && point.attributes.some(attr => attr.key === key && attr.value.stringValue === value)), `missing ${name} dimension`);
+  }
   for (const name of ["team_id", "profile_id", "credential_id", "exception.message", "baggage"]) assert.ok(!payload.includes(`"key":"${name}"`) && !payload.includes(`"key": "${name}"`), "unapproved external attribute");
   // Rootless CI lacks a cgroup freezer; stop the Collector process instead.
   docker(["kill", "--signal=SIGSTOP", collectorID]);
@@ -177,6 +192,14 @@ try {
     assert.ok(degraded.exporters.traces.degraded); assert.ok(degraded.exporters.traces.failures > 0); assert.ok(degraded.exporters.pending_spans <= 2048);
   } finally { docker(["kill", "--signal=SIGCONT", collectorID]); }
   await tool("trace_memory", { evidence_id: evidenceID });
+  const recoveryDeadline = Date.now() + 15000;
+  let recovered = false;
+  while (Date.now() < recoveryDeadline) {
+    const health = JSON.parse(await (await controlRaw("/diagnostics/bundle")).text()).exporters;
+    if (!health.traces.degraded && health.pending_spans === 0) { recovered = true; break; }
+    await delay(500);
+  }
+  assert.ok(recovered, "trace export failed to recover after the collector resumed");
 } finally {
   if (disabledID) docker(["rm", "--force", disabledID]);
   for (const entry of fs.readdirSync(temporary)) fs.unlinkSync(path.join(temporary, entry));

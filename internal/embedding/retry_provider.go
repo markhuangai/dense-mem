@@ -139,10 +139,13 @@ func (p *RetryEmbeddingProvider) Embed(ctx context.Context, text string) (vector
 		if attempt < p.maxRetries {
 			delay := p.retryDelay(attempt, err)
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_retry", Attempt: attempt + 2, Total: p.maxRetries + 1})
+			backoff := observability.StartMCPStage(ctx, "backoff")
 			select {
 			case <-ctx.Done():
+				backoff.Finish(ctx.Err())
 				return nil, "", p.retryContextError(ctx, lastErr)
 			case <-time.After(delay):
+				backoff.Finish(nil)
 				requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_request", Attempt: attempt + 2, Total: p.maxRetries + 1})
 				continue
 			}
@@ -183,10 +186,13 @@ func (p *RetryEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string)
 			delay := p.retryDelay(retries, err)
 			retries++
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_retry", Attempt: retries + 1, Total: p.maxRetries + 1})
+			backoff := observability.StartMCPStage(ctx, "backoff")
 			select {
 			case <-ctx.Done():
+				backoff.Finish(ctx.Err())
 				return nil, "", p.retryContextError(ctx, err)
 			case <-time.After(delay):
+				backoff.Finish(nil)
 				requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_request", Attempt: retries + 1, Total: p.maxRetries + 1})
 			}
 		}

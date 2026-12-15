@@ -285,6 +285,7 @@ const dashboards = [
       { start: 12, title: "Optional private dependency exporters" },
       { start: 21, title: "HTTP transport detail" },
       { start: 26, title: "Protected team diagnostics" },
+      { start: 27, title: "MCP tools and stages" },
     ],
     panels: [
       panel(1, "Read stage p50", "ms", `1000 * histogram_quantile(0.5, ${sparseIncrease("densemem_read_stage_duration_seconds_bucket", 'operation=~"$read_operation"', "$__rate_interval", "le,operation,stage,outcome")})`, timeseries),
@@ -313,6 +314,12 @@ const dashboards = [
       panel(24, "HTTP request rate", "reqps", rate("densemem_http_requests_total", "", true), timeseries, "series/http_rps"),
       panel(25, "HTTP error rate", "reqps", rateWithParentZero("densemem_http_requests_total", 'status_class=~"4xx|5xx"', "densemem_http_requests_total", "", false), timeseries, "series/http_errors_rps"),
       teamDiagnosticsPanel(26),
+      ...[50, 95, 99].map((percentile, index) => panel(27 + index, `MCP tool p${percentile}`, "ms",
+        `1000 * histogram_quantile(${percentile / 100}, ${sparseIncrease("densemem_mcp_tool_duration_seconds_bucket", 'tool=~"$mcp_tool"', "$__rate_interval", "le,tool,outcome")})`,
+        timeseries, "", "Server handler entry through tool result construction. Compare the sample count for each outcome.")),
+      panel(30, "MCP tool calls", "short", counterBy("densemem_mcp_tool_duration_seconds_count", "tool,outcome", 'tool=~"$mcp_tool"'), timeseries),
+      panel(31, "MCP stage p95", "ms", `1000 * histogram_quantile(0.95, ${sparseIncrease("densemem_mcp_stage_duration_seconds_bucket", 'tool=~"$mcp_tool",stage=~"$mcp_stage"', "$__rate_interval", "le,tool,stage,outcome")})`, timeseries, "", "Inclusive timings can overlap. Use Read stage p95 for SQL and ranking detail."),
+      panel(32, "MCP stage executions", "short", counterBy("densemem_mcp_stage_duration_seconds_count", "tool,stage,outcome", 'tool=~"$mcp_tool",stage=~"$mcp_stage"'), timeseries),
     ],
   },
 ];
@@ -423,6 +430,8 @@ function buildDashboard(dashboard) {
           queryVariable("model", "AI model", "densemem_usage_ai_provider_attempts_total", "model"),
         ] : []),
         ...(dashboard.uid === "dense-mem-performance" ? [
+          queryVariable("mcp_tool", "MCP tool", "densemem_mcp_tool_duration_seconds_count", "tool"),
+          queryVariable("mcp_stage", "MCP stage", "densemem_mcp_stage_duration_seconds_count", "stage"),
           queryVariable("read_operation", "Read operation", "densemem_read_stage_duration_seconds_count", "operation"),
           customVariable("postgres_job", "PostgreSQL job", "postgres"),
           customVariable("redis_job", "Redis job", "redis"),

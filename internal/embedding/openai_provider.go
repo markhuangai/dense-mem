@@ -168,10 +168,15 @@ func (p *OpenAIEmbeddingProvider) embedBatch(ctx context.Context, texts []string
 }
 
 func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string) (vectors [][]float32, model string, err error) {
-	if err := modelprovider.AcquireConcurrency(ctx, p.sem); err != nil {
+	wait := observability.StartMCPStage(ctx, "provider_wait")
+	err = modelprovider.AcquireConcurrency(ctx, p.sem)
+	wait.Finish(err)
+	if err != nil {
 		return nil, "", err
 	}
 	defer modelprovider.ReleaseConcurrency(p.sem)
+	attempt := observability.StartMCPStage(ctx, "provider_attempt")
+	defer func() { attempt.Finish(err) }()
 
 	url := strings.TrimSuffix(p.baseURL, "/") + "/embeddings"
 

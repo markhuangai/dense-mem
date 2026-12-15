@@ -90,7 +90,9 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 	if teamErr != nil {
 		return nil, teamErr
 	}
+	spaceTiming := observability.StartMCPStage(ctx, "space_merge")
 	fused = fuseRecallResults(results, req.Limit)
+	spaceTiming.Finish(nil)
 	fused.RankingMethod = recallRankingMethod(req.Query, len(req.recallEmbedding) != 0, s.expansionEnabled)
 	if embeddingDegradation != nil {
 		fused.Degradations = append([]RecallDegradationResult{*embeddingDegradation}, fused.Degradations...)

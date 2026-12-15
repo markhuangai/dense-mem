@@ -109,3 +109,29 @@ func TestRecallMetadataRejectsBeforeDependenciesAndClonesInput(t *testing.T) {
 	require.Equal(t, "changed", original["key"])
 	require.Nil(t, normalizeRecallRequest(RecallRequest{Query: "needle"}).MetadataFilter)
 }
+
+func TestMCPStageTimingRelatedTopics(t *testing.T) {
+	for _, outcome := range []string{"success", "degraded", "error"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, scrape := timedRecallContext(authenticatedRememberContext(uuid.New(), uuid.New(), uuid.New()), "recall_memory")
+			fixture := &evidenceTopicFixture{recallSearchStub: &recallSearchStub{contract: &searchcontract.ActiveSearchContract{}, result: &recallcontract.RecallEvidenceResult{SearchState: "current"}}}
+			if outcome != "success" {
+				fixture.err = errors.New("topic snapshot unavailable")
+			}
+			req := RecallRequest{Query: "question"}
+			if outcome == "error" {
+				req.TopicIDs = []string{uuid.NewString()}
+			}
+			svc := NewRecallService(RecallDependencies{Search: fixture, TopicMaintenanceConfig: recallOntologyConfigStub{enabled: true}})
+			_, err := svc.Recall(ctx, req)
+			if outcome == "error" {
+				require.ErrorIs(t, err, ErrTopicUnavailable)
+			} else {
+				require.NoError(t, err)
+			}
+			body := scrape()
+			require.Contains(t, body, stageCount("recall_memory", "decision_policy", "success", 1))
+			require.Contains(t, body, stageCount("recall_memory", "related_topics", outcome, 1))
+		})
+	}
+}

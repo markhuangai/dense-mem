@@ -75,9 +75,11 @@ func (s *inventoryService) ListEvidence(ctx context.Context, req recallcontract.
 		return nil, errors.New("recall: inventory repository is required")
 	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "reading_evidence"})
+	pageTiming := observability.StartMCPStage(ctx, "page_read")
 	result, err = s.repository.ListEvidence(ctx, recallcontract.InventoryInput{
 		TeamID: actor.TeamID, Space: selected, Request: req,
 	})
+	pageTiming.Finish(err)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

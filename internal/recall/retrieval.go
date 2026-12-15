@@ -107,7 +107,9 @@ func sameRecallEmbeddingContract(a, b *searchcontract.ActiveSearchContract) bool
 
 func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, candidateLimit int) (*recallcontract.RecallEvidenceResult, error) {
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_search"})
+	candidateTiming := observability.StartMCPStage(ctx, "candidate_fetch")
 	batch, err := r.repository.ReadEvidenceCandidates(ctx, input, contract, candidateLimit)
+	candidateTiming.Finish(err)
 	if err != nil {
 		return nil, fmt.Errorf("recall: search evidence: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"sync"
 
 	remember "github.com/markhuangai/dense-mem/internal/remember/service"
@@ -82,7 +83,9 @@ func (s *Service) extractWindow(providerCtx, persistenceCtx context.Context, sub
 		}
 	} else {
 		requestctx.ReportProgress(providerCtx, requestctx.ProgressUpdate{Stage: "session_extraction", Batch: request.Window.Index + 1, Batches: len(submission.Intake.Windows)})
+		extractionTiming := observability.StartMCPStage(providerCtx, "extraction")
 		response, err = s.deps.Extractor.Extract(providerCtx, request)
+		extractionTiming.Finish(err)
 		if err == nil {
 			requestctx.ReportProgress(providerCtx, requestctx.ProgressUpdate{Stage: "session_validation"})
 			err = session.ValidateExtraction(request, response)
@@ -93,7 +96,9 @@ func (s *Service) extractWindow(providerCtx, persistenceCtx context.Context, sub
 				err = marshalErr
 			} else {
 				requestctx.ReportProgress(persistenceCtx, requestctx.ProgressUpdate{Stage: "session_checkpoint", Batch: request.Window.Index + 1, Batches: len(submission.Intake.Windows)})
+				checkpointTiming := observability.StartMCPStage(persistenceCtx, "checkpoint")
 				err = s.deps.Repository.SaveSessionExtraction(persistenceCtx, submission.Intake.Scope, submission.ID, request.Window.Index, body)
+				checkpointTiming.Finish(err)
 			}
 		}
 	}

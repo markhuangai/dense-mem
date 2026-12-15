@@ -46,3 +46,17 @@ func TestInventoryRejectsInvalidAndUnauthorizedRequestsBeforeRead(t *testing.T) 
 	_, err = svc.ListEvidence(ctx, recallcontract.InventoryRequest{Space: "private"})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+type timedOutInventory struct{}
+
+func (timedOutInventory) ListEvidence(context.Context, recallcontract.InventoryInput) (*recallcontract.InventoryResult, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestMCPStageTimingInventoryDeadline(t *testing.T) {
+	actor := requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), Grants: []string{"read"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1}}}
+	ctx, scrape := timedRecallContext(requestctx.WithActor(t.Context(), actor), "list_evidence")
+	_, err := NewInventoryService(timedOutInventory{}, nil).ListEvidence(ctx, recallcontract.InventoryRequest{Space: "private"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Contains(t, scrape(), stageCount("list_evidence", "page_read", "deadline_exceeded", 1))
+}

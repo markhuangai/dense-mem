@@ -76,9 +76,19 @@ func (s *Service) Ingest(ctx context.Context, req session.Request) (*session.Res
 	intake := session.Intake{Scope: scope, Request: req, RequestHash: hash, ExtractionVersion: session.ExtractionVersion, Tokenizer: s.deps.Tokenizer}
 	var result *session.Result
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "session_lock"})
+	lockTiming := observability.StartMCPStage(ctx, "lock_wait")
+	acquired := false
 	err = s.deps.Repository.WithSessionLock(ctx, scope, req, func() error {
+		acquired = true
+		lockTiming.Finish(nil)
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "checking_replay"})
+		replayTiming := observability.StartMCPStage(ctx, "replay_lookup")
 		submission, err := s.deps.Repository.LookupSession(ctx, scope, req.IdempotencyKey)
+		if errors.Is(err, session.ErrNotFound) {
+			replayTiming.Finish(nil)
+		} else {
+			replayTiming.Finish(err)
+		}
 		if errors.Is(err, session.ErrNotFound) {
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "session_windows"})
 			windows, windowErr := BuildWindows(req, s.deps.Tokenizer)
@@ -99,7 +109,9 @@ func (s *Service) Ingest(ctx context.Context, req session.Request) (*session.Res
 			}
 			intake.Windows = windows
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_intake"})
+			sessionTiming := observability.StartMCPStage(ctx, "session_staging")
 			submission, err = s.deps.Repository.StageSession(ctx, intake)
+			sessionTiming.Finish(err)
 		}
 		if err != nil {
 			return err
@@ -141,6 +153,9 @@ func (s *Service) Ingest(ctx context.Context, req session.Request) (*session.Res
 		s.recordDiagnostics(ctx, submission, req, result, recorder)
 		return err
 	})
+	if !acquired {
+		lockTiming.Finish(err)
+	}
 	if err == nil {
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_result"})
 	}
@@ -171,7 +186,9 @@ func (s *Service) process(ctx context.Context, submission *session.Submission) (
 		result.Errors = []session.Error{classifySessionError(cause)}
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recording_failure"})
 		persistenceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remember.RememberFailurePersistenceBudget)
+		failureTiming := observability.StartMCPStage(persistenceCtx, "failure_record")
 		err := s.deps.Repository.RecordSessionFailure(persistenceCtx, submission.Intake.Scope, submission.ID, result)
+		failureTiming.Finish(err)
 		cancel()
 		if err != nil {
 			return &result, errors.Join(cause, err)
@@ -210,7 +227,9 @@ func (s *Service) process(ctx context.Context, submission *session.Submission) (
 	}
 	commitCtx, cancel := remember.ContextForPhase(ctx, remember.RememberPhaseCommit)
 	requestctx.ReportProgress(commitCtx, requestctx.ProgressUpdate{Stage: "committing"})
+	commitTiming := observability.StartMCPStage(commitCtx, "commit")
 	committed, err := s.deps.Repository.CommitSession(commitCtx, submission.Intake.Scope, submission.ID, prepared, result)
+	commitTiming.Finish(err)
 	cancel()
 	if err != nil {
 		for index := range result.Events {
