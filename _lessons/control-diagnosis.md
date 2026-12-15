@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "control-diagnosis"
 area: "control-portal"
 order: 2
@@ -22,7 +21,7 @@ frames:
   - id: locate
     title: "Find the same request"
     behavior: "The operator finds the failed request in Remember history and checks its Logs."
-    mechanics: "Follow the correlation ID into the operator’s record for that team and stage. Inspect available details under the private control boundary."
+    mechanics: "Choose All teams, open the team and select Remember history. Use View related logs to follow the request. In Logs, search for a literal part of a message or error, ignoring case. Select a row or press Enter on its arrow to open details on the right."
     story:
       - ["failure", "Remember history", "Open failed attempt", ""]
       - ["logs", "Logs", "Matching provider error", "result"]
@@ -41,6 +40,6 @@ frames:
       - ["search", "Search projections", "Compare with active source and model contract", ""]
       - ["logs", "Control status", "Show readiness and last outcome", "result"]
     fields: ["convergence"]
-sources: [["Control diagnostics navigation", "web/src/App.tsx#L295"], ["Search convergence route", "internal/http/control_portal.go#L154"]]
+sources: [["Control diagnostics navigation", "web/src/App.tsx#L292"], ["Search convergence route", "internal/http/control_portal.go#L154"]]
 related_lesson: {"label": "See how search repairs outdated records", "url": "/learn/repair-search/"}
 ---

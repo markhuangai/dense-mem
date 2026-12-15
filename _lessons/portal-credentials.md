@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "portal-credentials"
 area: "user-portal"
 order: 3
@@ -11,7 +10,7 @@ frames:
   - id: member
     title: "Use My credentials"
     behavior: "An SSO member can see credentials they own in the selected team."
-    mechanics: "The browser lists only the credentials allowed for the selected identity and team. Connected apps lists the MCP hosts this identity authorized through browser sign-in for the selected team, and each can be revoked there."
+    mechanics: "In My credentials, eligible members can open New API key and copy the secret once. Connected apps lists browser grants for the selected team. Disconnecting a host revokes its grant and leaves API keys in place."
     story:
       - ["identity", "Maya · SSO member", "My credentials", ""]
       - ["key", "Owned credential", "Band assistant", "result"]
@@ -22,7 +21,7 @@ frames:
   - id: manager
     title: "Open team management"
     behavior: "A manager can inspect team settings and manage credentials where their access allows it."
-    mechanics: "Team management actions check the role and grant. The available actions depend on the authenticated actor."
+    mechanics: "Open Team to edit team details or manage credentials in separate drawers. The server checks the role and grants for each action."
     story:
       - ["identity", "Band manager", "Team", ""]
       - ["team", "Team controls", "Settings and credentials", "result"]
@@ -41,5 +40,5 @@ frames:
       - ["key", "Stable credential", "Same owner and private space", ""]
       - ["secret", "Rotation response", "New secret shown once", "result"]
     fields: ["credential"]
-sources: [["User Portal role checks", "web/src/user/App.tsx#L290"], ["Team and credential routes", "internal/http/user_portal_routes.go#L67"]]
+sources: [["User Portal role checks", "web/src/user/App.tsx#L432"], ["Team and credential routes", "internal/http/user_portal_routes.go#L67"]]
 ---

@@ -10,9 +10,9 @@ frames:
   - id: general
     title: "Choose how activity is displayed"
     behavior: "An operator chooses the time zone for service activity."
-    mechanics: "In Settings → General, the operator sets the display time zone. Under SSO runtime, one Public base URL supplies the MCP address and employee callback. The same tab shows that callback, the OAuth authority and the active grant count."
+    mechanics: "Open Administration → Service settings and search for Service time to change the display time zone. Sign-in & endpoints shows the public base URL, employee callback, OAuth authority and grant count."
     story:
-      - ["operator", "Control Portal · General", "Select time zone", ""]
+      - ["operator", "Service time", "Select time zone", ""]
       - ["display", "Activity display", "Use saved time zone", "result"]
     flow:
       - ["operator", "Settings request", "Validated value", ""]
@@ -21,10 +21,10 @@ frames:
   - id: retention
     title: "Set what diagnostics to keep"
     behavior: "The operator sets how long to keep operation logs and configures Recall feedback."
-    mechanics: "The log and feedback settings apply to their own processing and retention owners. Provider pricing is a separate settings tab."
+    mechanics: "Open Log retention from Logs or find it in Service settings. Compare saved or inherited values with the effective limits. Review changes before saving. Shorter retention can permanently remove older logs across all teams. The storage threshold can pause database logging."
     story:
-      - ["logs", "Settings · Operation logs", "Keep for 30 days", ""]
-      - ["usage", "Settings · Recall feedback", "Control collection and retention", "gate"]
+      - ["logs", "Log retention", "Keep for 30 days", ""]
+      - ["usage", "Feedback collection & retention", "Control collection and retention", "gate"]
     flow:
       - ["logs", "Feature settings", "Persist the retention policy", ""]
       - ["usage", "Diagnostic services", "Apply saved policy", "result"]
@@ -32,9 +32,9 @@ frames:
   - id: decisions
     title: "Review the optional decisions"
     behavior: "The operator checks which extra model decisions are enabled."
-    mechanics: "The Decisions tab reports task switches, input-token limits, and its configured provider. Each enabled task still follows its own bounded decision contract."
+    mechanics: "Open Model decisions to review switches, token limits and provider status. Model pricing and Feedback collection & retention have separate editors."
     story:
-      - ["decision", "Settings · Decisions", "Retrieval relevance off", ""]
+      - ["decision", "Model decisions", "Retrieval relevance off", ""]
       - ["provider", "Assistant search", "Regular ranking remains available", "result"]
     flow:
       - ["decision", "Decision task policy", "Read the task switch", ""]

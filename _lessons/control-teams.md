@@ -1,5 +1,4 @@
 ---
-source_revision: e2286a3e8b6274fb116fa7ceeea61338ea67c840
 slug: "control-teams"
 area: "control-portal"
 order: 1
@@ -11,7 +10,7 @@ frames:
   - id: create
     title: "Create the team"
     behavior: "An operator makes a private workspace for the band in the Control Portal."
-    mechanics: "The separate operator interface creates a team and records its identity. The team ID is used in its administrative URLs."
+    mechanics: "On deployments with the Workspace redesign, each page has one menu entry. Open All teams to create or select a team. Check its name before opening Credentials, Remember history, Evidence conflicts or Team settings. Each team has its own administrative URL."
     story:
       - ["operator", "Control Portal · All teams", "Create Band", ""]
       - ["team", "New team", "Band", "result"]
@@ -56,5 +55,5 @@ frames:
       - ["source", "Source approval", "Pause and transfer", ""]
       - ["team", "Verified handoff", "Activate the destination", "result"]
     fields: ["control-team", "credential"]
-sources: [["Control Portal workspaces", "web/src/App.tsx#L279"], ["Control credential routes", "internal/http/control_portal.go#L183"], ["Transfer selection and confirmation", "web/src/control/TeamTransferPanel.tsx#L36"], ["Control transfer approvals", "internal/http/control_team_transfer.go#L415"]]
+sources: [["Control Portal workspaces", "web/src/App.tsx#L296"], ["Control credential routes", "internal/http/control_portal.go#L183"], ["Transfer selection and confirmation", "web/src/control/TeamTransferPanel.tsx#L36"], ["Control transfer approvals", "internal/http/control_team_transfer.go#L415"]]
 ---

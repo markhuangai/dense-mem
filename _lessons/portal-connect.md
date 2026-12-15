@@ -10,7 +10,7 @@ frames:
   - id: sign-in
     title: "Sign in and choose a team"
     behavior: "Maya signs in and chooses her band’s workspace."
-    mechanics: "An API key or configured SSO authenticates the browser. SSO shows teams the user is entitled to select."
+    mechanics: "On deployments with the Workspace redesign, sign in with an API key or company SSO. Check the team and role in the workspace. SSO users can switch among eligible teams. Navigation reflects the selected membership and permissions."
     story:
       - ["identity", "Maya", "Sign in", ""]
       - ["team", "Workspace picker", "Band", "result"]
@@ -29,5 +29,5 @@ frames:
       - ["team", "Session response", "Portal team and shared MCP URL", ""]
       - ["client", "Assistant", "Authenticated tools/list", "result"]
     fields: ["workspace", "mcp-base"]
-sources: [["Connect dialog", "web/src/user/App.tsx#L499"], ["Team selection and approval", "web/src/user/OAuthAuthorizePage.tsx#L175"]]
+sources: [["Connect dialog", "web/src/user/App.tsx#L523"], ["Team selection and approval", "web/src/user/OAuthAuthorizePage.tsx#L175"]]
 ---

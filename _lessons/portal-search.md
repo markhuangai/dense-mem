@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "portal-search"
 area: "user-portal"
 order: 1
@@ -11,7 +10,7 @@ frames:
   - id: search
     title: "Search the band workspace"
     behavior: "Sam opens Search memory and enters “Where’s practice?”"
-    mechanics: "The User Portal sends its own authenticated Recall request. Dense-Mem uses the allowed spaces of Sam’s current workspace."
+    mechanics: "Search memory uses ranked Recall across the spaces Sam can read in the current team. A relevant note can appear even when the wording differs from the question."
     story:
       - ["query", "User Portal · Search memory", "$question", ""]
       - ["scope", "Current workspace", "Band", "gate"]
@@ -22,7 +21,7 @@ frames:
   - id: inspect
     title: "Open a result"
     behavior: "Sam selects Maya’s rehearsal note in the results list."
-    mechanics: "The result inspector displays the returned quote, source label, destination, rank, and evidence ID."
+    mechanics: "Select a result or use the keyboard to open its drawer. Check the quote, source, destination, rank and evidence ID. Close the drawer to return to the same list."
     story:
       - ["room", "Search result", "$room", "result"]
       - ["source", "Evidence details", "Band chat · Team shared", ""]
