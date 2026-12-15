@@ -26,6 +26,7 @@ flowchart LR
 
 | Family | Current signals |
 | --- | --- |
+| MCP tools | `densemem_mcp_tool_duration_seconds` by tool and outcome, `densemem_mcp_stage_duration_seconds` by tool, stage and outcome. |
 | HTTP | `densemem_http_requests_total`, `densemem_http_request_duration_seconds`. |
 | Embeddings | `densemem_embedding_requests_total`, `densemem_embedding_errors_total`, `densemem_embedding_duration_seconds`, `densemem_embedding_tokens_total`. |
 | Remember | `densemem_remember_acknowledgements_total`, `densemem_remember_acknowledgement_duration_seconds`. |
@@ -42,6 +43,17 @@ The embedding request and duration families count every attempted chunk or retry
 The embedding and operation-log behavior described here is introduced by [application revision 422d9567](https://github.com/markhuangai/dense-mem/commit/422d956707fc32569a7c9c71bf7d454baf9b1b68) and takes effect when a build containing that revision is deployed.
 
 A Topic maintenance batch stopped because maintenance was paused, disabled, outside its window, or shutting down counts as `interrupted`, not `failed`. Lock waits enter the histogram from one second, the same threshold as the `topic maintenance lock wait` event.
+
+### Investigate MCP latency
+
+This section describes the [application revision c1a46bcc](https://github.com/markhuangai/dense-mem/commit/c1a46bcc05b132f6bbcdd834f44aac6ed06a0141). These measurements become available when a build containing the change is deployed.
+
+1. In **Dense-Mem Performance and Dependencies**, select **MCP tool** and check the number of calls alongside p50, p95 and p99. Compare the same application outcome over the same window. The timer runs from tool handler entry through result construction. Authentication, discovery, lookup rejection and response delivery fall outside it.
+2. Select **MCP stage** for execution counts and p95. For `recall_memory`, use **Read operation → evidence_recall** to inspect SQL, fusion and hydration. Each authorized space can produce a separate read. Repeated attempts and nested or overlapping stages make these durations unsuitable for addition.
+3. On the protected server console at DEBUG or TRACE, locate `mcp_tool_timing` by trusted team, profile, correlation and time. Compare each `offset_us` and `duration_us` with the call's `elapsed_us`. A long `provider_wait` points to capacity contention. A long `provider_attempt` points to work after admission. During parallel Recall, `join` measures the remaining wait for embedding once lexical work ends.
+4. With trace export configured, look up the console's `trace_id` in your OTLP trace viewer. The local `mcp.<tool>` root links to `mcp.stage.<stage>` children. The console and trace retain up to 64 detailed intervals per call. Check `omitted` on each, dropped spans and failed batches. Enabled histograms still count every execution. With telemetry disabled, console timings remain available at the same log levels.
+
+Use Recall feedback to investigate quality concerns. Compare matched Recall@1/5/10 and supporting-text recovery before accepting an apparent speedup. A fast empty result can hide lost context.
 
 ## Operation Logs And Protected Captures
 
