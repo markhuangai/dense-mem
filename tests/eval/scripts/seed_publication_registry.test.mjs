@@ -86,7 +86,7 @@ async function worker(address, publisherDirectory, dataset, selected, discrimina
         await until(() => fs.access(barrier + ".release").then(() => true, () => false));
       }
     }, { runID, previousLatest: predecessor || null, bootableImage }, { github, publisherDirectory,
-      promote: item => promoteAliases(new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length) }), github, [item], () => {}),
+      promote: item => promoteAliases(new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length), fetchImpl: nativeFetch }), github, [item], () => {}),
     });
     process.stdout.write(JSON.stringify({ image }) + "\n");
   } catch (error) {

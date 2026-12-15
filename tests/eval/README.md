@@ -105,7 +105,9 @@ Before switching to the new builder, finish any older direct publishers.
 The updated builder needs GitHub CLI access with Actions write permission to
 dispatch the active workflow on main. It uploads the verified dated image
 and waits up to 90 minutes for the queued publisher's exact run, successful
-job and matching alias digest. Use `--resume` after an interruption. An
+job and matching alias digest. Use `--resume` after an interruption. It rejoins
+a pending run. After a confirmed failure, cancellation or timeout, it checks
+the candidate and predecessor again and submits one new request. An
 ambiguous dispatch requires reconciling the run ID in the private promotion
 receipt before continuing. The bootstrap alias is created once locally.
 
@@ -153,7 +155,9 @@ one dataset. A stale or ambiguous predecessor blocks promotion.
 
 GHCR updates aliases one at a time. For a consistent batch during publication
 select the common dated suffix after all five dated images are verified. Use
-the prior dated suffix recorded in the run for an older binary when necessary.
+each dataset’s recorded predecessor suffix for an older binary. A local import
+can give one dataset a different suffix. Each evaluation accepts a single
+`seed_version`, so run datasets with different suffixes separately.
 To recover an interruption, inspect `seed_alias_progress` and the release and
 dataset digests. An administrator can start a fresh dispatch on main with
 the **original Release run ID**. Leave the local candidate fields empty.
@@ -162,7 +166,11 @@ the **original Release run ID**. Leave the local candidate fields empty.
 gh workflow run refresh-evaluation-seeds.yml --ref main -f release_run="$release_run_id"
 ```
 
-Recovery checks the original parents and reuses verified outputs. It stops
+The first run to reach migration records the batch fingerprint in its job
+names. Before any dated upload, recovery checks those fingerprints. If
+migration never started, a fresh dispatch can select the initial parents.
+After an upload, the dated image labels identify the original parents.
+Recovery reuses verified outputs. It stops
 on a newer release, conflicting digest or changed alias. Never roll back an
 alias or overwrite a dated tag. Check package write access and the first
 local dispatch after rollout. Only future qualifying releases trigger refresh.

@@ -7,7 +7,7 @@ import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -421,6 +421,12 @@ test("a local receipt requires its own fresh main publisher run", () => {
   const check = changes => checkPublicationRun({ ...run, ...changes }, 19, "abc", "owner");
   assert.equal(check({}), true);
   assert.equal(check({ status: "in_progress" }), false);
+  const resume = changes => checkPublicationRun({ ...run, ...changes }, 19, "abc", "owner", true);
+  assert.equal(resume({ status: "in_progress", conclusion: null }), false);
+  assert.equal(resume({}), true);
+  for (const conclusion of ["failure", "cancelled", "timed_out"]) assert.equal(resume({ conclusion }), "retry");
+  assert.throws(() => resume({ id: 20, conclusion: "failure" }), /identity/);
+  assert.throws(() => resume({ conclusion: "skipped" }), /failed/);
   for (const invalid of [{ id: 20 }, { run_attempt: 2 }, { display_title: "other" }, { actor: {} }, { head_branch: "pr" }, { conclusion: "failure" }]) assert.throws(() => check(invalid));
 });
 
@@ -442,8 +448,14 @@ test("main publication binds the dispatching admin separately from the release P
   const requestID = "d".repeat(64);
   const candidate = { dataset: "musique", checkout: f.main };
   assert.deepEqual(promotionDispatch(candidate, requestID), { ref: "main", inputs: { candidate: JSON.stringify(candidate), request_id: requestID } });
-  assert.throws(() => recordDispatch(file, requestID, {}), /no run identity/);
-  assert.equal(recordDispatch(file, requestID, { workflow_run_id: 73 }), 73);
+  assert.throws(() => recordDispatch(file, { requestID }, {}), /no run identity/);
+  assert.equal(recordDispatch(file, { requestID }, { workflow_run_id: 73 }), 73);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID, id: 73 });
+  const retry = promotionReceipt(requestID, [73]);
+  assert.notEqual(retry.requestID, requestID);
+  assert.notEqual(retry.requestID, promotionReceipt(requestID, [73, 74]).requestID);
+  assert.notEqual(retry.requestID, promotionReceipt("e".repeat(64), [73]).requestID);
+  assert.equal(recordDispatch(file, retry, { workflow_run_id: 74 }), 74);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID: retry.requestID, failed: [73], id: 74 });
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });

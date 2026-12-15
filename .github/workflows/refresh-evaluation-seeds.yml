@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       frozen: ${{ steps.check.outputs.frozen }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
       matrix: ${{ steps.check.outputs.matrix }}
       operation: ${{ steps.check.outputs.operation }}
     steps:
@@ -45,6 +46,7 @@ jobs:
             await execute({ github, context, core }, 'admit');
 
   migrate:
+    name: Migrate ${{ matrix.dataset }} ${{ needs.admit.outputs.fingerprint }}
     needs: admit
     if: needs.admit.outputs.operation == 'refresh' && github.run_attempt == 1
     runs-on: ubuntu-latest

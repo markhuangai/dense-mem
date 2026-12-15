@@ -85,6 +85,33 @@ async function resolve(client, dataset, version) {
   catch (error) { if (error.status === 404) return null; throw error; }
 }
 
+export function verifyAdmission(batch, jobs) {
+  const fingerprint = sha256(JSON.stringify(batch));
+  const expected = new Set(datasets.map(dataset => "Migrate " + dataset + " " + fingerprint));
+  const migrations = jobs.filter(job => job.name.startsWith("Migrate "));
+  if (!migrations.length || migrations.some(job => !expected.has(job.name))) {
+    throw new Error("Missing or changed original seed admission");
+  }
+}
+
+async function checkPriorAdmission(github, context, batch) {
+  const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+    ...context.repo, workflow_id: "refresh-evaluation-seeds.yml", branch: "main", per_page: 100,
+  });
+  const prior = runs.filter(run => run.display_title === "Seed publication " + batch.release.run &&
+    run.run_number < Number(process.env.GITHUB_RUN_NUMBER));
+  for (const run of prior) {
+    if (run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+        run.path !== ".github/workflows/refresh-evaluation-seeds.yml" || run.status !== "completed") {
+      throw new Error("Untrusted or incomplete original seed refresh");
+    }
+    const jobs = await jobsThroughAttempt(github, context.repo, run.id, 1);
+    if (!oneSuccess(jobs, "admit")) continue;
+    if (run.conclusion === "cancelled" && !jobs.some(job => job.name.startsWith("Migrate "))) continue;
+    verifyAdmission(batch, jobs);
+  }
+}
+
 export async function freezeBatch(github, client, release) {
   const existing = {};
   let parents;
@@ -226,7 +253,10 @@ export async function execute({ github, context, core }, stage) {
         if (!selection.local) {
           const release = await stableRelease(github, context, selection);
           const frozen = await freezeBatch(github, client, release);
-          log("stable_refresh_admitted", { ...frozen, level: Object.values(frozen.existing).some(Boolean) ? "WARN" : "INFO" });
+          const recovering = Object.values(frozen.existing).some(Boolean);
+          if (!recovering) await checkPriorAdmission(github, context, frozen.batch);
+          core.setOutput("fingerprint", sha256(JSON.stringify(frozen.batch)));
+          log("stable_refresh_admitted", { ...frozen, level: recovering ? "WARN" : "INFO" });
           core.setOutput("frozen", JSON.stringify(frozen));
           core.setOutput("matrix", JSON.stringify({ dataset: datasets }));
         }

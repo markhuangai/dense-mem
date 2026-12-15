@@ -310,13 +310,14 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
 const repository = "/repos/markhuangai/dense-mem";
 const publisher = repository + "/actions/workflows/refresh-evaluation-seeds.yml";
 
-export function checkPublicationRun(run, id, requestID, actor) {
+export function checkPublicationRun(run, id, requestID, actor, resume = false) {
   if (!Number.isSafeInteger(id) || id <= 0 || run.id !== id || run.event !== "workflow_dispatch" ||
       run.path !== ".github/workflows/refresh-evaluation-seeds.yml" || run.head_branch !== "main" ||
       run.run_attempt !== 1 || run.actor?.login !== actor || run.display_title !== "Seed publication " + requestID) {
     throw new Error("Seed publication run identity differs from the request");
   }
   if (run.status !== "completed") return false;
+  if (resume && ["failure", "cancelled", "timed_out"].includes(run.conclusion)) return "retry";
   if (run.conclusion !== "success") throw new Error("Seed publication run failed, inspect its receipt before recovery");
   return true;
 }
@@ -325,10 +326,14 @@ export function promotionDispatch(request, requestID) {
   return { ref: "main", inputs: { candidate: JSON.stringify(request), request_id: requestID } };
 }
 
-export function recordDispatch(file, requestID, response) {
+export function promotionReceipt(identity, failed = []) {
+  return failed.length ? { requestID: sha256(JSON.stringify([identity, failed])), failed } : { requestID: identity };
+}
+
+export function recordDispatch(file, receipt, response) {
   const id = response.workflow_run_id;
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Seed publication dispatch returned no run identity");
-  save(file, { requestID, id });
+  save(file, { ...receipt, id });
   return id;
 }
 
@@ -336,21 +341,31 @@ async function requestPromotion(paths, build, candidate, signal) {
   const file = path.join(paths.directory, "promotion.json");
   const request = { ...candidate, checkout: build.checkout_revision, pr: build.pr };
   const actor = build.dispatcher;
-  const requestID = sha256(actor + paths.runID + JSON.stringify(request));
-  const receipt = fs.existsSync(file) ? read(file) : null;
-  if (receipt && receipt.requestID !== requestID) throw new Error("Seed publication request changed on resume");
-  let id = receipt?.id;
-  if (!receipt) {
-    save(file, { requestID });
+  const identity = sha256(actor + paths.runID + JSON.stringify(request));
+  const saved = fs.existsSync(file) ? read(file) : null;
+  let receipt = promotionReceipt(identity, saved?.failed);
+  if (saved && saved.requestID !== receipt.requestID) throw new Error("Seed publication request changed on resume");
+  let id = saved?.id;
+  if (id) {
+    const { data: run } = await github.request("GET " + repository + "/actions/runs/" + id);
+    if (checkPublicationRun(run, id, receipt.requestID, actor, true) === "retry") {
+      receipt = promotionReceipt(identity, [...(receipt.failed ?? []), id]);
+      id = undefined;
+    }
+  }
+  const { requestID } = receipt;
+  if (!saved || (saved.id && !id)) {
+    signal.throwIfAborted();
+    save(file, receipt);
     const body = promotionDispatch(request, requestID);
     const response = command("gh", ["api", "--hostname", "github.com", "--method", "POST", publisher + "/dispatches",
       "-H", "X-GitHub-Api-Version: 2026-03-10", "--input", "-"], JSON.stringify(body));
-    id = recordDispatch(file, requestID, JSON.parse(response));
+    id = recordDispatch(file, receipt, JSON.parse(response));
   } else if (!id) {
     const { data } = await github.request("GET " + publisher + "/runs", { event: "workflow_dispatch", branch: "main", actor, per_page: 100 });
     const matches = data.workflow_runs.filter(run => run.display_title === "Seed publication " + requestID);
     if (matches.length !== 1) throw new Error("Seed publication request is ambiguous, reconcile the dispatch before resuming");
-    id = recordDispatch(file, requestID, { workflow_run_id: matches[0].id });
+    id = recordDispatch(file, receipt, { workflow_run_id: matches[0].id });
   }
   const endpoint = repository + "/actions/runs/" + id;
   process.stdout.write(JSON.stringify({ event: "seed_promotion_requested", dataset: candidate.dataset, run_id: id }) + "\n");
@@ -358,7 +373,7 @@ async function requestPromotion(paths, build, candidate, signal) {
   while (Date.now() < deadline) {
     signal.throwIfAborted();
     const { data: run } = await github.request("GET " + endpoint);
-    if (checkPublicationRun(run, id, requestID, actor)) {
+    if (checkPublicationRun(run, id, requestID, actor) === true) {
       const { data } = await github.request("GET " + endpoint + "/attempts/1/jobs");
       const jobs = data.jobs.filter(job => job.name === "Publish verified evaluation seeds");
       if (jobs.length !== 1 || jobs[0].conclusion !== "success" || await resolveSeedImage(seedReference(candidate.dataset), {}) !== candidate.image) {

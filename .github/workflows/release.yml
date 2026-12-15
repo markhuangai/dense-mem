@@ -182,6 +182,10 @@ jobs:
           git push origin "refs/tags/${RELEASE_TAG}"
 
   promote-images:
+    concurrency:
+      group: evaluation-seed-publisher
+      cancel-in-progress: false
+      queue: max
     name: Promote release and demo images
     outputs:
       digest: ${{ steps.promote.outputs.digest }}
@@ -256,6 +260,10 @@ jobs:
           echo "digest=sha256:${release_digest}" >> "$GITHUB_OUTPUT"
 
   create-github-release:
+    concurrency:
+      group: evaluation-seed-publisher
+      cancel-in-progress: false
+      queue: max
     name: Create GitHub Release ${{ needs.prepare-release.outputs.release_tag }} ${{ needs.prepare-release.outputs.source_commit }} ${{ needs.promote-images.outputs.digest }}
     needs:
       - prepare-release

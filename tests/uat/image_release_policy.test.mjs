@@ -1544,6 +1544,12 @@ test("stable seed refresh requires trusted successful promotion and release even
   for (const name of ["admit", "migrate", "publish"]) assertHostedJob(workflow, name);
   assert.equal(workflow.jobs.publish.permissions.packages, "write");
   assert.equal(workflow.jobs.publish.concurrency.queue, "max");
+  assert.equal(workflow.jobs.publish.concurrency["cancel-in-progress"], false);
+  const stable = await readWorkflow("release.yml");
+  for (const job of ["promote-images", "create-github-release"]) {
+    assert.deepEqual(stable.jobs[job].concurrency, workflow.jobs.publish.concurrency);
+  }
+  assert.equal(workflow.jobs.migrate.name, "Migrate ${{ matrix.dataset }} ${{ needs.admit.outputs.fingerprint }}");
   assert.match(workflow.jobs.publish.if, /needs.migrate.result == 'success'/);
   assert.deepEqual(workflow.jobs.publish.needs, ["admit", "migrate"]);
   assert.match((await readWorkflow("release.yml")).jobs["create-github-release"].name, /needs.promote-images.outputs.digest/);

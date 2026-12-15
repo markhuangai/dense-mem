@@ -804,7 +804,7 @@ test("a fresh boot must preserve the original import and full migration history 
 });
 
 test("refresh admission recovers original predecessors and rejects stale or split batches", async () => {
-  const { freezeBatch, promoteAliases, datasets } = await import("../../../.github/scripts/seed-refresh.mjs");
+  const { freezeBatch, promoteAliases, datasets, verifyAdmission } = await import("../../../.github/scripts/seed-refresh.mjs");
   const { seedReference, seedRepository } = await import("../../../.github/scripts/evaluation-seeds.mjs");
   const release = { version: "20261201T120000000Z-v2.9.5", run: 101 };
   const prior = "20261101T120000000Z-v2.9.4";
@@ -829,6 +829,13 @@ test("refresh admission recovers original predecessors and rejects stale or spli
     return { dataset, previous, version: release.version, image: image(index + 10) };
   });
   const { batch } = await freezeBatch(github, client, release);
+  const jobs = [{ name: "admit", status: "completed", conclusion: "success" },
+    { name: "Migrate " + datasets[0] + " " + sha256(JSON.stringify(batch)), conclusion: "failure" }];
+  verifyAdmission(batch, jobs);
+  assert.throws(() => verifyAdmission(batch, jobs.slice(0, 1)), /admission/);
+  const moved = structuredClone(batch);
+  moved.parents[datasets[4]].image = image(99);
+  assert.throws(() => verifyAdmission(moved, jobs), /admission/);
   for (const [index, item] of candidates.entries()) {
     const { dataset, image, version } = item;
     assert.deepEqual(batch.parents[dataset], { image: item.previous, version: prior });
