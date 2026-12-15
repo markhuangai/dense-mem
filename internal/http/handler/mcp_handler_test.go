@@ -13,14 +13,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
+	"github.com/markhuangai/dense-mem/internal/correlation"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/mcp"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -306,6 +313,161 @@ func TestMCPHandlerSDKPostValidationBranches(t *testing.T) {
 		require.Contains(t, rec.Body.String(), `"code":-32600`)
 		require.Contains(t, rec.Body.String(), `"message":"request body exceeds limit"`)
 	})
+}
+
+func TestMCPHandlerSDKRetriesModernDiscovery(t *testing.T) {
+	reg := registry.New()
+	require.NoError(t, reg.Register(registry.Tool{
+		Name: "probe", RequiredScopes: []string{"read"},
+		InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"},
+		Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+			return map[string]any{"ok": true}, nil
+		},
+	}))
+	h := NewMCPHandler(reg, testMCPLogger())
+	e := echo.New()
+	team := uuid.New()
+	var mu sync.Mutex
+	var requests []string
+	e.POST("/mcp", func(c *echo.Context) error {
+		r := c.Request()
+		mu.Lock()
+		requests = append(requests, r.Header.Get("Mcp-Method")+" "+r.Header.Get("MCP-Protocol-Version"))
+		mu.Unlock()
+		c.SetRequest(r.WithContext(mcpTestContext(r.Context(), team, []string{"read"})))
+		return h.HandlePost(c)
+	})
+	server := httptest.NewServer(e)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "connector", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &sdkmcp.StreamableClientTransport{
+		Endpoint: server.URL + "/mcp", DisableStandaloneSSE: true,
+	}, &sdkmcp.ClientSessionOptions{ProtocolVersion: "2099-01-01"})
+	require.NoError(t, err)
+	defer session.Close()
+	require.Equal(t, "2026-07-28", session.InitializeResult().ProtocolVersion)
+	tools, err := session.ListTools(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, tools.Tools, 1)
+	result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tools.Tools[0].Name, Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	require.Equal(t, map[string]any{"ok": true}, result.StructuredContent)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"server/discover 2099-01-01", "server/discover 2026-07-28", "tools/list 2026-07-28", "tools/call 2026-07-28"}, requests)
+}
+
+func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
+	const future, current = "2099-01-01", "2026-07-28"
+	reg := registry.New()
+	for _, tool := range []registry.Tool{
+		{Name: "probe", RequiredScopes: []string{"read"}},
+		{Name: registry.ToolIngestSession},
+		{Name: "write_only", RequiredScopes: []string{"write"}},
+	} {
+		tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+			t.Error("protocol rejection invoked a tool")
+			return nil, nil
+		}
+		require.NoError(t, reg.Register(tool))
+	}
+	for _, tc := range []struct {
+		method, tool, header, meta, reason string
+		code                               int
+	}{
+		{"server/discover", "", future, future, "unsupported_version", -32022},
+		{"tools/list", "", future, future, "unsupported_version", -32022},
+		{"tools/call", "probe", future, future, "unsupported_version", -32022},
+		{"tools/call", "missing", future, future, "unsupported_version", -32022},
+		{"tools/call", registry.ToolIngestSession, future, future, "unsupported_version", -32022},
+		{"tools/call", "write_only", future, future, "unsupported_version", -32022},
+		{"tools/call", "missing", future, current, "version_mismatch", -32020},
+		{"tools/call", "missing", "", current, "version_mismatch", -32020},
+		{"tools/call", "missing", current, current, "", -32602},
+	} {
+		t.Run(tc.method+"/"+tc.tool+"/"+tc.header+"/"+tc.meta, func(t *testing.T) {
+			for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo} {
+				var console bytes.Buffer
+				logger := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &console)
+				h := NewMCPHandler(reg, logger.ContextSlog())
+				meta := map[string]any{sdkmcp.MetaKeyProtocolVersion: tc.meta, "progressToken": "private-progress-marker"}
+				if tc.code != -32602 {
+					meta[sdkmcp.MetaKeyClientCapabilities] = map[string]any{}
+				}
+				params := map[string]any{"_meta": meta}
+				if tc.tool != "" {
+					params["name"], params["arguments"] = tc.tool, map[string]any{}
+				}
+				id := json.RawMessage(`"discovery"`)
+				if tc.tool != "" {
+					id = json.RawMessage(`9007199254740993`)
+				}
+				payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": tc.method, "params": params})
+				require.NoError(t, err)
+				req := heartbeatRequest(t, string(payload), "application/json, text/event-stream", tc.header)
+				if tc.header == "" {
+					req.Header.Del("MCP-Protocol-Version")
+				}
+				team, owner, requestID := uuid.New(), uuid.New(), uuid.NewString()
+				ctx := requestctx.WithActor(mcpTestContext(req.Context(), team, []string{"read"}), requestctx.Actor{TeamID: team, OwnerID: owner})
+				ctx, metrics := domain.WithMCPToolMetrics(correlation.WithID(ctx, requestID))
+				rec := httptest.NewRecorder()
+				require.NoError(t, h.HandlePost(echo.New().NewContext(req.WithContext(ctx), rec)))
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+				require.Empty(t, rec.Header().Get("X-Accel-Buffering"))
+				var reply struct {
+					ID    json.RawMessage `json:"id"`
+					Error struct {
+						Code int                                   `json:"code"`
+						Data sdkmcp.UnsupportedProtocolVersionData `json:"data"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+				require.Equal(t, id, reply.ID)
+				require.Equal(t, tc.code, reply.Error.Code)
+				if tc.code == -32022 {
+					require.Equal(t, future, reply.Error.Data.Requested)
+					require.Equal(t, sdkmcp.SupportedProtocolVersions(), reply.Error.Data.Supported)
+				}
+				calls, failures := metrics.Snapshot()
+				require.Zero(t, calls)
+				require.Zero(t, failures)
+				require.NotContains(t, console.String(), "private-progress-marker")
+				require.NotContains(t, console.String(), "mcp_tool_outcome")
+				var diagnostic map[string]any
+				for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+					if !bytes.Contains(line, []byte("mcp_protocol_rejected")) {
+						continue
+					}
+					require.NoError(t, json.Unmarshal(line, &diagnostic))
+				}
+				if tc.reason == "" {
+					require.Nil(t, diagnostic)
+					continue
+				}
+				require.Equal(t, "WARN", diagnostic["level"])
+				require.Equal(t, requestID, diagnostic["correlation_id"])
+				require.Equal(t, team.String(), diagnostic["team_id"])
+				require.Equal(t, owner.String(), diagnostic["profile_id"])
+				require.Equal(t, tc.method, diagnostic["rpc_method"])
+				require.Equal(t, tc.reason, diagnostic["reason_code"])
+				if tc.header == "" {
+					require.Equal(t, "missing", diagnostic["header_version"])
+				} else {
+					require.Equal(t, tc.header, diagnostic["header_version"])
+				}
+				require.Equal(t, tc.meta, diagnostic["metadata_version"])
+				require.Equal(t, tc.meta == tc.header, diagnostic["versions_match"])
+				require.Contains(t, diagnostic["supported_versions"], current)
+				require.EqualValues(t, 400, diagnostic["status"])
+				require.Contains(t, diagnostic, "duration_ms")
+			}
+		})
+	}
 }
 
 func TestMCPHandlerSDKHeaderHelpers(t *testing.T) {

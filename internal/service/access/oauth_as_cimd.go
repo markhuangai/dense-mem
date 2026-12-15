@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -227,6 +228,51 @@ func (r *cimdResolver) run(ctx context.Context, clientID string, call *cimdCall)
 	close(call.done)
 }
 
+// A fetched document can advertise capabilities for several authorization servers.
+type cimdDocument struct {
+	oauthClientMetadataDocument
+	AuthMethods cimdCapabilities `json:"token_endpoint_auth_methods_supported"`
+	Grants      cimdCapabilities `json:"grant_types"`
+}
+
+type cimdCapabilities []string
+
+// An omitted capability list uses the existing defaults. An explicit null or empty list cannot.
+func (c *cimdCapabilities) UnmarshalJSON(data []byte) error {
+	var entries []string
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return errors.New("empty client capability list")
+	}
+	for _, entry := range entries {
+		if entry == "" || strings.ContainsFunc(entry, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+			return errors.New("invalid client capability")
+		}
+	}
+	*c = entries
+	return nil
+}
+
+func (d cimdDocument) publicClient() (*domain.OAuthClient, *oauthClientMetadataError) {
+	selected := d.oauthClientMetadataDocument
+	if d.AuthMethods != nil {
+		if !containsString(d.AuthMethods, domain.OAuthTokenEndpointAuthNone) {
+			return nil, invalidClientMetadata("client does not offer public authentication", "no_public_auth_method")
+		}
+		method := domain.OAuthTokenEndpointAuthNone
+		selected.TokenEndpointAuthMethod = &method
+	}
+	if d.Grants != nil {
+		if !containsString(d.Grants, oauthGrantAuthorizationCode) {
+			return nil, invalidClientMetadata("client does not offer authorization_code", "no_authorization_code_grant")
+		}
+		selected.GrantTypes = []string{oauthGrantAuthorizationCode}
+	}
+	return normalizedOAuthClient(selected, domain.OAuthMaxCIMDRedirectURIs, false)
+}
+
 func (r *cimdResolver) fetch(ctx context.Context, clientID string) (*domain.OAuthClient, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 	if err != nil {
@@ -258,14 +304,14 @@ func (r *cimdResolver) fetch(ctx context.Context, clientID string) (*domain.OAut
 	if len(body) > oauthCIMDMaxBodyBytes {
 		return nil, &cimdFetchError{reason: "body_too_large", err: fmt.Errorf("document exceeds %d bytes", oauthCIMDMaxBodyBytes)}
 	}
-	document, metadataErr := decodeOAuthClientMetadata(body)
-	if metadataErr != nil {
+	var document cimdDocument
+	if metadataErr := decodeOAuthClientMetadata(body, &document); metadataErr != nil {
 		return nil, &cimdFetchError{reason: metadataErr.reason, err: metadataErr}
 	}
 	if document.ClientID == nil || *document.ClientID != clientID {
 		return nil, &cimdFetchError{reason: "client_id_mismatch", err: errors.New("document client_id does not equal the requested client_id")}
 	}
-	client, metadataErr := normalizedOAuthClient(document, domain.OAuthMaxCIMDRedirectURIs, false)
+	client, metadataErr := document.publicClient()
 	if metadataErr != nil {
 		return nil, &cimdFetchError{reason: metadataErr.reason, err: metadataErr}
 	}
@@ -318,6 +364,8 @@ func (s *OAuthASService) resolveCIMDClient(ctx context.Context, clientID, client
 	s.log(ctx, slog.LevelDebug, "oauth_cimd_resolved", oauthStageCIMD,
 		observability.String("registration_kind", domain.OAuthRegistrationCIMD),
 		observability.String("oauth_client_id", clientID),
+		observability.String("token_endpoint_auth_method", client.TokenEndpointAuthMethod),
+		observability.LogAttr{Key: "grant_types", Value: client.GrantTypes},
 		observability.Int("redirect_uri_count", len(client.RedirectURIs)),
 		oauthDurationAttr(started))
 	return client, nil

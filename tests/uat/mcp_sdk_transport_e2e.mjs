@@ -19,6 +19,29 @@ if (list.error || !list.result?.tools?.some((tool) => tool.name === "remember"))
 }
 const unknownVersion = await rawRPC("initialize", { protocolVersion: "2099-01-01" }, { "MCP-Protocol-Version": "2099-01-01" });
 if (unknownVersion.status !== 400) throw new Error("unknown protocol version was not rejected");
+const future = "2099-01-01";
+for (const method of ["server/discover", "tools/list", "tools/call"]) {
+  const params = { _meta: { "io.modelcontextprotocol/protocolVersion": future, "io.modelcontextprotocol/clientCapabilities": {} } };
+  const headers = { Accept: "application/json, text/event-stream", "MCP-Protocol-Version": future, "Mcp-Method": method };
+  if (method === "tools/call") {
+    params.name = "missing_tool";
+    params.arguments = {};
+    headers["Mcp-Name"] = params.name;
+  }
+  const rejected = await rawRPC(method, params, headers);
+  if (rejected.status !== 400 || rejected.contentType !== "application/json") throw new Error(`${method} did not return a JSON negotiation error`);
+  const reply = JSON.parse(rejected.body);
+  const supported = reply.error?.data?.supported;
+  if (reply.id !== rpcID || reply.error?.code !== -32022 || reply.error?.data?.requested !== future ||
+      !Array.isArray(supported) || !supported.includes("2026-07-28") || !supported.includes("2025-11-25")) {
+    throw new Error(`${method} did not advertise a compatible version for retry`);
+  }
+  if (method === "server/discover") {
+    const version = supported.find((item) => item === "2026-07-28");
+    const retry = await rpc(method, initializeParams(version), { "MCP-Protocol-Version": version, "Mcp-Method": method });
+    if (!retry.result?.supportedVersions?.includes(version)) throw new Error("modern discovery retry failed");
+  }
+}
 const invalidContent = await rawRPC("tools/list", {}, { "MCP-Protocol-Version": "2025-11-25", "Content-Type": "text/plain" });
 if (![400, 415].includes(invalidContent.status)) throw new Error("invalid content type was not rejected");
 const invalidNotificationContent = await rawNotification("tools/list", {}, { "MCP-Protocol-Version": "2025-11-25", "Content-Type": "text/plain" });
@@ -97,6 +120,7 @@ console.log(JSON.stringify({
   protocol_2025: true,
   protocol_2026: true,
   unknown_version_rejected: true,
+  modern_negotiation_retry: true,
   malformed_content_rejected: true,
   notification_response_suppressed: true,
   cancellation_observed: cancellationObserved,
@@ -118,7 +142,7 @@ async function rawRPC(method, params, headers = {}) {
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method, params }),
   });
   if (response.headers.has("X-Accel-Buffering")) throw new Error("non-stream RPC changed proxy buffering");
-  return { status: response.status, body: await response.text() };
+  return { status: response.status, contentType: response.headers.get("Content-Type")?.split(";")[0], body: await response.text() };
 }
 
 async function rawNotification(method, params, headers = {}) {
