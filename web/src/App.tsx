@@ -43,6 +43,7 @@ import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, Sec
 import { DenseMemMark } from "./ui/motion";
 
 const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module) => ({ default: module.SecurityPanel })));
+const TeamTransferPanel = lazy(() => import("./control/TeamTransferPanel").then((module) => ({ default: module.TeamTransferPanel })));
 const SSOPanel = lazy(() => import("./control/SSOPanel").then((module) => ({ default: module.SSOPanel })));
 const ConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigPanel })));
 const TopicMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.TopicMaintenanceConfigPanel })));
@@ -58,7 +59,7 @@ const THEME_STORAGE_KEY = "denseMem.controlTheme";
 type LoadState = "idle" | "loading" | "error";
 type Theme = ThemeName;
 type AuthMode = "none" | "token" | "sso";
-type PortalTab = "all-teams" | "teams" | "recall-feedback" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
+type PortalTab = "all-teams" | "teams" | "transfers" | "recall-feedback" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
 type RememberLink = { teamID: string; view: "calls" | "attempts"; attemptID: string; invocationID: string };
 
 function normalizedTeamID(value: string | null) {
@@ -214,7 +215,7 @@ function ControlApp() {
 
 function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate, transition } = usePortalNavigation();
-  const sections: PortalTab[] = ["all-teams", "teams", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
+  const sections: PortalTab[] = ["all-teams", "teams", "transfers", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
   const legacyRemember = parameters.has("remember_view") || parameters.has("attempt_id") || parameters.has("invocation_id");
   const activeTab: PortalTab = sections.includes(requestedSection as PortalTab) ? requestedSection as PortalTab : legacyRemember ? "teams" : "all-teams";
@@ -291,6 +292,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
       ["logs", "Logs", <ListFilter size={17} aria-hidden="true" />],
       ["maintenance", "Topic maintenance", <Activity size={17} aria-hidden="true" />],
       ["sso", "Identity & access", <ShieldCheck size={17} aria-hidden="true" />],
+      ["transfers", "Team transfers", <Users size={17} aria-hidden="true" />],
       ["security", "IP bans", <Ban size={17} aria-hidden="true" />],
       ["config", "Settings", <Settings size={17} aria-hidden="true" />],
     ] as const).map(([id, label, icon]) => ({ id, label, icon, group: ["sso", "security", "config"].includes(id) ? "Administration" : "Operations", active: activeTab === id, href: portalHref({ section: id, team_tab: null, logs_scope: id === "logs" ? "all" : null, correlation_id: null, invocation_id: null }), onClick: () => openSection(id) })),
@@ -307,7 +309,8 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
-      {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
+      {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} onTransfer={() => void openSection("transfers")} />}
+      {activeTab === "transfers" && <TeamTransferPanel api={api} teams={teams} />}
       {activeTab === "teams" && (selectedTeam ? <TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
         onOpenLogs={(query) => { void navigate({ section: "logs", logs_scope: query?.team_id ? "team" : "all", team_id: query?.team_id ?? selectedTeamId, team_tab: null, tab: null, remember_view: null, attempt_id: null, correlation_id: query?.correlation_id ?? null, invocation_id: query?.invocation_id ?? null }); }}
         onUpdated={(team) => setTeams((current) => current.map((item) => item.id === team.id ? team : item))}

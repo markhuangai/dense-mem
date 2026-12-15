@@ -46,6 +46,10 @@ func (r *Retrieval) expandEvidence(ctx context.Context, input recallcontract.Rec
 		}
 		seeds = append(seeds, hit.ID)
 	}
+	var probes []recallcontract.BridgeProbe
+	if r.logger != nil {
+		input.Probes = &probes
+	}
 	paths, err := reader.ReadEvidenceBridges(ctx, input, contract, seeds)
 	stage.Finish(err, len(paths))
 	if err != nil {
@@ -55,7 +59,7 @@ func (r *Retrieval) expandEvidence(ctx context.Context, input recallcontract.Rec
 	if root, ok := r.logger.(interface{ ContextSlog() *slog.Logger }); ok {
 		logger := root.ContextSlog()
 		if logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
-			body, err := json.Marshal(map[string]any{"seed_ids": seeds, "paths": paths, "ranked_peers": hits})
+			body, err := json.Marshal(map[string]any{"seed_ids": seeds, "probes": probes, "paths": paths, "ranked_peers": hits})
 			if err != nil {
 				return nil, nil, err
 			}

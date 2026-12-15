@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { forwardEmbedding } from "../embedding_upstream.mjs";
@@ -32,6 +34,8 @@ let assessmentCalls = 0;
 let embeddingCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
+const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
+let invalidTransferEmbeddings = false;
 const gatewayCredential = "Bearer synthetic-gateway-acceptance-credential";
 const gateway = { enabled: gatewayEnabled, accepted_chat: 0, refused_chat: 0, rejected_embedding: 0, clean_embedding: 0 };
 
@@ -96,6 +100,16 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (transferEmbeddings && request.method === "POST" && request.url === "/transfer-fixture") {
+    if (typeof payload?.invalid !== "boolean") {
+      sendJSON(response, 400, { error: "invalid transfer fixture mode" });
+      return;
+    }
+    invalidTransferEmbeddings = payload.invalid;
+    sendJSON(response, 200, { invalid: invalidTransferEmbeddings });
+    return;
+  }
+
   if (request.method === "POST" && request.url === "/admission-fixture") {
     const delayMS = payload.delay_ms ?? 0;
     if (!["normal", "hold"].includes(payload.mode) || !Number.isSafeInteger(delayMS) || delayMS < 0 || delayMS > 5000) {
@@ -153,11 +167,13 @@ const server = createServer(async (request, response) => {
   }
   const requestFault = fixtureFault(payload, route) || fault;
   const routeFault = faultForRoute(requestFault, route);
+  const providerRequestID = routeFault === "status-429" ? `fixture-provider-429-${randomUUID()}` : "";
   if (route === "assessment" && chatRequests.length < 2048) {
     chatRequests.push({
       model: typeof payload.model === "string" ? payload.model : "",
       schema_name: typeof payload.response_format?.json_schema?.name === "string" ? payload.response_format.json_schema.name : "",
       fault: routeFault,
+      ...(providerRequestID ? { provider_request_id: providerRequestID } : {}),
       generated_fields: Object.keys(payload.response_format?.json_schema?.schema?.properties || {}),
       source_kinds: ["ontology_evidence_organization_v4", "evidence_equivalence_v1"].includes(payload.response_format?.json_schema?.name)
         ? [...new Set((assessmentInput(payload).items || []).map((item) => item.kind))] : [],
@@ -184,6 +200,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (routeFault === "status-429") {
+    response.setHeader("X-Request-Id", providerRequestID);
     sendJSON(response, 429, { error: { message: "fixture rate limited", code: "rate_limit" } });
     return;
   }
@@ -197,9 +214,15 @@ const server = createServer(async (request, response) => {
   }
 
   if (isEmbedding) {
+    const omitDimensions = process.env.DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS === "true";
+    if (omitDimensions && Object.hasOwn(payload, "dimensions")) {
+      sendJSON(response, 400, { error: { code: "invalid_request_error", message: "dimensions is not supported" } });
+      return;
+    }
+    const dimensions = omitDimensions ? Number(process.env.DENSE_MEM_E2E_EMBEDDING_DIMENSIONS) : payload.dimensions;
     const inputs = Array.isArray(payload.input) ? payload.input : [payload.input || ""];
     if (inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
-      const embedding = Array.from({ length: payload.dimensions }, (_, index) => Number(index === 0));
+      const embedding = Array.from({ length: dimensions }, (_, index) => Number(index === 0));
       sendJSON(response, 200, { model: payload.model, data: inputs.map((_, index) => ({ index, embedding })) });
       return;
     }
@@ -208,7 +231,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (["embedding-count", "embedding-dimension", "embedding-non-finite"].includes(routeFault)) {
-      const data = inputs.map((_, index) => ({ index, embedding: Array.from({ length: payload.dimensions }, (_, component) => Number(component === 0)) }));
+      const data = inputs.map((_, index) => ({ index, embedding: Array.from({ length: dimensions }, (_, component) => Number(component === 0)) }));
       if (routeFault === "embedding-count") data.pop();
       if (routeFault === "embedding-dimension") data[0].embedding.pop();
       if (routeFault === "embedding-non-finite") data[0].embedding[0] = "NaN";
@@ -233,8 +256,25 @@ const server = createServer(async (request, response) => {
       if (response.destroyed) return;
     }
     const embeddingStarted = performance.now();
+    if (transferEmbeddings) {
+      if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 4096 || inputs.some((input) => typeof input !== "string")) {
+        sendJSON(response, 400, { error: { message: "invalid deterministic transfer embedding request" } });
+        return;
+      }
+      const data = inputs.map((input, index) => {
+        const digest = createHash("sha256").update(input).digest();
+        const embedding = Array.from({ length: dimensions }, (_, component) => (digest[component % digest.length] + 1) / 256);
+        const length = Math.sqrt(embedding.reduce((sum, value) => sum + value * value, 0));
+        return { object: "embedding", index, embedding: embedding.map((value) => value / length) };
+      });
+      if (invalidTransferEmbeddings) data.pop();
+      recordTiming(embeddingTiming, invalidTransferEmbeddings ? "transfer_fixture_incomplete" : "transfer_fixture_completed", { sequence, item_count: inputs.length, elapsed_ms: performance.now() - embeddingStarted });
+      sendJSON(response, 200, { object: "list", model: payload.model, data, usage: { prompt_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0), total_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0) } });
+      return;
+    }
     const upstream = await forwardEmbedding(payload, response);
     const timing = recordTiming(embeddingTiming, "upstream_completed", { sequence, fault: routeFault, call: embeddingFaultCall, item_count: inputs.length,
+      input_sha256: createHash("sha256").update(JSON.stringify(inputs)).digest("hex"), dimensions_present: Object.hasOwn(payload, "dimensions"),
       ingress_ms: admittedAt - receivedAt, fixture_ms: embeddingStarted - admittedAt, upstream: upstream.timing,
       elapsed_ms: performance.now() - embeddingStarted, status: upstream.status, client_closed: response.destroyed });
     if (upstream.status !== 200 || response.destroyed) process.stdout.write(JSON.stringify({ type: "fixture_embedding_timing", ...timing }) + "\n");

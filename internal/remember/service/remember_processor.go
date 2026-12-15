@@ -109,7 +109,9 @@ func (p *rememberSynchronousProcessor) ProcessRemember(
 	var ownerErr error
 	owner := false
 	callbackEntered := false
+	lockTiming := observability.StartMCPStage(ctx, "lock_wait")
 	lockErr := p.ledger.WithRememberAttemptLock(ctx, input.TeamID, input.OwnerProfileID, input.IdempotencyKey, func(waited bool) error {
+		lockTiming.Finish(nil)
 		callbackEntered = true
 		if waited {
 			return nil
@@ -118,6 +120,9 @@ func (p *rememberSynchronousProcessor) ProcessRemember(
 		ownerResult, ownerErr = p.processRememberUnlocked(ctx, input)
 		return ownerErr
 	})
+	if !callbackEntered {
+		lockTiming.Finish(lockErr)
+	}
 	if owner {
 		if ownerErr != nil {
 			return ownerResult, ownerErr
@@ -202,10 +207,16 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		p.recordRememberInvocation(ctx, input, ingestID, classification, canonicalAttemptID, phase, processErrOrCause(processErr, err), invocationStatus, exchangeRecorder.Snapshot(), recoveryAttempt)
 		return status, processErr
 	}
+	replayTiming := observability.StartMCPStage(ctx, "replay_lookup")
 	attempt, lookupErr := p.ledger.LoadRememberAttempt(ctx, repository.RememberAttemptLookupInput{
 		TeamID: input.TeamID, OwnerProfileID: input.OwnerProfileID, IdempotencyKey: input.IdempotencyKey,
 		SpaceID: input.SpaceID, SpaceGeneration: input.SpaceGeneration,
 	})
+	if errors.Is(lookupErr, repository.ErrRememberAttemptNotFound) {
+		replayTiming.Finish(nil)
+	} else {
+		replayTiming.Finish(lookupErr)
+	}
 	if lookupErr == nil && attempt != nil {
 		if !domain.ContractVersionCompatible(strings.TrimSpace(attempt.ContractVersion)) {
 			processErr := p.retiredRememberContract(ctx, input, attempt)
@@ -258,7 +269,9 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 	if err != nil {
 		return fail(err, "assessment")
 	}
+	partitionTiming := observability.StartMCPStage(ctx, "partition")
 	partitioned, intakeSecurity, partitionErr := p.partitionRemember(ctx, input, ingestID, decisionSnapshot)
+	partitionTiming.Finish(partitionErr)
 	if partitionErr != nil {
 		return fail(partitionErr, "assessment")
 	}
@@ -427,6 +440,7 @@ func (p *rememberSynchronousProcessor) recordRememberFailure(
 	assessorValidation := SynchronousAssessmentValidationDiagnostics(failure)
 	recoveryCtx, cancel := rememberFailureRecoveryContext(ctx)
 	defer cancel()
+	failureTiming := observability.StartMCPStage(recoveryCtx, "failure_record")
 	recordErr := p.ledger.RecordRememberFailure(recoveryCtx, repository.RememberFailureRecordInput{
 		Attempt: repository.RememberAttemptRecordInput{
 			TeamID: input.TeamID, OwnerProfileID: input.OwnerProfileID, AttemptID: attemptID,
@@ -439,6 +453,7 @@ func (p *rememberSynchronousProcessor) recordRememberFailure(
 		},
 		Diagnostics: diagnostics,
 	})
+	failureTiming.Finish(recordErr)
 	if recordErr != nil {
 		if errors.Is(recordErr, repository.ErrRememberFailureRetentionDegraded) {
 			p.logRememberFailure(ctx, input, attemptID, started, phase, publicError.Code, correlationID, assessorTurns, failure)
@@ -446,10 +461,12 @@ func (p *rememberSynchronousProcessor) recordRememberFailure(
 			return nil, attemptID, &RememberProcessError{Status: status, Result: terminalResult, Err: failure}
 		}
 		if errors.Is(recordErr, repository.ErrRememberReplay) {
+			replayTiming := observability.StartMCPStage(recoveryCtx, "replay_lookup")
 			winner, loadErr := p.ledger.LoadRememberAttempt(recoveryCtx, repository.RememberAttemptLookupInput{
 				TeamID: input.TeamID, OwnerProfileID: input.OwnerProfileID, IdempotencyKey: input.IdempotencyKey,
 				SpaceID: input.SpaceID, SpaceGeneration: input.SpaceGeneration,
 			})
+			replayTiming.Finish(loadErr)
 			if loadErr != nil {
 				return nil, "", loadErr
 			}
@@ -850,10 +867,12 @@ func (p *rememberSynchronousProcessor) loadRememberReplay(
 ) (*SubmissionStatusResult, error) {
 	recoveryCtx, cancel := rememberFailureRecoveryContext(ctx)
 	defer cancel()
+	replayTiming := observability.StartMCPStage(recoveryCtx, "replay_lookup")
 	attempt, err := p.ledger.LoadRememberAttempt(recoveryCtx, repository.RememberAttemptLookupInput{
 		TeamID: input.TeamID, OwnerProfileID: input.OwnerProfileID, IdempotencyKey: input.IdempotencyKey,
 		SpaceID: input.SpaceID, SpaceGeneration: input.SpaceGeneration,
 	})
+	replayTiming.Finish(err)
 	if err == nil && attempt != nil {
 		replayed, replayErr := rememberAttemptReplay(attempt, input)
 		if replayErr == nil {

@@ -369,9 +369,6 @@ async function validateGrafanaDashboardParity(credentialID) {
     });
   };
 
-  const legacy = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
-  const snapshot = legacy.data;
-  assert(snapshot?.window?.key === "15m", "legacy telemetry parity snapshot omitted the 15-minute window");
   const panels = [];
   const teamLinkPanels = new Map();
   for (const uid of expectedUIDs) {
@@ -412,8 +409,18 @@ async function validateGrafanaDashboardParity(credentialID) {
     .replaceAll("$team", teamID)
     .replaceAll("$credential", credentialID)
     .replaceAll("$window", "15m");
-  const usageResult = await query(usageExpression);
-  assert(grafanaFrameNumber(usageResult.results?.A?.frames ?? []) > 0, "Grafana could not query the real credential request series");
+  let usageValue = null;
+  let usageFrames = 0;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const usageResult = await query(usageExpression);
+    const result = usageResult.results?.A;
+    assert(result && !result.error, `Grafana credential usage query failed: ${result?.error ?? "missing query result"}`);
+    usageFrames = result.frames?.length ?? 0;
+    usageValue = grafanaFrameNumber(result.frames ?? []);
+    if (usageValue > 0) break;
+    if (attempt < 11) await delay(5_000);
+  }
+  assert(usageValue > 0, `Grafana could not query the real credential request series: last_value=${usageValue}, frames=${usageFrames}`);
   const otherCredentialResult = await query(usageExpression.replaceAll(credentialID, "00000000-0000-4000-8000-000000000002"));
   assert(grafanaFrameNumber(otherCredentialResult.results?.A?.frames ?? []) === null, "Grafana showed another credential's usage in the selected key view");
   for (const [uid, panel] of teamLinkPanels) {
@@ -441,6 +448,16 @@ async function validateGrafanaDashboardParity(credentialID) {
   const stageExpression = stagePanel.targets[0].expr.replaceAll("$job", "dense-mem").replaceAll("$read_operation", ".*");
   const stageResult = await query(stageExpression, { rateInterval: "15m" });
   assert(grafanaFrameNumber(stageResult.results?.A?.frames ?? []) !== null, "Grafana could not query read-stage latency");
+  for (const title of ["MCP tool p50", "MCP tool p95", "MCP tool p99", "MCP tool calls", "MCP stage p95", "MCP stage executions"]) {
+    const panel = panels.find((item) => item.title === title);
+    assert(panel, `missing ${title}`);
+    for (const tool of ["recall_memory", "absent_tool"]) {
+      const expression = panel.targets[0].expr.replaceAll("$job", "dense-mem").replaceAll("$mcp_tool", tool).replaceAll("$mcp_stage", "invoke");
+      const result = await query(expression, { rateInterval: "15m" });
+      assert(!result.results?.A?.error, `${title} failed`);
+      assert((grafanaFrameNumber(result.results?.A?.frames ?? []) !== null) === (tool === "recall_memory"), `${title} mishandled ${tool}`);
+    }
+  }
   const parityPanels = new Map();
   for (const panel of panels) {
     const match = /^Parity: (card|series)\/([a-z0-9_]+)/.exec(panel.description ?? "");
@@ -453,6 +470,11 @@ async function validateGrafanaDashboardParity(credentialID) {
       parityPanels.set(key, panel);
     }
   }
+  const legacy = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
+  // Freeze instant queries at receipt so later scrapes cannot shift sparse counter extrapolation during the panel loop.
+  const cardTime = Date.now().toString();
+  const snapshot = legacy.data;
+  assert(snapshot?.window?.key === "15m", "legacy telemetry parity snapshot omitted the 15-minute window");
   const cards = [...(snapshot.windowed_cards ?? snapshot.cards ?? []), ...(snapshot.current_cards ?? [])];
   const series = [...(snapshot.activity_series ?? snapshot.series ?? []), ...(snapshot.state_series ?? [])];
   const evaluated = [];
@@ -472,9 +494,8 @@ async function validateGrafanaDashboardParity(credentialID) {
         assert(lastPoint, `ready series ${item.id} had no API sample`);
       }
       const from = Date.parse(snapshot.window.from).toString();
-      // Cards use live instant queries; the snapshot timestamp bounds series reads.
       const to = presentation === "card"
-        ? Date.now().toString()
+        ? cardTime
         : Date.parse(lastPoint?.timestamp ?? snapshot.window.to).toString();
       const queryOptions = {
         from,

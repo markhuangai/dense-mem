@@ -67,6 +67,7 @@ type CredentialStore interface {
 	ListByTeam(context.Context, uuid.UUID, int, int) ([]*domain.Credential, error)
 	CountByTeam(context.Context, uuid.UUID) (int64, error)
 	GetByIDForTeam(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error)
+	GetRevocationTarget(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	ListSSOOwnedCredentials(context.Context, uuid.UUID, uuid.UUID) ([]*domain.Credential, error)
 	GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error)
@@ -123,6 +124,8 @@ type SSOStore interface {
 	GetTeamMembershipByOwnerID(context.Context, uuid.UUID) (*domain.SSOTeamMembership, error)
 	GetEntitlementCache(context.Context, uuid.UUID, string) (*domain.SSOEntitlementCache, error)
 	SetEntitlementCache(context.Context, domain.SSOEntitlementCache) error
+	StartEntitlementCheck(context.Context, domain.SSOEntitlementCheck) (domain.SSOEntitlementCheck, error)
+	UpdateProviderSettings(context.Context, *domain.SSOProvider, bool, bool) error
 	CreateOAuthState(context.Context, domain.SSOOAuthState) error
 	ConsumeOAuthState(context.Context, string) (*domain.SSOOAuthState, error)
 	DeleteExpiredOAuthStates(context.Context, time.Time) error
@@ -168,6 +171,7 @@ type OAuthASStore interface {
 // redemption or refresh rotation. GrantID is used only for code redemption.
 // Scopes, when non-empty on refresh, durably narrow the grant's scopes.
 type OAuthTokenIssue struct {
+	SSOCheck       *domain.SSOEntitlementCheck
 	GrantID        uuid.UUID
 	AccessToken    domain.OAuthAccessToken
 	RefreshToken   domain.OAuthRefreshToken

@@ -4,9 +4,14 @@ import inspect
 import json
 import logging
 import math
+import re
 import traceback
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from ipaddress import ip_address
 from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -33,22 +38,115 @@ from .requests import (
     SessionRequest,
     TraceRequest,
 )
-from .results import RecallResult, RememberResult, RetractEvidenceResult, SessionResult, TraceResult
+from .results import (
+    EvidenceResult,
+    PublicError,
+    RecallEvidence,
+    RecallResult,
+    RelatedTopic,
+    RememberResult,
+    RetractEvidenceResult,
+    SessionEventResult,
+    SessionResult,
+    TraceResult,
+)
 
 ProgressCallback = Callable[[float, float | None, str | None], Awaitable[None] | None]
 
-_operation_token: ContextVar[str] = ContextVar("densemem_operation_token", default="")
+
+@dataclass(frozen=True, kw_only=True)
+class CloudflareAccess:
+    """Static Cloudflare Access Service Auth credentials, separate from Dense-Mem auth."""
+
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        for value in (self.client_id, self.client_secret):
+            if not isinstance(value, str) or not re.fullmatch(
+                r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", value
+            ):
+                raise ValueError("Cloudflare Access credentials must be nonempty HTTP tokens")
+
+
+def _cloudflare_access_uses_loopback_http(endpoint: str) -> bool:
+    url = httpx.URL(endpoint)
+    if url.scheme == "https":
+        return False
+    if url.scheme == "http":
+        try:
+            loopback = ip_address(url.host).is_loopback
+        except ValueError:
+            loopback = False
+        if loopback:
+            return True
+    raise ValueError("Cloudflare Access requires HTTPS or an HTTP loopback IP address")
+
+
+_operation_credentials: ContextVar[tuple[str, ...]] = ContextVar(
+    "densemem_operation_credentials", default=()
+)
+
+
+def _redact_text(text: str, credentials: tuple[str, ...]) -> str:
+    for credential in sorted(credentials, key=len, reverse=True):
+        text = text.replace(credential, "[REDACTED]")
+    return text
+
+
+_PROTOCOL_FIELD_NAMES: frozenset[str] = frozenset({
+    name
+    for result in (
+        PublicError, EvidenceResult, RememberResult, SessionEventResult, SessionResult,
+        RecallEvidence, RelatedTopic, RecallResult, TraceResult, RetractEvidenceResult,
+    )
+    for name in result.__annotations__
+})
+
+
+def _redact_fields(value: Any, credentials: tuple[str, ...]) -> Any:
+    if not credentials:
+        return value
+    if isinstance(value, str):
+        return _redact_text(value, credentials)
+    if not isinstance(value, (dict, list)):
+        return value
+    redacted: Any = {} if isinstance(value, dict) else []
+    pending = [(value, redacted)]
+    while pending:
+        source, target = pending.pop()
+        mapping = isinstance(source, dict)
+        entries: Iterable[tuple[Any, Any]] = (
+            source.items() if isinstance(source, dict) else enumerate(source)
+        )
+        for key, item in entries:
+            # Preserve protocol names; omit tainted dynamic names to avoid redaction collisions.
+            if mapping and key not in _PROTOCOL_FIELD_NAMES and any(
+                credential in key for credential in credentials
+            ):
+                continue
+            child: Any
+            if isinstance(item, (dict, list)):
+                child = {} if isinstance(item, dict) else []
+                pending.append((item, child))
+            else:
+                child = _redact_text(item, credentials) if isinstance(item, str) else item
+            if mapping:
+                target[key] = child
+            else:
+                target.append(child)
+    return redacted
 
 
 class _CredentialFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        token = _operation_token.get()
-        if token:
-            record.msg = record.getMessage().replace(token, "[REDACTED]")
+        credentials = _operation_credentials.get()
+        if credentials:
+            record.msg = _redact_text(record.getMessage(), credentials)
             record.args = ()
             if record.exc_info and record.exc_info[1] is not None:
-                record.exc_text = "".join(traceback.format_exception(record.exc_info[1])).replace(
-                    token, "[REDACTED]"
+                record.exc_text = _redact_text(
+                    "".join(traceback.format_exception(record.exc_info[1])), credentials
                 )
                 record.exc_info = None
         return True
@@ -68,6 +166,7 @@ class DenseMemClient:
         *,
         token: str | None = None,
         token_provider: TokenProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
     ) -> None:
         url = urlsplit(endpoint)
@@ -90,6 +189,11 @@ class DenseMemClient:
             raise ValueError("token_provider must be an async callable")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
+        if cloudflare_access is not None:
+            if not isinstance(cloudflare_access, CloudflareAccess):
+                raise ValueError("cloudflare_access must be CloudflareAccess or None")
+            _cloudflare_access_uses_loopback_http(endpoint)
+        self._cloudflare_access = cloudflare_access
         self.endpoint = endpoint
         self.timeout = timeout
         self._token = token
@@ -148,9 +252,14 @@ class DenseMemClient:
         *,
         progress_callback: ProgressCallback | None = None,
     ) -> Any:
+        endpoint = self.endpoint
+        access = self._cloudflare_access
+        loopback_http = access is not None and _cloudflare_access_uses_loopback_http(endpoint)
         payload = copy.deepcopy(request)
         token = ""
-        token_context = _operation_token.set("")
+        credentials = (access.client_id, access.client_secret) if access is not None else ()
+        failure_credentials: tuple[str, ...] = ()
+        credential_context = _operation_credentials.set(credentials)
         response_error: httpx.HTTPStatusError | None = None
         observer_failed = False
 
@@ -181,14 +290,21 @@ class DenseMemClient:
         try:
             async with asyncio.timeout(self.timeout):
                 token = await self._credential()
-                _operation_token.set(token)
+                credentials = (*credentials, token)
+                failure_credentials = credentials if access is not None else ()
+                _operation_credentials.set(credentials)
+                headers = {"Authorization": f"Bearer {token}"}
+                if access is not None:
+                    headers["CF-Access-Client-Id"] = access.client_id
+                    headers["CF-Access-Client-Secret"] = access.client_secret
                 async with httpx.AsyncClient(
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers=headers,
                     timeout=httpx.Timeout(self.timeout, connect=min(10.0, self.timeout)),
                     follow_redirects=False,
+                    trust_env=not loopback_http,
                     event_hooks={"response": [inspect_response]},
                 ) as http:
-                    async with streamable_http_client(self.endpoint, http_client=http) as streams:
+                    async with streamable_http_client(endpoint, http_client=http) as streams:
                         async with ClientSession(streams[0], streams[1]) as session:
                             initialized = await session.initialize()
                             if method == "initialize":
@@ -212,16 +328,19 @@ class DenseMemClient:
                                     errors[0] if isinstance(errors, list) and errors else result
                                 )
                                 code = fields.get("code") if isinstance(fields, dict) else None
+                                result = _redact_fields(result, failure_credentials)
                                 if code == "request_cancelled":
                                     raise DenseMemCancelledError(
-                                        _public_message(result, token), result=result
+                                        _public_message(result, credentials), result=result
                                     )
                                 error_type = (
                                     DenseMemTimeoutError
                                     if code == "request_timeout"
                                     else DenseMemOperationError
                                 )
-                                raise error_type(_public_message(result, token), result=result)
+                                raise error_type(
+                                    _public_message(result, credentials), result=result
+                                )
                             return result
         except DenseMemCancelledError:
             raise
@@ -230,12 +349,13 @@ class DenseMemClient:
                 "Dense-Mem operation cancelled; receipt is unknown"
             ) from None
         except Exception as exc:
-            error = _translate_error(exc, token)
+            error = _translate_error(exc, credentials, failure_credentials)
             if response_error is not None and error.result is None:
-                error = _translate_error(response_error, token)
-            raise error from None
+                error = _translate_error(response_error, credentials, failure_credentials)
         finally:
-            _operation_token.reset(token_context)
+            _operation_credentials.reset(credential_context)
+        # Raising outside the handler excludes credential-bearing requests from __context__.
+        raise error from None
 
     async def _credential(self) -> str:
         if self._token is not None:
@@ -262,13 +382,13 @@ def _valid_token(token: str) -> bool:
     return isinstance(token, str) and bool(token) and "\r" not in token and "\n" not in token
 
 
-def _public_message(result: dict[str, Any], token: str) -> str:
+def _public_message(result: dict[str, Any], credentials: tuple[str, ...]) -> str:
     errors = result.get("errors")
     fields = errors[0] if isinstance(errors, list) and errors else result
     message = fields.get("message") if isinstance(fields, dict) else None
     if not isinstance(message, str):
         return "Dense-Mem operation failed"
-    return (message.replace(token, "[REDACTED]") if token else message)[:512]
+    return _redact_text(message, credentials)[:512]
 
 
 async def _inspect_response(response: httpx.Response) -> None:
@@ -301,9 +421,57 @@ async def _inspect_response(response: httpx.Response) -> None:
     response.raise_for_status()
 
 
-def _translate_error(exc: Exception, token: str) -> DenseMemError:
+_HTTP_DATE = re.compile(
+    r"(?:"
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} "
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?P<imf_year>[0-9]{4}) "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} GMT"
+    r"|(?P<rfc850>(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [0-9]{2}-"
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{2} "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} GMT)"
+    r"|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) "
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[0-9]{2}| [0-9]) "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} (?P<asctime_year>[0-9]{4})"
+    r")"
+)
+
+
+def _retry_after_seconds(response: httpx.Response) -> int | None:
+    if response.status_code not in (429, 503):
+        return None
+    value = response.headers.get("Retry-After")
+    if value is None:
+        return None
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return int(value)
+        shape = _HTTP_DATE.fullmatch(value)
+        if shape is None:
+            return None
+        deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if shape.group("rfc850") is not None:
+            # HTTP uses a rolling 50-year window instead of the email parser's fixed pivot.
+            year = (now.year + 50) // 100 * 100 + deadline.year % 100
+            if (year, *deadline.timetuple()[1:6]) > (now.year + 50, *now.timetuple()[1:6]):
+                year -= 100
+        else:
+            # The email parser expands even zero-padded four-digit years below 0100.
+            year = int(shape.group("imf_year") or shape.group("asctime_year"))
+        deadline = deadline.replace(year=year)
+        return max(0, math.ceil((deadline - now).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _translate_error(
+    exc: Exception, credentials: tuple[str, ...], failure_credentials: tuple[str, ...]
+) -> DenseMemError:
     if isinstance(exc, ExceptionGroup):
-        return _translate_error(exc.exceptions[0], token)
+        return _translate_error(exc.exceptions[0], credentials, failure_credentials)
     if isinstance(exc, DenseMemError):
         return exc
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
@@ -311,21 +479,28 @@ def _translate_error(exc: Exception, token: str) -> DenseMemError:
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         cls = DenseMemAuthenticationError if status in (401, 403) else DenseMemTransportError
-        fields = exc.response.extensions.get("densemem_error") or None
+        fields = _redact_fields(
+            exc.response.extensions.get("densemem_error"), failure_credentials
+        ) or None
         return cls(
-            _public_message(fields, token)
+            _public_message(fields, credentials)
             if fields
             else f"Dense-Mem HTTP request failed ({status})",
             status_code=status,
+            retry_after_seconds=_retry_after_seconds(exc.response),
             result=fields,
         )
     if isinstance(exc, httpx.TransportError):
         return DenseMemTransportError("Dense-Mem transport failed; receipt is unknown")
     if isinstance(exc, McpError):
-        result = exc.error.data if isinstance(exc.error.data, dict) else None
+        result = (
+            _redact_fields(exc.error.data, failure_credentials)
+            if isinstance(exc.error.data, dict)
+            else None
+        )
         protocol_cls = DenseMemTimeoutError if exc.error.code == 408 else DenseMemProtocolError
         return protocol_cls(
-            _public_message(result, token) if result else "Dense-Mem MCP request failed",
+            _public_message(result, credentials) if result else "Dense-Mem MCP request failed",
             result=result,
             rpc_code=exc.error.code,
         )
@@ -342,10 +517,15 @@ class SyncDenseMemClient:
         *,
         token: str | None = None,
         token_provider: TokenProvider | None = None,
+        cloudflare_access: CloudflareAccess | None = None,
         timeout: float = 190.0,
     ) -> None:
         self._async = DenseMemClient(
-            endpoint, token=token, token_provider=token_provider, timeout=timeout
+            endpoint,
+            token=token,
+            token_provider=token_provider,
+            cloudflare_access=cloudflare_access,
+            timeout=timeout,
         )
 
     def retract_evidence(self, request: RetractEvidenceRequest) -> RetractEvidenceResult:

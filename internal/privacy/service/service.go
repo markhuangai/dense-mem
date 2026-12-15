@@ -436,6 +436,12 @@ func (s *PrivateMemoryService) processOne(ctx context.Context) (claimed, complet
 	close(stopHeartbeat)
 	<-heartbeatDone
 	if err == nil {
+		if result.Status != domain.PrivateMemoryErasureCompleted {
+			if s.logger != nil {
+				s.logger.Info("private memory erasure awaiting peer verification", observability.String("operation_id", result.ID.String()), observability.String("status", string(result.Status)))
+			}
+			return true, false
+		}
 		if s.logger != nil {
 			s.logger.Info("private memory erasure completed",
 				observability.String("operation_id", result.ID.String()),

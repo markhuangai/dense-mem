@@ -303,7 +303,7 @@ func TestHTTPSSOGroupResolverErrors(t *testing.T) {
 			_, _ = w.Write([]byte("{"))
 		},
 		"groups": func(w http.ResponseWriter, r *http.Request) {
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": []any{}}))
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": []any{}, "@odata.nextLink": "/next"}))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

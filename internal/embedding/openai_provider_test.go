@@ -1077,3 +1077,178 @@ func TestOpenAIProvider_EmbedBatchWaitHonorsContextCancellation(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	require.NoError(t, <-firstDone)
 }
+
+func TestOpenAIProvider_OmitDimensions(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		for _, wrongWidth := range []bool{false, true} {
+			t.Run(strconv.FormatBool(omit)+"/wrongWidth="+strconv.FormatBool(wrongWidth), func(t *testing.T) {
+				calls := 0
+				recorder := &embeddingExchangeRecorder{}
+				client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					require.Equal(t, "/v1/embeddings", req.URL.Path)
+					var body map[string]json.RawMessage
+					require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+					dimensions, present := body["dimensions"]
+					require.Equal(t, !omit, present)
+					if present {
+						require.JSONEq(t, "2", string(dimensions))
+					}
+					require.JSONEq(t, `"native-model"`, string(body["model"]))
+					var inputs []string
+					require.NoError(t, json.Unmarshal(body["input"], &inputs))
+					data := make([]map[string]any, len(inputs))
+					for i := range inputs {
+						vector := []float32{float32(calls), float32(i)}
+						if wrongWidth {
+							vector = vector[:1]
+						}
+						data[len(inputs)-1-i] = map[string]any{"index": i, "embedding": vector}
+					}
+					response, err := json.Marshal(map[string]any{"data": data})
+					require.NoError(t, err)
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(response)))}, nil
+				})}
+				cfg := &config.Config{AIAPIURL: "http://embedding.test/v1", AIAPIKey: "fixture-key", AIEmbeddingModel: "native-model", AIEmbeddingDimensions: 2, AIEmbeddingOmitDimensions: omit, AIEmbeddingMaxBatchItems: 2}
+				provider := NewOpenAIEmbeddingProvider(cfg, client)
+				ctx := modelprovider.WithExchangeRecorder(context.Background(), recorder)
+				vector, model, err := provider.Embed(ctx, "single")
+				if wrongWidth {
+					require.Error(t, err)
+					require.Nil(t, vector)
+					require.Empty(t, model)
+					require.Equal(t, "provider_response_invalid", embeddingcontract.ClassifyFailure(err).Code)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, []float32{1, 0}, vector)
+					require.Equal(t, "native-model", model)
+				}
+				vectors, _, err := provider.EmbedBatch(ctx, []string{"first", "second", "third"})
+				if wrongWidth {
+					require.Error(t, err)
+					require.Nil(t, vectors)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, [][]float32{{2, 0}, {2, 1}, {3, 0}}, vectors)
+					require.Equal(t, 3, calls)
+				}
+				require.Equal(t, 2, provider.Dimensions())
+				require.Equal(t, "native-model", provider.ModelName())
+				require.NotEmpty(t, recorder.exchanges)
+				for _, exchange := range recorder.exchanges {
+					require.Equal(t, http.StatusOK, exchange.StatusCode)
+					require.NotContains(t, string(exchange.RequestBody), "fixture-key")
+					var body map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(exchange.RequestBody, &body))
+					_, present := body["dimensions"]
+					require.Equal(t, !omit, present)
+					var projection struct {
+						Data []struct {
+							Dimensions int `json:"embedding_dimensions"`
+						} `json:"data"`
+					}
+					require.NoError(t, json.Unmarshal(exchange.ResponseBodyProjection, &projection))
+					require.NotEmpty(t, projection.Data)
+					for _, item := range projection.Data {
+						expectedWidth := 2
+						if wrongWidth {
+							expectedWidth = 1
+						}
+						require.Equal(t, expectedWidth, item.Dimensions)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIProvider_FixedWidthEndpoint(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		t.Run(strconv.FormatBool(omit), func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var body map[string]json.RawMessage
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				status, response := http.StatusOK, `{"data":[{"index":0,"embedding":[0.25,0.5]}]}`
+				if _, present := body["dimensions"]; present {
+					status, response = http.StatusBadRequest, `{"error":{"code":"invalid_request_error","type":"invalid_request_error"}}`
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(response))}, nil
+			})}
+			provider := NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: "http://embedding.test/v1", AIAPIKey: "fixture", AIEmbeddingModel: "native-model", AIEmbeddingDimensions: 2, AIEmbeddingOmitDimensions: omit}, client)
+			recorder := observability.NewProviderExchangeRecorder(observability.NewCredentialProtector("fixture"))
+			vector, _, err := provider.Embed(modelprovider.WithExchangeRecorder(context.Background(), recorder), "native text")
+			if omit {
+				require.NoError(t, err)
+				require.Equal(t, []float32{0.25, 0.5}, vector)
+			} else {
+				require.Error(t, err)
+				require.Nil(t, vector)
+				require.Equal(t, "provider_contract_rejected", embeddingcontract.ClassifyFailure(err).Code)
+			}
+			exchanges := recorder.Snapshot()
+			require.Len(t, exchanges, 1)
+			exchange := exchanges[0]
+			require.Equal(t, "embedding", exchange.Component)
+			require.Equal(t, "native-model", exchange.Model)
+			require.NotContains(t, string(exchange.RequestBody), `"fixture"`)
+			var captured map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(exchange.RequestBody, &captured))
+			require.NotContains(t, captured, "authorization")
+			require.NotContains(t, captured, "api_key")
+			require.JSONEq(t, `["native text"]`, string(captured["input"]))
+			if omit {
+				require.Equal(t, http.StatusOK, exchange.StatusCode)
+				require.NotContains(t, captured, "dimensions")
+				require.JSONEq(t, `{"data":[{"index":0,"embedding":[0.25,0.5]}]}`, string(exchange.ResponseBody))
+			} else {
+				require.Equal(t, http.StatusBadRequest, exchange.StatusCode)
+				require.JSONEq(t, "2", string(captured["dimensions"]))
+				require.JSONEq(t, `{"error":{"code":"invalid_request_error","type":"invalid_request_error"}}`, string(exchange.ResponseBody))
+			}
+		})
+	}
+}
+
+func TestMCPStageTimingCapacityDeadlineAndRetry(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) { testMCPStageRetry(t, mode) })
+	}
+}
+func testMCPStageRetry(t *testing.T, mode string) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer server.Close()
+	p := NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: "key", AIEmbeddingModel: "embedding-model", AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 1}, server.Client())
+	metrics := observability.NewPrometheusMetrics()
+	observer := observability.NewMCPObserver([]string{"recall_memory"}, metrics, nil)
+	p.sem <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	ctx, call := observer.Start(ctx, "recall_memory", time.Now(), nil)
+	_, _, err := p.Embed(ctx, "waiting")
+	call.Finish(ctx, time.Now(), "cancelled")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, requests.Load())
+	<-p.sem
+	ctx, call = observer.Start(t.Context(), "recall_memory", time.Now(), nil)
+	retry := NewRetryEmbeddingProvider(p, nil)
+	if mode == "batch" {
+		_, _, err = retry.EmbedBatch(ctx, []string{"retry"})
+	} else {
+		_, _, err = retry.Embed(ctx, "retry")
+	}
+	call.Finish(ctx, time.Now(), "success")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, requests.Load())
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, pair := range [][2]string{{"deadline_exceeded", "provider_wait"}, {"error", "provider_attempt"}, {"success", "backoff"}, {"success", "provider_attempt"}} {
+		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="`+pair[0]+`",stage="`+pair[1]+`",tool="recall_memory"} 1`+"\n")
+	}
+}

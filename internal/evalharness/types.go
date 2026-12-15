@@ -52,6 +52,9 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
+	Phase                string             `json:"evaluation_phase,omitempty"`
+	Pass                 string             `json:"retrieval_pass,omitempty"`
+	PR                   string             `json:"pr_number,omitempty"`
 	Version              int                `json:"version"`
 	RunID                string             `json:"run_id"`
 	WorkflowRunID        string             `json:"workflow_run_id"`

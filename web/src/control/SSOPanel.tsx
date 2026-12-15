@@ -241,7 +241,7 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
           </Table>
         </div>
         {providerDraft.kind === "azure_ad" && <EntraSetup api={api} />}
-        <SSOProviderForm key={selectedProviderId || "new"} draft={providerDraft} busy={loading} onChange={setProviderDraft} onSubmit={saveProvider} />
+        <SSOProviderForm key={selectedProviderId || "new"} draft={providerDraft} renewalSource={selectedProvider?.renewal_source} busy={loading} onChange={setProviderDraft} onSubmit={saveProvider} />
       </section></TabsContent>
 
       <TabsContent value="mappings" forceMount hidden={activeTab !== "mappings"}><section className="surface">
@@ -457,13 +457,33 @@ function OAuthConnectionsPanel({ api, teams }: { api: ControlApi; teams: Team[] 
   );
 }
 
+function subjectBoundEndpoint(raw: string): boolean {
+  if (!raw.includes("{subject}")) return false;
+  try {
+    const decoded = decodeURIComponent(raw);
+    let marker = "SSOSUBJECT";
+    while (raw.includes(marker) || decoded.includes(marker)) marker += "X";
+    return ["{subject}", "{{subject}}"].some((placeholder) => {
+      if (!raw.includes(placeholder)) return false;
+      const url = new URL(raw.replaceAll(placeholder, marker));
+      return decodeURIComponent(url.pathname).split("/").includes(marker) ||
+        Array.from(url.searchParams.values()).includes(marker);
+    });
+  } catch (error) {
+    if (error instanceof URIError || error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
 function SSOProviderForm({
   draft,
+  renewalSource,
   busy,
   onChange,
   onSubmit,
 }: {
   draft: SSOProviderInput;
+  renewalSource?: SSOProvider["renewal_source"];
   busy: boolean;
   onChange: (draft: SSOProviderInput) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
@@ -510,7 +530,7 @@ function SSOProviderForm({
                     const kind = event.target.value as SSOProviderInput["kind"];
                     const previousDefault = draft.kind === "azure_ad" ? "oid" : "sub";
                     const nextDefault = kind === "azure_ad" ? "oid" : "sub";
-                    onChange({ ...draft, kind, identity_claim: draft.identity_claim === previousDefault ? nextDefault : draft.identity_claim });
+                    onChange({ ...draft, kind, entitlement_lookup: kind === "generic_oidc" ? draft.entitlement_lookup : null, identity_claim: draft.identity_claim === previousDefault ? nextDefault : draft.identity_claim });
                   }}
         >
           <NativeSelectOption value="azure_ad">Azure AD</NativeSelectOption>
@@ -547,6 +567,21 @@ function SSOProviderForm({
 		<FieldRow label="Groups scopes" htmlFor="sso-groups-scopes">
     <ListInput id="sso-groups-scopes" value={draft.groups_scopes} onChange={(groups_scopes) => onChange({ ...draft, groups_scopes })} />
   </FieldRow>
+      <p aria-label="Effective membership source">{renewalSource === "directory" ? "Current SCIM directory membership" : draft.entitlement_lookup?.mode === "zitadel_project_roles" ? "Current ZITADEL project roles" : subjectBoundEndpoint(draft.groups_endpoint) && draft.client_secret_env.trim() && draft.groups_scopes.length ? "Background group verification configured" : "Interactive sign-in evidence"}. Renewal is automatic when current membership can be verified. An active SCIM directory takes precedence. Background lookup requires available server credentials. Changing membership authority requires reconnecting affected clients.</p>
+      {draft.kind === "generic_oidc" && <>
+        <FieldRow label="Membership source" htmlFor="sso-membership-source">
+          <NativeSelect id="sso-membership-source" value={draft.entitlement_lookup?.mode ?? ""} onChange={(event) => onChange({ ...draft, entitlement_lookup: { mode: event.target.value as "" | "zitadel_project_roles", project_id: "", organization_id: "", credential_alias: "" }, groups_endpoint: "", groups_scopes: [] })}>
+            <NativeSelectOption value="">Configured claims or groups</NativeSelectOption>
+            <NativeSelectOption value="zitadel_project_roles">ZITADEL project roles</NativeSelectOption>
+          </NativeSelect>
+        </FieldRow>
+        {draft.entitlement_lookup?.mode === "zitadel_project_roles" && <>
+          <FieldRow label="ZITADEL project ID" htmlFor="sso-project-id"><Input id="sso-project-id" value={draft.entitlement_lookup.project_id} onChange={(event) => onChange({ ...draft, entitlement_lookup: { ...draft.entitlement_lookup!, project_id: event.target.value } })} /></FieldRow>
+          <FieldRow label="ZITADEL organization ID" htmlFor="sso-organization-id"><Input id="sso-organization-id" value={draft.entitlement_lookup.organization_id} onChange={(event) => onChange({ ...draft, entitlement_lookup: { ...draft.entitlement_lookup!, organization_id: event.target.value } })} /></FieldRow>
+          <FieldRow label="Service credential alias" htmlFor="sso-service-alias"><Input id="sso-service-alias" value={draft.entitlement_lookup.credential_alias} onChange={(event) => onChange({ ...draft, entitlement_lookup: { ...draft.entitlement_lookup!, credential_alias: event.target.value } })} /></FieldRow>
+          <p>Renewal uses current project roles automatically. Configure a read-only service account on the server. Changing this source requires reconnecting existing clients.</p>
+        </>}
+      </>}
 		</fieldset>
 		<fieldset className="oauth-provider-config setting-group">
 			<legend>MCP access tokens</legend>
@@ -763,7 +798,8 @@ function providerToInput(provider: SSOProvider): SSOProviderInput {
     client_secret_env: provider.client_secret_env,
     scopes: provider.scopes,
     group_claims: provider.group_claims,
-		groups_endpoint: provider.groups_endpoint,
+		entitlement_lookup: provider.entitlement_lookup,
+ groups_endpoint: provider.groups_endpoint,
 		groups_scopes: provider.groups_scopes,
 		protected_resource: provider.protected_resource,
 		enabled: provider.enabled,

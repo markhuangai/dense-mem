@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/recall"
 )
 
@@ -32,6 +33,7 @@ func recordRecallFeedbackSnapshot(
 	if len(res.DecisionStages) > 0 {
 		metadata["decision_stages"] = res.DecisionStages
 	}
+	feedbackTiming := observability.StartMCPStage(ctx, "feedback_snapshot")
 	err := deps.Core.RecallFeedbackEvents.RecordRecallSnapshot(ctx, domain.RecallFeedbackEvent{
 		RecallID:         res.RecallID,
 		RankingMethod:    res.RankingMethod,
@@ -44,6 +46,11 @@ func recordRecallFeedbackSnapshot(
 		Degradation:      degradation,
 		SnapshotMetadata: metadata,
 	})
+	if err != nil && ctx.Err() == nil {
+		feedbackTiming.End("degraded")
+	} else {
+		feedbackTiming.Finish(err)
+	}
 	if err != nil {
 		recall.MarkFeedbackSnapshotUnavailable(res)
 		return false
@@ -124,6 +131,9 @@ func recallFeedbackToolArgs(input map[string]any, req recall.RecallRequest) map[
 	if req.KnownAt != nil {
 		effective["known_at"] = req.KnownAt.UTC().Format(feedbackTimeFormat)
 	}
+	if req.MetadataFilter != nil {
+		effective["metadata_filter"] = req.MetadataFilter
+	}
 	if len(req.KnownEvidenceIDs) > 0 {
 		effective["known_evidence_ids"] = append([]string(nil), req.KnownEvidenceIDs...)
 	}
@@ -140,7 +150,7 @@ func recallFeedbackInputCopy(input map[string]any) map[string]any {
 		"limit",
 		"valid_at",
 		"known_at",
-		"known_evidence_ids", "topic_ids", "topic_limit",
+		"known_evidence_ids", "topic_ids", "topic_limit", "metadata_filter",
 	} {
 		if value, ok := input[key]; ok {
 			out[key] = value

@@ -48,12 +48,24 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 		if err := storagepostgres.EnsureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}
-		var actorIdentityID uuid.UUID
-		var rateLimit int
-		var lastUsedAt, expiresAt, revokedAt sql.NullTime
-		var createdAt time.Time
-		var memorySpaceID sql.NullString
-		if err := tx.WithContext(ctx).Raw(`
+		var err error
+		rowsAffected, revokedGrants, err = retireCredentialTx(ctx, tx, teamID, id, now, auditInput)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete api credential for team: %w", err)
+	}
+	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
+	return rowsAffected, nil
+}
+
+func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, now time.Time, auditInput *privacycontract.CredentialDeletionAuditInput) (int64, []domain.OAuthGrantRevocation, error) {
+	var actorIdentityID uuid.UUID
+	var rateLimit int
+	var lastUsedAt, expiresAt, revokedAt sql.NullTime
+	var createdAt time.Time
+	var memorySpaceID sql.NullString
+	if err := tx.WithContext(ctx).Raw(`
 			SELECT credential.actor_identity_id,
 			       credential.rate_limit, credential.last_used_at, credential.expires_at,
 			       credential.created_at, credential.revoked_at,
@@ -63,50 +75,51 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 			  AND credential.status <> 'disabled'
 			FOR UPDATE
 		`, id, teamID).Row().Scan(
-			&actorIdentityID, &rateLimit, &lastUsedAt, &expiresAt,
-			&createdAt, &revokedAt, &memorySpaceID,
-		); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
+		&actorIdentityID, &rateLimit, &lastUsedAt, &expiresAt,
+		&createdAt, &revokedAt, &memorySpaceID,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil, nil
 		}
+		return 0, nil, err
+	}
+	if memorySpaceID.Valid && memorySpaceID.String != "" {
+		if err := tx.Exec("SELECT set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)", memorySpaceID.String).Error; err != nil {
+			return 0, nil, err
+		}
+	}
 
-		res := tx.WithContext(ctx).Exec(`
+	res := tx.WithContext(ctx).Exec(`
 			UPDATE credentials
 			SET status = 'disabled', revoked_at = COALESCE(revoked_at, $1), updated_at = $1
 			WHERE id = $2 AND team_id = $3 AND kind = 'api_key' AND status <> 'disabled'
 		`, now, id, teamID)
-		if res.Error != nil {
-			return res.Error
-		}
-		rowsAffected = res.RowsAffected
-		if rowsAffected == 0 {
-			return nil
-		}
-		if err := tx.WithContext(ctx).Exec(`
+	if res.Error != nil {
+		return 0, nil, res.Error
+	}
+	rowsAffected := res.RowsAffected
+	if rowsAffected == 0 {
+		return 0, nil, nil
+	}
+	if err := tx.WithContext(ctx).Exec(`
 			UPDATE team_memberships
 			SET status = 'revoked', updated_at = $1
 			WHERE team_id = $2
 			  AND actor_identity_id = $3
 		`, now, teamID, actorIdentityID).Error; err != nil {
-			return err
-		}
-		var err error
-		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx.WithContext(ctx), storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRetired, now)
-		if err != nil {
-			return err
-		}
-		if auditInput != nil {
-			if err := AppendCredentialDeletionAuditTx(ctx, tx, teamID, id, memorySpaceID, now, rateLimit, lastUsedAt, expiresAt, createdAt, revokedAt, *auditInput); err != nil {
-				return err
-			}
-		}
-		return QueueCredentialPrivateErasureTx(ctx, tx, teamID, id)
-	})
-	if err != nil {
-		return 0, fmt.Errorf("failed to delete api credential for team: %w", err)
+		return 0, nil, err
 	}
-	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
-	return rowsAffected, nil
+	revokedGrants, err := storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx.WithContext(ctx), storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRetired, now)
+	if err != nil {
+		return 0, nil, err
+	}
+	if auditInput != nil {
+		if err := AppendCredentialDeletionAuditTx(ctx, tx, teamID, id, memorySpaceID, now, rateLimit, lastUsedAt, expiresAt, createdAt, revokedAt, *auditInput); err != nil {
+			return 0, nil, err
+		}
+	}
+	if err := QueueCredentialPrivateErasureTx(ctx, tx, teamID, id); err != nil {
+		return 0, nil, err
+	}
+	return rowsAffected, revokedGrants, nil
 }

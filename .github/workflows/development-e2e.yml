@@ -187,6 +187,7 @@ jobs:
       max-parallel: 8
       matrix: ${{ fromJSON(needs.authorize.outputs.scenario_matrix) }}
     permissions:
+      actions: read
       contents: read
       packages: read
     uses: ./.github/workflows/production-e2e-scenario.yml

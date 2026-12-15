@@ -73,17 +73,20 @@ function assertProxyCoverage(packageJSON) {
   assert.match(packageJSON.scripts["test:coverage"], /c8/);
 }
 
-test("both complete measurement cohorts stay outside the ordinary coverage batch", async () => {
+test("maintenance coverage moves to support without including measurement cohorts", async () => {
   const script = await read("scripts/coverage-report.sh");
   const skip = script.match(/-skip '([^']+)'/);
   assert.ok(skip, "ordinary PostgreSQL coverage must declare its exact exclusions");
   const excluded = new RegExp(skip[1]);
   for (const name of ["TestOntologyMaintenanceCoalescingMeasurement", "TestOntologyMaintenanceRevalidationDiscoveryMeasurement"]) {
     assert.equal(excluded.test(name), true);
-    assert.equal(excluded.test(name + "Extra"), false);
   }
-  assert.equal(excluded.test("TestOntologyMaintenanceRevalidationDiscoveryConcurrency"), false);
+  assert.equal(excluded.test("TestOntologyMaintenanceCoalescingMeasurementExtra"), false);
+  assert.equal(excluded.test("TestOntologyMaintenanceRevalidationDiscoveryConcurrency"), true);
   assert.equal(excluded.test("TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots"), true);
+  const support = script.slice(script.indexOf("\n\telse\n\t\tDENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test"));
+  assert.match(support, /-run '\^TestOntologyMaintenance\(Parallel\|Revalidation\)\.\*\$'/);
+  assert.match(support, /-skip '\^TestOntologyMaintenanceRevalidationDiscoveryMeasurement\$'/);
 });
 
 test("browser and proxy coverage keep only bootstrap wrappers outside the inventory", async () => {
@@ -120,6 +123,8 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   writeFixture(fixture, ".gitignore", "ignored/**\n");
   writeFixture(fixture, "cmd/server/main.go", "package main\nfunc main() {}\n");
   writeFixture(fixture, "cmd/eval-runner/main.go", "package main\nfunc main() {}\n");
+  writeFixture(fixture, "internal/evalharness/eval.go", "package evalharness\n");
+  writeFixture(fixture, "internal/testfixture/evaluation/fixture.go", "package evaluation\n");
   writeFixture(fixture, "cmd/internal/demo/postgres/cleanup.go", "package postgres\nfunc Cleanup() {}\n");
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/discovery/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/main.go", "package main\nfunc main() {}\n");
@@ -146,7 +151,14 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/with-tests/);
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/no-tests/);
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/working-tree/);
-  assert.match(complete.stdout, /example\.com\/discovery\/cmd\/eval-runner/);
+  const ordinary = run("bash", [packageScript, "--root", fixture]);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  for (const result of [ordinary, complete]) {
+    const packages = new Set(result.stdout.trim().split(/\r?\n/));
+    for (const path of ["cmd/eval-runner", "internal/evalharness", "internal/testfixture/evaluation"]) {
+      assert.ok(packages.has("example.com/discovery/" + path), path);
+    }
+  }
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/cmd\/internal\/demo\/postgres/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/storage\/postgres\/(graphread|lockadmission)/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/example\/postgres/);
@@ -203,10 +215,12 @@ test("complete Go coverage deduplicates profiles and rejects exact thresholds", 
   assert.match(readFixture(join(completeDir, "go-postgres-complete.out")), /example\/evidence-only\.go:1\.1,1\.2 1 1/);
   assert.match(readFixture(join(completeDir, "go-complete.txt")), /complete total: 6\/7 85\.7%/);
 
-  for (const flag of ["FAKE_SKIP_POSTGRES", "FAKE_EMPTY_POSTGRES"]) {
-    const missingPostgres = runCoverage(fakeGo, join(fixture, flag), "--complete", { [flag]: "1" });
-    assert.notEqual(missingPostgres.status, 0);
-    assert.match(missingPostgres.stderr, /coverage profile is missing or empty: .*go-postgres-ordinary\.raw/);
+  for (const profile of ["ordinary", "parallel"]) {
+    for (const flag of ["FAKE_SKIP_POSTGRES", "FAKE_EMPTY_POSTGRES"]) {
+      const missingPostgres = runCoverage(fakeGo, join(fixture, flag, profile), "--complete", { [flag]: profile });
+      assert.notEqual(missingPostgres.status, 0);
+      assert.match(missingPostgres.stderr, new RegExp(`coverage profile is missing or empty: .*go-postgres-${profile}\\.raw`));
+    }
   }
   for (const flag of ["FAKE_SKIP_AUDIT", "FAKE_EMPTY_AUDIT"]) {
     const missingAudit = runCoverage(fakeGo, join(fixture, flag), "--complete", { [flag]: "1" });
@@ -316,7 +330,7 @@ function fakeGoScript() {
     "if [[ -z \"${profile}\" ]]; then exit 0; fi",
     "if [[ \"${profile}\" == *go-postgres-ordinary.raw || \"${profile}\" == *go-postgres-parallel.raw ]]; then",
     "  [[ \"${DENSE_MEM_REPOSITORY_TESTCONTAINERS:-}\" == \"1\" ]] || exit 1",
-    "  if [[ \"${FAKE_SKIP_POSTGRES:-}\" == \"1\" ]]; then exit 0; fi",
+    "  if [[ \"${profile}\" == *go-postgres-${FAKE_SKIP_POSTGRES:-none}.raw ]]; then exit 0; fi",
     "fi",
     "if [[ \"${profile}\" == *go-evidence-only-complete.raw ]]; then",
     "  [[ \"${DENSE_MEM_REPOSITORY_TESTCONTAINERS:-}\" == \"1\" ]] || exit 1",
@@ -345,7 +359,7 @@ function fakeGoScript() {
     "      printf 'example/e2e.go:1.1,1.2 1 1\\n'",
     "      ;;",
     "    *go-postgres-ordinary.raw|*go-postgres-parallel.raw)",
-    "      if [[ \"${FAKE_EMPTY_POSTGRES:-}\" != \"1\" ]]; then",
+    "      if [[ \"${profile}\" != *go-postgres-${FAKE_EMPTY_POSTGRES:-none}.raw ]]; then",
     "        printf 'example/root.go:2.1,2.2 1 1\\n'",
     "        printf 'example/evaluation.go:1.1,1.2 1 1\\n'",
     "      fi",
@@ -388,19 +402,22 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   writeFixture(fixture, "internal/diagnosticonly/value.go", "package diagnosticonly\nfunc FailureCapture() int { return 17 }\nfunc AssessmentWitness() int { return 19 }\n");
   writeFixture(fixture, "internal/parallelonly/value.go", "package parallelonly\nfunc Value() int { return 23 }\n");
   writeFixture(fixture, "internal/semanticonly/value.go", "package semanticonly\nfunc Hierarchy() int { return 27 }\nfunc Publication() int { return 29 }\n");
+  writeFixture(fixture, "internal/transferonly/value.go", "package transferonly\nfunc Consent() int { return 31 }\n");
   const targets = {
-    "internal/topics/postgres": ["TestOntologyMaintenanceCohort", "TestOntologyCoverageFailureWitnesses", "TestOntologyMaintenanceParallelClaimsAndLimits", "TestOntologyMaintenanceParallelSchedulerExecution", "TestOntologyManagementTopicPublication", "TestOntologyManagementTopicDependencies", "TestOntologyManagementTopicRollbackAndPins", "TestOntologyManagementTopicRacesAndIsolation"],
+    "internal/topics/postgres": ["TestOntologyMaintenanceCohort", "TestOntologyCoverageFailureWitnesses", "TestOntologyMaintenanceParallelClaimsAndLimits", "TestOntologyMaintenanceParallelSchedulerExecution", "TestOntologyMaintenanceRevalidationRecovery", "TestOntologyManagementTopicPublication", "TestOntologyManagementTopicDependencies", "TestOntologyManagementTopicRollbackAndPins", "TestOntologyManagementTopicRacesAndIsolation"],
+    "internal/transfer/postgres": ["TestTeamTransferPrivacyConsent"],
     "internal/storage/postgres": ["TestEvidenceOnlyPostgresUpgrade"],
     "cmd/internal/migrationapp": ["TestEvidenceOnlyPostgresMigrationDiagnostics"],
     "internal/recall/postgres": ["TestEvidenceOnlyPostgresTopics", "TestRecallAccuracyCohort"],
     "internal/trace/postgres": ["TestEvidenceOnlyPostgresTrace"],
     "internal/privacy/postgres": ["TestEvidenceOnlyPostgresPrivacy"],
     "internal/operations/postgres": ["TestEvidenceOnlyPostgresTelemetry"],
-    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads", "TestOntologySemanticPublicationLogOnlyDiagnostics", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
+    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOAuthASServerCompositionIntegration", "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads", "TestOntologySemanticPublicationLogOnlyDiagnostics", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
     "cmd/eval-runner": ["TestRuntimeLogDockerFixture", "TestBootstrapSeedIdentityAndCredentialRejection"],
     "internal/service": ["TestAuditFixture"],
+    "internal/http": ["TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration", "TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration", "TestMCPConnectionCutoverHistoricalOAuthStateIntegration"],
     "internal/knowledge/postgres": ["TestSessionFixture", "TestDecisionWorkflowFixture", "TestEvidenceOnlyPostgresSession"],
-    "internal/settings": ["TestDecisionSettingsFixture"],
+    "internal/settings": ["TestDecisionSettingsFixture", "TestSettingsControlPortalPositiveAndDurableAudit", "TestPublicBaseURLCutoverControlAndDestinationGuard"],
   };
   for (const [directory, names] of Object.entries(targets)) {
     const buildTag = directory === "cmd/eval-runner" ? "" : "//go:build integration\n\n";
@@ -409,6 +426,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     const diagnosticImport = names.some((name) => name.startsWith("TestOntologyCoverage") || name.startsWith("TestOntologyFailureCapture")) ? '; "example.com/fixture/internal/diagnosticonly"' : "";
     const parallelImport = names.some((name) => name.startsWith("TestOntologyMaintenanceParallel")) ? '; "example.com/fixture/internal/parallelonly"' : "";
     const semanticImport = names.some((name) => (name.startsWith("TestOntologySemantic") || name.startsWith("TestOntologyManagementTopic"))) ? '; "example.com/fixture/internal/semanticonly"' : "";
+    const transferImport = names.some((name) => name.startsWith("TestTeamTransfer")) ? '; "example.com/fixture/internal/transferonly"' : "";
     const tests = names.map((name) => {
       let expression = name.includes("DecisionSettings") ? "decisiononly.Settings() != 13" : name.includes("DecisionWorkflow") ? "decisiononly.Workflow() != 11" : "Value() != 8";
       if (name === "TestOntologyCoverageFailureWitnesses") expression = "diagnosticonly.AssessmentWitness() != 19";
@@ -416,6 +434,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
       if (name.startsWith("TestOntologyManagementTopic")) expression = "semanticonly.Hierarchy() != 27";
       if (name === "TestOntologySemanticPublicationLogOnlyDiagnostics") expression = "semanticonly.Publication() != 29";
       if (name.startsWith("TestOntologyMaintenanceParallel")) expression = "parallelonly.Value() != 23";
+      if (name.startsWith("TestTeamTransfer")) expression = "transferonly.Consent() != 31";
       return `func ${name}(t *testing.T) { record(t); if ${expression} { t.Fatal("cross-package execution") } }`;
     });
     const record = `func record(t *testing.T) {
@@ -428,7 +447,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
       if closeErr != nil { t.Fatal(closeErr) }
       if os.Getenv("COVERAGE_FAILURE_TEST") == t.Name() { t.Fatal("requested fixture failure") }
     }`;
-    writeFixture(fixture, `${directory}/value_test.go`, `//go:build integration\n\npackage fixture\nimport ("os"; "testing"${decisionImport}${diagnosticImport}${parallelImport}${semanticImport})\n${record}\n${tests.join("\n")}\n`);
+    writeFixture(fixture, `${directory}/value_test.go`, `//go:build integration\n\npackage fixture\nimport ("os"; "testing"${decisionImport}${diagnosticImport}${parallelImport}${semanticImport}${transferImport})\n${record}\n${tests.join("\n")}\n`);
   }
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/fixture/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/value.go", "package e2e\nfunc Value() int { return 3 }\n");
@@ -449,19 +468,23 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   requirePass(coverage("--complete-part", "postgres"));
   assert.deepEqual(readFixture(selectionLog).trim().split("\n").sort(), Object.values(targets).flat().sort());
   assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/testless\/value.go:[^\n]+ [1-9]/m);
-  assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/parallelonly\/value.go:[^\n]+ [1-9]/m);
+  assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/parallelonly\/value.go:[^\n]+ 0$/m);
+  assert.match(readFixture(join(outputDir, "core/postgres-support/go-postgres-parallel.raw")), /fixture\/internal\/parallelonly\/value.go:[^\n]+ [1-9][0-9]*$/m);
+  assert.match(readFixture(join(outputDir, "core/postgres-support/profiles.sha256")), /go-postgres-parallel.raw/);
+  assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/transferonly\/value.go:[^\n]+ [1-9]/m);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), new RegExp(`fixture/internal/diagnosticonly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));
   assert.doesNotMatch(readFixture(join(outputDir, "postgres/profiles.sha256")), /go-(audit|session|evidence-only)-complete/);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "core/postgres-support/go-session-complete.raw")), new RegExp(`fixture/internal/decisiononly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));
   requirePass(coverage("--merge-complete"));
   assert.match(readFixture(join(outputDir, "go-complete.txt")), /100\.0%/);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), new RegExp(`fixture/internal/semanticonly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));
-  for (const name of ["TestOntologyMaintenanceCohort", "TestOntologyMaintenanceParallelClaimsAndLimits", "TestOntologySemanticPublicationLogOnlyDiagnostics"]) {
-    const failed = run("bash", [script, "--complete-part", "postgres"], { cwd: fixture, env: { ...env, COVERAGE_FAILURE_TEST: name } });
+  for (const [name, part] of [["TestOntologyMaintenanceCohort", "postgres"], ["TestOntologyMaintenanceParallelClaimsAndLimits", "postgres-support"], ["TestOntologyMaintenanceRevalidationRecovery", "postgres-support"], ["TestOntologySemanticPublicationLogOnlyDiagnostics", "postgres"]]) {
+    const failed = run("bash", [script, "--complete-part", part], { cwd: fixture, env: { ...env, COVERAGE_FAILURE_TEST: name } });
     assert.notEqual(failed.status, 0);
     assert.match(failed.stdout + failed.stderr, /requested fixture failure/);
     assert.notEqual(coverage("--merge-complete").status, 0);
   }
+  requirePass(coverage("--complete-part", "postgres-support"));
   requirePass(coverage("--complete-part", "postgres"));
   requirePass(coverage("--merge-complete"));
   const downloaded = join(fixture, "downloaded");

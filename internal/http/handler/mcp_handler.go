@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,15 +16,17 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/mcp"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // MCPHandler serves the MCP Streamable HTTP endpoint at /mcp.
 type MCPHandler struct {
 	streamKeepAlive      time.Duration
-	operationObserver    mcp.OperationObserver
+	operationObserver    *observability.MCPObserver
 	reg                  registry.Registry
 	logger               *slog.Logger
 	lifecycle            sse.StreamLifecycle
@@ -34,7 +37,7 @@ func (h *MCPHandler) SetStreamKeepAlive(interval time.Duration) {
 	h.streamKeepAlive = interval
 }
 
-func (h *MCPHandler) SetOperationObserver(observer mcp.OperationObserver) {
+func (h *MCPHandler) SetOperationObserver(observer *observability.MCPObserver) {
 	h.operationObserver = observer
 }
 
@@ -88,12 +91,10 @@ func prepareMCPStreamResponse(c *echo.Context) error {
 }
 
 func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal *middleware.Principal) error {
+	started := time.Now()
 	request := c.Request()
 	requestContext := request.Context()
 	request = request.WithContext(rememberapp.WithCallerResponseRequestContext(requestContext, requestContext))
-	if err := validateSDKProtocolHeader(request.Header.Get("MCP-Protocol-Version")); err != nil {
-		return writeSDKProtocolError(c, http.StatusBadRequest, nil, err.Error())
-	}
 	accept := request.Header.Get("Accept")
 	if !acceptsSDKResponse(accept) {
 		return writeSDKProtocolError(c, http.StatusNotAcceptable, nil, "unsupported Accept header")
@@ -107,6 +108,15 @@ func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal 
 			return writeSDKProtocolError(c, http.StatusRequestEntityTooLarge, nil, err.Error())
 		}
 		return httperr.New(httperr.VALIDATION_ERROR, "failed to read request body")
+	}
+	method, metaVersion := mcp.SDKRequestProtocol(request)
+	headerVersion := request.Header.Get("MCP-Protocol-Version")
+	// Per-request versions need the SDK's supported-version list so clients can retry discovery.
+	if metaVersion == "" {
+		if err := validateSDKProtocolHeader(headerVersion); err != nil {
+			h.logVersionRejection(requestContext, method, headerVersion, metaVersion, started)
+			return writeSDKProtocolError(c, http.StatusBadRequest, nil, err.Error())
+		}
 	}
 	if id, version, ok := mcp.SDKInitializeVersion(request); ok && !sdkSupportedProtocolVersion(version) {
 		return writeSDKProtocolError(c, http.StatusBadRequest, id, "unsupported protocolVersion")
@@ -122,6 +132,15 @@ func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal 
 	serverHandler := server.NewSDKHTTPHandlerWithKeepAlive(!acceptsEventStream(accept), h.streamKeepAlive)
 	work := func(workCtx context.Context) error {
 		serverHandler.ServeHTTP(c.Response(), request.WithContext(workCtx))
+		if metaVersion != "" && (metaVersion != headerVersion || !sdkSupportedProtocolVersion(metaVersion)) {
+			response, err := echo.UnwrapResponse(c.Response())
+			if err != nil {
+				return err
+			}
+			if response.Status == http.StatusBadRequest {
+				h.logVersionRejection(workCtx, method, headerVersion, metaVersion, started)
+			}
+		}
 		return nil
 	}
 	if h.lifecycle == nil || !acceptsEventStream(accept) {
@@ -140,17 +159,43 @@ func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal 
 	return nil
 }
 
-var sdkProtocolVersions = map[string]struct{}{
-	"2024-11-05": {},
-	"2025-03-26": {},
-	"2025-06-18": {},
-	"2025-11-25": {},
-	"2026-07-28": {},
-}
+var sdkProtocolVersions = sdkmcp.SupportedProtocolVersions()
 
 func sdkSupportedProtocolVersion(value string) bool {
-	_, ok := sdkProtocolVersions[strings.TrimSpace(value)]
-	return ok
+	return slices.Contains(sdkProtocolVersions, strings.TrimSpace(value))
+}
+
+func (h *MCPHandler) logVersionRejection(ctx context.Context, method, header, meta string, started time.Time) {
+	if h.logger == nil {
+		return
+	}
+	switch method {
+	case "initialize", "server/discover", "tools/list", "tools/call":
+	default:
+		method = "other"
+	}
+	version := func(raw string) string {
+		if raw == "" {
+			return "missing"
+		}
+		if len(raw) != len(time.DateOnly) {
+			return "invalid"
+		}
+		if _, err := time.Parse(time.DateOnly, raw); err != nil {
+			return "invalid"
+		}
+		return raw
+	}
+	reason := "version_mismatch"
+	if meta == "" {
+		reason = "unsupported_header"
+	} else if header == meta {
+		reason = "unsupported_version"
+	}
+	h.logger.WarnContext(context.WithoutCancel(ctx), "mcp_protocol_rejected",
+		"rpc_method", method, "reason_code", reason, "header_version", version(header),
+		"metadata_version", version(meta), "versions_match", header == meta, "supported_versions", sdkProtocolVersions,
+		"status", http.StatusBadRequest, "duration_ms", time.Since(started).Milliseconds())
 }
 
 func validateSDKProtocolHeader(value string) error {

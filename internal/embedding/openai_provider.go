@@ -22,15 +22,16 @@ import (
 
 // OpenAIEmbeddingProvider implements EmbeddingProviderInterface for OpenAI-compatible APIs.
 type OpenAIEmbeddingProvider struct {
-	baseURL       string
-	apiKey        string
-	model         string
-	dimensions    int
-	maxBatchItems int
-	timeout       time.Duration
-	httpClient    *http.Client
-	sem           chan struct{}
-	metrics       observability.DiscoverabilityMetrics
+	baseURL        string
+	apiKey         string
+	model          string
+	dimensions     int
+	omitDimensions bool
+	maxBatchItems  int
+	timeout        time.Duration
+	httpClient     *http.Client
+	sem            chan struct{}
+	metrics        observability.DiscoverabilityMetrics
 }
 
 const (
@@ -57,15 +58,16 @@ func NewOpenAIEmbeddingProvider(cfg config.ConfigProvider, httpClient *http.Clie
 	}
 
 	return &OpenAIEmbeddingProvider{
-		baseURL:       cfg.GetAIAPIURL(),
-		apiKey:        cfg.GetAIAPIKey(),
-		model:         cfg.GetAIEmbeddingModel(),
-		dimensions:    cfg.GetAIEmbeddingDimensions(),
-		maxBatchItems: config.AIEmbeddingMaxBatchItems(cfg),
-		timeout:       timeout,
-		httpClient:    client,
-		sem:           make(chan struct{}, config.AIEmbeddingMaxConcurrency(cfg)),
-		metrics:       observability.NoopDiscoverabilityMetrics(),
+		baseURL:        cfg.GetAIAPIURL(),
+		apiKey:         cfg.GetAIAPIKey(),
+		model:          cfg.GetAIEmbeddingModel(),
+		dimensions:     cfg.GetAIEmbeddingDimensions(),
+		omitDimensions: config.AIEmbeddingOmitDimensions(cfg),
+		maxBatchItems:  config.AIEmbeddingMaxBatchItems(cfg),
+		timeout:        timeout,
+		httpClient:     client,
+		sem:            make(chan struct{}, config.AIEmbeddingMaxConcurrency(cfg)),
+		metrics:        observability.NoopDiscoverabilityMetrics(),
 	}
 }
 
@@ -98,7 +100,7 @@ func (p *OpenAIEmbeddingProvider) Embed(ctx context.Context, text string) ([]flo
 type openAIEmbeddingRequest struct {
 	Model      string   `json:"model"`
 	Input      []string `json:"input"`
-	Dimensions int      `json:"dimensions"`
+	Dimensions *int     `json:"dimensions,omitempty"`
 }
 
 type openAIEmbeddingUsage struct {
@@ -166,17 +168,25 @@ func (p *OpenAIEmbeddingProvider) embedBatch(ctx context.Context, texts []string
 }
 
 func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string) (vectors [][]float32, model string, err error) {
-	if err := modelprovider.AcquireConcurrency(ctx, p.sem); err != nil {
+	wait := observability.StartMCPStage(ctx, "provider_wait")
+	err = modelprovider.AcquireConcurrency(ctx, p.sem)
+	wait.Finish(err)
+	if err != nil {
 		return nil, "", err
 	}
 	defer modelprovider.ReleaseConcurrency(p.sem)
+	attempt := observability.StartMCPStage(ctx, "provider_attempt")
+	defer func() { attempt.Finish(err) }()
 
 	url := strings.TrimSuffix(p.baseURL, "/") + "/embeddings"
 
 	reqBody := openAIEmbeddingRequest{
-		Model:      p.model,
-		Input:      texts,
-		Dimensions: p.dimensions,
+		Model: p.model,
+		Input: texts,
+	}
+
+	if !p.omitDimensions {
+		reqBody.Dimensions = &p.dimensions
 	}
 
 	bodyBytes, err := json.Marshal(reqBody)

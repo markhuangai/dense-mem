@@ -11,8 +11,8 @@ type Team = { id: string; name: string };
 
 test("serves hashed portal assets compressed and immutable, and portal HTML revalidated and unframeable", async ({ request }) => {
   for (const portal of [
-    { origin: controlUrl, index: "/", script: /src="(\/assets\/[^"]+\.js)"/, missing: "/assets/index-Missing0.js" },
-    { origin: userUrl, index: "/ui/", script: /src="(\/ui\/assets\/[^"]+\.js)"/, missing: "/ui/assets/index-Missing0.js" },
+    { origin: controlUrl, index: "/", assetPath: /^\/assets\/[^/]+\.js$/, missing: "/assets/index-Missing0.js" },
+    { origin: userUrl, index: "/ui/", assetPath: /^\/ui\/assets\/[^/]+\.js$/, missing: "/ui/assets/index-Missing0.js" },
   ]) {
     const html = await request.get(`${portal.origin}${portal.index}`);
     expect(html.status(), portal.index).toBe(200);
@@ -20,9 +20,13 @@ test("serves hashed portal assets compressed and immutable, and portal HTML reva
     expect(html.headers()["x-frame-options"], portal.index).toBe("DENY");
     expect(html.headers()["content-security-policy"], portal.index).toBe("frame-ancestors 'none'");
 
-    const script = (await html.text()).match(portal.script)?.[1];
+    const script = (await html.text()).match(/<script\b[^>]*\bsrc="([^"]+\.js)"/)?.[1];
     expect(script, portal.index).toBeTruthy();
-    const asset = await request.get(`${portal.origin}${script}`, { headers: { "Accept-Encoding": "gzip" } });
+    const indexURL = new URL(`${portal.origin}${portal.index}`);
+    const assetURL = new URL(script!, indexURL);
+    expect(assetURL.origin, script).toBe(indexURL.origin);
+    expect(assetURL.pathname, script).toMatch(portal.assetPath);
+    const asset = await request.get(assetURL.href, { headers: { "Accept-Encoding": "gzip" } });
     expect(asset.status(), script).toBe(200);
     expect(asset.headers()["content-encoding"], script).toBe("gzip");
     expect(asset.headers()["cache-control"], script).toBe(immutable);

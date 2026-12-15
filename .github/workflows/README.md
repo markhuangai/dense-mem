@@ -7,9 +7,61 @@
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request, publishes `test-<PR>` previews to `ghcr.io/markhuangai/dense-mem-preview`, and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
 | Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
-| Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. |
-| Release and deploy | `release-rc.yml` follows successful main CI and skips stale `main` heads before rehearsal without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
-| Publish documentation | Merge a checked documentation PR to `gh-pages`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
+| Run evaluation | Use `run-evaluation.yml` for an image tag or the evaluation mode in `production-image-e2e.yml` for your validated PR. | `evaluation.yml` executes the selected dataset campaign. The [PR phase sequence](../../tests/eval/README.md#run-an-evaluation) separates retrieval and prompt controls from ordinary answers. Only complete ordinary campaigns can publish a QA summary. |
+| Refresh evaluation seeds | `refresh-evaluation-seeds.yml` follows stable image promotion and GitHub Release creation on main. | The [seed publisher](../../tests/eval/README.md#stable-seed-refresh) shares a queue with stable image promotion and GitHub Release creation. Migrations run outside the queue. |
+| Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
+| Publish documentation | Merge a checked documentation PR to `docs-source`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
+
+Interrupted automatic prerelease publications must retry only failed jobs in the original
+run, preserving its successful candidate producers and test receipts. OCI
+candidates are retained for one day. A full rerun encountering an incomplete
+reserved tag fails before rebuilding, including after main advances. Expired
+proof or conflicting published bytes requires visible operator reconciliation;
+neither permits replacement under the reserved tag.
+
+## Approved PR validation queues
+
+The trusted PR controller consumes an administrator's one-shot request before
+queueing and binds it to the current PR head. Two native concurrency groups use
+the trusted workflow run number modulo two. Each admits one complete validation,
+including repository CI, preview publication and same-repository production E2E.
+Approval, head, repository, main ancestry and status ownership are checked again
+at admission. CodeQL and other authors' automatic ordinary CI stay independent.
+The contributor-owned signed fork-result wait does not hold either slot.
+
+Each group retains up to 100 waiting jobs in arrival order. Interleaved events
+can skew the groups. A cancelled, rejected or superseded request stays non-green.
+Inspect its run before issuing a fresh request for the current reviewed head.
+Queued work has a distinct pending description and cannot be deferred as awaiting
+approval. All four required final results still need actual success.
+Administrators retain their configured bypass. Automatic prerelease validation
+covers the combined main revision after main CI passes.
+
+```mermaid
+flowchart LR
+  A[Trusted approval] --> B[Mark current head pending]
+  B --> C[Queue 0]
+  B --> D[Queue 1]
+  C --> E[Recheck permission and source]
+  D --> E
+  E --> F[Repository CI and image E2E]
+  F --> G[Require full successful results]
+```
+
+The scenario registry starts the historically longest independent cases first.
+Its scenarios, settings, isolation and cleanup are preserved. Both standalone
+portal suites run on desktop and mobile Chromium alongside real Compose cases.
+The Go job runs evaluation packages through normal package discovery. The
+repository and browser job runs the evaluation policy tests with `--policy-only`.
+
+All five Python matrix jobs run the full package suite. The `python_client`
+scenario also runs it on Ubuntu Noble. The [Python test guide](../../packages/python/README.md)
+describes the separate server checks for each adapter.
+
+The seven PostgreSQL shards run every registered precheck exactly once. Shards
+0 and 1 each run a timing measurement in a separate container first. Each shard
+then groups its other cases in one Go driver container, retaining fresh database
+fixtures and the 27-minute deadline. Instrumented coverage remains a separate gate.
 
 ## Coverage retries
 
@@ -20,12 +72,14 @@ merge-only rerun can retain an earlier successful producer. The selected profile
 must match the checked-out source, run, and producer attempt; core's nested
 PostgreSQL support must match core. A corrupt newest artifact fails without
 falling back. The log records each selection before checksum and threshold checks.
+Parallel and revalidation maintenance coverage runs in core's sealed PostgreSQL
+support set so the ordinary PostgreSQL job can finish within its existing deadline.
 
 ## Publish documentation
 
 The [documentation site](https://markhuang.ai/docs/dense-mem) uses the
-`gh-pages` branch as its structured source. Start a separate documentation worktree
-from freshly fetched `origin/gh-pages`. Keep application changes in their own
+`docs-source` branch as its structured source. Start a separate documentation worktree
+from freshly fetched `origin/docs-source`. Keep application changes in their own
 worktree from `origin/main` and synchronize each PR with its matching base.
 
 For documented behavior changes, link the non-draft site PR and feature PR to
@@ -34,13 +88,13 @@ implemented behavior from release or deployment availability. A documentation
 change by itself can ship in a single site PR. The feature PR retains the
 applicable product review, CI, E2E, and evaluation gates.
 
-Use the `gh-pages` contributor README and **Documentation site** check in
+Use the `docs-source` contributor README and **Documentation site** check in
 `docs-check.yml`. It validates the structured source and runs `tests/contracts.py`
 against the application checkout pinned by `lesson_source_revision`; it does not
 build Jekyll. Verify source references, examples, and affected routes for the
 final PR head. Keep one explanation per subject and reuse shared data.
 
-`content.markhuang.ai` pulls `gh-pages` every 30 minutes. After a site merge,
+`content.markhuang.ai` pulls `docs-source` every 30 minutes. After a site merge,
 wait for that sync or, when authorized, run:
 
 ```bash
@@ -48,8 +102,8 @@ gh workflow run sync-docs.yml --repo markhuangai/content.markhuang.ai -f project
 ```
 
 1. Read `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json`. Verify that
-   `repo` is `markhuangai/dense-mem`, `branch` is `gh-pages`, and `commitSha`
-   is a full commit SHA. Fetch `origin/gh-pages` and verify that the receipt SHA
+   `repo` is `markhuangai/dense-mem`, `branch` is `docs-source`, and `commitSha`
+   is a full commit SHA. Fetch `origin/docs-source` and verify that the receipt SHA
    resolves to a commit in that branch's history.
 2. Record the site's merge SHA and the receipt SHA. If they match, verify
    exact-commit publication. If they differ, run
@@ -71,13 +125,44 @@ For failures, inspect the sync run and source commit. Fix source errors
 through a documentation PR. Contact the `content.markhuang.ai` service owner
 for service or authorization failures. Verify the resulting sync.
 Publish and verify new destinations before merging a PR that replaces links.
-GitHub Pages is retired; the repository owner disables it after cutover.
+Keep GitHub Pages disabled. Only `content.markhuang.ai` publishes the site.
 
 ## Publish a prerelease image
 
-The automatic prerelease workflow publishes the demo image and either promotes
-the verified production preview from `ghcr.io/markhuangai/dense-mem-preview:test-<PR>`
-into `ghcr.io/markhuangai/dense-mem:<prerelease-tag>` or rebuilds production.
+The automatic workflow reuses the exact successful main CI result, requires
+processed CodeQL analyses, and tests one release-stamped production candidate.
+The full controller, seven PostgreSQL shards, source scenario matrix and cleanup
+must pass. Migration rehearsal, demo startup and Python verification overlap.
+The five stamped Python combinations run in parallel, preserving packaging,
+reproducibility, vulnerability, attestation and publication checks.
+
+Production and demo OCI layouts remain same-run Actions artifacts until all
+gates pass. They are accessible to repository readers and contain no credentials.
+The publisher checks the latest main before its first write, creates an immutable
+Git tag, copies the tested image digests, verifies registry and any PyPI uploads,
+then creates the public GitHub prerelease. After the first write, recovery keeps
+the selected source and version. A conflicting existing object blocks recovery.
+Runtime E2E runs on amd64. ARM64 manifests and metadata are verified.
+
+```mermaid
+flowchart LR
+  A[Successful main CI] --> B[Verify security and candidate source]
+  B --> C[Production E2E and demo smoke]
+  B --> D[Migration rehearsal]
+  B --> E[Parallel Python verification]
+  C --> F[Require all matching results]
+  D --> F
+  E --> F
+  F --> G[Publish tested artifacts]
+  G --> H[Publish GitHub prerelease]
+```
+
+Future automatic notes list one linked title per merged PR since the last fully
+successful automatic prerelease, oldest first, followed by a comparison link.
+Failed and incomplete attempts carry changes forward. No-release decisions,
+stable tags and blank manual line seeds do not advance that boundary. Published
+notes remain unchanged. Missing or ambiguous publication history blocks release.
+
 To rebuild an existing tag manually, dispatch **Publish prerelease Docker image**
 from `main`.
 

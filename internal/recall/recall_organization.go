@@ -129,7 +129,7 @@ func (s *recallService) relatedTopics(ctx context.Context, req RecallRequest, re
 		return nil
 	}
 	actor, _ := requestctx.ActorFromContext(ctx)
-	input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), Query: req.Query, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, ValidAt: req.ValidAt, KnownAt: req.KnownAt, SpaceKind: string(domain.MemorySpaceTeamShared)}
+	input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), Query: req.Query, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, MetadataFilter: req.MetadataFilter, ValidAt: req.ValidAt, KnownAt: req.KnownAt, SpaceKind: string(domain.MemorySpaceTeamShared)}
 	shared := false
 	for _, space := range actor.AllowedSpaces {
 		if space.Kind == domain.MemorySpaceTeamShared {
@@ -167,7 +167,13 @@ func (s *recallService) relatedTopics(ctx context.Context, req RecallRequest, re
 		} else if reader, ok := s.search.(recallcontract.TopicDiscoveryRepository); ok {
 			input.OrganizationEnabled = true
 			requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_topics"})
+			relatedTiming := observability.StartMCPStage(ctx, "related_topics")
 			selection, err = reader.RelatedEvidenceTopics(ctx, input, recallResultEvidenceIDs(result.Results), limit)
+			if err != nil && ctx.Err() == nil && req.TopicIDs == nil {
+				relatedTiming.End("degraded")
+			} else {
+				relatedTiming.Finish(err)
+			}
 		} else {
 			err = ErrTopicUnavailable
 		}

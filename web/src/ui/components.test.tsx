@@ -112,3 +112,22 @@ describe("UsageMeter", () => {
     expect(screen.getByText("/ 0").parentElement).toHaveTextContent("0 / 0");
   });
 });
+
+it.each(["/ui?section=connected-apps", "/lab/ui?section=connected-apps", "/lab/ui/?section=connected-apps"])("keeps the skip link on %s when HTML sets a base", (location) => {
+  const previous = window.location.pathname + window.location.search + window.location.hash;
+  const base = document.createElement("base");
+  base.href = location.startsWith("/lab/") ? "/lab/ui/" : "/ui/";
+  document.head.append(base);
+  window.history.replaceState({}, "", location);
+  try {
+    render(<PortalShell theme="light" title="Knowledge" icon={null} topbarActions={null} navLabel="Knowledge navigation" navItemsLabel="Sections" detailLabel="Content" navItems={[]}><p>Content</p></PortalShell>);
+    const link = screen.getByRole("link", { name: "Skip to content" });
+    expect(link.getAttribute("href")).toBe(`${location}#portal-content`);
+    const target = new URL((link as HTMLAnchorElement).href);
+    expect(target.pathname + target.search).toBe(location);
+    expect(target.hash).toBe("#portal-content");
+  } finally {
+    base.remove();
+    window.history.replaceState({}, "", previous);
+  }
+});

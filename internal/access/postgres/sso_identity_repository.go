@@ -68,6 +68,7 @@ func (r *sSORepository) DirectoryMembershipEntitled(ctx context.Context, provide
 					AND membership.sso_group_id = $4
 					AND membership.sso_entitlement_status = 'active'
 					AND membership.status = 'active'
+				AND NOT membership.transfer_access_denied
 					AND actor.active = true
 					AND t.status = 'active'
 					AND t.deleted_at IS NULL
@@ -90,6 +91,10 @@ func (r *sSORepository) UpsertIdentity(ctx context.Context, identity *domain.SSO
 		identity.ExternalID = identity.Subject
 	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := guardSSOCheckTx(ctx, tx); err != nil {
+			return err
+		}
+
 		directoryAuthority, err := directoryAuthorityActiveTx(tx, identity.ProviderID)
 		if err != nil {
 			return err

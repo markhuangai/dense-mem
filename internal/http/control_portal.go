@@ -110,6 +110,7 @@ func NewControlPortalServerWithServices(
 	}))
 	e.Use(rootRecover(logger))
 	e.Use(httpmw.CorrelationIDMiddleware())
+	e.Use(transferAdmission(logger))
 	e.Use(echomw.BodyLimit(int64(controlMaxBodyBytes(cfg))))
 
 	var securitySvc settings.SecurityService
@@ -141,6 +142,7 @@ func NewControlPortalServerWithServices(
 	api := e.Group("/control/api")
 	api.Use(controlPortalMiddleware(cfg.GetControlPortalToken(), securitySvc, telemetry.ControlIdentity))
 	api.Use(httpmw.TelemetryHTTPMiddleware(telemetry.HTTPMetrics))
+	registerControlTeamTransferRoutes(api, telemetry.TeamTransfer, telemetry.ControlIdentity, logger)
 	if telemetry.AuditExport != nil {
 		api.GET("/audit/export", diagnostics.exportAudit)
 	}

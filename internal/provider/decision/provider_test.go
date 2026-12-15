@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1001,5 +1002,31 @@ func TestTypeSafeMalformedResponsesRegenerateWithoutPartialAnswers(t *testing.T)
 				t.Fatal("complete regeneration changed the authorized request snapshot")
 			}
 		})
+	}
+}
+
+func TestMCPStageTimingDecisionRegeneration(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			_, _ = io.WriteString(w, "{}")
+			return
+		}
+		_, _ = io.WriteString(w, openAIAnswers)
+	}))
+	defer server.Close()
+	metrics := observability.NewPrometheusMetrics()
+	ctx, call := observability.NewMCPObserver([]string{"recall_memory"}, metrics, nil).Start(t.Context(), "recall_memory", time.Now(), nil)
+	result, err := fixtureProvider(t, "openai", server.URL, new(bytes.Buffer)).Decide(ctx, fixtureRequest())
+	require.NoError(t, err)
+	require.Len(t, result.Answers, 3)
+	call.Finish(ctx, time.Now(), "success")
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []struct {
+		stage, outcome string
+		n              int
+	}{{"provider_wait", "success", 2}, {"provider_attempt", "error", 1}, {"provider_attempt", "success", 1}} {
+		require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} %d\n", sample.outcome, sample.stage, "recall_memory", sample.n))
 	}
 }

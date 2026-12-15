@@ -70,41 +70,20 @@ jobs:
           TARGET_SHA: ${{ steps.version.outputs.target_sha }}
         with:
           script: |
+            const { releaseTargetSha, jobsThroughAttempt } = require('./.github/scripts/prerelease-history.cjs');
+            const { releaseOutcome } = require('./.github/scripts/pr-image-cleanup.cjs');
             const targetSha = process.env.TARGET_SHA;
-            const [automaticResponse, stableResponse] = await Promise.all([
-              github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: "release-rc.yml",
-                event: "workflow_run",
-                head_sha: targetSha,
-                per_page: 10,
-              }),
-              github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: "release.yml",
-                per_page: 100,
-              }),
-            ]);
-            const latest = automaticResponse.data.workflow_runs.sort(
-              (left, right) => right.id - left.id,
-            )[0];
-
-            if (!latest || latest.status !== "completed" || latest.conclusion !== "success") {
-              core.setFailed(
-                `main ${targetSha} does not have a completed successful automatic prerelease run`,
-              );
-            }
-
-            const activeStable = stableResponse.data.workflow_runs.find(
-              (run) => run.status !== "completed",
-            );
-            if (activeStable) {
-              core.setFailed(
-                `stable release run ${activeStable.id} is ${activeStable.status}; retry after it completes`,
-              );
-            }
+            const automatic = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...context.repo, workflow_id: 'release-rc.yml', event: 'workflow_run', branch: 'main', per_page: 100,
+            });
+            const latest = automatic.filter(run => releaseTargetSha(run) === targetSha).sort((a, b) => b.id - a.id)[0];
+            if (!latest || latest.status !== 'completed' || latest.conclusion !== 'success') throw new Error('main has no successful quiescent release decision');
+            const jobs = await jobsThroughAttempt(github, context.repo, latest.id, latest.run_attempt);
+            if (!releaseOutcome({ run: latest, jobs, mergeCommitSha: targetSha }).eligible) throw new Error('main has no proven publication or deliberate no-release decision');
+            const stable = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...context.repo, workflow_id: 'release.yml', per_page: 100,
+            });
+            if (stable.some(run => run.status !== 'completed')) throw new Error('stable release is active');
 
       - name: Checkout pinned prerelease helper
         uses: actions/checkout@v7

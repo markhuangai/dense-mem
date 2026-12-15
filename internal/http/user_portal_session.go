@@ -39,16 +39,16 @@ func (h *userPortalHandler) createPortalSession(c *echo.Context) error {
 		return userPortalSessionError(err)
 	}
 	secure := h.portalCookieSecure(c.Request().Context())
-	setUserPortalCookie(c, accessservice.UserPortalSessionCookieName, result.SessionToken, true, *body.Remember, result.ExpiresAt, secure)
-	setUserPortalCookie(c, accessservice.UserPortalCSRFCookieName, result.CSRFToken, false, *body.Remember, result.ExpiresAt, secure)
-	clearSSOCookie(c, accessservice.SSOSessionCookieName)
-	clearSSOCookie(c, accessservice.SSOCSRFCookieName)
+	setUserPortalCookie(c, h.cookies().SessionName, result.SessionToken, true, *body.Remember, result.ExpiresAt, secure, h.cookies().SessionPath)
+	setUserPortalCookie(c, h.cookies().CSRFName, result.CSRFToken, false, *body.Remember, result.ExpiresAt, secure, h.cookies().SessionPath)
+	clearSSOCookie(c, h.cookies().SSOSessionName, secure, h.cookies().SSOPath)
+	clearSSOCookie(c, h.cookies().SSOCSRFName, secure, h.cookies().SSOPath)
 	return response.SuccessOK(c, map[string]string{"status": "signed_in"})
 }
 
 func (h *userPortalHandler) logoutPortalSession(c *echo.Context) error {
-	if cookie, err := c.Request().Cookie(accessservice.UserPortalSessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
-		if err := validateUserPortalLogoutCSRF(c); err != nil {
+	if cookie, err := c.Request().Cookie(h.cookies().SessionName); err == nil && strings.TrimSpace(cookie.Value) != "" {
+		if err := validateUserPortalLogoutCSRF(c, h.cookies().CSRFName); err != nil {
 			return err
 		}
 		if h.portal != nil {
@@ -58,14 +58,14 @@ func (h *userPortalHandler) logoutPortalSession(c *echo.Context) error {
 		}
 	}
 	secure := h.portalCookieSecure(c.Request().Context())
-	clearUserPortalCookie(c, accessservice.UserPortalSessionCookieName, true, secure)
-	clearUserPortalCookie(c, accessservice.UserPortalCSRFCookieName, false, secure)
+	clearUserPortalCookie(c, h.cookies().SessionName, true, secure, h.cookies().SessionPath)
+	clearUserPortalCookie(c, h.cookies().CSRFName, false, secure, h.cookies().SessionPath)
 	return response.SuccessOK(c, map[string]string{"status": "signed_out"})
 }
 
-func validateUserPortalLogoutCSRF(c *echo.Context) error {
+func validateUserPortalLogoutCSRF(c *echo.Context, names ...string) error {
 	headerToken := strings.TrimSpace(c.Request().Header.Get(accessservice.SSOCSRFHeaderName))
-	cookie, err := c.Request().Cookie(accessservice.UserPortalCSRFCookieName)
+	cookie, err := c.Request().Cookie(portalCookiePath(accessservice.UserPortalCSRFCookieName, names))
 	if err != nil || headerToken == "" || strings.TrimSpace(cookie.Value) == "" {
 		return httperr.New(httperr.FORBIDDEN, "invalid user portal csrf token")
 	}
@@ -82,11 +82,11 @@ func (h *userPortalHandler) portalCookieSecure(ctx context.Context) bool {
 	return h.sso.CookieSecure(ctx)
 }
 
-func setUserPortalCookie(c *echo.Context, name, value string, httpOnly, remember bool, expires time.Time, secure bool) {
+func setUserPortalCookie(c *echo.Context, name, value string, httpOnly, remember bool, expires time.Time, secure bool, paths ...string) {
 	cookie := &nethttp.Cookie{
 		Name:     name,
 		Value:    value,
-		Path:     "/ui",
+		Path:     portalCookiePath("/ui", paths),
 		HttpOnly: httpOnly,
 		Secure:   secure,
 		SameSite: nethttp.SameSiteLaxMode,
@@ -98,11 +98,11 @@ func setUserPortalCookie(c *echo.Context, name, value string, httpOnly, remember
 	c.SetCookie(cookie)
 }
 
-func clearUserPortalCookie(c *echo.Context, name string, httpOnly, secure bool) {
+func clearUserPortalCookie(c *echo.Context, name string, httpOnly, secure bool, paths ...string) {
 	c.SetCookie(&nethttp.Cookie{
 		Name:     name,
 		Value:    "",
-		Path:     "/ui",
+		Path:     portalCookiePath("/ui", paths),
 		Expires:  time.Unix(0, 0).UTC(),
 		MaxAge:   -1,
 		HttpOnly: httpOnly,

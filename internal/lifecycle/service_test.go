@@ -3,6 +3,10 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"net/http/httptest"
+	"time"
 
 	"testing"
 
@@ -106,4 +110,30 @@ func (s *lifecycleEvidenceStub) RetractEvidence(_ context.Context, input knowled
 		return nil, errors.New("missing evidence lifecycle result")
 	}
 	return s.result, nil
+}
+
+func TestMCPStageTimingRetraction(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		ctx := authenticatedRememberContext(uuid.New(), uuid.New(), uuid.New())
+		port := &lifecycleEvidenceStub{result: &knowledgecontract.EvidenceLifecycleResult{ProcessingState: "completed"}}
+		if !success {
+			port.err = knowledgecontract.ErrEvidenceLifecycleConflict
+		}
+		svc := NewLifecycleService(LifecycleDependencies{Port: port})
+		metrics := observability.NewPrometheusMetrics()
+		ctx, call := observability.NewMCPObserver([]string{"retract_evidence"}, metrics, nil).Start(ctx, "retract_evidence", time.Now(), nil)
+		_, err := svc.RetractEvidence(ctx, RetractEvidenceRequest{EvidenceIDs: []string{uuid.NewString()}, Reason: "correction", IdempotencyKey: "retract-test"})
+		expected, terminal := "success", "success"
+		if success {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+			expected = "error"
+			terminal = "tool_error"
+		}
+		call.Finish(ctx, time.Now(), terminal)
+		w := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} 1\n", expected, "retraction", "retract_evidence"))
+	}
 }

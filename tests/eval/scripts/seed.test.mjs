@@ -5,9 +5,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -189,10 +189,15 @@ test("seed publication resume checks the verified image identity before updating
       const github = { request: async () => ({ data: [{ name: previous.split("@")[1], metadata: { container: { tags } } }] }) };
       const result = publishSeed(docker, directory, dataset, version, {}, async () => { gated = true; }, { runID, previousLatest, bootableImage }, {
         github, publisherDirectory: path.join(directory, "locks"),
+        promote: async candidate => {
+          assert.ok(gated);
+          assert.deepEqual(candidate, { dataset, version, previous: previousLatest, image: pinned, config: bootableImage });
+          currentAlias = candidate.image;
+        },
       });
       if (scenario.error) await assert.rejects(result, scenario.error);
       else assert.equal(await result, pinned);
-      assert.deepEqual(mutations, scenario.push ? [["tag", pinned, latest], ["push", "--quiet", latest]] : []);
+      assert.deepEqual(mutations, bootstrap && scenario.push ? [["tag", pinned, latest], ["push", "--quiet", latest]] : []);
     });
   }
 });
@@ -255,7 +260,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   ];
   const latest = { id: 100, head_sha: source, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", status: "completed", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
-  const jobs = { jobs: [{ name: "Publish trusted preview", conclusion: "success" }] };
+  const jobs = { jobs: [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
   const previewRepo = legacyPreviewReceipt ? `ghcr.io/${repository}` : `ghcr.io/${repository}-preview`;
   const receipt = { version: 1, pr_number: 42, source_sha: source, image: `${previewRepo}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
@@ -286,7 +291,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
     assert.ok(routes.has(endpoint), `Unexpected API route ${route}`);
     return { data: routes.get(endpoint) };
   } };
-  return { github, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI };
+  return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
 
 test("local seed builds require current-head checks and a verified publisher attempt", async () => {
@@ -399,4 +404,58 @@ test("staged seed restore consumes space rows once and preserves all other data 
   assert.equal(remaining[2], `;${entries[2]}`);
   assert.deepEqual(remaining.filter((_, index) => index !== 2), entries.filter((_, index) => index !== 2));
   for (const invalid of ["", entries.filter((_, index) => index !== 2).join("\n"), [...entries, entries[2]].join("\n")]) assert.throws(() => remainingSeedRestoreEntries(invalid), /exactly one memory_spaces/);
+});
+
+test('seed preview receipts accept the exact queued-workflow publisher and reject ambiguous producer paths', async () => {
+  const f = seedGitHubFixture();
+  f.jobs.jobs[0].name = 'Validate approved PR / Publish trusted preview';
+  const source = await resolveSeedBuildSource(f.github, 42, f.source);
+  assert.equal(source.sourceRevision, f.source);
+  f.jobs.jobs.push({ ...f.jobs.jobs[0], name: 'Publish trusted preview' });
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source), /trusted preview publication/);
+});
+
+test("a local receipt requires its own fresh main publisher run", () => {
+  const run = { id: 19, event: "workflow_dispatch", path: ".github/workflows/refresh-evaluation-seeds.yml", head_branch: "main",
+    run_attempt: 1, actor: { login: "owner" }, display_title: "Seed publication abc", status: "completed", conclusion: "success" };
+  const check = changes => checkPublicationRun({ ...run, ...changes }, 19, "abc", "owner");
+  assert.equal(check({}), true);
+  assert.equal(check({ status: "in_progress" }), false);
+  const resume = changes => checkPublicationRun({ ...run, ...changes }, 19, "abc", "owner", true);
+  assert.equal(resume({ status: "in_progress", conclusion: null }), false);
+  assert.equal(resume({}), true);
+  for (const conclusion of ["failure", "cancelled", "timed_out"]) assert.equal(resume({ conclusion }), "retry");
+  assert.throws(() => resume({ id: 20, conclusion: "failure" }), /identity/);
+  assert.throws(() => resume({ conclusion: "skipped" }), /failed/);
+  for (const invalid of [{ id: 20 }, { run_attempt: 2 }, { display_title: "other" }, { actor: {} }, { head_branch: "pr" }, { conclusion: "failure" }]) assert.throws(() => check(invalid));
+});
+
+test("main publication binds the dispatching admin separately from the release PR author", async t => {
+  const f = seedGitHubFixture();
+  Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
+  f.routes.delete("user");
+  f.routes.set("collaborators/publisher/permission", { permission: "admin" });
+  const source = await resolveSeedBuildSource(f.github, undefined, f.main, "publisher");
+  assert.equal(source.dispatcher, "publisher");
+  assert.equal(source.validation.actor, f.pull.user.login);
+  const release = { tag_name: "v2.9.5", published_at: "2026-11-16T15:00:01Z" };
+  const reserved = seedBuildVersion(release.tag_name, new Date(release.published_at));
+  assert.throws(() => requireLocalVersion(reserved, release), /reserved/);
+  requireLocalVersion(seedBuildVersion(release.tag_name, new Date("2026-11-16T15:00:01.001Z")), release);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "promotion-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "promotion.json");
+  const requestID = "d".repeat(64);
+  const candidate = { dataset: "musique", checkout: f.main };
+  assert.deepEqual(promotionDispatch(candidate, requestID), { ref: "main", inputs: { candidate: JSON.stringify(candidate), request_id: requestID } });
+  assert.throws(() => recordDispatch(file, { requestID }, {}), /no run identity/);
+  assert.equal(recordDispatch(file, { requestID }, { workflow_run_id: 73 }), 73);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID, id: 73 });
+  const retry = promotionReceipt(requestID, [73]);
+  assert.notEqual(retry.requestID, requestID);
+  assert.notEqual(retry.requestID, promotionReceipt(requestID, [73, 74]).requestID);
+  assert.notEqual(retry.requestID, promotionReceipt("e".repeat(64), [73]).requestID);
+  assert.equal(recordDispatch(file, retry, { workflow_run_id: 74 }), 74);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID: retry.requestID, failed: [73], id: 74 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });

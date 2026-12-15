@@ -30,6 +30,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	topicpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	containerapi "github.com/moby/moby/api/types/container"
@@ -51,8 +52,17 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	key := "dm_seed_fixed_credential_identity_canary_782"
 	hash, err := crypto.HashKey(key)
 	require.NoError(t, err)
-	repo := accesspostgres.NewCredentialRepository(f.admin, storagepostgres.NewRLS(), nil)
-	credential, err := repo.RotateForTeam(ctx, uuid.MustParse(f.native.Scope.TeamID), uuid.MustParse(f.native.Scope.CredentialID), hash, crypto.GetKeyPrefix(key), crypto.GetKeySuffix(key), nil)
+	fixtureRLS := storagepostgres.NewRLS()
+	require.NoError(t, fixtureRLS.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
+		result := tx.Exec(`UPDATE credentials SET key_hash=?,key_prefix=?,key_suffix=?,updated_at=clock_timestamp()
+			WHERE team_id=?::uuid AND id=?::uuid AND kind='api_key'`, hash, crypto.GetKeyPrefix(key), crypto.GetKeySuffix(key), f.native.Scope.TeamID, f.native.Scope.CredentialID)
+		if result.Error != nil {
+			return result.Error
+		}
+		require.EqualValues(t, 1, result.RowsAffected)
+		return nil
+	}))
+	credential, err := testfixture.LegacyCredential(ctx, f.admin, fixtureRLS, uuid.MustParse(f.native.Scope.TeamID), uuid.MustParse(f.native.Scope.CredentialID))
 	require.NoError(t, err)
 	manifest := f.manifest
 	manifest.ImportWorkers, manifest.Dataset, manifest.RegistryHash, manifest.BaseRelease, manifest.SourceRevision = 1, "synthetic", strings.Repeat("a", 64), "v2.8.1-rc.5", strings.Repeat("b", 40)

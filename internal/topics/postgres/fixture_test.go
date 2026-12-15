@@ -141,7 +141,7 @@ func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ont
 	fixture.team = team.ID.String()
 	for index := 0; index < 2; index++ {
 		credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: fmt.Sprintf("owner-%d", index), KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
-		require.NoError(t, access.NewCredentialRepository(admin, rls, nil).CreateCredential(context.Background(), credential))
+		require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), admin, rls, credential))
 		fixture.owners = append(fixture.owners, credential.ID.String())
 		fixture.credentials = append(fixture.credentials, credential)
 	}

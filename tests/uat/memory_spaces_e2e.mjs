@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { progressCall } from "./synchronous_write/cases/progress.mjs";
 import { spawnSync } from "node:child_process";
 import { reconstructDiagnosticBody } from "./topic_assessment_diagnostics.mjs";
 
@@ -117,11 +118,35 @@ if (scenario === "credential_memory_binding") {
   const privateRecall = await waitForRecall(sharedNeedle, sharedNeedle, privateRead.apiKey);
   assert((privateRecall.results ?? []).some((item) => item.context?.includes(sharedNeedle)), "credential-private recall did not retain the authorized team-shared branch");
   for (const item of privateRecall.results ?? []) assert(item.space_kind === "team_shared", "private-bound read-only recall exposed an unexpected private result");
+  const beforeRepeat = await readPrometheusMetrics();
   const repeat = await mcpSuccess("recall_memory", { query: sharedNeedle, limit: 20 }, privateRead.apiKey);
   assert(JSON.stringify(privateRecall.results ?? []) === JSON.stringify(repeat.results ?? []), "space-aware recall was not deterministic");
+  const afterRepeat = await readPrometheusMetrics();
+  for (const [stage, expected] of [["", 1], ["candidate_fetch", 2], ["space_merge", 1]]) {
+    const labels = { tool: "recall_memory", outcome: "success", ...(stage ? { stage } : {}) };
+    const metric = stage ? "densemem_mcp_stage_duration_seconds_count" : "densemem_mcp_tool_duration_seconds_count";
+    assert(readReadStageCount(afterRepeat, labels, metric) - readReadStageCount(beforeRepeat, labels, metric) === expected, `wrong Recall count for ${stage || "tool"}`);
+  }
   await verifyEvidenceInventory(sharedSubmission);
+  await verifyRecallMetadata(sharedWrite.apiKey, privateWrite.apiKey, privateRead.apiKey);
   await verifyExpandedRecallLogs(sharedWrite.apiKey, privateWrite.apiKey);
 } else if (scenario === "memory_space_isolation") {
+  const needle = "Caldera Marigold";
+  const put = async (text, key, space) => {
+    const input = rememberInput(text, "", "", "", space);
+    input.evidence[0].force_insert = true;
+    return (await mcpSuccess("remember", input, key)).evidence[0].evidence_id;
+  };
+  const shared = await put(`${needle} was born in April.`, sharedWrite.apiKey, "team_shared");
+  const hidden = await put(`${needle} holds a private diary.`, privateWrite.apiKey, "private");
+  const find = async extra => (await mcpSuccess("recall_memory", { query: `Which month was ${needle} born?`, limit: 10, ...extra }, sharedRead.apiKey)).results.map(hit => hit.evidence_id);
+  const local = await observedRecall(sharedRead.apiKey, `Which month was ${needle} born?`, [privateWrite.apiKey, sharedWrite.apiKey]);
+  assert(local.receipt.results.some(item => item.evidence_id === shared), "multi-word progress read missed authorized Evidence");
+  assert(!JSON.stringify(local.records).includes(hidden), "private candidate leaked into local diagnostics");
+  const first = await find({});
+  assert(first.includes(shared) && !first.includes(hidden), "name recovery violated scope");
+  assert(JSON.stringify(first) === JSON.stringify(await find({})), "unstable local ordering");
+  assert(!(await find({ known_evidence_ids: [shared] })).includes(shared), "known name returned");
   const otherTeam = await createTeam("E2E isolated team");
   const other = await createCredential(otherTeam.id, "isolated key", { scopes: ["read", "write"] });
   created.push(other);
@@ -142,6 +167,36 @@ if (scenario === "credential_memory_binding") {
 
 console.log(JSON.stringify({ status: "ok", scenario, explicit_destinations: true, labels_and_isolation: true }, null, 2));
 
+async function verifyRecallMetadata(sharedKey, privateKey, readerKey) {
+  const text = "The metadatacompass label identifies the eastern archive.";
+  const metadata = { "π.dot/[]": "  Café 🧭  ", collection: "east" };
+  const input = rememberInput(text, "", "", "", "team_shared");
+  input.evidence[0].metadata = metadata;
+  input.evidence[0].force_insert = true;
+  const stored = await mcpSuccess("remember", input, sharedKey);
+  const id = stored.evidence[0].evidence_id;
+  const privateInput = rememberInput("A private metadatacompass label identifies a sealed archive.", "", "", "", "private");
+  privateInput.evidence[0].metadata = { ...metadata, collection: "sealed" };
+  const privateStored = await mcpSuccess("remember", privateInput, privateKey);
+  const privateID = privateStored.evidence[0].evidence_id;
+  const since = new Date().toISOString();
+  const matched = await mcpSuccess("recall_memory", { query: "metadatacompass", metadata_filter: metadata, limit: 1 }, readerKey);
+  assert(matched.results.length === 1 && matched.results[0].evidence_id === id, "literal metadata equality failed through authenticated MCP");
+  const empty = await mcpSuccess("recall_memory", { query: "metadatacompass", metadata_filter: { collection: "sealed" } }, readerKey);
+  assert(empty.results.length === 0 && !JSON.stringify(empty).includes(privateID), "metadata exposed another credential's private occurrence");
+  const wrongType = await mcpCall("recall_memory", { query: "metadatacompass", metadata_filter: { collection: 1 } }, readerKey);
+  assert(wrongType.result?.isError || wrongType.error, "non-string metadata equality was accepted");
+  const logs = spawnSync("docker", ["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), "logs", "--no-color", "--no-log-prefix", "--since", since, "server"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  assert(logs.status === 0, "metadata decision log capture failed");
+  for (const secret of [controlToken, sharedKey, privateKey, readerKey]) assert(!logs.stdout.includes(secret), "metadata decision logging exposed authentication");
+  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  for (const result of [matched, empty]) {
+    const decision = records.find((row) => row.msg === "recall_metadata_selected" && row.recall_id === result.recall_id);
+    assert(decision?.correlation_id && decision.metadata_filter_count > 0, "metadata outcome lacks structured correlated decision evidence");
+    assert(JSON.stringify(decision.evidence_ids) === JSON.stringify(result.results.map((item) => item.evidence_id)), "metadata decision differs from the final result");
+  }
+}
+
 async function verifyEvidenceInventory(sharedSubmission) {
   const catalog = await httpJSON(`${userURL}/mcp`, {
     method: "POST",
@@ -152,7 +207,12 @@ async function verifyEvidenceInventory(sharedSubmission) {
   assert(tool?.inputSchema?.additionalProperties === false, "read-only catalog must advertise closed list_evidence input");
   assert(tool.inputSchema.required.includes("space"), "list_evidence catalog must require an explicit space");
   const list = (key, args = {}) => mcpSuccess("list_evidence", { space: "private", page_size: 2, ...args }, key);
+  const beforeList = await readPrometheusMetrics();
   const empty = await list(privateRead.apiKey);
+  const afterList = await readPrometheusMetrics();
+  const labels = { tool: "list_evidence", stage: "page_read", outcome: "success" };
+  const metric = "densemem_mcp_stage_duration_seconds_count";
+  assert(readReadStageCount(afterList, labels, metric) - readReadStageCount(beforeList, labels, metric) === 1, "missing inventory read timing");
   assert(empty.space === "private" && empty.evidence.length === 0 && !Object.hasOwn(empty, "next_cursor"), "fresh private inventory must be empty and exhausted");
 
   async function store(content, key) {
@@ -254,6 +314,26 @@ async function verifyEvidenceInventory(sharedSubmission) {
   console.log(JSON.stringify({ scenario, evidence_inventory_catalog: true, evidence_inventory_three_pages: true, evidence_inventory_unicode_trace: true, evidence_inventory_actor_isolation: true, evidence_inventory_fresh_authorization: true }));
 }
 
+async function observedRecall(key, query, secrets) {
+  const since = new Date().toISOString();
+  const call = await progressCall({ apiKey: key, name: "recall_memory", args: { query, limit: 10 }, token: '"scoped-recall"' });
+  for (const stage of ["Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Reading Evidence conflicts", "Preparing result"]) {
+    assert(call.progress.some(frame => frame.params.message.startsWith(stage)), "missing Recall progress " + stage);
+  }
+  assert(!call.terminal.error && !call.terminal.result.isError, "progress Recall failed");
+  const receipt = call.terminal.result.structuredContent;
+  const logs = spawnSync("docker", [
+    "compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+    "logs", "--no-color", "--no-log-prefix", "--since", since, "server",
+  ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  assert(logs.status === 0, "Recall console log capture failed");
+  for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
+  const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
+  assert(records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id), "missing correlated selection");
+  assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
+  return { receipt, records };
+}
+
 async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const bridge = "zirconograph";
   async function store(text, key, space) {
@@ -264,7 +344,7 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
     return receipt.evidence[0].evidence_id;
   }
   const passages = [
-    "The lighthouse ledger lists a zirconograph.",
+    "The Lighthouse Ledger lists a zirconograph under internationalization.",
     "A brass crate contains the zirconograph.",
     "A clerk sealed the zirconograph.",
     "The zirconograph manual has a torn page.",
@@ -274,6 +354,9 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const shared = [];
   for (const passage of passages) shared.push(await store(passage, sharedKey, "team_shared"));
   assert(new Set(shared).size === passages.length, "expansion fixture must exceed the five-seed cap");
+  for (let i = 0; i < 14; i++) await store(`Internationalization appears in unrelated archive ${i}.`, sharedKey, "team_shared");
+  const recovered = await observedRecall(sharedKey, "Which Lighthouse Ledger mentions the missing object?", [privateKey]);
+  assert(recovered.receipt.results.some(item => item.evidence_id === shared[0]), "missing multi-word seed");
   const privateID = await store("A private log describes the zirconograph.", privateKey, "private");
   const since = new Date().toISOString();
   const receipt = await mcpSuccess("recall_memory", { query: "lighthouse", limit: 10 }, sharedKey);
@@ -287,6 +370,8 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
     assert(!logs.stdout.includes(secret), "Recall console diagnostics exposed a credential");
   }
   const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  assert(records.some(row => row.msg === "recall_timing" && row.statements > 0 && row.elapsed_us > 0), "missing scoped SQL timings");
+  assert(records.some(row => row.msg === "recall_ranking" && row.strict > 0 && !row.overlap), "missing strict snapshot ranking");
   const selected = records.find((row) => row.msg === "recall_expansion_selected" && row.recall_id === receipt.recall_id);
   assert(selected?.correlation_id && selected.level === "DEBUG" && selected.method === "hybrid_rrf_one_hop", "Recall selection must carry the hybrid method and correlation");
   assert(JSON.stringify(selected.evidence_ids) === JSON.stringify(resultIDs), "Recall stdout must identify the exact final ranking");
@@ -300,6 +385,8 @@ async function verifyExpandedRecallLogs(sharedKey, privateKey) {
   const candidates = Array.from(captures.values(), (chunks) => reconstructDiagnosticBody(chunks.sort((left, right) => left.payload_chunk.index - right.payload_chunk.index)));
   const selection = candidates.find((item) => item.paths?.some((path) => path.Term === bridge && resultIDs.includes(path.EvidenceID)));
   assert(selection?.seed_ids.includes(shared[0]) && selection.seed_ids.length <= 5, "protected stdout must explain a returned bridge from the bounded seed set");
+  assert(selection.probes.some(probe => probe.Term === "internationalization" && probe.Reason === "high_fanout" && probe.Fanout === 9), "missing noise rejection");
+  assert(!selection.paths.some(path => path.Term === "internationalization"), "high-fanout noise admitted as a bridge");
   assert(selection.ranked_peers.some((item) => resultIDs.includes(item.SourceID)), "Recall stdout must show a ranked peer retained after hydration");
   assert(!resultIDs.includes(privateID) && !JSON.stringify(candidates).includes(privateID), "another credential's private Evidence appeared in Recall diagnostics");
   console.log(JSON.stringify({ scenario, recall_id: receipt.recall_id, correlation_id: selected.correlation_id, protected_expansion_diagnostics: true }));
@@ -326,9 +413,9 @@ async function readPrometheusMetrics() {
   return response.text();
 }
 
-function readReadStageCount(body, expected) {
+function readReadStageCount(body, expected, metric = "densemem_read_stage_duration_seconds_count") {
   for (const line of body.split("\n")) {
-    if (!line.startsWith("densemem_read_stage_duration_seconds_count{")) continue;
+    if (!line.startsWith(metric + "{")) continue;
     const labelsText = line.slice(line.indexOf("{") + 1, line.indexOf("}"));
     const labels = Object.fromEntries([...labelsText.matchAll(/([a-z_]+)="([^"]*)"/g)].map((match) => [match[1], match[2]]));
     if (Object.entries(expected).every(([key, value]) => labels[key] === value)) {

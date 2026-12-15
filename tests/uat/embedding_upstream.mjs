@@ -18,7 +18,9 @@ export async function forwardEmbedding(payload, response, onUpstreamBody) {
   const input = payload?.input;
   if (!Number.isSafeInteger(dimensions) || dimensions < 1 ||
       !Number.isSafeInteger(maxBatchItems) || maxBatchItems < 1 ||
-      payload?.model !== model || payload?.dimensions !== dimensions ||
+      payload?.model !== model ||
+      (process.env.DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS === "true"
+        ? Object.hasOwn(payload, "dimensions") : payload?.dimensions !== dimensions) ||
       !Array.isArray(input) || input.length < 1 || input.length > maxBatchItems ||
       input.some((item) => typeof item !== "string")) {
     return { status: 400, body: { error: { message: "invalid embedding fixture request" } } };

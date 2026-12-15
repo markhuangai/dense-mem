@@ -29,6 +29,13 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 		return fmt.Errorf("directory reconcile plan requires connector and provider IDs")
 	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if activate {
+			var id uuid.UUID
+			if err := tx.Raw(`SELECT id FROM sso_providers WHERE id=$1 FOR NO KEY UPDATE`, plan.ProviderID).Row().Scan(&id); err != nil {
+				return err
+			}
+		}
+
 		connector, err := getDirectoryConnectorTx(tx, plan.ConnectorID, true)
 		if err != nil {
 			return err
@@ -523,6 +530,9 @@ func upsertDirectoryTeamProfileTx(ctx context.Context, tx *gorm.DB, providerID u
 		GroupID: grant.GroupExternalID, MembershipName: directoryMembershipName(grant.Email, grant.DisplayName, grant.IdentityID),
 		LastEntitlementCheckedAt: &now, Now: now,
 	})
+	if errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
+		return nil
+	}
 	return err
 }
 

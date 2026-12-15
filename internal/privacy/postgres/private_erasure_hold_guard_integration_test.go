@@ -111,8 +111,6 @@ func waitForLockWaiters(t *testing.T, db *gorm.DB, events []string, want int) {
 	}
 }
 
-var rowLockWaitEvents = []string{"transactionid", "tuple"}
-
 func privateIngestExists(t *testing.T, db *gorm.DB, rls *storage.RLS, ingestID uuid.UUID) bool {
 	t.Helper()
 	var exists bool
@@ -281,7 +279,7 @@ func TestPrivateErasureHoldPlacedMidRunSerializes(t *testing.T) {
 			holds <- err
 		}()
 	}
-	waitForLockWaiters(t, f.adminDB, rowLockWaitEvents, 2)
+	waitForLockWaiters(t, f.adminDB, []string{"advisory"}, 2)
 	select {
 	case err := <-holds:
 		t.Fatalf("a hold was placed while the erasure held its locks: %v", err)

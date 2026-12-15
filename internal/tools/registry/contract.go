@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 const (
@@ -200,6 +201,24 @@ func validateRemember(args map[string]any) error {
 }
 
 func validateRecall(args map[string]any) error {
+	if raw, present := args["metadata_filter"]; present {
+		fields, ok := objectFields(raw)
+		if !ok || fields == nil {
+			return fmt.Errorf("metadata_filter must be a nonempty object of strings")
+		}
+		filter := make(map[string]string, len(fields))
+		for key, value := range fields {
+			text, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("metadata_filter values must be strings")
+			}
+			filter[key] = text
+		}
+		if err := recallcontract.ValidateMetadataFilter(filter); err != nil {
+			return err
+		}
+	}
+
 	if strings.TrimSpace(stringInput(args["query"])) == "" && len(collectAnyArray(args["topic_ids"])) == 0 {
 		return fmt.Errorf("query or topic_ids is required")
 	}

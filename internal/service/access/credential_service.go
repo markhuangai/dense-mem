@@ -681,7 +681,7 @@ func (s *CredentialServiceImpl) RevokeSSOOwnedCredential(ctx context.Context, te
 // Invalidates active sessions and writes audit.
 func (s *CredentialServiceImpl) RevokeForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error {
 	// Fetch under team scope for audit before-payload and to verify ownership.
-	credential, err := s.repo.GetByIDForTeam(ctx, teamID, id)
+	credential, err := s.repo.GetRevocationTarget(ctx, teamID, id)
 	if err != nil {
 		return fmt.Errorf("failed to get api credential for team: %w", err)
 	}

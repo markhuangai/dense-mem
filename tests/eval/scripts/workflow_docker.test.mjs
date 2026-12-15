@@ -112,11 +112,12 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const env = { ...process.env, EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
   const fixtureEnv = () => ({ ...env, GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}-fixture-${randomUUID()}` });
   const preparedEnv = fixtureEnv();
-  const runEnvs = Array.from({ length: 2 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
+  const runEnvs = Array.from({ length: 3 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
+  const teardownEnvs = [preparedEnv, ...runEnvs];
   let seed;
   t.after(async () => {
     const failures = [];
-    for (const ownedEnv of [preparedEnv, ...runEnvs]) {
+    for (const ownedEnv of teardownEnvs) {
       const scoring = ownedEnv !== preparedEnv;
       const { directory, stateFile } = location(ownedEnv, scoring);
       try {
@@ -139,12 +140,59 @@ test("hosted cutoff stops the owned server before capture and preserves verified
     fs.rmSync(fixture, { recursive: true });
   });
   seed = await prepareFixtureSeed(preparedEnv);
+  if (env.EVAL_PR_NUMBER) {
+    const job = { ...env, EVAL_PHASE: "retrieval", GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}01` };
+    const passes = ["b-live-1", "l-fixed-1", "default-fixed-1"].map(pass => ({ ...job, EVAL_RETRIEVAL_PASS: pass }));
+    teardownEnvs.push(...passes);
+    const first = location(passes[0], true);
+    const vectors = path.join(first.directory, "vectors.json");
+    try {
+      for (const [index, pass] of passes.entries()) {
+        const runtime = await setup(pass, seed);
+        const { directory, runID } = runtime.paths;
+        const result = path.join(directory, "public", "scores.json");
+        const load = file => JSON.parse(fs.readFileSync(file, "utf8"));
+        if (index === 1) {
+          const controller = new AbortController();
+          const pending = runBinary("run", runtime, pass, controller.signal);
+          const checkpoint = path.join(directory, "score-checkpoint", "verified-seed.json");
+          const reached = async () => {
+            while (!fs.existsSync(checkpoint)) await delay(10, undefined, { signal: controller.signal });
+          };
+          try {
+            await Promise.race([reached(), pending.then(() => assert.fail("pass completed before interruption"))]);
+          } finally { controller.abort(); }
+          await assert.rejects(pending);
+          if (!fs.existsSync(result)) {
+            const recovered = spawnSync(env.EVAL_RUNNER_BINARY, ["recover", runtime.paths.manifestFile], { env: pass });
+            assert.equal(recovered.status, 0);
+          }
+          assert.equal(load(result).complete, false);
+        } else {
+          await runBinary("run", runtime, pass);
+          const report = load(result);
+          assert.equal(report.complete, true);
+          assert.equal(report.searches.length, questionCount);
+          assert.equal(report.expected_answers, 0);
+          assert.equal(report.identity.run_id, runID);
+          assert.equal(fs.existsSync(vectors), true);
+        }
+        await cleanup(pass, { scoring: true });
+        assert.deepEqual(load(path.join(directory, "public", "cleanup.json")), { run_id: runID, complete: true });
+        assert.equal(exists("volume", runtime.state.volume), false);
+        assert.equal(load(path.join(first.directory, "public", "scores.json")).complete, true);
+      }
+    } finally { fs.rmSync(vectors, { force: true }); }
+  }
   const foreign = scope(t, true);
   const realDocker = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
   assert.ok(path.isAbsolute(realDocker));
   const instrumentedDocker = path.join(fixture, "docker");
   fs.writeFileSync(instrumentedDocker, `#!/bin/sh
 set -eu
+if [ "$1" = container ] && [ "$2" = stop ]; then
+  printf "%s\\n" "$5" > "$EVAL_FIXTURE_STOP_PROOF"
+fi
 if [ "$1" = container ] && [ "$2" = logs ]; then
   "$EVAL_FIXTURE_DOCKER" container inspect --format '{{.State.Running}}' "$3" > "$EVAL_FIXTURE_EXIT_PROOF"
   while [ "$(date +%s)" -le "$EVAL_FIXTURE_PRESERVE_UNTIL" ]; do sleep 1; done
@@ -155,6 +203,7 @@ exec "$EVAL_FIXTURE_DOCKER" "$@"
   fs.writeFileSync(runner, `#!/bin/sh
 "$EVAL_FIXTURE_RUNNER" "$@" > "$EVAL_FIXTURE_LOG" 2>&1 &
 pid=$!
+printf "%s\\n" "$pid" > "$EVAL_FIXTURE_PID_FILE"
 trap 'printf "SIGTERM\\n" > "$EVAL_FIXTURE_SIGNAL_PROOF"; kill -TERM "$pid"; wait "$pid"; exit "$?"' TERM
 wait "$pid"
 `, { mode: 0o700 });
@@ -195,6 +244,9 @@ wait "$pid"
   t.after(() => { heldAnswer.closeAllConnections(); heldAnswer.close(); });
   for (const [index, runEnv] of runEnvs.entries()) {
     const verified = index === 1;
+    const direct = index === 2;
+    interruptedRequestObserved = false;
+    const pidFile = path.join(fixture, `go-pid-${index}`);
     const runtime = await setup(runEnv, seed);
     const container = `densemem-eval-${runtime.paths.runID}-server`;
     const marker = JSON.stringify({ level: "WARN", msg: "terminal capture canary", detail: runtime.state.environment.EVAL_CONTROL_TOKEN });
@@ -203,13 +255,15 @@ wait "$pid"
     runtime.manifest.model_deadline = new Date(deadline * 1000).toISOString();
     saveRuntimeJSON(runtime.paths.manifestFile, runtime.manifest);
     const proof = path.join(fixture, `exit-${index}`);
+    const stopProof = path.join(fixture, `stop-${index}`);
+    const ownedID = docker("container", "inspect", "--format", "{{.Id}}", container);
     const output = path.join(fixture, `console-${index}`);
     const signalProof = path.join(fixture, `signal-${index}`);
     const environment = {
       ...runEnv, PATH: `${fixture}:${runEnv.PATH}`, EVAL_MODEL_DEADLINE_EPOCH: String(deadline),
       EVAL_RUNNER_BINARY: runner, EVAL_FIXTURE_DOCKER: realDocker, EVAL_FIXTURE_EXIT_PROOF: proof,
       EVAL_FIXTURE_LOG: output, EVAL_FIXTURE_RUNNER: runEnv.EVAL_RUNNER_BINARY,
-      EVAL_FIXTURE_SIGNAL_PROOF: signalProof,
+      EVAL_FIXTURE_SIGNAL_PROOF: signalProof, EVAL_FIXTURE_PID_FILE: pidFile, EVAL_FIXTURE_STOP_PROOF: stopProof,
       EVAL_FIXTURE_PRESERVE_UNTIL: verified ? String(deadline) : "0",
     };
     const provider = `http://127.0.0.1:${heldAnswer.address().port}/${verified ? "saturated" : "interrupted"}/v1`;
@@ -259,18 +313,32 @@ wait "$pid"
         while (!(interruptedRequestObserved && completedQuestions() === questionCount - 1)) {
           assert.equal(await Promise.race([run, delay(100)]), undefined, "runner must enter the intended scoring state before cutoff");
         }
+        if (direct) {
+          const pid = Number(fs.readFileSync(pidFile, "utf8"));
+          assert.ok(Number.isSafeInteger(pid) && pid > 1);
+          assert.ok(Date.now() + 90_000 < deadline * 1000);
+          process.kill(pid, "SIGTERM");
+          outcome = await Promise.race([run, delay(90_000, null, { ref: false })]);
+          assert.ok(outcome, "direct signal exhausted the early shutdown budget");
+          assert.ok(Date.now() < deadline * 1000);
+          assert.doesNotMatch(messages, /eval_runner_stop_requested/);
+        }
       } finally {
-        child.kill("SIGTERM");
-        outcome = await run;
+        if (!outcome) {
+          child.kill("SIGTERM");
+          outcome = await run;
+        }
       }
       assert.deepEqual(outcome, [1, null]);
-      assert.match(messages, /"cause":"external_signal","signal":"SIGTERM"/);
+      if (!direct) assert.match(messages, /"cause":"external_signal","signal":"SIGTERM"/);
       assert.match(messages, /Runner binary operation failed/);
     }
     const report = JSON.parse(fs.readFileSync(path.join(runtime.manifest.output_dir, "scores.json"), "utf8"));
     const console = fs.readFileSync(output, "utf8");
     assert.equal(fs.readFileSync(proof, "utf8").trim(), "false", "capture opened only after owned exit");
-    assert.equal(fs.readFileSync(signalProof, "utf8").trim(), "SIGTERM", "workflow signaled the runner at cutoff");
+    if (direct) assert.equal(fs.readFileSync(stopProof, "utf8").trim(), ownedID);
+    if (direct) assert.equal(fs.existsSync(signalProof), false, "parent wrapper was not signalled");
+    else assert.equal(fs.readFileSync(signalProof, "utf8").trim(), "SIGTERM");
     assert.ok(console.includes("terminal capture canary"));
     assert.equal(console.includes(runtime.state.environment.EVAL_CONTROL_TOKEN), false, "terminal capture protects credentials");
     assert.equal(report.complete, verified);
@@ -296,6 +364,7 @@ wait "$pid"
       assert.equal(report.completed_answers, (questionCount - 1) * 2);
       const records = console.split("\n").filter((line) => line.startsWith("{")).map(JSON.parse);
       const final = records.find((record) => record.msg === "eval_dataset_outcome");
+      if (direct) assert.equal(final?.interrupted_before_deadline, true);
       assert.equal(final?.completed_answers, report.completed_answers);
       assert.equal(final?.capture_complete, true);
       assert.ok(Number.isFinite(final?.timings_ms?.runtime_log_capture));
@@ -334,4 +403,86 @@ wait "$pid"
     assert.deepEqual(receipt, { run_id: report.identity.run_id, complete: true });
   }
   assert.equal(docker("container", "inspect", "--format", "{{.State.Running}}", foreign.container), "true");
+});
+
+test("a real older PostgreSQL seed migrates once and survives re-export, recovery and a no-op release", { timeout: 900_000 }, async t => {
+  requireRunner(process.env);
+  const { refreshSeed } = await import("./refresh-seeds.mjs");
+  const env = { ...process.env, GITHUB_RUN_ID: process.env.GITHUB_RUN_ID + "-migration-" + randomUUID(), EVAL_MODE: "fixtures", EVAL_DATASET: "hotpotqa" };
+  const old = { ...env, EVAL_IMAGE: "ghcr.io/markhuangai/dense-mem@sha256:64d19663fd27e67017c1aac55525ddfa19fe15e9a48d7be00d6cf311076c1b2c",
+    EVAL_SOURCE_REVISION: "5fbfc3ed8d78f90a4693cfd4bb96ad268a6f729f", EVAL_BASE_RELEASE: "v2.9.4", EVAL_PR_NUMBER: "" };
+  const images = new Set();
+  t.after(async () => {
+    await cleanup(env);
+    for (const image of images) docker("image", "rm", image);
+    fs.rmSync(location(env).directory, { recursive: true, force: true });
+  });
+  const { seedImage, apiKey } = await prepareFixtureSeed(old);
+  images.add(seedImage);
+  const batch = { release: { image: env.EVAL_IMAGE, source: env.EVAL_SOURCE_REVISION, tag: "v2.9.5" }, parents: { hotpotqa: { image: seedImage } } };
+  const owned = "densemem-eval-" + location(env).runID;
+  const log = (event, fields) => {
+    if (event === "seed_verified") {
+      assert.equal(exists("container", owned + "-provider"), false);
+      const state = JSON.parse(fs.readFileSync(location(env).stateFile));
+      assert.equal(state.environment.AI_API_URL, "https://127.0.0.1:1/v1");
+      assert.equal(state.environment.AI_VERIFIER_API_URL, "https://127.0.0.1:1/v1");
+    }
+    process.stdout.write(JSON.stringify({ event, ...fields }) + "\n");
+  };
+  const first = await refreshSeed(env, batch, null, log, apiKey);
+  images.add(first.image);
+  assert.ok(first.history.entries > first.original.entries);
+  assert.ok(first.history.version > first.original.version);
+  const reused = await refreshSeed(env, batch, first.image, log, apiKey);
+  assert.equal(reused.image, first.image);
+  const { seedReference, extractSeed, verifySeedFiles } = await import("../../../.github/scripts/evaluation-seeds.mjs");
+  const { docker: runDocker } = await import("./workflow.mjs");
+  const { sha256 } = await import("../../../.github/scripts/evaluation-policy.mjs");
+  const bytes = fs.readFileSync("tests/eval/fixtures/datasets.json");
+  const rows = JSON.parse(bytes).datasets.find(entry => entry.id === "hotpotqa").corpus.rows;
+  const versions = ["20261116T150001234Z-v2.9.4", "20261201T150001234Z-v2.9.5", undefined];
+  const prefix = "localhost/" + randomUUID() + "/";
+  for (const [index, version] of versions.entries()) {
+    const tag = prefix + seedReference("hotpotqa", version);
+    const expected = index ? first.image : seedImage;
+    docker("tag", expected, tag);
+    try {
+      const resolved = docker("image", "inspect", "--format", "{{.Id}}", tag);
+      assert.equal(resolved, expected);
+      const directory = path.join(location(env).directory, "pin-" + index);
+      extractSeed(runDocker, resolved, directory, "pin-" + env.GITHUB_RUN_ID, env.GITHUB_RUN_ID, { bootable: true, allowLocal: true });
+      const pin = await verifySeedFiles(directory, "hotpotqa", sha256(bytes), rows, { bootable: true });
+      assert.equal(pin.schema_version, (index ? first.history : first.original).version);
+    } finally { docker("image", "rm", tag); }
+  }
+  const next = { release: { ...batch.release, tag: "v2.9.6" }, parents: { hotpotqa: { image: first.image } } };
+  const current = await refreshSeed(env, next, null, log, apiKey);
+  images.add(current.image);
+  assert.notEqual(current.image, first.image);
+  assert.deepEqual(current.history, first.history);
+  await assert.rejects(refreshSeed(env, next, first.image, log, apiKey), /lineage differs/);
+  const damaged = path.join(location(env).directory, "pin-1");
+  fs.appendFileSync(path.join(damaged, "mapping.json"), "corrupt");
+  fs.writeFileSync(path.join(damaged, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY seed.json mapping.json NOTICE.md /seed/\n');
+  const corrupt = docker("build", "--network=none", "--quiet", damaged);
+  images.add(corrupt);
+  const canary = "private-refresh-" + randomUUID();
+  const encoded = Buffer.from(canary).toString("base64");
+  const diagnostic = path.join(location(env).directory, "postgres-failure.log");
+  fs.writeFileSync(diagnostic, "refresh corruption canary " + canary + " " + encoded, { mode: 0o600 });
+  const attempt = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { refreshSeed } from "./tests/eval/scripts/refresh-seeds.mjs";
+    await refreshSeed(process.env, { parents: { hotpotqa: { image: process.env.CORRUPT_IMAGE } } }, null,
+      (event) => console.log(event), process.env.REFRESH_CANARY);
+  `], { env: { ...env, CORRUPT_IMAGE: corrupt, REFRESH_CANARY: canary }, encoding: "utf8", timeout: 90_000 });
+  assert.equal(attempt.status, 1);
+  const output = attempt.stdout.split("\n").filter(line => !line.startsWith("::add-mask::")).join("\n");
+  assert.match(output, /Seed mapping checksum differs/);
+  assert.match(output, /refresh corruption canary/);
+  assert.ok(output.indexOf("refresh corruption canary") < output.indexOf("seed_cleanup"));
+  for (const value of [canary, encoded]) assert.equal((output + attempt.stderr).includes(value), false);
+  for (const kind of ["volume", "network", "container"]) {
+    assert.equal(docker(kind, "ls", ...(kind === "container" ? ["--all"] : []), "--filter", "label=" + ownershipLabel + "=" + location(env).runID, "--quiet"), "");
+  }
 });

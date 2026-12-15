@@ -3,6 +3,7 @@
 package contract
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,7 +17,9 @@ import (
 )
 
 var (
+	ErrSSOEntitlementSuperseded         = errors.New("sso entitlement check superseded")
 	ErrTeamInactive                     = knowledgecontract.ErrTeamInactive
+	ErrImportedMembershipDenied         = errors.New("imported membership access remains denied")
 	ErrCredentialNameConflict           = errors.New("credential name is already in use")
 	ErrCredentialOwnerConflict          = errors.New("credential owner is already in use")
 	ErrOAuthIssuerConflict              = errors.New("OAuth issuer is already in use")
@@ -33,6 +36,24 @@ var (
 	ErrSSOIdentityConflict              = errors.New("sso identity conflicts with a different external identity")
 	ErrSSOProtectedResourceProfileLimit = errors.New("sso protected-resource profile limit exceeded")
 )
+
+type SSOLookupError struct {
+	Reason string
+	Denied bool
+}
+
+func (e *SSOLookupError) Error() string { return e.Reason }
+
+type entitlementCheckContextKey struct{}
+
+func WithSSOEntitlementCheck(ctx context.Context, check domain.SSOEntitlementCheck) context.Context {
+	return context.WithValue(ctx, entitlementCheckContextKey{}, check)
+}
+
+func SSOEntitlementCheckFromContext(ctx context.Context) (domain.SSOEntitlementCheck, bool) {
+	check, ok := ctx.Value(entitlementCheckContextKey{}).(domain.SSOEntitlementCheck)
+	return check, ok
+}
 
 // LastUsedUpdate is one admitted API-key activity timestamp.
 type LastUsedUpdate struct {

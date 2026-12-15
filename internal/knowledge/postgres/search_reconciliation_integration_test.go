@@ -613,22 +613,37 @@ func TestSearchReconciliationCanonicalSourceSetAndSpaceFence(t *testing.T) {
 	require.Len(t, selected, 1)
 	require.Equal(t, ingest.Evidence[0].FragmentID, selected[0].SourceID)
 	require.Empty(t, selected[0].SearchDocumentID)
+	completion := SearchDocumentEmbedding{
+		TeamID: selected[0].TeamID, SearchDocumentID: selected[0].SearchDocumentID,
+		OwnerProfileID: selected[0].OwnerProfileID, SourceKind: selected[0].SourceKind,
+		SourceID: selected[0].SourceID, DocumentText: selected[0].DocumentText,
+		DocumentHash: selected[0].DocumentHash, StoredDocumentHash: selected[0].StoredDocumentHash,
+		SourceVersion: selected[0].SourceVersion, ProjectionFormat: selected[0].ProjectionFormat,
+		ProjectionGenerationID: selected[0].ProjectionGenerationID, DocumentVersion: selected[0].DocumentVersion,
+		EmbeddingContractID: selected[0].EmbeddingContractID, EmbeddingDimensions: selected[0].EmbeddingDimensions,
+		Embedding: []float32{0.3, 0.7}, SpaceID: selected[0].SpaceID, SpaceGeneration: selected[0].SpaceGeneration,
+	}
 	apply, err := repo.CompleteSearchReconciliationDocuments(ctx, ApplySearchReconciliationInput{
 		EmbeddingContractID: contractID, EmbeddingDimensions: 2,
-		Documents: []SearchDocumentEmbedding{{
-			TeamID: selected[0].TeamID, SearchDocumentID: selected[0].SearchDocumentID,
-			OwnerProfileID: selected[0].OwnerProfileID, SourceKind: selected[0].SourceKind,
-			SourceID: selected[0].SourceID, DocumentText: selected[0].DocumentText,
-			DocumentHash: selected[0].DocumentHash, StoredDocumentHash: selected[0].StoredDocumentHash,
-			SourceVersion: selected[0].SourceVersion, ProjectionFormat: selected[0].ProjectionFormat,
-			ProjectionGenerationID: selected[0].ProjectionGenerationID, DocumentVersion: selected[0].DocumentVersion,
-			EmbeddingContractID: selected[0].EmbeddingContractID, EmbeddingDimensions: selected[0].EmbeddingDimensions,
-			Embedding: []float32{0.3, 0.7}, SpaceID: selected[0].SpaceID, SpaceGeneration: selected[0].SpaceGeneration,
-		}},
+		Documents: []SearchDocumentEmbedding{completion},
 	})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, apply.UpdatedCount)
 	require.Zero(t, apply.RemainingDriftedCount)
+	completion.Embedding = []float32{0.7, 0.3}
+	replayed, err := repo.CompleteSearchReconciliationDocuments(ctx, ApplySearchReconciliationInput{
+		EmbeddingContractID: contractID, EmbeddingDimensions: 2,
+		Documents: []SearchDocumentEmbedding{completion},
+	})
+	require.NoError(t, err)
+	require.Zero(t, replayed.UpdatedCount)
+	require.EqualValues(t, 1, replayed.SkippedCount)
+	var currentVector string
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT embedding::text FROM search_documents WHERE team_id=?::uuid AND source_kind='evidence'
+			AND source_id=?::uuid AND embedding_contract_id=?::uuid`, teamID, ingest.Evidence[0].FragmentID, contractID).Row().Scan(&currentVector)
+	}))
+	require.Equal(t, "[0.3,0.7]", currentVector)
 	loaded, err := repo.LoadSearchDocumentsForSources(ctx, LoadSearchDocumentsForSourcesInput{
 		TeamID: teamID, OwnerProfileID: ownerID, SourceKind: "evidence", SourceIDs: []string{ingest.Evidence[0].FragmentID},
 	})

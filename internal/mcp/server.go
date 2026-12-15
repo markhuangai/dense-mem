@@ -15,9 +15,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -38,13 +38,9 @@ const (
 	errCodeToolFailure    = -32000
 )
 
-type OperationObserver interface {
-	ObserveOperation(context.Context, string, time.Time, string)
-}
-
 // Server is an MCP server bound to a shared tool registry.
 type Server struct {
-	operationObserver OperationObserver
+	operationObserver *observability.MCPObserver
 	registry          registry.Registry
 	teamID            string
 	scopes            []string
@@ -53,7 +49,7 @@ type Server struct {
 	runtimeToolPolicy registry.RuntimeToolPolicy
 }
 
-func (s *Server) SetOperationObserver(observer OperationObserver) {
+func (s *Server) SetOperationObserver(observer *observability.MCPObserver) {
 	s.operationObserver = observer
 }
 
@@ -103,6 +99,13 @@ type rpcError struct {
 
 // invokeTool is the registry-only execution seam used by the official SDK.
 func (s *Server) invokeTool(ctx context.Context, name string, args map[string]any) (map[string]any, *rpcError) {
+	validationStage := observability.StartMCPStage(ctx, "validation")
+	validated := false
+	defer func() {
+		if !validated {
+			validationStage.End("error")
+		}
+	}()
 	if name == "" {
 		data := registry.ActionableInvalidInputData(ctx, "", "tool_name_required", "A tool name is required.", "Provide the name of one tool returned by tools/list and submit again.")
 		return nil, &rpcError{Code: errCodeInvalidParams, Message: "A tool name is required.", Data: data}
@@ -156,10 +159,20 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		}
 	}
 	ctx = registry.WithRuntimeToolPolicy(ctx, policy)
+	validated = true
+	validationStage.Finish(nil)
+	invocation := observability.StartMCPStage(ctx, "invoke")
 	result, err := tool.Invoke(ctx, s.teamID, args)
+	if err != nil && ctx.Err() != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		invocation.Finish(ctx.Err())
+	} else {
+		invocation.Finish(err)
+	}
 	if err != nil {
 		if structured, ok := registry.ToolResultFromError(err); ok {
+			encoding := observability.StartMCPStage(ctx, "encode")
 			payload, marshalErr := json.Marshal(structured.Result)
+			encoding.Finish(marshalErr)
 			if marshalErr != nil {
 				data := registry.ActionableSerializationFailureData(ctx, tool.Name)
 				return nil, &rpcError{Code: errCodeToolFailure, Message: "Dense-Mem could not serialize the result for this operation.", Data: data}
@@ -196,7 +209,9 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		return nil, &rpcError{Code: errCodeToolFailure, Message: boundedRPCText(safeMessage), Data: actionable}
 	}
 
+	encoding := observability.StartMCPStage(ctx, "encode")
 	payload, err := json.Marshal(result)
+	encoding.Finish(err)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.LogAttrs(ctx, slog.LevelError, "mcp: tool result marshal failed", slog.String("error", "tool result serialization failed"), slog.String("tool", name))

@@ -229,6 +229,7 @@ func TestMCPHandlerIdlePostHeartbeatEarlyResponses(t *testing.T) {
 	}{
 		{name: "malformed JSON", payload: `{`, version: "2026-07-28", status: http.StatusBadRequest, contentType: "text/plain; charset=utf-8"},
 		{name: "unsupported version", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`, version: "2099-01-01", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32600},
+		{name: "unsupported modern version", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}`, version: "2099-01-01", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32022},
 		{name: "invalid arguments", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"probe","arguments":{"count":"invalid"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, version: "2026-07-28", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32602},
 		{name: "notification", payload: `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`, version: "2026-07-28", status: http.StatusAccepted},
 	} {

@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/netguard"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
@@ -39,67 +41,10 @@ var (
 	errCIMDAddressBlocked = errors.New("cimd destination address is not globally routable")
 )
 
-// cimdBlockedPrefixes are special-purpose ranges that netip does not classify
-// as private, loopback, link-local, or multicast but that must never be dialed.
-var cimdBlockedPrefixes = func() []netip.Prefix {
-	values := []string{
-		"0.0.0.0/8",          // "this" network
-		"100.64.0.0/10",      // carrier-grade NAT
-		"192.0.0.0/24",       // IETF protocol assignments
-		"192.0.2.0/24",       // TEST-NET-1
-		"192.88.99.0/24",     // 6to4 relay anycast
-		"198.18.0.0/15",      // benchmarking
-		"198.51.100.0/24",    // TEST-NET-2
-		"203.0.113.0/24",     // TEST-NET-3
-		"240.0.0.0/4",        // reserved, including limited broadcast
-		"64:ff9b::/96",       // NAT64 can embed internal IPv4 addresses
-		"64:ff9b:1::/48",     // local-use NAT64
-		"100::/64",           // discard-only
-		"2001::/23",          // IETF protocol assignments, including Teredo
-		"2001:db8::/32",      // documentation
-		"2002::/16",          // 6to4 can embed internal IPv4 addresses
-		"fec0::/10",          // deprecated site-local
-		"169.254.169.254/32", // cloud instance metadata (also link-local)
-	}
-	prefixes := make([]netip.Prefix, 0, len(values))
-	for _, value := range values {
-		prefixes = append(prefixes, netip.MustParsePrefix(value))
-	}
-	return prefixes
-}()
+func cimdGlobalAddress(addr netip.Addr) bool { return netguard.GlobalAddress(addr) }
 
-// cimdGlobalAddress reports whether addr is a globally routable unicast
-// address. IPv4-mapped IPv6 addresses are unmapped first so ::ffff:127.0.0.1
-// cannot bypass the IPv4 rules.
-func cimdGlobalAddress(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.Zone() != "" || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
-		addr.IsMulticast() || !addr.IsGlobalUnicast() {
-		return false
-	}
-	for _, prefix := range cimdBlockedPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
-}
-
-// cimdDialControl runs after DNS resolution and before connect for every
-// candidate address, so DNS rebinding cannot reach an internal address.
-func cimdDialControl(network, address string, _ syscall.RawConn) error {
-	switch network {
-	case "tcp", "tcp4", "tcp6":
-	default:
-		return errCIMDAddressBlocked
-	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return errCIMDAddressBlocked
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil || !cimdGlobalAddress(addr) {
+func cimdDialControl(network, address string, connection syscall.RawConn) error {
+	if err := netguard.DialControl(network, address, connection); err != nil {
 		return errCIMDAddressBlocked
 	}
 	return nil
@@ -283,6 +228,51 @@ func (r *cimdResolver) run(ctx context.Context, clientID string, call *cimdCall)
 	close(call.done)
 }
 
+// A fetched document can advertise capabilities for several authorization servers.
+type cimdDocument struct {
+	oauthClientMetadataDocument
+	AuthMethods cimdCapabilities `json:"token_endpoint_auth_methods_supported"`
+	Grants      cimdCapabilities `json:"grant_types"`
+}
+
+type cimdCapabilities []string
+
+// An omitted capability list uses the existing defaults. An explicit null or empty list cannot.
+func (c *cimdCapabilities) UnmarshalJSON(data []byte) error {
+	var entries []string
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return errors.New("empty client capability list")
+	}
+	for _, entry := range entries {
+		if entry == "" || strings.ContainsFunc(entry, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+			return errors.New("invalid client capability")
+		}
+	}
+	*c = entries
+	return nil
+}
+
+func (d cimdDocument) publicClient() (*domain.OAuthClient, *oauthClientMetadataError) {
+	selected := d.oauthClientMetadataDocument
+	if d.AuthMethods != nil {
+		if !containsString(d.AuthMethods, domain.OAuthTokenEndpointAuthNone) {
+			return nil, invalidClientMetadata("client does not offer public authentication", "no_public_auth_method")
+		}
+		method := domain.OAuthTokenEndpointAuthNone
+		selected.TokenEndpointAuthMethod = &method
+	}
+	if d.Grants != nil {
+		if !containsString(d.Grants, oauthGrantAuthorizationCode) {
+			return nil, invalidClientMetadata("client does not offer authorization_code", "no_authorization_code_grant")
+		}
+		selected.GrantTypes = []string{oauthGrantAuthorizationCode}
+	}
+	return normalizedOAuthClient(selected, domain.OAuthMaxCIMDRedirectURIs, false)
+}
+
 func (r *cimdResolver) fetch(ctx context.Context, clientID string) (*domain.OAuthClient, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 	if err != nil {
@@ -314,14 +304,14 @@ func (r *cimdResolver) fetch(ctx context.Context, clientID string) (*domain.OAut
 	if len(body) > oauthCIMDMaxBodyBytes {
 		return nil, &cimdFetchError{reason: "body_too_large", err: fmt.Errorf("document exceeds %d bytes", oauthCIMDMaxBodyBytes)}
 	}
-	document, metadataErr := decodeOAuthClientMetadata(body)
-	if metadataErr != nil {
+	var document cimdDocument
+	if metadataErr := decodeOAuthClientMetadata(body, &document); metadataErr != nil {
 		return nil, &cimdFetchError{reason: metadataErr.reason, err: metadataErr}
 	}
 	if document.ClientID == nil || *document.ClientID != clientID {
 		return nil, &cimdFetchError{reason: "client_id_mismatch", err: errors.New("document client_id does not equal the requested client_id")}
 	}
-	client, metadataErr := normalizedOAuthClient(document, domain.OAuthMaxCIMDRedirectURIs, false)
+	client, metadataErr := document.publicClient()
 	if metadataErr != nil {
 		return nil, &cimdFetchError{reason: metadataErr.reason, err: metadataErr}
 	}
@@ -374,6 +364,8 @@ func (s *OAuthASService) resolveCIMDClient(ctx context.Context, clientID, client
 	s.log(ctx, slog.LevelDebug, "oauth_cimd_resolved", oauthStageCIMD,
 		observability.String("registration_kind", domain.OAuthRegistrationCIMD),
 		observability.String("oauth_client_id", clientID),
+		observability.String("token_endpoint_auth_method", client.TokenEndpointAuthMethod),
+		observability.LogAttr{Key: "grant_types", Value: client.GrantTypes},
 		observability.Int("redirect_uri_count", len(client.RedirectURIs)),
 		oauthDurationAttr(started))
 	return client, nil

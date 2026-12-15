@@ -53,15 +53,16 @@ func RecordRememberPhase(metrics DiscoverabilityMetrics, phase, outcome string, 
 }
 
 type operationalPrometheusMetrics struct {
-	mcpTransportRequests *prometheus.CounterVec
-	mcpTransportDuration *prometheus.HistogramVec
-	mcpToolResults       *prometheus.CounterVec
-	logicalOperations    *prometheus.CounterVec
-	logicalDuration      *prometheus.HistogramVec
-	logicalRecoveries    *prometheus.CounterVec
-	rememberPhases       *prometheus.HistogramVec
-	providerTokens       *prometheus.CounterVec
-	providerUnpriced     *prometheus.CounterVec
+	mcpTransportRequests              *prometheus.CounterVec
+	mcpTransportDuration              *prometheus.HistogramVec
+	mcpToolDuration, mcpStageDuration *prometheus.HistogramVec
+	mcpToolResults                    *prometheus.CounterVec
+	logicalOperations                 *prometheus.CounterVec
+	logicalDuration                   *prometheus.HistogramVec
+	logicalRecoveries                 *prometheus.CounterVec
+	rememberPhases                    *prometheus.HistogramVec
+	providerTokens                    *prometheus.CounterVec
+	providerUnpriced                  *prometheus.CounterVec
 }
 
 func newOperationalPrometheusMetrics() *operationalPrometheusMetrics {
@@ -75,6 +76,8 @@ func newOperationalPrometheusMetrics() *operationalPrometheusMetrics {
 			Help:    "Authenticated MCP transport request duration.",
 			Buckets: requestDurationBuckets(),
 		}, []string{"method", "status_class"}),
+		mcpToolDuration:  prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "densemem_mcp_tool_duration_seconds", Help: "Dispatched MCP tool handler duration through result construction.", Buckets: requestDurationBuckets()}, []string{"tool", "outcome"}),
+		mcpStageDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "densemem_mcp_stage_duration_seconds", Help: "Inclusive duration of each executed MCP stage.", Buckets: requestDurationBuckets()}, []string{"tool", "stage", "outcome"}),
 		mcpToolResults: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "densemem_mcp_tool_results_total",
 			Help: "MCP logical tool results, independent of their HTTP transport status.",
@@ -112,7 +115,7 @@ func newOperationalPrometheusMetrics() *operationalPrometheusMetrics {
 
 func (m *operationalPrometheusMetrics) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
-		m.mcpTransportRequests, m.mcpTransportDuration, m.mcpToolResults,
+		m.mcpToolDuration, m.mcpStageDuration, m.mcpTransportRequests, m.mcpTransportDuration, m.mcpToolResults,
 		m.logicalOperations, m.logicalDuration, m.logicalRecoveries, m.rememberPhases,
 
 		m.providerTokens, m.providerUnpriced,

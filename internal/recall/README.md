@@ -3,8 +3,32 @@
 Recall owns ranked Evidence retrieval and the separate provider-independent
 `list_evidence` use case. PostgreSQL adapters own scoped queries and transaction
 mechanics. The service resolves one readable space from the authenticated actor.
-[ADR 0027](../../adr/0027-bounded-current-evidence-inventory.md) records the
-inventory's limited exception to the retired batch-read contract.
+[Reading Evidence](../../adr/architecture.md#reading-evidence) explains
+the boundaries between browsing, ranked Recall and single-item Trace.
+
+## Ranked reads
+
+Recall keeps strict full-text hits first and fills remaining text slots with bounded name and term pairs.
+Negated or weak queries and signed or decimal numbers stay strict. Integer qualifiers must match. The text list contributes one vote to
+reciprocal rank fusion. On ambiguous queries, local refinement can promote two stronger matches among
+the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
+When enabled, Decisions scores the authorized shortlist before truncation. An optional failure preserves
+the local order and reports degradation. Expansion remains opt-in and favors rare eligible peers.
+
+Current, unfiltered reads can run one embedding alongside sequential scoped text reads.
+Recall checks the search contract and document versions again before using those candidates.
+An index change discards prepared text. A vector can be reused only with the same embedding contract.
+If no vector is available and no prepared hits survive, Recall runs one fresh scoped text search.
+Use DEBUG events `recall_overlap`, `recall_ranking` and `recall_timing` to separate provider waits
+from SQL and selection time. Overlapping intervals cannot be summed into request latency.
+
+For a dispatched MCP call, the DEBUG console event `mcp_tool_timing` also covers
+policy, embedding, reranking, space merge, related topics and feedback snapshot
+when reached. Compare `lexical` and `query_embedding` offsets. The `join`
+interval measures only the remaining wait after the lexical branches finish.
+The read-stage `total` can occur once per space. Use the handler's `elapsed_us`
+for the complete call. Check retrieval quality separately with matched Recall
+and supporting-text scores. See [Grafana](../../examples/grafana/README.md#find-a-slow-mcp-call).
 
 ## MCP inventory contract
 

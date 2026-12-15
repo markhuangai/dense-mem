@@ -61,6 +61,10 @@ fi
 if [[ "$SCENARIO" == "langchain_retriever" || "$SCENARIO" == "google_adk_memory" || "$SCENARIO" == "session_ingest" || "$SCENARIO" == "python_client" || "$SCENARIO" == "mcp_transport_cancellation" || "$SCENARIO" == "synchronous_write" || "$SCENARIO" == "decision_providers" || "$SCENARIO" == "synchronous_write_primitives" || "$SCENARIO" == "synchronous_write_telemetry_disabled" ]]; then
   wait_for_url "synchronous-write provider" "http://synchronous-write-provider:8787/health"
 fi
+if [[ "$SCENARIO" == "team_transfer" ]]; then
+  wait_for_url "destination readiness" "${DENSE_MEM_E2E_TRANSFER_B_USER_URL%/}/ready"
+  wait_for_url "transfer embedding fixture" "http://synchronous-write-provider:8787/health"
+fi
 
 # Employee callbacks must use a browser-reachable canonical loopback or HTTPS base.
 if [[ "$SCENARIO" == "oauth_provider_compatibility" ]]; then
@@ -154,9 +158,11 @@ run_playwright() {
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
     ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
+    user_portal_prefix) specs=("tests-compose/user-portal-prefix.spec.ts") ;;
     oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
     mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
     operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
+    team_transfer) specs=("tests-compose/team-transfer.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -174,6 +180,9 @@ run_playwright() {
   rm -r -- "$web_dir"
   if ((status != 0)); then
     log "failed Playwright specs: ${specs[*]} (exit ${status})"
+    if [[ "$SCENARIO" == "team_transfer" ]]; then
+      node "${ROOT_DIR}/tests/uat/team_transfer_e2e.mjs" diagnose
+    fi
     return "$status"
   fi
   log "passed Playwright specs: ${specs[*]}"
@@ -191,6 +200,14 @@ case "$SCENARIO" in
   session_ingest) run_node_case tests/uat/session_ingest_e2e.mjs ;;
   decision_providers) run_node_case tests/uat/decision_providers/runner.mjs ;;
   mcp_boundaries|mcp_transport_cancellation) run_node_case tests/uat/mcp_boundaries_e2e.mjs ;;
+  user_portal_prefix)
+    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+    ;;
+  team_transfer)
+    run_node_case tests/uat/team_transfer_e2e.mjs
+    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+    node "${ROOT_DIR}/tests/uat/team_transfer_e2e.mjs" verify
+    ;;
   oauth_provider_compatibility)
     run_node_case tests/uat/oauth_provider_compatibility_e2e.mjs
     : "${DENSE_MEM_ENTRA_MOCK_URL:?Entra OIDC fixture is required}"

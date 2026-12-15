@@ -77,13 +77,16 @@ func TestEvidenceOnlyUnitDecisionFailuresPreserveCompleteExchanges(t *testing.T)
 		name                  string
 		status                int
 		retryAfter, requestID string
+		wantRequestID         string
 		reportedOverflow      bool
 	}{
 		{name: "client rejection", status: 400},
 		{name: "negative retry after", status: 429, retryAfter: "-5"},
 		{name: "bounded retry after", status: 429, retryAfter: "301"},
-		{name: "invalid request identity", status: 200, requestID: "unsafe request identity"},
-		{name: "oversized request identity", status: 200, requestID: strings.Repeat("x", 129)},
+		{name: "empty request identity", status: 200},
+		{name: "valid request identity", status: 200, requestID: "provider-1_a.b:c/d", wantRequestID: "provider-1_a.b:c/d"},
+		{name: "invalid request identity", status: 200, requestID: "unsafe request identity", wantRequestID: "unavailable"},
+		{name: "oversized request identity", status: 200, requestID: strings.Repeat("x", 129), wantRequestID: "unavailable"},
 		{name: "reported input overflow", status: 200, reportedOverflow: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -129,7 +132,8 @@ func TestEvidenceOnlyUnitDecisionFailuresPreserveCompleteExchanges(t *testing.T)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, "ok", exchanges[0].Outcome)
-				require.Equal(t, "unavailable", result.Receipts[0].ProviderRequestID)
+				require.Len(t, result.Receipts, 1)
+				require.Equal(t, test.wantRequestID, result.Receipts[0].ProviderRequestID)
 			}
 		})
 	}

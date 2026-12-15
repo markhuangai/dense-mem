@@ -1,0 +1,158 @@
+name: Refresh evaluation seeds
+run-name: Seed publication ${{ inputs.request_id || inputs.release_run || github.event.workflow_run.id }}
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Original stable Release run ID for recovery
+        type: string
+      request_id:
+        description: Local build receipt identity
+        type: string
+      candidate:
+        description: Verified local builder request
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+jobs:
+  admit:
+    if: github.repository == 'markhuangai/dense-mem' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      frozen: ${{ steps.check.outputs.frozen }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+      matrix: ${{ steps.check.outputs.matrix }}
+      operation: ${{ steps.check.outputs.operation }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: check
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { execute } = await import(process.env.GITHUB_WORKSPACE + '/.github/scripts/seed-refresh.mjs');
+            await execute({ github, context, core }, 'admit');
+
+  migrate:
+    name: Migrate ${{ matrix.dataset }} ${{ needs.admit.outputs.fingerprint }}
+    needs: admit
+    if: needs.admit.outputs.operation == 'refresh' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.admit.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build verification runner
+        run: go build -trimpath -o "$RUNNER_TEMP/eval-runner" ./cmd/eval-runner
+      - uses: docker/setup-docker-action@v5
+        with:
+          rootless: true
+          set-host: true
+          daemon-config: |
+            {"exec-opts":["native.cgroupdriver=cgroupfs"]}
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Migrate and verify a clean boot
+        uses: actions/github-script@v9
+        env:
+          FROZEN: ${{ needs.admit.outputs.frozen }}
+          EVAL_DATASET: ${{ matrix.dataset }}
+          EVAL_RUNNER_BINARY: ${{ runner.temp }}/eval-runner
+          DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
+        with:
+          script: |
+            const { execute } = await import(process.env.GITHUB_WORKSPACE + '/.github/scripts/seed-refresh.mjs');
+            await execute({ github, context, core }, 'migrate');
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.dataset }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  publish:
+    name: Publish verified evaluation seeds
+    needs: [admit, migrate]
+    if: >-
+      !cancelled() && github.run_attempt == 1 && needs.admit.result == 'success' &&
+      ((needs.admit.outputs.operation == 'refresh' && needs.migrate.result == 'success') ||
+       (needs.admit.outputs.operation == 'local' && needs.migrate.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: evaluation-seed-publisher
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: needs.admit.outputs.operation == 'refresh'
+        with:
+          pattern: seed-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/artifacts
+      - name: Collect this attempt's verified candidates
+        if: needs.admit.outputs.operation == 'refresh'
+        env:
+          MATRIX: ${{ needs.admit.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/verified"
+          for dataset in $(jq -r '.dataset[]' <<< "$MATRIX"); do
+            mv "$RUNNER_TEMP/artifacts/seed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$dataset" "$RUNNER_TEMP/verified/$dataset"
+          done
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Set up pinned registry client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export REGCTL_CONFIG="$RUNNER_TEMP/regctl-config.json"
+          bash .github/scripts/install-regctl.sh "$RUNNER_TEMP/regctl" "$REGCTL_CONFIG"
+          printf '%s' "$GH_TOKEN" | "$RUNNER_TEMP/regctl" registry login ghcr.io --user "$GITHUB_ACTOR" --pass-stdin
+      - uses: actions/github-script@v9
+        env:
+          REGCTL_BIN: ${{ runner.temp }}/regctl
+          FROZEN: ${{ needs.admit.outputs.frozen }}
+        with:
+          script: |
+            const { execute } = await import(process.env.GITHUB_WORKSPACE + '/.github/scripts/seed-refresh.mjs');
+            await execute({ github, context, core }, 'publish');

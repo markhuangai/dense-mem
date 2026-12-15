@@ -50,6 +50,31 @@ describe("Evidence-only SearchPanel", () => {
     expect(details).toHaveTextContent("Exact café Evidence.");
   });
 
+  it("sorts precise UTC dates stably and restores filtered relevance without changing selection", async () => {
+    const response = payload();
+    const dates = [undefined, "2026-11-01T00:00:00Z", "2026-11-01T00:00:00.1234Z", "2026-11-01T00:00:00.123456Z", "2026-11-01T00:00:00.1Z", "2026-11-01T00:00:00.1234Z"];
+    response.results = dates.map((created_at, index) => ({
+      ...response.results[0], evidence_id: `date-${index}`, context: `Record ${index}`,
+      rank: index + 1, created_at,
+    }));
+    response.results.push({ ...response.results[0], evidence_id: "other", context: "Other source", source: "journal" });
+    const recall = vi.fn().mockResolvedValue(response);
+    render(<SearchPanel api={{ recall } as unknown as UserApi} />);
+    const list = await search();
+    const order = () => within(list).getAllByRole("option").map((option) => option.querySelector("p")?.textContent);
+    await userEvent.selectOptions(screen.getByLabelText("Source"), "notes");
+    await userEvent.click(within(list).getAllByRole("option")[2]);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Evidence details" })).getByRole("button", { name: "Close details panel" }));
+    await userEvent.selectOptions(screen.getByLabelText("Sort"), "date");
+    expect(order()).toEqual(["Record 3", "Record 2", "Record 5", "Record 4", "Record 1", "Record 0"]);
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("Record 2");
+    await userEvent.selectOptions(screen.getByLabelText("Sort"), "relevance");
+    expect(order()).toEqual(dates.map((_, index) => `Record ${index}`));
+    expect(screen.getByLabelText("Source")).toHaveValue("notes");
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("Record 2");
+    expect(recall).toHaveBeenCalledTimes(1);
+  });
+
   it("returns focus to the result that opened the compact sheet by click, Enter or Space", async () => {
     render(<SearchPanel api={{ recall: vi.fn().mockResolvedValue(payload()) } as unknown as UserApi} />);
     const list = await search();

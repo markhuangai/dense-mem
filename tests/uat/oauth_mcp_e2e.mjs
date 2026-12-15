@@ -32,6 +32,7 @@ const issuedTokens = [oauthFixtureToken];
 const credentialLogExpectations = [];
 // Phase 2 adverse paths must be diagnosable from correlated stage/reason_code logs.
 const oauthLogExpectations = [];
+let nativeRenewalProviderID;
 let rpcID = 0;
 
 if (scenario !== "mcp_oauth") {
@@ -539,6 +540,8 @@ async function assertBuiltinAuthorizationServer() {
   const grants = await assertConnectedApps(connections, keys);
   await assertSSOEntitlementRevocation(client, connections);
   await assertOperatorControls(connections.a, grants.a, keys.a);
+  await assertNativeSSORenewal(client);
+  await assertInteractiveCapAndRefreshExpiry(client);
   assert(await ssoPortalTeam() === portalTeam, "built-in OAuth activity changed the active /ui portal team");
 }
 
@@ -565,6 +568,135 @@ function connectionGrantID(connection) {
   const id = result.stdout.split("\n").find((line) => /^[0-9a-f-]{36}$/i.test(line));
   assertUUID(id, "fixture grant identity");
   return id;
+}
+
+async function assertNativeSSORenewal(client) {
+  const created=await controlRaw("/sso/providers",{method:"POST",body:{name:`${runID} native roles`,kind:"generic_oidc",issuer_url:oauthInternalURL,identity_claim:"sub",client_id:"native-browser",scopes:["openid","profile","email"],group_claims:["groups"],groups_endpoint:"",groups_scopes:[],enabled:true,entitlement_lookup:{mode:"zitadel_project_roles",project_id:"native-project",organization_id:"native-org",credential_alias:"E2E"}}});
+  assert(created.status===201,"native provider creation failed");const provider=created.payload.data;nativeRenewalProviderID=provider.id;
+  for(const [team,role] of [[seedTeamID,"native-reader"],[secondTeam.id,"native-writer"]]){
+    const mapping=await controlRaw(`/sso/providers/${provider.id}/mappings`,{method:"POST",body:{team_id:team,group_id:role,group_name:role,scopes:["read","write"],role:"member",enabled:true}});
+    assert(mapping.status===201,"native role mapping failed");
+  }
+  await setMockState("native",{login_subject:"native-a",roles:{"native-a":["native-reader","native-writer"],"native-b":["native-reader"]},groups_outage:false});
+  const start=await httpRaw(`/ui/api/sso/start/${provider.id}`);
+  assert(start.status===302,"native login did not start");
+  const authURL=new URL(start.headers.get("location"));assert(authURL.origin===new URL(oauthInternalURL).origin && authURL.pathname==="/authorize","native login used wrong authority");
+  const authorized=await fetch(authURL,{redirect:"manual"});assert(authorized.status===302,"native IdP did not authorize");
+  const callback=new URL(authorized.headers.get("location"));assert(callback.origin===new URL(mcpPublicBaseURL).origin && callback.pathname==="/ui/api/sso/callback","native callback authority changed");
+  issuedTokens.push(authURL.searchParams.get("state"),callback.searchParams.get("code"));
+  const loggedIn=await httpRaw(callback.pathname+callback.search);assert(loggedIn.status===302,"native callback failed");
+  const cookies=loggedIn.headers.getSetCookie().filter(value=>value.startsWith("dense_mem_sso_")).map(value=>value.split(";")[0]);
+  const session=cookies.find(value=>value.startsWith("dense_mem_sso_session="))?.split("=")[1];
+  const csrf=cookies.find(value=>value.startsWith("dense_mem_sso_csrf="))?.split("=")[1];
+  assert(session&&csrf,"native login did not create an employee session");issuedTokens.push(session,csrf);
+  const cookie=cookies.join("; ");
+  const expiry=postgresCommand(`SELECT extract(epoch FROM (expires_at-checked_at))::int FROM sso_entitlement_cache WHERE provider_id=${sqlLiteral(provider.id)}::uuid AND subject='native-a'`);
+  assert(expiry.status===0 && Number(expiry.stdout.trim())===300,"first native cache used browser TTL");
+  const connect=async(team)=>{
+    const flow=await startConsent(client,aliasResource(`native-${team}`),loopbackRedirect(47613),cookie);
+    const approved=await consentRequest("POST",flow,"/approve",{method:"sso",team_id:team},{"X-Dense-Mem-CSRF":csrf});assert(approved.status===200,"native consent failed");
+    const code=authorizationCode(flow,approved.payload.data.redirect_url);
+    const pair=issuedTokenPair(await exchangeCode(client,flow,code),"native exchange");
+    return {...pair,client,resource:flow.resource,path:new URL(flow.resource).pathname};
+  };
+  let first=await connect(seedTeamID);let second=await connect(secondTeam.id);
+  await assertOAuthMCP(first,"native before expiry");
+  const grant=connectionGrantID(first);
+  const initial=postgresCommand(`SELECT extract(epoch FROM(expires_at-created_at))::bigint FROM oauth_grants WHERE id=${sqlLiteral(grant)}::uuid`);
+  assert(initial.status===0 && Number(initial.stdout.trim())===30*86400,"native grant inherited browser expiry");
+  const beforeAging=await mockJSON("/fixture/stats",{profile:"native"});
+  const failureCount=()=>{const result=postgresCommand("SELECT COALESCE(sum(failure_count),0) FROM security_ip_failures");assert(result.status===0,"failure-counter fixture unavailable");return Number(result.stdout.trim());};
+  const failuresBefore=failureCount();
+  const aged=postgresCommand(`BEGIN;SELECT set_config('app.tx_mode','system',true);
+    UPDATE sso_sessions SET created_at=created_at-interval '9 hours',last_seen_at=last_seen_at-interval '9 hours',expires_at=expires_at-interval '9 hours' WHERE session_hash=${sqlLiteral(createHash("sha256").update(session).digest("hex"))};
+    UPDATE sso_entitlement_cache SET checked_at=checked_at-interval '9 hours',expires_at=expires_at-interval '9 hours' WHERE provider_id=${sqlLiteral(provider.id)}::uuid AND subject='native-a';
+    UPDATE oauth_grants SET created_at=created_at-interval '9 hours',expires_at=expires_at-interval '9 hours' WHERE id=${sqlLiteral(grant)}::uuid;
+    UPDATE oauth_access_tokens SET created_at=created_at-interval '9 hours',expires_at=expires_at-interval '9 hours' WHERE grant_id=${sqlLiteral(grant)}::uuid;
+    UPDATE oauth_refresh_tokens SET created_at=created_at-interval '9 hours',expires_at=expires_at-interval '9 hours' WHERE grant_id=${sqlLiteral(grant)}::uuid;COMMIT;`);
+  assert(aged.status===0,"native clock fixture failed");
+  assert((await httpRaw("/ui/api/session",{headers:{Cookie:cookie}})).status===401,"expired portal session remained active");
+  await expectOAuthDenied(first.access,first.path,401,"AUTH_EXPIRED","native old access","token_expired");
+  const rotatedResponse=await refreshRequest(client,first.refresh);const rotated=issuedTokenPair(rotatedResponse,"native after browser expiry");expectOAuthLog(rotatedResponse,"oauth_token_refresh",null,"native refresh","INFO");
+  first={...first,...rotated};await assertOAuthMCP(first,"native after browser expiry");
+  const afterAging=await mockJSON("/fixture/stats",{profile:"native"});assert(afterAging.group_requests===beforeAging.group_requests+1,"native renewal did not perform exactly one current-role check");
+  const rolling=postgresCommand(`SELECT (g.expires_at=r.expires_at)::int,(r.expires_at>g.created_at+interval '30 days')::int FROM oauth_grants g JOIN oauth_refresh_tokens r ON r.grant_id=g.id WHERE r.token_hash=${sqlLiteral(createHash("sha256").update(first.refresh).digest("hex"))}`);
+  assert(rolling.status===0 && rolling.stdout.trim()==="1|1","native grant did not advance with the refresh deadline");
+  const lifetime=postgresCommand(`SELECT extract(epoch FROM(expires_at-created_at))::bigint FROM oauth_refresh_tokens WHERE token_hash=${sqlLiteral(createHash("sha256").update(first.refresh).digest("hex"))}`);
+  assert(lifetime.status===0 && Number(lifetime.stdout.trim())===30*86400,"native replacement is not thirty days");
+  const expire=()=>{const result=postgresCommand(`BEGIN;SELECT set_config('app.tx_mode','system',true);UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE provider_id=${sqlLiteral(provider.id)}::uuid AND subject='native-a';COMMIT;`);assert(result.status===0,"native cache expiry failed");};
+  const nativeServiceSecret=createHash("sha256").update(`native-service:${oauthFixtureToken}`).digest("hex");
+  const nativeAccess=createHash("sha256").update(`native-access:${nativeServiceSecret}`).digest("hex");issuedTokens.push(nativeServiceSecret,nativeAccess);
+  const beforeOutage=await mockJSON("/fixture/stats",{profile:"native"});
+  await setMockState("native",{groups_outage:true});expire();
+  for(let attempt=0;attempt<2;attempt++){
+    const failed=await refreshRequest(client,first.refresh);assert(failed.status===503 && failed.payload.error==="temporarily_unavailable","native outage became permanent rejection");expectOAuthLog(failed,"oauth_token_refresh","sso_entitlement_refresh_failed","native outage","ERROR");
+  }
+  await expectOAuthDenied(first.access,first.path,503,"SERVICE_UNAVAILABLE","native unavailable bearer","sso_entitlement_refresh_failed");
+  assert(failureCount()===failuresBefore,"expired or unavailable OAuth counted toward an IP ban");
+  const afterOutage=await mockJSON("/fixture/stats",{profile:"native"});assert(afterOutage.service_token_requests===beforeOutage.service_token_requests+1,"cached outage retried the provider");
+  assertNoOAuthSecretsPersisted([nativeServiceSecret,nativeAccess]);
+  await setMockState("native",{groups_outage:false});expire();
+  first={...first,...issuedTokenPair(await refreshRequest(client,first.refresh),"native outage recovery")};await assertOAuthMCP(first,"native recovered bearer");
+  await setMockState("native",{page_incomplete:true});expire();
+  const incomplete=await refreshRequest(client,first.refresh);assert(incomplete.status===503,"incomplete native roles produced authorization");
+  await setMockState("native",{page_incomplete:false,malformed:true});expire();
+  const malformed=await refreshRequest(client,first.refresh);assert(malformed.status===503,"malformed native response consumed authority");
+  await setMockState("native",{malformed:false,roles:{"native-a":["native-writer"],"native-b":["native-reader"]}});expire();
+  await expectOAuthDenied(first.access,first.path,403,"FORBIDDEN","removed native team","sso_entitlement_lost");
+  await assertOAuthMCP(second,"surviving native team");
+  await setMockState("native",{roles:{"native-a":[]}});expire();
+  const denied=await refreshRequest(client,second.refresh);assert(denied.status===400 && denied.payload.error==="invalid_grant","empty native roles retained access");
+  await setMockState("native",{roles:{"native-a":["native-reader","native-writer"]},user_active:false});expire();
+  const inactive=await refreshRequest(client,second.refresh);assert(inactive.status===400 && inactive.payload.error==="invalid_grant","inactive native user retained access");
+  await setMockState("native",{user_active:true});expire();
+  const oldRefresh=second.refresh;second={...second,...issuedTokenPair(await refreshRequest(client,oldRefresh),"native final rotation")};
+  const beforeReplay=await mockJSON("/fixture/stats",{profile:"native"});
+  const replay=await refreshRequest(client,oldRefresh);assert(replay.status===400 && replay.payload.error==="invalid_grant","native refresh replay was accepted");
+  const afterReplay=await mockJSON("/fixture/stats",{profile:"native"});assert(afterReplay.group_requests===beforeReplay.group_requests,"replay reached the role provider");
+  for(const connection of [first,second])await httpRaw("/oauth/revoke",{method:"POST",form:{token:connection.refresh,client_id:client.client_id}});
+}
+
+async function assertInteractiveCapAndRefreshExpiry(client) {
+  const provider = providers.entra.id;
+  const subject = identities.entra.subject;
+  const original = postgresCommand(`SELECT expires_at::text FROM sso_entitlement_cache WHERE provider_id=${sqlLiteral(provider)}::uuid AND subject=${sqlLiteral(subject)}`);
+  assert(original.status === 0 && /^\d{4}-/.test(original.stdout.trim()), "claims-only cache expiry was unavailable");
+  const capped = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+    UPDATE sso_entitlement_cache SET expires_at=now()+interval '5 minutes' WHERE provider_id=${sqlLiteral(provider)}::uuid AND subject=${sqlLiteral(subject)}; COMMIT;`);
+  assert(capped.status === 0, "could not shorten interactive entitlement fixture");
+  let refresh;
+  try {
+    const flow = await startConsent(client, aliasResource("interactive-cap"));
+    const redirect = await approveWithSSO(flow, { teamID: seedTeamID });
+    const response = await exchangeCode(client, flow, authorizationCode(flow, redirect));
+    assert(response.status === 200, "short interactive entitlement prevented code exchange");
+    assertRawOAuthJSON(response, "short interactive exchange");
+    const { access_token: access, refresh_token: issuedRefresh, expires_in: expiresIn } = response.payload;
+    assert(/^dmoa_[A-Za-z0-9_-]{43}$/.test(access) && /^dmor_[A-Za-z0-9_-]{43}$/.test(issuedRefresh), "capped exchange did not issue opaque tokens");
+    issuedTokens.push(access, issuedRefresh);
+    refresh = issuedRefresh;
+    assert(expiresIn > 0 && expiresIn <= 300, "interactive access exceeded its short entitlement cap");
+    const deadlines = postgresCommand(`SELECT (a.expires_at=c.expires_at AND r.expires_at=c.expires_at AND g.expires_at=c.expires_at)::int
+      FROM oauth_access_tokens a JOIN oauth_grants g ON g.id=a.grant_id JOIN oauth_refresh_tokens r ON r.grant_id=g.id
+      JOIN sso_entitlement_cache c ON c.provider_id=${sqlLiteral(provider)}::uuid AND c.subject=${sqlLiteral(subject)}
+      WHERE a.token_hash=${sqlLiteral(sha256(access))} AND r.token_hash=${sqlLiteral(sha256(refresh))}`);
+    assert(deadlines.status === 0 && deadlines.stdout.trim() === "1", "interactive token or grant escaped its entitlement deadline");
+    await assertOAuthMCP({ access, path: new URL(flow.resource).pathname }, "short interactive bearer");
+    const expired = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+      UPDATE oauth_refresh_tokens SET expires_at=now()-interval '1 second' WHERE token_hash=${sqlLiteral(sha256(refresh))}; COMMIT;`);
+    assert(expired.status === 0, "could not expire refresh fixture");
+    const rejected = await refreshRequest(client, refresh);
+    assertOAuthError(rejected, 400, "invalid_grant", "expired refresh token");
+    expectOAuthLog(rejected, "oauth_token_refresh", "refresh_expired", "expired refresh token");
+  } finally {
+    const restored = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+      UPDATE sso_entitlement_cache SET expires_at=${sqlLiteral(original.stdout.trim())}::timestamptz WHERE provider_id=${sqlLiteral(provider)}::uuid AND subject=${sqlLiteral(subject)}; COMMIT;`);
+    assert(restored.status === 0, "could not restore interactive cache fixture");
+    if (refresh) {
+      const revoked = await httpRaw("/oauth/revoke", { method: "POST", form: { token: refresh, client_id: client.client_id } });
+      assert(revoked.status === 200, "interactive fixture cleanup failed");
+    }
+  }
 }
 
 async function assertRetiredMCPRoutes() {
@@ -697,6 +829,20 @@ async function assertBuiltinDiscovery() {
       bearer_methods_supported: ["header"],
     });
     await assertChallenge(path, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}`);
+    const accept = "application/json, text/event-stream";
+    for (const probe of [
+      { headers: { Accept: "text/event-stream" } },
+      { headers: { Accept: "*/*" } },
+      { method: "POST", headers: { Accept: accept }, json: { jsonrpc: "2.0", id: ++rpcID, method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "connector", version: "1" } } } },
+      { method: "POST", headers: { Accept: accept, "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover" },
+        json: { jsonrpc: "2.0", id: ++rpcID, method: "server/discover",
+          params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } } } },
+    ]) {
+      const response = await httpRaw(path, { ...probe, signal: AbortSignal.timeout(10000) });
+      assert(response.status === 401 && response.headers.get("www-authenticate") === `Bearer resource_metadata="${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}"`,
+        `${probe.method ?? "GET"} ${path} did not advertise OAuth before sign-in`);
+    }
   }
   assertNotFound(await httpRaw("/.well-known/oauth-protected-resource/mcp/c/-invalid"), "RFC 9728 metadata for an invalid connection alias");
   // The alias is validated before the challenge and before credentials are evaluated.
@@ -1038,7 +1184,7 @@ async function connectOAuth(client, resource, approval, redirectURI = loopbackRe
   return { ...tokens, resource, path: new URL(resource).pathname };
 }
 
-async function startConsent(client, resource, redirectURI = loopbackRedirect(47613)) {
+async function startConsent(client, resource, redirectURI = loopbackRedirect(47613), sessionCookie = ssoCookies()) {
   const verifier = randomSecret();
   const state = randomSecret(16);
   issuedTokens.push(verifier);
@@ -1057,7 +1203,7 @@ async function startConsent(client, resource, redirectURI = loopbackRedirect(476
   // The service logs only hashes of request IDs, so raw IDs must not reach logs either.
   issuedTokens.push(browser, requestID);
   // The simulated browser also carries /ui SSO cookies; consent must never replace them.
-  const flow = { requestID, browser, cookie: `dense_mem_oauth_browser=${browser}; ${ssoCookies()}`, verifier, state, redirectURI, resource };
+  const flow = { requestID, browser, cookie: `dense_mem_oauth_browser=${browser}; ${sessionCookie}`, verifier, state, redirectURI, resource };
   const view = await consentRequest("GET", flow, "");
   assert(view.status === 200, `consent view returned HTTP ${view.status}`);
   const data = view.payload.data;
@@ -1344,8 +1490,8 @@ function apiError(response) {
   return { code: body?.code, message: body?.message };
 }
 
-async function httpRaw(path, { method = "GET", headers = {}, json, form } = {}) {
-  const init = { method, redirect: "manual", headers: { Accept: "application/json", ...headers } };
+async function httpRaw(path, { method = "GET", headers = {}, json, form, signal } = {}) {
+  const init = { method, redirect: "manual", headers: { Accept: "application/json", ...headers }, signal };
   if (json !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(json);
@@ -1379,7 +1525,7 @@ function providerInput({ name, kind, tenantID = "", identityClaim, audience, alg
     client_secret_env: profile === "generic" ? "DENSE_MEM_E2E_SSO_CLIENT_SECRET" : "",
     scopes: ["openid", "profile", "email"],
     group_claims: ["groups"],
-    groups_endpoint: profile === "generic" ? `${oauthInternalURL}/generic/groups` : "",
+    groups_endpoint: profile === "generic" ? `${oauthInternalURL}/generic/users/{subject}/groups` : "",
     groups_scopes: profile === "generic" ? ["groups.read"] : [],
     protected_resource: {
       enabled: true,
@@ -1692,7 +1838,7 @@ async function controlRaw(path, options = {}) {
 function assertNoOAuthSecretsPersisted(secrets) {
   assertScannableSecrets(secrets);
   const tables = [
-    "sso_providers", "audit_log", "operation_logs", "security_ip_bans",
+    "sso_providers", "sso_entitlement_cache", "audit_log", "operation_logs", "security_ip_bans",
     "oauth_clients", "oauth_auth_requests", "oauth_grants", "oauth_authorization_codes", "oauth_access_tokens", "oauth_refresh_tokens",
   ];
   // LATERAL serializes each row once and tests every secret against it.
@@ -1751,6 +1897,12 @@ function assertNoOAuthSecretsInLogs(secrets) {
   assertNoSecretsInServerLogs(logs, secrets);
   const records = logs.split("\n").filter((line) => line.includes('{"time":'))
     .map((line) => JSON.parse(line.slice(line.indexOf('{"time":'))));
+  if(nativeRenewalProviderID){
+    const checks=records.filter(r=>r.msg==="sso_entitlement_checked" && r.provider_id_hash===createHash("sha256").update(nativeRenewalProviderID).digest("hex").slice(0,16));
+    for(const outcome of ["active","denied","error"])assert(checks.some(r=>r.outcome===outcome),`native diagnostics omitted ${outcome}`);
+    for(const record of checks){assert(record.entitlement_source==="zitadel_project_roles" && record.reason_code && record.checked_at && record.entitlement_expires_at && Number.isInteger(record.check_order) && Number.isInteger(record.authority_revision),"native logs lost decision context");assertUUID(record.correlation_id,"native entitlement correlation");}
+    const failed=checks.find(r=>r.outcome==="error");assert(failed.next_action==="retry" && failed.retry_at,"native outage log omitted retry action");
+  }
   let profileID;
   assert(credentialLogExpectations.length > 0, "credential authentication log cases were not exercised");
   for (const expected of credentialLogExpectations) {

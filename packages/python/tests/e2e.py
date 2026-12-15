@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from e2e_cloudflare_access import verify_cloudflare_access
 from e2e_support import (
     SECRETS,
     TEAM,
@@ -30,6 +31,7 @@ from densemem import (
     DenseMemOperationError,
     DenseMemProtocolError,
     DenseMemTimeoutError,
+    DenseMemTransportError,
     SyncDenseMemClient,
 )
 from densemem.requests import RetractEvidenceRequest
@@ -85,6 +87,7 @@ async def main():
     } <= tools
     assert not {"correct_relationship", "query_graph", "list_dreams", "export_memory_pack"} & tools
     assert "get_submission_status" not in tools
+    await verify_cloudflare_access(USER_URL + "/mcp", token_a, tools)
     for token in (shared, readonly):
         private_client = DenseMemClient(USER_URL + "/mcp", token=token)
         assert "ingest_session" in {t.name for t in (await private_client.list_tools()).tools}
@@ -122,6 +125,26 @@ async def main():
     conflict = await rejected(client.remember(changed), DenseMemOperationError)
     assert conflict.code == "idempotency_conflict"
     assert await client.remember(request) == retained
+    metadata_request = {
+        "target_space": "private", "idempotency_key": str(uuid4()),
+        "evidence": [{"content": "Python metadatacompass records the eastern archive.",
+                      "metadata": {"project.id": "  Café 🧭  ", "region": "east"},
+                      "force_insert": True}],
+    }
+    metadata_stored = await client.remember(metadata_request)
+    matched = await client.recall_memory({
+        "query": "metadatacompass",
+        "metadata_filter": {"project.id": "  Café 🧭  ", "region": "east"},
+    })
+    assert any(item["evidence_id"] in evidence_ids(metadata_stored) for item in matched["results"])
+    absent = await client.recall_memory({
+        "query": "metadatacompass", "metadata_filter": {"region": "west"},
+    })
+    assert not absent["results"]
+    await rejected(
+        client.recall_memory({"query": "metadatacompass", "metadata_filter": {"region": 1}}),
+        DenseMemProtocolError,
+    )
     missing = {"idempotency_key": str(uuid4()), "evidence": [{"content": "Ari uses Go."}]}
     await rejected(client.remember(missing), DenseMemProtocolError)
     no_canonical_write(missing["idempotency_key"])
@@ -173,6 +196,7 @@ async def main():
         await rejected(client.remember(retired), DenseMemProtocolError)
         no_canonical_write(retired["idempotency_key"])
         assert await provider_health() == before
+    await rate_limit_hint()
     await cancellation_and_timeout(client)
     oauth, profile_key, oauth_owner, credential_owner = oauth_credentials()
     count = 0
@@ -260,13 +284,39 @@ async def main():
         "exact_provenance": True,
         "cancellation_and_timeout": True,
         "credential_redaction": True,
+        "typed_rate_limit_delay": True,
         "fidelity": True,
+        "cloudflare_access_service_auth": True,
         "owner_scoped_evidence_retraction": True,
         "retraction_replay_and_recall_exclusion": True,
         "correlated_retraction_failure_diagnostic": True,
     }
     write_result(receipt)
     print(json.dumps(receipt))
+
+
+async def rate_limit_hint():
+    token = credential(TEAM, scopes=["read"], rate_limit=1)
+    client = DenseMemClient(USER_URL + "/mcp", token=token, timeout=5)
+    async with asyncio.timeout(15):
+        for _ in range(4):
+            try:
+                await client.initialize()
+            except DenseMemTransportError as error:
+                assert error.status_code == 429
+                assert type(error.retry_after_seconds) is int and error.retry_after_seconds >= 0
+                assert error.correlation_id
+                diagnostic = sql(
+                    "SELECT metadata FROM audit_log WHERE operation='RATE_LIMITED' "
+                    "AND correlation_id=" + literal(error.correlation_id)
+                    + " ORDER BY timestamp DESC LIMIT 1"
+                )
+                assert diagnostic, "rate limit audit event missing"
+                metadata = json.loads(diagnostic)
+                assert metadata["route_path"] == "/mcp" and metadata["limit"] == 1
+                assert type(metadata["reset_at"]) is int and metadata["reset_at"] > 0
+                return
+    raise AssertionError("dedicated credential did not reach its rate limit")
 
 
 async def wait_for_embedding(before):

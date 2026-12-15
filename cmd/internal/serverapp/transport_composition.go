@@ -28,6 +28,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 // transportCompositionInputs contains the already-built application and
@@ -61,6 +62,7 @@ type transportCompositionInputs struct {
 	portalSession      accessservice.UserPortalSessionManager
 	directoryIdentity  *accessservice.DirectoryIdentityService
 	controlIdentity    *accessservice.ControlIdentityService
+	teamTransfer       *transfer.Service
 	privateMemory      densehttp.PrivateMemoryServiceInterface
 	auditService       accessservice.AuditService
 	securityService    settings.SecurityService
@@ -103,9 +105,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		deps.appConfig,
 	)
 	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
-	if deps.telemetry.Exports != nil {
-		mcpHandler.SetOperationObserver(deps.telemetry.Exports)
-	}
+	mcpHandler.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), deps.telemetry.Metrics, deps.telemetry.Exports))
 
 	checks := []densehttp.HealthCheck{
 		{Name: "postgres", Check: func(ctx context.Context) error {
@@ -138,15 +138,19 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	e := densehttp.NewServer(deps.cfg, deps.logger, healthConfig)
 	e.Use(middleware.CorrelationIDMiddleware(), middleware.ClientIPMiddleware())
 	e.Use(middleware.SecurityBanMiddleware(deps.securityService))
+	if !deps.options.DisableControlPortal && deps.teamTransfer != nil {
+		densehttp.RegisterTeamTransferRoutes(e, deps.teamTransfer, deps.backend.rateLimitService, &deps.cfg, deps.logger)
+	}
 	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
 	if deps.oauthAS != nil {
 		densehttp.RegisterOAuthAuthorizationServerRoutes(e, densehttp.OAuthASRouteDeps{
-			Service:      deps.oauthAS,
-			Browser:      deps.ssoService,
-			Security:     deps.securityService,
-			RateLimitSvc: deps.backend.rateLimitService,
-			Config:       &deps.cfg,
-			Logger:       deps.logger,
+			UserPortalBasePath: deps.cfg.UserPortalBasePath,
+			Service:            deps.oauthAS,
+			Browser:            deps.ssoService,
+			Security:           deps.securityService,
+			RateLimitSvc:       deps.backend.rateLimitService,
+			Config:             &deps.cfg,
+			Logger:             deps.logger,
 		})
 	}
 	if err := densehttp.RegisterDirectorySCIM(e, deps.directoryIdentity, densehttp.DirectorySCIMConfig{
@@ -206,6 +210,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	})
 
 	userPortalDeps := densehttp.UserPortalDeps{
+		UserPortalBasePath:       deps.cfg.UserPortalBasePath,
 		TopicManagement:          deps.topicManagement,
 		CredentialRepo:           deps.credentialRepo,
 		TeamSvc:                  deps.teamService,
@@ -281,6 +286,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 				SSO:                 deps.ssoService,
 				Directory:           deps.directoryIdentity,
 				ControlIdentity:     deps.controlIdentity,
+				TeamTransfer:        deps.teamTransfer,
 				Config:              deps.appConfig,
 				Decisions:           deps.decisionConfig,
 				Logs:                deps.operationLogs,

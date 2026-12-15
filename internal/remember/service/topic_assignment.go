@@ -9,13 +9,16 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	assignment "github.com/markhuangai/dense-mem/internal/topics/assignment"
 )
 
-func (p *rememberSynchronousProcessor) prepareTopics(ctx context.Context, space domain.MemorySpaceKind, commit *knowledge.SynchronousRememberCommitInput, candidates []knowledge.RememberDuplicateCandidateGroup, documents []knowledge.SearchDocumentForEmbedding, embeddings []knowledge.InlineEmbeddingResult, active *knowledge.InlineEmbeddingPlan, settings *domain.DecisionRuntimeConfig) error {
+func (p *rememberSynchronousProcessor) prepareTopics(ctx context.Context, space domain.MemorySpaceKind, commit *knowledge.SynchronousRememberCommitInput, candidates []knowledge.RememberDuplicateCandidateGroup, documents []knowledge.SearchDocumentForEmbedding, embeddings []knowledge.InlineEmbeddingResult, active *knowledge.InlineEmbeddingPlan, settings *domain.DecisionRuntimeConfig) (err error) {
 	if space != domain.MemorySpaceTeamShared || p.topicAssignment == nil {
 		return nil
 	}
+	topicTiming := observability.StartMCPStage(ctx, "topic_preparation")
+	defer func() { topicTiming.Finish(err) }()
 	byCanonical := map[string]string{}
 	for _, group := range candidates {
 		for _, candidate := range group.Candidates {

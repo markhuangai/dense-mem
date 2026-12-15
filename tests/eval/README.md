@@ -1,6 +1,6 @@
 # Runner evaluation and public dataset seeds
 
-Build public dataset seeds with local Docker. Evaluation campaigns and benchmarks
+Import new public datasets with local Docker. Stable releases refresh existing seeds on GitHub Actions. Evaluation campaigns and benchmarks
 run on GitHub-hosted runners. Selective synthetic unit and policy checks use
 `bash scripts/test-evaluation.sh`.
 
@@ -98,14 +98,19 @@ hotpotqa-20261116T150001234Z-v2.8.1-rc.5
 hotpotqa-latest
 ```
 
-Dated tags are immutable. Their release suffix is the release associated with
-current main, including release candidates; during PR testing it names that base
-release. The timestamp prevents same-day rebuild collisions. Each successful
-build updates only its dataset's latest alias. Run the publisher from one
-designated Linux host and OS account. Builds from different checkouts on that
-host share a per-alias lock during publication. A competing publisher or a
-stale or ambiguous latest generation produces an explicit conflict and keeps
-the verified build available to resume. The bootstrap alias is created once.
+Dated tags are immutable. A local build uses a UTC timestamp and the release
+associated with main, including release candidates. A PR build uses its base
+release. The builder retains a per-alias lock on the designated Linux host.
+Before switching to the new builder, finish any older direct publishers.
+The updated builder needs GitHub CLI access with Actions write permission to
+dispatch the active workflow on main. It uploads the verified dated image
+and waits up to 90 minutes for the queued publisher's exact run, successful
+job and matching alias digest. Use `--resume` after an interruption. It rejoins
+a pending run. After a confirmed failure, cancellation or timeout, it checks
+the candidate and predecessor again and submits one new request. An
+ambiguous dispatch requires reconciling the run ID in the private promotion
+receipt before continuing. The bootstrap alias is created once locally.
+
 Dataset images contain a
 PostgreSQL 18/pgvector cluster on the pinned base, metadata, mappings and source
 notices. The private archive is a build input. The shared bootstrap uses a
@@ -131,7 +136,64 @@ key fails before ingestion. The seeded PostgreSQL entrypoint applies the
 configured database password through a local socket before accepting TCP
 connections. Each Dense-Mem runtime generates its own control token.
 
+## Stable seed refresh
+
+After the **Release** workflow on main promotes the production image and creates
+a stable GitHub Release, **Refresh evaluation seeds** pins that image and the
+five current seeds. Python package publication is independent. Five isolated
+jobs use the production server to migrate copies, verify the original corpus,
+scope and fingerprints, and rebuild clean PostgreSQL images. A second boot
+must preserve the complete migration history. Refresh uses the evaluation
+team credential and no model keys. It never imports the corpus or scores it.
+
+All five dated tags share the release publication time in UTC and the stable
+version, even if there were no pending migrations. Import provenance stays in
+`seed.json`. The image labels record the release and predecessor digests.
+The publisher verifies all five dated images before advancing any dataset
+alias, then checks all ten tags. Local imports use this same queue to promote
+one dataset. A stale or ambiguous predecessor blocks promotion.
+
+GHCR updates aliases one at a time. For a consistent batch during publication
+select the common dated suffix after all five dated images are verified. Use
+each dataset’s recorded predecessor suffix for an older binary. A local import
+can give one dataset a different suffix. Each evaluation accepts a single
+`seed_version`, so run datasets with different suffixes separately.
+To recover an interruption, inspect `seed_alias_progress` and the release and
+dataset digests. An administrator can start a fresh dispatch on main with
+the **original Release run ID**. Leave the local candidate fields empty.
+
+```bash
+gh workflow run refresh-evaluation-seeds.yml --ref main -f release_run="$release_run_id"
+```
+
+The first run to reach migration records the batch fingerprint in its job
+names. Before any dated upload, recovery checks those fingerprints. If
+migration never started, a fresh dispatch can select the initial parents.
+After an upload, the dated image labels identify the original parents.
+Recovery reuses verified outputs. It stops
+on a newer release, conflicting digest or changed alias. Never roll back an
+alias or overwrite a dated tag. Check package write access and the first
+local dispatch after rollout. Only future qualifying releases trigger refresh.
+
 ## Run an evaluation
+
+For a PR comparison, require clean reviews, passing CI and full production-image E2E for the same head.
+Run fixtures first. On the validated own-PR branch use `production-image-e2e.yml` in live mode with
+`evaluation_phase` set to `retrieval`, then `previous_prompt`, then `answers`. Keep the seed version,
+three packs, model settings and six workers fixed. Each dispatch must be a fresh Actions run.
+
+Retrieval measures initial Recall only. B is the strict serial control, L adds lexical recovery,
+overlap schedules L concurrently, and default runs without a profile. E uses selective expansion
+and legacy uses length-first expansion. LE combines lexical and expansion, and LER adds refinement.
+Each dataset job runs twelve live passes and two fixed-vector passes for each of eight profiles.
+The private replay file comes from the first B pass and is removed on exit. Only live calls support
+latency and provider usage comparisons. Check each pass for missing searches, degradation, replay
+order differences, capture failure and owned cleanup before interpreting gains.
+
+The two answer phases share retrieval settings. Compare per-question initial digests across runs
+before attributing changes to prompt wording. Report both policies and retain failed and missing
+answers in the denominator. If a digest, seed or image differs, withhold the matched comparison.
+Use protected CI logs to diagnose the first failed stage. Never publish captures or vectors.
 
 Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
 Dense-Mem image tag such as `test-777` (resolved to
@@ -248,13 +310,22 @@ Answer turns can retry two confirmed transport failures across response
 regeneration. Connection interruptions and HTTP 429, 502, 503, 504 and 524 use
 one- and two-second backoffs. On 429, new answer dispatches for that dataset wait
 through the longer of the backoff and a valid `Retry-After`. The model deadline
-bounds every wait. Each attempt and any unavailable usage remain visible.
+bounds every wait. A 524 delays only the affected turn. A single valid
+`Retry-After` (seconds or HTTP date) takes precedence over a complete Cloudflare
+524 JSON body with `retryable: true` and integer `retry_after` seconds.
+The longer of the hint and backoff applies. While waiting, the question
+keeps its conversation and frees a worker slot. At most twice the worker
+count can have questions in progress. Each attempt and any unavailable usage remain visible.
 
 Use `gh run view <run> --job <job> --log` to collect the credential-protected
 DEBUG console records for a dataset job. Reassemble chunks by run and sequence
 and check the SHA-256. Match requests, responses and explicit no-response
 records by exchange ID, and join attempt usage and retries by operation and
-attempt. Both policy observations reference the same `initial_recall` record
+attempt. For client-observed latency, compare `headers_ms`, `body_ms` and
+`http_ms` on wire events. These cannot distinguish queue time from inference.
+Check `answer_transport_retry` for hint source, rejected headers, budget,
+due time and reason. Compare its planned wait with `answer_retry_wait`
+for actual time through readmission or cancellation. Both policy observations reference the same `initial_recall` record
 by question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
@@ -268,6 +339,9 @@ unavailable billing remains unavailable rather than an inferred monetary cost.
 
 Model work stops after 330 minutes per dataset. Hosted jobs end after
 360 minutes. The runner stops the owned server before collecting terminal logs.
+A direct interrupt before cutoff makes the runner stop its owned server immediately,
+skip the maintenance drain and confirm exit before protected capture. At the
+model deadline the workflow initiates the stop.
 The preservation window allows up to two minutes for shutdown and up to twenty
 minutes for capture. A verified pre-cutoff result can finish capture during
 that window. Interrupted model work or incomplete capture fails the dataset.

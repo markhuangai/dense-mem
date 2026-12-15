@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
@@ -22,6 +23,15 @@ func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, 
 	}
 	attrs := []observability.LogAttr{
 		observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())),
+	}
+	if check, ok := accesscontract.SSOEntitlementCheckFromContext(ctx); ok {
+		attrs = append(attrs, observability.Int("authority_revision", int(check.AuthorityRevision)))
+		if !check.StartedAt.IsZero() {
+			attrs = append(attrs, observability.String("checked_at", check.StartedAt.UTC().Format(time.RFC3339Nano)))
+		}
+		if !check.ExpiresAt.IsZero() {
+			attrs = append(attrs, observability.String("entitlement_expires_at", check.ExpiresAt.UTC().Format(time.RFC3339Nano)))
+		}
 	}
 	if providerID != uuid.Nil {
 		attrs = append(attrs, observability.String("provider_id", providerID.String()))
@@ -47,6 +57,8 @@ func (s *SSOService) logSSOLoginOutcome(ctx context.Context, started time.Time, 
 	switch {
 	case errors.As(err, &setupErr):
 		reason = string(setupErr.Code)
+	case errors.Is(err, ErrSSOPortalBaseMismatch):
+		reason = "portal_base_mismatch"
 	case errors.Is(err, errSSOTenantMismatch):
 		reason = "tenant_mismatch"
 	case errors.Is(err, ErrSSOSessionInvalid):
@@ -268,4 +280,16 @@ func ssoRedactedHash(value string) string {
 	}
 	sum := sha256.Sum256([]byte(trimmed))
 	return hex.EncodeToString(sum[:8])
+}
+
+func (s *SSOService) warnPortalBaseMismatch(ctx context.Context, message string, err error) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	attrs := []observability.LogAttr{observability.String("reason", "portal_base_mismatch"), observability.String("settings", "USER_PORTAL_BASE_PATH, PUBLIC_BASE_URL"), observability.String("corrective_action", err.Error())}
+	if logger, ok := s.logger.(observability.ContextLogProvider); ok {
+		logger.WarnContext(ctx, message, attrs...)
+		return
+	}
+	s.logger.Warn(message, attrs...)
 }

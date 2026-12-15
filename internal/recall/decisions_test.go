@@ -157,3 +157,23 @@ func TestRecallDecisionSelectionKeepsOnlyRelevantConflictMetadata(t *testing.T) 
 	require.Equal(t, "selected-conflict", selected.EvidenceConflicts[0].ConflictID)
 	require.Equal(t, "alias-conflict", selected.EvidenceConflicts[1].ConflictID)
 }
+
+func TestMCPStageTimingRerank(t *testing.T) {
+	for outcome, failure := range map[string]error{"success": nil, "degraded": errors.New("provider unavailable"), "cancellation": context.Canceled} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, scrape := timedRecallContext(recallDecisionTestContext(), "recall_memory")
+			provider := recallDecisionFunction(func(context.Context, modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+				return modelprovider.DecisionResult{Answers: map[string]modelprovider.DecisionAnswer{"evidence_0": scoreAnswer(3)}}, failure
+			})
+			result, err := (&Retrieval{decisions: provider}).finishDecisionEvidence(ctx, recallcontract.RecallEvidenceInput{Query: "selected", Limit: 1}, &recallcontract.RecallEvidenceResult{Results: []recallcontract.RecallEvidenceHit{{EvidenceID: "selected"}}})
+			if outcome == "cancellation" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, result.Results, 1)
+				require.Equal(t, outcome == "degraded", len(result.Degradations) > 0)
+			}
+			require.Contains(t, scrape(), stageCount("recall_memory", "rerank", outcome, 1))
+		})
+	}
+}

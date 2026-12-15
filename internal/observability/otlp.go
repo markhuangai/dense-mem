@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ const OTLPDeadline = 5 * time.Second
 const OTLPMetricInterval = 60 * time.Second
 
 type OTLPOptions struct {
+	Tools          []string
 	TraceEndpoint  string
 	MetricEndpoint string
 	TraceHeaders   map[string]string
@@ -148,7 +150,7 @@ func NewOTLP(ctx context.Context, metrics *PrometheusMetrics, options OTLPOption
 				models[model] = true
 			}
 		}
-		producer := prombridge.NewMetricProducer(prombridge.WithGatherer(exportGatherer{source: metrics.registry, models: models, health: &o.metricHealth}))
+		producer := prombridge.NewMetricProducer(prombridge.WithGatherer(exportGatherer{source: metrics.registry, tools: strings.Join(options.Tools, " "), models: models, health: &o.metricHealth}))
 		reader := sdkmetric.NewPeriodicReader(&localMetricExporter{Exporter: exporter, health: &o.metricHealth, resource: res}, sdkmetric.WithInterval(OTLPMetricInterval), sdkmetric.WithTimeout(OTLPDeadline), sdkmetric.WithProducer(producer))
 		o.metrics = sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader))
 	}
@@ -167,32 +169,43 @@ func NewOTLP(ctx context.Context, metrics *PrometheusMetrics, options OTLPOption
 	return o, nil
 }
 
-func (o *OTLP) ObserveOperation(_ context.Context, name string, started time.Time, outcome string) {
+func (o *OTLP) exportCall(name, outcome string, started, ended time.Time, intervals []mcpInterval, omitted int) string {
 	if o == nil || o.tracer == nil {
-		return
+		return ""
 	}
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	if o.closed {
-		return
+		return ""
 	}
+	// Reserve the root first so a partially admitted call never produces orphan children.
+	wanted := int64(1 + len(intervals))
+	var reserved int64
 	for {
 		pending := o.pending.Load()
-		if pending >= OTLPSpanQueueSize {
-			o.dropped.Add(1)
-			return
-		}
-		if o.pending.CompareAndSwap(pending, pending+1) {
+		reserved = min(wanted, OTLPSpanQueueSize-pending)
+		if reserved == 0 || o.pending.CompareAndSwap(pending, pending+reserved) {
 			break
 		}
 	}
-	name = exportAllowed(name, "remember recall_memory trace_memory retract_evidence ingest_session resolve_evidence_conflict submit_recall_session_feedback")
-	outcome = exportAllowed(outcome, "success cancelled rpc_error tool_error missing_result")
-	_, span := o.tracer.Start(context.Background(), "mcp."+name, trace.WithTimestamp(started), trace.WithAttributes(attribute.String("operation", name), attribute.String("outcome", outcome)))
-	if outcome != "success" {
-		span.SetStatus(codes.Error, "")
+	o.dropped.Add(uint64(wanted - reserved))
+	if reserved == 0 {
+		return ""
 	}
-	span.End()
+	omitted += int(wanted - reserved)
+	ctx, root := o.tracer.Start(context.Background(), "mcp."+name, trace.WithTimestamp(started), trace.WithAttributes(attribute.String("operation", name), attribute.String("outcome", outcome), attribute.Int("omitted", omitted)))
+	if outcome != "success" {
+		root.SetStatus(codes.Error, "")
+	}
+	root.End(trace.WithTimestamp(ended))
+	for _, interval := range intervals[:reserved-1] {
+		_, span := o.tracer.Start(ctx, "mcp.stage."+interval.Stage, trace.WithTimestamp(interval.start), trace.WithAttributes(attribute.String("stage", interval.Stage), attribute.String("outcome", interval.Outcome)))
+		if interval.Outcome != "success" {
+			span.SetStatus(codes.Error, "")
+		}
+		span.End(trace.WithTimestamp(interval.end))
+	}
+	return root.SpanContext().TraceID().String()
 }
 
 func (o *OTLP) Health() ExportHealth {

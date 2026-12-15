@@ -63,7 +63,17 @@ type RelatedTopicResult struct {
 	Diagnostics map[string]any
 }
 
+type LexicalRepository interface {
+	ReadLexicalCandidates(context.Context, RecallEvidenceInput, *searchcontract.ActiveSearchContract, int) (*LexicalCandidates, error)
+}
+
+type LexicalCandidates struct {
+	Hits   []searchcontract.SearchHit
+	Strict int
+}
+
 type RecallCandidateBatch struct {
+	StrictTextCount         int
 	TextHits                []searchcontract.SearchHit
 	VectorHits              []searchcontract.SearchHit
 	ExpansionHits           []searchcontract.SearchHit
@@ -78,7 +88,18 @@ type EvidenceHydration struct {
 	OrganizationDegradation string
 }
 
+type BridgeProbe struct {
+	SeedID, Term, Reason string
+	Fanout               int
+}
 type RecallEvidenceInput struct {
+	Probes              *[]BridgeProbe `json:"-"`
+	TextPlan            TextPlan
+	PreparedText        *LexicalCandidates                   `json:"-"`
+	PreparedContract    *searchcontract.ActiveSearchContract `json:"-"`
+	LengthFirst         bool
+	SkipRefinement      bool
+	MetadataFilter      map[string]string
 	ExpansionEnabled    bool
 	TopicIDs            []string
 	TopicEvidenceIDs    []string

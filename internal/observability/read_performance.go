@@ -3,6 +3,8 @@ package observability
 import (
 	"context"
 	"errors"
+	"maps"
+	"sync"
 	"time"
 )
 
@@ -64,6 +66,7 @@ type readPerformanceContext struct {
 }
 
 type ReadStageObservation struct {
+	call      *MCPCall
 	recorder  ReadPerformanceMetrics
 	operation ReadOperation
 	stage     ReadStage
@@ -107,7 +110,8 @@ func StartReadStage(ctx context.Context, operation ReadOperation, stage ReadStag
 	scoped.operation = operation
 	scoped.stage = stage
 	stageCtx := context.WithValue(ctx, readPerformanceContextKey{}, &scoped)
-	return stageCtx, ReadStageObservation{
+	call, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	return stageCtx, ReadStageObservation{call: call,
 		recorder:  parent.recorder,
 		operation: operation,
 		stage:     stage,
@@ -122,11 +126,16 @@ func (observation ReadStageObservation) Finish(err error, items int) {
 	if items < 0 {
 		items = 0
 	}
+	end := time.Now()
+	outcome := readOutcome(err)
+	if observation.call != nil {
+		observation.call.record(string(observation.operation)+"."+string(observation.stage), string(outcome), observation.started, end)
+	}
 	observation.recorder.ObserveReadStage(
 		observation.operation,
 		observation.stage,
-		readOutcome(err),
-		time.Since(observation.started),
+		outcome,
+		end.Sub(observation.started),
 		items,
 	)
 }
@@ -188,3 +197,41 @@ func validReadOutcome(outcome ReadOutcome) bool {
 		return false
 	}
 }
+
+// ReadTimings also records stages when the optional metrics exporter is disabled.
+type ReadTimings struct {
+	mu         sync.Mutex
+	parent     ReadPerformanceMetrics
+	stages     map[string]int64
+	statements int
+}
+
+func WithReadTimings(ctx context.Context) (context.Context, *ReadTimings) {
+	t := &ReadTimings{stages: map[string]int64{}}
+	if previous, ok := ctx.Value(readPerformanceContextKey{}).(*readPerformanceContext); ok {
+		t.parent = previous.recorder
+	}
+	return context.WithValue(ctx, readPerformanceContextKey{}, &readPerformanceContext{recorder: t}), t
+}
+func (t *ReadTimings) ObserveReadStage(op ReadOperation, stage ReadStage, outcome ReadOutcome, d time.Duration, n int) {
+	t.mu.Lock()
+	t.stages[string(op)+"."+string(stage)+"."+string(outcome)] += d.Microseconds()
+	t.mu.Unlock()
+	if t.parent != nil {
+		t.parent.ObserveReadStage(op, stage, outcome, d, n)
+	}
+}
+func (t *ReadTimings) IncReadSQLStatement(op ReadOperation, stage ReadStage) {
+	t.mu.Lock()
+	t.statements++
+	t.mu.Unlock()
+	if t.parent != nil {
+		t.parent.IncReadSQLStatement(op, stage)
+	}
+}
+func (t *ReadTimings) Durations() map[string]int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return maps.Clone(t.stages)
+}
+func (t *ReadTimings) Statements() int { t.mu.Lock(); defer t.mu.Unlock(); return t.statements }

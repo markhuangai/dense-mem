@@ -1,7 +1,7 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, ControlApi, ControlOAuthGrant, SSOGroupMapping, SSOProvider, Team } from "../api";
+import { ApiError, ControlApi, ControlOAuthGrant, SSOGroupMapping, SSOProvider, SSOProviderInput, Team } from "../api";
 import { jsonResponse } from "../App.test-helpers";
 import { SSOPanel } from "./SSOPanel";
 import { PortalEnvironment, usePortalNavigation } from "../ui/navigation";
@@ -81,6 +81,61 @@ describe("SSOPanel", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("mapping store unavailable");
     expect(alert).toBeVisible();
+  });
+
+  it("loads a ZITADEL provider and clears its lookup when returning to default or changing kind", async () => {
+    const native: SSOProvider = { ...providerA, kind: "generic_oidc", entitlement_lookup: { mode: "zitadel_project_roles", project_id: "p", organization_id: "o", credential_alias: "CORPORATE" }, renewal_source: "zitadel_project_roles" };
+    const api = await renderMappingWorkspace([native]);
+    expect(screen.getByLabelText("ZITADEL project ID")).toHaveValue("p");
+    expect(screen.getByLabelText("Effective membership source")).toHaveTextContent("Current ZITADEL project roles");
+    await userEvent.selectOptions(screen.getByLabelText("Membership source"), "");
+    await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(api.updateSSOProvider).toHaveBeenCalledWith(native.id, expect.objectContaining({ entitlement_lookup: { mode: "", project_id: "", organization_id: "", credential_alias: "" } })));
+    await userEvent.selectOptions(screen.getByLabelText("Membership source"), "zitadel_project_roles");
+    await userEvent.selectOptions(screen.getByLabelText("Kind"), "pingone");
+    expect(screen.queryByLabelText("ZITADEL project ID")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(api.updateSSOProvider).toHaveBeenLastCalledWith(native.id, expect.objectContaining({ entitlement_lookup: null })));
+    expect(screen.getByLabelText("Effective membership source")).toHaveTextContent("Interactive sign-in evidence");
+  });
+
+  it("only advertises background renewal for a subject-bound request with credentials and scopes", async () => {
+    await renderMappingWorkspace([{ ...providerA, client_secret_env: "", groups_scopes: [] }]);
+    const notice = screen.getByLabelText("Effective membership source");
+    const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const endpoint = (path: string) => set("Groups endpoint", `https://example.org/${path}`);
+    endpoint("{subject}");
+    set("Groups scopes", "groups");
+    expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    set("Groups scopes", "");
+    set("Client secret env", "GROUPS_SECRET");
+    expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    set("Groups scopes", "groups");
+    for (const path of ["{subject}/groups", "{{subject}}", "?user={subject}", "?id=1&user={{subject}}"]) {
+      endpoint(path);
+      expect(notice).toHaveTextContent("Background group verification configured");
+    }
+    for (const path of ["me", "prefix{subject}", "{subject}x", "#{subject}", "?{subject}=x", "?user=a{{subject}}",
+      "SSOSUBJECT/#{subject}", "?user=%53SOSUBJECT#{subject}", "%7Bsubject%7D", "%xx/{subject}"]) {
+      endpoint(path);
+      expect(notice).toHaveTextContent("Interactive sign-in evidence");
+    }
+  });
+
+  it("shows directory precedence for an Entra provider", async () => {
+    await renderMappingWorkspace([{ ...providerA, kind: "azure_ad", renewal_source: "directory" }]);
+    expect(screen.getByLabelText("Effective membership source")).toHaveTextContent("Current SCIM directory membership");
+  });
+
+  it("saves the ZITADEL membership source and enables renewal without a separate toggle", async () => {
+    const api = await renderMappingWorkspace();
+    await userEvent.selectOptions(screen.getByLabelText("Kind"), "generic_oidc");
+    await userEvent.selectOptions(screen.getByLabelText("Membership source"), "zitadel_project_roles");
+    await userEvent.type(screen.getByLabelText("ZITADEL project ID"), "project");
+    await userEvent.type(screen.getByLabelText("ZITADEL organization ID"), "org");
+    await userEvent.type(screen.getByLabelText("Service credential alias"), "CORPORATE");
+    await userEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(api.updateSSOProvider).toHaveBeenCalledWith(providerA.id, expect.objectContaining({ entitlement_lookup: { mode: "zitadel_project_roles", project_id: "project", organization_id: "org", credential_alias: "CORPORATE" } })));
   });
 
   it("keeps a typed trailing comma and saves the parsed scope list", async () => {
@@ -211,7 +266,7 @@ describe("SSOPanel", () => {
     const providerAMappings = deferred<SSOGroupMapping[]>();
     const api = {
       getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
-    listSSOProviders: vi.fn(async () => [providerA, providerB]),
+      listSSOProviders: vi.fn(async () => [providerA, providerB]),
       listSSOGroupMappings: vi.fn((providerId: string) => {
         if (providerId === providerA.id) {
           return providerAMappings.promise;
@@ -507,10 +562,16 @@ function oauthGrant(id: string, clientName: string, grantTeam: Team, authSource:
   };
 }
 
-async function renderMappingWorkspace() {
+async function renderMappingWorkspace(providerList: SSOProvider[] = [providerA, providerB]) {
+  let listed = [...providerList];
   const api = {
     getSSOConfig: vi.fn(async () => ({ items: [], update_time: "" })),
-    listSSOProviders: vi.fn(async () => [providerA, providerB]),
+    listSSOProviders: vi.fn(async () => listed),
+    updateSSOProvider: vi.fn(async (id: string, input: SSOProviderInput) => {
+      const saved = { ...listed.find(provider => provider.id === id)!, ...input };
+      listed = listed.map(provider => provider.id === id ? saved : provider);
+      return saved;
+    }),
     listSSOGroupMappings: vi.fn(async () => []),
     createSSOGroupMapping: vi.fn(async () => ({ ...ssoMapping(providerA, "saved-group"), team_id: secondTeam.id })),
     getDirectoryConnector: vi.fn(async () => { throw new ApiError(404, "not found"); }),
@@ -521,7 +582,7 @@ async function renderMappingWorkspace() {
     return <><button onClick={() => void navigate({ section: parameters.get("section") === "logs" ? "config" : "logs" })}>Leave mappings</button><SSOPanel api={api} teams={[team, secondTeam]} /></>;
   }
   render(<PortalEnvironment><Workspace /></PortalEnvironment>);
-  await waitFor(() => expect(screen.getByLabelText("Name", { exact: true })).toHaveValue(providerA.name));
+  await waitFor(() => expect(screen.getByLabelText("Name", { exact: true })).toHaveValue(providerList[0].name));
   return api;
 }
 

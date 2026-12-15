@@ -44,6 +44,54 @@ const [
   readFile(join(root, "packages/python/scripts/e2e.sh"), "utf8"),
 ]);
 
+test("two-host transfer fixture isolates the destination and never forwards embedding requests upstream", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-transfer-compose-"));
+  try {
+    await writeFile(join(fixture, "ca.pem"), "oauth-public-ca");
+    await writeFile(join(fixture, "transfer-ca.pem"), "transfer-public-ca");
+    const base = { services: {
+      server: { image: "candidate@sha256:fixture", environment: { POSTGRES_HOST: "postgres", POSTGRES_USER: "source", POSTGRES_PASSWORD: "source-database", CONTROL_PORTAL_TOKEN: "source-control", REDIS_ADDR: "redis:6379" }, labels: { "io.dense-mem.ci.contract": "dense-mem-ci-e2e.v1" }, networks: { ci: {} } },
+      postgres: { image: "pgvector/pgvector:0.8.2-pg18-trixie", healthcheck: { test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'] } },
+      redis: { image: "redis:7-alpine", command: ["sh", "-c", 'exec redis-server --requirepass "$$REDIS_PASSWORD"'], healthcheck: { test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG'] } },
+    } };
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(scripts, "e2e-team-transfer.mjs"), "prepare", "transfer-fixture", fixture], { stdio: ["pipe", "pipe", "pipe"] });
+      let diagnostics = "";
+      child.stderr.on("data", (chunk) => { diagnostics += chunk; });
+      child.once("error", reject); child.once("close", (code) => code === 0 ? resolve() : reject(new Error(diagnostics)));
+      child.stdin.end(JSON.stringify(base));
+    });
+    const overlay = JSON.parse(await readFile(join(fixture, "team-transfer-compose.json"), "utf8"));
+    const destination = overlay.services["server-b"];
+    assert.equal(destination.image, base.services.server.image);
+    assert.notEqual(destination.environment.CONTROL_PORTAL_TOKEN, base.services.server.environment.CONTROL_PORTAL_TOKEN);
+    assert.notEqual(destination.environment.POSTGRES_PASSWORD, base.services.server.environment.POSTGRES_PASSWORD);
+    assert.equal(destination.environment.POSTGRES_HOST, "postgres-b");
+    assert.equal(destination.environment.REDIS_ADDR, "redis-b:6379");
+    assert.equal(overlay.services["redis-b"].command[2], 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"');
+    assert.deepEqual(overlay.services["redis-b"].healthcheck.test, ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']);
+    assert.deepEqual(overlay.services["postgres-b"].healthcheck.test, ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']);
+    assert.deepEqual(Object.keys(destination.networks).sort(), ["transfer-b", "transfer-public"]);
+    assert.deepEqual(Object.keys(overlay.services["postgres-b"].networks), ["transfer-b"]);
+    assert.deepEqual(Object.keys(overlay.services["redis-b"].networks), ["transfer-b"]);
+    assert.equal(overlay.networks["transfer-public"].internal, true);
+    assert.equal(overlay.networks["transfer-b"].internal, true);
+    assert.equal(overlay.networks.ci.internal, true);
+    assert.deepEqual(overlay.networks["transfer-public"].ipam.config, [{ subnet: "93.184.216.32/29", gateway: "93.184.216.33" }]);
+    assert.equal(destination.networks["transfer-public"].ipv4_address, "93.184.216.35");
+    assert.equal(overlay.services["transfer-ingress"].networks["transfer-public"].ipv4_address, "93.184.216.34");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_EMBEDDING_BASE_URL, "");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_EMBEDDING_API_KEY, "");
+    assert.equal(overlay.services["synchronous-write-provider"].environment.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS, "1");
+    assert(!destination.volumes.some((volume) => volume.source === "transfer-ingress-files"));
+    assert.equal(destination.ports, undefined);
+    assert.equal(overlay.services["transfer-ingress"].ports, undefined);
+    assert.equal((await stat(join(fixture, "team-transfer-compose.json"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(fixture, "team-transfer.env"))).mode & 0o777, 0o600);
+    assert.equal(await readFile(join(fixture, "transfer-bundle.pem"), "utf8"), "oauth-public-ca\ntransfer-public-ca");
+  } finally { await rm(fixture, { recursive: true, force: true }); }
+});
+
 test("loopback OAuth proxy preserves callbacks and fixes the upstream authority", { timeout: 10000 }, async (t) => {
   const forwarded = [];
   let otherRequests = 0;
@@ -245,12 +293,12 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
     const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", ...traceWithoutTelemetry]) {
+    for (const hosted of ["0", "1"]) for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
         generator, destination, "synchronous_write", "", "", "fixture-model", "1536",
         name, "adk-overlay-test", "30",
-      ], { env: { DENSE_MEM_CI_HOSTED: "1", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
+      ], { env: { DENSE_MEM_CI_HOSTED: hosted, AI_API_EMBEDDING_OMIT_DIMENSIONS: "true", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
       const overlay = await readFile(destination, "utf8");
       if (["google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
         assert.match(overlay, /SESSION_INGEST_ENABLED: "true"/);
@@ -267,11 +315,14 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
         assert.match(overlay, /TELEMETRY_ENABLED: "false"/);
       } else if (name === "ontology_organization") {
         assert.match(overlay, /LOG_LEVEL: ""/);
-      } else if (["python_client", "session_ingest", "synchronous_write"].includes(name)) {
+      } else if (["python_client", "session_ingest", "synchronous_write", "memory_space_isolation", "mcp_transport_cancellation"].includes(name)) {
         assert.match(overlay, /LOG_LEVEL: "debug"/);
       } else {
         assert.doesNotMatch(overlay, /LOG_LEVEL/);
       }
+      const omitDimensions = String(name === "synchronous_write_telemetry_disabled");
+      assert(overlay.includes(`      AI_API_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
+      assert(overlay.includes(`      DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
       if (name === "ontology_organization") assert.match(overlay, /AI_VERIFIER_MAX_CONCURRENCY: "12"/);
       else assert.doesNotMatch(overlay, /AI_VERIFIER_MAX_CONCURRENCY/);
       if (name === "enterprise_exports") {
@@ -1060,8 +1111,8 @@ test("shared PostgreSQL provisioning keeps runtime identity least-privileged", (
   assert.match(postgres, /--scenario identity_cleanup \\\s+--timeout 20m --total-timeout 25m/);
   assert.doesNotMatch(postgres, /--scenario identity_cleanup --capability postgres/);
   assert.doesNotMatch(postgres, /--case postgres\/TestIdentityCleanupComposeSeed/);
-  assert.match(controller, /provision_postgres_runtime_role/);
-  assert.match(controller, /verify_postgres_runtime_migration_state/);
+  assert.match(stack, /provision_postgres_runtime_role/);
+  assert.match(stack, /verify_postgres_runtime_migration_state/);
   assert.match(controller, /docker network inspect --format '[^']*\.Containers/);
   assert.match(controller, /docker rm -f "\$container_id"/);
 });
@@ -1182,7 +1233,7 @@ test("identity cleanup retains chat helpers and retired graph scenarios are abse
   assert.deepEqual(helpers("identity_cleanup"), ["verifier"]);
   for (const name of ["community", "conflict", "conflict_queue"]) assert.equal(helpers(name), undefined);
   assert.match(stack, /if \(scenario === "identity_cleanup"\) \{[\s\S]*?AI_API_URL: "http:\/\/synchronous-write-provider:8787\/v1"/);
-  assert.match(controller, /run_identity_cleanup_startup_matrix/);
+  assert.match(stack, /run_identity_cleanup_startup_matrix/);
   assert.doesNotMatch(runtime, /CONFLICT_PROVIDER|CONFLICT_REVIEW/);
 });
 
@@ -1302,6 +1353,7 @@ ${runtime.slice(diagnosticsStart, diagnosticsEnd)}`;
         CONTROLLER_DIR: scripts, ENV_FILE: envFile, grafana_password: password,
         helper_overlay: "", control_token: "", telemetry_token: "", postgres_password: "",
         api_key: "", identity_upgrade_api_key: "", oauth_token: "",
+        transfer_control_token: "", transfer_postgres_password: "", transfer_bootstrap_password: "", transfer_redis_password: "",
       },
     });
     assert.match(stdout, /--- Compose services ---/);
@@ -1313,8 +1365,8 @@ ${runtime.slice(diagnosticsStart, diagnosticsEnd)}`;
 });
 
 test("startup failures preserve protected server logs before stack cleanup", async (t) => {
-  const start = controller.indexOf("  cleanup_failed_start() {");
-  const end = controller.indexOf("\n  prepare_stack_helpers", start);
+  const start = stack.indexOf("  cleanup_failed_start() {");
+  const end = stack.indexOf("\n  prepare_stack_helpers", start);
   const redactorStart = controller.indexOf("\nredact_diagnostics() {") + 1;
   const redactorEnd = controller.indexOf("\n}\n", redactorStart) + 2;
   assert(start >= 0 && end > start && redactorStart > 0 && redactorEnd > redactorStart);
@@ -1338,7 +1390,7 @@ stop_stack() { printf 'stop\\n' >> "$FIXTURE_EVENTS"; }
 run_fixture() {
   local current_phase=fixture_preparation phase_started=$SECONDS project=fixture-project
   local runtime_compose_path="" DENSE_MEM_CI_HELPER_DIR="" DENSE_MEM_CI_PRIVATE_DIR=""
-${controller.slice(start, end)}
+${stack.slice(start, end)}
   exit 17
 }
 run_fixture`;
@@ -1362,6 +1414,67 @@ run_fixture`;
           assert.match(result.stderr, /exact admitted text survives/);
         }
         assert.equal(result.stderr.includes("startup diagnostic capture incomplete"), mode !== "complete");
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test("demo cleanup preserves startup failure when diagnostics fail and keeps teardown required", async (t) => {
+  const demo = await readFile(join(scripts, "e2e-demo-candidate.sh"), "utf8");
+  const start = demo.indexOf("\ncleanup_demo() {") + 1;
+  const end = demo.indexOf("\ntrap cleanup_demo EXIT", start);
+  assert(start > 0 && end > start);
+  for (const entry of [
+    { name: "success", original: 0, diagnostics: 24, teardown: 0, expected: 0 },
+    { name: "startup failure", original: 17, diagnostics: 0, teardown: 0, expected: 17 },
+    { name: "diagnostic failure", original: 17, diagnostics: 24, teardown: 0, expected: 17 },
+    { name: "teardown failure", original: 0, diagnostics: 0, teardown: 24, expected: 1 },
+    { name: "diagnostic and teardown failure", original: 17, diagnostics: 24, teardown: 33, expected: 1 },
+    { name: "inventory failure", original: 0, diagnostics: 0, teardown: 0, inventory: 24, expected: 1 },
+    { name: "retained resources", original: 0, diagnostics: 0, teardown: 0, retained: true, expected: 1 },
+  ]) {
+    await t.test(entry.name, async () => {
+      const fixture = await mkdtemp(join(tmpdir(), "dense-mem-demo-cleanup-"));
+      try {
+        const eventsFile = join(fixture, "events");
+        const script = `set -euo pipefail
+project=fixture-demo
+DENSE_MEM_CI_CANDIDATE_IMAGE_ID=fixture-image
+compose=(record_compose)
+record_compose() {
+  printf '%s\\n' "$1" >> "$FIXTURE_EVENTS"
+  if [[ "$1" == logs ]]; then return "$FIXTURE_DIAGNOSTIC_STATUS"; fi
+  return "$FIXTURE_TEARDOWN_STATUS"
+}
+docker() {
+  printf 'inventory:%s\\n' "$1" >> "$FIXTURE_EVENTS"
+  printf '%s' "$FIXTURE_REMAINING"
+  return "$FIXTURE_INVENTORY_STATUS"
+}
+${demo.slice(start, end)}
+trap cleanup_demo EXIT
+exit "$FIXTURE_ORIGINAL_STATUS"
+`;
+        const result = await new Promise((resolve, reject) => {
+          execFile("bash", ["-c", script], { env: {
+            ...process.env, FIXTURE_EVENTS: eventsFile,
+            FIXTURE_ORIGINAL_STATUS: String(entry.original),
+            FIXTURE_DIAGNOSTIC_STATUS: String(entry.diagnostics),
+            FIXTURE_TEARDOWN_STATUS: String(entry.teardown),
+            FIXTURE_INVENTORY_STATUS: String(entry.inventory || 0),
+            FIXTURE_REMAINING: entry.retained ? "fixture-resource" : "",
+          } }, (error, stdout, stderr) => {
+            if (error && typeof error.code !== "number") reject(error);
+            else resolve({ code: error?.code || 0, stdout, stderr });
+          });
+        });
+        assert.equal(result.code, entry.expected, result.stderr);
+        assert.deepEqual((await readFile(eventsFile, "utf8")).trim().split("\n"), [...(entry.original ? ["logs", "down"] : ["down"]), "inventory:container", "inventory:network", "inventory:volume"]);
+        assert.match(result.stdout, new RegExp(`outcome=${entry.expected} cleanup=${entry.teardown || entry.inventory || entry.retained ? "failed" : "complete"}`));
+        assert.equal(result.stderr.includes("::warning::demo_candidate_diagnostics"), entry.original !== 0 && entry.diagnostics !== 0);
+        assert.equal(result.stderr.includes("::error::demo_candidate_cleanup"), Boolean(entry.inventory));
       } finally {
         await rm(fixture, { recursive: true, force: true });
       }
@@ -1429,6 +1542,7 @@ run_fixture() {
   local helper_overlay="" helper_dir="$FIXTURE_DIR/missing" runtime_compose_host=""
   local control_token=fixture-control-credential grafana_password=fixture-grafana-credential
   local telemetry_token="" postgres_password="" api_key="" identity_upgrade_api_key="" oauth_token=""
+  local transfer_control_token="" transfer_postgres_password="" transfer_bootstrap_password="" transfer_redis_password=""
   local DENSE_MEM_CI_DOCKER_BIN="" DENSE_MEM_CI_COMPOSE_PLUGIN=""
   local -a docker_args=(create)
 ${runtime.slice(lifecycleStart, lifecycleEnd)}
@@ -1560,12 +1674,13 @@ test("diagnostics retain exact redaction across split and overlapping secrets", 
   assert.equal(output, "xx[REDACTED]yy");
 });
 
-test("diagnostics preserve typed public configuration values in measurement JSON", async () => {
+for (const omitDimensions of ["true", "false"]) test(`diagnostics preserve typed public configuration values with omit dimensions ${omitDimensions}`, async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-public-diagnostics-"));
   try {
     const envFile = join(fixture, ".env");
     await writeFile(envFile, [
       "TELEMETRY_ENABLED=false", "AI_VERIFIER_DISABLE_TEMPERATURE=true",
+      `AI_API_EMBEDDING_OMIT_DIMENSIONS=${omitDimensions}`,
       "AI_API_EMBEDDING_DIMENSIONS=1024", "AI_API_EMBEDDING_MAX_BATCH_ITEMS=100",
       "AI_API_EMBEDDING_MAX_CONCURRENCY=12", "POSTGRES_PASSWORD=fixture-database-secret",
     ].join("\n") + "\n");
@@ -1588,6 +1703,7 @@ test("diagnostics retain credential collisions, unknown settings and malformed p
     const envFile = join(fixture, ".env");
     await writeFile(envFile, [
       "TELEMETRY_ENABLED=true", "AI_API_EMBEDDING_MAX_BATCH_ITEMS=100",
+      "AI_API_EMBEDDING_OMIT_DIMENSIONS=true",
       "POSTGRES_PASSWORD=true", "AI_API_KEY=100", "CUSTOM_SETTING=unknown-protected-value",
       "AI_VERIFIER_DISABLE_TEMPERATURE=invalid-boolean-secret", "AI_API_EMBEDDING_DIMENSIONS=invalid-integer-secret",
       "AI_API_EMBEDDING_MAX_CONCURRENCY=999999999999999999999999",
@@ -1901,41 +2017,32 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   if (shardCount === 7) dedicated.push(
     "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
     "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-    "repository/TestOntologyMaintenanceCohort",
-    "repository/TestOntologyMaintenanceCoalescingPages",
-    "repository/TestOntologyMaintenanceMatchingCohort",
   );
   dedicated.sort();
   assert.equal(selections[1].split("|")[0], `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`);
-  assert.equal(selections[shardCount === 6 ? 0 : 2], `cases:${dedicated.join(",")}`);
+  const dedicatedStage = selections[shardCount === 6 ? 0 : 2].split("|")[0];
   if (shardCount === 7) {
     assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
-    assert.equal(selections[0].split("|").length, 2);
-    assert.equal(selections[1].split("|").length, 3);
-    assert.equal(selections[1].split("|")[2], "access,privacy");
+    assert.deepEqual(selections.map((selection) => selection.split("|").length), [2, 2, 1, 1, 1, 1, 1]);
   }
-  assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
-  const inventory = [];
-  const discoveryStageIDs = [];
+  const inventory = new Map();
   const directory = join(root, "scripts/e2e-db-cases");
   for (const file of await readdir(directory)) {
     const fragment = JSON.parse(await readFile(join(directory, file), "utf8"));
     const caseIDs = fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id);
-    inventory.push(...caseIDs);
-    if (["access", "privacy"].includes(fragment.capability)) discoveryStageIDs.push(...caseIDs);
+    for (const id of caseIDs) inventory.set(id, fragment.capability);
   }
-  const actual = [];
-  const counts = [];
+  const shards = [];
   for (const selection of selections) {
-    let count = 0;
+    const shard = [];
     for (const stage of selection.split("|")) {
       const args = stage.startsWith("cases:") ? ["--case", stage.slice(6)] : ["--capability", stage];
       const selected = await run("go", ["-C", join(root, "cmd/e2e"), "run", ".", "--root", root, "--phase", "precheck", ...args, "--list"]);
       const ids = selected.stdout.trim().split(/\r?\n/);
-      count += ids.length;
+      shard.push(...ids);
       assert.ok(ids.length > 0);
-      if (stage === "access,privacy") assert.deepEqual(ids.toSorted(), discoveryStageIDs.toSorted());
-      if (stage === selections[shardCount === 6 ? 0 : 2]) assert.deepEqual(ids, dedicated);
+      if (stage.startsWith("cases:")) assert.deepEqual(ids.toSorted(), stage.slice(6).split(",").sort());
+      if (stage === dedicatedStage) assert.deepEqual(ids.filter((id) => inventory.get(id) === "topics"), dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
       if (stage === selections[shardCount === 6 ? 2 : 3]) {
@@ -1944,14 +2051,36 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
           assert.ok(ids.includes(`repository/${name}`), `organizational case ${name} must execute in the remaining Topic shard`);
         }
       }
-      actual.push(...ids);
     }
-    counts.push(count);
+    shards.push(shard);
   }
+  const actual = shards.flat();
   assert.equal(new Set(actual).size, actual.length);
-  assert.deepEqual(actual.sort(), inventory.sort());
-  assert.equal(counts[0], shardCount === 6 ? 11 : 7);
-  assert.equal(counts[1], shardCount === 6 ? 2 : 9 + discoveryStageIDs.length);
+  assert.deepEqual(actual.sort(), [...inventory.keys()].sort());
+  const work = shards.map((ids) => new Set(ids.map((id) => inventory.get(id))));
+  assert.ok(work.slice(shardCount === 6 ? 3 : 4).every((group) => !group.has("community")));
+  if (shardCount === 6) {
+    assert.equal(shards[0].length, 11);
+    assert.equal(shards[1].length, 2);
+  } else {
+    assert.ok(shards[0].includes("repository/TestOntologyMaintenanceCoalescingPages"));
+    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceCohort"));
+    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceMatchingCohort"));
+    for (const [id, capability] of inventory) {
+      if (["access", "privacy"].includes(capability)) assert.ok(shards[1].includes(id), id);
+    }
+    assert.ok(work[2].size > 1, "use the remaining time alongside dedicated Topic cases");
+    assert.ok(!work[0].has("migration") || !work[0].has("operations"), "coalescing cannot fit both groups");
+    assert.ok(!work[1].has("migration"), "discovery and access/privacy leave insufficient time for migration");
+    assert.ok(!work[2].has("migration") && !work[2].has("evaluation"),
+      "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
+    for (const group of work) {
+      assert.ok(!["postgres", "migration", "session-ingest"].every((name) => group.has(name)),
+        "postgres, migration and session ingestion shared the shard that timed out twice in run 49317286547");
+      assert.ok(!["server", "recall", "session-ingest"].every((name) => group.has(name)),
+        "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
+    }
+  }
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
   await assert.rejects(run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1" 4`, "bad-shards", root]), /three, six, or seven shards/);
 });

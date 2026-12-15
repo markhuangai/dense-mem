@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -43,6 +44,7 @@ async function embeddingUpstream(t, { delayMS = 0, status = 200 } = {}) {
     DENSE_MEM_E2E_EMBEDDING_API_KEY: "synthetic-upstream-secret",
     DENSE_MEM_E2E_EMBEDDING_MODEL: "fixture-model", DENSE_MEM_E2E_EMBEDDING_DIMENSIONS: "2",
     DENSE_MEM_E2E_EMBEDDING_MAX_BATCH_ITEMS: "2",
+    DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "false",
   };
   const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
   Object.assign(process.env, settings);
@@ -141,6 +143,8 @@ test("embedding timing retains real upstream failure status without upstream con
   const event = state.embedding_timing.events.at(-1);
   assert.equal(event.status, 429);
   assert.equal(event.item_count, 1);
+  assert.equal(event.dimensions_present, true);
+  assert.equal(event.input_sha256, createHash("sha256").update(JSON.stringify(["Atlas uses PostgreSQL."])).digest("hex"));
   assert.ok(event.elapsed_ms >= 0);
   assert.doesNotMatch(JSON.stringify(event), /synthetic-upstream-secret|Atlas uses/);
 });

@@ -108,7 +108,10 @@ func NewOpenAIWithModel(cfg config.ConfigProvider, httpClient *http.Client, gate
 }
 
 func (v *OpenAI) acquire(ctx context.Context) error {
-	if err := modelprovider.AcquireConcurrency(ctx, v.sem); err != nil {
+	wait := observability.StartMCPStage(ctx, "provider_wait")
+	err := modelprovider.AcquireConcurrency(ctx, v.sem)
+	wait.Finish(err)
+	if err != nil {
 		return &TimeoutError{
 			Provider: openAIVerifierProvider,
 			Message:  err.Error(),
@@ -151,6 +154,17 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 		return modelprovider.StructuredResult{}, acquireErr
 	}
 	defer func() { <-v.sem }()
+	attempt := observability.StartMCPStage(ctx, "provider_attempt")
+	defer func() {
+		timingErr := err
+		if errors.Is(err, modelprovider.ErrVerifierTimeout) {
+			timingErr = ctx.Err()
+			if timingErr == nil {
+				timingErr = context.DeadlineExceeded
+			}
+		}
+		attempt.Finish(timingErr)
+	}()
 	diagnostics.FailurePhase = "prepare"
 
 	started := time.Now()

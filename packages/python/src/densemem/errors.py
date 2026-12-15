@@ -15,6 +15,7 @@ class DenseMemError(Exception):
         result: dict[str, Any] | None = None,
         status_code: int | None = None,
         rpc_code: int | None = None,
+        retry_after_seconds: int | None = None,
     ) -> None:
         super().__init__(message)
         self.result = result
@@ -33,6 +34,12 @@ class DenseMemError(Exception):
         self.reason_code: str | None
         self.next_action: str | None
         self.remediation: str | None
+        delay = retry_after_seconds if retry_after_seconds is not None else primary.get(
+            "retry_after_seconds"
+        )
+        self.retry_after_seconds: int | None = (
+            delay if isinstance(delay, int) and not isinstance(delay, bool) and delay >= 0 else None
+        )
         self.retryable = primary.get("retryable") is True
         self.submission_id = self._identifier(fields, "submission_id")
         self.correlation_id = self._identifier(fields, "correlation_id")

@@ -38,6 +38,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	assessmentfixture "github.com/markhuangai/dense-mem/internal/testfixture/assessment"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
@@ -73,13 +74,13 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	teamID, ownerID := uuid.New(), uuid.New()
 	require.NoError(t, accesspg.NewTeamRepository(admin, rls).Create(ctx, &domain.Team{ID: teamID, Name: "runner-" + uuid.NewString()}))
 	credential := &domain.Credential{ID: ownerID, TeamID: teamID, Name: "runner owner", KeyHash: "synthetic", KeyPrefix: strings.ReplaceAll(ownerID.String(), "-", "")[:24], KeySuffix: "owner", Scopes: []string{"read", "write"}}
-	require.NoError(t, accesspg.NewCredentialRepository(admin, rls, nil).CreateCredential(ctx, credential))
+	require.NoError(t, testfixture.CreateLegacyCredential(ctx, admin, rls, credential))
 	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	store := knowledgepg.NewStore(app, rls)
 	provider := &runnerRememberAssessor{failures: 1}
 	embedder := rememberProcessorIntegrationSearchEmbedder{model: model, dimensions: dimensions}
 	writer := remember.NewService(remember.Dependencies{Synchronous: remember.NewSynchronousProcessor(remember.ProcessorDependencies{Ledger: store, Assessor: provider, EmbeddingExecutor: semanticwrite.NewProviderExecutor(embedder), Limits: assessor.DefaultSemanticAssessmentLimits()})})
-	actorCtx := rememberProcessorActorContext(t, ctx, admin, rls, teamID, ownerID)
+	actorCtx := requestctx.WithActor(ctx, requestctx.Actor{TeamID: teamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, AuthMethod: "api_key", Role: credential.Role, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
 	actor, ok := requestctx.ActorFromContext(actorCtx)
 	require.True(t, ok)
 	search := searchpg.NewStore(app, rls)

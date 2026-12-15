@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -236,6 +238,7 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 	knownAt := validAt.Add(time.Hour)
 	args := recallFeedbackToolArgs(map[string]any{
 		"query":              "PostgreSQL memory",
+		"metadata_filter":    map[string]any{"project.id": "  Café 🧭  "},
 		"known_evidence_ids": []any{"evidence-canonical"},
 		"topic_ids":          []any{"topic-canonical"},
 		"contract_version":   "should not persist",
@@ -244,6 +247,7 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 		"ignored":            "not persisted",
 	}, recallapp.RecallRequest{
 		Query:            "PostgreSQL memory",
+		MetadataFilter:   map[string]string{"project.id": "  Café 🧭  "},
 		Limit:            7,
 		ValidAt:          &validAt,
 		KnownAt:          &knownAt,
@@ -260,6 +264,8 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 		}
 	}
 	effective := args["effective"].(map[string]any)
+	require.Equal(t, map[string]any{"project.id": "  Café 🧭  "}, input["metadata_filter"])
+	require.Equal(t, map[string]string{"project.id": "  Café 🧭  "}, effective["metadata_filter"])
 	if effective["valid_at"] != validAt.Format(feedbackTimeFormat) ||
 		effective["known_at"] != knownAt.Format(feedbackTimeFormat) {
 		t.Fatalf("effective args = %#v", effective)
@@ -365,5 +371,33 @@ func TestRecordRecallFeedbackSnapshotPrerequisitesAndDegradation(t *testing.T) {
 	}
 	if res.RecallID != "rec-canonical" {
 		t.Fatalf("recall id = %q; want preserved after snapshot success", res.RecallID)
+	}
+}
+
+func TestMCPStageTimingFeedbackSnapshot(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		ctx := contractInvokeContext("read")
+		recorder := &stubRecallFeedbackRecorder{}
+		if !success {
+			recorder.err = errors.New("snapshot unavailable")
+		}
+		reg, buildErr := BuildActive(Dependencies{Core: CoreDependencies{RecallFeedbackConfig: stubRecallFeedbackConfig{enabled: true}, RecallFeedbackEvents: recorder, Metrics: observability.NewInMemoryDiscoverabilityMetrics()}, RecallBindings: RecallBindings{Service: &stubRecallService{}}})
+		require.NoError(t, buildErr)
+		tool, ok := reg.Get(ToolRecallMemory)
+		require.True(t, ok)
+		metrics := observability.NewPrometheusMetrics()
+		ctx, call := observability.NewMCPObserver([]string{"recall_memory"}, metrics, nil).Start(ctx, "recall_memory", time.Now(), nil)
+		_, err := tool.Invoke(ctx, "ignored", map[string]any{"query": "PostgreSQL memory"})
+		expected, terminal := "success", "success"
+		if success {
+			require.NoError(t, err)
+		} else {
+			require.NoError(t, err)
+			expected = "degraded"
+		}
+		call.Finish(ctx, time.Now(), terminal)
+		w := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} 1\n", expected, "feedback_snapshot", "recall_memory"))
 	}
 }

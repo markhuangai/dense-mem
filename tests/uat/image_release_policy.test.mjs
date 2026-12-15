@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import policy from "../../.github/scripts/image-release-policy.cjs";
-import { actionStep, actionSteps, jobScripts, parseWorkflow, readSharedRegressions, readWorkflow, runStep, sharedRegressionsCommand, stringifyWorkflow, workflowJob } from "./workflow_helpers.mjs";
+import { readPreviewWorkflow, actionStep, actionSteps, jobScripts, parseWorkflow, readSharedRegressions, readWorkflow, runStep, sharedRegressionsCommand, stringifyWorkflow, workflowJob } from "./workflow_helpers.mjs";
 
 const {
   compareContainsMain,
@@ -96,6 +96,14 @@ test("production image reference validation accepts production and preview repos
   assert.equal(isPreviewTag("test-42"), true);
   assert.equal(isPreviewTag("test-0"), false);
   assert.equal(isPreviewTag("v2.8.1"), false);
+  for (const suffix of ["", `@${digest}`]) {
+    for (const [repository, prefix] of [["dense-mem", "v"], ["dense-mem-preview", "test-"]]) {
+      const image = `ghcr.io/markhuangai/${repository}:${prefix.padEnd(128, "1")}`;
+      assert.equal(validateProductionImageReference(image + suffix, "markhuangai/dense-mem").valid, true);
+      assert.deepEqual(validateProductionImageReference(image + "1" + suffix, "markhuangai/dense-mem"),
+        { valid: false, reason: "the image tag is invalid" });
+    }
+  }
   assert.deepEqual(
     validateProductionImageReference("ghcr.io/markhuangai/dense-mem:v2.8.1", "markhuangai/dense-mem"),
     {
@@ -230,14 +238,16 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
   for (const command of [
     "npm ci --prefix .lint", "npm ci --prefix packages/mcp-proxy", "npm run --prefix .lint lint:lines",
     "npm run test:coverage --prefix packages/mcp-proxy", sharedRegressionsCommand,
-    "bash scripts/test-evaluation.sh", "node --test tests/eval/scripts/seed_publication_registry.test.mjs",
+    "bash scripts/test-evaluation.sh --policy-only", "node --test tests/eval/scripts/seed_publication_registry.test.mjs",
   ]) runStep(quality, command);
   assert.ok(local.split("\n").includes(sharedRegressionsCommand));
-  for (const suite of ["coverage_policy", "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
+  assert.ok(local.split("\n").includes("bash scripts/test-evaluation.sh --policy-only"));
+  for (const suite of ["coverage_policy", "development_e2e", "e2e_scenario_registry", "github_cleanup_api", "pr_image_cleanup",
+    "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
     "pr_validation_policy", "npm_vulnerability_scan_policy", "decision_providers/deployment", "topic_semantic_diagnostics"]) {
     assert.ok(regressions.includes("tests/uat/" + suite + ".test.mjs"), suite);
   }
-  for (const command of ["go test -timeout=", "scripts/static-analysis.sh", "scripts/go-vulnerability-scan.sh"]) {
+  for (const command of ["scripts/go-packages.sh", "go test -timeout=", "scripts/static-analysis.sh", "scripts/go-vulnerability-scan.sh"]) {
     runStep(shared.jobs["go-tests"], command);
   }
   const merge = shared.jobs["coverage-merge"];
@@ -261,7 +271,7 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
 }
 
 test("low-trust preview builds do not export an Actions cache", async () => {
-  const workflow = await readWorkflow("pr-test-image.yml");
+  const workflow = await readPreviewWorkflow();
   assert.ok(Object.hasOwn(workflow.on, "pull_request_target"));
   for (const job of Object.values(workflow.jobs)) {
     for (const step of job.steps ?? []) assert.equal(step.with?.["cache-to"], undefined);
@@ -318,7 +328,7 @@ test("shared CI partitions slow gates independently of YAML layout and setup ver
 test("non-E2E image and release jobs use GitHub-hosted runners", async () => {
   const [preview, prereleaseImage, prerelease, release, startPrerelease] =
     await Promise.all([
-      readWorkflow("pr-test-image.yml"),
+      readPreviewWorkflow(),
       readWorkflow("publish-image.yml"),
       readWorkflow("release-rc.yml"),
       readWorkflow("release.yml"),
@@ -332,8 +342,9 @@ test("non-E2E image and release jobs use GitHub-hosted runners", async () => {
   for (const name of [
     "classify-release",
     "prepare-prerelease",
-    "resolve-production-source",
-    "promote-preview-image",
+    "verify-demo",
+    "publish-candidates",
+    "complete",
   ]) {
     assertHostedJob(prerelease, name);
   }
@@ -359,22 +370,20 @@ test("publisher and helper jobs preserve their effective token permissions", asy
   const previewRead = { actions: "read", contents: "read", packages: "read", "pull-requests": "read", statuses: "read" };
   for (const [filename, permissions] of [
     ["publish-image.yml", { publish: registryWrite }],
-    ["pr-test-image.yml", {
+    ["pr-validation.yml", {
       build: { contents: "read" },
       publish: { ...registryWrite, "pull-requests": "write", statuses: "write" },
     }],
     ["pr-image-cleanup.yml", { cleanup: { ...registryWrite, actions: "read", "pull-requests": "read" } }],
     ["development-e2e-cleanup.yml", { cleanup: { ...registryWrite, actions: "read" } }],
     ["release-rc.yml", {
-      "prepare-prerelease": { contents: "write" },
-      "resolve-production-source": previewRead,
-      "promote-preview-image": { ...previewRead, packages: "write" },
-      "publish-image": registryWrite,
-      "publish-demo-image": registryWrite,
+      "prepare-prerelease": { actions: "read", contents: "write", "pull-requests": "read", "security-events": "read" },
+      "publish-candidates": { actions: "read", contents: "read", packages: "write" },
+      "complete": { contents: "write" },
     }],
     ["start-prerelease.yml", { "start-prerelease": { actions: "read", contents: "write" } }],
     ["development-e2e.yml", { build: registryWrite, postgres: { contents: "read" } }],
-    ["production-e2e-scenario.yml", { scenario: { contents: "read", packages: "read" } }],
+    ["production-e2e-scenario.yml", { scenario: { contents: "read", packages: "read", actions: "read" } }],
   ]) {
     const workflow = await readWorkflow(filename);
     for (const [id, expected] of Object.entries(permissions)) {
@@ -412,8 +421,8 @@ test("the shared publisher maps both image variants and supports a historical ta
     env: { ...process.env, INPUT_VARIANT: variant, INPUT_TAG: inputTag, GITHUB_REF_NAME: tag, GITHUB_OUTPUT: output },
   });
   for (const [jobId, variant, imageTag, dockerfile, target, cacheScope, displayName] of [
-    ["publish-image", "production", tag, "./Dockerfile", "production", "dense-mem-release", "Build and push prerelease image"],
-    ["publish-demo-image", "demo", `demo-${tag}`, "./Dockerfile.demo", "", "dense-mem-demo", "Build and push demo image"],
+    ["build-production", "production", tag, "./Dockerfile", "production", "dense-mem-release", "Build and push prerelease image"],
+    ["build-demo", "demo", `demo-${tag}`, "./Dockerfile.demo", "", "dense-mem-demo", "Build and push demo image"],
   ]) {
     const caller = workflowJob(release, jobId);
     assert.equal(caller.uses, "./.github/workflows/publish-image.yml");
@@ -460,7 +469,7 @@ test("the regctl installer rejects corrupt bytes before publishing the binary or
 });
 
 test("PR preview workflow gates owner/admin and one-shot approval before digest handoff", async () => {
-  const workflow = await readWorkflow("pr-test-image.yml");
+  const workflow = await readPreviewWorkflow();
   assert.deepEqual(new Set(workflow.on.pull_request_target.types), new Set(["opened", "synchronize", "reopened", "labeled"]));
   assert.equal(workflow.concurrency.group, "pr-test-image-${{ github.event.pull_request.number }}");
   assert.equal(workflow.concurrency["cancel-in-progress"], "${{ github.event.action == 'synchronize' }}");
@@ -479,13 +488,10 @@ test("PR preview workflow gates owner/admin and one-shot approval before digest 
   assert.match(scripts, /printf 'image=%s@%s\\n'/);
 
   const release = await readWorkflow("release-rc.yml");
-  const resolveSource = jobScripts(workflowJob(release, "resolve-production-source"));
-  const promotePreview = jobScripts(workflowJob(release, "promote-preview-image"));
-  assert.match(resolveSource, /ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}-preview:test-\$\{PREVIEW_PR\}/);
-  assert.match(promotePreview, /preview_image="ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}-preview"/);
-  assert.match(promotePreview, /release_image="ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}"/);
-  assert.match(promotePreview, /source_ref="\$\{preview_image\}:test-\$\{PREVIEW_PR\}"/);
-  assert.match(promotePreview, /target_ref="\$\{release_image\}:\$\{RC_TAG\}"/);
+  const publishCandidates = jobScripts(workflowJob(release, "publish-candidates"));
+  assert.match(publishCandidates, /oci-image\.sh publish-candidate/);
+  assert.equal(release.jobs["resolve-production-source"], undefined);
+  assert.equal(release.jobs["promote-preview-image"], undefined);
   const productionE2E = workflowJob(workflow, "production-e2e");
   assert.equal(productionE2E.with.image, "${{ needs.publish.outputs.image }}");
   assert.equal(productionE2E.with.test_repository, undefined);
@@ -496,25 +502,25 @@ test("PR preview workflow gates owner/admin and one-shot approval before digest 
 });
 
 test("preview reporting comments only on successful publication and reports E2E by status", async () => {
-  const workflow = await readWorkflow("pr-test-image.yml");
+  const workflow = await readPreviewWorkflow();
   const report = jobScripts(workflowJob(workflow, "report"));
   const reportE2E = jobScripts(workflowJob(workflow, "report-e2e"));
   const resolveFailure = jobScripts(workflowJob(workflow, "resolve-failure"));
-  const statusCall = reportE2E.indexOf("github.rest.repos.createCommitStatus");
+  const statusCall = reportE2E.indexOf("policy.publishOwnedStatus");
   const statusGuard = reportE2E.indexOf("if (imagePublished)");
 
-  assert.match(reportE2E, /const imagePublished = process\.env\.BUILD_RESULT === "success"/);
+  assert.match(reportE2E, /const imagePublished = process\.env\.IMAGE_PUBLISHED === "true"/);
   assert.ok(statusCall !== -1);
   assert.equal(statusGuard, -1);
-  assert.equal((report.match(/github\.rest\.repos\.createCommitStatus/g) || []).length, 1);
+  assert.equal((report.match(/policy\.publishOwnedStatus/g) || []).length, 1);
   assert.match(report, /const succeeded = process\.env\.BUILD_RESULT === "success" &&\s+process\.env\.PUBLISH_RESULT === "success"/);
   assert.match(report, /state: succeeded \? "success" : "failure"/);
   assert.match(report, /context: process\.env\.POLICY_STATUS_CONTEXT/);
-  assert.equal((reportE2E.match(/github\.rest\.repos\.createCommitStatus/g) || []).length, 1);
+  assert.equal((reportE2E.match(/policy\.publishOwnedStatus/g) || []).length, 2);
   assert.match(reportE2E, /const succeeded = imagePublished && \(sameRepository/);
   assert.match(reportE2E, /state: succeeded \? "success" : "failure"/);
   assert.match(reportE2E, /context: process\.env\.E2E_STATUS_CONTEXT/);
-  assert.equal((resolveFailure.match(/github\.rest\.repos\.createCommitStatus/g) || []).length, 1);
+  assert.equal((resolveFailure.match(/policy\.publishOwnedStatus/g) || []).length, 1);
   assert.match(resolveFailure, /state: "failure"/);
   assert.match(resolveFailure, /for \(const contextName of \[/);
   assert.doesNotMatch(reportE2E, /github\.rest\.issues\.createComment/);
@@ -531,7 +537,7 @@ test("preview reporting comments only on successful publication and reports E2E 
 });
 
 test("preview OCI cleanup is fenced to the current run and nonblocking", async () => {
-  const workflow = await readWorkflow("pr-test-image.yml");
+  const workflow = await readPreviewWorkflow();
   const reportJob = workflowJob(workflow, "report");
   const report = jobScripts(reportJob);
   const cleanup = reportJob.steps.filter((step) => step.with?.script?.includes("github.rest.actions.deleteArtifact"));
@@ -540,7 +546,7 @@ test("preview OCI cleanup is fenced to the current run and nonblocking", async (
   assert.equal(reportJob.permissions.actions, "write");
   assert.equal(cleanup[0].if, "always()");
   assert.equal(cleanup[0]["continue-on-error"], true);
-  assert.deepEqual(new Set(reportJob.needs), new Set(["resolve", "build", "publish"]));
+  assert.deepEqual(new Set(reportJob.needs), new Set(["admit", "build", "publish"]));
   assert.doesNotMatch(report, /production-e2e/);
   assert.match(report, /preview-oci-\$\{process\.env\.EXPECTED_HEAD\}-\$\{process\.env\.RUN_ATTEMPT\}/);
   assert.match(report, /listWorkflowRunArtifacts/);
@@ -749,18 +755,18 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   const prepare = workflowJob(releaseWorkflow, "prepare-prerelease");
   assert.equal(pushWorkflow.on.push["paths-ignore"], undefined);
   assert.equal(classifier["runs-on"], "ubuntu-latest");
-  const checkout = actionStep(classifier, "actions/checkout");
+  const checkout = actionSteps(classifier, "actions/checkout")[0];
   assert.equal(Number(checkout.with["fetch-depth"]), 0);
   assert.equal(String(checkout.with["persist-credentials"]), "false");
   assert.equal(checkout.with.ref, "${{ github.event.workflow_run.head_sha }}");
   const classifierScript = jobScripts(classifier);
-  assert.match(classifierScript, /prerelease-version\.sh should-release "\$\{HEAD_SHA\}"/);
+  assert.match(classifierScript, /prerelease-version\.sh.*should-release.*source, baseline\.source/);
   assert.match(classifierScript, /\+refs\/heads\/main:refs\/remotes\/origin\/main/);
-  assert.match(classifierScript, /is_latest_main=\$\{is_latest_main\}/);
+  assert.match(classifierScript, /setOutput\('is_latest_main', String\(current\)\)/);
   assert.equal(classifier.outputs.is_latest_main, "${{ steps.policy.outputs.is_latest_main }}");
   assert.deepEqual([rehearsalCall.needs].flat(), ["classify-release"]);
   assert.match(rehearsalCall.if, /needs\.classify-release\.outputs\.should_release == 'true'/);
-  assert.match(rehearsalCall.if, /needs\.classify-release\.outputs\.is_latest_main == 'true'/);
+  assert.match(jobScripts(classifier), /stale_main_head/);
   assert.equal(rehearsalCall.uses, "./.github/workflows/staging-migration-rehearsal.yml");
   assert.equal(rehearsalCall.with.revision, "${{ github.event.workflow_run.head_sha }}");
   assert.equal(rehearsalCall.secrets, undefined);
@@ -790,12 +796,10 @@ test("prerelease publication waits for the staging migration rehearsal", async (
   assert.doesNotMatch(JSON.stringify(rehearsal), /\b(?:docker|testcontainers)\b/i);
   assert.match(script, /go test -tags=staging_rehearsal \.\/cmd\/internal\/migrationapp[\s\S]*-timeout=40m/);
   assert.ok(script.indexOf("timeout --signal=TERM") < script.indexOf("go test -tags=staging_rehearsal"));
-  assert.deepEqual(new Set(prepare.needs), new Set(["classify-release", "staging-migration-rehearsal"]));
-  assert.match(prepare.if, /needs\.classify-release\.outputs\.should_release == 'true'/);
-  assert.match(prepare.if, /needs\.staging-migration-rehearsal\.result == 'success'/);
-  for (const name of ["resolve-production-source", "publish-image", "promote-preview-image", "publish-demo-image"]) {
-    assert.ok([workflowJob(releaseWorkflow, name).needs].flat().includes("prepare-prerelease"));
-  }
+  assert.ok(prepare.needs.includes("staging-migration-rehearsal"));
+  assert.equal(prepare.if, undefined);
+  assert.ok(workflowJob(releaseWorkflow, "publish-candidates").needs.includes("prepare-prerelease"));
+
 });
 
 test("ephemeral rehearsal step delegates to rehearsal-db.sh and emits revision only on success", async () => {
@@ -894,10 +898,17 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
 
   const notFound = () => Object.assign(new Error("Not Found"), { status: 404 });
 
-  const createGithubMock = () => ({
+  const cutover = "71ff70d3c6c9f60d86250e7c1968d4066b9564f7";
+  const createGithubMock = (ancestry) => ({
     rest: {
       repos: {
         compareCommitsWithBasehead: async ({ basehead }) => {
+          if (basehead === `main...${cutover}`) return { data: { status: "behind" } };
+          if (basehead.startsWith(`${cutover}...`)) {
+            if (ancestry === "unavailable") throw notFound();
+            if (basehead === `${cutover}...${cutover}`) return { data: { status: "identical" } };
+            return { data: { status: ancestry } };
+          }
           if (basehead === `main...${mainSha}`) return { data: { status: "identical" } };
           if (basehead === `main...${ancestorSha}`) return { data: { status: "behind" } };
           if (basehead === `main...${branchSha}`) return { data: { status: "ahead" } };
@@ -949,6 +960,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
     dispatchRef = "refs/heads/main",
     requested = "",
     sha = mainSha,
+    ancestry = "ahead",
   } = {}) => {
     const outputs = {};
     const errors = [];
@@ -961,7 +973,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
       info: (msg) => { infos.push(msg); },
     };
     await runAuthorize(
-      createGithubMock(),
+      createGithubMock(ancestry),
       { eventName, workflow: workflowName, actor, sha, repo: { owner: "markhuangai", repo: "dense-mem" } },
       core,
       {
@@ -999,6 +1011,7 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
   }
 
   for (const [label, params, expectedSha] of [
+    ["cutover itself is eligible", { requested: cutover }, cutover],
     ["default empty dispatch resolves main SHA", { requested: "" }, mainSha],
     ["short branch resolves exact commit", { requested: "feat/migration" }, branchSha],
     ["full refs/heads/ branch resolves exact commit", { requested: "refs/heads/feat/migration" }, branchSha],
@@ -1012,6 +1025,13 @@ test("staging migration rehearsal authorize job enforces actor, ref, event, and 
     assert.equal(res.failed, null, `${label} must succeed: ${res.failed}`);
     assert.equal(res.outputs.revision, expectedSha, `${label} resolved SHA`);
     assert.match(res.infos[0] ?? "", /result=authorized/, `${label} must log structured authorization`);
+    if (expectedSha === cutover) continue;
+    for (const ancestry of ["behind", "diverged", null, "unavailable"]) {
+      const rejected = await invoke({ ...params, ancestry });
+      assert.equal(rejected.outputs.revision, undefined, label);
+      assert.match(rejected.failed, /ephemeral rehearsal/, label);
+      assert.ok(rejected.failed.includes(expectedSha) && rejected.failed.includes(cutover), label);
+    }
   }
 });
 
@@ -1492,4 +1512,47 @@ test("RC reuse API policy requires the trusted preview run", () => {
     }).eligible,
     false,
   );
+});
+
+test("stable seed refresh requires trusted successful promotion and release even if Python publishing fails", async () => {
+  const { releaseIdentity, dispatchRequest } = await import("../../.github/scripts/seed-refresh.mjs");
+  const repository = { full_name: "markhuangai/dense-mem" };
+  const run = { id: 51, status: "completed", conclusion: "failure", repository, head_repository: repository, event: "workflow_dispatch",
+    path: ".github/workflows/release.yml", head_branch: "main", run_attempt: 2 };
+  const source = "b".repeat(40), digest = "sha256:" + "d".repeat(64);
+  const jobs = ["Promote release and demo images", "Create GitHub Release v2.9.6 " + source + " " + digest, "Verify changed Python stable release"]
+    .map((name, i) => ({ name, status: "completed", conclusion: i === 2 ? "failure" : "success" }));
+  assert.deepEqual(releaseIdentity(run, jobs, 2), { run: 51, source, tag: "v2.9.6", image: "ghcr.io/markhuangai/dense-mem@" + digest });
+  for (const change of [{ head_branch: "other" }, { head_repository: {} }, { path: "release.yml" }, { run_attempt: 3 }, { event: "push" }]) {
+    assert.throws(() => releaseIdentity({ ...run, ...change }, jobs, 2));
+  }
+  for (const invalid of [jobs.slice(1), jobs.slice(0, 1), [...jobs, jobs[1]], [jobs[0], { ...jobs[1], conclusion: "failure" }],
+    [jobs[0], { ...jobs[1], name: jobs[1].name.replace("v2.9.6", "v2.9.6-rc.1") }]]) assert.throws(() => releaseIdentity(run, invalid, 2));
+  const admins = ["admin", "admin"];
+  assert.deepEqual(dispatchRequest({ release_run: "51" }, admins), { run: 51 });
+  for (const permissions of [["admin", "write"], ["write", "admin"]]) assert.throws(() => dispatchRequest({ release_run: "51" }, permissions));
+  assert.throws(() => dispatchRequest({ candidate: "{}", release_run: "51" }, admins));
+  const candidate = { dataset: "popqa", version: "20261116T150001234Z-v2.9.6", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@" + digest,
+    config: digest, checkout: source, previous: null, pr: null };
+  const request_id = "d".repeat(64);
+  assert.throws(() => dispatchRequest({ release_run: "51", request_id }, admins));
+  for (const id of ["", "unknown", undefined]) assert.throws(() => dispatchRequest({ candidate: JSON.stringify(candidate), request_id: id }, admins));
+  const local = changes => dispatchRequest({ candidate: JSON.stringify({ ...candidate, ...changes }), request_id }, admins);
+  assert.deepEqual(local({}), { local: candidate });
+  for (const invalid of [{ dataset: "bootstrap" }, { version: "latest" }, { image: digest }, { previous: "latest" }, { checkout: "main" }]) assert.throws(() => local(invalid));
+  const workflow = await readWorkflow("refresh-evaluation-seeds.yml");
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["Release"], types: ["completed"], branches: ["main"] });
+  assert.equal(workflow.permissions.packages, "read");
+  for (const name of ["admit", "migrate", "publish"]) assertHostedJob(workflow, name);
+  assert.equal(workflow.jobs.publish.permissions.packages, "write");
+  assert.equal(workflow.jobs.publish.concurrency.queue, "max");
+  assert.equal(workflow.jobs.publish.concurrency["cancel-in-progress"], false);
+  const stable = await readWorkflow("release.yml");
+  for (const job of ["promote-images", "create-github-release"]) {
+    assert.deepEqual(stable.jobs[job].concurrency, workflow.jobs.publish.concurrency);
+  }
+  assert.equal(workflow.jobs.migrate.name, "Migrate ${{ matrix.dataset }} ${{ needs.admit.outputs.fingerprint }}");
+  assert.match(workflow.jobs.publish.if, /needs.migrate.result == 'success'/);
+  assert.deepEqual(workflow.jobs.publish.needs, ["admit", "migrate"]);
+  assert.match((await readWorkflow("release.yml")).jobs["create-github-release"].name, /needs.promote-images.outputs.digest/);
 });

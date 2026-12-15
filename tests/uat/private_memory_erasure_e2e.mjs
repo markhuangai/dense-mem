@@ -882,7 +882,13 @@ function privateMemoryManifestTables() {
         ON tables.table_schema = columns.table_schema AND tables.table_name = columns.table_name
       WHERE columns.table_schema = 'public' AND columns.column_name = 'space_id'
         AND tables.table_type = 'BASE TABLE'
-          AND columns.table_name NOT IN ('private_memory_erasure_operations', 'private_memory_legal_holds')
+          AND columns.table_name NOT IN (
+            'private_memory_erasure_operations', 'private_memory_legal_holds',
+            'team_transfer_copies', 'team_transfer_privacy_operations',
+            'team_transfer_privacy_targets', 'team_transfer_privacy_hold_spaces',
+            'team_transfer_fragments', 'team_transfer_record_copies',
+            'team_transfer_rebuild_documents', 'team_transfer_rebuild_history'
+          )
         UNION
         SELECT table_name
         FROM information_schema.tables

@@ -5,6 +5,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	contract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/domain"
 )
 
 func uniqueConstraint(err error) string {
@@ -31,6 +32,10 @@ func credentialWriteError(err error) error {
 }
 
 func oauthProviderWriteError(err error) error {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) && pgError.Message == "sso identity authority cannot change after identities exist" {
+		return &domain.SSOConfigurationError{Reason: "identity authority cannot change after identities exist"}
+	}
 	if uniqueConstraint(err) == "idx_sso_providers_active_oauth_issuer_unique" {
 		return errors.Join(contract.ErrOAuthIssuerConflict, err)
 	}

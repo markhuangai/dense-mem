@@ -87,6 +87,14 @@ var privateMemoryErasureManifest = []string{
 var privateMemoryCatalogExclusions = []string{
 	"private_memory_erasure_operations",
 	"private_memory_legal_holds",
+	"team_transfer_copies",
+	"team_transfer_privacy_operations",
+	"team_transfer_privacy_targets",
+	"team_transfer_privacy_hold_spaces",
+	"team_transfer_fragments",
+	"team_transfer_record_copies",
+	"team_transfer_rebuild_documents",
+	"team_transfer_rebuild_history",
 }
 
 type PrivateMemoryErasureRequest = privacycontract.PrivateMemoryErasureRequest
@@ -150,7 +158,10 @@ func (r *PrivateMemoryRepositoryImpl) Prepare(ctx context.Context) error {
 			return err
 		}
 		lineage, err = inspectPrivateMigrationSchema(tx)
-		return err
+		if err != nil {
+			return err
+		}
+		return validateTransferPrivacyStorageTx(tx)
 	})
 	if err != nil {
 		return err
@@ -629,6 +640,7 @@ type queuePrivateMemoryInput struct {
 	ActorClass           domain.PrivateMemoryActorClass
 	ReasonCode           string
 	TargetCredentialID   *uuid.UUID
+	LegacySourceSpaceID  *uuid.UUID
 	RetireSpace          bool
 	QueueWhileHeld       bool
 	IdempotencyScopeHash string
@@ -638,6 +650,9 @@ type queuePrivateMemoryInput struct {
 func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, input queuePrivateMemoryInput) (*domain.PrivateMemoryErasureOperation, error) {
 	if space == nil || space.ID == uuid.Nil || space.TeamID == uuid.Nil || !isPrivateMemorySpaceKind(space.Kind) {
 		return nil, ErrPrivateMemoryNotFound
+	}
+	if err := tx.Exec("SELECT set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)", space.ID.String()).Error; err != nil {
+		return nil, err
 	}
 	if !input.QueueWhileHeld {
 		if err := ensureNoPrivateMemoryLegalHoldTx(ctx, tx, space.ID); err != nil {
@@ -654,7 +669,16 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 		if !input.RetireSpace {
 			return nil, ErrPrivateMemoryOperationConflict
 		}
-		if input.TargetCredentialID == nil || activeOperation.TargetGeneration == nil || activeOperation.TargetCredentialID == nil {
+		if input.TargetCredentialID == nil || activeOperation.TargetGeneration == nil {
+			return nil, ErrPrivateMemoryOperationConflict
+		}
+		var credentialOwnsSpace bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM credentials credential JOIN team_memberships membership
+			ON membership.team_id=credential.team_id AND membership.actor_identity_id=credential.actor_identity_id
+			WHERE credential.id=? AND credential.team_id=? AND credential.kind='api_key' AND membership.id=?)`, *input.TargetCredentialID, space.TeamID, space.OwnerMembershipID).Row().Scan(&credentialOwnsSpace); err != nil {
+			return nil, err
+		}
+		if !credentialOwnsSpace || activeOperation.TargetCredentialID != nil && *activeOperation.TargetCredentialID != *input.TargetCredentialID {
 			return nil, ErrPrivateMemoryOperationConflict
 		}
 		// Retirement supersedes an active erase without changing its target generation or worker fence.
@@ -684,6 +708,9 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 		activeOperation.TargetCredentialID = cloneUUIDPtr(input.TargetCredentialID)
 		activeOperation.RetireSpace = true
 		activeOperation.UpdatedAt = now
+		if err := registerTransferErasureTx(tx, space, activeOperation, input.RequestHash); err != nil {
+			return nil, err
+		}
 		return activeOperation, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -695,6 +722,7 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 	targetCredentialID := cloneUUIDPtr(input.TargetCredentialID)
 	targetGeneration := space.Generation
 	retireSpace := input.RetireSpace
+	legacySourceSpaceID := cloneUUIDPtr(input.LegacySourceSpaceID)
 	switch space.LifecycleState {
 	case domain.MemorySpaceActive:
 		result := tx.WithContext(ctx).Exec(`
@@ -717,6 +745,10 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 		if err != nil {
 			return nil, err
 		}
+		if legacySourceSpaceID != nil && !sameTransferOwner(legacySourceSpaceID, failed.LegacySourceSpaceID) {
+			return nil, ErrPrivateMemoryOperationConflict
+		}
+		legacySourceSpaceID = cloneUUIDPtr(failed.LegacySourceSpaceID)
 		if input.RetireSpace && !failed.RetireSpace {
 			// A credential-retirement request is stronger than the failed
 			// non-retiring erase it supersedes. Keep the failed generation as
@@ -736,22 +768,26 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 	}
 	spaceKind := space.Kind
 	operation := &domain.PrivateMemoryErasureOperation{
-		ID:                 uuid.New(),
-		TeamID:             space.TeamID,
-		SpaceID:            &space.ID,
-		SpaceKind:          &spaceKind,
-		TargetCredentialID: targetCredentialID,
-		Action:             action,
-		ActorClass:         input.ActorClass,
-		ReasonCode:         input.ReasonCode,
-		TargetGeneration:   &targetGeneration,
-		RetireSpace:        retireSpace,
-		Status:             domain.PrivateMemoryErasureQueued,
-		DeletedCounts:      map[string]int64{},
-		RequestedAt:        now,
-		UpdatedAt:          now,
+		ID:                  uuid.New(),
+		TeamID:              space.TeamID,
+		SpaceID:             &space.ID,
+		SpaceKind:           &spaceKind,
+		TargetCredentialID:  targetCredentialID,
+		LegacySourceSpaceID: legacySourceSpaceID,
+		Action:              action,
+		ActorClass:          input.ActorClass,
+		ReasonCode:          input.ReasonCode,
+		TargetGeneration:    &targetGeneration,
+		RetireSpace:         retireSpace,
+		Status:              domain.PrivateMemoryErasureQueued,
+		DeletedCounts:       map[string]int64{},
+		RequestedAt:         now,
+		UpdatedAt:           now,
 	}
 	if err := insertPrivateMemoryOperationTx(ctx, tx, operation, input.IdempotencyScopeHash, input.RequestHash); err != nil {
+		return nil, err
+	}
+	if err := registerTransferErasureTx(tx, space, operation, input.RequestHash); err != nil {
 		return nil, err
 	}
 	return operation, nil

@@ -118,7 +118,7 @@ func (h *oauthASHandler) loadConsent(c *echo.Context) error {
 	httpmw.AddAuthenticationSecrets(c, view.CSRFToken)
 	providers := []oauthConsentSSOProviderResponse{}
 	if h.browser != nil {
-		enabled, err := h.browser.ListEnabledProviders(c.Request().Context())
+		enabled, err := h.browser.ListOAuthSSOProviders(c.Request().Context())
 		if err != nil {
 			return h.consentFailure(c, request, "", err)
 		}
@@ -327,7 +327,7 @@ func registerOAuthRedirectSecrets(c *echo.Context, redirectURL string) {
 }
 
 func (h *oauthASHandler) ssoSessionToken(c *echo.Context, request oauthConsentBinding) (string, error) {
-	cookie, err := c.Request().Cookie(accessservice.SSOSessionCookieName)
+	cookie, err := c.Request().Cookie(accessservice.NewUserPortalCookiePolicy(h.basePath).SSOSessionName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		h.consentWarn(c, request, accessservice.OAuthApprovalSSO, "sso_session_invalid")
 		return "", httperr.New(httperr.AUTH_MISSING, "sso sign-in required")

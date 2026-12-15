@@ -664,3 +664,128 @@ func TestRuntimeLogCollectorRejectsCorruptionAndIncompleteExchanges(t *testing.T
 		})
 	}
 }
+
+func TestRuntimeLogCollectorConcurrentStop(t *testing.T) {
+	const runID = "concurrent-stop"
+	id := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, inspection string
+		wantExit         bool
+	}{
+		{"already exited", id + " false " + runID, true},
+		{"name reused", strings.Repeat("b", 64) + " false " + runID, false},
+		{"running", id + " true " + runID, false},
+		{"foreign", id + " false other-run", false},
+		{"inspection failed", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("EVAL_SERVER_CONTAINER", "densemem-eval-"+runID+"-server")
+			t.Setenv("PROOF", filepath.Join(dir, "state"))
+			t.Setenv("INITIAL_ID", id)
+			t.Setenv("AFTER_STOP", tc.inspection)
+			const cli = `#!/bin/sh
+set -eu
+case "$1 $2" in
+  "container inspect")
+    [ "$5" = "$EVAL_SERVER_CONTAINER" ]
+    if [ -e "$PROOF" ]; then
+      [ -n "$AFTER_STOP" ]
+      echo "$AFTER_STOP"
+    else
+      echo "$INITIAL_ID true concurrent-stop"
+    fi ;;
+  "container stop")
+    [ "$5" = "$INITIAL_ID" ]
+    echo stop > "$PROOF"
+    exit 1 ;;
+  "container wait")
+    [ "$3" = "$INITIAL_ID" ]
+    echo wait >> "$PROOF" ;;
+  *) exit 2 ;;
+esac
+`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(cli), 0700))
+			err := stopRuntime(t.Context(), runID, false)
+			proof, readErr := os.ReadFile(os.Getenv("PROOF"))
+			require.NoError(t, readErr)
+			if tc.wantExit {
+				require.NoError(t, err)
+				require.Equal(t, "stop\nwait\n", string(proof))
+			} else {
+				require.ErrorContains(t, err, "owned evaluation server stop failed")
+				require.Equal(t, "stop\n", string(proof))
+			}
+		})
+	}
+}
+
+func TestRuntimeLogCollectorRetrieval(t *testing.T) {
+	var raw, out bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	wire := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &raw)
+	exchange := uuid.NewString()
+	record := func(direction string, b []byte) {
+		observability.LogDiagnosticBody(t.Context(), wire.ContextSlog(), protector, "ai_exchange_payload", b, 1<<20, slog.String("exchange_id", exchange), slog.String("direction", direction), slog.Int("status_code", 200))
+	}
+	v := make([]float32, 1536)
+	v[1] = 0.314159
+	response, err := json.Marshal(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": v}}})
+	require.NoError(t, err)
+	record("response", response)
+	record("request", []byte(`{"input":["private fixture question"],"model":"text-embedding-3-small","dimensions":1536}`))
+	search := &searchLogs{collect: true}
+	ctx := context.WithValue(t.Context(), searchLogKey{}, search)
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
+	capture := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "retrieval")
+	require.NoError(t, logReader(ctx, &raw, capture, map[string]evalharness.UsageTotals{}))
+	protected := runtimeCapturePayloads(t, out.Bytes())
+	require.NotContains(t, protected, "0.314159")
+	require.NotContains(t, protected, "private fixture question")
+	require.Contains(t, protected, "body_sha256")
+	m := evalharness.Manifest{Pass: "b-live-1", OutputDir: filepath.Join(t.TempDir(), "public"), EmbeddingDimensions: 1536}
+	questions := []evalharness.Question{{Query: "private fixture question"}}
+	require.Error(t, search.freeze(m, []evalharness.Question{{Query: "absent"}}))
+	require.NoError(t, search.freeze(m, questions))
+	require.Error(t, search.freeze(m, questions))
+	require.Error(t, search.exchange(ctx, capture, "bad", "response", nil, []byte(`{"data":[{"index":0,"embedding":[1]}]}`)))
+}
+
+func TestRuntimeLogCollectorRoutingAndStartup(t *testing.T) { testRuntimeLogRouting(t, "") }
+func TestMCPStageTimingEvaluatorCompatibility(t *testing.T) {
+	testRuntimeLogRouting(t, "{\"msg\":\"mcp_tool_timing\",\"tool\":\"recall_memory\",\"elapsed_us\":123,\"intervals\":[{\"stage\":\"join\",\"duration_us\":34}]}\n")
+}
+func testRuntimeLogRouting(t *testing.T, timing string) {
+	for _, retrieval := range []bool{false, true} {
+		ctx := t.Context()
+		search := &searchLogs{}
+		if retrieval {
+			ctx = context.WithValue(ctx, searchLogKey{}, search)
+		}
+		var out bytes.Buffer
+		protector := evalharness.NewRunnerCredentialProtector("fixture-private-key")
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
+		capture := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "startup")
+		logs := timing + `{"msg":"recall_decision_route","reason":"task_disabled","configured_model":"fixture-model"}
+{"msg":"recall_overlap","lexical_us":12,"join_us":34}
+{"msg":"recall_timing","stages_us":{"evidence_recall.vector.success":33}}
+{"level":"FATAL","msg":"startup failed","body":"private unclassified data"}
+unknown private startup text
+`
+		require.NoError(t, logReader(ctx, strings.NewReader(logs), capture, map[string]evalharness.UsageTotals{}))
+		protected := runtimeCapturePayloads(t, out.Bytes())
+		require.Contains(t, protected, "task_disabled")
+		require.Contains(t, protected, "recall_overlap")
+		if retrieval {
+			require.NotContains(t, protected, "private")
+			require.Contains(t, protected, "unstructured_startup")
+			require.Contains(t, protected, "startup_failure")
+			require.EqualValues(t, 12, search.counts["lexical_us"])
+			require.EqualValues(t, 34, search.counts["join_us"])
+			require.EqualValues(t, 33, search.counts["evidence_recall.vector.success_us"])
+		} else {
+			require.Contains(t, protected, "startup failed")
+		}
+	}
+}

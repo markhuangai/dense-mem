@@ -15,8 +15,8 @@ npm test --prefix web
 ```
 
 For changes to review or coverage policy, use the corresponding focused
-tests in `tests/uat/`. [ADR 0019](../adr/0019-code-ownership-and-design-review.md)
-defines the ownership and dependency rules used in design review.
+tests in `tests/uat/`. [Coding principles](../adr/coding-principles.md)
+define the ownership and dependency rules used in design review.
 
 RLS, migrations, transactions, constraints, idempotency, vector execution, and
 concurrency require real PostgreSQL-backed proof. Provider transport fixtures
@@ -58,13 +58,50 @@ A passing build alone does not
 prove execution. Follow the delivery workflow's timeout investigation and retry
 rules; do not substitute local full CI when the remote route fails.
 
+### Native-width embedding transport regression
+
+The registered `synchronous_write_telemetry_disabled` production scenario also
+sets `AI_API_EMBEDDING_OMIT_DIMENSIONS=true`. Its existing provider fixture rejects
+any received `dimensions` member and forwards successful requests to the configured
+real embedding upstream. The discovered `embedding_native_dimensions` case proves
+MCP Remember, usable Recall with a successful query embedding observed by input
+hash, and wrong-width rejection with zero canonical publication. It also checks
+the protected operator attempt retains the omitted field, HTTP status, and actual
+rejected response width. The ordinary `synchronous_write` scenario retains explicit dimensions.
+Both `scripts/e2e.sh synchronous_write_telemetry_disabled` and the Development E2E
+workflow's `synchronous_write_telemetry_disabled` selection run this case through
+the host controller. Hosted receipts must identify the source and image digest.
+
+### Two-host team transfer
+
+The exclusive `team_transfer` scenario runs two copies of the same candidate
+image with independent PostgreSQL, Redis and credentials. Its destination uses
+an internal test network with a disposable trusted CA and a transfer-only TLS
+ingress at `source.transfer.test`. The production HTTPS and address checks stay
+enabled. The fixture checks DNS, routes, network membership and host-port
+isolation before traffic. Embeddings are deterministic and never forwarded to
+an upstream provider in this scenario.
+
+Desktop and mobile portal flows require explicit selection, compatibility
+review, complete-scope confirmation, a separate pause and final handoff. The
+ingress holds and interrupts a full encrypted reply while both portals are
+closed. Safe source and checkpoint logs identify the retried ordinal. Private
+run-owned fixture files stay in the scenario container and are removed after
+verification. Hosted receipts must include the exact source, candidate digest,
+both browser projects, registered PostgreSQL cases and cleanup outcome.
+
 ## Pull-request validation
 
 Main-targeting PRs retain the repository's configured review-first policy.
 After current-head reviews and CodeQL are clean, an authorized
-`deploy-test-image` request starts the remaining validation for that commit.
+`deploy-test-image` request queues the remaining validation for that commit.
+The controller checks approval and source freshness again at admission. Two
+complete validations run at a time, with the longest independent scenarios first.
 Required final results include `Repository CI`, `CodeQL`, `CodeQL analysis`, and
 `Production image E2E`; pending, absent, or skipped required results do not pass.
+Both standalone portal browser suites and resource reporter regressions are
+included. See the [workflow guide](../.github/workflows/README.md#approved-pr-validation-queues)
+for queue limits, recovery and automatic prerelease validation.
 
 Fork contributors use their own Cloudflare credentials and the trusted preview
 receipt through the Contributor fork E2E request workflow. Follow its current
@@ -85,7 +122,7 @@ Never place credentials in inputs, PR comments, or committed files.
 ## Documentation branches
 
 Feature PRs target `main`. Link an affected documentation PR targeting
-`gh-pages`, or explain why the site needs no update. Update file-specific
+`docs-source`, or explain why the site needs no update. Update file-specific
 instructions in their owning directory guide. See the
 [documentation delivery policy](../.github/workflows/README.md#publish-documentation).
 

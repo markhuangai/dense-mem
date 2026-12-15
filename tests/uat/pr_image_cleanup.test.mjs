@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import policy from "../../.github/scripts/pr-image-cleanup.cjs";
 import { EMPTY_CONFIG_MEDIA_TYPE, RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
-import "./github_cleanup_api.test.mjs";
 
 const execFileAsync = promisify(execFile);
 const cleanupScriptPath = fileURLToPath(new URL("../../.github/scripts/pr-image-cleanup.cjs", import.meta.url));
@@ -506,6 +505,7 @@ test("release target resolution skips failed reruns in favor of a complete recei
     releaseRuns: async () => [failedRerun, successfulNoRelease],
     jobs: async (runId, attempt) => {
       assert.equal(runId, successfulNoRelease.id);
+      if (attempt === 1) return [];
       assert.equal(attempt, 2);
       return [
         { name: "Classify release changes", conclusion: "success" },
@@ -1083,20 +1083,11 @@ test("the release workflow only confirms an intentional no-release result", asyn
   const release = await readWorkflow("release-rc.yml");
   const noRelease = workflowJob(release, "no-release");
   assert.equal(noRelease.steps[0].name, "Record confirmed no-release decision");
-  for (const [should_release, result, should_publish, tag, expected] of [
-    ["false", "skipped", "", "", true],
-    ["true", "skipped", "", "", false],
-    ["true", "success", "false", "v2.9.1", true],
-    ["true", "success", "false", "", false],
-    ["true", "failure", "false", "", false],
-    ["true", "success", "true", "v2.9.2-rc.1", false],
-  ]) {
-    const needs = {
-      "classify-release": { result: "success", outputs: { should_release } },
-      "prepare-prerelease": { result, outputs: { should_publish, tag } },
-    };
-    assert.equal(evaluateCondition(noRelease.if, { always: () => true, needs }), expected);
+  for (const [latest, release, expected] of [["true", "false", true], ["false", "false", false], ["true", "true", false]]) {
+    const needs = { "classify-release": { outputs: { is_latest_main: latest, should_release: release } } };
+    assert.equal(evaluateCondition(noRelease.if, { needs }), expected);
   }
+
 });
 
 test("workflow is trusted, event-fenced, preview-only, and registered in CI", async () => {
@@ -1133,8 +1124,8 @@ test("workflow is trusted, event-fenced, preview-only, and registered in CI", as
   assert.match(workflow, /github\.triggering_actor/);
   assert.match(release, /run-name: "Release prerelease: \$\{\{ github\.event\.workflow_run\.head_sha \}\}"/);
   assert.match(release, /name: No prerelease required/);
-  assert.match(release, /needs:\n      - classify-release\n      - prepare-prerelease/);
-  assert.match(release, /needs\.prepare-prerelease\.outputs\.should_publish == 'false'/);
+  assert.match(release, /needs: classify-release/);
+  assert.match(release, /needs\.classify-release\.outputs\.is_latest_main == 'true'/);
   assert.ok(ci.includes(sharedRegressionsCommand));
   assert.ok((await readSharedRegressions()).includes("tests/uat/pr_image_cleanup.test.mjs"));
   assert.ok((await readSharedRegressions()).includes("tests/uat/oci_registry_client.test.mjs"));

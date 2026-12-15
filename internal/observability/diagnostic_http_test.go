@@ -29,6 +29,7 @@ func TestDiagnosticHTTPClientPreservesCompleteExchanges(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, requestBody, string(body))
 		require.Equal(t, "Bearer "+secret, r.Header.Get("Authorization"))
+		w.Header().Set("X-Request-Id", "provider-conflict-1")
 		w.WriteHeader(http.StatusConflict)
 		_, _ = io.WriteString(w, responseBody)
 	}))
@@ -52,13 +53,19 @@ func TestDiagnosticHTTPClientPreservesCompleteExchanges(t *testing.T) {
 	bodies := map[string]string{}
 	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
 		var record struct {
-			Direction string              `json:"direction"`
-			TeamID    string              `json:"team_id"`
-			Chunk     DiagnosticBodyChunk `json:"payload_chunk"`
+			Direction         string              `json:"direction"`
+			TeamID            string              `json:"team_id"`
+			ProviderRequestID string              `json:"provider_request_id"`
+			Chunk             DiagnosticBodyChunk `json:"payload_chunk"`
 		}
 		require.NoError(t, json.Unmarshal(line, &record))
 		require.Equal(t, "team", record.TeamID)
 		require.Equal(t, "captured", record.Chunk.State)
+		if record.Direction == "response" {
+			require.Equal(t, "provider-conflict-1", record.ProviderRequestID)
+		} else {
+			require.Empty(t, record.ProviderRequestID)
+		}
 		bodies[record.Direction] += record.Chunk.Body
 	}
 	require.Equal(t, strings.ReplaceAll(requestBody, secret, CredentialProtectionRedacted), bodies["request"])
@@ -77,6 +84,7 @@ func TestDiagnosticHTTPClientPreservesTransportFailuresAndDebugFiltering(t *test
 		require.ErrorIs(t, err, failure)
 		if level == slog.LevelDebug {
 			require.Contains(t, output.String(), "no_response")
+			require.NotContains(t, output.String(), "provider_request_id")
 		} else {
 			require.Empty(t, output.String())
 		}
@@ -220,3 +228,141 @@ func (w *blockedDiagnosticWriter) Write(body []byte) (int, error) {
 type diagnosticTestTransport func(*http.Request) (*http.Response, error)
 
 func (f diagnosticTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiagnosticHTTPClientProviderRequestID(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		values           []string
+		secret           string
+		requestSecret    string
+		responseBody     string
+		withoutProtector bool
+		want             string
+	}{
+		{name: "bodyless failure", values: []string{"provider-429:a/b.c_1"}, want: "provider-429:a/b.c_1"},
+		{name: "maximum", values: []string{strings.Repeat("a", 128)}, want: strings.Repeat("a", 128)},
+		{name: "unavailable response capture", values: []string{"safe-response-id"}, responseBody: string([]byte{0xff}), want: "safe-response-id"},
+		{name: "missing"},
+		{name: "empty", values: []string{""}},
+		{name: "duplicate", values: []string{"one", "two"}},
+		{name: "duplicate identical", values: []string{"one", "one"}},
+		{name: "combined", values: []string{"one,two"}},
+		{name: "invalid", values: []string{"unsafe identity"}},
+		{name: "non ASCII", values: []string{"identité"}},
+		{name: "oversized", values: []string{strings.Repeat("a", 129)}},
+		{name: "configured credential", values: []string{"configured-credential"}, secret: "configured-credential"},
+		{name: "request credential", values: []string{"presented-credential"}, requestSecret: "presented-credential"},
+		{name: "percent encoded configured credential", values: []string{"configured%2Dcredential"}, secret: "configured-credential"},
+		{name: "JSON escaped request credential", values: []string{`presented\u002dcredential`}, requestSecret: "presented-credential"},
+		{name: "unavailable protection", values: []string{"safe-id"}, withoutProtector: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, value := range test.values {
+					w.Header().Add("X-Request-Id", value)
+				}
+				w.Header().Set("Set-Cookie", "private-cookie-value")
+				w.Header().Set("X-Other-Header", "private-other-value")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, test.responseBody)
+			}))
+			defer server.Close()
+			var output bytes.Buffer
+			var protector DiagnosticProtector = NewCredentialProtector(test.secret)
+			if test.withoutProtector {
+				protector = nil
+			}
+			client := DiagnosticHTTPClient(server.Client(), slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})), protector)
+			ctx := WithExchangeScope(WithAuthenticationSecrets(t.Context(), test.requestSecret), ExchangeScope{ExchangeID: "local-exchange"})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("admitted request"))
+			require.NoError(t, err)
+			response, err := client.Do(req)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusTooManyRequests, response.StatusCode)
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.Equal(t, test.responseBody, string(body))
+			require.NoError(t, response.Body.Close())
+			var directions []string
+			warnings := 0
+			for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+				var row map[string]any
+				require.NoError(t, json.Unmarshal(line, &row))
+				if row["msg"] != "ai_exchange_payload" {
+					require.NotContains(t, row, "provider_request_id")
+					if row["msg"] == "diagnostic_body_unavailable" && row["direction"] == "response" {
+						warnings++
+					}
+					continue
+				}
+				require.Equal(t, "local-exchange", row["exchange_id"])
+				direction := row["direction"].(string)
+				directions = append(directions, direction)
+				if direction == "response" && test.want != "" {
+					require.Equal(t, test.want, row["provider_request_id"])
+				} else {
+					require.NotContains(t, row, "provider_request_id")
+				}
+			}
+			require.ElementsMatch(t, []string{"request", "response"}, directions)
+			if test.responseBody != "" {
+				require.Equal(t, 1, warnings)
+			}
+			require.NotContains(t, output.String(), "private-cookie-value")
+			require.NotContains(t, output.String(), "private-other-value")
+			if test.secret != "" {
+				require.NotContains(t, output.String(), test.secret)
+			}
+			if test.requestSecret != "" {
+				require.NotContains(t, output.String(), test.requestSecret)
+			}
+		})
+	}
+}
+
+func TestDiagnosticHTTPClientKeepsProviderRequestIDsLocalToExchange(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/headerless" {
+			w.Header().Set("X-Request-Id", "provider-"+strings.TrimPrefix(r.URL.Path, "/"))
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	var output bytes.Buffer
+	client := DiagnosticHTTPClient(server.Client(), slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})), NewCredentialProtector())
+	responses := make(map[string]*http.Response)
+	for _, exchangeID := range []string{"first", "second", "headerless"} {
+		ctx := WithExchangeScope(t.Context(), ExchangeScope{ExchangeID: exchangeID})
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/"+exchangeID, strings.NewReader("admitted request"))
+		require.NoError(t, err)
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+		responses[exchangeID] = response
+	}
+	for _, exchangeID := range []string{"second", "headerless", "first"} {
+		body, err := io.ReadAll(responses[exchangeID].Body)
+		require.NoError(t, err)
+		require.Empty(t, body)
+		require.NoError(t, responses[exchangeID].Body.Close())
+	}
+	seen := make(map[string]int)
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var row map[string]any
+		require.NoError(t, json.Unmarshal(line, &row))
+		require.Equal(t, "ai_exchange_payload", row["msg"])
+		exchangeID := row["exchange_id"].(string)
+		direction := row["direction"].(string)
+		seen[exchangeID+":"+direction]++
+		if direction == "response" && exchangeID != "headerless" {
+			require.Equal(t, "provider-"+exchangeID, row["provider_request_id"])
+		} else {
+			require.NotContains(t, row, "provider_request_id")
+		}
+	}
+	require.Equal(t, map[string]int{
+		"first:request": 1, "first:response": 1,
+		"second:request": 1, "second:response": 1,
+		"headerless:request": 1, "headerless:response": 1,
+	}, seen)
+}

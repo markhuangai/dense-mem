@@ -48,6 +48,12 @@ const CanonicalSearchEvidenceQuery = `
 			  )
 			  AND COALESCE(fragment.metadata->>'conflict_resolution_deletion_only', '') <> 'true'`
 
+func CanonicalTransferSearchEvidenceQuery() string {
+	return strings.Replace(CanonicalSearchEvidenceQuery, "AND team.status = 'active'", `AND (team.status = 'active' OR EXISTS(
+		SELECT 1 FROM team_transfer_fences fence WHERE fence.team_id=team.id AND fence.state='paused'
+		AND fence.job_id=NULLIF(current_setting('app.transfer_job_id',true),'')::uuid AND NOT fence.invalidated))`, 1)
+}
+
 func CanonicalEvidenceSearchDocument(document knowledgecontract.SearchDocumentForEmbedding, content, spaceID string, spaceGeneration int64) knowledgecontract.SearchDocumentForEmbedding {
 	document.SourceVersion = 1
 	document.ProjectionFormat = EvidenceSearchProjectionFormat

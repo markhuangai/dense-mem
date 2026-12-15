@@ -1,6 +1,7 @@
 package serverapp
 
 import (
+	"github.com/markhuangai/dense-mem/internal/access/zitadel"
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/crypto"
@@ -9,6 +10,8 @@ import (
 )
 
 type accessApplicationDependencies struct {
+	ControlToken          string
+	UserPortalBasePath    string
 	TeamRepo              accessservice.TeamStore
 	CredentialRepo        accessservice.CredentialStore
 	ActiveCredentialRepo  accessservice.ActiveCredentialRepository
@@ -81,8 +84,10 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 	teamService := accessservice.NewTeamServiceWithLogger(deps.TeamRepo, deps.Audit, deps.StatePurger, rootLogger)
 	credentialService := accessservice.NewCredentialServiceWithLogger(deps.CredentialRepo, teamService, deps.Audit, deps.SessionInvalidator, rootLogger)
 	ssoService := accessservice.NewSSOService(deps.SSORepo, accessservice.SSOConfig{
-		RuntimeConfig: deps.RuntimeConfig,
-		Logger:        deps.Logger,
+		RuntimeConfig:      deps.RuntimeConfig,
+		UserPortalBasePath: deps.UserPortalBasePath,
+		Logger:             deps.Logger,
+		RoleReader:         zitadel.NewReader(nil, deps.Logger),
 	})
 	var oauthAS *accessservice.OAuthASService
 	var oauthGrantActivity *accessservice.OAuthGrantActivityWriter
@@ -111,6 +116,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 			CredentialVerifier: credentialVerifier,
 		}),
 		ControlIdentity: accessservice.NewControlIdentityService(deps.ControlIdentityRepo, deps.SSORepo, accessservice.ControlIdentityConfig{
+			ControlToken:  deps.ControlToken,
 			RuntimeConfig: deps.RuntimeConfig,
 		}),
 		OAuthAS:            oauthAS,

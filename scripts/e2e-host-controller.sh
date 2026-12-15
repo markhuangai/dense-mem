@@ -294,14 +294,6 @@ compose_base_env() {
   export DENSE_MEM_CI_SYNCHRONOUS_WRITE_VOLUME_NAME="${project}_synchronous-write-provider-files"
 }
 
-ci_compose() {
-  local -a compose_args=(--env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" --file "$COMPOSE_FILE")
-  if [[ -n "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" ]]; then
-    compose_args+=(--file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE")
-  fi
-  docker compose "${compose_args[@]}" "$@"
-}
-
 report_phase() {
   local phase="$1" started="$2" status="$3" attempt="${4:-1}" project="${5:-${COMPOSE_PROJECT_NAME:-unknown}}"
   printf 'dense-mem CI phase: phase=%s project=%s status=%s elapsed_seconds=%s attempt=%s\n' \
@@ -524,13 +516,14 @@ const directory = process.argv[2];
 const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
-// Ceilings from runs 43576725917, 46293647611, and 46297717173 include fresh fixtures; package costs include
-// compilation and batch startup. Each per-case value is the highest cost observed beyond the package setup below.
+// Runtime estimates from runs 43576725917, 46293647611, 46297717173, 49126712182, 49148195132 and 49161515532 include fresh fixtures;
+// shared capability budgets round up measured cohort means, while package costs include compilation and batch startup.
 const secondsPerCase = {
-  access: 7, audit: 6, conflict: 7, dream: 5, evaluation: 59, http: 2, "index-retirement": 4,
-  knowledge: 6, migration: 25, "migration-control-detachment": 5, operations: 9,
-  postgres: 5, privacy: 10, recall: 9, remember: 11, repository: 7, search: 8,
-  server: 28, "session-ingest": 11, settings: 8, trace: 11,
+  access: 7, audit: 5, conflict: 7, dream: 5, evaluation: 78, http: 4, "index-retirement": 4,
+  knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 10,
+  // Both attempts of run 49317286547 averaged about six seconds per completed postgres case.
+  postgres: 6, privacy: 10, recall: 10, remember: 10, repository: 6, search: 9,
+  server: 36, "session-ingest": 12, settings: 9, trace: 6, transfer: 30,
 };
 const packageSetupSeconds = {
   "./internal/topics/postgres": 41, "./cmd/internal/serverapp": 75,
@@ -576,7 +569,9 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
-let discoveryStage = [];
+const isolatedMeasurements = [];
+const discoveryCapabilities = shardCount === 7 ? ["access", "privacy"] : [];
+let topicAllocationGroups = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
   const dedicated = [
@@ -618,12 +613,12 @@ if (shardCount >= 6) {
     ],
   ].map((ids) => ids.filter((id) => topics?.caseIds.includes(id)).sort());
   if (shardCount === 7) {
+    // These three cases consumed almost three minutes before shard 2 timed out in run 49374157150.
+    overflow[0].push("repository/TestOntologyMaintenanceCoalescingPages");
+    overflow[1].push("repository/TestOntologyMaintenanceCohort", "repository/TestOntologyMaintenanceMatchingCohort");
     dedicated.push(
       "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
       "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-      "repository/TestOntologyMaintenanceCohort",
-      "repository/TestOntologyMaintenanceCoalescingPages",
-      "repository/TestOntologyMaintenanceMatchingCohort",
     );
     if (!topics?.caseIds.includes(coalescing)) throw new Error("seven precheck shards require both complete measurement cohorts");
   }
@@ -632,20 +627,26 @@ if (shardCount >= 6) {
   if (!topics || isolated.some((id) => !topics.caseIds.includes(id)) || topics.caseIds.length <= isolated.length || records.length < 5) {
     throw new Error("six precheck shards require dedicated Topic cases, discovery measurement, remaining Topic cases, and four populated capability groups; seven also isolates coalescing");
   }
-  const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort().join(",");
+  const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort();
   if (shardCount === 7) {
-    const discoveryCapabilities = ["access", "privacy"];
-    discoveryStage = discoveryCapabilities.filter((name) => records.some((record) => record.capability === name));
-    for (const [index, id] of [coalescing, measurement].entries()) {
-      const stages = [id, overflow[index].join(",")].filter(Boolean).map((ids) => `cases:${ids}`);
-      if (id === measurement && discoveryStage.length > 0) stages.push(discoveryStage.join(","));
-      caseSelections.push(stages.join("|"));
-    }
-    caseSelections.push(`cases:${dedicated.sort().join(",")}`, `cases:${remaining}`);
+    isolatedMeasurements.push(...measurements);
+    caseSelections.push(...overflow, dedicated.sort(), remaining);
   } else {
-    caseSelections.push(`cases:${dedicated.join(",")}`, `cases:${measurements.join(",")}`, `cases:${remaining}`);
+    caseSelections.push(dedicated, measurements, remaining);
   }
-  groups.splice(0, caseSelections.length);
+  const reservedGroups = groups.splice(0, caseSelections.length);
+  if (shardCount === 7) {
+    topicAllocationGroups = reservedGroups.slice(0, 3);
+    // Keep the existing allocation budgets for non-Topic work as the Topic cases move between these shards.
+    for (const [index, group] of topicAllocationGroups.entries()) group.load = [17 * 60, 9 * 60, 20 * 60][index];
+    for (const record of records.filter((record) => discoveryCapabilities.includes(record.capability))) {
+      topicAllocationGroups[1].capabilities.push(record.capability);
+      topicAllocationGroups[1].load += record.load;
+      for (const [packageName, count] of record.packageCounts) {
+        topicAllocationGroups[1].packageCounts.set(packageName, (topicAllocationGroups[1].packageCounts.get(packageName) || 0) + count);
+      }
+    }
+  }
 }
 if (isolateTopics) {
   records.splice(topicIndex, 1);
@@ -657,6 +658,7 @@ records.sort((left, right) =>
   right.cases - left.cases ||
   (left.capability < right.capability ? -1 : left.capability > right.capability ? 1 : 0),
 );
+const allocationGroups = [...topicAllocationGroups, ...groups];
 
 function batchWeight(packageCounts) {
   return [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
@@ -668,23 +670,23 @@ function measuredSetup(packageCounts) {
 }
 
 for (const record of records) {
-  if (discoveryStage.includes(record.capability)) continue;
+  if (discoveryCapabilities.includes(record.capability)) continue;
   let selected = null;
-  for (let index = 0; index < groups.length; index += 1) {
-    const projected = new Map(groups[index].packageCounts);
+  for (let index = 0; index < allocationGroups.length; index += 1) {
+    const projected = new Map(allocationGroups[index].packageCounts);
     for (const [packageName, count] of record.packageCounts) {
       projected.set(packageName, (projected.get(packageName) || 0) + count);
     }
     const projectedBatches = batchWeight(projected);
     const setupLoad = shardCount === 7 ? measuredSetup(projected) : shardCount === 6 ? batchSize * projectedBatches : 0;
-    const candidate = [groups[index].load + record.load + setupLoad, projectedBatches, index];
+    const candidate = [allocationGroups[index].load + record.load + setupLoad, projectedBatches, index];
     if (!selected || candidate[0] < selected[0] ||
         (candidate[0] === selected[0] && candidate[1] < selected[1]) ||
         (candidate[0] === selected[0] && candidate[1] === selected[1] && candidate[2] < selected[2])) {
       selected = candidate;
     }
   }
-  const group = groups[selected[2]];
+  const group = allocationGroups[selected[2]];
   group.capabilities.push(record.capability);
   group.load += record.load;
   for (const [packageName, count] of record.packageCounts) {
@@ -695,7 +697,13 @@ for (const record of records) {
 if (shardCount >= 6 && groups.some((group) => group.capabilities.length === 0)) {
   throw new Error(`${shardCount} precheck shards require ${shardCount} populated selections`);
 }
-for (const selection of caseSelections) process.stdout.write(`${selection}\n`);
+for (const [index, selection] of caseSelections.entries()) {
+  const additional = topicAllocationGroups[index]?.capabilities || [];
+  // Each stage starts a cold Go container, so only the two measurements need their own stage.
+  const extraIds = records.filter((record) => additional.includes(record.capability)).flatMap((record) => record.caseIds);
+  const stages = [isolatedMeasurements[index], [...selection, ...extraIds].join(",")].filter(Boolean);
+  process.stdout.write(stages.map((ids) => `cases:${ids}`).join("|") + "\n");
+}
 if (isolateTopics && shardCount === 3) process.stdout.write("topics\n");
 for (const group of groups) {
   if (group.capabilities.length > 0) {
@@ -819,145 +827,6 @@ doctor() {
   docker compose --env-file "$ENV_FILE" --project-name "$project" --file "$COMPOSE_FILE" config --quiet || fail "Compose bundle validation failed"
   printf '%s\n' "$CONTRACT_VERSION"
 }
-
-start_stack() (
-  local run_id="$1" attempt="$2" phase="$3" scenario="$4" image_ref="$5" source_dir="${6:-${PWD}}"
-  validate_decimal "$run_id"
-  validate_decimal "$attempt"
-  validate_phase "$phase"
-  validate_scenario "$scenario"
-  resolve_image_ref "$image_ref"
-  image_ref="$DENSE_MEM_CI_RESOLVED_IMAGE"
-  local digest="$DENSE_MEM_CI_RESOLVED_DIGEST"
-  local compose_image="${image_ref}@${digest}"
-  [[ "${DENSE_MEM_CI_LOCAL:-0}" == "1" ]] && compose_image="$image_ref"
-  [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "stack source directory must be absolute"
-  validate_bundle
-
-  local project
-  project="$(managed_project_name "$run_id" "$attempt" "$phase" "$scenario")"
-  if [[ "$scenario" != "shared" ]]; then
-    validate_registered_scenario "$source_dir" "$scenario" "$phase"
-  fi
-  local helpers
-  helpers="$(scenario_helpers "$source_dir" "$phase" "$scenario")" || fail "scenario helper profiles are unavailable"
-  [[ "$helpers" =~ ^[a-z0-9_,]*$ ]] || fail "invalid helper profile list"
-  local created_at
-  created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
-    export DENSE_MEM_E2E_TELEMETRY_DISABLED=1
-    export DENSE_MEM_CI_TELEMETRY_ENABLED=false
-  fi
-  compose_base_env "$project" "$phase" "$scenario" "$digest" "$run_id" "$attempt" "$created_at" "$compose_image"
-  local run_root="${JOB_DIR}/${run_id}-${attempt}/${phase}-${scenario}"
-  mkdir -p "$run_root"
-  chmod 700 "$run_root"
-  local runtime_compose_path="${run_root}/runtime-compose.yml"
-  local phase_started=$SECONDS current_phase=fixture_preparation
-  cleanup_failed_start() {
-    local status=$?
-    trap - EXIT INT TERM
-    set +e
-    [[ -z "$current_phase" ]] || report_phase "$current_phase" "$phase_started" "$status"
-    local cleanup_status=0
-    printf 'dense-mem CI controller: startup server log window for %s\n' "$project" >&2
-    ci_compose logs --no-color --timestamps server 2>&1 |
-      redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" >&2
-    local -a diagnostics_pipeline_status=("${PIPESTATUS[@]}")
-    if ((diagnostics_pipeline_status[0] != 0 || diagnostics_pipeline_status[1] != 0)); then
-      printf 'dense-mem CI controller: startup diagnostic capture incomplete for %s\n' "$project" >&2
-      cleanup_status=1
-    fi
-    cleanup_identity_cleanup_lock || cleanup_status=1
-    stop_stack "$project" || cleanup_status=1
-    if [[ -n "$runtime_compose_path" && -e "$runtime_compose_path" ]]; then
-      rm -f -- "$runtime_compose_path" || cleanup_status=1
-    fi
-    if [[ -n "$DENSE_MEM_CI_HELPER_DIR" && -e "$DENSE_MEM_CI_HELPER_DIR" ]]; then
-      rm -r -- "$DENSE_MEM_CI_HELPER_DIR" || cleanup_status=1
-    fi
-    if [[ -n "$DENSE_MEM_CI_PRIVATE_DIR" && -e "$DENSE_MEM_CI_PRIVATE_DIR" ]]; then
-      rm -r -- "$DENSE_MEM_CI_PRIVATE_DIR" || cleanup_status=1
-    fi
-    ((cleanup_status == 0)) || printf 'dense-mem CI controller: failed-start cleanup incomplete for %s (original status %s)\n' "$project" "$status" >&2
-    ((status != 0)) || status=$cleanup_status
-    exit "$status"
-  }
-  trap cleanup_failed_start EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-
-  prepare_stack_helpers "$project" "$source_dir" "$helpers" "$run_id" "$attempt" "$phase" "$scenario" >/dev/null
-  assert_no_host_ports || fail "Compose bundle publishes a host port"
-  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
-    local rendered_telemetry_enabled
-    rendered_telemetry_enabled="$(ci_compose config --format json | node -e 'let input="";process.stdin.on("data",c=>input+=c);process.stdin.on("end",()=>{const value=JSON.parse(input).services?.server?.environment?.TELEMETRY_ENABLED;if(value===undefined)process.exit(1);process.stdout.write(String(value));});')" || fail "telemetry-disabled scenario environment is missing"
-    [[ "$rendered_telemetry_enabled" == "false" ]] || fail "telemetry-disabled scenario rendered TELEMETRY_ENABLED=${rendered_telemetry_enabled}"
-  fi
-
-  local -a profiles=(--profile client_env)
-  if [[ "${DENSE_MEM_CI_HOSTED:-0}" == "1" ]]; then
-    profiles+=(--profile verifier)
-  fi
-  if [[ -n "$helpers" ]]; then
-    local helper
-    local -a helper_values
-    IFS=',' read -r -a helper_values <<< "$helpers"
-    for helper in "${helper_values[@]}"; do
-      [[ -n "$helper" ]] || continue
-      profiles+=(--profile "$helper")
-    done
-  fi
-  report_phase fixture_preparation "$phase_started" 0
-  current_phase=""
-  pull_images ci_compose "${profiles[@]}" pull --policy missing
-  phase_started=$SECONDS
-  current_phase=fixture_preparation
-  seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"
-  if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 postgres >/dev/null; then
-    fail "PostgreSQL failed to start"
-  fi
-  wait_for_postgres_service
-  provision_postgres_runtime_role
-  if [[ "$scenario" == "mcp_oauth" ]]; then
-    verify_public_base_url_cutover_startup "$source_dir" "$project"
-  fi
-  if [[ "$scenario" == "identity_cleanup" ]]; then
-    run_identity_cleanup_startup_matrix "$source_dir" "$project"
-    if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 synchronous-write-provider >/dev/null; then
-      fail "identity cleanup provider helper failed to start"
-    fi
-  elif [[ "$scenario" == "ontology_upgrade" ]]; then
-    run_feature_storage_startup_matrix "$source_dir" "$project"
-    run_ontology_upgrade_startup_matrix "$source_dir" "$project"
-  elif ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 >/dev/null; then
-    fail "Compose stack failed to start"
-  else
-    verify_postgres_runtime_migration_state
-  fi
-  if ! ci_compose --profile client_env up -d --wait --wait-timeout 300 client-env >/dev/null; then
-    fail "client runtime environment failed to start"
-  fi
-  if ! ci_compose --profile client_env exec -T \
-    -e "DENSE_MEM_CI_USER_URL=http://server:8080" \
-    -e "DENSE_MEM_CI_CONTROL_URL=http://server:8090" \
-    -e "DENSE_MEM_CI_PROMETHEUS_URL=http://prometheus:9090" \
-    -e "DENSE_MEM_CI_NETWORK=${project}_ci" \
-    -e "DENSE_MEM_CI_SCENARIO=${scenario}" \
-    client-env sh -ec 'umask 077; printf "DENSE_MEM_USER_URL=%s\\nDENSE_MEM_CONTROL_URL=%s\\nDENSE_MEM_PROMETHEUS_URL=%s\\nDENSE_MEM_E2E_NETWORK=%s\\nDENSE_MEM_E2E_SCENARIO=%s\\n" "$DENSE_MEM_CI_USER_URL" "$DENSE_MEM_CI_CONTROL_URL" "$DENSE_MEM_CI_PROMETHEUS_URL" "$DENSE_MEM_CI_NETWORK" "$DENSE_MEM_CI_SCENARIO" > /client/runtime.env' >/dev/null; then
-    fail "failed to write the non-secret client runtime environment"
-  fi
-
-  if [[ "$scenario" != "ontology_upgrade" ]]; then
-    start_stack_helpers "$project" "$source_dir" "$helpers"
-  fi
-  write_runtime_compose "$runtime_compose_path" "$project" "$compose_image"
-
-  report_phase fixture_preparation "$phase_started" 0
-  printf '%s\n' "$project"
-  trap - EXIT INT TERM
-)
-
 
 source "${CONTROLLER_DIR}/e2e-host-controller-runtime.sh"
 

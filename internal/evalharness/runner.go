@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"golang.org/x/sync/semaphore"
 )
 
 type completion struct {
@@ -63,14 +64,14 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		logsComplete := true
 		shutdownStarted := time.Now()
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		cutoff := !time.Now().Before(manifest.ModelDeadline) || (native.StopRuntime != nil && ctx.Err() != nil)
-		if !cutoff && !pausedAndDrained {
+		interrupted := native.StopRuntime != nil && ctx.Err() != nil && time.Now().Before(manifest.ModelDeadline)
+		if !interrupted && !pausedAndDrained && time.Now().Before(manifest.ModelDeadline) {
 			if err := native.Pause(shutdown); err != nil {
 				runErr = errors.Join(runErr, err)
 			}
 		}
 		if native.StopRuntime != nil {
-			cutoff = cutoff || !time.Now().Before(manifest.ModelDeadline) || ctx.Err() != nil
+			cutoff := !time.Now().Before(manifest.ModelDeadline)
 			if err := native.StopRuntime(shutdown, cutoff); err != nil {
 				logsComplete = false
 				if runErr == nil {
@@ -99,6 +100,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.Timings["runtime_log_capture"] = elapsedMS(captureStarted)
 		}
 		report.ServerUsage = native.ServerUsage
+		report.RetrievalCounters = native.RetrievalCounters
 		report.ElapsedMS = elapsedMS(started)
 		if runErr != nil {
 			report.Failure = stage + " incomplete"
@@ -144,6 +146,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 			fields := []slog.Attr{
 				slog.String("run_id", manifest.RunID), slog.String("dataset", manifest.Dataset),
+				slog.Bool("interrupted_before_deadline", interrupted), slog.Time("model_deadline", manifest.ModelDeadline),
 				slog.Int("completed_answers", report.CompletedAnswers), slog.Int("expected_answers", report.ExpectedAnswers),
 				slog.Bool("model_verified_before_cutoff", report.ModelVerified), slog.Bool("capture_complete", report.CaptureComplete),
 				slog.Bool("complete", report.Complete), slog.Any("timings_ms", report.Timings),
@@ -221,6 +224,12 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	}
 	policies := []string{"single", "multi_turn"}
 	progress := captureProgress{Stage: "questions", Condition: condition, Unit: "answers", Total: len(questions) * len(policies)}
+	retrieval := manifest.Phase == "retrieval"
+	if retrieval {
+		progress.Unit = "searches"
+		progress.Total = len(questions)
+		policies = []string{"retrieval"}
+	}
 	if err := client.Capture.emitProgressContext(ctx, progress, false); err != nil {
 		return nil, err
 	}
@@ -228,7 +237,9 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	for _, item := range corpus {
 		bySource[item.SourceDocID] = item
 	}
-	jobs := make(chan int)
+	workers := int64(manifest.effectiveAnswerWorkers())
+	active := semaphore.NewWeighted(workers)
+	resident := semaphore.NewWeighted(2 * workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var scores []CaseScore
@@ -243,82 +254,88 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 		mu.Unlock()
 		cancel()
 	}
-	for range manifest.effectiveAnswerWorkers() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ordinal := range jobs {
-				question := questions[ordinal]
-				initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
-				if err := validateInitial(initial); err != nil {
-					initial.Error = err.Error()
-				}
-				observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
-				if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "call": initial}); err != nil {
-					fail(err)
-					return
-				}
-				scorer, err := newAnswerScorer(question, observation, bySource, mapping, canonical)
+	for ordinal := range questions {
+		if resident.Acquire(ctx, 1) != nil {
+			break
+		}
+		wg.Go(func() {
+			defer resident.Release(1)
+			slot := &answerSlot{active: active}
+			if slot.acquire(ctx) != nil {
+				return
+			}
+			defer slot.release()
+			question := questions[ordinal]
+			initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
+			if err := validateInitial(initial); err != nil {
+				initial.Error = err.Error()
+			}
+			observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
+			if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "call": initial}); err != nil {
+				fail(err)
+				return
+			}
+			var scorer func(HostResult) (CaseScore, error)
+			var err error
+			if !retrieval {
+				scorer, err = newAnswerScorer(question, observation, bySource, mapping, canonical)
 				if err != nil {
 					fail(err)
-					return
-				}
-				for _, policy := range policies {
-					if ctx.Err() != nil {
-						break
-					}
-					host := RunHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition)
-					observation.Hosts = append(observation.Hosts, host)
-					score, err := scorer(host)
-					if err != nil {
-						fail(err)
-						break
-					}
-					if checkpoint != nil {
-						if err := checkpoint.save(ordinal, score); err != nil {
-							fail(fmt.Errorf("persist evaluation score checkpoint for question %d policy %s: %w", ordinal, policy, err))
-							break
-						}
-					}
-					mu.Lock()
-					scores = append(scores, score)
-					if score.Completed {
-						progress.Completed++
-					} else {
-						progress.Failed++
-					}
-					mu.Unlock()
-				}
-				err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
-				// Workers can continue scoring while another worker publishes progress.
-				if err == nil && progressWriter.TryLock() {
-					if time.Since(lastProgress) >= time.Minute {
-						mu.Lock()
-						current := progress
-						mu.Unlock()
-						err = client.Capture.emitProgressContext(ctx, current, true)
-						lastProgress = time.Now()
-					}
-					progressWriter.Unlock()
-				}
-				if err != nil {
-					fail(err)
-				}
-				if ctx.Err() != nil {
 					return
 				}
 			}
-		}()
+			for _, policy := range policies {
+				if ctx.Err() != nil {
+					break
+				}
+				var score CaseScore
+				if retrieval {
+					score, _, err = scoreInitial(question, observation, bySource, mapping, canonical)
+					score.Policy = policy
+					score.Completed = initial.Error == "" && !score.Degraded
+				} else {
+					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
+					observation.Hosts = append(observation.Hosts, host)
+					score, err = scorer(host)
+				}
+				if err != nil {
+					fail(err)
+					break
+				}
+				if checkpoint != nil {
+					if err := checkpoint.save(ordinal, score); err != nil {
+						fail(fmt.Errorf("persist evaluation score checkpoint for question %d policy %s: %w", ordinal, policy, err))
+						break
+					}
+				}
+				mu.Lock()
+				scores = append(scores, score)
+				if score.Completed {
+					progress.Completed++
+				} else {
+					progress.Failed++
+				}
+				mu.Unlock()
+			}
+			if !retrieval {
+				err = client.Capture.EmitTerminal(ctx, "observation", observationReceipt(observation))
+			}
+			// Workers can continue scoring while another worker publishes progress.
+			if err == nil && progressWriter.TryLock() {
+				if time.Since(lastProgress) >= time.Minute {
+					mu.Lock()
+					current := progress
+					mu.Unlock()
+					err = client.Capture.emitProgressContext(ctx, current, true)
+					lastProgress = time.Now()
+				}
+				progressWriter.Unlock()
+			}
+			if err != nil {
+				fail(err)
+			}
+		})
 	}
-schedule:
-	for ordinal := range questions {
-		select {
-		case jobs <- ordinal:
-		case <-ctx.Done():
-			break schedule
-		}
-	}
-	close(jobs)
 	wg.Wait()
 	if err := client.Capture.emitProgressContext(ctx, progress, true); first == nil {
 		first = err

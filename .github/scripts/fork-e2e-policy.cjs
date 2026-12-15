@@ -42,7 +42,7 @@ async function approvedForkPreview({ github, pullNumber, sourceSha, runId, runAt
     owner, repo, run_id: Number(runId), attempt_number: Number(runAttempt), per_page: 100,
   });
   for (const name of ["Publish trusted preview", "Report preview attempt"]) {
-    if (jobs.filter((job) => job.name === name && job.conclusion === "success").length !== 1) {
+    if (!previewPolicy.successfulPreviewJob(jobs, name, runAttempt)) {
       throw new Error(`the trusted preview job ${name} did not pass`);
     }
   }

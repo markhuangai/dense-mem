@@ -5,7 +5,7 @@ import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { ensureGitHubPrerelease } from "../../.github/scripts/github-prerelease.cjs";
+import { checkGitHubPrerelease, ensureGitHubPrerelease } from "../../.github/scripts/github-prerelease.cjs";
 import { readWorkflow, workflowJob } from "./workflow_helpers.mjs";
 
 const resolver = fileURLToPath(
@@ -73,21 +73,17 @@ function commitFiles(repository, message, files) {
   return git(repository, "rev-parse", "HEAD");
 }
 
-test("both workflows load prerelease creation from the trusted workflow revision", async () => {
-  const release = workflowJob(await readWorkflow("release-rc.yml"), "prepare-prerelease");
+test("release finalizer and manual seed load pinned prerelease helpers", async () => {
+  const release = workflowJob(await readWorkflow("release-rc.yml"), "complete");
   const start = workflowJob(await readWorkflow("start-prerelease.yml"), "start-prerelease");
-  for (const [job, helperName] of [[release, "Ensure GitHub prerelease"], [start, "Ensure blank GitHub prerelease"]]) {
-    const checkout = job.steps.find((step) => step.with?.["sparse-checkout"] === ".github/scripts/github-prerelease.cjs");
-    assert.equal(checkout?.with.ref, "${{ github.workflow_sha }}");
-    assert.equal(checkout.with.path, ".ci-workflow");
+  for (const job of [release, start]) {
+    const checkout = job.steps.find(step => step.with?.["sparse-checkout"]?.includes(".github/scripts"));
+    assert.equal(checkout.with.ref, "${{ github.workflow_sha }}");
     assert.equal(checkout.with["persist-credentials"], false);
-    const operation = job.steps.find((step) => step.name === helperName);
-    assert.ok(operation);
-    assert.ok(job.steps.indexOf(checkout) < job.steps.indexOf(operation));
-    assert.match(operation.with.script, /require\("\.\/\.ci-workflow\/\.github\/scripts\/github-prerelease\.cjs"\)/);
+    assert.match(job.steps.map(step => step.with?.script || "").join("\n"), /ensureGitHubPrerelease/);
   }
-  assert.match(release.steps.find((step) => step.name === "Ensure GitHub prerelease").with.script, /readFileSync\("prerelease-notes\.md"/);
-  assert.match(start.steps.find((step) => step.name === "Ensure blank GitHub prerelease").with.script, /body: ""/);
+  assert.match(JSON.stringify(release), /strict: true/);
+  assert.match(start.steps.find(step => step.name === "Ensure blank GitHub prerelease").with.script, /body: ""/);
 });
 
 test("GitHub prerelease creation preserves notes and retries without overwriting releases", async () => {
@@ -307,4 +303,52 @@ test("start rejects malformed, stale, and already-advanced bases", async (t) => 
       assert.notEqual(result.status, 0);
     });
   }
+});
+
+test('published baseline carries a failed product RC across an ignored merge and ignores a blank seed', t => {
+  const repository = createRepository(t);
+  const baseline = commitFiles(repository, 'released product', { 'server.go': 'one' });
+  tag(repository, 'v2.9.5-rc.0');
+  const failed = commitFiles(repository, 'unreleased product', { 'server.go': 'two' });
+  tag(repository, 'v2.9.5-rc.1');
+  const head = commitFiles(repository, 'README only', { 'README.md': 'text' });
+  assert.equal(resolve(repository, 'should-release', head).stdout.trim(), 'false');
+  assert.equal(resolve(repository, 'should-release', head, baseline).stdout.trim(), 'true');
+  assert.equal(resolve(repository, 'should-release', failed, baseline).stdout.trim(), 'true');
+  tag(repository, 'v2.9.5-rc.2');
+  assert.equal(resolve(repository, 'should-release', head, failed).stdout.trim(), 'false');
+});
+
+test('strict prerelease retries reject conflicting notes without editing a published release', async () => {
+  let writes = 0;
+  const data = { prerelease: true, draft: false, body: 'existing notes' };
+  const github = { rest: { repos: { getReleaseByTag: async () => ({ data }), createRelease: async () => { writes++; }, updateRelease: async () => { writes++; } } } };
+  const core = { info() {}, setFailed(message) { throw new Error(message); } };
+  const arguments_ = { github, core, repository: { owner: 'markhuangai', repo: 'dense-mem' }, tag: 'v2.9.5-rc.2', targetSha: 'a'.repeat(40), strict: true };
+  await ensureGitHubPrerelease({ ...arguments_, body: data.body });
+  await assert.rejects(ensureGitHubPrerelease({ ...arguments_, body: 'changed notes' }), /approved body/);
+  data.draft = true;
+  await assert.rejects(ensureGitHubPrerelease({ ...arguments_, body: data.body }), /approved body/);
+  assert.equal(writes, 0);
+});
+
+
+test('prepublication release compatibility is read-only and rejects conflicting public state', async () => {
+  let existing, writes = 0;
+  const github = { rest: { repos: { getReleaseByTag: async () => {
+    if (!existing) throw Object.assign(new Error('missing'), { status: 404 });
+    return { data: existing };
+  }, createRelease: async () => writes++, updateRelease: async () => writes++ } } };
+  const options = { github, core: { info() {} }, repository: { owner: 'markhuangai', repo: 'dense-mem' }, tag: 'v2.9.5-rc.3', body: 'approved notes', strict: true };
+  assert.equal(await checkGitHubPrerelease(options), null);
+  existing = { prerelease: true, draft: false, body: options.body };
+  assert.equal(await checkGitHubPrerelease(options), existing);
+  for (const changed of [{ draft: true }, { prerelease: false }, { body: 'conflicting notes' }]) {
+    existing = { prerelease: true, draft: false, body: options.body, ...changed };
+    await assert.rejects(checkGitHubPrerelease(options), /approved body/);
+  }
+  assert.equal(writes, 0);
+  const workflow = await readWorkflow('release-rc.yml');
+  const script = workflow.jobs['prepare-prerelease'].steps.find(step => step.name === 'Recheck before first public write').with.script;
+  assert.ok(script.indexOf('await checkGitHubPrerelease(') < script.indexOf("execFileSync('git', ['push'"));
 });

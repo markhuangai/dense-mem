@@ -327,7 +327,7 @@ func TestSSOValidateCredentialErrorBranches(t *testing.T) {
 	require.ErrorIs(t, err, ErrSSOProviderDisabled)
 
 	providers := map[uuid.UUID]*domain.SSOProvider{
-		providerID: {ID: providerID, Name: "Enterprise", Enabled: true},
+		providerID: {ID: providerID, Name: "Enterprise", Enabled: true, GroupsEndpoint: "https://idp.example.test/users/{subject}/groups", ClientSecretEnv: "TEST_SERVICE", GroupsScopes: []string{"read"}},
 	}
 	_, err = NewSSOService(&ssoRepositoryStub{t: t, providers: providers, cacheErr: backendErr}, SSOConfig{Logger: logger}).ValidateCredential(ctx, key)
 	require.ErrorIs(t, err, backendErr)
@@ -377,7 +377,8 @@ func TestSSOValidateCredentialErrorBranches(t *testing.T) {
 		Logger:        logger,
 		Now:           func() time.Time { return now },
 	}).ValidateCredential(ctx, key)
-	require.ErrorIs(t, err, backendErr)
+	require.ErrorIs(t, err, ErrSSOEntitlementRefreshStale)
+	require.ErrorContains(t, err, "cache_store_unavailable")
 
 	assert.NotEmpty(t, logger.debugs)
 }
@@ -388,7 +389,8 @@ func TestSSOStoreEntitlementCacheBranches(t *testing.T) {
 	providerID := uuid.New()
 	logger := &captureSSOLogger{}
 
-	repo := &ssoRepositoryStub{t: t}
+	providers := map[uuid.UUID]*domain.SSOProvider{providerID: {ID: providerID, Enabled: true}}
+	repo := &ssoRepositoryStub{t: t, providers: providers}
 	svc := NewSSOService(repo, SSOConfig{
 		EntitlementCacheTTL: 2 * time.Minute,
 		Logger:              logger,
@@ -409,7 +411,7 @@ func TestSSOStoreEntitlementCacheBranches(t *testing.T) {
 	}).storeEntitlementCache(ctx, providerID, "subject", nil, "error", "runtime failed")
 	require.ErrorContains(t, err, "runtime failed")
 
-	err = NewSSOService(&ssoRepositoryStub{t: t, setCacheErr: errors.New("cache failed")}, SSOConfig{
+	err = NewSSOService(&ssoRepositoryStub{t: t, providers: providers, setCacheErr: errors.New("cache failed")}, SSOConfig{
 		Logger: logger,
 		Now:    func() time.Time { return now },
 	}).storeEntitlementCacheWithTTL(ctx, time.Minute, providerID, "subject", []string{"group-a"}, "error", "cache failed")

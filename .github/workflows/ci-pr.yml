@@ -65,6 +65,10 @@ jobs:
 
   report:
     name: Report repository CI
+    concurrency:
+      group: pr-validation-status-${{ needs.resolve.outputs.head_sha || github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+      queue: max
     needs: [resolve, ci]
     if: >-
       ${{

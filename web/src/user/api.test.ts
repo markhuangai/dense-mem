@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, UserApi } from "./api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, UserApi, oauthSSOStartUrl, portalPath, portalBasePath } from "./api";
 
 describe("UserApi", () => {
   beforeEach(() => {
@@ -134,4 +134,45 @@ describe("UserApi", () => {
 
     await expect(new UserApi("bad").session()).rejects.toMatchObject(new ApiError(401, "invalid api key"));
   });
+});
+
+
+describe("trusted portal mount", () => {
+ afterEach(() => {
+  document.querySelectorAll('meta[name^="dense-mem-"]').forEach((element) => element.remove());
+  vi.restoreAllMocks();
+ });
+ it("uses the document mount for ordinary API and SSO entry while keeping the OAuth return base independent", async () => {
+  const meta = document.createElement("meta");
+  meta.name = "dense-mem-portal-base";
+  meta.content = "/lab";
+  document.head.append(meta);
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), {status: 200}));
+  vi.stubGlobal("fetch", fetchMock);
+  await new UserApi("").ssoProviders();
+  expect(fetchMock).toHaveBeenCalledWith("/lab/ui/api/sso/providers", expect.any(Object));
+  expect(new UserApi("").ssoStartUrl("provider")).toBe("/lab/ui/api/sso/start/provider");
+  expect(oauthSSOStartUrl("/issuer", "provider", "request")).toBe("/lab/ui/api/sso/start/provider?redirect=%2Fissuer%2Fui%2Foauth%2Fauthorize%3Frequest%3Drequest");
+ });
+});
+
+describe("portal path boundaries", () => {
+ afterEach(() => document.querySelectorAll('meta[name="dense-mem-portal-base"]').forEach((element) => element.remove()));
+ it("keeps prefixed issuer SSO return paths on the root portal", () => {
+  expect(oauthSSOStartUrl("/issuer", "provider", "request")).toBe("/ui/api/sso/start/provider?redirect=%2Fissuer%2Fui%2Foauth%2Fauthorize%3Frequest%3Drequest");
+ });
+ it("normalizes root and avoids selecting a host or prefixing twice", () => {
+  const meta = document.createElement("meta"); meta.name = "dense-mem-portal-base"; meta.content = "/"; document.head.append(meta);
+  expect(portalBasePath()).toBe(""); expect(portalPath("/ui/api/session")).toBe("/ui/api/session");
+  meta.content = "/lab";
+  expect(portalPath("/lab/ui/api/session")).toBe("/lab/ui/api/session");
+  expect(portalPath("/ui/api/session")).toBe("/lab/ui/api/session");
+  meta.content = "/ui";
+  expect(portalPath("/ui/api/session")).toBe("/ui/ui/api/session");
+  expect(portalPath("/ui/ui/api/session")).toBe("/ui/ui/api/session");
+  expect(new UserApi("").ssoStartUrl("provider")).toBe("/ui/ui/api/sso/start/provider");
+  expect(oauthSSOStartUrl("/ui", "provider", "request")).toBe("/ui/ui/api/sso/start/provider?redirect=%2Fui%2Fui%2Foauth%2Fauthorize%3Frequest%3Drequest");
+  for (const target of ["//evil/ui", "https://evil/ui", "/\\evil/ui", "/../ui"]) expect(() => portalPath(target)).toThrow();
+  for (const base of ["//evil", "/lab/", "/lab/..", "/lab%2fui"]) { meta.content = base; expect(() => portalPath("/ui")).toThrow(); }
+ });
 });

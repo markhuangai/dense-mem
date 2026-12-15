@@ -33,6 +33,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
 	topicspostgres "github.com/markhuangai/dense-mem/internal/topics/postgres"
+	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 // runtimeWorkerFailure keeps the underlying cause for control flow while exposing a bounded message to logs.
@@ -200,6 +201,8 @@ func RunActiveServer(
 	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger)
 	usageMetricsService := buildUsageMetricsApplication(usageMetricsRepo, logger)
 	accessApplication := buildAccessApplication(accessApplicationDependencies{
+		ControlToken:          cfg.GetControlPortalToken(),
+		UserPortalBasePath:    cfg.UserPortalBasePath,
 		TeamRepo:              teamRepo,
 		CredentialRepo:        credentialRepo,
 		ActiveCredentialRepo:  credentialRepo,
@@ -265,6 +268,13 @@ func RunActiveServer(
 	searchApplication := buildSearchProviders(cfg, searchRepo, searchContract, knowledgeStore, discoverabilityMetrics, logger, diagnosticProtector)
 	openaiProvider := searchApplication.EmbeddingProvider
 	retryEmbedder := searchApplication.RetryEmbedding
+	var teamTransfer *transfer.Service
+	if !options.DisableControlPortal {
+		teamTransfer, err = buildTeamTransferApplication(startupCtx, cfg, pgDB.GetDB(), rlsHelper, controlIdentityService, searchRepo, knowledgeStore, topicStore, openaiProvider, appConfigService, privateMemoryRepo, logger)
+		if err != nil {
+			return fmt.Errorf("team transfer boot blocked: %w", err)
+		}
+	}
 	sessionModels := aiSessionModelsForConfig(&cfg)
 	assessmentLimits := config.SemanticAssessmentLimitsForConfig(&cfg)
 	assessmentLimits.ProviderModel = sessionModels.remember
@@ -312,6 +322,7 @@ func RunActiveServer(
 		SessionAssessor:             assessorProvider,
 		SessionEnabled:              cfg.SessionIngestEnabled && cfg.GetAIVerifierAPIURL() != "" && cfg.GetAIVerifierAPIKey() != "" && cfg.IsEmbeddingConfigured(),
 		RememberModel:               sessionModels.remember,
+		RecallEvaluationProfile:     cfg.RecallEvaluationProfile,
 		RecallExpansionEnabled:      cfg.RecallExpansionEnabled,
 		RecallDisableQueryEmbedding: cfg.RecallDisableQueryEmbedding,
 		GeneratorTransport:          assessorProvider,
@@ -379,6 +390,7 @@ func RunActiveServer(
 		portalSession:            portalSessionService,
 		directoryIdentity:        directoryIdentityService,
 		controlIdentity:          controlIdentityService,
+		teamTransfer:             teamTransfer,
 		privateMemory:            privateMemoryService,
 		auditService:             auditService,
 		securityService:          securityService,
@@ -407,10 +419,7 @@ func RunActiveServer(
 
 	// Reserve every listener before starting application work. A bind failure
 	// leaves no worker running and closes any listener already reserved.
-	httpAddr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
-	if httpAddr == "" {
-		httpAddr = config.DefaultHTTPAddr
-	}
+	httpAddr := PublicHTTPAddress()
 	if err := processCtx.Err(); err != nil {
 		return err
 	}
@@ -530,6 +539,18 @@ func RunActiveServer(
 	}
 	if privateMemoryDone := privateMemoryService.Start(lifecycle.Context()); privateMemoryDone != nil {
 		lifecycle.add(managedRuntimeWorker{name: "private memory", done: privateMemoryDone, shutdown: privateMemoryService.Shutdown})
+	}
+	if teamTransfer != nil {
+		lifecycle.start("team transfer", func(ctx context.Context) {
+			if err := teamTransfer.Run(ctx); err != nil && ctx.Err() == nil {
+				runtimeFailures <- runtimeWorkerFailure{cause: err}
+			}
+		})
+		lifecycle.start("team transfer privacy", func(ctx context.Context) {
+			if err := teamTransfer.RunPrivacy(ctx); err != nil && ctx.Err() == nil {
+				runtimeFailures <- runtimeWorkerFailure{cause: err}
+			}
+		})
 	}
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
@@ -652,6 +673,13 @@ func RunActiveServer(
 	}
 	workerCancel()
 	return runErr
+}
+
+func PublicHTTPAddress() string {
+	if addr := strings.TrimSpace(os.Getenv("HTTP_ADDR")); addr != "" {
+		return addr
+	}
+	return config.DefaultHTTPAddr
 }
 
 func closeOptionalListener(listener net.Listener) error {

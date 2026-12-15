@@ -26,6 +26,7 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
+	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 func TestTransportCompositionPreservesRouteAndUserHookOrder(t *testing.T) {
@@ -272,4 +273,24 @@ func (l *transportPipeListener) Accept() (net.Conn, error) {
 func (l *transportPipeListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 func (l *transportPipeListener) Addr() net.Addr {
 	return &net.UnixAddr{Name: "heartbeat-pipe", Net: "unix"}
+}
+
+func TestTeamTransferRouteAbsentWhenControlPortalDisabled(t *testing.T) {
+	cfg := config.Config{SSEMaxConcurrentStreams: 2}
+	backend, err := buildInMemoryBackend(cfg)
+	require.NoError(t, err)
+	team := uuid.New()
+	credential := &domain.Credential{ID: uuid.New(), ActorIdentityID: uuid.New(), MembershipID: uuid.New(), OwnerID: uuid.New(), TeamID: team, Scopes: []string{"read"}, Role: "member"}
+	composition, err := buildTransportComposition(transportCompositionInputs{
+		cfg: cfg, pgDB: &postgres.DB{}, backend: backend, logger: observability.New(slog.LevelError),
+		credentialLookupPrefixes: crypto.GetLookupPrefixes, toolRegistry: registry.New(),
+		directoryIdentity: accessservice.NewDirectoryIdentityService(nil, accessservice.DirectoryIdentityConfig{}),
+		credentialRepo:    transportCredentialRepository{credential: credential}, credentialVerifier: transportCredentialVerifier{},
+		teamService:  transportTeamService{team: &domain.Team{ID: team, Name: "transfer route admission"}},
+		teamTransfer: &transfer.Service{}, options: RuntimeOptions{DisableControlPortal: true},
+	})
+	require.NoError(t, err)
+	for _, route := range composition.e.Router().Routes() {
+		require.False(t, route.Path == transfer.Route && route.Method == http.MethodPost, "demo/control-disabled composition must omit the peer route")
+	}
 }

@@ -13,10 +13,17 @@ import { CredentialPermissionCheckboxes, MemoryAccessSummary, normalizeCredentia
 import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
 import { credentialRoleLabel, displayKeySuffix, formatDate, readError } from "./utils";
 
-export function TeamCredentialsPanel({ api, team, embedded = false }: { api: ControlApi; team: Team; embedded?: boolean }) {
+export function TeamCredentialsPanel(props: Parameters<typeof TeamCredentialsInventory>[0]) {
+  return <TeamCredentialsInventory key={props.team.id} {...props} />;
+}
+
+function TeamCredentialsInventory({ api, team, embedded = false }: { api: ControlApi; team: Team; embedded?: boolean }) {
   const confirm = useConfirmation();
   const [credentials, setCredentials] = useState<Credential[]>([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [nameFilter, setNameFilter] = useState("");
+  const nameQuery = nameFilter.trim().toLowerCase();
+  const matchingIDs = new Set(credentials.filter((credential) => credential.name.toLowerCase().includes(nameQuery)).map((credential) => credential.id));
   const [createdCredential, setCreatedCredential] = useState<CreatedCredential | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -159,10 +166,15 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
           void loadCredentials();
         }}
       />
+      <FieldRow label="Filter credential names" htmlFor="credential-name-filter">
+        <Input id="credential-name-filter" type="search" value={nameFilter} onChange={(event) => setNameFilter(event.target.value)} />
+      </FieldRow>
+      {total !== null && nameQuery && <p>{matchingIDs.size} of {total} credentials shown</p>}
       {loading && <LoadingState label="Loading credentials" />}
-      <div className="min-w-0" aria-busy={loading} inert={loading} hidden={loading && credentials.length === 0}>
+      <div className="min-w-0" aria-busy={loading} inert={loading} hidden={total === null}>
         <CredentialTable
           credentials={credentials}
+          matchingIDs={matchingIDs}
           savingCredentialId={savingCredentialId}
           updatingRoleCredentialId={updatingRoleCredentialId}
           updatingScopesCredentialId={updatingScopesCredentialId}
@@ -181,6 +193,7 @@ export function TeamCredentialsPanel({ api, team, embedded = false }: { api: Con
 
 function CredentialTable({
   credentials,
+  matchingIDs,
   savingCredentialId,
   updatingRoleCredentialId,
   updatingScopesCredentialId,
@@ -192,6 +205,7 @@ function CredentialTable({
   onRotate,
   onDelete,
 }: {
+  matchingIDs: Set<string>;
   credentials: Credential[];
   savingCredentialId: string;
   updatingRoleCredentialId: string;
@@ -209,45 +223,50 @@ function CredentialTable({
   }
 
   return (
-    <div className="table-wrap">
-      <Table className="data-table key-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Key</TableHead>
-            <TableHead>Permission</TableHead>
-            <TableHead>Role</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Expires (UTC)</TableHead>
-            <TableHead>Last used</TableHead>
-            <TableHead className="actions-cell">Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {credentials.map((credential) => (
-            <CredentialRow
-              key={credential.id}
-              credential={credential}
-              saving={savingCredentialId === credential.id}
-              updatingRole={updatingRoleCredentialId === credential.id}
-              updatingScopes={updatingScopesCredentialId === credential.id}
-              rotating={rotatingCredentialId === credential.id}
-              deleting={deletingCredentialId === credential.id}
-              onRename={onRename}
-              onRoleChange={onRoleChange}
-              onScopesChange={onScopesChange}
-              onRotate={onRotate}
-              onDelete={onDelete}
-            />
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+    <>
+      {matchingIDs.size === 0 && <div className="table-placeholder">No matching credentials</div>}
+      <div className="table-wrap" hidden={matchingIDs.size === 0}>
+        <Table className="data-table key-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Key</TableHead>
+              <TableHead>Permission</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Created</TableHead>
+              <TableHead>Expires (UTC)</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead className="actions-cell">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {credentials.map((credential) => (
+              <CredentialRow
+                key={credential.id}
+                credential={credential}
+                hidden={!matchingIDs.has(credential.id)}
+                saving={savingCredentialId === credential.id}
+                updatingRole={updatingRoleCredentialId === credential.id}
+                updatingScopes={updatingScopesCredentialId === credential.id}
+                rotating={rotatingCredentialId === credential.id}
+                deleting={deletingCredentialId === credential.id}
+                onRename={onRename}
+                onRoleChange={onRoleChange}
+                onScopesChange={onScopesChange}
+                onRotate={onRotate}
+                onDelete={onDelete}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </>
   );
 }
 
 function CredentialRow({
   credential,
+  hidden,
   saving,
   updatingRole,
   updatingScopes,
@@ -259,6 +278,7 @@ function CredentialRow({
   onRotate,
   onDelete,
 }: {
+  hidden: boolean;
   credential: Credential;
   saving: boolean;
   updatingRole: boolean;
@@ -282,7 +302,7 @@ function CredentialRow({
   }, [credential.id, credential.name]);
 
   return (
-    <TableRow>
+    <TableRow hidden={hidden} inert={hidden}>
       <TableCell>
         <div className="credential-name-cell">
           <Input

@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -71,11 +72,23 @@ def published_source(data: dict) -> str:
     return url[len(SOURCE_URL) :]
 
 
-def prepare_release(tag: str, workflow_ref: str, expected_source: str = "") -> dict:
+def prepare_release(
+    tag: str, workflow_ref: str, expected_source: str = "", candidate: bool = False
+) -> dict:
     if workflow_ref != "refs/heads/main":
         raise ValueError("publishing workflow must run from trusted main")
     version = package_version(tag)
-    source = git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+    if candidate:
+        if (
+            os.environ.get("GITHUB_EVENT_NAME") != "workflow_run"
+            or os.environ.get("GITHUB_WORKFLOW") != "Release prerelease"
+            or "-rc." not in tag
+            or not re.fullmatch(r"[0-9a-f]{40}", expected_source)
+        ):
+            raise ValueError("proposed Python versions require the trusted automatic prerelease")
+        source = expected_source
+    else:
+        source = git("rev-parse", f"refs/tags/{tag}^{{commit}}")
     require_merged(source)
     if expected_source and source != expected_source:
         raise ValueError("release tag does not match the expected source")
@@ -183,10 +196,11 @@ def verify_artifacts(receipt: dict, dist: Path, complete: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["prepare", "stamp", "verify"])
+    parser.add_argument("command", choices=["prepare", "checkout", "stamp", "verify", "verify-tag"])
     parser.add_argument("--tag")
     parser.add_argument("--workflow-ref")
     parser.add_argument("--source-sha", default="")
+    parser.add_argument("--candidate", action="store_true")
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--dist", type=Path)
@@ -195,7 +209,7 @@ def main() -> None:
     if args.command == "prepare":
         if not args.tag or not args.workflow_ref:
             parser.error("prepare requires --tag and --workflow-ref")
-        receipt = prepare_release(args.tag, args.workflow_ref, args.source_sha)
+        receipt = prepare_release(args.tag, args.workflow_ref, args.source_sha, args.candidate)
         args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
         if args.output:
             with args.output.open("a") as output:
@@ -204,7 +218,15 @@ def main() -> None:
         print(receipt["reason"])
     else:
         receipt = json.loads(args.receipt.read_text())
-        if args.command == "stamp":
+        if args.command == "checkout":
+            require_merged(receipt["source_sha"])
+            git("switch", "--quiet", "--detach", receipt["source_sha"])
+            print(f"Selected merged Python source {receipt['source_sha']}")
+        elif args.command == "verify-tag":
+            require_merged(receipt["source_sha"])
+            if git("rev-parse", f"refs/tags/{receipt['tag']}^{{commit}}") != receipt["source_sha"]:
+                raise ValueError("published tag does not match verified Python source")
+        elif args.command == "stamp":
             if git("rev-parse", "HEAD") != receipt["source_sha"]:
                 raise ValueError("artifact checkout must match the selected source")
             stamp_version(

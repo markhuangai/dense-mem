@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"net/url"
 	"os"
 	"strings"
@@ -62,7 +61,9 @@ func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*
 			END $$;
 			GRANT USAGE ON SCHEMA public TO %[1]s;
 			GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %[1]s;
+			ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %[1]s;
 			GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %[1]s;
+			ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %[1]s;
 			GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID, UUID) TO %[1]s;
 			GRANT EXECUTE ON FUNCTION dense_mem_lock_memory_space(UUID, UUID) TO %[1]s;
 		`, ledgerTestRole, ledgerTestPassword)).Error
@@ -243,7 +244,7 @@ func createLedgerProfile(t testing.TB, db *gorm.DB, rls *storagepostgres.RLS, te
 	t.Helper()
 	profileID := uuid.NewString()
 	keyPrefix := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
-	require.NoError(t, accesspostgres.NewCredentialRepository(db, rls, nil).CreateCredential(context.Background(), &domain.Credential{
+	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), db, rls, &domain.Credential{
 		ID: uuid.MustParse(profileID), TeamID: uuid.MustParse(teamID), Name: profileName,
 		KeyHash: "hash-" + profileID, KeyPrefix: keyPrefix, KeySuffix: keyPrefix[:6], Scopes: []string{"read", "write"},
 	}))

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/markhuangai/dense-mem/internal/evalharness"
@@ -14,6 +16,7 @@ import (
 
 type runtimeContainer struct {
 	Config struct {
+		Env    []string
 		Image  string
 		Labels map[string]string
 	}
@@ -37,6 +40,32 @@ func verifyRuntime(ctx context.Context, manifest evalharness.Manifest) error {
 	var labels map[string]string
 	if err != nil || json.Unmarshal(body, &labels) != nil || labels["io.dense-mem.eval.run"] != manifest.RunID {
 		return errors.New("runner network ownership cannot be verified")
+	}
+	if manifest.Phase == "retrieval" {
+		profile, _, _ := strings.Cut(manifest.Pass, "-")
+		var binding, expansion string
+		for _, v := range containers[0].Config.Env {
+			if strings.HasPrefix(v, "DENSE_MEM_EVAL_RECALL_RUN=") {
+				binding = strings.TrimPrefix(v, "DENSE_MEM_EVAL_RECALL_RUN=")
+			}
+			if strings.HasPrefix(v, "RECALL_EXPANSION_ENABLED=") {
+				expansion = strings.TrimPrefix(v, "RECALL_EXPANSION_ENABLED=")
+			}
+		}
+		if profile == "default" {
+			if binding != "" || (expansion != "" && expansion != "false") {
+				return errors.New("shipping default overridden")
+			}
+		} else if binding != manifest.RunID || expansion != strconv.FormatBool(recallcontract.EvaluationProfile(profile).Expansion()) {
+			return errors.New("retrieval pass runtime differs from manifest")
+		}
+	}
+	if strings.Contains(manifest.Pass, "-fixed-") {
+		var provider runtimeContainer
+		body, err := exec.CommandContext(ctx, "docker", "container", "inspect", "--format", "{{json .}}", prefix+"-provider").Output()
+		if err != nil || json.Unmarshal(body, &provider) != nil || !provider.State.Running || provider.Config.Labels["io.dense-mem.eval.run"] != manifest.RunID || provider.NetworkSettings.Networks[prefix+"-network"] == nil || provider.Config.Image != "node:24-bookworm-slim" {
+			return errors.New("unverified fixed-vector provider")
+		}
 	}
 	return validateRuntime(manifest, os.Getenv, containers[0], containers[1])
 }

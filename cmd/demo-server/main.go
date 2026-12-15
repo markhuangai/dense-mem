@@ -21,6 +21,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := checkHealth(); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	processCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serverapp.RunFromEnvironment(processCtx, demoRuntimeOptions()); err != nil {
@@ -67,7 +74,7 @@ func demoRuntimeOptions() serverapp.RuntimeOptions {
 		},
 		RegisterRoutes: func(runtime serverapp.RuntimeContext) error {
 			provisioner := demoservice.NewProvisioner(runtime.TeamService, runtime.CredentialService, runtime.CounterStore, quotas)
-			demo.RegisterRoutes(runtime.Echo, provisioner, os.Getenv("DEMO_PUBLIC_BASE_URL"))
+			demo.RegisterRoutes(runtime.Echo, provisioner, os.Getenv("DEMO_PUBLIC_BASE_URL"), runtime.Config.UserPortalBasePath)
 			return nil
 		},
 		BuildWorker: func(_ context.Context, runtime serverapp.RuntimeContext) (serverapp.RuntimeWorker, error) {

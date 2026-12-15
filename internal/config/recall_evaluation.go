@@ -1,0 +1,28 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"os"
+	"regexp"
+)
+
+var recallRun = regexp.MustCompile(`^[1-9][0-9]*-[a-z0-9_]+-off-([a-z]+)-(live|fixed)-[12]$`)
+
+func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.EvaluationProfile, error) {
+	if runID == "" {
+		return "", nil
+	}
+	var job struct {
+		RunID   string                           `json:"run_id"`
+		Profile recallcontract.EvaluationProfile `json:"profile"`
+	}
+	match := recallRun.FindStringSubmatch(runID)
+	data, err := os.ReadFile(path)
+	if err != nil || len(match) != 3 || len(data) > 1024 || jsonstrict.Decode(bytes.NewReader(data), &job, 1024) != nil || job.RunID != runID || string(job.Profile) != match[1] || !job.Profile.Valid() || expansion != job.Profile.Expansion() {
+		return "", errors.New("invalid CI Recall profile or job binding")
+	}
+	return job.Profile, nil
+}

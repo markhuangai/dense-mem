@@ -76,7 +76,7 @@ func (r *Store) readOrganization(ctx context.Context, tx *gorm.DB, input RecallE
 	if r.organizationReader == nil {
 		return topiccontract.RecallOrganization{Degradation: "ontology_unavailable"}, nil
 	}
-	result, err := r.organizationReader()(ctx, tx, input.TeamID, topiccontract.RecallReadInput{SpaceID: input.SpaceID, Query: input.Query, EvidenceIDs: ids, CandidateEvidenceIDs: candidates, Limit: limit})
+	result, err := r.organizationReader()(ctx, tx, input.TeamID, topiccontract.RecallReadInput{MetadataFilter: input.MetadataFilter, SpaceID: input.SpaceID, Query: input.Query, EvidenceIDs: ids, CandidateEvidenceIDs: candidates, Limit: limit})
 	if err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()

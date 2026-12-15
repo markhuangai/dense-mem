@@ -136,7 +136,7 @@ stay within your infrastructure. External memory automation uses `/mcp`.
 
 The documentation site holds interactive walkthroughs and detailed reference.
 Directory READMEs cover the files they accompany. For documented behavior
-changes, link a companion `gh-pages` PR or explain why the site needs no update.
+changes, link a companion `docs-source` PR or explain why the site needs no update.
 
 Dense-Mem is part of the research preprint
 [Governed Enterprise AI Memory Beyond RAG: From Vector Retrieval to Permissioned

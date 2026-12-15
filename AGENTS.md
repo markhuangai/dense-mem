@@ -16,8 +16,8 @@
 - Keep both root README languages concise, with a working quickstart and a
   prominent documentation site link. Put file-specific instructions in
   directory README files.
-- The `gh-pages` branch owns the documentation site. Feature PRs target
-  `main`. Link a companion PR targeting `gh-pages` for documented behavior
+- The `docs-source` branch owns the documentation site. Feature PRs target
+  `main`. Link a companion PR targeting `docs-source` for documented behavior
   changes, or explain why the site needs no update. Update affected directory
   guides with the feature. Keep one canonical explanation per subject, stable
   links, and a clear distinction between source and deployment availability.
@@ -29,18 +29,20 @@
 
 ## Architecture Decision Records
 
-- Accepted repository architecture decisions live in `adr/`. Before non-trivial
-  design, implementation, or review, enumerate `adr/*.md` and read every
-  accepted record relevant to the affected behavior.
-- [ADR 0019](adr/0019-code-ownership-and-design-review.md) governs code
-  ownership, KISS, dependency reuse, and design review.
+- Before non-trivial design, implementation or review, start with the
+  [decision index](adr/README.md) and read each relevant living record.
+  Judge changes against the accepted decisions at the merge base. The
+  numbered records linked from the index provide historical context.
+- [Coding principles](adr/coding-principles.md) govern ownership, simplicity,
+  dependency reuse and design review.
 - Accepted ADRs describe the governing target. A transitional implementation
   may differ only when the ADR states its bounded rationale and removal
   condition; do not widen that exception or treat the transition as the
   completed architecture.
-- A new or edited ADR in the current change cannot authorize accompanying code
-  by itself. Explicit maintainer direction governs a new decision, and a later
-  ADR must identify any accepted record that it supersedes.
+- A new or edited ADR cannot authorize code in the same change by itself.
+  Obtain explicit maintainer direction for a decision change. Update the
+  owning section and its rationale in place, identify the accepted clauses
+  being replaced in the PR and keep the index current.
 
 ## Current Stack
 
@@ -182,8 +184,12 @@
 - Evaluation campaigns and benchmarks execute only on
   GitHub-hosted runners. Missing runner capability blocks execution; no local
   fallback is supported. Selective synthetic code/unit checks remain local.
-  Build public dataset seed images locally with Docker through the documented
-  seed builder using a validated production image and dedicated credentials.
+  Import public datasets locally with Docker through the documented seed
+  builder using a validated production image and dedicated credentials.
+  The trusted hosted seed refresh may migrate and verify existing seeds after
+  stable promotion and release creation. Only its queued publisher updates
+  dataset latest tags, including requests from the local builder. Bootstrap
+  stays local.
 - Generated evaluation seeds, suites, downloaded datasets, imports, runtime
   databases, run outputs, and comparison artifacts stay in ignored local paths.
   Commit generators, source locks, provenance, validation, scoring, and required
@@ -236,8 +242,9 @@
   any fix push, repeat review and full validation for the new head.
 - After merging the controller changes, enable `REVIEW_GATED_CI=true`, verify
   owner, other-author, and external-fork canaries, then activate a separate
-  `PR validation` ruleset on `main` with no bypass actors and up-to-date
-  branches required. Require the four full-phase results above: GitHub Actions
+  `PR validation` ruleset on `main` with up-to-date branches required.
+  Preserve the configured administrator bypass. Automatic prereleases require
+  successful combined-main CI, CodeQL and full production-image validation. Require the four full-phase results above: GitHub Actions
   supplies all except `CodeQL`, whose source is GitHub Advanced Security.
   Existing human approval and release requirements still apply.
 

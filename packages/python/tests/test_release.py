@@ -1,7 +1,9 @@
 import hashlib
 import importlib.util
+import json
 import os
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -238,3 +240,80 @@ def test_registry_reads_observe_completed_uploads_and_preserve_required_http_fai
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_proposed_candidate_binds_merged_source_before_tag_exists(repository, monkeypatch):
+    package, git, commit = repository
+    source = commit()
+    registry(monkeypatch, {})
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_run")
+    monkeypatch.setenv("GITHUB_WORKFLOW", "Release prerelease")
+    receipt = release.prepare_release("v2.9.5-rc.3", "refs/heads/main", source, candidate=True)
+    assert receipt["source_sha"] == source
+    assert receipt["version"] == "2.9.5rc3"
+    assert receipt["should_publish"] is True
+    for name, invalid in [
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_WORKFLOW", "attacker")
+    ]:
+        with monkeypatch.context() as scoped:
+            scoped.setenv(name, invalid)
+            with pytest.raises(ValueError, match="trusted automatic"):
+                release.prepare_release("v2.9.5-rc.3", "refs/heads/main", source, candidate=True)
+    with pytest.raises(ValueError, match="trusted automatic"):
+        release.prepare_release("v2.9.5", "refs/heads/main", source, candidate=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        release.prepare_release("v2.9.5-rc.3", "refs/heads/main", source)
+
+
+def test_verify_tag_requires_the_matching_real_merged_source(repository, monkeypatch, tmp_path):
+    package, git, commit = repository
+    source = commit()
+    receipt = tmp_path / "source.json"
+    receipt.write_text(json.dumps({"tag": "v2.9.5-rc.3", "source_sha": source}))
+    monkeypatch.setattr("sys.argv", ["release.py", "verify-tag", "--receipt", str(receipt)])
+    with pytest.raises(subprocess.CalledProcessError):
+        release.main()
+    git("tag", "v2.9.5-rc.3")
+    release.main()
+    (package / "change.py").write_text("changed = True\n")
+    other = commit()
+    git("tag", "-d", "v2.9.5-rc.3")
+    git("tag", "v2.9.5-rc.3", other)
+    with pytest.raises(ValueError, match="does not match"):
+        release.main()
+
+
+def test_checkout_selects_earlier_merged_source_and_rejects_unmerged_receipt(
+    repository, monkeypatch, tmp_path
+):
+    package, git, commit = repository
+    source = commit()
+    git("tag", "v2.6.6")
+    Path("README.md").write_text("main advanced\n")
+    latest = commit()
+    git("switch", "--quiet", "-c", "unmerged")
+    (package / "client.py").write_text("unmerged\n")
+    unmerged = commit()
+    git("update-ref", "refs/remotes/origin/main", latest)
+    git("switch", "--quiet", "--detach", latest)
+    receipt_path = tmp_path / "source.json"
+
+    def invoke(command, selected):
+        receipt_path.write_text(json.dumps({"source_sha": selected, "version": "2.6.6"}))
+        monkeypatch.setattr(
+            sys, "argv", ["policy.py", command, "--receipt", str(receipt_path)]
+        )
+        release.main()
+
+    invoke("checkout", source)
+    assert git("rev-parse", "HEAD") == source
+    for invalid in (unmerged, "HEAD", "0" * 40):
+        with pytest.raises(ValueError, match="merged main"):
+            invoke("checkout", invalid)
+        assert git("rev-parse", "HEAD") == source
+    with pytest.raises(ValueError, match="checkout must match"):
+        invoke("stamp", latest)
+    invoke("stamp", source)
+    metadata = release.tomllib.loads((package / "pyproject.toml").read_text())
+    assert metadata["project"]["version"] == "2.6.6"
+    assert metadata["project"]["urls"]["Source"] == release.SOURCE_URL + source

@@ -109,7 +109,7 @@ func TestEvidenceOnlyPostgresMigrationRollbackLogs(t *testing.T) {
 			team := &domain.Team{Name: "migration-rollback-" + mode}
 			require.NoError(t, access.NewTeamRepository(db, rls).Create(ctx, team))
 			owner := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "migration owner", KeyHash: "synthetic", KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}
-			require.NoError(t, access.NewCredentialRepository(db, rls, nil).CreateCredential(ctx, owner))
+			require.NoError(t, testfixture.CreateLegacyCredential(ctx, db, rls, owner))
 			var space string
 			var generation int64
 			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {

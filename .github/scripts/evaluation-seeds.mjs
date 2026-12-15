@@ -35,11 +35,11 @@ export function seedBuildRequest(registry, dataset, workers) {
   return { dataset: dataset === "all" ? allowed : [dataset], workers: resolveImportWorkers(String(workers)) };
 }
 
-export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision) {
+export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
   if ((pullNumber !== undefined && (!Number.isSafeInteger(pullNumber) || pullNumber < 1)) || !/^[0-9a-f]{40}$/.test(checkoutRevision)) throw new Error("Seed source requires an exact checkout revision and a valid PR number when supplied");
   const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
-  const { data: actor } = await github.request("GET /user");
+  const actor = dispatchActor ? { login: dispatchActor } : (await github.request("GET /user")).data;
   if ((await get(`collaborators/${encodeURIComponent(actor.login)}/permission`)).permission !== "admin") throw new Error("Seed building requires a repository admin");
   const main = (await get("branches/main")).commit.sha;
   const released = pullNumber === undefined;
@@ -75,7 +75,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   const published = await get(`actions/runs/${receipt.status.runId}/attempts/${receipt.status.runAttempt}`);
   if (run.head_sha !== sourceRevision || published.head_sha !== sourceRevision || published.id !== run.id || published.run_attempt !== Number(receipt.status.runAttempt) || run.run_attempt < published.run_attempt || run.event !== "pull_request_target" || run.path !== ".github/workflows/pr-test-image.yml") throw new Error("Seed building requires a valid trusted publisher workflow receipt");
   const jobs = await seedGitHubPages(github, `${base}/actions/runs/${run.id}/attempts/${published.run_attempt}/jobs`, "jobs");
-  if (!jobs.some((job) => job.name === "Publish trusted preview" && job.conclusion === "success")) throw new Error("Seed building requires successful trusted preview publication");
+  if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) throw new Error("Seed building requires successful trusted preview publication");
   const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
   if (!released && (preview.trusted_revision !== main || pull.base.sha !== main)) throw new Error("Seed PR image must be validated against current main");
@@ -86,7 +86,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   const image = released
     ? `${imagePolicy.productionImageName(repository)}:${baseRelease}`
     : `${validatedPreview.repository}@${preview.image.split("@")[1]}`;
-  return { image, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
+  return { image, dispatcher: actor.login, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
 }
 
 export async function requireSeedBuildValidation(github, validation) {
@@ -101,6 +101,12 @@ export function seedReference(dataset, selected = "latest") {
 export function seedBuildVersion(baseRelease, now = new Date()) {
   if (!release.test(baseRelease) || !Number.isFinite(now.getTime())) throw new Error("Invalid main release or seed creation date");
   return now.toISOString().replace(/[-:.]/g, "") + "-" + baseRelease;
+}
+
+export function requireLocalVersion(version, release) {
+  if (version === seedBuildVersion(release.tag_name, new Date(release.published_at))) {
+    throw new Error("Seed build version reserved for stable release");
+  }
 }
 
 export function seedMetadata(metadata, dataset, registryHash, corpusRows, { bootable = false } = {}) {
@@ -232,10 +238,10 @@ export function restoreSeed(docker, postgres, directory) {
   } catch (error) { preservePostgresFailure(directory, phase, error); throw error; }
 }
 
-export function dumpSeed(docker, postgres, directory) {
+export function dumpSeed(docker, postgres, directory, { peer = false } = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(path.join(directory, "database.dump"), "wx", 0o600);
-  try { docker(["exec", postgres, "pg_dump", "--username=densemem", "--dbname=densemem", "--format=custom", "--no-owner", "--no-privileges", ...excludedSeedData.map((table) => `--exclude-table-data-and-children=public.${table}`)], { stdio: ["ignore", fd, "pipe"], timeout: 20 * 60_000 }); }
+  try { docker(["exec", ...(peer ? ["--user", "postgres"] : []), postgres, "pg_dump", "--username=densemem", "--dbname=densemem", "--format=custom", "--no-owner", "--no-privileges", ...excludedSeedData.map((table) => `--exclude-table-data-and-children=public.${table}`)], { stdio: ["ignore", fd, "pipe"], timeout: 20 * 60_000 }); }
   catch (error) { preservePostgresFailure(directory, "dump", error); throw error; }
   finally { fs.closeSync(fd); }
 }
@@ -268,7 +274,7 @@ export async function verifySeedCredentialExclusions(docker, postgres, directory
       return [value, base64, base64.replace(/=+$/, ""), base64url, base64url + "=".repeat((4 - base64url.length % 4) % 4), Buffer.from(value).toString("hex"), JSON.stringify(value).slice(1, -1), encodeURIComponent(value)];
     }))].map((value) => Buffer.from(value));
     const overlap = Math.max(1, ...patterns.map((pattern) => pattern.length));
-    for (const file of [sqlFile, path.join(directory, "seed.json"), ...(fs.existsSync(path.join(directory, "mapping.json")) ? [path.join(directory, "mapping.json")] : [])]) {
+    for (const file of [sqlFile, path.join(directory, "seed.json"), ...(fs.existsSync(path.join(directory, "NOTICE.md")) ? [path.join(directory, "NOTICE.md")] : []), ...(fs.existsSync(path.join(directory, "mapping.json")) ? [path.join(directory, "mapping.json")] : [])]) {
       let tail = Buffer.alloc(0);
       for await (const chunk of fs.createReadStream(file)) {
         const bytes = Buffer.concat([tail, chunk]);
@@ -279,7 +285,7 @@ export async function verifySeedCredentialExclusions(docker, postgres, directory
   } finally { fs.unlinkSync(sqlFile); }
 }
 
-export async function buildBootableSeed(docker, postgres, directory, secrets) {
+export async function buildBootableSeed(docker, postgres, directory, secrets, labels = {}) {
   const { dataset, registry_sha256: registryHash, corpus_rows: corpusRows } = read(path.join(directory, "seed.json"));
   if (dataset === "bootstrap") throw new Error("Bootstrap seeds use a logical archive");
   const seed = await verifySeedFiles(directory, dataset, registryHash, corpusRows);
@@ -295,7 +301,7 @@ export async function buildBootableSeed(docker, postgres, directory, secrets) {
       fs.copyFileSync(fileURLToPath(new URL(`../../tests/eval/scripts/${file}`, import.meta.url)), path.join(context, file));
     }
     save(path.join(context, "seed.json"), { ...seed, version: bootableSeedVersion });
-    const image = docker(["build", "--quiet", "--network=none", "--platform=linux/amd64", "--file", path.join(context, "seed-postgres.Dockerfile"), context], { timeout: 20 * 60_000 });
+    const image = docker(["build", "--quiet", ...Object.entries(labels).flatMap(([key, value]) => ["--label", key + "=" + value]), "--network=none", "--platform=linux/amd64", "--file", path.join(context, "seed-postgres.Dockerfile"), context], { timeout: 20 * 60_000 });
     if (!localImageID.test(image)) throw new Error("Bootable seed build did not return an immutable Docker image ID");
     return image;
   } catch (error) {
@@ -339,7 +345,7 @@ export function lockLocalSeedFile(filename, busyMessage) {
 
 const packagePath = "/users/markhuangai/packages/container/dense-mem-eval-postgres";
 
-async function currentSeedGeneration(github, dataset, pinned) {
+export async function currentSeedVersion(github, dataset, pinned) {
   const hash = pinned.split("@")[1];
   const versions = await seedGitHubPages(github, packagePath + "/versions");
   const matching = versions.filter(item => item.name === hash);
@@ -347,7 +353,7 @@ async function currentSeedGeneration(github, dataset, pinned) {
   const prefix = dataset + "-";
   const candidates = matching[0].metadata?.container?.tags
     ?.filter(tag => tag.startsWith(prefix) && version.test(tag.slice(prefix.length))) ?? [];
-  return candidates.length === 1 ? candidates[0].slice(prefix.length).split("-")[0] : null;
+  return candidates.length === 1 ? candidates[0].slice(prefix.length) : null;
 }
 
 function publicationConflict(reason, alias, candidate, observed, buildID) {
@@ -357,7 +363,7 @@ function publicationConflict(reason, alias, candidate, observed, buildID) {
 }
 
 export async function publishSeed(docker, directory, dataset, selected, env, beforePublication, resume, {
-  github,
+  github, promote,
   publisherDirectory = path.join(userInfo().homedir, ".local", "state", "dense-mem", "seed-publisher"),
 } = {}) {
   const metadata = read(path.join(directory, "seed.json"));
@@ -380,13 +386,13 @@ export async function publishSeed(docker, directory, dataset, selected, env, bef
     throw conflict(error.message);
   }
   try {
-    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, tagged, alias, conflict);
+    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict);
   } finally {
     unlock();
   }
 }
 
-async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, tagged, alias, conflict) {
+async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict) {
   const bootable = dataset !== "bootstrap";
   if (bootable && !localImageID.test(resume?.bootableImage || "")) throw new Error("Seed publication requires a verified bootable image");
   const files = ["database.dump", "seed.json", "NOTICE.md"];
@@ -423,22 +429,27 @@ async function publishLockedSeed(docker, directory, dataset, selected, env, befo
   }
   if (bootable && loadSeedImage(docker, pinned, { bootable }) !== resume.bootableImage) throw new Error("Dated seed image differs from the verified local image");
   const latest = await resolveSeedImage(alias, env);
-  if (latest === pinned) return pinned;
-  if (latest !== (resume?.previousLatest ?? null) || (!bootable && latest)) {
+  if (!bootable && latest === pinned) return pinned;
+  if (latest !== pinned && (latest !== (resume?.previousLatest ?? null) || (!bootable && latest))) {
     throw conflict("Seed latest alias changed after the local export was verified", latest);
   }
-  if (latest) {
+  if (latest && latest !== pinned) {
     let generation;
-    try { generation = await currentSeedGeneration(github, dataset, latest); }
+    try { generation = (await currentSeedVersion(github, dataset, latest))?.split("-")[0]; }
     catch {
       throw conflict("Seed latest alias generation could not be verified", latest);
     }
     if (!generation) throw conflict("Seed latest alias has an ambiguous dated generation", latest);
     if (generation >= selected.split("-")[0]) throw conflict("Seed latest alias already has a newer or equal generation", latest);
   }
-  docker(["tag", aliasSource, alias]);
+  if (!bootable) docker(["tag", aliasSource, alias]);
   await beforePublication();
-  docker(["push", "--quiet", alias], { timeout: 20 * 60_000 });
+  if (bootable) {
+    if (!promote) throw new Error("Seed publication requires a queued publisher");
+    await promote({ dataset, version: selected, previous: resume.previousLatest, image: pinned, config: resume.bootableImage });
+  } else {
+    docker(["push", "--quiet", alias], { timeout: 20 * 60_000 });
+  }
   const published = await resolveSeedImage(alias, env);
   if (published !== pinned) throw conflict("Seed latest alias differs from the verified dated image", published);
   return pinned;

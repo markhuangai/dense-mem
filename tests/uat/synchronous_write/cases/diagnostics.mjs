@@ -230,6 +230,7 @@ export async function run({ rpc, rawRPC = rpc, expect, runStep }) {
 
   for (const label of ["completed", "repair", "repair-exhausted", "assessment-invalid", "provider-429", "timeout"]) {
     const detail = await controlJSON(controlURL, token, `/control/api/teams/${teamID}/remember-attempts/${diagnosticAttemptIDs[label]}`);
+    expect(!JSON.stringify(detail).includes("fixture-provider-429-"), "provider response IDs must stay out of durable attempt diagnostics");
     const measured = detail.data?.events?.find((event) => event.metadata?.assessor_diagnostics)?.metadata.assessor_diagnostics;
     expect(measured && Number.isInteger(measured.preparation_ms) && measured.preparation_ms >= 0, `${label} must retain assessment preparation timing`);
     expect(Number.isInteger(measured.elapsed_ms) && measured.elapsed_ms >= measured.preparation_ms, `${label} must retain inclusive assessment duration`);
@@ -317,6 +318,38 @@ export async function run({ rpc, rawRPC = rpc, expect, runStep }) {
     traceEnabled ? "the TRACE default must retain TRACE events with telemetry disabled" : "DEBUG runtime must filter TRACE");
   const requestBodies = records.filter((row) => row.msg === "ai_exchange_payload" && row.direction === "request");
   expect(requestBodies.length > 0 && requestBodies.every((row) => row.level === "DEBUG"), "DEBUG must capture actual provider requests");
+  expect(requestBodies.every((row) => !Object.hasOwn(row, "provider_request_id")), "request payload logs must omit provider response IDs");
+  const rateLimitedRequests = new Map();
+  for (const row of requestBodies) {
+    const chunks = rateLimitedRequests.get(row.exchange_id) || [];
+    chunks.push(row);
+    rateLimitedRequests.set(row.exchange_id, chunks);
+  }
+  const rateLimitedExchanges = [...rateLimitedRequests.values()].filter((chunks) => {
+    chunks.sort((a, b) => a.payload_chunk.index - b.payload_chunk.index);
+    const body = reconstructDiagnosticBody(chunks);
+    return body.response_format?.json_schema?.name === "dense_mem_evidence_assessment_response" &&
+      JSON.stringify(body).includes("[fixture:diagnostics-provider-429]");
+  });
+  expect(rateLimitedExchanges.length > 0, "429 proof must identify the actual fixture requests");
+  const providerHealth = await fetch("http://synchronous-write-provider:8787/health", { signal: AbortSignal.timeout(5_000) });
+  expect(providerHealth.ok, "provider request ID proof must read the fixture's actual response identities");
+  const emittedProviderIDs = new Set((await providerHealth.json()).chat_requests
+    .filter((request) => request.fault === "status-429").map((request) => request.provider_request_id));
+  const providerRequestIDs = new Set();
+  for (const chunks of rateLimitedExchanges) {
+    const request = chunks[0];
+    const responses = records.filter((row) => row.msg === "ai_exchange_payload" && row.direction === "response" && row.exchange_id === request.exchange_id);
+    expect(responses.length > 0, "429 fixture request must have a matching response capture");
+    for (const response of responses) {
+      expect(response.invocation_id === request.invocation_id && response.status_code === 429, "provider ID must belong to the same failed invocation and exchange");
+      expect(/^fixture-provider-429-[0-9a-f-]{36}$/.test(response.provider_request_id), "429 response must retain its synthetic provider request ID");
+      expect(emittedProviderIDs.has(response.provider_request_id), "server response ID must equal an ID emitted on the actual fixture response");
+      providerRequestIDs.add(response.provider_request_id);
+    }
+  }
+  expect(providerRequestIDs.size === rateLimitedExchanges.length, "each failed HTTP exchange must retain its own provider request ID");
+  expect(!JSON.stringify(attempts).includes("fixture-provider-429-"), "provider request IDs must stay out of public MCP results");
   const serialized = requestBodies.map((row) => row.payload_chunk?.body || "").join("");
   expect(serialized.includes("admitted token") && serialized.includes("admitted password") && serialized.includes("admitted secret"), "admitted user fields must survive credential protection");
   for (const row of records.filter((row) => row.msg === "ai_exchange_payload")) expect(Buffer.byteLength(row.payload_chunk.body) <= 2048, "provider chunks must retain the 2048-byte bound");

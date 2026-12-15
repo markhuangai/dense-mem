@@ -4,6 +4,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 node --test \
   tests/uat/coverage_policy.test.mjs \
+  tests/uat/ci_resource_report.test.mjs \
+  tests/uat/prerelease_history.test.mjs \
   tests/uat/decision_providers/deployment.test.mjs \
   tests/uat/development_e2e.test.mjs \
   tests/uat/e2e_host_controller.test.mjs \
@@ -15,6 +17,7 @@ node --test \
   tests/uat/fork_e2e_workspace.test.mjs \
   tests/uat/github_cleanup_api.test.mjs \
   tests/uat/go_vulnerability_scan_policy.test.mjs \
+  tests/uat/mcp_heartbeat.test.mjs \
   tests/uat/image_release_policy.test.mjs \
   tests/uat/npm_vulnerability_scan_policy.test.mjs \
   tests/uat/oci_registry_client.test.mjs \

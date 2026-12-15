@@ -86,7 +86,7 @@ export function PortalShell({ theme, title, icon, topbarActions, navLabel, navIt
   const brand = <Brand title={title} icon={icon} />;
   const commands = [...navItems.filter((item) => !item.disabled).map((item) => ({ id: item.id, label: item.label, group: item.group, onSelect: item.onClick })), ...commandItems];
   return <TooltipProvider delayDuration={250}><main className="app-shell" data-theme={theme} data-sidebar-collapsed={collapsed}>
-    <a className="skip-link" href="#portal-content">Skip to content</a>
+    <a className="skip-link" href={`${window.location.pathname}${window.location.search}#portal-content`}>Skip to content</a>
     <aside className="primary-rail" aria-label={navLabel}>
       <div className="rail-brand">{brand}</div>
       {workspacePicker && <div className="sidebar-workspace">{workspacePicker}</div>}

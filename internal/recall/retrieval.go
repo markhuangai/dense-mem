@@ -2,8 +2,11 @@ package recall
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -60,6 +63,13 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 	if err != nil {
 		return nil, err
 	}
+	if prepared := input.PreparedContract; prepared != nil && (contract == nil || *contract != *prepared) {
+		if contract == nil || !sameRecallEmbeddingContract(prepared, contract) {
+			return nil, knowledge.ErrSearchContractMismatch
+		}
+		input.PreparedText = nil
+		input.PreparedContract = nil
+	}
 	organizedShared := input.OrganizationEnabled && (input.SpaceKind == "" || input.SpaceKind == string(domain.MemorySpaceTeamShared))
 	candidateLimit := recallOverfetchLimit(input.Limit)
 	if input.ExpansionEnabled {
@@ -87,9 +97,19 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 	return result, err
 }
 
+func sameRecallEmbeddingContract(a, b *searchcontract.ActiveSearchContract) bool {
+	return a.EmbeddingContractID == b.EmbeddingContractID &&
+		a.EmbeddingProvider == b.EmbeddingProvider && a.EmbeddingModel == b.EmbeddingModel &&
+		a.EmbeddingDimensions == b.EmbeddingDimensions && a.DistanceMetric == b.DistanceMetric &&
+		a.VectorNormalization == b.VectorNormalization && a.DocumentFormatVersion == b.DocumentFormatVersion &&
+		a.QueryFormatVersion == b.QueryFormatVersion
+}
+
 func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, candidateLimit int) (*recallcontract.RecallEvidenceResult, error) {
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_search"})
+	candidateTiming := observability.StartMCPStage(ctx, "candidate_fetch")
 	batch, err := r.repository.ReadEvidenceCandidates(ctx, input, contract, candidateLimit)
+	candidateTiming.Finish(err)
 	if err != nil {
 		return nil, fmt.Errorf("recall: search evidence: %w", err)
 	}
@@ -105,6 +125,7 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	fusion.Finish(nil, len(candidates))
 	if len(candidates) == 0 {
+		r.logRanking(ctx, input, batch, nil, nil, 0)
 		return &recallcontract.RecallEvidenceResult{
 			TeamID: input.TeamID, SearchState: batch.SearchState, Degradations: organizationDegradation("evidence", batch.OrganizationDegradation), Results: []recallcontract.RecallEvidenceHit{},
 		}, nil
@@ -130,7 +151,9 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	if len(bridges) > 0 {
 		candidates = reserveBridgeResults(candidates, bridges, hydrated, input.KnownEvidenceIDs)
 	}
+	candidates, promoted := localOrder(candidates, batch, hydrated, input)
 	results, conflictSources, organizationCode := selectRecallEvidence(candidates, hydrated, input)
+	r.logRanking(ctx, input, batch, candidates, results, promoted)
 	searchState := batch.SearchState
 	for _, hit := range results {
 		searchState = domain.CombineSearchProjectionStates(searchState, hit.SearchState)
@@ -281,5 +304,27 @@ func validateRecallEvidenceInput(input recallcontract.RecallEvidenceInput) error
 			return errors.New("known_evidence_ids must contain UUIDs")
 		}
 	}
-	return validateRecallRequest(RecallRequest{Query: input.Query, TopicIDs: input.TopicIDs})
+	return validateRecallRequest(RecallRequest{Query: input.Query, TopicIDs: input.TopicIDs, MetadataFilter: input.MetadataFilter})
+}
+
+func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallEvidenceInput, batch *recallcontract.RecallCandidateBatch, candidates []recallCandidate, results []recallcontract.RecallEvidenceHit, promoted int) {
+	root, ok := r.logger.(interface{ ContextSlog() *slog.Logger })
+	if !ok {
+		return
+	}
+	logger := root.ContextSlog()
+	if logger == nil || !logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	selected := make([]string, len(results))
+	for i, h := range results {
+		selected[i] = h.EvidenceID
+	}
+	logger.DebugContext(ctx, "recall_ranking", "strict", batch.StrictTextCount, "text", len(batch.TextHits), "vector", len(batch.VectorHits), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results))
+	body, err := json.Marshal(map[string]any{"query": input.Query, "plan": input.TextPlan, "text": batch.TextHits, "vector": batch.VectorHits, "order": recallCandidateIDs(candidates), "selected": selected, "known": input.KnownEvidenceIDs})
+	if err != nil {
+		logger.WarnContext(ctx, "diagnostic_body_unavailable", "reason_code", "diagnostic_encoding_failed")
+		return
+	}
+	observability.LogDiagnosticBody(ctx, logger, r.protector, "recall_ranked_candidates", body, modelprovider.MaxProviderDiagnosticBodyBytes, slog.String("team_id", input.TeamID), slog.String("space_id", input.SpaceID), slog.String("diagnostic_capture_id", uuid.NewString()))
 }

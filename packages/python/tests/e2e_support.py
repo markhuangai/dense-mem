@@ -25,13 +25,13 @@ def control(path, body=None, method=None):
     return response.json()["data"]
 
 
-def credential(team, scopes=None):
+def credential(team, scopes=None, rate_limit=1000):
     result = control(
         f"/teams/{team}/credentials",
         {
             "name": "python-client-" + str(uuid4()),
             "scopes": scopes or ["read", "write"],
-            "rate_limit": 1000,
+            "rate_limit": rate_limit,
         },
     )
     SECRETS.append(result["api_key"])

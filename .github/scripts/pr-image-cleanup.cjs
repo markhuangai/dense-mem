@@ -29,7 +29,8 @@ const DEFAULT_PREVIEW_QUIESCE_POLL_MILLISECONDS = 60_000;
 const DEFAULT_PREVIEW_QUIESCE_MAX_POLL_MILLISECONDS = 300_000;
 const DEFAULT_PREVIEW_QUIESCE_MAX_WAIT_MILLISECONDS = 90 * 60 * 1_000;
 const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
-const PREVIEW_PUBLICATION_JOB_NAMES = Object.freeze(["Build untrusted preview", "Publish trusted preview"]);
+const previewPolicy = require("./image-release-policy.cjs");
+const PREVIEW_PUBLICATION_JOB_NAMES = Object.freeze(["Build untrusted preview", "Publish trusted preview"].flatMap(previewPolicy.previewJobNames));
 
 function createLogger(sink = (line) => console.error(line)) {
   return (level, event, fields = {}) => {
@@ -68,13 +69,7 @@ function normalizeVersion(version) {
   };
 }
 
-function releaseTargetSha(run, repository = run?.repository?.full_name) {
-  if (!repository || run?.path !== RELEASE_WORKFLOW || run.event !== "workflow_run" ||
-      run.head_branch !== "main" || run.repository?.full_name !== repository ||
-      run.head_repository?.full_name !== repository) return null;
-  const match = /^Release prerelease: ([0-9a-f]{40})$/.exec(run.display_title || "");
-  return match && match[0] === run.display_title ? match[1] : null;
-}
+const { releaseTargetSha } = require("./prerelease-history.cjs");
 
 function previewRunForPull(run, pullNumber) {
   const title = run?.display_title || run?.displayTitle;
@@ -91,9 +86,12 @@ async function previewPublicationIsActive(api, run) {
   if (jobs.some((job) => PREVIEW_PUBLICATION_JOB_NAMES.includes(job.name) && isActivePreviewStatus(job.status))) {
     return true;
   }
-  const publish = jobs.find((job) => job.name === "Publish trusted preview");
+  const publishers = jobs.filter(job => previewPolicy.previewJobNames("Publish trusted preview").includes(job.name));
+  const builders = jobs.filter(job => previewPolicy.previewJobNames("Build untrusted preview").includes(job.name));
+  if (publishers.length > 1 || builders.length > 1) return true;
+  const publish = publishers[0];
   if (publish?.status === "completed") return false;
-  const build = jobs.find((job) => job.name === "Build untrusted preview");
+  const build = builders[0];
   if (build?.status === "completed" && build.conclusion !== "success") return false;
   return true;
 }
@@ -105,6 +103,11 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
   const classifier = (jobs || []).find((job) => job.name === "Classify release changes");
   if (!classifier || classifier.conclusion !== "success") {
     return { eligible: false, reason: "the release classifier did not complete successfully" };
+  }
+  if ((jobs || []).some(job => job.name.startsWith("Publish complete prerelease ") && job.conclusion === "success")) {
+    if ((jobs || []).some(job => job.name === "No prerelease required" && job.conclusion === "success")) return { eligible: false, reason: "contradictory release decisions" };
+    const { publicationTag } = require("./prerelease-history.cjs");
+    return { eligible: Boolean(publicationTag(jobs)), reason: "verified complete prerelease publication" };
   }
   const publicationNames = new Set([
     "Publish prerelease image / Build and push prerelease image",
@@ -199,7 +202,7 @@ async function checkReleasedImage({
           const childManifest = await releaseRegistry.manifest(`${releaseRegistry.image}@${child.digest}`);
           if (isAttestationOrEmpty(childManifest, child)) return { ignored: true };
           const labels = await releaseRegistry.labels(`${releaseRegistry.image}@${child.digest}`, undefined, { descriptor: child });
-          return { ignored: false, revision: labels?.["org.opencontainers.image.revision"] || null };
+          return { ignored: false, revision: labels?.["org.opencontainers.image.revision"] || null, candidate: Boolean(labels?.["io.dense-mem.release.run-id"]) };
         } catch (error) {
           if (error.status === 404) {
             missing = true;
@@ -210,7 +213,7 @@ async function checkReleasedImage({
       });
       if (missing) continue;
       const platformResults = childResults.filter((entry) => entry && !entry.ignored);
-      if (platformResults.length > 0 && platformResults.every((entry) => entry.revision === mergeCommitSha)) {
+      if (platformResults.length > 0 && platformResults.every((entry) => entry.revision === mergeCommitSha && !entry.candidate)) {
         return { releasedImage: true, releasedImageTag: candidate.name };
       }
       continue;
@@ -222,7 +225,7 @@ async function checkReleasedImage({
       if (error.status === 404) continue;
       throw error;
     }
-    if (labels?.["org.opencontainers.image.revision"] === mergeCommitSha) {
+    if (labels?.["org.opencontainers.image.revision"] === mergeCommitSha && !labels?.["io.dense-mem.release.run-id"]) {
       return { releasedImage: true, releasedImageTag: candidate.name };
     }
   }
@@ -731,7 +734,8 @@ async function releaseReceipt(api, run) {
   if (!Number.isSafeInteger(run.id) || run.id < 1 || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
     throw new Error("prerelease receipt is missing a valid run or attempt");
   }
-  return { run, jobs: await api.jobs(run.id, run.run_attempt) };
+  const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
+  return { run, jobs: await jobsAcrossAttempts(attempt => api.jobs(run.id, attempt), run.run_attempt) };
 }
 
 async function pullForNumber(api, number) {

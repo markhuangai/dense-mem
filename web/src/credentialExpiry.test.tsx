@@ -90,8 +90,8 @@ for (const portal of ["Control", "Knowledge"] as const) {
       await waitFor(() => {
         expect(expiry).toHaveValue("");
         expect(submit).toBeEnabled();
+        expect(unloadPrevented()).toBe(false);
       });
-      expect(unloadPrevented()).toBe(false);
       fireEvent.click(submit);
       await waitFor(() => expect(inputs).toHaveLength(3));
       expect(inputs[2]).not.toHaveProperty("expires_at");

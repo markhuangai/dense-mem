@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { createServer as createHTTPServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -824,5 +824,77 @@ test("real OCI registry promotes a multi-arch preview across repositories with r
     } finally {
       if (temporary) await rm(temporary, { recursive: true, force: true });
     }
+  }
+});
+
+test('real candidate OCI load and publication preserve OCI and Docker runtime identity', { timeout: 180000 }, async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'dense-mem-candidate-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const layout = join(temporary, 'oci');
+  await mkdir(join(layout, 'blobs', 'sha256'), { recursive: true });
+  const blob = async object => {
+    const bytes = Buffer.from(JSON.stringify(object));
+    const id = digest(bytes);
+    await writeFile(join(layout, 'blobs', 'sha256', id.slice(7)), bytes);
+    return { mediaType: object.mediaType || 'application/vnd.oci.image.config.v1+json', digest: id, size: bytes.length };
+  };
+  const revision = 'a'.repeat(40), tag = 'v2.9.5-rc.3';
+  const manifests = [], configs = [];
+  for (const architecture of ['amd64', 'arm64']) {
+    const config = await blob({ architecture, os: 'linux', config: { Labels: {
+      'org.opencontainers.image.version': tag, 'org.opencontainers.image.revision': revision,
+      'org.opencontainers.image.variant': 'production', 'io.dense-mem.release.run-id': '999901', 'io.dense-mem.release.run-attempt': '1',
+    } }, rootfs: { type: 'layers', diff_ids: [] } });
+    configs.push(config.digest);
+    const manifest = await blob({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json', config, layers: [] });
+    manifests.push({ ...manifest, platform: { architecture, os: 'linux' } });
+  }
+  const index = await blob({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', manifests });
+  await writeFile(join(layout, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
+  await writeFile(join(layout, 'index.json'), JSON.stringify({ schemaVersion: 2, manifests: [{ ...index, annotations: { 'org.opencontainers.image.ref.name': 'production' } }] }));
+  const installer = fileURLToPath(new URL('../../.github/scripts/install-regctl.sh', import.meta.url));
+  const helper = fileURLToPath(new URL('../../.github/scripts/oci-image.sh', import.meta.url));
+  const binary = join(temporary, 'regctl');
+  const env = { ...process.env, REGCTL_BIN: binary, REGCTL_CONFIG: join(temporary, 'regctl.json'), GITHUB_ENV: join(temporary, 'env'), RUNNER_TEMP: temporary };
+  execFileSync('bash', [installer, binary, env.REGCTL_CONFIG], { env });
+  const invoke = (...args) => execFileSync('bash', [helper, ...args], { env, encoding: 'utf8' }).trim();
+  const port = await freePort();
+  const container = runDocker(['run', '--rm', '-d', '-p', `127.0.0.1:${port}:5000`, 'registry:2']);
+  t.after(() => runDocker(['rm', '-f', container]));
+  const alias = 'dense-mem-candidate-999901-1:production';
+  let candidateContainer;
+  t.after(() => {
+    if (candidateContainer) runDocker(['rm', '-f', candidateContainer]);
+    if (runDocker(['image', 'ls', '-q', alias])) runDocker(['image', 'rm', alias]);
+  });
+  {
+    for (let attempt = 0; ; attempt++) {
+      try { await request(`http://127.0.0.1:${port}/v2/`); break; }
+      catch (error) { if (attempt >= 120) throw error; await new Promise(resolve => setTimeout(resolve, 250)); }
+    }
+    execFileSync(binary, ['registry', 'set', '--tls', 'disabled', `127.0.0.1:${port}`], { env });
+    const receipt = JSON.parse(invoke('candidate-receipt', layout, tag, revision, 'production', '999901', '1'));
+    await writeFile(join(layout, 'candidate.json'), JSON.stringify(receipt));
+    assert.equal(receipt.digest, index.digest);
+    assert.deepEqual(receipt.platforms.map(value => value.config), configs);
+    assert.deepEqual(JSON.parse(invoke('load-candidate', layout, tag, revision, 'production', '999901', '1', index.digest)), receipt);
+    const imageId = runDocker(['image', 'inspect', alias, '--format', '{{.Id}}']);
+    assert.ok([configs[0], manifests[0].digest].includes(imageId));
+    candidateContainer = runDocker(['create', alias, '/not-executed']);
+    assert.equal(runDocker(['inspect', candidateContainer, '--format', '{{.Image}}']), imageId);
+    const target = `127.0.0.1:${port}/candidate:${tag}`;
+    assert.equal(invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), index.digest);
+    assert.equal(invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), index.digest);
+    const wrongManifest = JSON.parse(await readFile(join(layout, 'blobs', 'sha256', manifests[0].digest.slice(7)), 'utf8'));
+    await pushManifest(`http://127.0.0.1:${port}`, 'candidate', tag, wrongManifest);
+    assert.throws(() => invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), /existing candidate target has different bytes/);
+    assert.equal(execFileSync(binary, ['manifest', 'head', target], { env, encoding: 'utf8' }).trim(), manifests[0].digest);
+
+    for (const [field, value] of [[1, 'v2.9.5-rc.4'], [2, 'b'.repeat(40)], [3, 'demo'], [6, `sha256:${'0'.repeat(64)}`]]) {
+      const args = [layout, tag, revision, 'production', '999901', '1', index.digest];
+      args[field] = value;
+      assert.throws(() => invoke('load-candidate', ...args));
+    }
+    assert.match(await readFile(env.GITHUB_ENV, 'utf8'), new RegExp('^DENSE_MEM_CI_CANDIDATE_IMAGE_ID=' + imageId + '$', 'm'));
   }
 });

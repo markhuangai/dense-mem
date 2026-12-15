@@ -120,6 +120,12 @@ jobs:
       - name: Run MCP proxy tests
         run: npm run test:coverage --prefix packages/mcp-proxy
 
+      - name: Install browser test runtime
+        run: cd web && npx --no-install playwright install --with-deps chromium
+
+      - name: Run standalone portal browser suites
+        run: npm run playwright:mock --prefix web
+
       - name: Run browser tests, coverage, and builds
         run: |
           npm run test:coverage --prefix web
@@ -137,8 +143,8 @@ jobs:
           node --test tests/uat/pr_image_cleanup_registry.test.mjs
           node --test tests/eval/scripts/seed_publication_registry.test.mjs
 
-      - name: Run evaluation code checks
-        run: bash scripts/test-evaluation.sh
+      - name: Run evaluation policy checks
+        run: bash scripts/test-evaluation.sh --policy-only
 
   go-tests:
     name: Go tests and analysis

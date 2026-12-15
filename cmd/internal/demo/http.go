@@ -1,33 +1,45 @@
 package demo
 
 import (
+	"bytes"
 	"context"
+	"html/template"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
 	"github.com/labstack/echo/v5"
 
 	demoservice "github.com/markhuangai/dense-mem/cmd/internal/demo/service"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 )
 
 type SessionProvisioner interface {
 	Provision(context.Context, demoservice.ProvisionOptions) (*demoservice.ProvisionResponse, error)
 }
 
-func RegisterRoutes(e *echo.Echo, provisioner SessionProvisioner, configuredBaseURL string) {
+func RegisterRoutes(e *echo.Echo, provisioner SessionProvisioner, configuredBaseURL, basePath string) {
 	if strings.TrimSpace(configuredBaseURL) == "" {
 		configuredBaseURL = os.Getenv("DEMO_PUBLIC_BASE_URL")
 	}
 
 	e.GET("/", func(c *echo.Context) error {
-		return c.HTML(http.StatusOK, landingHTML)
+		var document bytes.Buffer
+		if err := landingTemplate.Execute(&document, struct{ BasePath string }{basePath}); err != nil {
+			return err
+		}
+		return c.HTMLBlob(http.StatusOK, document.Bytes())
 	})
 
 	e.POST("/ui/api/demo/session", func(c *echo.Context) error {
+		baseURL, err := mountedBaseURL(requestBaseURL(c, configuredBaseURL), basePath)
+		if err != nil {
+			return err
+		}
 		resp, err := provisioner.Provision(c.Request().Context(), demoservice.ProvisionOptions{
 			ClientIP: c.RealIP(),
-			BaseURL:  requestBaseURL(c, configuredBaseURL),
+			BaseURL:  baseURL,
 		})
 		if err != nil {
 			return err
@@ -35,6 +47,27 @@ func RegisterRoutes(e *echo.Echo, provisioner SessionProvisioner, configuredBase
 		return c.JSON(http.StatusCreated, resp)
 	})
 }
+
+func mountedBaseURL(baseURL, basePath string) (string, error) {
+	if basePath == "" {
+		return baseURL, nil
+	}
+	invalid := func() (string, error) {
+		return "", httperr.New(httperr.SERVICE_UNAVAILABLE, "demo public base must be an absolute HTTP(S) origin or match the configured portal mount, without credentials, query, or fragment")
+	}
+	base, err := url.Parse(baseURL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil || base.Opaque != "" || strings.ContainsAny(baseURL, "?#") {
+		return invalid()
+	}
+	if path := strings.TrimRight(base.Path, "/"); path != "" && path != basePath {
+		return invalid()
+	}
+	base.Path = basePath
+	base.RawPath = ""
+	return base.String(), nil
+}
+
+var landingTemplate = template.Must(template.New("demo").Parse(landingHTML))
 
 func requestBaseURL(c *echo.Context, configured string) string {
 	if base := strings.TrimRight(strings.TrimSpace(configured), "/"); base != "" {
@@ -113,7 +146,7 @@ const landingHTML = `<!doctype html>
       </div>
       <div class="actions">
         <button id="newSession" class="secondary" type="button">Generate New Key</button>
-        <a id="openUI" class="button" href="/ui">Open UI</a>
+        <a id="openUI" class="button" href="{{.BasePath}}/ui">Open UI</a>
       </div>
     </header>
     <div class="layout">
@@ -158,7 +191,8 @@ const landingHTML = `<!doctype html>
     </div>
   </main>
   <script>
-    const META_KEY = 'denseMem.demoSession';
+    const BASE_PATH = {{.BasePath}};
+    const META_KEY = 'denseMem.demoSession' + (BASE_PATH ? ':' + BASE_PATH : '');
     const USER_KEY = 'denseMem.userApiKey';
     const els = {
       apiKey: document.getElementById('apiKey'),
@@ -185,7 +219,7 @@ const landingHTML = `<!doctype html>
     }
     function storeSession(session) {
       sessionStorage.setItem(META_KEY, JSON.stringify(session));
-      sessionStorage.setItem(USER_KEY, session.api_key);
+      if (!BASE_PATH) sessionStorage.setItem(USER_KEY, session.api_key);
     }
     function setBusy(busy, message) {
       els.newSession.disabled = busy;
@@ -193,7 +227,7 @@ const landingHTML = `<!doctype html>
       els.status.textContent = message || '';
     }
     async function createSession() {
-      const response = await fetch('/ui/api/demo/session', { method: 'POST' });
+      const response = await fetch(BASE_PATH + '/ui/api/demo/session', { method: 'POST' });
       if (!response.ok) {
         let message = 'Could not create a demo key.';
         try {
@@ -221,15 +255,15 @@ const landingHTML = `<!doctype html>
       }
     }
     function render(session, message) {
-      const mcpURL = window.location.origin + '/mcp';
-      const uiURL = window.location.origin + '/ui';
+      const mcpURL = window.location.origin + BASE_PATH + '/mcp';
+      const uiURL = window.location.origin + BASE_PATH + '/ui';
       const quotas = session.quotas || {};
       els.apiKey.value = session.api_key;
       els.expires.textContent = new Date(session.expires_at).toLocaleString();
       els.team.textContent = shorten(session.team_id);
       els.credential.textContent = shorten(session.credential_id);
       els.openUI.href = uiURL;
-      els.status.textContent = message || '';
+      els.status.textContent = (message || '') + (BASE_PATH ? ' Copy the demo key, open UI, and paste it into the API key field.' : '');
       setText('qRequests', quotas.total_requests);
       setText('qWrites', quotas.write_attempts);
       setText('qEvidence', quotas.evidence_attempts);

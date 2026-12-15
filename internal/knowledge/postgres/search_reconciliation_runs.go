@@ -410,10 +410,10 @@ func (r *Store) CompleteSearchReconciliationDocuments(
 				return errors.New("search: reconciliation document fence or vector is invalid")
 			}
 			if missingDocument {
-				updated, err := completeMissingCanonicalSearchDocument(ctx, tx, &knowledgecontract.ActiveSearchContract{
+				updated, err := completeCanonicalSearchDocument(ctx, tx, &knowledgecontract.ActiveSearchContract{
 					EmbeddingContractID: input.EmbeddingContractID,
 					EmbeddingDimensions: input.EmbeddingDimensions,
-				}, document)
+				}, document, false)
 				if err != nil {
 					return err
 				}

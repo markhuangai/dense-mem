@@ -33,6 +33,35 @@ it does not acquire or refresh OAuth credentials. Use the URL from the portal’
 The API key or grant supplies the team. Keep credentials in the bearer header. Configure
 transport trust through the environment's certificate store when using a private CA.
 
+For a Cloudflare Access Service Auth endpoint, source checkouts also accept one
+static edge credential pair. Load all three credentials from operator-provided
+values; Cloudflare checks the pair and Dense-Mem checks the separate bearer:
+
+~~~python
+import os
+from densemem import CloudflareAccess, DenseMemClient
+
+client = DenseMemClient(
+    "https://memory.example.com/mcp",
+    token=os.environ["DENSEMEM_API_KEY"],
+    cloudflare_access=CloudflareAccess(
+        client_id=os.environ["CF_ACCESS_CLIENT_ID"],
+        client_secret=os.environ["CF_ACCESS_CLIENT_SECRET"],
+    ),
+)
+tools = await client.list_tools()
+~~~
+
+The same keyword is supported by SyncDenseMemClient, DenseMemMemoryService and
+DenseMemRetriever, including their caller-owned token providers. The pair sends
+only CF-Access-Client-Id and CF-Access-Client-Secret; it cannot override the bearer
+or MCP headers. Use HTTPS for an Access endpoint. Local development can use
+literal loopback IP addresses such as `http://127.0.0.1:8080/mcp` or
+`http://[::1]:8080/mcp`. Those HTTP requests bypass environment proxies.
+Credentials are not forwarded to another origin. Replacing the
+static Access service token requires constructing a new client. This source
+feature does not imply that a package containing it has been published.
+
 Each call owns its SDK session, initialization and transport cleanup. The default
 190-second total deadline allows the server's bounded 180-second write processing.
 A shorter positive finite timeout is supported through the timeout constructor
@@ -103,6 +132,20 @@ Inspect Evidence outcomes, search states, and explicit warnings. Recall preserve
 server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
 Trace takes an evidence_id.
 
+## Recall metadata equality
+
+Recall accepts an optional `metadata_filter: dict[str, str]`, for example
+`{"query": "deployment", "metadata_filter": {"project.id": "Atlas", "region": "east"}}`.
+All literal top-level keys and string values must match one visible occurrence
+before candidate limits; dots are ordinary characters. Case and whitespace stay
+exact. Missing, null and numeric values do not match strings. Supply 1–50 entries
+within 16,384 encoded JSON bytes. Internal keys `contract_authority`,
+`contract_source_group`, `supersedes_evidence_ids` and
+`conflict_resolution_deletion_only` are reserved. Query or Topic IDs remain
+required. This per-call field is supported by MCP and the typed Python request;
+the browser Recall query DTO does not accept it. Related Topic counts respect
+the filter; authorized conflict context remains complete.
+
 ## Retract incorrect Evidence
 
 ```python
@@ -168,6 +211,13 @@ DenseMemTransportError reports network/HTTP failure. DenseMemProtocolError
 reports MCP/response failure. DenseMemOperationError preserves actionable public
 errors and failed receipts in result, with code, reason_code, retryable,
 next_action, remediation, correlation_id and submission_id when returned.
+All DenseMemError subclasses expose retry_after_seconds as an integer or None.
+HTTP 429/503 Retry-After takes precedence when valid; delta-seconds and HTTP-date
+values are supported, future dates round up and past dates yield zero. Otherwise,
+a nonnegative integer from the primary structured public error is retained.
+Missing or invalid hints yield None. Zero is a valid delay. The result receipt and
+retryable guidance remain unchanged; callers own any wait and replay of the same
+request/key. The client never sleeps or retries automatically.
 DenseMemTimeoutError reports deadlines. DenseMemCancelledError subclasses
 asyncio.CancelledError and preserves a returned cancellation receipt if present.
 
@@ -261,7 +311,17 @@ are release gates. Package releases and documentation publication run independen
 Run packages/python/scripts/check.sh for lint/type/async tests, installed-wheel
 checks, reproducible wheel/sdist builds, vulnerability scanning and SBOM. Run
 packages/python/scripts/matrix.sh with a new output directory for the Python
-version matrix, and scripts/e2e.sh python_client for real server boundaries.
+version matrix. Each matrix job runs the full package checks.
+
+Run `scripts/e2e.sh` with `python_client`, `google_adk_memory` or
+`langchain_retriever` for the corresponding real server checks. Each scenario
+builds a wheel from the tested source, installs it in a fresh environment with
+the dependencies for that scenario, and runs `pip check` before calling the server.
+The `python_client` scenario runs the full package checks on Ubuntu Noble and
+uses the wheel they verified. The two adapter scenarios build their own wheels
+without repeating the package suite. Include `python_client` when you need the
+full Ubuntu package checks alongside an adapter test.
+
 The example scripts require DENSEMEM_ENDPOINT, DENSEMEM_TOKEN and a retained
 DENSEMEM_OPERATION_KEY. Keep the exact request unchanged when rerunning them.
 
@@ -277,11 +337,14 @@ blocking, and enforcement resumes automatically at expiry. Remove an exception
 sooner when compatible dependencies support its patched version.
 
 The server prerelease and stable-release workflows call publish-python to build
-and verify artifacts after their release gates pass, then upload through their own
+and verify artifacts with five parallel version and SDK jobs, then upload through their own
 top-level publishing jobs. Manual recovery uploads directly from publish-python;
 the reusable invocation never uploads to PyPI. Only tags whose exact source belongs
-to merged main are eligible;
-PR branches cannot publish. Python shares the server release version: v2.6.6-rc.10
+to merged main are eligible. Each verification job checks out the trusted workflow
+revision, then selects the exact receipt source after rechecking its main ancestry.
+Automatic RC verification may stamp a proposed
+version before its tag exists. Upload requires that the immutable real tag
+resolve to the exact verified source. PR branches cannot publish. Python shares the server release version: v2.6.6-rc.10
 becomes 2.6.6rc10 and v2.6.6 becomes 2.6.6. The checkout's 0.0.0 version is for local
 development; release builds stamp the selected tag's version and exact Source URL
 into artifact metadata without changing Git history.
@@ -335,8 +398,8 @@ or credential logging; caller-configured LangChain callbacks receive the normal
 queries and returned Documents.
 
 k defaults to 10 and accepts only integers from 1 through 50. recall_options
-accepts topic_ids, topic_limit, valid_at, known_at, and known_evidence_ids. Values pass to the server
-unchanged and are validated there. Query, limit, team and space overrides are
+accepts topic_ids, topic_limit, valid_at, known_at, known_evidence_ids, and
+metadata_filter. Values pass to the server unchanged and are validated there. Query, limit, team and space overrides are
 rejected; invocation-time recall overrides are unsupported. Options are copied
 for each call. Server validation and authorization remain authoritative.
 

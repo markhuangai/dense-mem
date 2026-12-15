@@ -15,8 +15,8 @@ membership, hierarchy, and publication-bound regressions, in-batch merge
 deferral, and Community hierarchy-conflict item outcomes, including the
 failed-persistence case. They run through
 the exact-source Development E2E PostgreSQL shards, not a local database
-fallback. Migrations use the offline backup and quiescence procedure in
-ADR 0021; interrupted backfills and concurrent index builds are resumable.
+fallback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
+Interrupted backfills and concurrent index builds are resumable.
 
 `TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
 are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL on dedicated seven-job shards 0 and 1, respectively.
@@ -78,3 +78,14 @@ per tool at the same cadence around admissions. The precheck uses one-minute
 ticks. Direct Go runs use accelerated ticks to check correctness. Reports
 include foreground p95, correction-to-topic time through Recall, and backlog
 drain time.
+
+Recall metadata equality uses the shared PostgreSQL occurrence predicate before
+assignment discovery limits and again during Recall hydration. A single visible
+occurrence must contain every requested literal string equality. Alias identity
+is resolved as of `known_at`; active generation, source freshness, lifecycle and
+RLS still govern. Unfiltered discovery retains its existing SQL path. Filtered HNSW Recall enables
+transaction-local relaxed iterative scanning and retains exact outer reranking;
+if the bounded scan returns fewer than the requested shortlist, the existing
+scoped exact-vector path completes it. The previous iterative setting is restored
+before another query uses the transaction. Unfiltered HNSW behavior is unchanged.
+The registered `TestRecallMetadata*` cases cover the affected retrieval paths.

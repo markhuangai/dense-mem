@@ -25,6 +25,10 @@ concurrency:
 jobs:
   resolve:
     name: Resolve preview request
+    concurrency:
+      group: pr-validation-status-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,6 +43,7 @@ jobs:
       pr_number: ${{ steps.resolve.outputs.pr_number }}
       should_build: ${{ steps.resolve.outputs.should_build }}
       should_run_ci: ${{ steps.resolve.outputs.should_run_ci }}
+      lane: ${{ steps.resolve.outputs.lane }}
       report_ci: ${{ steps.resolve.outputs.report_ci }}
 
     steps:
@@ -101,6 +106,8 @@ jobs:
         with:
           script: |
             const policy = require("./.github/scripts/image-release-policy.cjs");
+            const { workflowEvents } = require("./.github/scripts/workflow-events.cjs");
+            const log = workflowEvents({ context, core });
             const resolved = await policy.resolvePreviewAttempt({
               github,
               context,
@@ -173,6 +180,17 @@ jobs:
               return;
             }
 
+            for (const contextName of statusContexts) {
+              await github.rest.repos.createCommitStatus({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                sha: resolved.headSha,
+                state: "pending",
+                context: contextName,
+                description: "Approved validation queued for runner capacity.",
+                target_url: targetUrl,
+              });
+            }
             const { data: main } = await github.rest.repos.getBranch({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -222,384 +240,46 @@ jobs:
             core.setOutput("head_repository", resolved.headRepository);
             core.setOutput("main_sha", mainSha);
             core.setOutput("pr_number", String(resolved.pullNumber));
-            for (const contextName of statusContexts) {
-              await github.rest.repos.createCommitStatus({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                sha: resolved.headSha,
-                state: "pending",
-                context: contextName,
-                description: "Building the requested test image.",
-                target_url: targetUrl,
-              });
-            }
+            core.setOutput("lane", String(policy.validationLane(process.env.GITHUB_RUN_NUMBER)));
+            log("validation_queued", { source: resolved.headSha, base: mainSha, lane: policy.validationLane(process.env.GITHUB_RUN_NUMBER), actor_permission: process.env.ACTOR_PERMISSION, reason: "approved_current_head", outcome: "queued" });
             core.setOutput("should_build", "true");
             core.setOutput("should_run_ci", String(resolved.runCI === true));
 
-  ci:
-    name: CI
-    needs: resolve
-    if: needs.resolve.outputs.should_run_ci == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-shared.yml
-    with:
-      source-repository: ${{ needs.resolve.outputs.head_repository }}
-      source-revision: ${{ needs.resolve.outputs.head_sha }}
-      migration-base-ref: ${{ needs.resolve.outputs.main_sha }}
-
-  report-ci:
-    name: Report approved repository CI
-    needs: [resolve, ci]
-    if: always() && needs.resolve.outputs.should_run_ci == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      statuses: write
-    steps:
-      - name: Publish repository CI result
-        uses: actions/github-script@v9
-        env:
-          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-          CI_RESULT: ${{ needs.ci.result }}
-          CI_PASSED: ${{ needs.ci.outputs.passed }}
-        with:
-          script: |
-            const succeeded = process.env.CI_RESULT === 'success' && process.env.CI_PASSED === 'true';
-            await github.rest.repos.createCommitStatus({
-              ...context.repo,
-              sha: process.env.EXPECTED_HEAD,
-              context: process.env.CI_STATUS_CONTEXT,
-              state: succeeded ? 'success' : 'failure',
-              description: succeeded ? 'All repository CI jobs passed.' : 'Repository CI did not pass every mandatory job.',
-              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-            });
-
-  build:
-    name: Build untrusted preview
+  validation:
+    name: Validate approved PR
     needs: resolve
     if: needs.resolve.outputs.should_build == 'true'
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - &validate-preview-inputs
-        name: Validate controller outputs
-        shell: bash
-        env:
-          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
-          MAIN_SHA: ${{ needs.resolve.outputs.main_sha }}
-          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
-        run: |
-          set -euo pipefail
-          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]
-          [[ "${MAIN_SHA}" =~ ^[0-9a-f]{40}$ ]]
-          [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
-
-      - name: Checkout exact pull request head
-        uses: actions/checkout@v7
-        with:
-          clean: true
-          fetch-depth: 1
-          persist-credentials: false
-          repository: ${{ needs.resolve.outputs.head_repository }}
-          ref: ${{ needs.resolve.outputs.head_sha }}
-
-      - name: Verify checkout head
-        shell: bash
-        env:
-          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-        run: test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD}"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Expose GitHub Actions runtime
-        uses: crazy-max/ghaction-github-runtime@v4
-
-      - name: Build production OCI layout
-        shell: bash
-        env:
-          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
-          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
-          MAIN_SHA: ${{ needs.resolve.outputs.main_sha }}
-          HEAD_CREATED: ${{ needs.resolve.outputs.head_created }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          docker buildx build \
-            --file ./Dockerfile \
-            --target preview \
-            --platform linux/amd64,linux/arm64/v8 \
-            --provenance=false \
-            --cache-from "type=gha,scope=dense-mem-preview-${PR_NUMBER}" \
-            --output "type=oci,dest=${RUNNER_TEMP}/preview-oci,tar=false,name=dense-mem-preview:test-${PR_NUMBER}" \
-            --build-arg "IMAGE_VERSION=test-${PR_NUMBER}" \
-            --build-arg "IMAGE_REVISION=${HEAD_SHA}" \
-            --build-arg "IMAGE_CREATED=${HEAD_CREATED}" \
-            --build-arg "PREVIEW_PR=${PR_NUMBER}" \
-            --build-arg "PREVIEW_HEAD=${HEAD_SHA}" \
-            --build-arg "PREVIEW_MAIN=${MAIN_SHA}" \
-            --build-arg "PREVIEW_RUN_ID=${RUN_ID}" \
-            --build-arg "PREVIEW_RUN_ATTEMPT=${RUN_ATTEMPT}" \
-            .
-
-      - name: Upload immutable OCI artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: preview-oci-${{ needs.resolve.outputs.head_sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-oci
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
-  publish:
-    name: Publish trusted preview
-    needs: [resolve, build]
-    if: >-
-      ${{
-        needs.resolve.outputs.should_build == 'true' &&
-        needs.build.result == 'success'
-      }}
-    permissions:
-      contents: read
-      packages: write
-      pull-requests: write
-      statuses: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      image: ${{ steps.publish.outputs.image }}
-      digest: ${{ steps.publish.outputs.digest }}
-
-    steps:
-      - *validate-preview-inputs
-
-      - name: Checkout trusted workflow helpers
-        uses: actions/checkout@v7
-        with:
-          clean: true
-          persist-credentials: false
-          ref: main
-          sparse-checkout: .github/scripts
-
-      - name: Download OCI artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: preview-oci-${{ needs.resolve.outputs.head_sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-oci
-
-      - name: Revalidate pull request eligibility
-        uses: actions/github-script@v9
-        env:
-          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
-        with:
-          script: |
-            const { data: pull } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: Number(process.env.PR_NUMBER),
-            });
-            if (
-              pull.state !== "open" ||
-              pull.base.ref !== "main" ||
-              pull.head.sha !== process.env.EXPECTED_HEAD
-            ) {
-              core.setFailed("the pull request is no longer open against main at the approved head");
-            }
-
-      - name: Checkout pinned regctl installer
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          path: .ci-workflow
-          sparse-checkout: .github/scripts/install-regctl.sh
-          sparse-checkout-cone-mode: false
-
-      - name: Install pinned regctl
-        shell: bash
-        run: bash .ci-workflow/.github/scripts/install-regctl.sh "${RUNNER_TEMP}/regctl" "${RUNNER_TEMP}/regctl-config.json"
-
-      - name: Log in to GHCR
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: echo "${GITHUB_TOKEN}" | "${RUNNER_TEMP}/regctl" registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
-
-      - name: Validate and publish preview
-        id: publish
-        shell: bash
-        env:
-          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
-          MAIN_SHA: ${{ needs.resolve.outputs.main_sha }}
-          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
-          REGCTL_BIN: ${{ runner.temp }}/regctl
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-preview:test-${PR_NUMBER}"
-          digest="$(.github/scripts/oci-image.sh publish-preview \
-            "${RUNNER_TEMP}/preview-oci" \
-            "${image}" \
-            "${PR_NUMBER}" \
-            "${HEAD_SHA}" \
-            "${MAIN_SHA}" \
-            "${GITHUB_RUN_ID}" \
-            "${GITHUB_RUN_ATTEMPT}")"
-          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf 'image=%s@%s\n' "${image}" "${digest}" >> "${GITHUB_OUTPUT}"
-          printf 'digest=%s\n' "${digest}" >> "${GITHUB_OUTPUT}"
-
-  report:
-    name: Report preview attempt
-    needs: [resolve, build, publish]
-    if: always() && needs.resolve.outputs.should_build == 'true'
+    concurrency:
+      group: pr-full-validation-${{ needs.resolve.outputs.lane }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       actions: write
       contents: read
+      issues: read
+      packages: write
       pull-requests: write
       statuses: write
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout trusted receipt policy
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ github.workflow_sha }}
-          sparse-checkout: .github/scripts
-
-      - name: Publish attempt result
-        uses: actions/github-script@v9
-        env:
-          BUILD_RESULT: ${{ needs.build.result }}
-          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
-          PUBLISHED_IMAGE: ${{ needs.publish.outputs.image }}
-          TRUSTED_REVISION: ${{ github.workflow_sha }}
-        with:
-          script: |
-            const policy = require("./.github/scripts/image-release-policy.cjs");
-            const pullNumber = Number(process.env.PR_NUMBER);
-            const targetUrl = `${context.serverUrl}/${context.repo.owner}/` +
-              `${context.repo.repo}/actions/runs/${context.runId}`;
-            const succeeded = process.env.BUILD_RESULT === "success" &&
-              process.env.PUBLISH_RESULT === "success";
-            const description = succeeded
-              ? `Published test-${pullNumber} (run ${context.runId}, attempt ${process.env.GITHUB_RUN_ATTEMPT}).`
-              : "Preview image build or publication failed.";
-            await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: process.env.EXPECTED_HEAD,
-              state: succeeded ? "success" : "failure",
-              context: process.env.POLICY_STATUS_CONTEXT,
-              description,
-              target_url: targetUrl,
-            });
-
-            if (succeeded) {
-              const imageReceipt = {
-                version: 1, pr_number: pullNumber, source_sha: process.env.EXPECTED_HEAD,
-                image: process.env.PUBLISHED_IMAGE, run_id: String(context.runId),
-                run_attempt: String(process.env.GITHUB_RUN_ATTEMPT), trusted_revision: process.env.TRUSTED_REVISION,
-              };
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: pullNumber,
-                body: policy.formatPreviewReceipt(imageReceipt, targetUrl),
-              });
-            }
-
-      - name: Delete OCI handoff artifact
-        if: always()
-        continue-on-error: true
-        uses: actions/github-script@v9
-        env:
-          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        with:
-          script: |
-            const artifactName = `preview-oci-${process.env.EXPECTED_HEAD}-${process.env.RUN_ATTEMPT}`;
-            try {
-              if (!/^[0-9a-f]{40}$/.test(process.env.EXPECTED_HEAD) ||
-                  !/^[1-9][0-9]*$/.test(process.env.RUN_ATTEMPT)) {
-                core.warning(`Skipping OCI handoff cleanup for invalid artifact identity: ${artifactName}`);
-                return;
-              }
-              const artifacts = await github.paginate(
-                github.rest.actions.listWorkflowRunArtifacts,
-                {
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  run_id: context.runId,
-                  per_page: 100,
-                },
-              );
-              const matches = artifacts.filter(({ name }) => name === artifactName);
-              if (matches.length === 0) {
-                core.info(`OCI handoff artifact ${artifactName} was not present.`);
-                return;
-              }
-              if (matches.length !== 1) {
-                core.warning(`Skipping OCI handoff cleanup: found ${matches.length} artifacts named ${artifactName}.`);
-                return;
-              }
-              await github.rest.actions.deleteArtifact({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                artifact_id: matches[0].id,
-              });
-              core.info(`Deleted OCI handoff artifact ${artifactName}.`);
-            } catch (error) {
-              core.warning(`OCI handoff artifact cleanup failed: ${error.message}`);
-            }
-
-  production-e2e:
-    name: Run production-image E2E
-    needs: [resolve, build, publish]
-    if: >-
-      ${{
-        needs.resolve.outputs.head_repository == github.repository &&
-        needs.resolve.outputs.should_build == 'true' &&
-        needs.build.result == 'success' &&
-        needs.publish.result == 'success'
-      }}
-    permissions:
-      actions: read
-      contents: read
-      issues: read
-      packages: read
-      pull-requests: write
-      statuses: read
-    uses: ./.github/workflows/production-image-e2e.yml
+    uses: ./.github/workflows/pr-validation.yml
     with:
-      image: ${{ needs.publish.outputs.image }}
-      source_repository: ${{ needs.resolve.outputs.head_repository }}
-      source_revision: ${{ needs.resolve.outputs.head_sha }}
-      cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      head_sha: ${{ needs.resolve.outputs.head_sha }}
+      head_created: ${{ needs.resolve.outputs.head_created }}
+      head_repository: ${{ needs.resolve.outputs.head_repository }}
+      main_sha: ${{ needs.resolve.outputs.main_sha }}
+      pr_number: ${{ needs.resolve.outputs.pr_number }}
+      should_run_ci: ${{ needs.resolve.outputs.should_run_ci }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
   fork-production-e2e:
     name: Verify contributor production E2E
-    needs: [resolve, build, publish, report]
+    needs: [resolve, validation]
     if: >-
       ${{
+        always() && !cancelled() &&
         needs.resolve.outputs.head_repository != github.repository &&
         needs.resolve.outputs.should_build == 'true' &&
-        needs.build.result == 'success' && needs.publish.result == 'success' &&
-        needs.report.result == 'success'
+        needs.validation.outputs.image_published == 'true'
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 125
@@ -608,7 +288,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      statuses: write
+      statuses: read
     steps:
       - name: Checkout trusted fork verifier
         uses: actions/checkout@v7
@@ -632,21 +312,18 @@ jobs:
             const policy = require("./.github/scripts/fork-e2e-policy.cjs");
             const approved = await policy.approvedForkPreview({ github, pullNumber: Number(process.env.PR_NUMBER),
               sourceSha: process.env.SOURCE_SHA, runId: process.env.PREVIEW_RUN_ID, runAttempt: process.env.PREVIEW_RUN_ATTEMPT });
-            const { owner, repo } = context.repo;
-            await github.rest.repos.createCommitStatus({ owner, repo, sha: approved.source_sha,
-              state: "pending", context: process.env.E2E_STATUS_CONTEXT,
-              description: "Awaiting a verified contributor-owned fork E2E run.",
-              target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}` });
             const registry = JSON.parse(fs.readFileSync("scripts/e2e-scenarios.json", "utf8"));
-            const result = await policy.waitForForkE2E({ github, approved, scenarios: registry.scenarios.map((value) => value.name),
+            await policy.waitForForkE2E({ github, approved, scenarios: registry.scenarios.map((value) => value.name),
               directory: process.env.RUNNER_TEMP, report: core.info });
-            await github.rest.repos.createCommitStatus({ owner, repo, sha: approved.source_sha,
-              state: "success", context: process.env.E2E_STATUS_CONTEXT,
-              description: "Verified full fork production E2E, including cleanup.", target_url: result.url });
+
 
   report-e2e:
     name: Report production-image E2E
-    needs: [resolve, build, publish, production-e2e, fork-production-e2e]
+    concurrency:
+      group: pr-validation-status-${{ needs.resolve.outputs.head_sha }}
+      cancel-in-progress: false
+      queue: max
+    needs: [resolve, validation, fork-production-e2e]
     if: always() && needs.resolve.outputs.should_build == 'true'
     permissions:
       contents: read
@@ -654,25 +331,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Publish production E2E result
         uses: actions/github-script@v9
         env:
-          BUILD_RESULT: ${{ needs.build.result }}
-          E2E_RESULT: ${{ needs.production-e2e.result }}
+          E2E_PASSED: ${{ needs.validation.outputs.e2e_passed }}
+          IMAGE_PUBLISHED: ${{ needs.validation.outputs.image_published }}
           FORK_E2E_RESULT: ${{ needs.fork-production-e2e.result }}
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
           SOURCE_REPOSITORY: ${{ needs.resolve.outputs.head_repository }}
         with:
           script: |
+            const policy = require('./.github/scripts/image-release-policy.cjs');
             const targetUrl = `${context.serverUrl}/${context.repo.owner}/` +
               `${context.repo.repo}/actions/runs/${context.runId}`;
-            const imagePublished = process.env.BUILD_RESULT === "success" &&
-              process.env.PUBLISH_RESULT === "success";
+            const imagePublished = process.env.IMAGE_PUBLISHED === "true";
             const sameRepository = String(process.env.SOURCE_REPOSITORY || "").toLowerCase() ===
               `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
             const succeeded = imagePublished && (sameRepository
-              ? process.env.E2E_RESULT === "success" : process.env.FORK_E2E_RESULT === "success");
+              ? process.env.E2E_PASSED === "true" : process.env.FORK_E2E_RESULT === "success");
             let description = "Production-image E2E, image build, or cleanup failed.";
             if (imagePublished && !sameRepository) {
               description = succeeded
@@ -681,7 +362,7 @@ jobs:
             } else if (succeeded) {
               description = "Full production-image E2E passed, including cleanup.";
             }
-            await github.rest.repos.createCommitStatus({
+            await policy.publishOwnedStatus({ github, context, status: {
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: process.env.EXPECTED_HEAD,
@@ -689,10 +370,31 @@ jobs:
               context: process.env.E2E_STATUS_CONTEXT,
               description,
               target_url: targetUrl,
-            });
+            } });
+
+      - name: Report incomplete validation
+        if: always() && needs.validation.result != 'success'
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head_sha }}
+          REPORT_CI: ${{ needs.resolve.outputs.should_run_ci }}
+        with:
+          script: |
+            const policy = require('./.github/scripts/image-release-policy.cjs');
+            for (const name of ['PR test image policy', ...(process.env.REPORT_CI === 'true' ? ['Repository CI'] : [])]) {
+              await policy.publishOwnedStatus({ github, context, pendingOnly: true, status: {
+                sha: process.env.EXPECTED_HEAD, context: name, state: 'failure',
+                description: 'Approved validation failed or was cancelled. Inspect the request run.',
+                target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              } });
+            }
 
   resolve-failure:
     name: Report controller failure
+    concurrency:
+      group: pr-validation-status-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+      queue: max
     needs: resolve
     if: >-
       ${{
@@ -706,12 +408,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Publish controller failure
         uses: actions/github-script@v9
         env:
           REPORT_CI: ${{ needs.resolve.outputs.report_ci }}
         with:
           script: |
+            const policy = require('./.github/scripts/image-release-policy.cjs');
             const eventHead = context.payload.pull_request.head.sha;
             const targetUrl = `${context.serverUrl}/${context.repo.owner}/` +
               `${context.repo.repo}/actions/runs/${context.runId}`;
@@ -720,7 +428,7 @@ jobs:
               process.env.E2E_STATUS_CONTEXT,
               ...(process.env.REPORT_CI === "true" ? [process.env.CI_STATUS_CONTEXT] : []),
             ]) {
-              await github.rest.repos.createCommitStatus({
+              await policy.publishOwnedStatus({ github, context, pendingOnly: true, status: {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 sha: eventHead,
@@ -728,5 +436,5 @@ jobs:
                 context: contextName,
                 description: "Preview request validation failed.",
                 target_url: targetUrl,
-              });
+              } });
             }

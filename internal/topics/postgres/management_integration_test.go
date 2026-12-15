@@ -25,6 +25,7 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -110,7 +111,7 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 		if index == 2 {
 			credential.Scopes = []string{"read"}
 		}
-		require.NoError(t, repository.CreateCredential(context.Background(), credential))
+		require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), f.app, f.rls, credential))
 		keys[index] = key
 	}
 	receipts, published, rolledBack := seedLegacyManagement(t, f)

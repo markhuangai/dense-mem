@@ -372,12 +372,14 @@ test("IP ban list and clear reset flow", async ({ page }, testInfo) => {
 	else await expect(page.getByRole("dialog")).toBeVisible();
 	await expectPageContained(page);
 	const close = page.getByRole("button", { name: "Close details panel" });
-	if (await close.isVisible()) {
+	if (testInfo.project.name === "mobile") {
 	  await expect.poll(() => page.locator(".contextual-sheet").evaluate((element) => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth + 1; })).toBe(true);
 	}
 	await expect.poll(() => page.locator(".security-request-details dt").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth + 1))).toBe(true);
 	await page.screenshot({ path: testInfo.outputPath("ip-ban-request.png"), fullPage: testInfo.project.name === "chromium" });
-	if (await close.isVisible()) { await close.click(); await expect(page.locator(".contextual-sheet")).toBeHidden(); }
+	if (testInfo.project.name === "mobile") await close.click();
+	await expect(page.locator(".contextual-sheet")).toBeHidden();
+	if (testInfo.project.name === "chromium") await expect(page.locator(".security-table .log-raw-row")).toBeVisible();
 	await page.evaluate(() => window.scrollTo(0, 0));
 	await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
 	await expectNoShellOverlap(page);
@@ -548,6 +550,9 @@ test("team delete flow", async ({ page }) => {
 });
 
 test("auth token failure", async ({ page }) => {
+  await page.route("**/control/auth/session", async (route) => {
+    await route.fulfill({ status: 401, json: { message: "invalid token" } });
+  });
   await page.route("**/control/api/session", async (route) => {
     await route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "invalid token" }) });
   });
@@ -717,6 +722,23 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
   let teams = [...state.teams];
   let keys = [...state.keys];
   let bans = [...(state.bans ?? [])];
+  let authenticated = false;
+  await page.route("**/control/auth/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/control/auth/providers") return route.fulfill({ json: { data: [] } });
+    if (path === "/control/auth/session" && route.request().method() === "POST") {
+      if (route.request().headers()["x-control-portal-token"] !== "secret") {
+        return route.fulfill({ status: 401, json: { message: "invalid token" } });
+      }
+      authenticated = true;
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/control/auth/logout" && route.request().method() === "POST") {
+      authenticated = false;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 404, json: { message: "Not Found" } });
+  });
   const topicPolicy = { enabled: true, cadence_hours: 12 as const, start_time_local: "03:00", timezone: "UTC", model: "maintenance-model", max_concurrency: 1, context_window_tokens: 300000, settings_version: "1" };
   let topicConfig: TopicMaintenanceConfig = {
     update_time: "2026-10-18T12:00:00Z", effective: topicPolicy,
@@ -755,11 +777,10 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
     if (url.includes("/topic-maintenance/runs?")) return route.fulfill({ json: { data: { runs: [] } } });
 
     if (url.endsWith("/session")) {
-      const authorization = route.request().headers().authorization ?? "";
-      if (authorization !== "Bearer secret") {
+      if (!authenticated) {
         return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "missing token" }) });
       }
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { authenticated: true } }) });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { authenticated: true, auth_method: "token" } }) });
     }
     if (url.includes("/telemetry") && method === "GET") {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: telemetry }) });

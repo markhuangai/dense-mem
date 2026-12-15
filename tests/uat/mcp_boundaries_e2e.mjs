@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { assertIdlePostHeartbeat, httpJSON, rowCorrelationID, streamFrames } from "./mcp_heartbeat.mjs";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
@@ -242,27 +243,6 @@ async function assertGETStreamLifecycle() {
   }
 }
 
-function streamFrames(reader) {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  return async () => {
-    for (;;) {
-      const delimiter = buffer.indexOf("\n\n");
-      if (delimiter >= 0) {
-        const frame = buffer.slice(0, delimiter);
-        buffer = buffer.slice(delimiter + 2);
-        return frame;
-      }
-      const { value, done } = await reader.read();
-      if (done) {
-        assert.equal(buffer + decoder.decode(), "", "stream ended mid-frame");
-        return undefined;
-      }
-      buffer += decoder.decode(value, { stream: true });
-    }
-  };
-}
-
 async function assertConcurrentToolCalls() {
   const results = await Promise.all(Array.from({ length: 4 }, () => rpc("tools/call", {
     name: "recall_memory",
@@ -317,8 +297,35 @@ async function assertTransportLogOutcomes() {
     "X-Correlation-ID": lookupCorrelationID,
   });
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_transport_cancellation") {
-    await assertIdlePostHeartbeat(markerFrom, false);
-    await assertIdlePostHeartbeat(markerFrom, true);
+    const fixture = { providerURL: requiredEnv("DENSE_MEM_E2E_PROVIDER_URL").replace(/\/$/, ""), userURL, apiKey, controlJSON, markerFrom };
+    await assertIdlePostHeartbeat(fixture, false);
+    await assertIdlePostHeartbeat(fixture, true);
+    for (const disconnect of [true, false]) {
+      const correlationID = await assertIdlePostHeartbeat(fixture, disconnect, { tool: "recall_memory" });
+      const window = captureSemanticAssessmentWindow({
+        project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
+        since: markerFrom, directory: `${requiredEnv("DENSE_MEM_E2E_REMEMBER_FAILURE_DIR")}/recall-${correlationID}`,
+      });
+      const timeline = structuredLogRecords(window).filter(row => row.correlation_id === correlationID && row.msg === "mcp_tool_timing");
+      assert.equal(timeline.length, 1);
+      const [timing] = timeline;
+      assert.equal(timing.application_outcome, disconnect ? "cancelled" : "success");
+      const find = name => timing.intervals.find(interval => interval.stage === name);
+      const embedding = find("query_embedding"), join = find("join"), lexical = find("lexical");
+      const end = interval => interval.offset_us + interval.duration_us;
+      assert(embedding && lexical && join && find("provider_wait") && find("provider_attempt"));
+      assert(end(lexical) <= join.offset_us && join.offset_us < end(embedding));
+      assert(end(embedding) <= end(join) + 1 && end(join) <= timing.elapsed_us);
+      assert.equal(join.outcome, disconnect ? "cancellation" : "success");
+      if (disconnect) {
+        assert(!find("candidate_fetch"), "cancelled join reached downstream retrieval");
+        assert.equal(embedding.outcome, "cancellation");
+        assert(structuredLogRecords(window).some(row => row.correlation_id === correlationID && row.msg === "http_request" && row.delivery_stage === "disconnect_observed"),
+          "correlate the cancelled provider request with its client disconnect");
+      }
+      const overlap = structuredLogRecords(window).find(row => row.correlation_id === correlationID && row.msg === "recall_overlap");
+      assert(overlap && overlap.cancelled === disconnect && Number.isSafeInteger(overlap.join_us) && overlap.join_us >= 0, "missing lexical and embedding join");
+    }
     await assertCancelledTransportOutcome(markerFrom);
   }
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") {
@@ -335,6 +342,12 @@ async function assertTransportLogOutcomes() {
     assert(record.profile_id, "the console log must identify the authenticated profile");
     assert.equal(record.tool, "remember");
     assert.equal(record.reason_code, "contract_validation_failed");
+    const summaries = structuredLogRecords(window).filter(row => row.msg === "mcp_tool_timing");
+    assert(!summaries.some(row => row.correlation_id === lookupCorrelationID));
+    const rejection = summaries.find(row => row.correlation_id === rejectionCorrelationID);
+    assert.equal(rejection.application_outcome, "rpc_error");
+    assert(rejection.intervals.some(item => item.stage === "validation" && item.outcome === "error"));
+    assert(!rejection.intervals.some(item => item.stage === "invoke"));
     assert(!window.includes(marker), "console retained rejected input");
     assert(!window.includes(apiKey), "console exposed the authenticated credential");
   }
@@ -364,96 +377,6 @@ async function assertTransportLogOutcomes() {
   }
   if (!rows.some((row) => row?.message === "mcp_tool_outcome" && row?.attrs?.application_outcome === "success")) {
     throw new Error("persisted MCP tool success outcome was missing");
-  }
-}
-
-async function assertIdlePostHeartbeat(markerFrom, disconnect) {
-  const providerURL = requiredEnv("DENSE_MEM_E2E_PROVIDER_URL").replace(/\/$/, "");
-  const fixtureMode = (mode) => httpJSON(`${providerURL}/admission-fixture`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }),
-  });
-  const correlationID = randomUUID();
-  const id = `heartbeat-${randomUUID()}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25_000);
-  let reader;
-  const beforeHold = await httpJSON(`${providerURL}/health`);
-  assert.equal(beforeHold.held_admission_requests, 0, "no previous provider operation may still be held");
-  await fixtureMode("hold");
-  try {
-    const reset = await httpJSON(`${providerURL}/health`);
-    assert.equal(reset.held_admission_requests, 0);
-    assert(!reset.admission_timing.events.some((event) => event.event === "held"), "hold control must reset stale admission proof");
-    const pending = fetch(`${userURL}/mcp`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream", "Content-Type": "application/json",
-        "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "remember", "X-Correlation-ID": correlationID },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "remember", arguments: {
-        target_space: "team_shared", idempotency_key: id,
-        evidence: [{ content: `Dense-Mem keeps exact Evidence in PostgreSQL. [fixture:heartbeat-${id}] [fixture-fault:admission-hold]`,
-          source_type: "manual", force_insert: true }],
-      }, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } } }),
-    });
-    pending.catch(() => {});
-    const observedBy = Date.now() + 10_000;
-    let held = false;
-    while (!held && Date.now() < observedBy) {
-      const health = await httpJSON(`${providerURL}/health`);
-      held = health.held_admission_requests === 1 && health.admission_timing?.events?.some((event) => event.event === "held");
-      if (!held) await delay(50);
-    }
-    assert(held, "the real provider operation must be held before reading its idle POST");
-    const stillHeld = await httpJSON(`${providerURL}/health`);
-    assert.equal(stillHeld.held_admission_requests, 1, "the provider latch must remain held until the comment is read");
-    assert(!stillHeld.admission_timing.events.some((event) => event.event === "released"), "the provider must not fail open on its hold deadline");
-    const response = await pending;
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get("content-type"), /^text\/event-stream/);
-    reader = response.body.getReader();
-    const readFrame = streamFrames(reader);
-    assert.equal(await readFrame(), ":", "idle authenticated POST must flush a complete SDK comment without a progress token");
-    const afterComment = await httpJSON(`${providerURL}/health`);
-    assert.equal(afterComment.held_admission_requests, 1);
-    assert(!afterComment.admission_timing.events.some((event) => event.event === "released"), "heartbeat must precede provider release");
-    if (disconnect) {
-      controller.abort();
-      await reader.cancel().catch(() => {});
-    } else {
-      await fixtureMode("normal");
-      let terminal;
-      for (;;) {
-        const frame = await readFrame();
-        if (frame === undefined) break;
-        if (frame === ":") continue;
-        assert.equal(terminal, undefined, "POST must have a single terminal event");
-        assert.match(frame, /^event: message\ndata: /);
-        terminal = JSON.parse(frame.slice("event: message\ndata: ".length));
-        assert.equal(terminal.id, id);
-        assert.equal(terminal.error, undefined);
-        assert.equal(terminal.result.isError || false, false);
-        assert.equal(terminal.result.structuredContent.processing_state, "completed");
-      }
-      assert(terminal, "heartbeat cannot acknowledge success before the terminal result");
-    }
-    const expected = disconnect ? "cancelled" : "success";
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const page = await controlJSON(`/logs?limit=500&sort=timestamp&direction=desc&from=${encodeURIComponent(markerFrom)}`, { method: "GET" });
-      const rows = (Array.isArray(page.data) ? page.data : []).filter((row) => rowCorrelationID(row) === correlationID);
-      const outcome = rows.find((row) => row.message === "mcp_tool_outcome" && row.attrs?.application_outcome === expected);
-      const disconnected = rows.some((row) => row.message === "http_request" && row.attrs?.delivery_stage === "disconnect_observed");
-      if (outcome && (!disconnect || disconnected)) {
-        console.log(JSON.stringify({ idle_post_heartbeat: true, correlation_id: correlationID, application_outcome: expected }));
-        return;
-      }
-      await delay(250);
-    }
-    throw new Error(`idle POST lacked correlated protected ${expected} outcome`);
-  } finally {
-    clearTimeout(timeout);
-    controller.abort();
-    await reader?.cancel().catch(() => {});
-    await fixtureMode("normal");
   }
 }
 
@@ -540,10 +463,6 @@ function cancellableJSONPost(url, headers, payload) {
   return { promise, abort: () => abort?.() };
 }
 
-function rowCorrelationID(row) {
-  return row?.correlation_id || row?.attrs?.correlation_id || "";
-}
-
 async function usageSnapshot() {
   return controlJSON("/metrics?window_minutes=60", { method: "GET" });
 }
@@ -582,21 +501,6 @@ async function controlJSON(path, options) {
     ...options,
     headers: { Authorization: `Bearer ${controlToken}`, "Content-Type": "application/json" },
   });
-}
-
-async function httpJSON(url, options) {
-  const response = await fetch(url, options);
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${url}: response body redacted`);
-  }
-  const contentType = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
-  if (contentType === "text/event-stream") {
-    const data = text.split(/\r?\n/).find((line) => line.startsWith("data:"));
-    if (!data) throw new Error("HTTP event stream omitted its JSON-RPC payload");
-    return JSON.parse(data.slice("data:".length).trimStart());
-  }
-  return text ? JSON.parse(text) : {};
 }
 
 function assertHas(names, name, label) {
