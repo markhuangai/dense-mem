@@ -36,7 +36,7 @@ import { TeamDirectory } from "./control/TeamDirectory";
 import type { LogReturn } from "./control/LogsPanel";
 import type { ConfigTab } from "./control/ConfigPanel";
 import { ApiError } from "./http";
-import { PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "./ui/navigation";
+import { NavigationPatch, PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "./ui/navigation";
 import { useConfirmation } from "./ui/confirmation";
 import { ThemeControl, usePortalTheme } from "./ui/theme";
 import type { ThemeName } from "./ui/theme";
@@ -61,7 +61,6 @@ const THEME_STORAGE_KEY = "denseMem.controlTheme";
 
 type LoadState = "idle" | "loading" | "error";
 type Theme = ThemeName;
-type AuthMode = "none" | "token" | "sso";
 type PortalTab = "all-teams" | "teams" | "transfers" | "recall-feedback" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
 type RememberLink = { teamID: string; view: "calls" | "attempts"; attemptID: string; invocationID: string };
 
@@ -84,7 +83,8 @@ export function App() { return <PortalEnvironment><ControlApp /></PortalEnvironm
 
 function ControlApp() {
   const [draftToken, setDraftToken] = useState("");
-  const [authMode, setAuthMode] = useState<AuthMode>("none");
+  const [api, setApi] = useState<ControlApi | null>(null);
+  const activeClient = useRef<ControlApi | null>(null);
   const [ssoProviders, setSSOProviders] = useState<ControlIdentityProvider[]>([]);
   const [authError, setAuthError] = useState("");
   // Without a stored token the SSO session probe decides; do not flash the form first.
@@ -93,15 +93,16 @@ function ControlApp() {
   const { transition } = usePortalNavigation();
   const themeMenu = <ThemeControl preference={preference} onChange={setPreference} />;
 
-  const api = useMemo(() => {
-    if (authMode !== "none") {
-      return new ControlApi("", "/control/api", () => {
-        setAuthMode("none");
-        setAuthError("Your session expired. Sign in again.");
-      });
-    }
-    return null;
-  }, [authMode]);
+  const beginSession = useCallback(() => {
+    const client = new ControlApi("", "/control/api", () => {
+      if (activeClient.current !== client) return;
+      activeClient.current = null;
+      setApi(null);
+      setAuthError("Your session expired. Sign in again.");
+    });
+    activeClient.current = client;
+    setApi(client);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,10 +119,8 @@ function ControlApp() {
       });
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       void new ControlApi().session()
-        .then((session) => {
-          if (!cancelled) {
-            setAuthMode(session.auth_method === "sso" ? "sso" : "token");
-          }
+        .then(() => {
+          if (!cancelled) beginSession();
         })
         .catch((failure) => {
           if (!cancelled && !(failure instanceof ApiError && failure.status === 401)) setAuthError("Session check failed. Reload to retry or sign in again.");
@@ -132,7 +131,7 @@ function ControlApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [beginSession]);
 
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -145,7 +144,7 @@ function ControlApp() {
     try {
       await nextApi.createControlTokenSession(nextToken);
       setDraftToken("");
-      setAuthMode("token");
+      beginSession();
       setAuthError("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
@@ -156,17 +155,20 @@ function ControlApp() {
 
   async function signOut() {
     setAuthError("");
-    if (authMode !== "none") {
+    if (api) {
       try {
         await new ControlApi().logoutControlSSO();
       } catch {
+        if (activeClient.current !== api) return;
         setAuthError("Sign-out could not be confirmed. Please retry.");
         return;
       }
     }
+    if (activeClient.current !== api) return;
+    activeClient.current = null;
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     setDraftToken("");
-    setAuthMode("none");
+    setApi(null);
   }
 
   if (!api && probingSession) {
@@ -222,7 +224,7 @@ function ControlApp() {
 }
 
 function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
-  const { parameters, entryIndex, navigate, transition } = usePortalNavigation();
+  const { parameters, entryIndex, navigate: navigateTo, transition } = usePortalNavigation();
   const sections: PortalTab[] = ["all-teams", "teams", "transfers", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
   const legacyRemember = parameters.has("remember_view") || parameters.has("attempt_id") || parameters.has("invocation_id");
@@ -240,7 +242,16 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
   const [error, setError] = useState("");
   const [teamEditorResetVersion, setTeamEditorResetVersion] = useState(0);
   const [logsResetVersion, setLogsResetVersion] = useState(0);
-  const logReturn = useRef<{ index: number; state: LogReturn } | null>(null);
+  const investigations = useRef(new Map<number, LogReturn>());
+  function navigate(patch: NavigationPatch, replace = false, origin?: LogReturn) {
+    return navigateTo(patch, replace, (index) => {
+      // A new branch reuses the discarded forward entries' indices.
+      for (const source of investigations.current.keys()) {
+        if (source >= index - 1) investigations.current.delete(source);
+      }
+      if (origin) investigations.current.set(index - 1, origin);
+    });
+  }
   const [editor, setEditor] = useState<ConfigTab>();
   useEffect(() => setEditor(undefined), [entryIndex]);
   const logsScope = parameters.get("logs_scope");
@@ -279,8 +290,10 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     // A new history entry already remounts Logs; only a same-entry click needs a reset.
     const sameEntry = new URL(portalHref(patch), window.location.origin).href === window.location.href;
     const accepted = await navigate(patch);
-    if (accepted) logReturn.current = null;
-    if (accepted && section === "logs" && sameEntry) setLogsResetVersion((version) => version + 1);
+    if (accepted && section === "logs" && sameEntry) {
+      investigations.current.delete(entryIndex);
+      setLogsResetVersion((version) => version + 1);
+    }
     return accepted;
   }
   function openTeamWorkspace(tab: TeamWorkspaceTab, teamID = selectedTeamId) {
@@ -304,9 +317,8 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     onClick: () => openSection(id),
   }));
   function changeLogScope(scope: OperationLogQuery, origin?: LogReturn) {
-    if (origin) logReturn.current = { index: entryIndex, state: origin };
     void navigate({ section: "logs", logs_scope: scope.team_id ? "team" : "all", team_id: scope.team_id ?? null,
-      correlation_id: scope.correlation_id ?? null, invocation_id: scope.invocation_id ?? null }, !origin);
+      correlation_id: scope.correlation_id ?? null, invocation_id: scope.invocation_id ?? null }, !origin, origin);
   }
   const rememberLink = readRememberLink(parameters);
   const unavailableTeam = activeTab === "teams" && !selectedTeam && loadState !== "loading";
@@ -335,8 +347,8 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
       {activeTab === "search" && <SearchConvergencePanel api={api} />}
       {activeTab === "recall-feedback" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("recall-feedback")}>Feedback retention</Button></div><RecallFeedbackPanel api={api} teams={teams} /></>}
       {activeTab === "logs" && <LogsPanel key={entryIndex + ":" + logsResetVersion} api={api} teams={teams} initialQuery={logsQuery}
-        restore={logReturn.current?.index === entryIndex ? logReturn.current.state : undefined}
-        canReturn={logReturn.current?.index === entryIndex - 1} onScope={changeLogScope} onRetention={() => setEditor("operation-logs")} />}
+        restore={investigations.current.get(entryIndex)}
+        canReturn={investigations.current.has(entryIndex - 1)} onScope={changeLogScope} onRetention={() => setEditor("operation-logs")} />}
       {activeTab === "security" && <SecurityPanel api={api} />}
       {activeTab === "sso" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("sso")}>Sign-in settings</Button></div><SSOPanel api={api} teams={teams} /></>}
       {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab: tab ?? null }, !tab)} />}

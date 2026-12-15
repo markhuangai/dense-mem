@@ -14,6 +14,32 @@ beforeEach(() => {
 });
 
 describe("App", () => {
+  it("ignores a delayed expiry from the session before sign-out", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    let release!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    let reads = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), location.origin).pathname;
+      if (path === "/control/auth/session" || path === "/control/auth/logout") return new Response(null, { status: 204 });
+      if (path === "/control/api/teams") {
+        if (++reads === 1) return delayed;
+        if (reads === 3) return jsonResponse({ message: "expired" }, 401);
+      }
+      return fallback(input, init);
+    });
+    render(<App />);
+    await waitFor(() => expect(reads).toBe(1));
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await userEvent.type(await screen.findByLabelText(/control token/i), "new-token");
+    await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
+    await screen.findByRole("button", { name: /Default/ });
+    await act(async () => release(jsonResponse({ message: "expired" }, 401)));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh teams" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your session expired");
+  });
+
   it("validates the token before opening the portal", async () => {
     const fetchMock = vi.fn()
       .mockImplementation(() => Promise.resolve(jsonResponse({ message: "invalid token" }, 401)));

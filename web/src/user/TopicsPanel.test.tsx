@@ -349,6 +349,11 @@ describe("TopicsPanel", () => {
     fireEvent.change(screen.getByLabelText("Audit reason"), { target: { value: "Clarify storage" } });
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    const review = screen.getByRole("button", { name: "Review changes" });
+    await waitFor(() => expect(review).toHaveFocus());
+    await userEvent.click(review);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(review).toHaveFocus());
     await userEvent.click(screen.getByRole("button", { name: "Remove correction 1" }));
     expect(screen.queryByText(/Revised Storage.*Database, Archive/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();

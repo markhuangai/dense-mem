@@ -1,5 +1,5 @@
 import { Check, Copy, Info, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from "lucide-react";
-import { Component, FormEventHandler, ReactNode, useEffect, useRef, useState } from "react";
+import { Component, FormEventHandler, ReactNode, RefObject, useEffect, useRef, useState } from "react";
 import { Button } from "./primitives/button";
 import { Input } from "./primitives/input";
 import { Label } from "./primitives/label";
@@ -38,7 +38,20 @@ type PortalShellProps = BrandProps & {
 type SectionHeadingProps = { page?: boolean; title: ReactNode; subtitle?: ReactNode; meta?: ReactNode; actions?: ReactNode };
 type SummaryCardProps = { label: ReactNode; value: ReactNode; detail?: ReactNode; tone?: "neutral" | "warning" | "danger" };
 type FieldRowProps = { label: ReactNode; htmlFor?: string; description?: ReactNode; children: ReactNode };
-type SecretBoxProps = { value: string; valueLabel: string; copyLabel: string; dismissLabel: string; onDismiss: () => void };
+export function CreatedCredentialNotice({ apiKey, inputRef, onDismiss }: { inputRef: RefObject<HTMLInputElement | null>; apiKey: string; onDismiss: () => void }) {
+  return (
+    <SecretBox
+      valueRef={inputRef}
+      value={apiKey}
+      valueLabel="Generated API key"
+      copyLabel="Copy API key"
+      dismissLabel="Dismiss API key"
+      onDismiss={onDismiss}
+    />
+  );
+}
+
+type SecretBoxProps = { valueRef?: RefObject<HTMLInputElement | null>; value: string; valueLabel: string; copyLabel: string; dismissLabel: string; onDismiss: () => void };
 type InfoTooltipProps = { label: string; children: ReactNode };
 type LoadingStateProps = { label?: string; compact?: boolean };
 
@@ -165,9 +178,10 @@ export function LoadingState({ label = "Loading", compact = false }: LoadingStat
   );
 }
 
-export function SecretBox({ value, valueLabel, copyLabel, dismissLabel, onDismiss }: SecretBoxProps) {
+export function SecretBox({ valueRef, value, valueLabel, copyLabel, dismissLabel, onDismiss }: SecretBoxProps) {
   const [copied, setCopied] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const localRef = useRef<HTMLInputElement>(null);
+  const inputRef = valueRef ?? localRef;
   const secret = value.trim();
 
   useEffect(() => {

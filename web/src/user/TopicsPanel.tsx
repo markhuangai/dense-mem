@@ -1,5 +1,5 @@
 import { ResponsiveInspector } from "../ui/inspector";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "../ui/primitives/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "../ui/primitives/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/primitives/tabs";
 import { useConfirmation } from "../ui/confirmation";
 import { useUnsavedChanges } from "../ui/navigation";
@@ -227,8 +227,8 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
         <EditDetails edit={edit} labels={labels} />
         <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => setEdits((current) => current.filter((_, position) => position !== index))}>Remove</Button>
       </li>)}</ol>
-        <Button disabled={!edits.length || busy || stale || editorDirty} onClick={() => setReview(true)}>Review changes</Button>
         <Dialog open={review} onOpenChange={setReview}>
+          <DialogTrigger asChild><Button disabled={!edits.length || busy || stale || editorDirty}>Review changes</Button></DialogTrigger>
           <DialogContent className="change-review">
             <DialogHeader><DialogTitle>Review topic changes</DialogTitle><DialogDescription>{session.team.name} · Shared topics</DialogDescription></DialogHeader>
             <ol>{edits.map((edit, i) => <li key={i}><EditDetails edit={edit} labels={labels} /></li>)}</ol>

@@ -739,12 +739,23 @@ func (s *AppConfigServiceImpl) logConfigUpdate(ctx context.Context, input config
 		return
 	}
 	outcome, cause := "success", ""
+	supplied := input.values
 	if err != nil {
 		outcome, cause = "failed", err.Error()
+		// Rejected text can contain credentials unknown to the configured secret protector.
+		supplied = make(map[string]string, len(input.values))
+		for key, value := range input.values {
+			supplied[key] = "[REDACTED]"
+			if key == domain.AppConfigOperationLogRetentionDays || key == domain.AppConfigOperationLogMaxMiB {
+				if n, parseErr := strconv.Atoi(strings.TrimSpace(value)); parseErr == nil {
+					supplied[key] = strconv.Itoa(n)
+				}
+			}
+		}
 	}
 	logger.DebugContext(observability.WithSinkSuppressed(context.WithoutCancel(ctx)), "control_config_update",
 		observability.String("section", input.section), observability.String("actor_role", input.actorRole),
 		observability.String("request_correlation", input.correlationID), observability.String("outcome", outcome),
-		observability.String("cause", cause), observability.LogAttr{Key: "supplied", Value: input.values},
+		observability.String("cause", cause), observability.LogAttr{Key: "supplied", Value: supplied},
 		observability.LogAttr{Key: "previous", Value: prior}, observability.LogAttr{Key: "effective", Value: effective})
 }

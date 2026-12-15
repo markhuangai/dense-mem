@@ -274,3 +274,36 @@ it("omits retired graph and Dream destinations", async () => {
   await userEvent.click(screen.getByRole("button", {name:/Default/}));
   expect(screen.getByRole("link", {name:"Evidence conflicts"})).toBeInTheDocument();
 });
+
+it.each(["Filters", "Logs"])("restores each investigation after returning through %s and discards forward entries on a new branch", async (via) => {
+  window.history.replaceState(null, "", "?section=logs&logs_scope=all");
+  mockPortalFetch({ teams: [profileA], keys: [] });
+  render(<App />);
+  const search = () => screen.findByLabelText("Search log messages");
+  for (const draft of ["first draft", "second draft"]) {
+    if (draft === "second draft") {
+      if (via === "Filters") {
+        await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+        await userEvent.clear(screen.getByLabelText("Correlation ID"));
+        await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+      } else {
+        await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+      }
+    }
+    await userEvent.type(await search(), draft);
+    await userEvent.click(await screen.findByRole("button", { name: "Inspect log sso login oidc claims read" }));
+    await userEvent.click(await screen.findByRole("button", { name: "View related logs" }));
+    await screen.findByRole("button", { name: "Back to results" });
+    expect(location.href + JSON.stringify(history.state)).not.toContain("draft");
+  }
+  act(() => history.back());
+  await screen.findByDisplayValue("second draft");
+  act(() => history.go(via === "Filters" ? -1 : -2));
+  await screen.findByDisplayValue("first draft");
+  act(() => history.go(via === "Filters" ? 2 : 1));
+  await screen.findByRole("button", { name: "Back to results" });
+  await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+  await waitFor(() => expect(location.search).not.toContain("correlation_id"));
+  expect(await search()).toHaveValue("");
+  expect(screen.queryByRole("button", { name: "Back to results" })).toBeNull();
+});

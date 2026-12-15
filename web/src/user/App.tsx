@@ -28,7 +28,7 @@ import {
   UserCredential,
   UserSession,
 } from "./api";
-import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, SecretBox, SectionHeading, writeClipboardText } from "../ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, CreatedCredentialNotice, SectionHeading, writeClipboardText } from "../ui/components";
 import { DenseMemMark } from "../ui/motion";
 import { SearchPanel } from "./SearchPanel";
 import { MemoryAccessSummary, memoryPermissionLabel } from "../credentialPermissions";
@@ -555,6 +555,8 @@ function CredentialPanel({
 }) {
   const [creating, setCreating] = useState(false);
   const transition = useViewTransition();
+  const generatedKey = useRef<HTMLInputElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const [createdAPIKey, setCreatedAPIKey] = useState("");
   const [name, setName] = useState("");
   const [permission, setPermission] = useState<CredentialPermission>(() => (session.membership.grants.includes("write") ? "read_write" : "read"));
@@ -662,7 +664,7 @@ function CredentialPanel({
       <SectionHeading page title="My credentials" meta={memoryPermissionLabel((personalCredential?.memory_access ?? session.memory_access).team_shared, true)} />
       <MemoryAccessSummary access={session.memory_access} />
       <p>Each API key has separate private memory. Your SSO session uses its own private space. Choose private or team shared in each Remember request.</p>
-      {createdAPIKey && <CreatedCredentialNotice apiKey={createdAPIKey} onDismiss={() => setCreatedAPIKey("")} />}
+      {createdAPIKey && <CreatedCredentialNotice inputRef={generatedKey} apiKey={createdAPIKey} onDismiss={() => setCreatedAPIKey("")} />}
       {error && <div className="banner error" role="alert">{error}</div>}
       {isSSO && personalCredentials.length > 0 && (
         <div className="credential-list" aria-label="Owned API credentials">
@@ -712,8 +714,8 @@ function CredentialPanel({
         </>
       )}
       {isSSO && <>
-        <Button disabled={Boolean(createdAPIKey)} onClick={() => { setError(""); setCreating(true); }}>New API key</Button>
-        <ResponsiveInspector compact open={creating} title={`Create API key · ${session.team.name}`} onOpenChange={(open) => {
+        <Button ref={createButton} disabled={Boolean(createdAPIKey)} onClick={() => { setError(""); setCreating(true); }}>New API key</Button>
+        <ResponsiveInspector compact open={creating} restoreFocus={() => (generatedKey.current ?? createButton.current)?.focus()} title={`Create API key · ${session.team.name}`} onOpenChange={(open) => {
           if (!open && !busy) void transition(() => {
             setName(""); setExpiresAt(""); setRateLimit("120");
             setPermission(canCreateWrite ? "read_write" : "read");
@@ -752,18 +754,6 @@ function CredentialPanel({
         </ResponsiveInspector>
       </>}
     </section>
-  );
-}
-
-function CreatedCredentialNotice({ apiKey, onDismiss }: { apiKey: string; onDismiss: () => void }) {
-  return (
-    <SecretBox
-      value={apiKey}
-      valueLabel="Generated API key"
-      copyLabel="Copy API key"
-      dismissLabel="Dismiss API key"
-      onDismiss={onDismiss}
-    />
   );
 }
 

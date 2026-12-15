@@ -252,8 +252,22 @@ describe("UserPortalApp", () => {
     const createForm = screen.getByRole("button", { name: /create member credential/i }).closest("form");
     expect(createForm).not.toBeNull();
     await userEvent.click(within(createForm as HTMLElement).getByLabelText("Recall feedback"));
-    await userEvent.click(screen.getByRole("button", { name: /create member credential/i }));
-    expect(await screen.findByDisplayValue("dm_member_plaintext")).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: /create member credential/i });
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    fetchMock.mockImplementationOnce(() => pending);
+    await userEvent.click(submit);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Close details panel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(submit).toBeDisabled();
+    expect(newCredentialName).toBeDisabled();
+    release(jsonResponse({ message: "Creation failed" }, 400));
+    await screen.findByText("Creation failed");
+    expect(newCredentialName).toHaveValue("Writer");
+    await userEvent.click(submit);
+    const generated = await screen.findByDisplayValue("dm_member_plaintext");
+    await waitFor(() => expect(generated).toHaveFocus());
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining("/ui/api/team/credentials"),
       expect.objectContaining({ method: "POST", body: expect.not.stringContaining("role") }),
@@ -511,7 +525,8 @@ describe("UserPortalApp", () => {
     await userEvent.type(screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" }), "First key");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
-    expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
+    const generated = await screen.findByDisplayValue("dm_sso_personal_plaintext");
+    await waitFor(() => expect(generated).toHaveFocus());
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/ui/api/sso/credentials",
@@ -576,7 +591,8 @@ describe("UserPortalApp", () => {
     await userEvent.click(await screen.findByRole("button", { name: "New API key" }));
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
-    expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();
+    const generated = await screen.findByDisplayValue("dm_sso_personal_plaintext");
+    await waitFor(() => expect(generated).toHaveFocus());
     expect(screen.getByRole("button", { name: /regenerate key/i })).toBeDisabled();
     // The revoke route requires the write grant, which this membership lacks.
     expect(screen.getByRole("button", { name: /revoke key/i })).toBeDisabled();

@@ -878,13 +878,34 @@ func TestAppConfigServiceOperationLogSettingsDiagnostics(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(line), &event))
 			require.Equal(t, "control_config_update", event["msg"])
 			require.Equal(t, []string{"failed", "success"}[i], event["outcome"])
-			require.Contains(t, line, []string{"366", "45"}[i])
+			require.Equal(t, map[string]any{key: []string{"366", "45"}[i]}, event["supplied"])
 			if i == 0 {
 				require.NotEmpty(t, event["cause"])
 			} else {
-				require.Contains(t, line, "21")
-				require.Contains(t, line, `"retention_days":45`)
+				require.Equal(t, map[string]any{key: "21"}, event["previous"])
+				settings, ok := event["effective"].(map[string]any)
+				require.True(t, ok)
+				runtime, ok := settings["effective"].(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, float64(45), runtime["retention_days"])
 			}
 		}
+	}
+}
+
+func TestAppConfigServiceOperationLogSettingsRejectedDiagnostics(t *testing.T) {
+	var console strings.Builder
+	svc := NewAppConfigService(newAppConfigRepoStub(time.Now(), nil), nil)
+	svc.decisionOptions.Logger = observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &console)
+	for _, key := range []string{domain.AppConfigControlPublicBaseURL, domain.AppConfigSCIMPublicBaseURL, domain.AppConfigPublicBaseURL} {
+		console.Reset()
+		_, err := svc.UpdateSSOSettings(context.Background(), map[string]string{key: "https://fixture:unregistered-value@example.org"}, "control", "", "rejected")
+		require.ErrorIs(t, err, ErrInvalidAppConfig)
+		require.False(t, strings.Contains(console.String(), "unregistered-value"))
+		var event map[string]any
+		require.NoError(t, json.Unmarshal([]byte(console.String()), &event))
+		require.Equal(t, "failed", event["outcome"])
+		require.NotEmpty(t, event["cause"])
+		require.Equal(t, map[string]any{key: "[REDACTED]"}, event["supplied"])
 	}
 }
