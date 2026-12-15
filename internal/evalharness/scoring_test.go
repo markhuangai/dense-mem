@@ -2,11 +2,19 @@ package evalharness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 
 	"github.com/stretchr/testify/require"
 )
@@ -191,4 +199,140 @@ func TestAxisPerformanceUsesCapturedHostTimeAndObservedLatency(t *testing.T) {
 	for _, axis := range untimed.Matrix {
 		require.Nil(t, axis.ThroughputPerSecond)
 	}
+}
+
+func TestAnswerNormalizationRules(t *testing.T) {
+	for _, tc := range []struct {
+		answer  string
+		aliases []string
+		em, f1  float64
+	}{
+		{"", []string{"!!!", ""}, 0, 0}, {" \t", []string{"a"}, 0, 0}, {"!!!", []string{""}, 0, 0}, {"???", []string{"!!!"}, 0, 0},
+		{" The ", []string{"THE"}, 1, 1}, {"the", []string{"an"}, 0, 0}, {" !!! ", []string{"", "!!!"}, 1, 1},
+		{"A red, red dog", []string{"!!!", "red dog"}, 0, 0.8}, {"dog", []string{"cat", "", "The dog."}, 1, 1},
+	} {
+		em, f1 := AnswerScore(tc.answer, tc.aliases)
+		require.Equal(t, tc.em, em)
+		require.Equal(t, tc.f1, f1)
+	}
+	for _, phase := range []string{"answers", "previous_prompt"} {
+		require.Equal(t, "public-rag-em-f1-canonical-sources-v2", NewReport(Manifest{Phase: phase}, 1, 1).Identity.ScoringPolicy)
+	}
+	require.Equal(t, "initial-recall-canonical-sources-v1", NewReport(Manifest{Phase: "retrieval"}, 1, 1).Identity.ScoringPolicy)
+}
+
+func TestAnswerNormalizationCaptureAndRecovery(t *testing.T) {
+	q, o, items, mapping, canonical := scoringFixture()
+	q.Answers = []string{"hidden-reference", "!!!"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": o.Initial.Result}}))
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "synthetic", Capture: newRunnerCaptureFixture(&logs, "edge")}
+	transport := scriptedAnswer(func(_ context.Context, r modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		for _, m := range r.Messages {
+			require.NotContains(t, m.Content, "hidden-reference")
+		}
+		answer := "!!!"
+		if strings.Contains(r.Messages[1].Content, `"policy":"multi_turn"`) {
+			answer = ""
+		}
+		body, err := json.Marshal(hostAction{Action: "answer", Answer: answer, Citations: []Citation{}})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", OutputDir: t.TempDir() + "/public"}
+	require.NoError(t, os.Mkdir(m.OutputDir, 0700))
+	report := NewReport(m, len(items), 1)
+	report.ImportedRows = len(items)
+	report.Identity.CanonicalHash = strings.Repeat("a", 64)
+	cp, err := newScoreCheckpoint(m.OutputDir, report)
+	require.NoError(t, err)
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	scores, err := runCondition(t.Context(), m, corpus, []Question{q}, mapping, canonical, client, transport, cp)
+	require.NoError(t, err)
+	require.Len(t, scores, 2)
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var record struct{ Kind, Level string }
+		require.NoError(t, json.Unmarshal(line, &record))
+		if record.Kind == "answer_normalization_edge" || record.Kind == "observation" {
+			require.Equal(t, "DEBUG", record.Level)
+		}
+	}
+	var observed Observation
+	edges := map[string]map[string]any{}
+	for _, event := range capturedEvents(t, logs.Bytes()) {
+		switch event.Kind {
+		case "observation":
+			require.NoError(t, json.Unmarshal(event.Payload, &observed))
+		case "answer_normalization_edge":
+			var edge map[string]any
+			require.NoError(t, json.Unmarshal(event.Payload, &edge))
+			edges[edge["policy"].(string)] = edge
+		}
+	}
+	require.Equal(t, q.ID, observed.QuestionID)
+	require.Len(t, observed.Hosts, 2)
+	require.Len(t, edges, 2)
+	for _, host := range observed.Hosts {
+		edge := edges[host.Policy]
+		require.Equal(t, observed.QuestionID, edge["question_id"])
+		require.Equal(t, observed.Condition, edge["condition"])
+		require.Equal(t, 0.0, edge["ordinal"])
+		require.Equal(t, answerScoringPolicy, edge["scoring_policy"])
+		decision := edge["decision"].(map[string]any)
+		blank := host.Policy == "multi_turn"
+		require.Equal(t, blank, host.Answer == "")
+		require.Equal(t, blank, decision["blank"])
+		require.Equal(t, !blank, decision["stripped"])
+		require.Equal(t, !blank, decision["literal_fallback"])
+		require.Contains(t, decision, "winning_alias_ordinal")
+		if blank {
+			require.Nil(t, decision["winning_alias_ordinal"])
+			require.Equal(t, 0.0, edge["em"])
+			require.Equal(t, 0.0, edge["f1"])
+		} else {
+			require.Equal(t, "!!!", host.Answer)
+			require.Equal(t, 1.0, decision["winning_alias_ordinal"])
+			require.Equal(t, 1.0, edge["em"])
+			require.Equal(t, 1.0, edge["f1"])
+		}
+	}
+	restored, recovered, err := RecoverScores(m, len(items), []Question{q})
+	require.NoError(t, err)
+	require.True(t, recovered)
+	require.Equal(t, answerScoringPolicy, restored.Identity.ScoringPolicy)
+	for _, axis := range restored.Matrix {
+		want := map[string]float64{"single": 1, "multi_turn": 0}[axis.Policy]
+		require.Equal(t, want, axis.Mean.EM)
+		require.Equal(t, want, axis.Mean.F1)
+	}
+	report.Identity.ScoringPolicy = "public-rag-em-f1-canonical-sources-v1"
+	require.NoError(t, writeScoreFile(filepath.Join(m.OutputDir, "scores.json"), report))
+	_, _, err = RecoverScores(m, len(items), []Question{q})
+	require.ErrorContains(t, err, "different identity")
+	var sink edgeFailureWriter
+	client.Capture = newRunnerCaptureFixture(&sink, "edge")
+	m.OutputDir = filepath.Join(t.TempDir(), "public")
+	report.Identity.ScoringPolicy = answerScoringPolicy
+	cp, err = newScoreCheckpoint(m.OutputDir, report)
+	require.NoError(t, err)
+	scores, err = runCondition(t.Context(), m, corpus, []Question{q}, mapping, canonical, client, transport, cp)
+	require.ErrorContains(t, err, "console write failed")
+	require.Len(t, scores, 1)
+	require.Equal(t, 1.0, scores[0].EM)
+	require.FileExists(t, filepath.Join(cp.directory, scoreFilename(0, "single")))
+	require.Equal(t, "answer_normalization_edge", client.Capture.FirstFailure().Kind)
+}
+
+type edgeFailureWriter struct{ bytes.Buffer }
+
+func (w *edgeFailureWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("answer_normalization_edge")) {
+		return 0, io.ErrClosedPipe
+	}
+	return w.Buffer.Write(p)
 }

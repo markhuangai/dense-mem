@@ -156,6 +156,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		require.False(t, report.Complete)
 		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
 		require.Equal(t, manifest.SourceRevision, report.Identity.SourceRevision)
+		require.Equal(t, "public-rag-em-f1-canonical-sources-v2", report.Identity.ScoringPolicy)
 		require.Len(t, report.Scores, 2)
 		require.Equal(t, 1, report.CompletedAnswers)
 		require.Len(t, report.Matrix, 2)
@@ -531,6 +532,15 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 		case "answer_retry_wait":
 			require.Equal(t, "admitted", data["outcome"])
 			waits[attempt] = data["actual_wait_ms"].(float64)
+			require.Equal(t, "DEBUG", row.Level)
+			require.Equal(t, "", data["interrupted_stage"])
+			sum := 0.0
+			for _, k := range []string{"timer_ms", "slot_ms", "admission_ms", "overhead_ms"} {
+				ms := data[k].(float64)
+				require.GreaterOrEqual(t, ms, 0.0)
+				sum += ms
+			}
+			require.InDelta(t, waits[attempt], sum, 0.001)
 		}
 	}
 	require.Zero(t, index)

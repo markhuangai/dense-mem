@@ -552,7 +552,7 @@ func TestActualConsoleCapture524Cancellation(t *testing.T) {
 		events := capturedEvents(t, logs.Bytes())
 		last := events[len(events)-1]
 		require.Equal(t, "answer_retry_wait", last.Kind)
-		require.JSONEq(t, `{"attempt":1,"operation_id":"off:single:one","actual_wait_ms":10000,"outcome":"context canceled"}`, string(last.Payload))
+		require.JSONEq(t, `{"attempt":1,"operation_id":"off:single:one","actual_wait_ms":10000,"timer_ms":null,"slot_ms":null,"admission_ms":10000,"overhead_ms":0,"interrupted_stage":"admission","outcome":"context canceled"}`, string(last.Payload))
 	})
 }
 

@@ -218,14 +218,15 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			return response, callErr
 		}
 		*retries = *retries + 1
-		started := time.Now()
-		waitErr := e.readmit(ctx, retryAt, status)
+		wait, waitErr := e.readmit(ctx, retryAt, status)
 		outcome := "admitted"
 		if waitErr != nil {
 			outcome = waitErr.Error()
 		}
 		if err := capture.EmitTerminal(ctx, "answer_retry_wait", map[string]any{
-			"operation_id": operation, "attempt": number, "actual_wait_ms": float64(time.Since(started)) / float64(time.Millisecond), "outcome": outcome,
+			"operation_id": operation, "attempt": number, "actual_wait_ms": wait.total, "outcome": outcome,
+			"timer_ms": wait.timer, "slot_ms": wait.slot, "admission_ms": wait.admission,
+			"overhead_ms": wait.overhead, "interrupted_stage": wait.interrupted,
 		}); err != nil {
 			return response, err
 		}
@@ -235,17 +236,43 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 	}
 }
 
-func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) error {
+type retryWait struct {
+	timer, slot, admission *float64
+	total, overhead        float64
+	interrupted            string
+}
+
+func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) (wait retryWait, err error) {
+	started := time.Now()
+	var measured time.Duration
+	measure := func(stage string, dst **float64, run func() error) error {
+		start := time.Now()
+		err := run()
+		elapsed := time.Since(start)
+		measured += elapsed
+		ms := float64(elapsed) / float64(time.Millisecond)
+		*dst = &ms
+		if err != nil {
+			wait.interrupted = stage
+		}
+		return err
+	}
+	defer func() {
+		elapsed := time.Since(started)
+		wait.total = float64(elapsed) / float64(time.Millisecond)
+		wait.overhead = float64(elapsed-measured) / float64(time.Millisecond)
+	}()
 	if status == 524 && e.slot != nil {
 		e.slot.release()
-		if err := waitUntil(ctx, due); err != nil {
-			return err
+		if err = measure("timer", &wait.timer, func() error { return waitUntil(ctx, due) }); err != nil {
+			return
 		}
-		if err := e.slot.acquire(ctx); err != nil {
-			return err
+		if err = measure("slot", &wait.slot, func() error { return e.slot.acquire(ctx) }); err != nil {
+			return
 		}
 	}
-	return e.client.answerAdmission.wait(ctx, due)
+	err = measure("admission", &wait.admission, func() error { return e.client.answerAdmission.wait(ctx, due) })
+	return
 }
 
 func (e answerExchange) holdRateLimit(retryAt time.Time, backoff time.Duration) time.Time {

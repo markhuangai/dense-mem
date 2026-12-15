@@ -1,3 +1,4 @@
+import { evaluationSummary } from "./report.mjs";
 import { readPreviewWorkflow } from "../../uat/workflow_helpers.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -775,6 +776,14 @@ test("retrieval requires every fresh pass, stable replay, matching images and cl
       recall_at_1: 0, recall_at_5: 0.5, recall_at_10: 1, initial_supporting_text_coverage: 0.5 }],
   }));
   const check = rows => aggregateRetrieval([ds], rows, identity).complete;
+  const breakdown = rows => aggregateRetrieval([ds], rows, identity).passes[0].source_metrics;
+  assert.equal(breakdown(reports).recall_at_5, 0.5);
+  const degraded = structuredClone(reports);
+  degraded[0].searches[0].degraded = true;
+  assert.equal(breakdown(degraded).failed, 1);
+  assert.equal(breakdown(degraded).hit_at_5, 0);
+  degraded[0].searches = [];
+  assert.equal(breakdown(degraded).missing, 1);
   assert.equal(new Set(retrievalPasses).size, 28);
   assert.equal(check(reports), true);
   assert.equal(check(reports.slice(1)), false);
@@ -865,4 +874,67 @@ test("refresh admission recovers original predecessors and rejects stale or spli
   assert.deepEqual(events.at(-1).pending, datasets.slice(2));
   await promoteAliases(client, github, candidates, log);
   assert.deepEqual(events.at(-1), { event: "seed_alias_progress", held: datasets, changed: [], pending: [] });
+});
+
+test("source metrics keep canonical fractions, pairing and full public denominators", t => {
+  const output = [];
+  for (const method of ["info", "warn"]) t.mock.method(console, method, (...args) => output.push(args.join(" ")));
+  const reports = registry.datasets.map(dataset => {
+    const report = frozenReport(dataset);
+    report.identity.scoring_policy = "public-rag-em-f1-canonical-sources-v2";
+    report.scores = ["single", "multi_turn"].flatMap(policy => Array.from({ length: 1000 }, (_, i) => ({
+      question_id: `${dataset.adapter}:${i}`, condition: "off", policy, completed: true, degraded: false,
+      initial_sha256: "a".repeat(64), exact_match: Number(i === (policy === "single" ? 0 : 1)),
+      // An alternative passage or multiple fragments from one of two sources still earns half.
+      recall_at_1: i < 987 ? 0.5 : 0, recall_at_5: i < 987 ? 0.5 : 0,
+      recall_at_10: i < 976 ? 0.5 : i < 987 ? 1 : 0,
+    }))).reverse();
+    return report;
+  });
+  const run = () => aggregate(registry, reports, campaign);
+  const pop = reports.find(r => r.identity.dataset === "popqa");
+  const metrics = () => run().datasets.find(d => d.dataset === "popqa").source_metrics;
+  const full = run();
+  assert.equal(full.complete, true);
+  const { single, paired_em } = metrics();
+  assert.deepEqual([single.hit_at_10, single.recall_at_10, single.all_at_10], [0.987, 0.499, 0.011]);
+  assert.deepEqual([single.hit_at_1, single.recall_at_5, single.all_at_5], [0.987, 0.4935, 0]);
+  assert.deepEqual(paired_em, { wins: 1, losses: 1, ties: 998, unpaired: 0 });
+  const markdown = evaluationSummary(full, { heading: "QA", source: revision, image: pinnedImage, workers: 10 });
+  for (const term of ["Hit@1", "Recall@1", "All@5", "98.70%", "49.90%", "1.10%", "Unpaired"]) assert.ok(markdown.includes(term));
+  assert.ok(Buffer.byteLength(JSON.stringify({ run_id: "42", source: revision, image: pinnedImage, datasets: 5, answers: 10000, markdown })) <= 48_000);
+  const wiki = reports.find(r => r.identity.dataset === "2wikimultihopqa");
+  wiki.scores = wiki.scores.filter(row => {
+    const i = Number(row.question_id.split(":")[1]);
+    row.completed = i < (row.policy === "single" ? 347 : 344);
+    return i < (row.policy === "single" ? 348 : 347);
+  });
+  wiki.completed_answers = 691;
+  wiki.complete = false;
+  for (const axis of wiki.comparison_matrix) axis.completed = axis.policy === "single" ? 347 : 344;
+  const partial = run().datasets.find(d => d.dataset === wiki.identity.dataset);
+  assert.equal(partial.complete, false);
+  for (const [policy, n, failed] of [["single", 348, 1], ["multi_turn", 347, 3]]) {
+    const m = partial.source_metrics[policy];
+    assert.deepEqual([m.available, m.failed, m.missing, m.expected, m.hit_at_10], [n, failed, 1000 - n, 1000, n / 1000]);
+  }
+  assert.equal(partial.source_metrics.paired_em.unpaired, 656);
+  pop.scores[0].initial_sha256 = "b".repeat(64);
+  assert.equal(metrics().paired_em.unpaired, 1);
+  pop.identity.scoring_policy = "public-rag-em-f1-canonical-sources-v1";
+  assert.equal(run().complete, false);
+  assert.deepEqual(metrics().single, single);
+  pop.scores.push(pop.scores[0]);
+  assert.equal(metrics().unavailable, "duplicate_observation");
+  pop.scores.pop();
+  pop.scores[0].recall_at_5 = 2;
+  assert.equal(metrics().unavailable, "invalid_or_missing_fields");
+  delete pop.scores[0].recall_at_5;
+  assert.equal(metrics().unavailable, "invalid_or_missing_fields");
+  pop.scores[0].question_id = "unsafe-canary";
+  assert.equal(metrics().unavailable, "invalid_identity");
+  delete pop.scores;
+  assert.equal(metrics().unavailable, "unsupported_format");
+  assert.ok(output.some(line => line.includes("source_metric_summary") && line.includes('"missing":652')));
+  assert.ok(output.every(line => !line.includes("unsafe-canary") && !line.includes("popqa:")));
 });

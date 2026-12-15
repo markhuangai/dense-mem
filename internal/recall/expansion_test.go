@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
+	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
@@ -146,4 +149,72 @@ func TestBridgeRankingPrefersIndependentSeedsAndReservesTwoPlaces(t *testing.T) 
 	require.Equal(t, "peer-b", ranked[9].ID)
 	require.Equal(t, "1", ranked[0].ID)
 	require.Equal(t, "source", hydrated.Hits["peer-a"].Bridge.SeedExcerpt)
+}
+
+func TestBridgeVoteHydrationAndPromotion(t *testing.T) {
+	batch := &recallcontract.RecallCandidateBatch{}
+	for i := range recallcontract.MaxRecallCandidateCount {
+		batch.TextHits = append(batch.TextHits, searchcontract.SearchHit{SourceKind: "evidence", SourceID: fmt.Sprintf("ordinary-%03d", i)})
+	}
+	batch.VectorHits = slices.Clone(batch.TextHits)
+	slices.Reverse(batch.VectorHits)
+	ordinary := fuseRecallCandidates(batch, "evidence", nil)
+	seed := ordinary[0].ID
+	input := recallcontract.RecallEvidenceInput{Limit: 10, SkipRefinement: true, ExpansionEnabled: true}
+	f := &bridgeReadFixture{retrievalReadFixture: &retrievalReadFixture{evidence: map[string]recallcontract.RecallEvidenceHit{}}}
+	for i := range 12 {
+		f.paths = append(f.paths, recallcontract.EvidenceBridge{SeedID: seed, EvidenceID: fmt.Sprintf("peer-%02d", i), Term: "bridge", Fanout: 4})
+	}
+	f.paths = append(f.paths, f.paths[0], recallcontract.EvidenceBridge{SeedID: ordinary[1].ID, EvidenceID: "peer-00", Term: "other", Fanout: 4}, recallcontract.EvidenceBridge{SeedID: "absent", EvidenceID: "missing", Fanout: 1})
+	reserved, bridges, err := NewRetrieval(f).expandEvidence(t.Context(), input, nil, batch, ordinary)
+	require.NoError(t, err)
+	require.Len(t, bridges, 12)
+	require.NotContains(t, bridges, "missing")
+	require.Equal(t, 0.375, batch.ExpansionHits[0].TextRank)
+	voted := fuseRecallCandidates(batch, "evidence", nil)
+	require.Len(t, voted, 212)
+	require.Equal(t, ordinary, voted[:200])
+	require.Equal(t, "peer-00", voted[200].ID)
+	require.InDelta(t, 0.5/61, voted[200].Score, 1e-12)
+	require.Len(t, reserved, 200)
+	require.Equal(t, ordinary[:190], reserved[:190])
+	require.Equal(t, voted[200:210], reserved[190:])
+	for _, item := range reserved {
+		f.evidence[item.ID] = recallcontract.RecallEvidenceHit{EvidenceID: item.ID, Context: "bridge"}
+	}
+	hits, err := f.HydrateEvidence(t.Context(), input, nil, recallCandidateIDs(reserved))
+	require.NoError(t, err)
+	selectIDs := func(promote bool, known []string) []string {
+		pool := &recallcontract.EvidenceHydration{Hits: maps.Clone(hits), Groups: []topic.RecallEvidenceGroup{{ID: "same", Members: []string{"peer-00", "peer-02"}}}}
+		in := input
+		in.KnownEvidenceIDs = known
+		candidates := slices.Clone(reserved)
+		if promote {
+			candidates = reserveBridgeResults(candidates, bridges, pool, known)
+		}
+		ordered, n := localOrder(candidates, batch, pool, in)
+		require.Zero(t, n)
+		selected, _, _ := selectRecallEvidence(ordered, pool, in)
+		var ids []string
+		for _, hit := range selected {
+			ids = append(ids, hit.EvidenceID)
+		}
+		return ids
+	}
+	control, promoted := selectIDs(false, nil), selectIDs(true, nil)
+	require.Equal(t, recallCandidateIDs(ordinary[:10]), control)
+	for _, k := range []int{5, 10} {
+		peer := map[int]string{5: "peer-00", 10: "peer-01"}[k]
+		require.Equal(t, peer, promoted[k-1])
+		require.NotContains(t, control[:k], peer)
+		require.NotContains(t, promoted[:k], control[k-1])
+	}
+	require.Equal(t, control[4], promoted[5])
+	require.NotContains(t, promoted, control[8])
+	for _, enabled := range []bool{false, true} {
+		ids := selectIDs(enabled, []string{"peer-02"})
+		require.NotContains(t, ids, "peer-00")
+		require.NotContains(t, ids, "peer-02")
+	}
+	require.Nil(t, hits["peer-00"].Bridge)
 }

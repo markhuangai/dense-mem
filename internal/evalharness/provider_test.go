@@ -19,6 +19,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestHTTPAnswerAdapterRegeneratesIncompleteEnvelopesAndKeepsDenominators(t *testing.T) {
@@ -567,6 +568,99 @@ func TestAnswer524ConditionalRetry(t *testing.T) {
 				if tc.failure == "429" {
 					require.NoError(t, client.answerAdmission.wait(t.Context(), time.Time{}))
 					require.Equal(t, tc.wait+time.Minute, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestAnswer524ReadmissionStages(t *testing.T) {
+	t.Run("non-524 keeps worker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			slot := &answerSlot{active: semaphore.NewWeighted(1)}
+			require.NoError(t, slot.acquire(t.Context()))
+			defer slot.release()
+			e := answerExchange{client: &HTTPClient{}, slot: slot}
+			var w retryWait
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				w, err = e.readmit(t.Context(), time.Now().Add(time.Second), http.StatusServiceUnavailable)
+			}()
+			synctest.Wait()
+			require.False(t, slot.active.TryAcquire(1))
+			<-done
+			require.NoError(t, err)
+			require.True(t, slot.held)
+			require.Nil(t, w.timer)
+			require.Nil(t, w.slot)
+			require.Equal(t, 1000.0, *w.admission)
+			require.Equal(t, *w.admission, w.total)
+			require.Empty(t, w.interrupted)
+		})
+	})
+	for _, stage := range []string{"timer", "slot", "admission", ""} {
+		t.Run("interrupt-"+stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				slot := &answerSlot{active: semaphore.NewWeighted(1)}
+				require.NoError(t, slot.acquire(ctx))
+				defer slot.release()
+				e := answerExchange{client: &HTTPClient{}, slot: slot}
+				start := time.Now()
+				done := make(chan struct{})
+				var w retryWait
+				var err error
+				go func() { defer close(done); w, err = e.readmit(ctx, start.Add(time.Second), 524) }()
+				synctest.Wait()
+				other := answerSlot{active: slot.active}
+				require.NoError(t, other.acquire(ctx))
+				defer other.release()
+				require.NoError(t, e.client.answerAdmission.wait(ctx, time.Time{}))
+				e.client.answerAdmission.hold(start.Add(3 * time.Second))
+				if stage == "timer" {
+					time.Sleep(500 * time.Microsecond)
+					cancel()
+				} else {
+					time.Sleep(1500 * time.Millisecond)
+					if stage == "slot" {
+						cancel()
+					} else {
+						other.release()
+						synctest.Wait()
+						if stage == "admission" {
+							time.Sleep(time.Second)
+							cancel()
+						}
+					}
+				}
+				<-done
+				require.Equal(t, stage, w.interrupted)
+				if stage != "" {
+					require.ErrorIs(t, err, context.Canceled)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Zero(t, w.overhead)
+				switch stage {
+				case "timer":
+					require.Equal(t, 0.5, *w.timer)
+					require.Nil(t, w.slot)
+					require.Nil(t, w.admission)
+				case "slot":
+					require.Equal(t, 500.0, *w.slot)
+					require.Nil(t, w.admission)
+				default:
+					require.Equal(t, 1000.0, *w.timer)
+					require.Equal(t, 500.0, *w.slot)
+					require.Equal(t, w.total, *w.timer+*w.slot+*w.admission)
+					if stage == "" {
+						require.Equal(t, 1500.0, *w.admission)
+					} else {
+						require.Equal(t, 1000.0, *w.admission)
+					}
 				}
 			})
 		})

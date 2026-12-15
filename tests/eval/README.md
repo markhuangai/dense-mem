@@ -297,6 +297,15 @@ equivalent IDs cannot inflate retrieval. Expect 2,000 answers per dataset and
 10,000 for all five. Failed and missing answers count toward the selected
 denominator. Scoring uses the locked references and rubric.
 
+Both answer prompts use `public-rag-em-f1-canonical-sources-v2`. A blank
+prediction earns zero and blank aliases are ineligible. When both nonblank
+strings normalize to empty, only trimmed case-insensitive literal agreement
+earns EM and F1. Against `!!!`, a blank or `???` earns 0/0 and `!!!` earns 1/1.
+This Dense-Mem rule differs from upstream normalized-empty equality. Keep
+historical v1 results separate. Inspect protected `answer_normalization_edge`
+records by question and policy for the decision and zero-based winning alias.
+Retrieval remains on `initial-recall-canonical-sources-v1`.
+
 Generation is pinned to `dense-mem-testing` with the maintainer-specified
 500000-token context. Embeddings use OpenAI `text-embedding-3-small`, 1536
 dimensions, and `https://api.openai.com/v1`. Use the existing dedicated Secrets
@@ -332,7 +341,10 @@ attempt. For client-observed latency, compare `headers_ms`, `body_ms` and
 Check `answer_transport_retry` for hint source, rejected headers, effective
 retry limit and retries remaining before scheduling,
 due time and reason. Compare its planned wait with `answer_retry_wait`
-for actual time through readmission or cancellation. Both policy observations reference the same `initial_recall` record
+for actual time through readmission or cancellation. Sum `timer_ms`,
+`slot_ms`, `admission_ms` and `overhead_ms`. Null means skipped. Without
+a parked worker, admission includes the delay. Check `interrupted_stage`
+before interpreting partial intervals. Both policy observations reference the same `initial_recall` record
 by question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the

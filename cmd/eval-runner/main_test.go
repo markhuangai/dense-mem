@@ -746,9 +746,9 @@ func TestRuntimeLogCollectorRetrieval(t *testing.T) {
 	require.Contains(t, protected, "body_sha256")
 	m := evalharness.Manifest{Pass: "b-live-1", OutputDir: filepath.Join(t.TempDir(), "public"), EmbeddingDimensions: 1536}
 	questions := []evalharness.Question{{Query: "private fixture question"}}
-	require.Error(t, search.freeze(m, []evalharness.Question{{Query: "absent"}}))
-	require.NoError(t, search.freeze(m, questions))
-	require.Error(t, search.freeze(m, questions))
+	require.Error(t, search.freeze(ctx, capture, m, []evalharness.Question{{Query: "absent"}}))
+	require.NoError(t, search.freeze(ctx, capture, m, questions))
+	require.Error(t, search.freeze(ctx, capture, m, questions))
 	require.Error(t, search.exchange(ctx, capture, "bad", "response", nil, []byte(`{"data":[{"index":0,"embedding":[1]}]}`)))
 }
 
@@ -788,4 +788,108 @@ unknown private startup text
 			require.Contains(t, protected, "startup failed")
 		}
 	}
+}
+
+func TestRetrievalEmbeddingOccurrences(t *testing.T) {
+	ctx := t.Context()
+	var out bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
+	c := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "retrieval")
+	m := evalharness.Manifest{Pass: "b-live-1", OutputDir: filepath.Join(t.TempDir(), "public"), EmbeddingDimensions: 1536, EmbeddingModel: "text-embedding-3-small"}
+	s := searchLogs{collect: true, pass: m.Pass}
+	response := func(value float32) []byte {
+		v := make([]float32, 1536)
+		v[0] = value
+		b, err := json.Marshal(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": v}}})
+		require.NoError(t, err)
+		return b
+	}
+	ok := map[string]json.RawMessage{"status_code": []byte("200")}
+	request := func(id, key string) {
+		require.NoError(t, s.exchange(ctx, c, id, "request", nil, []byte(`{"model":"text-embedding-3-small","dimensions":1536,"input":["`+key+`"]}`)))
+	}
+	for id, meta := range map[string]map[string]json.RawMessage{"retry": {"status_code": []byte("503")}, "lost": {"transport_capture_state": []byte(`"no_response"`)}} {
+		request(id, "x")
+		require.NoError(t, s.exchange(ctx, c, id, "response", meta, response(1)))
+	}
+	require.NoError(t, s.exchange(ctx, c, "lost", "transport_error", nil, nil))
+	for i, key := range []string{" x ", "y", "x"} {
+		id := string(rune('a' + i))
+		require.NoError(t, s.exchange(ctx, c, id, "response", ok, response(float32(i+1))))
+		request(id, key)
+	}
+	require.EqualValues(t, 5, s.counts["attempts"])
+	q := []evalharness.Question{{Query: "x"}, {Query: " y "}, {Query: "x"}}
+	file := filepath.Join(filepath.Dir(m.OutputDir), "vectors.json")
+	require.ErrorContains(t, s.freeze(ctx, c, m, q), "ambiguous_freeze")
+	m.Pass = "e-fixed-1"
+	require.ErrorContains(t, s.freeze(ctx, c, m, q), "inconsistent_replay")
+	m.Pass = "e-live-1"
+	require.NoError(t, s.freeze(ctx, c, m, q))
+	require.NoFileExists(t, file)
+	payload := runtimeCapturePayloads(t, out.Bytes())
+	require.Contains(t, payload, `"varying_keys":1`)
+	require.Contains(t, payload, `"failed_attempts":2`)
+	require.ErrorContains(t, s.freeze(ctx, c, m, q[:2]), "extra_success")
+	require.ErrorContains(t, s.freeze(ctx, c, m, append(q, q[0])), "missing_success")
+	q[2].Query = "y"
+	require.ErrorContains(t, s.freeze(ctx, c, m, q), "wrong_multiplicity")
+	q[2].Query = "x"
+	s.responses["c"] = s.responses["a"]
+	for i := len(q); i < 1000; i++ {
+		id := uuid.NewString()
+		q = append(q, evalharness.Question{ID: id, Query: id})
+		s.requests[id] = hashBytes([]byte(id))
+		s.responses[id] = s.responses["a"]
+	}
+	for i := range q[:3] {
+		q[i].ID = uuid.NewString()
+	}
+	m.Pass = "b-live-1"
+	require.NoError(t, s.freeze(ctx, c, m, q))
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	before, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.ErrorIs(t, s.freeze(ctx, c, m, q), os.ErrExist)
+	after, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(before, after))
+	files, err := os.ReadDir(filepath.Dir(file))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.ErrorContains(t, s.exchange(ctx, c, "a", "request", nil, nil), "duplicate_request")
+	require.ErrorContains(t, s.exchange(ctx, c, "a", "response", ok, nil), "duplicate_response")
+	delete(s.responses, "a")
+	require.ErrorContains(t, s.freeze(ctx, c, m, q), "missing_response")
+	delete(s.requests, "b")
+	require.ErrorContains(t, s.freeze(ctx, c, m, q), "missing_request")
+}
+
+func TestRetrievalEmbeddingMalformed(t *testing.T) {
+	valid := `{"data":[{"index":0,"embedding":[1` + strings.Repeat(",0", 1535) + `]}]}`
+	for name, body := range map[string]string{"short": `{"data":[{"index":0,"embedding":[1]}]}`, "zero": strings.Replace(valid, "[1", "[0", 1), "null": strings.Replace(valid, ",0", ",null", 1), "overflow": strings.Replace(valid, "[1", "[1e999", 1), "index": strings.Replace(valid, "index\":0", "index\":1", 1), "model": `{"model":"other",` + valid[1:], "duplicate": `{"data":[],` + valid[1:]} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			p := observability.NewCredentialProtector()
+			c := evalharness.NewConsoleCapture(&out, observability.NewConsoleWithProtector(slog.LevelDebug, p, &out).ContextSlog(), p, "retrieval")
+			s := searchLogs{collect: true}
+			require.Error(t, s.exchange(t.Context(), c, "bad", "response", map[string]json.RawMessage{"status_code": []byte("200")}, []byte(body)))
+			require.Empty(t, s.responses)
+			require.Equal(t, "retrieval_embedding", c.FirstFailure().Kind)
+		})
+	}
+}
+
+func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
+	var raw, out bytes.Buffer
+	p := observability.NewCredentialProtector()
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, p, &raw)
+	observability.LogDiagnosticBody(t.Context(), logger.ContextSlog(), p, "ai_exchange_payload", []byte("original"), 1024, slog.String("exchange_id", uuid.NewString()), slog.String("direction", "request"))
+	c := evalharness.NewConsoleCapture(&out, observability.NewConsoleWithProtector(slog.LevelDebug, p, &out).ContextSlog(), p, "retrieval")
+	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{collect: true})
+	require.Error(t, logReader(ctx, strings.NewReader(strings.Replace(raw.String(), "original\"", "tampered\"", 1)), c, map[string]evalharness.UsageTotals{}))
+	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
 }
