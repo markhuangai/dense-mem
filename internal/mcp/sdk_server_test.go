@@ -523,7 +523,7 @@ func TestSDKToolLookupFailureLoggingDetachesCancelledContextForPersistence(t *te
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	server.logSDKToolLookupFailure(ctx, registry.Tool{}, false, false, errCodeMethodNotFound)
+	server.logSDKToolLookupFailure(ctx, registry.Tool{}, false, errCodeMethodNotFound)
 
 	require.Len(t, sink.records, 1)
 	require.Equal(t, "mcp_tool_outcome", sink.records[0].Message)
@@ -577,6 +577,7 @@ func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 		wantMessage string
 	}{
 		{name: "unknown JSON", accept: "application/json", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
+		{name: "unknown SSE", accept: "text/event-stream", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
 		{name: "scope JSON", accept: "application/json", tool: "write_tool", wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
 		{name: "scope SSE", accept: "text/event-stream", tool: "write_tool", wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
 	} {
@@ -590,13 +591,78 @@ func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.Code)
 			require.Contains(t, response.Body.String(), `"code":`+strconv.Itoa(tc.wantCode))
 			require.Contains(t, response.Body.String(), tc.wantMessage)
+			if tc.wantCode == errCodeMethodNotFound {
+				require.Contains(t, response.Body.String(), `"reason_code":"tool_not_available"`)
+			}
 			if tc.accept == "text/event-stream" {
 				require.Equal(t, "text/event-stream", response.Header().Get("Content-Type"))
 			}
 		})
 	}
 
-	require.False(t, server.writeSDKToolLookupError(httptest.NewRecorder(), &http.Request{Method: http.MethodGet}, true))
+	response := httptest.NewRecorder()
+	server.NewSDKHTTPHandler(true).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/mcp", nil))
+	require.Equal(t, http.StatusMethodNotAllowed, response.Code)
+}
+
+func TestSDKLookupWriterPreservesOtherFrames(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writer := &sdkLookupWriter{ResponseWriter: rec}
+	id, err := sdkjsonrpc.MakeID("call")
+	require.NoError(t, err)
+	writer.rejection.Store(&sdkjsonrpc.Response{ID: id, Error: &sdkjsonrpc.Error{
+		Code: sdkjsonrpc.CodeMethodNotFound, Message: "tool not found",
+	}})
+	for _, frame := range []string{
+		":\n\n",
+		`{"jsonrpc":"2.0","id":"other","error":{"code":-32601,"message":"unrelated"}}`,
+		`{"jsonrpc":"2.0","id":"call","error":{"code":-32022,"message":"unsupported version"}}`,
+	} {
+		rec.Body.Reset()
+		n, err := writer.Write([]byte(frame))
+		require.NoError(t, err)
+		require.Equal(t, len(frame), n)
+		require.Equal(t, frame, rec.Body.String())
+	}
+}
+
+func TestSDKHTTPModernLookupFollowsHeaderValidation(t *testing.T) {
+	logger, _ := testLogger(t)
+	server := NewServer(registry.New(), "profile-a", logger)
+	handler := server.NewSDKHTTPHandler(false)
+	for _, tc := range []struct {
+		method, name string
+		status, code int
+	}{
+		{"tools/call", "missing", http.StatusNotFound, -32601},
+		{"tools/list", "missing", http.StatusBadRequest, -32020},
+		{"tools/call", "different", http.StatusBadRequest, -32020},
+		{"tools/call", "", http.StatusBadRequest, -32020},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"missing","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", tc.method)
+		if tc.name != "" {
+			req.Header.Set("Mcp-Name", tc.name)
+		}
+		ctx, metrics := domain.WithMCPToolMetrics(req.Context())
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req.WithContext(ctx))
+		require.Equal(t, tc.status, response.Code)
+		require.Equal(t, "application/json", response.Header().Get("Content-Type"))
+		require.Contains(t, response.Body.String(), `"code":`+strconv.Itoa(tc.code))
+		calls, failures := metrics.Snapshot()
+		if tc.code == -32601 {
+			require.Contains(t, response.Body.String(), `"reason_code":"tool_not_available"`)
+			require.EqualValues(t, 1, calls)
+			require.EqualValues(t, 1, failures)
+		} else {
+			require.Zero(t, calls)
+			require.Zero(t, failures)
+		}
+	}
 }
 
 func TestSDKHTTPHandlerPreservesLargeNumericRPCID(t *testing.T) {
@@ -859,7 +925,8 @@ func TestSDKLookupRejectionForRetiredExportIdentifiesCallerWithoutToolName(t *te
 	*request = *request.WithContext(ctx)
 	response := httptest.NewRecorder()
 	require.NoError(t, PrepareSDKRequest(request))
-	require.True(t, server.writeSDKToolLookupError(response, request, true))
+	server.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
 
 	var reply struct {
 		Result json.RawMessage `json:"result"`
@@ -904,7 +971,8 @@ func TestSDKLookupRejectionCountsAsOneFailedCall(t *testing.T) {
 	*request = *request.WithContext(ctx)
 	response := httptest.NewRecorder()
 	require.NoError(t, PrepareSDKRequest(request))
-	require.True(t, server.writeSDKToolLookupError(response, request, true))
+	server.NewSDKHTTPHandler(true).ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, logBuffer.String(), unknownName)
 	require.Contains(t, logBuffer.String(), `"lookup_reason":"tool_not_available"`)
 	calls, failures := metrics.Snapshot()
