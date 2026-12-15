@@ -52,6 +52,20 @@ share the initial Recall. The multi-turn policy may make supported follow-up
 calls within its memory-call budget. Scoring uses the locked answer aliases,
 citations and canonical source mappings.
 
+The [answer scorer at application revision `7f0efee70528`](https://github.com/markhuangai/dense-mem/blob/7f0efee70528706022893750054e146c009868a5/internal/evalharness/report.go)
+records `public-rag-em-f1-canonical-sources-v2` for both the current and
+previous prompts. Check the report’s scoring policy before comparing runs.
+The source revision alone does not establish release or deployment availability.
+
+The upstream rubric can give full credit when normalization reduces both
+strings to empty. Dense-Mem v2 gives a blank prediction zero exact match
+and zero F1 and ignores blank aliases. If both nonblank strings normalize
+to empty, they must match literally after trimming whitespace and ignoring
+case. Against the alias `!!!`, a blank or `???` earns 0/0 and `!!!` earns 1/1.
+Other answers retain normalized exact match and token F1, taking the best
+score for each metric across eligible aliases. Keep historical v1 results
+separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
+
 ## Validate And Smoke-Test
 
 Use `mode=fixtures` in **Run evaluation** on `main`, or `evaluation=fixtures`
