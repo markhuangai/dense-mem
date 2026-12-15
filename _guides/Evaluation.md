@@ -22,7 +22,15 @@ tags resolve to `ghcr.io/markhuangai/dense-mem`. Each dataset
 job boots its own pinned PostgreSQL seed in fresh writable storage. The runner
 verifies authenticated scope, source mappings, canonical Evidence, and search
 state before and after scoring. Topic organization stays disabled and drained during the
-run. Build or refresh the saved seeds with the documented local Docker builder.
+run. Use the local Docker builder for fresh corpus imports.
+
+The [stable seed refresh workflow at 13da168a52d4](https://github.com/markhuangai/dense-mem/blob/13da168a52d48403067edc0c8c032b1d037c43d1/.github/workflows/refresh-evaluation-seeds.yml)
+takes effect on the first qualifying release after it reaches main. After image
+promotion and stable release publication, it migrates copies of all five seeds
+with that production image. It checks a fresh boot and the original data before
+publishing dated versions. The publisher verifies every dated version before
+moving the five `-latest` tags. Fresh local imports use the same queue for
+their tag updates.
 [Repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
 
 ## Current Evidence Evaluation
@@ -58,8 +66,12 @@ for the fixture size and covered regressions.
 For a live reading, open **Actions → Run evaluation → Run workflow** on
 `main` and select a production image. Select at least one dataset.
 `seed_version` defaults to `latest`. Use a dated suffix to reproduce a specific
-published seed. The workflow resolves each selected seed to a digest before
-model work.
+published seed. The five tags move individually. During publication, use the
+same verified dated suffix for all selected datasets to keep them on one
+release. For an older binary, check each dataset’s recorded predecessor.
+Local imports can give datasets different suffixes. Group datasets by suffix
+and run one evaluation per group. The workflow resolves each selected seed
+to a digest before model work.
 
 Set `answer_workers` between 4 and 10. With ten workers, at most two
 datasets score concurrently. Each dataset expects 2,000 answers across
