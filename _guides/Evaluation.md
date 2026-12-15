@@ -24,7 +24,7 @@ verifies authenticated scope, source mappings, canonical Evidence, and search
 state before and after scoring. Topic organization stays disabled and drained during the
 run. Use the local Docker builder for fresh corpus imports.
 
-The [stable seed refresh workflow at 801d42f8c836](https://github.com/markhuangai/dense-mem/blob/801d42f8c836e167c0e810b1bf5db2159a9ca16d/.github/workflows/refresh-evaluation-seeds.yml)
+The [stable seed refresh workflow at 13da168a52d4](https://github.com/markhuangai/dense-mem/blob/13da168a52d48403067edc0c8c032b1d037c43d1/.github/workflows/refresh-evaluation-seeds.yml)
 takes effect on the first qualifying release after it reaches main. After image
 promotion and stable release publication, it migrates copies of all five seeds
 with that production image. It checks a fresh boot and the original data before
@@ -68,8 +68,10 @@ For a live reading, open **Actions → Run evaluation → Run workflow** on
 `seed_version` defaults to `latest`. Use a dated suffix to reproduce a specific
 published seed. The five tags move individually. During publication, use the
 same verified dated suffix for all selected datasets to keep them on one
-release. An older binary may need its previous dated seed. The workflow
-resolves each selected seed to a digest before model work.
+release. For an older binary, check each dataset’s recorded predecessor.
+Local imports can give datasets different suffixes. Group datasets by suffix
+and run one evaluation per group. The workflow resolves each selected seed
+to a digest before model work.
 
 Set `answer_workers` between 4 and 10. With ten workers, at most two
 datasets score concurrently. Each dataset expects 2,000 answers across
