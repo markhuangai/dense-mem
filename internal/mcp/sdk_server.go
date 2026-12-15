@@ -107,15 +107,14 @@ func (h sdkLifecycleLogHandler) logAttr(attr slog.Attr) slog.Attr {
 	}
 }
 
-func (s *Server) logSDKToolOutcome(ctx context.Context, name string, started time.Time, result *sdkmcp.CallToolResult, err error) {
+func (s *Server) writeSDKToolOutcome(ctx context.Context, name string, duration time.Duration, outcome string, result *sdkmcp.CallToolResult, err error) {
 	if s.logger == nil {
 		return
 	}
-	outcome := sdkToolApplicationOutcome(ctx, result, err)
 	attrs := []slog.Attr{
 		slog.String("tool", name),
 		slog.String("application_outcome", outcome),
-		slog.Int64("duration_ms", time.Since(started).Milliseconds()),
+		slog.Int64("duration_ms", duration.Milliseconds()),
 	}
 	if result != nil {
 		attrs = appendSDKApplicationRefs(attrs, result.StructuredContent)
@@ -510,15 +509,17 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 
 func (s *Server) sdkToolHandler(name string) sdkmcp.ToolHandler {
 	return func(ctx context.Context, req *sdkmcp.CallToolRequest) (result *sdkmcp.CallToolResult, err error) {
+		if !sdkToolDispatchRequested(ctx) {
+			return s.invokeSDKTool(name, ctx, req)
+		}
 		started := time.Now()
+		ctx, call := s.operationObserver.Start(ctx, name, started, s.logger)
 		defer func() {
-			if sdkToolDispatchRequested(ctx) {
-				if s.operationObserver != nil {
-					s.operationObserver.ObserveOperation(ctx, name, started, sdkToolApplicationOutcome(ctx, result, err))
-				}
-				domain.RecordMCPToolOutcome(ctx, sdkToolApplicationOutcome(ctx, result, err))
-				s.logSDKToolOutcome(ctx, name, started, result, err)
-			}
+			end := time.Now()
+			outcome := sdkToolApplicationOutcome(ctx, result, err)
+			call.Finish(ctx, end, outcome)
+			domain.RecordMCPToolOutcome(ctx, outcome)
+			s.writeSDKToolOutcome(ctx, name, end.Sub(started), outcome, result, err)
 		}()
 		return s.invokeSDKTool(name, ctx, req)
 	}
@@ -527,7 +528,10 @@ func (s *Server) sdkToolHandler(name string) sdkmcp.ToolHandler {
 func (s *Server) invokeSDKTool(name string, ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
 	var args map[string]any
 	if req != nil && req.Params != nil && len(req.Params.Arguments) > 0 {
-		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+		decode := observability.StartMCPStage(ctx, "decode")
+		err := json.Unmarshal(req.Params.Arguments, &args)
+		decode.Finish(err)
+		if err != nil {
 			data, _ := json.Marshal(registry.ActionableInvalidInputData(ctx, name, "invalid_json", "The tool arguments are not valid JSON.", "Correct the JSON arguments and submit the request again."))
 			return nil, &sdkjsonrpc.Error{Code: errCodeInvalidParams, Message: "invalid params", Data: data}
 		}

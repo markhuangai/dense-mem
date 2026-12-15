@@ -45,7 +45,9 @@ func (s *semanticTraceService) Trace(ctx context.Context, _ string, req TraceReq
 	}
 	input := tracecontract.NormalizeInput(tracecontract.Input{TeamID: actor.TeamID.String(), EvidenceID: id.String(), IncludeEvidenceContent: req.IncludeEvidenceContent, IncludeTransitions: req.IncludeTransitions, MaxEvents: req.MaxEvents, MaxFragmentContentRunes: req.MaxFragmentContentRunes})
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "trace_read"})
+	traceTiming := observability.StartMCPStage(ctx, "trace_read")
 	result, err := s.store.TraceEvidence(ctx, input)
+	traceTiming.Finish(err)
 	if err == nil && (result == nil || result.Evidence == nil) {
 		err = ErrTraceEvidenceNotFound
 	}

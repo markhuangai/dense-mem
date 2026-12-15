@@ -11,6 +11,7 @@ import (
 	operations "github.com/markhuangai/dense-mem/internal/operations"
 	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
 	operationsprometheus "github.com/markhuangai/dense-mem/internal/operations/prometheus"
+	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
 type telemetryComposition struct {
@@ -63,7 +64,7 @@ func buildTelemetryApplication(
 	composition.Reader = composition.Prometheus
 	if cfg.OTLPEnabled {
 		exports, err := observability.NewOTLP(startupCtx, prometheusMetrics, observability.OTLPOptions{
-			TraceEndpoint: cfg.OTLPTraceEndpoint, MetricEndpoint: cfg.OTLPMetricEndpoint,
+			Tools: registry.ContractToolNames(), TraceEndpoint: cfg.OTLPTraceEndpoint, MetricEndpoint: cfg.OTLPMetricEndpoint,
 			TraceHeaders: cfg.OTLPTraceHeaders, MetricHeaders: cfg.OTLPMetricHeaders,
 			Protector: protector, Logger: logger,
 			Models: []string{cfg.GetAIVerifierModel(), cfg.GetAIEmbeddingModel(), cfg.GetAIRememberModel()},

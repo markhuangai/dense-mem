@@ -176,3 +176,21 @@ survive a rehearsal.
 The control telemetry reader remains for provider, Recall, and operator
 diagnostics; team-overview request summaries and private diagnostics
 remain in the browser portals.
+
+## Find a slow MCP call
+
+On **Dense-Mem Performance and Dependencies**, select **MCP tool** and compare
+p50, p95 and p99 with **MCP tool calls** for the same outcome. The timer starts
+at SDK handler entry and ends when the tool result is ready. Use the HTTP row
+for transport latency. A missing series means no samples were observed.
+
+Select **MCP stage** to compare p95 with execution counts. Each retry and each
+memory-space read can contribute a sample. For Recall, also select
+**Read operation → evidence_recall** for SQL, fusion and hydration. Stages can
+overlap or include other stages. Never add percentiles to estimate a call.
+
+For one slow request, locate the DEBUG console event `mcp_tool_timing` by
+trusted actor, correlation ID and time. Open its `trace_id` in your configured
+OTLP trace viewer when trace export is enabled. Inspect `omitted` and exporter
+health before interpreting a missing child. The Compose dashboards query
+Prometheus. They do not provision trace storage.

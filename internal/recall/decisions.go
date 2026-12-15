@@ -119,7 +119,13 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 			groups = append(groups, modelprovider.DecisionGroup{ID: name, Reference: hit.EvidenceID, Input: candidate, Questions: []modelprovider.DecisionQuestion{question}})
 		}
 		started := time.Now()
+		rerankTiming := observability.StartMCPStage(ctx, "rerank")
 		stage, err := r.rank(ctx, "evidence", input, groups)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			rerankTiming.End("degraded")
+		} else {
+			rerankTiming.Finish(err)
+		}
 		if logger, ok := r.logger.(observability.ContextLogProvider); ok {
 			logger.LogContext(ctx, slog.LevelDebug, "recall_decision_time", observability.String("reason", stage.Reason), observability.Int("elapsed_us", int(time.Since(started).Microseconds())))
 		}

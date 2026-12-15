@@ -15,6 +15,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/mcp"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -23,7 +24,7 @@ import (
 // MCPHandler serves the MCP Streamable HTTP endpoint at /mcp.
 type MCPHandler struct {
 	streamKeepAlive      time.Duration
-	operationObserver    mcp.OperationObserver
+	operationObserver    *observability.MCPObserver
 	reg                  registry.Registry
 	logger               *slog.Logger
 	lifecycle            sse.StreamLifecycle
@@ -34,7 +35,7 @@ func (h *MCPHandler) SetStreamKeepAlive(interval time.Duration) {
 	h.streamKeepAlive = interval
 }
 
-func (h *MCPHandler) SetOperationObserver(observer mcp.OperationObserver) {
+func (h *MCPHandler) SetOperationObserver(observer *observability.MCPObserver) {
 	h.operationObserver = observer
 }
 

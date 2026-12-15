@@ -378,6 +378,13 @@ func TestSDKRootLoggerRoutesContextAndSanitizesSDKFields(t *testing.T) {
 	newSDKLogger(nil).Info("ignored")
 }
 
+func (s *Server) logSDKToolOutcome(ctx context.Context, name string, started time.Time, result *sdkmcp.CallToolResult, err error) {
+	if s.logger == nil {
+		return
+	}
+	s.writeSDKToolOutcome(ctx, name, time.Since(started), sdkToolApplicationOutcome(ctx, result, err), result, err)
+}
+
 func TestSDKToolOutcomeLoggingCoversAllApplicationOutcomesAndReferenceShapes(t *testing.T) {
 	logger, console := testLogger(t)
 	server := &Server{logger: logger}
@@ -933,4 +940,56 @@ func decodeSDKLogRecords(t *testing.T, data []byte) []map[string]any {
 		records = append(records, record)
 	}
 	return records
+}
+
+func TestMCPStageTimingSDKDispatch(t *testing.T) {
+	reg := registry.New()
+	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"value": "ok"}, nil
+	}}))
+	var out bytes.Buffer
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &out)
+	server := NewServer(reg, "profile", logger.ContextSlog())
+	invoke := server.sdkToolHandler("good")
+	req := &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}}
+	plain, err := invoke(t.Context(), req)
+	require.NoError(t, err)
+	metrics := observability.NewPrometheusMetrics()
+	server.SetOperationObserver(observability.NewMCPObserver([]string{"good"}, metrics, nil))
+	got, err := invoke(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, plain, got)
+	_, err = invoke(context.WithValue(t.Context(), sdkToolDispatchContextKey{}, false), req)
+	require.NoError(t, err)
+	req.Params.Arguments = json.RawMessage("{")
+	_, err = invoke(t.Context(), req)
+	requireSDKError(t, err, errCodeInvalidParams, "invalid params")
+	require.Equal(t, 2, strings.Count(out.String(), `"msg":"mcp_tool_timing"`))
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, outcome := range []string{"success", "rpc_error"} {
+		require.Contains(t, w.Body.String(), `densemem_mcp_tool_duration_seconds_count{outcome="`+outcome+`",tool="good"} 1`+"\n")
+	}
+	for _, stage := range []string{"decode", "validation", "invoke", "encode"} {
+		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="success",stage="`+stage+`",tool="good"} 1`+"\n")
+	}
+	require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="error",stage="decode",tool="good"} 1`)
+}
+
+func TestMCPStageTimingTranslatedCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reg := registry.New()
+	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+		cancel()
+		return nil, errors.New("operation cancelled by service")
+	}}))
+	server := NewServer(reg, "profile", nil)
+	metrics := observability.NewPrometheusMetrics()
+	server.SetOperationObserver(observability.NewMCPObserver([]string{"good"}, metrics, nil))
+	_, err := server.sdkToolHandler("good")(ctx, nil)
+	require.Error(t, err)
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	require.Contains(t, w.Body.String(), "densemem_mcp_stage_duration_seconds_count{outcome=\"cancellation\",stage=\"invoke\",tool=\"good\"} 1\n")
 }

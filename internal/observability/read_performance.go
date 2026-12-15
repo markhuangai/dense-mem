@@ -66,6 +66,7 @@ type readPerformanceContext struct {
 }
 
 type ReadStageObservation struct {
+	call      *MCPCall
 	recorder  ReadPerformanceMetrics
 	operation ReadOperation
 	stage     ReadStage
@@ -109,7 +110,8 @@ func StartReadStage(ctx context.Context, operation ReadOperation, stage ReadStag
 	scoped.operation = operation
 	scoped.stage = stage
 	stageCtx := context.WithValue(ctx, readPerformanceContextKey{}, &scoped)
-	return stageCtx, ReadStageObservation{
+	call, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	return stageCtx, ReadStageObservation{call: call,
 		recorder:  parent.recorder,
 		operation: operation,
 		stage:     stage,
@@ -124,11 +126,16 @@ func (observation ReadStageObservation) Finish(err error, items int) {
 	if items < 0 {
 		items = 0
 	}
+	end := time.Now()
+	outcome := readOutcome(err)
+	if observation.call != nil {
+		observation.call.record(string(observation.operation)+"."+string(observation.stage), string(outcome), observation.started, end)
+	}
 	observation.recorder.ObserveReadStage(
 		observation.operation,
 		observation.stage,
-		readOutcome(err),
-		time.Since(observation.started),
+		outcome,
+		end.Sub(observation.started),
 		items,
 	)
 }

@@ -113,7 +113,13 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 		return nil, ErrRecallAuthContext
 	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_policy"})
+	decisionTiming := observability.StartMCPStage(ctx, "decision_policy")
 	ctx, degradation, err := s.decisionContext(ctx)
+	if degradation != nil && err == nil {
+		decisionTiming.End("degraded")
+	} else {
+		decisionTiming.Finish(err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +280,15 @@ func (s *recallService) queryEmbedding(
 	ctx context.Context,
 	contract *searchcontract.ActiveSearchContract,
 	query string,
-) ([]float32, *RecallDegradationResult) {
+) (embedding []float32, degradation *RecallDegradationResult) {
+	timing := observability.StartMCPStage(ctx, "query_embedding")
+	defer func() {
+		if degradation != nil && ctx.Err() == nil {
+			timing.End("degraded")
+		} else {
+			timing.Finish(ctx.Err())
+		}
+	}()
 	started := time.Now()
 	var queued time.Time
 	var wait time.Duration

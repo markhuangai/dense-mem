@@ -451,6 +451,16 @@ async function validateGrafanaDashboardParity(credentialID) {
   const stageExpression = stagePanel.targets[0].expr.replaceAll("$job", "dense-mem").replaceAll("$read_operation", ".*");
   const stageResult = await query(stageExpression, { rateInterval: "15m" });
   assert(grafanaFrameNumber(stageResult.results?.A?.frames ?? []) !== null, "Grafana could not query read-stage latency");
+  for (const title of ["MCP tool p50", "MCP tool p95", "MCP tool p99", "MCP tool calls", "MCP stage p95", "MCP stage executions"]) {
+    const panel = panels.find((item) => item.title === title);
+    assert(panel, `missing ${title}`);
+    for (const tool of ["recall_memory", "absent_tool"]) {
+      const expression = panel.targets[0].expr.replaceAll("$job", "dense-mem").replaceAll("$mcp_tool", tool).replaceAll("$mcp_stage", "invoke");
+      const result = await query(expression, { rateInterval: "15m" });
+      assert(!result.results?.A?.error, `${title} failed`);
+      assert((grafanaFrameNumber(result.results?.A?.frames ?? []) !== null) === (tool === "recall_memory"), `${title} mishandled ${tool}`);
+    }
+  }
   const parityPanels = new Map();
   for (const panel of panels) {
     const match = /^Parity: (card|series)\/([a-z0-9_]+)/.exec(panel.description ?? "");
