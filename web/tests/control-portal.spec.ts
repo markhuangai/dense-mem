@@ -268,7 +268,7 @@ const recallFeedbackEvents = [
 
 type TestProfile = typeof team;
 
-for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as const) {
+for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as const) {
   test(`redesign control ${width}px ${theme}: accessible navigation, forms and history`, async ({ page }, testInfo) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -432,14 +432,17 @@ test("logs tab renders structured details and raw output", async ({ page }) => {
   await expect(page.locator(".resource-rail")).toHaveCount(0);
 
   await expect(page.getByText("GET /control/api/logs status 200")).toBeVisible();
-  await expect(page.getByText("event=control_http_request")).toBeVisible();
-  await expect(page.getByText("provider_kind=generic_oidc")).toBeVisible();
-
-  await page.getByRole("button", { name: /View raw log GET \/control\/api\/logs status 200/ }).click();
-  await expect(page.getByLabel(/Raw log body GET \/control\/api\/logs status 200/)).toContainText('"msg": "control_http_request"');
+  await expect(page.getByText("control_http_request", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Inspect log control_http_request" }).first().click();
+  await expect(page.getByRole("dialog")).toContainText("req-control-1");
+  await page.getByText("Raw log", { exact: true }).click();
+  await expect(page.getByLabel("Raw log body control_http_request")).toContainText('"msg": "control_http_request"');
   await expectNoShellOverlap(page);
 
   if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Inspect log sso login oidc claims read"}).click();
+  await expect(page.getByRole("dialog")).toContainText("generic_oidc");
+  await page.keyboard.press("Escape");
   await page.getByLabel("Rows").selectOption("25");
   await expect.poll(() => calls.logUrls.some((url) => url.includes("limit=25"))).toBe(true);
 });
@@ -504,21 +507,17 @@ test("top signals keeps long dependency diagnostics inside its metric row", asyn
   await expectMetricDetailContained(dependencyRow, detail);
 });
 
-test("config tab uses horizontal subnavigation", async ({ page }) => {
+test("config tab opens the filtered settings directory and retention drawer", async ({ page }) => {
   await mockApi(page, { teams: [team], keys: [key] });
   await openPortal(page);
 
-  await navigate(page, "Settings");
+  await navigate(page, "Service settings");
 
-  const tabs = page.getByRole("tablist", { name: "Settings sections" });
-  await expect(tabs).toBeVisible();
-  const tabsBox = await tabs.boundingBox();
-  expect(tabsBox, "config tabs were not rendered").not.toBeNull();
-  const maxTabsHeight = (page.viewportSize()?.width ?? 0) <= 620 ? 82 : 42;
-  expect(tabsBox?.height ?? 0).toBeLessThanOrEqual(maxTabsHeight);
-  await expect.poll(() => tabs.evaluate((element) => element.closest(".surface") === null)).toBe(true);
-  await tabs.getByRole("tab", { name: /^Operation logs$/ }).click();
-  await expect(page.getByRole("heading", { name: "Operation Logs" })).toBeVisible();
+  await page.getByLabel("Find a setting").fill("logs");
+  await page.getByRole("button", { name: /^Log retention/ }).click();
+  await expect(page.getByRole("dialog", { name: "Log retention" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Find a setting")).toHaveValue("logs");
   await expectNoShellOverlap(page);
 });
 
@@ -526,11 +525,12 @@ test("recall feedback retention config saves from control portal", async ({ page
   const calls = await mockApi(page, { teams: [team], keys: [key] });
   await openPortal(page);
 
-  await navigate(page, "Settings");
-  await page.getByRole("tab", { name: /^Recall feedback$/ }).click();
+  await navigate(page, "Service settings");
+  await page.getByRole("button", { name: /^Feedback collection/ }).click();
 
   await expect(page.getByLabel("Investigation retention days")).toHaveValue("30");
   await page.getByLabel("Investigation retention days").fill("45");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: /Save config/ }).click();
 
   await expect.poll(() => calls.recallConfigBodies.some((body) => (
@@ -598,14 +598,14 @@ test("responsive portal layout", async ({ page }) => {
   await mockApi(page, { teams: [team], keys: [key] });
   await openPortal(page);
 
-  await expect(page.getByLabel("Current workspace")).toContainText(team.name);
+  await expect(page.getByLabel("Current workspace")).toContainText("Service");
   await expect(page.getByRole("heading", { name: "Teams" })).toBeVisible();
   const shellMinHeight = await page.locator(".app-shell").evaluate((element) => Number.parseFloat(getComputedStyle(element).minHeight));
   expect(shellMinHeight).toBeGreaterThanOrEqual((page.viewportSize()?.height ?? 0) - 1);
-  await expect(page.locator(".topbar")).toHaveCSS("border-bottom-width", "1px");
+  await expect(page.locator(".topbar")).toHaveCSS("position", "sticky");
   if ((page.viewportSize()?.width ?? 0) >= 768) {
     await expect(page.locator(".primary-rail")).toBeVisible();
-    await expect(page.locator(".primary-rail")).toHaveCSS("border-right-width", "1px");
+    await expect(page.locator(".primary-rail")).toHaveCSS("position", "sticky");
   } else {
     await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
   }
@@ -769,7 +769,7 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
     if (url.includes("/config/topic-maintenance")) {
       if (method === "PATCH") {
         const values = route.request().postDataJSON().items as Array<{ key: string; value: string }>;
-        topicConfig = { ...topicConfig, items: topicConfig.items.map((item) => ({ ...item, value: values.find((value) => value.key === item.key)!.value })) };
+        topicConfig = { ...topicConfig, items: topicConfig.items.map((item) => ({ ...item, value: values.find((value) => value.key === item.key)?.value ?? item.value })) };
       }
       return route.fulfill({ json: { data: topicConfig } });
     }

@@ -66,6 +66,7 @@ describe("TopicsPanel", () => {
     await waitFor(() => expect(screen.getByLabelText("Definition label")).toHaveValue("Storage"));
     fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "PostgreSQL storage" } });
     fireEvent.click(screen.getByRole("button", { name: "Add topic change" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.change(screen.getByLabelText("Audit reason"), { target: { value: "Clarify the database" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Topic changes saved.");
@@ -206,10 +207,11 @@ describe("TopicsPanel", () => {
       return new Response(JSON.stringify({ data: { id: "publication" } }), { status: 200 });
     });
     render(<TopicsPanel api={new UserApi("key")} session={session} />);
-    await selectTab("Edit");
+    fireEvent.click(await screen.findByRole("button", { name: "New topic" }));
     fillNewTopic();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Response lost");
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Topic changes saved.");
     expect(keys).toEqual([expect.any(String), keys[0]]);
@@ -218,15 +220,16 @@ describe("TopicsPanel", () => {
   it("requires refresh and review after a conflict", async () => {
     const fetcher = install([], () => new Response(JSON.stringify({ error: { message: "Topic state changed" } }), { status: 409 }));
     render(<TopicsPanel api={new UserApi("key")} session={session} />);
-    await selectTab("Edit");
+    fireEvent.click(await screen.findByRole("button", { name: "New topic" }));
     fillNewTopic();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("button", { name: "Refresh records" });
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    vi.spyOn(window, "confirm").mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole("button", { name: "Refresh records" }));
     await screen.findByText(/Topic records refreshed/);
-    expect(screen.getByLabelText("Audit reason")).toHaveValue("Add storage vocabulary");
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByLabelText("Audit reason")).toBeNull();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
     expect(fetcher.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
   });
 
@@ -329,23 +332,26 @@ describe("TopicsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add topic change" }));
     expect(screen.getByText(/Queued Storage.*Database, Archive/)).toBeVisible();
 
+    await userEvent.click(screen.getByRole("button", { name: "Edit Storage" }));
     fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "Revised Storage" } });
-    await selectTab("Catalog");
-    await userEvent.click(screen.getByRole("button", { name: "Edit Archive" }));
+    fireEvent.change(screen.getByLabelText("Definition aliases"), { target: { value: "Database, Archive" } });
+    await userEvent.keyboard("{Escape}");
     const confirm = await screen.findByRole("alertdialog", { name: "Discard editor changes?" });
     await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    await selectTab("Edit");
+
     expect(screen.getByLabelText("Definition label")).toHaveValue("Revised Storage");
     expect(screen.getByText(/Queued Storage.*Database, Archive/)).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Add topic change" }));
     expect(screen.getByText(/Revised Storage.*Database, Archive/)).toBeVisible();
     expect(screen.queryByText(/Queued Storage.*Database, Archive/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.change(screen.getByLabelText("Audit reason"), { target: { value: "Clarify storage" } });
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     await userEvent.click(screen.getByRole("button", { name: "Remove correction 1" }));
     expect(screen.queryByText(/Revised Storage.*Database, Archive/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
 
     await selectTab("Catalog");
     await userEvent.click(screen.getByRole("button", { name: "New topic" }));
@@ -400,7 +406,8 @@ function fillNewTopic() {
   fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "Storage" } });
   fireEvent.change(screen.getByLabelText("Definition description"), { target: { value: "Durable storage" } });
   fireEvent.click(screen.getByRole("button", { name: "Add topic change" }));
-  fireEvent.change(screen.getByLabelText("Audit reason"), { target: { value: "Add storage vocabulary" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.change(screen.getByLabelText("Audit reason"), { target: { value: "Add storage vocabulary" } });
 }
 
 async function selectTab(name: string) {

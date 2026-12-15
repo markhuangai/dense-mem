@@ -47,6 +47,7 @@ func (s *AppConfigServiceImpl) TopicMaintenanceRuntimeConfig(ctx context.Context
 func (s *AppConfigServiceImpl) UpdateTopicMaintenanceSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.TopicMaintenanceSettings, error) {
 	normalized, err := normalizeTopicMaintenanceConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"topic_maintenance", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,

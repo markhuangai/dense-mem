@@ -40,6 +40,7 @@ func NormalizeOperationLogFilter(filter domain.OperationLogFilter) domain.Operat
 	}
 	filter.Severity = strings.ToUpper(strings.TrimSpace(filter.Severity))
 	filter.Event = strings.TrimSpace(filter.Event)
+	filter.Message = strings.TrimSpace(filter.Message)
 	filter.CorrelationID = strings.TrimSpace(filter.CorrelationID)
 	filter.InvocationID = strings.TrimSpace(filter.InvocationID)
 	filter.RequestHash = strings.TrimSpace(filter.RequestHash)

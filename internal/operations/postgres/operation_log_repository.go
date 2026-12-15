@@ -229,6 +229,10 @@ func buildOperationLogWhere(filter domain.OperationLogFilter) (string, []any) {
 		equal("severity", filter.Severity)
 	}
 	equal("message", filter.Event)
+	if filter.Message != "" {
+		term := "lower(" + bind(filter.Message) + "::text)"
+		predicates = append(predicates, "(strpos(lower(message), "+term+") > 0 OR strpos(lower(error), "+term+") > 0)")
+	}
 	if teamID := uuidPtrValue(filter.TeamID); teamID != nil {
 		predicates = append(predicates, "team_id = "+bind(teamID)+"::uuid")
 	}

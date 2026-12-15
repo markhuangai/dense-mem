@@ -33,7 +33,9 @@ import type { TeamWorkspaceTab } from "./control/TeamWorkspace";
 import { readError } from "./control/utils";
 import { isAbortError } from "./http";
 import { TeamDirectory } from "./control/TeamDirectory";
-import { WorkspacePicker } from "./ui/workspace-picker";
+import type { LogReturn } from "./control/LogsPanel";
+import type { ConfigTab } from "./control/ConfigPanel";
+import { ApiError } from "./http";
 import { PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "./ui/navigation";
 import { useConfirmation } from "./ui/confirmation";
 import { ThemeControl, usePortalTheme } from "./ui/theme";
@@ -45,6 +47,7 @@ import { DenseMemMark } from "./ui/motion";
 const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module) => ({ default: module.SecurityPanel })));
 const TeamTransferPanel = lazy(() => import("./control/TeamTransferPanel").then((module) => ({ default: module.TeamTransferPanel })));
 const SSOPanel = lazy(() => import("./control/SSOPanel").then((module) => ({ default: module.SSOPanel })));
+const ConfigDrawer = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigDrawer })));
 const ConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigPanel })));
 const TopicMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.TopicMaintenanceConfigPanel })));
 const LogsPanel = lazy(() => import("./control/LogsPanel").then((module) => ({ default: module.LogsPanel })));
@@ -92,7 +95,10 @@ function ControlApp() {
 
   const api = useMemo(() => {
     if (authMode !== "none") {
-      return new ControlApi();
+      return new ControlApi("", "/control/api", () => {
+        setAuthMode("none");
+        setAuthError("Your session expired. Sign in again.");
+      });
     }
     return null;
   }, [authMode]);
@@ -117,7 +123,9 @@ function ControlApp() {
             setAuthMode(session.auth_method === "sso" ? "sso" : "token");
           }
         })
-        .catch(() => undefined)
+        .catch((failure) => {
+          if (!cancelled && !(failure instanceof ApiError && failure.status === 401)) setAuthError("Session check failed. Reload to retry or sign in again.");
+        })
         .finally(() => {
           if (!cancelled) setProbingSession(false);
         });
@@ -225,13 +233,16 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
   const [teams, setTeams] = useState<Team[]>([]);
   const [totalTeams, setTotalTeams] = useState(0);
   const linkedTeamID = normalizedTeamID(parameters.get("team_id"));
-  const selectedTeamId = parameters.has("team_id") ? linkedTeamID : teams[0]?.id ?? "";
+  const selectedTeamId = activeTab === "teams" ? linkedTeamID : "";
   const selectedTeam = teams.find((team) => team.id === selectedTeamId) ?? null;
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [error, setError] = useState("");
   const [teamEditorResetVersion, setTeamEditorResetVersion] = useState(0);
   const [logsResetVersion, setLogsResetVersion] = useState(0);
+  const logReturn = useRef<{ index: number; state: LogReturn } | null>(null);
+  const [editor, setEditor] = useState<ConfigTab>();
+  useEffect(() => setEditor(undefined), [entryIndex]);
   const logsScope = parameters.get("logs_scope");
   const logsCorrelationID = parameters.get("correlation_id");
   const logsInvocationID = parameters.get("invocation_id");
@@ -264,10 +275,11 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
   }, [loadTeams, linkedTeamID]);
 
   async function openSection(section: PortalTab) {
-    const patch = { section, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null };
+    const patch = { section, team_id: null, logs_scope: section === "logs" ? "all" : null, team_tab: null, tab: null, remember_view: null, attempt_id: null, invocation_id: null, correlation_id: null };
     // A new history entry already remounts Logs; only a same-entry click needs a reset.
     const sameEntry = new URL(portalHref(patch), window.location.origin).href === window.location.href;
     const accepted = await navigate(patch);
+    if (accepted) logReturn.current = null;
     if (accepted && section === "logs" && sameEntry) setLogsResetVersion((version) => version + 1);
     return accepted;
   }
@@ -275,56 +287,61 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     return navigate({ section: "teams", logs_scope: null, team_id: teamID, team_tab: tab, tab: null, remember_view: tab === "remember-attempts" ? "attempts" : null, attempt_id: null, invocation_id: null, correlation_id: null });
   }
 
-  const navItems = [
-    { id: "all-teams", label: "All teams", group: "Workspace", icon: <Users size={17} aria-hidden="true" />, active: activeTab === "all-teams", href: portalHref({ section: "all-teams", team_tab: null, correlation_id: null, invocation_id: null }), onClick: () => openSection("all-teams") },
-    ...([
-      ["overview", "Overview", <Activity size={17} aria-hidden="true" />],
-      ["credentials", "Credentials", <KeyRound size={17} aria-hidden="true" />],
-      ["remember-attempts", "Remember history", <Activity size={17} aria-hidden="true" />],
-      ["evidence-conflicts", "Evidence conflicts", <AlertTriangle size={17} aria-hidden="true" />],
-
-
-      ["settings", "Team settings", <Settings size={17} aria-hidden="true" />],
-    ] as const).map(([id, label, icon]) => ({ id, label, icon, group: "Team", active: activeTab === "teams" && teamWorkspaceTab === id, disabled: !selectedTeam, href: portalHref({ section: "teams", team_id: selectedTeamId, team_tab: id, correlation_id: null, invocation_id: null }), onClick: () => openTeamWorkspace(id) })),
-    ...([
-      ["search", "Search readiness", <Search size={17} aria-hidden="true" />],
-      ["recall-feedback", "Recall feedback", <MessageSquare size={17} aria-hidden="true" />],
-      ["logs", "Logs", <ListFilter size={17} aria-hidden="true" />],
-      ["maintenance", "Topic maintenance", <Activity size={17} aria-hidden="true" />],
-      ["sso", "Identity & access", <ShieldCheck size={17} aria-hidden="true" />],
-      ["transfers", "Team transfers", <Users size={17} aria-hidden="true" />],
-      ["security", "IP bans", <Ban size={17} aria-hidden="true" />],
-      ["config", "Settings", <Settings size={17} aria-hidden="true" />],
-    ] as const).map(([id, label, icon]) => ({ id, label, icon, group: ["sso", "security", "config"].includes(id) ? "Administration" : "Operations", active: activeTab === id, href: portalHref({ section: id, team_tab: null, logs_scope: id === "logs" ? "all" : null, correlation_id: null, invocation_id: null }), onClick: () => openSection(id) })),
-  ];
+  const teamPages = [
+    ["overview", "Overview", Activity], ["credentials", "Credentials", KeyRound],
+    ["remember-attempts", "Remember history", Activity], ["evidence-conflicts", "Evidence conflicts", AlertTriangle],
+    ["settings", "Team settings", Settings],
+  ] as const;
+  const navItems = ([
+    ["all-teams", "All teams", "Workspace", Users], ["transfers", "Team transfers", "Workspace", Users],
+    ["logs", "Logs", "Operations", ListFilter], ["search", "Search readiness", "Operations", Search],
+    ["recall-feedback", "Recall feedback", "Operations", MessageSquare], ["maintenance", "Topic maintenance", "Operations", Activity],
+    ["sso", "Identity & access", "Administration", ShieldCheck], ["security", "IP bans", "Administration", Ban],
+    ["config", "Service settings", "Administration", Settings],
+  ] as const).map(([id, label, group, Icon]) => ({ id, label, icon: <Icon size={17} aria-hidden="true" />, group,
+    active: activeTab === id || (id === "all-teams" && activeTab === "teams"),
+    href: portalHref({ section: id, team_id: null, team_tab: null, tab: null, logs_scope: id === "logs" ? "all" : null, correlation_id: null, invocation_id: null, remember_view: null, attempt_id: null }),
+    onClick: () => openSection(id),
+  }));
+  function changeLogScope(scope: OperationLogQuery, origin?: LogReturn) {
+    if (origin) logReturn.current = { index: entryIndex, state: origin };
+    void navigate({ section: "logs", logs_scope: scope.team_id ? "team" : "all", team_id: scope.team_id ?? null,
+      correlation_id: scope.correlation_id ?? null, invocation_id: scope.invocation_id ?? null }, !origin);
+  }
   const rememberLink = readRememberLink(parameters);
   const unavailableTeam = activeTab === "teams" && !selectedTeam && loadState !== "loading";
   const selectTeam = (id: string) => openTeamWorkspace(activeTab === "teams" ? teamWorkspaceTab : "overview", id);
   return <PortalShell theme={theme} title="Dense-Mem Control" icon={<DenseMemMark />}
     navLabel="Control navigation" navItemsLabel="Control sections" navItems={navItems}
     commandItems={teams.map((team) => ({ id: `team-${team.id}`, label: team.name, group: "Team", onSelect: () => selectTeam(team.id) }))}
-    workspacePicker={<WorkspacePicker options={teams} selectedID={selectedTeamId} loading={loadState === "loading" && !teams.length} onSelect={selectTeam} />}
-    contextBar={<span className="current-team" aria-label="Current workspace">{selectedTeam?.name ?? "Service"}</span>}
-    topbarActions={<>{themeMenu}<Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button><Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
+    contextBar={<span className="current-team" aria-label="Current workspace">{activeTab === "teams" ? selectedTeam?.name ?? "Team unavailable" : "Service"}</span>}
+    topbarActions={<>{themeMenu}{(activeTab === "all-teams" || activeTab === "teams" || loadState === "error") && <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button>}<Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:p-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
     detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
-      {activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} onTransfer={() => void openSection("transfers")} />}
+      {activeTab === "all-teams" && loadState === "error" ? <Button variant="outline" onClick={() => void loadTeams()}>Retry loading teams</Button> : activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
       {activeTab === "transfers" && <TeamTransferPanel api={api} teams={teams} />}
-      {activeTab === "teams" && (selectedTeam ? <TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
+      {activeTab === "teams" && (selectedTeam ? <><nav aria-label="Team sections" className="team-pages">{teamPages.map(([id, name, Icon]) =>
+        <a key={id} aria-current={teamWorkspaceTab === id ? "page" : undefined}
+          href={portalHref({ section: "teams", team_id: selectedTeam.id, team_tab: id, tab: null, correlation_id: null, invocation_id: null, attempt_id: null, remember_view: id === "remember-attempts" ? "attempts" : null })}
+          onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); void openTeamWorkspace(id); } }}><Icon size={16} />{name}</a>
+      )}</nav><TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
         onOpenLogs={(query) => { void navigate({ section: "logs", logs_scope: query?.team_id ? "team" : "all", team_id: query?.team_id ?? selectedTeamId, team_tab: null, tab: null, remember_view: null, attempt_id: null, correlation_id: query?.correlation_id ?? null, invocation_id: query?.invocation_id ?? null }); }}
         onUpdated={(team) => setTeams((current) => current.map((item) => item.id === team.id ? team : item))}
         onDeleted={() => { setTeams((current) => current.filter((team) => team.id !== selectedTeam.id)); void navigate({ section: "all-teams", team_id: null, team_tab: null }); void loadTeams(); }}
         rememberLink={rememberLink.teamID === selectedTeam.id ? rememberLink : undefined}
         onRememberSelection={(view, id) => void navigate({ remember_view: view, attempt_id: view === "attempts" ? id : null, invocation_id: view === "calls" ? id : null }, true)}
-      /> : loadState === "loading" ? <LoadingState label="Loading teams" /> : <div className="empty-state">Choose an available team from All teams.</div>)}
+      /></> : loadState === "loading" ? <LoadingState label="Loading teams" /> : <div className="empty-state">Choose an available team from All teams.</div>)}
       {activeTab === "search" && <SearchConvergencePanel api={api} />}
-      {activeTab === "recall-feedback" && <RecallFeedbackPanel api={api} teams={teams} />}
-      {activeTab === "logs" && <LogsPanel key={entryIndex + ":" + logsResetVersion} api={api} teams={teams} initialQuery={logsQuery} />}
+      {activeTab === "recall-feedback" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("recall-feedback")}>Feedback retention</Button></div><RecallFeedbackPanel api={api} teams={teams} /></>}
+      {activeTab === "logs" && <LogsPanel key={entryIndex + ":" + logsResetVersion} api={api} teams={teams} initialQuery={logsQuery}
+        restore={logReturn.current?.index === entryIndex ? logReturn.current.state : undefined}
+        canReturn={logReturn.current?.index === entryIndex - 1} onScope={changeLogScope} onRetention={() => setEditor("operation-logs")} />}
       {activeTab === "security" && <SecurityPanel api={api} />}
-      {activeTab === "sso" && <SSOPanel api={api} teams={teams} />}
-      {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab })} />}
+      {activeTab === "sso" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("sso")}>Sign-in settings</Button></div><SSOPanel api={api} teams={teams} /></>}
+      {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab: tab ?? null }, !tab)} />}
       {activeTab === "maintenance" && <TopicMaintenanceConfigPanel api={api} />}
+      {editor && <ConfigDrawer api={api} tab={editor} onClose={() => setEditor(undefined)} />}
     </Suspense>
     </PanelErrorBoundary>
     <Dialog open={creatingTeam} onOpenChange={(open) => { if (open) setCreatingTeam(true); else void transition(() => setCreatingTeam(false)); }}>

@@ -78,6 +78,7 @@ describe("SSO runtime OAuth status", () => {
     expect(within(status).getByText("Not configured")).toBeInTheDocument();
 
     await userEvent.type(screen.getByRole("textbox", { name: /^Public base URL$/ }), "https://memory.example.test");
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await userEvent.click(screen.getByRole("button", { name: "Save config" }));
 
     expect(await screen.findByText("Changes saved")).toBeInTheDocument();
@@ -101,7 +102,7 @@ describe("SSO runtime OAuth status", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh SSO config" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("MCP OAuth status unavailable: Status backend failed");
-    expect(screen.getByRole("button", { name: "Save config" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 });
 
@@ -114,6 +115,7 @@ it("announces a portal path mismatch when OAuth status arrives after saving", as
   const group = await screen.findByRole("group", { name: "MCP OAuth status" });
   const warning = within(group).getByRole("status");
   await userEvent.type(screen.getByRole("textbox", { name: "Public base URL" }), base);
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   await userEvent.click(screen.getByRole("button", { name: "Save config" }));
   expect(await screen.findByText("Changes saved")).toBeInTheDocument();
   expect(warning).toBeEmptyDOMElement();
@@ -125,4 +127,45 @@ it("shows the effective storage threshold from control settings", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: operationLogConfigSnapshot })));
   render(<ConfigPanel api={new ControlApi("control-token")} tab="operation-logs" />);
   expect(await screen.findByLabelText("Storage threshold (MiB)")).toHaveValue(1024);
+});
+
+it("reviews only the changed retention key, keeps a failed draft and permits explicit clearing", async () => {
+  const patches: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_: unknown, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      patches.push(JSON.parse(String(init.body)).items);
+      if (patches.length === 1) return jsonResponse({ message: "Update failed" }, 422);
+    }
+    return jsonResponse({data: operationLogConfigSnapshot});
+  }));
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="operation-logs" />);
+  const days = await screen.findByLabelText("Retention days");
+  const review = screen.getByRole("button", { name: "Review changes" });
+  expect(review).toBeDisabled();
+  await userEvent.clear(days);
+  await userEvent.type(days, "366");
+  expect(review).toBeDisabled();
+  await userEvent.clear(days);
+  await userEvent.type(days, "42");
+  await userEvent.click(review);
+  await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(patches).toEqual([]);
+  await userEvent.click(review);
+  await userEvent.click(screen.getByRole("button", { name: "Save config" }));
+  expect(await screen.findByText("Update failed")).toBeVisible();
+  expect(days).toHaveValue(42);
+  await userEvent.clear(days);
+  await userEvent.click(review);
+  await userEvent.click(screen.getByRole("button", { name: "Save config" }));
+  await screen.findByText("Changes saved");
+  expect(patches).toEqual(["42", ""].map(value => [{key:"OPERATION_LOG_RETENTION_DAYS", value}]));
+});
+
+it("validates actual pricing rows including zero, duplicate, invalid component and byte limits", async () => {
+  const {priceError} = await import("./ModelPrices");
+  const price = {component:"embedding", model:"local", input_usd_per_million_tokens:0};
+  expect(priceError(JSON.stringify([price]))).toBe("");
+  for (const invalid of [[price,price], [{...price, component:"verifier"}], [{...price,output_usd_per_million_tokens:0}], [{...price,model:"界".repeat(50)}], [{...price,input_usd_per_million_tokens:-1}]]) {
+    expect(priceError(JSON.stringify(invalid))).toBeTruthy();
+  }
 });

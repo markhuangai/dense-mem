@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
+import { checkWorkspaceNavigation, navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
 import { expect, type Page, test } from "@playwright/test";
 import type { SaveTopicEdits, TopicDraft } from "../src/user/topic-types";
 
@@ -90,7 +90,7 @@ const evidences = [
 
 
 
-for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as const) {
+for (const width of [1440, 900, 768, 390]) for (const theme of ["light", "dark"] as const) {
   test(`redesign knowledge ${width}px ${theme}: Evidence search, topic and connection`, async ({ page }, testInfo) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -107,6 +107,7 @@ for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as c
     await page.getByLabel("API key").fill("dm_manager");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByLabel("Current workspace")).toContainText("Research Team");
+    await checkWorkspaceNavigation(page,false);
     await page.getByLabel("Keyword").fill("project");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByRole("listbox", { name: "Recall result list" }).getByRole("option")).toHaveCount(2);
@@ -117,11 +118,13 @@ for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as c
     await page.getByRole("listbox", { name: "Recall result list" }).getByRole("option").first().focus();
     await page.keyboard.press("Enter");
     await expect(page.getByText("Evidence details", { exact: true })).toBeVisible();
-    if (await page.getByRole("dialog").isVisible()) await page.keyboard.press("Escape");
+    expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa"]).analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
     await navigate(page, "My credentials");
     await expectPageContained(page);
     await page.screenshot({ path: testInfo.outputPath("knowledge-credentials.png"), fullPage: true });
     await navigate(page, "Team");
+    await page.getByRole("button", {name:"New member credential"}).click();
     await expectCompactNumberField(page, "Rate limit");
     const nameWidth = (await page.getByLabel("Credential name", { exact: true }).boundingBox())!.width;
     const rateWidth = (await page.getByLabel("Rate limit", { exact: true }).boundingBox())!.width;
@@ -132,9 +135,11 @@ for (const width of [1440, 900, 390]) for (const theme of ["light", "dark"] as c
     const coverage = page.getByRole("region", { name: "Team topic coverage" });
     await expect(coverage).toContainText("no eligible shared records discovered");
     await expect(coverage.getByRole("progressbar")).toHaveCount(0);
-    await page.getByRole("tab", { name: "Edit", exact: true }).click();
-    await expect(page.getByLabel("Audit reason")).toBeVisible();
+    await page.getByRole("button", { name: "New topic", exact: true }).click();
+    await expect(page.getByLabel("Definition key")).toBeVisible();
+    expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa"]).analyze()).violations).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("knowledge-topic.png"), fullPage: true });
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page.getByRole("dialog")).toContainText(team.id);
     await expect(page.getByRole("dialog")).toContainText("Private: Read/write");
@@ -177,13 +182,16 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as c
     });
     await openUserPortal(page, "dm_manager");
     await navigate(page, "Topics");
-    await page.getByRole("tab", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: "New topic", exact: true }).click();
     await page.getByLabel("Definition key").fill("browser-long");
     await page.getByLabel("Definition label").fill("Vocabulary ".padEnd(128, "y"));
     await page.getByLabel("Definition description").fill("Review a saved correction on a narrow screen.");
     await page.getByLabel("Definition parent").fill("people");
-    await page.getByLabel("Audit reason").fill(reason);
     await page.getByRole("button", { name: "Add topic change" }).click();
+    await expect(page.locator(".contextual-sheet")).toBeHidden();
+    await expectPageContained(page);
+    await page.getByRole("button", {name:"Review changes"}).click();
+    await page.getByLabel("Audit reason").fill(reason);
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Topic changes saved.");
     expect(saved).toHaveLength(1);
@@ -209,17 +217,18 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as c
     await other.click();
     await expect(page.getByRole("heading", { name: "Publication revision 2", exact: true })).toBeVisible();
     await expect(page.getByLabel("Rollback reason", { exact: true })).toHaveCount(0);
-    await page.getByRole("tab", { name: "Edit", exact: true }).click();
-    await page.getByLabel("Audit reason", { exact: true }).fill("Keep this unsaved reason");
-    await navigate(page, "My credentials");
+    await page.getByRole("tab", {name:"Catalog"}).click();
+    await page.getByRole("button", {name:"New topic"}).click();
+    await page.getByLabel("Definition label").fill("Keep this draft");
+    await page.keyboard.press("Escape");
     await confirmAction(page, "Cancel");
-    await expect(page.getByLabel("Audit reason", { exact: true })).toHaveValue("Keep this unsaved reason");
-    await navigate(page, "My credentials");
+    await expect(page.getByLabel("Definition label")).toHaveValue("Keep this draft");
+    await page.getByRole("button", {name:"Close details panel"}).click();
     await confirmAction(page, "Discard changes");
+    await navigate(page, "My credentials");
     await expect(page.getByRole("heading", { name: "My credentials", exact: true })).toBeVisible();
     await navigate(page, "Topics");
-    await page.getByRole("tab", { name: "Edit", exact: true }).click();
-    await expect(page.getByLabel("Audit reason", { exact: true })).toHaveValue("");
+    await expect(page.getByRole("button", {name:"Review changes"})).toBeDisabled();
     await expectPageContained(page);
     expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
   });
@@ -254,19 +263,14 @@ test("wide Evidence details keep keyboard focus where the user expects it", asyn
   const keyword = page.getByLabel("Keyword");
   await keyword.fill("project");
   await keyword.press("Enter");
-  const details = page.getByRole("complementary", { name: "Evidence details" });
-  await expect(details).toBeVisible();
-  await expect(keyword).toBeFocused();
-
-  await details.getByRole("button", { name: "Close details panel" }).click();
-  const trigger = page.getByRole("button", { name: "Open details", exact: true });
-  await expect(trigger).toBeFocused();
-
-  await trigger.click();
-  await expect(details.getByRole("button", { name: "Close details panel" })).toBeFocused();
-  await page.keyboard.press("Enter");
+  const details = page.getByRole("dialog", { name: "Evidence details" });
+  const result = page.getByRole("listbox").getByRole("option").first();
+  await expect(result).toBeVisible();
   await expect(details).toBeHidden();
-  await expect(page.getByRole("button", { name: "Open details", exact: true })).toBeFocused();
+  await result.press("Enter");
+  await expect(details.getByRole("button", { name: "Close details panel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(result).toBeFocused();
 });
 
 test("read-only key cannot regenerate itself", async ({ page }) => {
@@ -299,7 +303,9 @@ test("SSO manager sees the same team management destinations and explicit memory
   await page.goto("/ui/");
   await expect(page.getByLabel("Current workspace")).toContainText(team.name);
   await navigate(page, "Team");
+  await page.getByRole("button",{name:"Edit team"}).click();
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue(team.name);
+  await page.keyboard.press("Escape");
   await openNavigation(page);
   await expect(page.getByRole("link", { name: "Topics", exact: true })).toBeVisible();
   if (await page.getByRole("dialog").isVisible()) await page.keyboard.press("Escape");
@@ -322,7 +328,8 @@ test("SSO member can create and operate on a selected second credential", async 
   await navigate(page, "My credentials");
   await expect(page.getByRole("heading", { name: "My credentials" })).toBeVisible();
 
-  await page.getByLabel("Credential name", { selector: "#sso-personal-credential-name" }).fill("Second key");
+  await page.getByRole("button", { name: "New API key" }).click();
+  await page.locator("#sso-personal-credential-name").fill("Second key");
   await expect(page.getByLabel("Memory binding")).toHaveCount(0);
   await page.getByRole("button", { name: "Create API key" }).click();
 
@@ -407,7 +414,7 @@ test("responsive user portal layout", async ({ page }) => {
     await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
   }
   await expect(page.locator(".resource-rail")).toHaveCount(0);
-  await expect(page.locator(".knowledge-results-panel")).toHaveCSS("border-radius", "6px");
+  await expect(page.locator(".knowledge-results-panel")).toHaveCSS("border-radius", "10px");
   await expectNoShellOverlap(page);
 
   await expectPageContained(page);
@@ -423,7 +430,7 @@ test("manager team page separates team editing from credential management", asyn
 
   await navigate(page, "Team");
   const surface = page.locator(".team-management-surface");
-  await expect(surface.getByRole("heading", { name: "Team" })).toBeVisible();
+  await expect(surface.getByRole("heading", { name: "Team", exact: true })).toBeVisible();
   await expect(surface.getByRole("heading", { name: "Credentials" })).toBeVisible();
 
   const spacing = await surface.evaluate((element) => {
@@ -772,3 +779,14 @@ async function mockSSOUserApi(page: Page, credentials: SSOTestCredential[], role
 
   return calls;
 }
+
+test("redesign knowledge keeps consent outside the workspace", async ({page}) => {
+  await page.route("**/oauth/requests/**", route => route.fulfill({json:{data:{
+    request_id:"workspace-consent", client:{client_id:"client",client_name:"Workspace fixture",registration_kind:"dcr",redirect_uri:"http://127.0.0.1:33418/callback"},
+    resource:"https://example.test/mcp",resource_kind:"default",connection_alias:null,requested_scopes:["read"],expires_at:new Date(Date.now()+600000).toISOString(),csrf_token:"synthetic",sso_providers:[]
+  }}}));
+  await page.goto("/ui/oauth/authorize?request=workspace-consent");
+  await expect(page.getByRole("heading",{name:"Authorize with a team key"})).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveCount(0);
+  expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa"]).analyze()).violations).toEqual([]);
+});

@@ -237,11 +237,14 @@ describe("UserPortalApp", () => {
     expect(await screen.findByLabelText("Credential name Manager")).toBeDisabled();
     expect(screen.getByRole("button", { name: /regenerate api key for credential Manager/i })).toBeDisabled();
 
+    await userEvent.click(screen.getByRole("button", { name: "Edit team" }));
     const teamName = screen.getByLabelText("Name", { selector: "#user-team-name" });
     await userEvent.clear(teamName);
     await userEvent.type(teamName, "Renamed Team");
     await userEvent.click(screen.getByRole("button", { name: /save team/i }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save team" }));
     await expectCurrentWorkspace("Renamed Team");
+    await userEvent.click(screen.getByRole("button", { name: "New member credential" }));
 
     const newCredentialName = screen.getByLabelText("Credential name", { selector: "#managed-credential-name" });
     await userEvent.clear(newCredentialName);
@@ -345,6 +348,34 @@ describe("UserPortalApp", () => {
     expect(screen.getByLabelText("Keyword")).toHaveValue("");
     expect(window.location.href).not.toContain("private");
     expect(screen.queryByRole("link", { name: "My credentials" })).not.toBeInTheDocument();
+  });
+
+  it("does not request manager data on a restricted deep link", async () => {
+    const { initial, switched } = ssoSessions(baseSession);
+    window.history.replaceState(null, "", "/ui/?section=topics");
+    const fetchMock = mockSSOUserFetch(initial, switched);
+    render(<UserPortalApp />);
+    await screen.findByLabelText("Keyword");
+    expect(screen.getByRole("alert")).toHaveTextContent("unavailable");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/ui/api/topics"))).toBe(false);
+    window.history.replaceState(null, "", "/ui/");
+  });
+
+  it("rechecks a lost switch response before showing the new scope", async () => {
+    const { initial, switched, secondTeam } = ssoSessions(baseSession);
+    const fetchMock = mockSSOUserFetch(initial, switched);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (String(input) === "/ui/api/sso/team") throw new Error("Lost response");
+      return response;
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(initial.team.name);
+    await userEvent.click(screen.getByRole("button", {name:"Choose team"}));
+    await userEvent.click(screen.getByRole("button", {name:secondTeam.name}));
+    await expectCurrentWorkspace(secondTeam.name);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/ui/api/session").length).toBeGreaterThan(1);
   });
 
   it.each(["success", "failure"] as const)("prevents overlapping SSO team switches and recovers after %s", async (outcome) => {
@@ -476,6 +507,7 @@ describe("UserPortalApp", () => {
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New API key" }));
     await userEvent.type(screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" }), "First key");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
@@ -491,12 +523,14 @@ describe("UserPortalApp", () => {
       );
     });
 
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss API key" }));
+    await userEvent.click(screen.getByRole("button", { name: "New API key" }));
     const secondName = screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" });
     await userEvent.type(secondName, "Second key");
     expect(screen.queryByLabelText("Memory binding")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
     expect((await screen.findAllByText("Second key")).length).toBeGreaterThan(0);
-    expect(screen.getAllByLabelText("Credential name")).toHaveLength(1);
+    expect(screen.queryByLabelText("Credential name")).toBeNull();
     const secondCredential = screen.getByRole("button", { name: /Second key/ });
     await userEvent.click(secondCredential);
 
@@ -539,6 +573,7 @@ describe("UserPortalApp", () => {
 
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New API key" }));
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
     expect(await screen.findByDisplayValue("dm_sso_personal_plaintext")).toBeInTheDocument();

@@ -87,6 +87,10 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
     await expect(page.getByLabel("Current workspace")).toBeVisible();
     if (await page.getByRole("button", { name: "Open navigation", exact: true }).isVisible()) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await page.getByRole("link", { name: "Connected apps", exact: true }).click();
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    await expect(page.getByRole("dialog").getByText(`${base}/mcp`,{exact:true})).toBeVisible();
+    await page.keyboard.press("Escape");
+    expect(new URL(page.url()).pathname).toMatch(/^\/lab\/ui\/?$/);
     await expect(page).toHaveURL(/section=connected-apps/);
     await expect(page.getByRole("heading", { name: "Connected apps", exact: true })).toBeVisible();
     await page.reload();

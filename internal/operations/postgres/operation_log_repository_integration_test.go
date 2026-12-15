@@ -106,6 +106,7 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 }
 
 type operationLogExplainPlan struct {
+	relations       []string
 	indexConditions map[string]string
 	indexOnly       bool
 	rowsRemoved     float64
@@ -177,6 +178,9 @@ func explainOperationLogFilter(t *testing.T, ctx context.Context, db *sql.DB, fi
 	result := operationLogExplainPlan{indexConditions: make(map[string]string)}
 	var visit func(map[string]any)
 	visit = func(node map[string]any) {
+		if name, ok := node["Relation Name"].(string); ok {
+			result.relations = append(result.relations, name)
+		}
 		if node["Node Type"] == "Index Only Scan" {
 			result.indexOnly = true
 		}
@@ -226,7 +230,7 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 	}))
 	repo := NewOperationLogRepository(appDB, rls)
 	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{
-		{Timestamp: now, TeamID: &teamA, Severity: "ERROR", SeverityRank: 40, Message: "selected event", CorrelationID: "selected-correlation",
+		{Timestamp: now, TeamID: &teamA, Severity: "ERROR", SeverityRank: 40, Message: "selected event", Error: "Café %_ failure", CorrelationID: "selected-correlation",
 			Attrs: map[string]any{"invocation_id": "selected-invocation", "reference_type": "topic_run", "reference_id": "selected-ref"}},
 		{Timestamp: now.Add(time.Second), TeamID: &teamA, Severity: "WARN", SeverityRank: 30, Message: "other event",
 			Attrs: map[string]any{"invocation_id": "selected-invocation"}},
@@ -289,6 +293,60 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 	}
 	longCorrelation := strings.Repeat("long-id-", 30)
 	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{{Timestamp: now, Severity: "INFO", Message: "long correlation", CorrelationID: longCorrelation}}))
+	for _, tc := range []struct {
+		term  string
+		team  *uuid.UUID
+		total int64
+	}{
+		{" CAfé %_ ", &teamA, 1}, {"%_", &teamB, 0}, {"_ failure", &teamA, 1}, {"%_", &teamA, 1}, {"OTHER Ev", &teamA, 2}, {"other ev", &teamB, 1}, {"selected-ref", &teamA, 0},
+	} {
+		page, err := repo.List(ctx, domain.OperationLogFilter{Message: tc.term, TeamID: tc.team, Limit: 1})
+		require.NoError(t, err)
+		require.Equal(t, tc.total, page.Total, tc.term)
+		require.Len(t, page.Items, int(min(tc.total, 1)))
+	}
+	old := now.Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	start, end := old.Add(-time.Second), old.Add(time.Second)
+	marker := strings.Repeat("界", 128)
+	const shared = "keyword-multiple-owners"
+	const literal = `Key\word%_`
+	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{
+		{Timestamp: old, Message: literal, Severity: "INFO", TeamID: &teamA, CorrelationID: shared},
+		{Timestamp: old, Message: "different", Error: literal, Severity: "ERROR", TeamID: &teamB, CorrelationID: shared},
+		{Timestamp: old, Message: literal, Error: marker, Severity: "WARN", CorrelationID: shared},
+	}))
+	scope := domain.OperationLogFilter{Message: `Y\WorD%_`, CorrelationID: shared, From: &start, To: &end, Limit: 1}
+	for _, tc := range []struct {
+		team  *uuid.UUID
+		total int64
+	}{{nil, 3}, {&teamA, 1}, {&teamB, 1}} {
+		q := scope
+		q.TeamID = tc.team
+		page, err := repo.List(ctx, q)
+		require.NoError(t, err)
+		require.Equal(t, tc.total, page.Total)
+		require.Len(t, page.Items, 1)
+	}
+	for _, count := range []bool{true, false} {
+		plan := explainOperationLogFilter(t, ctx, appSQL, scope, "force_custom_plan", count)
+		require.Len(t, plan.relations, 1, "bounded search should only touch the selected partition")
+	}
+	scope.Event = literal
+	scope.Message = marker
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	_, err = repo.List(cancelled, scope)
+	require.ErrorIs(t, err, context.Canceled)
+	system, err := repo.List(ctx, scope)
+	require.NoError(t, err)
+	require.Len(t, system.Items, 1)
+	require.Nil(t, system.Items[0].TeamID)
+	scope.Message = "  "
+	scope.Offset = 3
+	empty, err := repo.List(ctx, scope)
+	require.NoError(t, err)
+	require.Empty(t, empty.Items)
+	require.EqualValues(t, 2, empty.Total)
 	longPage, err := repo.List(ctx, domain.OperationLogFilter{CorrelationID: longCorrelation})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, longPage.Total)

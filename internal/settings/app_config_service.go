@@ -12,6 +12,7 @@ import (
 
 	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
 )
@@ -112,6 +113,7 @@ func (s *AppConfigServiceImpl) GetGeneralSettings(ctx context.Context) (*domain.
 func (s *AppConfigServiceImpl) UpdateGeneralSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.GeneralConfigSettings, error) {
 	normalized, err := normalizeGeneralConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"general", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,
@@ -140,6 +142,7 @@ func (s *AppConfigServiceImpl) GetSSOSettings(ctx context.Context) (*domain.SSOC
 func (s *AppConfigServiceImpl) UpdateSSOSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.SSOConfigSettings, error) {
 	normalized, err := normalizeSSOConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"sso", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,
@@ -178,6 +181,7 @@ func (s *AppConfigServiceImpl) GetOperationLogSettings(ctx context.Context) (*do
 func (s *AppConfigServiceImpl) UpdateOperationLogSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.OperationLogConfigSettings, error) {
 	normalized, err := normalizeOperationLogConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"operation_logs", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,
@@ -677,10 +681,15 @@ func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceIm
 		return nil, false, errors.New("app config service is unavailable")
 	}
 	var updated T
+	var prior map[string]string
 	now := service.now().UTC()
 	changed, err := service.repo.UpdateValues(ctx, input.values, now.Format(time.RFC3339Nano), now,
 		func(before, after map[string]domain.AppConfigEntry, changed bool) (*audit.Entry, error) {
 			var err error
+			prior = make(map[string]string, len(input.values))
+			for key := range input.values {
+				prior[key] = before[key].Value
+			}
 			updated, err = project(after)
 			if err != nil || !changed || service.audit == nil {
 				return nil, err
@@ -705,6 +714,13 @@ func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceIm
 			})
 			return &entry, err
 		})
+	if input.actorRole == "control" {
+		var effective any
+		if err == nil {
+			effective = observability.DecisionLogValue(&updated)
+		}
+		service.logConfigUpdate(ctx, input, prior, effective, err)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -712,4 +728,23 @@ func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceIm
 		service.invalidate()
 	}
 	return &updated, changed, nil
+}
+
+func (s *AppConfigServiceImpl) logConfigUpdate(ctx context.Context, input configSectionUpdate, prior map[string]string, effective any, err error) {
+	if s == nil || input.actorRole != "control" {
+		return
+	}
+	logger, ok := s.decisionOptions.Logger.(observability.ContextLogProvider)
+	if !ok {
+		return
+	}
+	outcome, cause := "success", ""
+	if err != nil {
+		outcome, cause = "failed", err.Error()
+	}
+	logger.DebugContext(observability.WithSinkSuppressed(context.WithoutCancel(ctx)), "control_config_update",
+		observability.String("section", input.section), observability.String("actor_role", input.actorRole),
+		observability.String("request_correlation", input.correlationID), observability.String("outcome", outcome),
+		observability.String("cause", cause), observability.LogAttr{Key: "supplied", Value: input.values},
+		observability.LogAttr{Key: "previous", Value: prior}, observability.LogAttr{Key: "effective", Value: effective})
 }

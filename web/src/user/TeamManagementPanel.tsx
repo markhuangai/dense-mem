@@ -1,6 +1,7 @@
 import { credentialExpiryInput, formatCredentialExpiry } from "../credentialExpiry";
 import { useConfirmation } from "../ui/confirmation";
-import { useUnsavedChanges } from "../ui/navigation";
+import { ResponsiveInspector } from "../ui/inspector";
+import { useViewTransition, useUnsavedChanges } from "../ui/navigation";
 import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
 import { Button } from "../ui/primitives/button";
@@ -21,15 +22,21 @@ function TeamManagementInventory({
   session,
   onTeamUpdated,
   resetVersion = 0,
+  onRefresh,
+  refreshError,
   refreshing = false,
 }: {
   api: UserApi;
   session: UserSession;
   onTeamUpdated: (team: UserTeam) => void;
   resetVersion?: number;
+  onRefresh?: () => void;
+  refreshError?: string;
   refreshing?: boolean;
 }) {
   const confirm = useConfirmation();
+  const transition = useViewTransition();
+  const [editor, setEditor] = useState<"details" | "create">();
   const [teamName, setTeamName] = useState(session.team.name);
   const [teamDescription, setTeamDescription] = useState(session.team.description ?? "");
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
@@ -91,10 +98,12 @@ function TeamManagementInventory({
       setError("Team name must be at least 3 characters.");
       return;
     }
+    if (!await confirm({ title: "Save team details?", description: `Update ${session.team.name} to ${trimmedName} for all members?`, confirmLabel: "Save team" })) return;
     setTeamBusy(true);
     setError("");
     try {
       onTeamUpdated(await api.updateTeam({ name: trimmedName, description: teamDescription.trim() }));
+      setEditor(undefined);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -189,9 +198,20 @@ function TeamManagementInventory({
   return (
     <section className="surface team-management-surface">
       <div className="surface-section">
-        <SectionHeading title="Team" meta={credentialRoleLabel(session.membership.role)} />
+        <SectionHeading page title="Team" meta={credentialRoleLabel(session.membership.role)} />
         {createdCredential && <CreatedCredentialNotice apiKey={createdCredential.api_key} onDismiss={() => setCreatedCredential(null)} />}
         {error && <div className="banner error" role="alert">{error}</div>}
+        <h3>{session.team.name}</h3><p>{session.team.description}</p>
+        <Button variant="outline" onClick={() => { setError(""); setEditor("details"); }}>Edit team</Button>
+        <ResponsiveInspector compact open={editor === "details"} title="Edit team" onOpenChange={(open) => {
+          if (!open && !teamBusy) void transition(() => {
+            setTeamName(session.team.name);
+            setTeamDescription(session.team.description ?? "");
+            setEditor(undefined);
+          });
+        }}>
+        {(error || refreshError) && <p role="alert">{error || refreshError}</p>}
+        {onRefresh && <Button variant="outline" disabled={teamBusy || refreshing} onClick={onRefresh}>Reload team details</Button>}
         <form className="edit-grid" onSubmit={saveTeam}>
           <FieldRow label="Name" htmlFor="user-team-name">
             <Input id="user-team-name" value={teamName} disabled={teamBusy || refreshing} onChange={(event) => setTeamName(event.target.value)} />
@@ -206,6 +226,7 @@ function TeamManagementInventory({
             </Button>
           </div>
         </form>
+        </ResponsiveInspector>
       </div>
 
 
@@ -221,14 +242,20 @@ function TeamManagementInventory({
             </div>
           )}
         />
+        <Button disabled={loading || Boolean(createdCredential)} onClick={() => setEditor("create")}>New member credential</Button>
+        <ResponsiveInspector compact title={`New credential · ${session.team.name}`} open={editor === "create"} onOpenChange={(open) => {
+          if (!open) void transition(() => setEditor(undefined));
+        }}>
         <ManagedCredentialCreateForm
           disabled={loading}
           onCreate={async (input) => {
             const created = await api.createTeamCredential(input);
             setCreatedCredential(created);
+            setEditor(undefined);
             await loadCredentials();
           }}
         />
+        </ResponsiveInspector>
         <FieldRow label="Filter credential names" htmlFor="credential-name-filter">
           <Input id="credential-name-filter" type="search" value={nameFilter} onChange={(event) => setNameFilter(event.target.value)} />
         </FieldRow>

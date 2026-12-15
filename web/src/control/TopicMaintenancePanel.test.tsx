@@ -360,6 +360,7 @@ describe("Topic maintenance controls", () => {
     fireEvent.change(screen.getByLabelText("Cadence (hours)"), { target: { value: "24" } });
     fireEvent.change(screen.getByLabelText("Maintenance model"), { target: { value: "operator-model" } });
     fireEvent.change(screen.getByLabelText("Model context window (tokens)"), { target: { value: "262144" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await screen.findByText("Changes saved");
     expect(enabled).toBeChecked();
@@ -428,7 +429,7 @@ describe("Topic maintenance controls", () => {
         if (init?.method === "PATCH") {
           if (++attempts === 1) return jsonResponse({ message: "save unavailable" }, 503);
           const values = JSON.parse(String(init.body)).items;
-          saved = { ...saved, team_max_concurrency: Number(values.find((item:{key:string}) => item.key.endsWith("TEAM_MAX_CONCURRENCY")).value), team_concurrency_overrides: JSON.parse(values.find((item:{key:string}) => item.key.endsWith("OVERRIDES_JSON")).value) };
+          saved = { ...saved, team_max_concurrency: Number(values.find((item:{key:string}) => item.key.endsWith("TEAM_MAX_CONCURRENCY"))?.value ?? saved.team_max_concurrency), team_concurrency_overrides: JSON.parse(values.find((item:{key:string}) => item.key.endsWith("OVERRIDES_JSON")).value) };
         }
         return jsonResponse({ data: { update_time: status.observed_at, items: items(), effective: saved } });
       }
@@ -449,9 +450,11 @@ describe("Topic maintenance controls", () => {
     expect(screen.getByRole("button", { name: "Stage team override" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Concurrency override"), { target: { value: "8" } });
     fireEvent.click(screen.getByRole("button", { name: "Stage team override" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("save unavailable");
     expect(screen.getByText(/Staged: 8/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await screen.findByText("Changes saved");
     fireEvent.click(screen.getByRole("button", { name: "Refresh topic coverage" }));
@@ -459,6 +462,7 @@ describe("Topic maintenance controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next teams" }));
     await screen.findByRole("option", { name: "Other team" });
     fireEvent.click(screen.getByRole("button", { name: "Use default for Parallel team" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await waitFor(() => expect(attempts).toBe(3));
     expect(saved.team_concurrency_overrides).toEqual([]);

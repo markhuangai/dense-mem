@@ -28,8 +28,9 @@ describe("Decision preferences", () => {
     expect(await screen.findByText(/Provider configured: openai/)).toBeVisible();
     expect(screen.getAllByRole("switch")).toHaveLength(4);
     for (const control of screen.getAllByRole("switch")) expect(control).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("button", { name: "Save config" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
     fireEvent.click(screen.getByRole("switch", { name: /Security review/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Changes saved");
     expect(screen.getByText("revision-two")).toBeVisible();
@@ -62,10 +63,12 @@ describe("Decision preferences", () => {
     expect(await screen.findByText("Reduce the request budget")).toBeVisible();
     expect(screen.getByText("The request budget exceeds the provider ceiling")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Maximum request input tokens"), { target: { value: "40000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     expect(await screen.findByText("Effective limit 40000 tokens")).toBeVisible();
     expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ items: [{ key: "DECISION_MAX_INPUT_TOKENS", value: "40000" }] });
     fireEvent.click(screen.getAllByRole("button", { name: "Clear override" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
     expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual({ items: [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }] });
@@ -111,6 +114,7 @@ describe("Decision preferences", () => {
     resolve(jsonResponse({ data: config }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Settings refresh failed");
     fireEvent.click(screen.getByRole("switch", { name: /Recall reranking/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await waitFor(() => expect(screen.getAllByRole("alert").some((alert) => alert.textContent?.includes("configuration unavailable"))).toBe(true));
     expect(screen.getByRole("switch", { name: /Recall reranking/ })).toHaveAttribute("aria-checked", "false");

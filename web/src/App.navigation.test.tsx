@@ -14,7 +14,7 @@ beforeEach(() => {
 it("opens team transfers from the directory without selecting a source team", async () => {
   mockPortalFetch({ teams: [profileA], keys: [] });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: /^Import from another host$/ }));
+  await userEvent.click(await screen.findByRole("link", { name: "Team transfers" }));
   expect(await screen.findByRole("region", { name: "Team transfers" })).toBeVisible();
   expect(screen.getByLabelText("Source HTTPS service base")).toHaveValue("");
   expect(screen.queryByLabelText("Source team", { exact: true })).not.toBeInTheDocument();
@@ -41,7 +41,7 @@ it("keeps the Remember outcome and page when inspecting and clearing a selected 
   });
   const fetchMock = mockPortalFetch({ teams: [profileA], keys: [], rememberAttempts: attempts });
   render(<App />);
-  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
   await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
   await userEvent.selectOptions(await screen.findByLabelText("Remember attempt outcome"), "completed");
   await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeEnabled());
@@ -66,7 +66,7 @@ it("preserves global Logs scope across team navigation, refresh and history", as
   const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
   const logQueries = () => fetchMock.mock.calls.map(([url]) => new URL(String(url), location.origin)).filter((url) => url.pathname === "/control/api/logs");
   let view = render(<App />);
-  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
   await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
   await userEvent.click(screen.getByRole("link", { name: "Logs" }));
   await waitFor(() => expect(logQueries().length).toBeGreaterThan(0));
@@ -77,12 +77,12 @@ it("preserves global Logs scope across team navigation, refresh and history", as
   view = render(<App />);
   await waitFor(() => expect(logQueries().length).toBeGreaterThan(1));
   expect(logQueries().at(-1)?.searchParams.has("team_id")).toBe(false);
-  await userEvent.click(await screen.findByRole("link", { name: "Credentials" }));
+  await userEvent.click(await screen.findByRole("link", { name: "All teams" }));
   act(() => window.history.back());
   await screen.findByRole("heading", { name: "Operation Logs" });
   expect(logQueries().at(-1)?.searchParams.has("team_id")).toBe(false);
   act(() => window.history.forward());
-  await screen.findByRole("heading", { name: "Credentials" });
+  await screen.findByRole("heading", { name: "Teams" });
 
   view.unmount();
   window.history.replaceState(null, "", `/?section=logs&team_id=${profileA.id}`);
@@ -94,17 +94,15 @@ it("keeps unsaved runtime settings while changing theme and cancelling navigatio
   const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
   render(<App />);
   await screen.findByRole("button", { name: /Default/ });
-  await userEvent.click(screen.getByRole("link", { name: "Settings" }));
-  await userEvent.click(await screen.findByRole("tab", { name: "SSO runtime" }));
-  await userEvent.type(await screen.findByLabelText("Public base URL"), "https://unsaved.example.com");
-  const loads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/config/sso")).length;
-  const count = loads();
+  expect(screen.getAllByRole("link", {name:"IP bans"})).toHaveLength(1);
+  expect(screen.queryByRole("link", {name:"Credentials"})).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Choose theme" }));
   await userEvent.click(screen.getByRole("menuitem", { name: "Dark" }));
-  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-  expect(screen.getByLabelText("Public base URL")).toHaveValue("https://unsaved.example.com");
-  expect(loads()).toBe(count);
-  await userEvent.click(screen.getByRole("link", { name: "Logs" }));
+  await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Sign-in & endpoints/ }));
+  await userEvent.type(await screen.findByLabelText("Public base URL"), "https://unsaved.example.com");
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/config/sso"))).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
   await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(screen.getByLabelText("Public base URL")).toHaveValue("https://unsaved.example.com");
 });
@@ -137,41 +135,29 @@ it("keeps the current team's edits when a filtered workspace switch is cancelled
   mockPortalFetch({ teams: [profileA, secondTeam], keys: [] });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole("button", { name: /Default/ });
+  await user.click(await screen.findByRole("button", { name: /Default/ }));
   await user.click(screen.getByRole("link", { name: "Team settings" }));
   await user.type(await screen.findByLabelText("Name", { exact: true }), " edited");
-  await user.click(screen.getByRole("button", { name: "Choose team" }));
-  await user.type(screen.getByRole("textbox", { name: "Find a team" }), "unmatched");
-  expect(screen.getByText("No matching teams.")).toBeInTheDocument();
-  await user.clear(screen.getByRole("textbox", { name: "Find a team" }));
-  await user.type(screen.getByRole("textbox", { name: "Find a team" }), "research");
-  await user.click(screen.getByRole("button", { name: "Research" }));
+  await user.click(screen.getByRole("link", { name: "All teams" }));
   await user.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Default edited");
-  expect(screen.getByLabelText("Current workspace")).toHaveTextContent("Default");
-  await user.click(screen.getByRole("button", { name: "Choose team" }));
-  await user.click(screen.getByRole("button", { name: "Research" }));
+  await user.click(screen.getByRole("link", { name: "All teams" }));
   await user.click(await screen.findByRole("button", { name: "Discard changes" }));
+  await user.type(await screen.findByLabelText("Search teams"), "research");
+  await user.click(await screen.findByRole("button", { name: /Research/ }));
   await waitFor(() => expect(screen.getByLabelText("Current workspace")).toHaveTextContent("Research"));
-  expect(screen.getByLabelText("Name", { exact: true })).toHaveValue("Research");
   expect(new URLSearchParams(location.search).get("team_id")).toBe(secondTeam.id);
-  expect(screen.queryByRole("textbox", { name: "Find a team" })).not.toBeInTheDocument();
 });
 
-it("selects a 21st team from the workspace picker without loading more", async () => {
+it("searches across all loaded pages of the team directory", async () => {
   const research = { ...profileA, id: "22222222-2222-4222-8222-222222222222", name: "Research" };
   const teams = [profileA, ...Array.from({ length: 119 }, (_, index) => ({
     ...profileA, id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, name: `Team ${index + 1}`,
   })), research];
   const fetchMock = mockPortalFetch({ teams, keys: [] });
-  const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole("button", { name: /Default/ });
-  await user.click(screen.getByRole("button", { name: "Choose team" }));
-  expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Load more teams" })).not.toBeInTheDocument();
-  await user.type(screen.getByRole("textbox", { name: "Find a team" }), "Research");
-  await user.click(await screen.findByRole("button", { name: "Research" }));
-  await waitFor(() => expect(screen.getByLabelText("Current workspace")).toHaveTextContent("Research"));
+  await userEvent.type(await screen.findByLabelText("Search teams"), "Research");
+  await userEvent.click(await screen.findByRole("button", { name: /Research/ }));
   expect(new URLSearchParams(location.search).get("team_id")).toBe(research.id);
   const teamPages = fetchMock.mock.calls.map(([url]) => new URL(String(url), location.origin))
     .filter((parsed) => parsed.pathname === "/control/api/teams")
@@ -188,7 +174,7 @@ it.each(["unchanged", "changed", "failed"])("discards a confirmed Control team d
   fetchMock.mockImplementation((input, init) => refreshing && new URL(String(input), location.origin).pathname === "/control/api/teams"
     ? refreshed : initialFetch(input, init));
   render(<App />);
-  await screen.findByRole("button", { name: /Default/ });
+  await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
   await userEvent.click(screen.getByRole("link", { name: "Team settings" }));
   const name = await screen.findByLabelText("Name", { exact: true });
   await userEvent.type(name, " edited");
@@ -230,27 +216,29 @@ it("restores each Logs entry's initial query through Back, Forward and reload", 
   await userEvent.click(screen.getByRole("link", { name: "Logs" }));
   await screen.findByRole("heading", { name: "Operation Logs" });
   const globalURL = location.href;
+  await userEvent.click(screen.getByRole("link",{name:"All teams"}));
+  await userEvent.click(await screen.findByRole("button",{name:/Default/}));
   await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
   await userEvent.click(await screen.findByRole("tab", { name: /^Calls \(/ }));
   await userEvent.click(await screen.findByRole("button", { name: "Inspect Remember call history-call" }));
   await userEvent.click(await screen.findByRole("button", { name: "View related logs" }));
   await waitFor(() => expect(queries().at(-1)?.searchParams.get("invocation_id")).toBe("history-call"));
-  expect(screen.getByLabelText("Correlation ID")).toHaveValue("history-correlation");
+  expect(await screen.findByText(/Request history-correlation/)).toBeVisible();
   act(() => window.history.back());
   await screen.findByRole("tab", { name: /^Calls \(/ });
-  act(() => window.history.back());
+  act(() => window.history.go(-3));
   await waitFor(() => expect(location.href).toBe(globalURL));
   await waitFor(() => expect(queries().at(-1)?.searchParams.has("correlation_id")).toBe(false));
-  expect(screen.getByLabelText("Correlation ID")).toHaveValue("");
+  expect(screen.queryByText(/Request (history|stale)-correlation/)).toBeNull();
   expect(queries().at(-1)?.searchParams.has("invocation_id")).toBe(false);
-  act(() => window.history.forward());
+  act(() => window.history.go(3));
   await screen.findByRole("tab", { name: /^Calls \(/ });
   act(() => window.history.forward());
   await waitFor(() => expect(queries().at(-1)?.searchParams.get("invocation_id")).toBe("history-call"));
   expect(queries().at(-1)?.searchParams.get("team_id")).toBe(profileA.id);
   view.unmount();
   render(<App />);
-  expect(await screen.findByLabelText("Correlation ID")).toHaveValue("history-correlation");
+  expect(await screen.findByText(/Request history-correlation/)).toBeVisible();
   await userEvent.click(screen.getByRole("link", { name: "Logs" }));
   await waitFor(() => expect(queries().at(-1)?.searchParams.has("invocation_id")).toBe(false));
 });
@@ -283,5 +271,6 @@ it("omits retired graph and Dream destinations", async () => {
   await screen.findByRole("button", { name: /Default/ });
   expect(screen.queryByRole("link", {name:"Dream history"})).not.toBeInTheDocument();
   expect(screen.queryByRole("link", {name:"Conflicts"})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", {name:/Default/}));
   expect(screen.getByRole("link", {name:"Evidence conflicts"})).toBeInTheDocument();
 });

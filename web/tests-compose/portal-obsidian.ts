@@ -24,21 +24,18 @@ for (const theme of ["Light", "Dark"] as const) {
     await page.getByLabel("Control token").fill(controlToken);
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Teams", exact: true })).toBeVisible();
-    await expect(page.locator(".topbar")).toHaveCSS("border-bottom-width", "1px");
+    await expect(page.locator(".topbar")).toHaveCSS("position", "sticky");
     const teamCard = page.locator(".team-directory-card").filter({ hasText: seedTeam });
     await expect(teamCard).toBeVisible();
     await checkAccess(page, "All teams");
 
     if (!mobile) {
-      await expect(page.locator(".primary-rail")).toHaveCSS("border-right-width", "1px");
-      await expect(page.locator(".primary-rail")).toHaveCSS("width", "232px");
+      await expect(page.locator(".primary-rail")).toHaveCSS("position", "sticky");
+      await expect(page.locator(".primary-rail")).toHaveCSS("width", "228px");
       await page.getByRole("button", { name: "Collapse navigation" }).click();
       const expand = page.getByRole("button", { name: "Expand navigation" });
       await expect(expand).toHaveAttribute("aria-expanded", "false");
       await expect(page.locator(".primary-rail")).toHaveCSS("width", "58px");
-      const workspace = page.getByRole("button", { name: "Choose team", exact: true });
-      await expect(workspace).toHaveCSS("justify-content", "center");
-      await expect(workspace).toHaveCSS("padding-left", "0px");
       const logsLink = page.getByRole("link", { name: "Logs", exact: true });
       await expect(logsLink).not.toHaveAttribute("title");
       await logsLink.focus();
@@ -108,16 +105,12 @@ for (const theme of ["Light", "Dark"] as const) {
     await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
     await expect(teamName).toHaveCount(0);
     await expect(page.locator("#portal-content")).toBeFocused();
-    await expect(page.locator(".filter-bar > label").first()).toHaveCSS("display", "grid");
+    await expect(page.getByLabel("Search log messages")).toBeVisible();
     await checkAccess(page, "Operation Logs");
 
-    await navigate(page, "Settings");
+    await navigate(page, "Service settings");
     await expect(page.locator(".mobile-navigation")).toBeHidden();
-    const settingsTabs = page.getByRole("tablist", { name: "Settings sections", exact: true });
-    await expect(settingsTabs).toBeVisible();
-    const tabLayout = await settingsTabs.evaluate((element) => ({ inCard: Boolean(element.closest(".surface")), height: element.getBoundingClientRect().height }));
-    expect(tabLayout.inCard).toBe(false);
-    expect(tabLayout.height).toBeLessThanOrEqual(mobile ? 82 : 42);
+    await page.getByRole("button", { name: /^Service time/ }).click();
     const timezone = page.getByLabel("Timezone", { exact: true });
     const currentTimezone = await timezone.inputValue();
     await timezone.selectOption(currentTimezone === "UTC" ? "Local" : "UTC");
@@ -126,6 +119,9 @@ for (const theme of ["Light", "Dark"] as const) {
     const resetBox = await reset.boundingBox();
     expect(Math.abs(timezoneBox!.y - resetBox!.y)).toBeLessThanOrEqual(1);
     await checkAccess(page, "Settings");
+    await page.keyboard.press("Escape");
+    await page.getByRole("alertdialog").getByRole("button",{name:"Discard changes"}).click();
+    await expect(page.locator(".contextual-sheet")).toBeHidden();
 
     const searchTerm = await rememberEvidence(request);
     const checkDateSort = theme === "Light" && !mobile;
@@ -160,22 +156,17 @@ for (const theme of ["Light", "Dark"] as const) {
     }
     const result = page.getByRole("option").filter({ hasText: searchTerm }).first();
     await expect(result).toBeVisible();
-    await expect(page.locator(".knowledge-results-panel")).toHaveCSS("border-radius", "6px");
+    await expect(page.locator(".knowledge-results-panel")).toHaveCSS("border-radius", "10px");
     await checkAccess(page, "Knowledge Search");
-    const openDetails = page.getByRole("button", { name: "Open details", exact: true });
-    const lastToolbarControl = await openDetails.isVisible() ? openDetails : page.getByRole("combobox", { name: "Sort", exact: true });
-    await lastToolbarControl.focus({ timeout: 5_000 });
-    await page.keyboard.press("Tab");
-    const selectedResult = page.getByRole("listbox", { name: "Recall result list" }).getByRole("option", { selected: true });
-    await expect(selectedResult).toBeFocused();
-    await expect(selectedResult).toHaveCSS("outline-width", "2px");
-    await expect(selectedResult).toHaveCSS("outline-color", theme === "Dark" ? "rgb(74, 138, 214)" : "rgb(30, 98, 181)");
-    await expect(selectedResult).toHaveCSS("box-shadow", /inset/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await result.focus();
+    await expect(result).toBeFocused();
     await result.press("Enter");
     await expect(page.getByRole("heading", { name: "Evidence details", exact: true })).toBeVisible();
     await checkAccess(page, "Knowledge Evidence Inspector");
     await page.getByRole("button", { name: "Close details panel", exact: true }).click();
     await expect(page.locator(".contextual-sheet")).toBeHidden();
+    await expect(result).toBeFocused();
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Connect to Dense-Mem", exact: true })).toBeVisible();
     await checkAccess(page, "Knowledge Connect");

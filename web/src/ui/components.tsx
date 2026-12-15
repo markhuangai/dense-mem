@@ -35,7 +35,7 @@ type PortalShellProps = BrandProps & {
   error?: string;
   children: ReactNode;
 };
-type SectionHeadingProps = { title: ReactNode; subtitle?: ReactNode; meta?: ReactNode; actions?: ReactNode };
+type SectionHeadingProps = { page?: boolean; title: ReactNode; subtitle?: ReactNode; meta?: ReactNode; actions?: ReactNode };
 type SummaryCardProps = { label: ReactNode; value: ReactNode; detail?: ReactNode; tone?: "neutral" | "warning" | "danger" };
 type FieldRowProps = { label: ReactNode; htmlFor?: string; description?: ReactNode; children: ReactNode };
 type SecretBoxProps = { value: string; valueLabel: string; copyLabel: string; dismissLabel: string; onDismiss: () => void };
@@ -71,6 +71,13 @@ export function PortalShell({ theme, title, icon, topbarActions, navLabel, navIt
   const [mobileOpen, setMobileOpen] = useState(false);
   const railLaser = useLaserIndicator<HTMLElement>('[aria-current="page"]', "vertical");
   const active = navItems.find((item) => item.active);
+  const previousPage = useRef(active?.id);
+  useEffect(() => {
+    if (previousPage.current === active?.id) return;
+    previousPage.current = active?.id;
+    const frame = requestAnimationFrame(() => document.getElementById("portal-content")?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [active?.id]);
   const groups = [...new Set(navItems.map((item) => item.group ?? "Workspace"))];
   function toggleSidebar() { setCollapsed((current) => { localStorage.setItem(storageKey, current ? "expanded" : "collapsed"); return !current; }); }
   function navigation(mobile: boolean) {
@@ -117,11 +124,12 @@ export function TabButton({ active, collapsed, disabled, icon, label, href, onCl
   return collapsed ? <Tooltip><TooltipTrigger asChild>{link}</TooltipTrigger><TooltipContent side="right" sideOffset={8}>{label}</TooltipContent></Tooltip> : link;
 }
 
-export function SectionHeading({ title, subtitle, meta, actions }: SectionHeadingProps) {
+export function SectionHeading({ page, title, subtitle, meta, actions }: SectionHeadingProps) {
+  const Heading = page ? "h1" : "h2";
   return (
     <div className="section-heading">
       <div className="section-title-stack">
-        <h2>{title}</h2>
+        <Heading>{title}</Heading>
         {subtitle && <p className="section-subtitle">{subtitle}</p>}
       </div>
       {actions ?? (meta !== undefined && meta !== null ? <span className="section-meta">{meta}</span> : null)}

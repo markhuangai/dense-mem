@@ -28,23 +28,23 @@
   :root {
     --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
     --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
-    --radius-panel: 6px;
+    --radius-panel: 10px;
     --radius-tag: 4px;
     --ease-out: cubic-bezier(.22, 1, .36, 1);
-    --background: #F3F4F6;
+    --background: #EFF3F7;
     --card: #FFFFFF;
     --popover: #F8F9FB;
-    --foreground: #111216;
-    --muted: #555964;
+    --foreground: #182637;
+    --muted: #536779;
     --border: #E1E4EA;
-    --border-strong: #848A98;
-    --border-on-elevated: #848A98;
-    --laser: #1E62B5;
-    --accent-strong: #1E62B5;
-    --accent-soft: #E8EFF9;
-    --panel-muted: #ECEEF2;
-    --panel-hover: #ECEEF2;
-    --primary: #1E62B5;
+    --border-strong: #94A6B5;
+    --border-on-elevated: #94A6B5;
+    --laser: #086D65;
+    --accent-strong: #086D65;
+    --accent-soft: #E0F3EF;
+    --panel-muted: #E8EEF3;
+    --panel-hover: #E8EEF3;
+    --primary: #192D40;
     --primary-foreground: #FFFFFF;
     --destructive-bg: #B4232E;
     --destructive-fg: #FFFFFF;
@@ -61,33 +61,33 @@
     --subtle: var(--muted);
     --accent: var(--panel-hover);
     --focus: color-mix(in srgb, var(--laser) 22%, transparent);
-    --shadow: 0 12px 32px rgb(0 0 0 / 14%);
+    --shadow: 0 8px 20px rgb(0 0 0 / 9%);
     color-scheme: light;
   }
 
   .dark {
-    --background: #161618;
-    --card: #0E0E11;
-    --popover: #1B1B20;
+    --background: #101820;
+    --card: #16222E;
+    --popover: #1D2C39;
     --foreground: #FFFFFF;
     --muted: #A4A6B0;
-    --border: #25252B;
+    --border: #304150;
     --border-strong: #63636E;
     --border-on-elevated: #70707C;
-    --laser: #4A8AD6;
-    --accent-strong: #8EBAF0;
-    --accent-soft: #1A283A;
-    --panel-muted: #232328;
-    --panel-hover: #232328;
-    --primary: #4A8AD6;
-    --primary-foreground: #0E0E11;
+    --laser: #67D9C6;
+    --accent-strong: #91E7D6;
+    --accent-soft: #163E3D;
+    --panel-muted: #20303E;
+    --panel-hover: #20303E;
+    --primary: #E1EDF6;
+    --primary-foreground: #16222E;
     --danger: #F2768B;
     --danger-soft: #332027;
     --warning: #E5B453;
     --warning-soft: #30271A;
     --success: #63C7A1;
     --success-soft: #182E28;
-    --shadow: 0 12px 32px rgb(0 0 0 / 32%);
+    --shadow: 0 8px 20px rgb(0 0 0 / 16%);
     color-scheme: dark;
   }
 }

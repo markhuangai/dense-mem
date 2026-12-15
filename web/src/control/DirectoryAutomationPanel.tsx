@@ -2,7 +2,7 @@ import { useConfirmation } from "../ui/confirmation";
 import { useUnsavedChanges } from "../ui/navigation";
 import { Label } from "../ui/primitives/label";
 import { Input } from "../ui/primitives/input";
-import { Textarea } from "../ui/primitives/textarea";
+import type { DirectoryRoleEntitlement } from "../api";
 import { Button } from "../ui/primitives/button";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
 import { FormEvent, useEffect, useRef, useState } from "react";
@@ -22,7 +22,7 @@ import { FieldRow, SecretBox, SectionHeading } from "../ui/components";
 import { readError } from "./utils";
 
 const defaultGroupPattern = "^gAD7485(?P<team>.+?)(?P<role>Readonly|Member|Manager)Permission$";
-const defaultRoleEntitlements = {
+const defaultRoleEntitlements: Record<string, DirectoryRoleEntitlement> = {
   Readonly: { role: "member", scopes: ["read"] },
   Member: { role: "member", scopes: ["read", "write"] },
   Manager: { role: "manager", scopes: ["read", "write", "feedback:read"] },
@@ -30,7 +30,7 @@ const defaultRoleEntitlements = {
 
 type ConnectorDraft = {
   group_pattern: string;
-  role_entitlements: string;
+  role_entitlements: (DirectoryRoleEntitlement & { capture: string })[];
   max_auto_teams: string;
 };
 
@@ -262,9 +262,26 @@ export function DirectoryAutomationPanel({ api, provider, teams }: { api: Contro
           <FieldRow label="Group pattern" htmlFor="directory-group-pattern">
             <Input id="directory-group-pattern" value={draft.group_pattern} onChange={(event) => setDraft((current) => ({ ...current, group_pattern: event.target.value }))} spellCheck={false} />
           </FieldRow>
-          <FieldRow label="Role entitlements (JSON)" htmlFor="directory-role-entitlements">
-            <Textarea id="directory-role-entitlements" value={draft.role_entitlements} onChange={(event) => setDraft((current) => ({ ...current, role_entitlements: event.target.value }))} spellCheck={false} />
-          </FieldRow>
+          <fieldset className="typed-rows span">
+            <legend>Role entitlements</legend>
+            {draft.role_entitlements.map((row, index) => {
+              const update = (patch: Partial<typeof row>) => setDraft((current) => ({
+                ...current, role_entitlements: current.role_entitlements.map((item, i) => i === index ? { ...item, ...patch } : item),
+              }));
+              return <fieldset key={index}>
+                <legend>Mapping {index + 1}</legend>
+                <label>Role capture<Input value={row.capture} onChange={(event) => update({ capture: event.target.value })} /></label>
+                <label>Membership<select value={row.role} onChange={(event) => update({ role: event.target.value === "manager" ? "manager" : "member" })}>
+                  <option value="member">Member</option><option value="manager">Manager</option>
+                </select></label>
+                {["read", "write", "feedback:read"].map((scope) => <label key={scope}>
+                  <input type="checkbox" checked={row.scopes.includes(scope)} onChange={(event) => update({ scopes: event.target.checked ? [...row.scopes, scope] : row.scopes.filter((item) => item !== scope) })} /> {scope}
+                </label>)}
+                <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, role_entitlements: draft.role_entitlements.filter((_, i) => i !== index) })}>Remove mapping</Button>
+              </fieldset>;
+            })}
+            <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, role_entitlements: [...draft.role_entitlements, { capture: "", role: "member", scopes: ["read"] }] })}>Add mapping</Button>
+          </fieldset>
           <FieldRow label="Maximum auto-created teams" htmlFor="directory-max-auto-teams">
             <Input id="directory-max-auto-teams" type="number" min="1" max="1000" value={draft.max_auto_teams} onChange={(event) => setDraft((current) => ({ ...current, max_auto_teams: event.target.value }))} />
           </FieldRow>
@@ -369,7 +386,7 @@ export function DirectoryAutomationPanel({ api, provider, teams }: { api: Contro
 function emptyConnectorDraft(): ConnectorDraft {
   return {
     group_pattern: defaultGroupPattern,
-    role_entitlements: JSON.stringify(defaultRoleEntitlements, null, 2),
+    role_entitlements: Object.entries(defaultRoleEntitlements).map(([capture, value]) => ({ capture, ...value })),
     max_auto_teams: "100",
   };
 }
@@ -377,25 +394,29 @@ function emptyConnectorDraft(): ConnectorDraft {
 function connectorToDraft(connector: DirectoryConnector): ConnectorDraft {
   return {
     group_pattern: connector.group_pattern,
-    role_entitlements: JSON.stringify(connector.role_entitlements, null, 2),
+    role_entitlements: Object.entries(connector.role_entitlements).map(([capture, value]) => ({ capture, ...value })),
     max_auto_teams: String(connector.max_auto_teams),
   };
 }
 
 function connectorInputFromDraft(draft: ConnectorDraft): DirectoryConnectorInput {
-  const maxAutoTeams = Number.parseInt(draft.max_auto_teams, 10);
-  if (!Number.isInteger(maxAutoTeams)) {
-    throw new Error("Maximum auto-created teams must be an integer.");
+  const maxAutoTeams = Number(draft.max_auto_teams);
+  if (!Number.isInteger(maxAutoTeams) || maxAutoTeams < 1 || maxAutoTeams > 1000) {
+    throw new Error("Maximum auto-created teams must be an integer between 1 and 1000.");
   }
-  let roleEntitlements: DirectoryConnectorInput["role_entitlements"];
-  try {
-    roleEntitlements = JSON.parse(draft.role_entitlements) as DirectoryConnectorInput["role_entitlements"];
-  } catch {
-    throw new Error("Role entitlements must be valid JSON.");
+  const keys = new Set<string>();
+  if (!draft.role_entitlements.length) throw new Error("Add at least one role mapping.");
+  for (const row of draft.role_entitlements) {
+    const key = row.capture.trim();
+    if (!key || !row.scopes.length) throw new Error("Each role needs a capture and at least one scope.");
+    if (keys.has(key)) throw new Error(`Duplicate role capture: ${key}`);
+    if (/^manager$/i.test(key) && row.role !== "manager") throw new Error("Manager must map to manager.");
+    if (/^read(only)?$/i.test(key.replaceAll("-", "")) && (row.role === "manager" || row.scopes.includes("write"))) {
+      throw new Error("Read-only roles cannot grant write.");
+    }
+    keys.add(key);
   }
-  if (!roleEntitlements || Array.isArray(roleEntitlements) || typeof roleEntitlements !== "object") {
-    throw new Error("Role entitlements must be a JSON object.");
-  }
+  const roleEntitlements = Object.fromEntries(draft.role_entitlements.map(({ capture, role, scopes }) => [capture.trim(), { role, scopes }]));
   return {
     group_pattern: draft.group_pattern,
     role_entitlements: roleEntitlements,

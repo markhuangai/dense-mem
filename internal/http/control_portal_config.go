@@ -8,6 +8,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	settingspkg "github.com/markhuangai/dense-mem/internal/settings"
 )
@@ -35,7 +36,7 @@ func (h *controlConfigHandler) updateGeneralConfig(c *echo.Context) error {
 	for _, item := range body.Items {
 		values[item.Key] = item.Value
 	}
-	settings, err := h.appConfig.UpdateGeneralSettings(c.Request().Context(), values, "control", c.RealIP(), "")
+	settings, err := h.appConfig.UpdateGeneralSettings(c.Request().Context(), values, "control", c.RealIP(), middleware.GetCorrelationID(c.Request().Context()))
 	if err != nil {
 		if errors.Is(err, settingspkg.ErrInvalidAppConfig) {
 			return httperr.New(httperr.VALIDATION_ERROR, err.Error())
@@ -68,7 +69,7 @@ func (h *controlConfigHandler) updateSSOConfig(c *echo.Context) error {
 	for _, item := range body.Items {
 		values[item.Key] = item.Value
 	}
-	settings, err := h.appConfig.UpdateSSOSettings(c.Request().Context(), values, "control", c.RealIP(), "")
+	settings, err := h.appConfig.UpdateSSOSettings(c.Request().Context(), values, "control", c.RealIP(), middleware.GetCorrelationID(c.Request().Context()))
 	if err != nil {
 		if errors.Is(err, settingspkg.ErrInvalidAppConfig) {
 			return httperr.New(httperr.VALIDATION_ERROR, err.Error())
@@ -101,7 +102,7 @@ func (h *controlConfigHandler) updateOperationLogConfig(c *echo.Context) error {
 	for _, item := range body.Items {
 		values[item.Key] = item.Value
 	}
-	settings, err := h.appConfig.UpdateOperationLogSettings(c.Request().Context(), values, "control", c.RealIP(), "")
+	settings, err := h.appConfig.UpdateOperationLogSettings(c.Request().Context(), values, "control", c.RealIP(), middleware.GetCorrelationID(c.Request().Context()))
 	if err != nil {
 		if errors.Is(err, settingspkg.ErrInvalidAppConfig) {
 			return httperr.New(httperr.VALIDATION_ERROR, err.Error())
@@ -134,7 +135,7 @@ func (h *controlConfigHandler) updateRecallFeedbackConfig(c *echo.Context) error
 	for _, item := range body.Items {
 		values[item.Key] = item.Value
 	}
-	settings, err := h.appConfig.UpdateRecallFeedbackSettings(c.Request().Context(), values, "control", c.RealIP(), "")
+	settings, err := h.appConfig.UpdateRecallFeedbackSettings(c.Request().Context(), values, "control", c.RealIP(), middleware.GetCorrelationID(c.Request().Context()))
 	if err != nil {
 		if errors.Is(err, settingspkg.ErrInvalidAppConfig) {
 			return httperr.New(httperr.VALIDATION_ERROR, err.Error())
@@ -173,7 +174,7 @@ func (h *controlConfigHandler) updateTelemetryPricingConfig(c *echo.Context) err
 		}
 		values[item.Key] = *item.Value
 	}
-	settings, err := h.appConfig.UpdateTelemetryPricingSettings(c.Request().Context(), values, "control", c.RealIP(), "")
+	settings, err := h.appConfig.UpdateTelemetryPricingSettings(c.Request().Context(), values, "control", c.RealIP(), middleware.GetCorrelationID(c.Request().Context()))
 	if err != nil {
 		if errors.Is(err, settingspkg.ErrInvalidAppConfig) {
 			return httperr.New(httperr.VALIDATION_ERROR, err.Error())
