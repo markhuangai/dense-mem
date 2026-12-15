@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 const cimdTestClientID = "https://client.example.test/oauth/client.json"
@@ -75,6 +78,116 @@ func TestCIMDClientAuthorizesThroughInjectedTransportAndCaches(t *testing.T) {
 	f.clock.Advance(oauthCIMDCacheTTL + time.Second)
 	_ = f.begin("")
 	require.Equal(t, int32(2), calls.Load(), "an expired cache entry is refetched")
+}
+
+func TestCIMDSelectsPublicCapabilities(t *testing.T) {
+	const jwtGrant = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	for _, tc := range []struct {
+		name, clientID string
+		fields         map[string]any
+	}{
+		{"multiple methods", cimdTestClientID, map[string]any{
+			"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": []string{"private_key_jwt", "none"},
+		}},
+		{"multiple grants", cimdTestClientID, map[string]any{
+			"token_endpoint_auth_method": "none", "grant_types": []string{jwtGrant, "authorization_code"},
+		}},
+		{"combined", "https://another.example.test/client.json", map[string]any{
+			"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": []string{"none", "private_key_jwt"},
+			"grant_types": []string{"authorization_code", "refresh_token", jwtGrant}, "response_types": []string{"code"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fields["client_id"] = tc.clientID
+			body := cimdTestDocument(t, tc.fields)
+			f := newOAuthTestFixtureWithTransport(t, cimdRoundTripper(func(r *http.Request) (*http.Response, error) {
+				assert.Equal(t, tc.clientID, r.URL.String())
+				return cimdTestResponse(http.StatusOK, "application/json", body), nil
+			}))
+			f.clientID = tc.clientID
+			tokens := f.connect("", f.keyA)
+			require.NotEmpty(t, tokens.RefreshToken)
+			stored, err := f.store.GetClient(t.Context(), tc.clientID)
+			require.NoError(t, err)
+			require.Equal(t, "none", stored.Metadata["token_endpoint_auth_method"])
+			require.Equal(t, []string{"authorization_code", "refresh_token"}, stored.Metadata["grant_types"])
+			require.NotContains(t, stored.Metadata, "token_endpoint_auth_methods_supported")
+			_, err = f.service.ExchangeToken(t.Context(), OAuthTokenRequest{GrantType: jwtGrant, ClientID: tc.clientID})
+			requireProtocolError(t, err, "unsupported_grant_type", "unsupported_grant_type")
+			pending := f.begin("")
+			redirect, err := f.service.Approve(t.Context(), pending.requestID, pending.binding, pending.csrf, OAuthApproval{
+				Method: OAuthApprovalSSO, SSOSessionToken: f.ssoSession, SSOCSRFToken: f.ssoCSRF, TeamID: &f.teamB,
+			}, "")
+			require.NoError(t, err)
+			other, err := f.exchange(f.codeFrom(redirect))
+			require.NoError(t, err)
+			require.Equal(t, "read", other.Scope)
+			f.requireNoSecretsLogged()
+		})
+	}
+}
+
+func TestCIMDDiagnostics(t *testing.T) {
+	for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo} {
+		t.Run(level.String(), func(t *testing.T) {
+			var body string
+			f := newOAuthTestFixtureWithTransport(t, cimdRoundTripper(func(*http.Request) (*http.Response, error) {
+				return cimdTestResponse(http.StatusOK, "application/json", body), nil
+			}))
+			f.clientID = cimdTestClientID
+			f.service.logger = observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(f.keyA), f.logs)
+			ctx := correlation.WithID(t.Context(), "cimd-diagnostics")
+			const methods = "token_endpoint_auth_methods_supported"
+			for _, tc := range []struct {
+				field, raw, reason string
+			}{
+				{methods, `["private_key_jwt"]`, "no_public_auth_method"},
+				{methods, `["NONE"]`, "no_public_auth_method"},
+				{"grant_types", `["refresh_token","not-admitted"]`, "no_authorization_code_grant"},
+				{methods, "null", "invalid_client_metadata"},
+				{methods, "[]", "invalid_client_metadata"},
+				{methods, `"none"`, "invalid_client_metadata"},
+				{methods, `["none",null]`, "invalid_client_metadata"},
+				{methods, `["none","bad method"]`, "invalid_client_metadata"},
+				{"grant_types", "null", "invalid_client_metadata"},
+				{"grant_types", "[]", "invalid_client_metadata"},
+				{"grant_types", `["authorization_code",""]`, "invalid_client_metadata"},
+				{"grant_types", `["authorization_code",42]`, "invalid_client_metadata"},
+			} {
+				f.logs.Reset()
+				body = cimdTestDocument(t, map[string]any{tc.field: json.RawMessage(tc.raw), "token_endpoint_auth_method": "none"})
+				_, err := f.service.BeginAuthorization(ctx, f.authorizeInput(""))
+				var rejected *OAuthAuthorizeError
+				require.ErrorAs(t, err, &rejected)
+				require.False(t, rejected.Redirect)
+				require.Zero(t, f.store.cimdUps)
+				require.Empty(t, f.store.requests)
+				failure := f.requireLog(oauthStageCIMD, tc.reason)
+				require.Equal(t, "WARN", failure["level"])
+				require.Equal(t, "oauth_cimd_rejected", failure["msg"])
+				require.Contains(t, failure, "duration_ms")
+				require.Equal(t, "cimd-diagnostics", failure["correlation_id"])
+				require.Equal(t, failure["correlation_id"], f.requireLog(oauthStageAuthorizeInit, "client_unverified")["correlation_id"])
+				require.NotContains(t, failure, "team_id")
+				require.NotContains(t, failure, "profile_id")
+				require.NotContains(t, f.logs.String(), "not-admitted")
+				require.NotContains(t, f.logs.String(), f.challenge)
+			}
+			f.logs.Reset()
+			body = cimdTestDocument(t, map[string]any{methods: []string{"none", "private_key_jwt"}})
+			_, err := f.service.BeginAuthorization(ctx, f.authorizeInput(""))
+			require.NoError(t, err)
+			if level == slog.LevelInfo {
+				require.NotContains(t, f.logs.String(), "oauth_cimd_resolved")
+			} else {
+				resolved := f.requireLog(oauthStageCIMD, "")
+				require.Equal(t, "DEBUG", resolved["level"])
+				require.Equal(t, "none", resolved["token_endpoint_auth_method"])
+				require.Equal(t, []any{"authorization_code", "refresh_token"}, resolved["grant_types"])
+			}
+			f.requireNoSecretsLogged()
+		})
+	}
 }
 
 func TestCIMDRejectsUnsafeDocumentsWithoutRedirecting(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	sdkjsonrpc "github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -239,14 +240,16 @@ func (s *Server) NewSDKHTTPHandlerWithKeepAlive(jsonResponse bool, interval time
 			controller: http.NewResponseController(w), sse: !jsonResponse,
 			protocol: req.Header.Get("MCP-Protocol-Version"),
 		}))
-		if s.writeSDKToolLookupError(w, req, jsonResponse) {
-			return
+		var lookup *sdkLookupWriter
+		if method, _ := SDKRequestProtocol(req); method == "tools/call" {
+			lookup = &sdkLookupWriter{ResponseWriter: w}
+			w = lookup
 		}
 		// The SDK may look up the server more than once while processing one request.
 		var server *sdkmcp.Server
 		transport := sdkmcp.NewStreamableHTTPHandler(func(req *http.Request) *sdkmcp.Server {
 			if server == nil {
-				server = s.newSDKServer(req.Context())
+				server = s.newSDKServer(req.Context(), lookup)
 			}
 			return server
 		}, &sdkmcp.StreamableHTTPOptions{
@@ -272,7 +275,7 @@ type sdkEnvelope struct {
 	ID              json.RawMessage `json:"id"`
 	Method          string          `json:"method"`
 	Params          json.RawMessage `json:"params"`
-	name            string
+	metaVersion     string
 	protocolVersion string
 	progressToken   json.RawMessage
 }
@@ -296,24 +299,16 @@ func PrepareSDKRequest(req *http.Request) error {
 		envelope = nil
 	}
 	if envelope != nil {
-		switch envelope.Method {
-		case "initialize":
-			var params struct {
-				ProtocolVersion string `json:"protocolVersion"`
-			}
-			if json.Unmarshal(envelope.Params, &params) == nil {
-				envelope.protocolVersion = params.ProtocolVersion
-			}
-		case "tools/call":
-			var params struct {
-				Name string          `json:"name"`
-				Meta json.RawMessage `json:"_meta"`
-			}
-			if json.Unmarshal(envelope.Params, &params) == nil {
-				envelope.name = params.Name
-				var metadata map[string]json.RawMessage
-				if json.Unmarshal(params.Meta, &metadata) == nil {
-					envelope.progressToken = metadata["progressToken"]
+		var params struct {
+			ProtocolVersion string                     `json:"protocolVersion"`
+			Meta            map[string]json.RawMessage `json:"_meta"`
+		}
+		if json.Unmarshal(envelope.Params, &params) == nil {
+			envelope.protocolVersion = params.ProtocolVersion
+			envelope.progressToken = params.Meta["progressToken"]
+			if version := params.Meta[sdkmcp.MetaKeyProtocolVersion]; version != nil {
+				if err := json.Unmarshal(version, &envelope.metaVersion); err != nil {
+					envelope.metaVersion = "invalid"
 				}
 			}
 		}
@@ -334,6 +329,15 @@ func isSDKJSONRequest(req *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(contentType), "application/json")
 }
 
+// SDKRequestProtocol reports the method and per-request version from the bounded envelope.
+func SDKRequestProtocol(req *http.Request) (method, version string) {
+	envelope, _ := req.Context().Value(sdkEnvelopeContextKey{}).(*sdkEnvelope)
+	if envelope == nil {
+		return "", ""
+	}
+	return envelope.Method, envelope.metaVersion
+}
+
 func SDKInitializeVersion(req *http.Request) (json.RawMessage, string, bool) {
 	envelope, _ := req.Context().Value(sdkEnvelopeContextKey{}).(*sdkEnvelope)
 	if envelope == nil || envelope.Method != "initialize" || strings.TrimSpace(envelope.protocolVersion) == "" {
@@ -352,58 +356,84 @@ func sdkToolDispatchRequested(ctx context.Context) bool {
 	return value
 }
 
-func (s *Server) writeSDKToolLookupError(w http.ResponseWriter, req *http.Request, jsonResponse bool) bool {
-	if req == nil || req.Body == nil || req.Method != http.MethodPost ||
-		!isSDKJSONRequest(req) || !sdkAcceptsStreamableHTTP(req.Header.Get("Accept")) {
-		return false
-	}
-	envelope, _ := req.Context().Value(sdkEnvelopeContextKey{}).(*sdkEnvelope)
-	if envelope == nil || envelope.Method != "tools/call" || strings.TrimSpace(envelope.name) == "" {
-		return false
-	}
-	if !sdkStandardHeadersMatch(req, envelope.Method, envelope.name) {
-		return false
-	}
-	// JSON-RPC notifications never receive a response, including when the
-	// requested tool is hidden or unknown. Leave them to the SDK transport so
-	// it can preserve the notification status code and empty body.
-	if len(envelope.ID) == 0 {
-		return false
-	}
-	if !sdkRPCIDValid(envelope.ID) {
-		return false
-	}
-	tool, ok := s.registry.Get(envelope.name)
-	policy := registry.ResolveRuntimeToolPolicy(req.Context(), s.runtimeToolPolicy, tool)
-	visible := ok && registry.ToolVisible(req.Context(), tool, policy)
-	if visible && s.canUseTool(tool) {
-		return false
-	}
-	code, message := errCodeMethodNotFound, "tool not found: "+boundedRPCText(envelope.name)
-	data := registry.ActionableInvalidInputData(req.Context(), envelope.name, "tool_not_available", "The requested tool is not available for this connection.", "Refresh tools/list and call an available tool.")
-	scopeDenied := visible && !s.canUseTool(tool)
-	if scopeDenied {
-		code, message = errCodeToolFailure, "insufficient scope for tool"
-		data = registry.ActionableAuthorizationData(req.Context(), envelope.name)
-	}
-	domain.RecordMCPToolOutcome(req.Context(), "rpc_error")
-	s.logSDKToolLookupFailure(req.Context(), tool, visible, scopeDenied, code)
-	response := map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": code, "message": message, "data": data}}
-	if len(envelope.ID) > 0 {
-		response["id"] = json.RawMessage(envelope.ID)
-	}
-	encoded, _ := json.Marshal(response)
-	if !jsonResponse && strings.Contains(req.Header.Get("Accept"), "text/event-stream") {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("event: message\ndata: " + string(encoded) + "\n\n"))
-	} else {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(encoded)
-	}
-	return true
+// Go SDK v1.9 replaces every -32601 with a generic method error, losing the validated tool lookup's recovery data.
+type sdkLookupWriter struct {
+	http.ResponseWriter
+	rejection atomic.Pointer[sdkjsonrpc.Response]
 }
 
-func (s *Server) logSDKToolLookupFailure(ctx context.Context, tool registry.Tool, visible, scopeDenied bool, code int) {
+func (w *sdkLookupWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *sdkLookupWriter) Write(p []byte) (int, error) {
+	rejection := w.rejection.Load()
+	if rejection == nil {
+		return w.ResponseWriter.Write(p)
+	}
+	// The stateless SDK writes a single JSON response or a complete SSE event per write.
+	start, end := bytes.IndexByte(p, '{'), bytes.LastIndexByte(p, '}')
+	if start < 0 || end < start {
+		return w.ResponseWriter.Write(p)
+	}
+	msg, err := sdkjsonrpc.DecodeMessage(p[start : end+1])
+	if err != nil {
+		return 0, err
+	}
+	resp, ok := msg.(*sdkjsonrpc.Response)
+	var rpcErr *sdkjsonrpc.Error
+	if !ok || resp.ID != rejection.ID || !errors.As(resp.Error, &rpcErr) || rpcErr.Code != sdkjsonrpc.CodeMethodNotFound {
+		return w.ResponseWriter.Write(p)
+	}
+	payload, err := sdkjsonrpc.EncodeMessage(rejection)
+	if err != nil {
+		return 0, err
+	}
+	frame := bytes.Join([][]byte{p[:start], payload, p[end+1:]}, nil)
+	n, err := w.ResponseWriter.Write(frame)
+	if err != nil {
+		return 0, err
+	}
+	if n != len(frame) {
+		return 0, io.ErrShortWrite
+	}
+	return len(p), nil
+}
+
+// The SDK must validate protocol metadata and headers before an application lookup can reject a call.
+func (s *Server) sdkToolLookup(policy registry.RuntimeToolPolicy, lookup *sdkLookupWriter) sdkmcp.Middleware {
+	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+			call, ok := req.(*sdkmcp.CallToolRequest)
+			if !ok || call.Params == nil || !call.GetID().IsValid() || strings.TrimSpace(call.Params.Name) == "" {
+				return next(ctx, method, req)
+			}
+			name := call.Params.Name
+			tool, found := s.registry.Get(name)
+			visible := found && registry.ToolVisible(ctx, tool, policy)
+			if visible && s.canUseTool(tool) {
+				return next(ctx, method, req)
+			}
+			var failure rpcError
+			if visible {
+				failure = rpcError{Code: errCodeToolFailure, Message: "insufficient scope for tool", Data: registry.ActionableAuthorizationData(ctx, name)}
+			} else {
+				failure = rpcError{
+					Code:    errCodeMethodNotFound,
+					Message: "tool not found: " + boundedRPCText(name),
+					Data:    registry.ActionableInvalidInputData(ctx, name, "tool_not_available", "The requested tool is not available for this connection.", "Refresh tools/list and call an available tool."),
+				}
+			}
+			domain.RecordMCPToolOutcome(ctx, "rpc_error")
+			s.logSDKToolLookupFailure(ctx, tool, visible, failure.Code)
+			err := sdkRPCError(&failure)
+			if lookup != nil && failure.Code == errCodeMethodNotFound {
+				lookup.rejection.Store(&sdkjsonrpc.Response{ID: call.GetID(), Error: err})
+			}
+			return nil, err
+		}
+	}
+}
+
+func (s *Server) logSDKToolLookupFailure(ctx context.Context, tool registry.Tool, scopeDenied bool, code int) {
 	if s.logger == nil {
 		return
 	}
@@ -416,7 +446,7 @@ func (s *Server) logSDKToolLookupFailure(ctx context.Context, tool registry.Tool
 		slog.Int("error_code", code),
 		slog.String("lookup_reason", reason),
 	}
-	if visible && strings.TrimSpace(tool.Name) != "" {
+	if scopeDenied && strings.TrimSpace(tool.Name) != "" {
 		attrs = append(attrs, slog.String("tool", tool.Name))
 	}
 	logCtx := context.Background()
@@ -440,31 +470,7 @@ func sdkRPCIDValid(raw json.RawMessage) bool {
 	}
 }
 
-func sdkAcceptsStreamableHTTP(value string) bool {
-	jsonOK, streamOK := false, false
-	for _, part := range strings.Split(value, ",") {
-		switch strings.TrimSpace(strings.SplitN(part, ";", 2)[0]) {
-		case "application/json":
-			jsonOK = true
-		case "text/event-stream":
-			streamOK = true
-		}
-	}
-	return jsonOK && streamOK
-}
-
-func sdkStandardHeadersMatch(req *http.Request, method, name string) bool {
-	version := strings.TrimSpace(req.Header.Get("Mcp-Protocol-Version"))
-	if version < "2026-07-28" {
-		return true
-	}
-	if req.Header.Get("Mcp-Method") != method {
-		return false
-	}
-	return req.Header.Get("Mcp-Name") == name
-}
-
-func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
+func (s *Server) newSDKServer(ctx context.Context, lookup *sdkLookupWriter) *sdkmcp.Server {
 	capabilities := &sdkmcp.ServerCapabilities{
 		Tools: &sdkmcp.ToolCapabilities{},
 	}
@@ -485,6 +491,7 @@ func (s *Server) newSDKServer(ctx context.Context) *sdkmcp.Server {
 
 	tools := s.registry.List()
 	policy := registry.ResolveRuntimeToolPolicy(ctx, s.runtimeToolPolicy, tools...)
+	server.AddReceivingMiddleware(s.sdkToolLookup(policy, lookup))
 	for _, tool := range tools {
 		if !registry.ToolVisible(ctx, tool, policy) || !s.canUseTool(tool) {
 			continue

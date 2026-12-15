@@ -154,19 +154,18 @@ func invalidRedirectURIMetadata(description string) *oauthClientMetadataError {
 
 // decodeOAuthClientMetadata parses one JSON object, rejecting duplicate fields
 // so a validator and a later consumer cannot read different values.
-func decodeOAuthClientMetadata(body []byte) (oauthClientMetadataDocument, *oauthClientMetadataError) {
-	var document oauthClientMetadataDocument
+func decodeOAuthClientMetadata(body []byte, document any) *oauthClientMetadataError {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return document, invalidClientMetadata("client metadata must be a JSON object", "invalid_client_metadata")
+		return invalidClientMetadata("client metadata must be a JSON object", "invalid_client_metadata")
 	}
 	if err := jsonstrict.RejectDuplicateFields(trimmed); err != nil {
-		return document, invalidClientMetadata("client metadata must be one JSON object without duplicate fields", "invalid_client_metadata")
+		return invalidClientMetadata("client metadata must be one JSON object without duplicate fields", "invalid_client_metadata")
 	}
-	if err := json.Unmarshal(trimmed, &document); err != nil {
-		return document, invalidClientMetadata("client metadata has an invalid field type", "invalid_client_metadata")
+	if err := json.Unmarshal(trimmed, document); err != nil {
+		return invalidClientMetadata("client metadata has an invalid field type", "invalid_client_metadata")
 	}
-	return document, nil
+	return nil
 }
 
 // normalizedOAuthClient validates registration metadata shared by DCR and
@@ -275,8 +274,8 @@ func (s *OAuthASService) RegisterClient(ctx context.Context, body []byte, client
 	if len(body) > oauthDCRMaxBodyBytes {
 		return reject(invalidClientMetadata("client metadata exceeds 16 KiB", "body_too_large"))
 	}
-	document, metadataErr := decodeOAuthClientMetadata(body)
-	if metadataErr != nil {
+	var document oauthClientMetadataDocument
+	if metadataErr := decodeOAuthClientMetadata(body, &document); metadataErr != nil {
 		return reject(metadataErr)
 	}
 	client, metadataErr := normalizedOAuthClient(document, domain.OAuthMaxDCRRedirectURIs, true)

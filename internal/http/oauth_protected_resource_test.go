@@ -1,9 +1,11 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
@@ -378,6 +381,78 @@ func TestOAuthProtectedResourceMetadataBuiltinAuthority(t *testing.T) {
 	require.NotNil(t, record, logs.dump())
 	require.Equal(t, "public_base_url_invalid", record.attrs["reason_code"])
 	require.Equal(t, "unavailable", record.attrs["authority_mode"])
+}
+
+func TestOAuthProtectedResourceDiagnostics(t *testing.T) {
+	const base = "https://memory.example.test"
+	const metadata = "/.well-known/oauth-protected-resource/mcp"
+	provider := &oauthMetadataStub{authority: domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}}
+	for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo} {
+		t.Run(level.String(), func(t *testing.T) {
+			var console bytes.Buffer
+			logger := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &console)
+			e := NewServer(nil, logger, HealthConfig{})
+			RegisterOAuthProtectedResourceRoutes(e, provider, logger)
+			unexpected := func(*echo.Context) error {
+				t.Fatal("an unauthenticated request reached MCP dispatch")
+				return nil
+			}
+			RegisterProtectedRoutesWithHandlers(e, ProtectedDeps{OAuthMetadata: provider}, ProtectedHandlers{
+				MCPGet: unexpected, MCPPost: unexpected,
+			})
+			for _, tc := range []struct {
+				method, path, accept, body string
+				status                     int
+			}{
+				{"GET", "/mcp", "text/event-stream", "", 401},
+				{"GET", "/mcp", "*/*", "", 401},
+				{"POST", "/mcp", "application/json", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"connector","version":"1"}}}`, 401},
+				{"POST", "/mcp", "application/json, text/event-stream", `{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, 401},
+				{"GET", metadata, "application/json", "", 200},
+				{"POST", metadata, "application/json", "", 405},
+			} {
+				console.Reset()
+				req := httptest.NewRequest(tc.method, tc.path+"?state=private-probe-marker", strings.NewReader(tc.body))
+				req.Header.Set("Accept", tc.accept)
+				if tc.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				if strings.Contains(tc.body, "server/discover") {
+					req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+					req.Header.Set("Mcp-Method", "server/discover")
+				}
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				require.Equal(t, tc.status, rec.Code, tc.method+" "+tc.path)
+				if tc.status == 401 {
+					require.Equal(t, `Bearer resource_metadata="`+base+metadata+`"`, rec.Header().Get(echo.HeaderWWWAuthenticate))
+				}
+				var completion map[string]any
+				for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+					var record map[string]any
+					require.NoError(t, json.Unmarshal(line, &record))
+					if record["msg"] == "http_request" {
+						require.Nil(t, completion)
+						completion = record
+					}
+				}
+				require.NotEmpty(t, completion["correlation_id"])
+				require.Equal(t, rec.Header().Get("X-Correlation-ID"), completion["correlation_id"])
+				require.Equal(t, tc.method, completion["method"])
+				require.NotEmpty(t, completion["uri"])
+				require.EqualValues(t, tc.status, completion["status"])
+				require.Contains(t, completion, "duration_ms")
+				require.NotEmpty(t, completion["delivery_stage"])
+				require.NotContains(t, completion, "team_id")
+				require.NotContains(t, completion, "profile_id")
+				if tc.status != 200 {
+					require.Equal(t, tc.status == 401, completion["challenge_present"])
+				}
+				require.NotContains(t, console.String(), "private-probe-marker")
+				require.NotContains(t, console.String(), "resource_metadata=")
+			}
+		})
+	}
 }
 
 func TestOAuthProtectedResourceChallengeCoversConnectionAliases(t *testing.T) {

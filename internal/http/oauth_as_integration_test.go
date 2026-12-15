@@ -46,7 +46,79 @@ const oauthIntegrationRedirectURI = "http://127.0.0.1:33418/callback"
 // internal/access/postgres.
 func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 	db := setupSSOHTTPIntegrationDB(t)
-	env := newOAuthIntegrationEnv(t, db)
+	const clientID = "https://connector.example.test/oauth/client.json"
+	const incompatibleID = "https://private.example.test/oauth/client.json"
+	const callback = "https://connector.example.test/oauth/callback"
+	env := newOAuthIntegrationEnv(t, db, oauthTestTransport(func(req *nethttp.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		methods := []string{"private_key_jwt"}
+		switch req.URL.String() {
+		case clientID:
+			methods = append(methods, "none")
+		case incompatibleID:
+		default:
+			rec.WriteHeader(nethttp.StatusNotFound)
+			return rec
+		}
+		rec.Header().Set(echo.HeaderContentType, "application/json")
+		if err := json.NewEncoder(rec).Encode(map[string]any{
+			"client_id": req.URL.String(), "redirect_uris": []string{callback},
+			"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": methods,
+			"grant_types":    []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
+			"response_types": []string{"code"},
+		}); err != nil {
+			t.Error(err)
+		}
+		return rec
+	}))
+
+	t.Run("client metadata", func(t *testing.T) {
+		issuer := env.server.URL
+		env.runtime.setPublicBaseURL(issuer)
+		client := newOAuthIntegrationClient(t, env.server, "")
+		client.redirectURI = callback
+		resource := issuer + "/mcp"
+		endpoint := issuer + "/oauth/token"
+		_, challenge := oauthIntegrationPKCE(t)
+		for _, tc := range []struct{ id, redirect string }{
+			{incompatibleID, callback},
+			{clientID, callback + "/other"},
+		} {
+			query := url.Values{
+				"client_id": {tc.id}, "redirect_uri": {tc.redirect}, "resource": {resource},
+				"response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {challenge},
+			}
+			rejected := client.do(t, nethttp.MethodGet, issuer+"/oauth/authorize?"+query.Encode(), nil, nil)
+			require.Equal(t, nethttp.StatusBadRequest, rejected.status)
+			require.Empty(t, rejected.header.Get(echo.HeaderLocation))
+			require.Empty(t, rejected.cookies)
+		}
+		invalid, err := env.oauthStore.GetClient(t.Context(), incompatibleID)
+		require.NoError(t, err)
+		require.Nil(t, invalid)
+
+		teamID, key := env.createTeamKey(t, t.Context())
+		code, verifier := client.authorizeWithTeamKey(t, oauthIntegrationAuthorization{
+			issuer: issuer, clientID: clientID, resource: resource, teamID: teamID, teamKey: key, preview: true,
+		})
+		stored, err := env.oauthStore.GetClient(t.Context(), clientID)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		require.Equal(t, domain.OAuthRegistrationCIMD, stored.RegistrationKind)
+		require.Equal(t, "none", stored.TokenEndpointAuthMethod)
+		require.Equal(t, []string{"authorization_code", "refresh_token"}, stored.GrantTypes)
+		require.NotContains(t, stored.Metadata, "token_endpoint_auth_methods_supported")
+		tokens := client.exchangeCode(t, endpoint, clientID, code, verifier)
+		require.Equal(t, teamID.String(), client.mcpTeam(t, resource, tokens.accessToken))
+		require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, resource+"/c/other", tokens.accessToken).status)
+		rotated := client.refresh(t, endpoint, clientID, tokens.refreshToken)
+		require.True(t, tokens.refreshToken != rotated.refreshToken)
+		require.Equal(t, teamID.String(), client.mcpTeam(t, resource, rotated.accessToken))
+		client.requireInvalidGrant(t, endpoint, url.Values{
+			"grant_type": {"refresh_token"}, "refresh_token": {tokens.refreshToken}, "client_id": {clientID},
+		})
+		require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, resource, rotated.accessToken).status)
+	})
 
 	for _, test := range []struct {
 		name     string
@@ -176,7 +248,7 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 
 func TestMCPConnectionCutoverHistoricalOAuthStateIntegration(t *testing.T) {
 	ctx := t.Context()
-	env := newOAuthIntegrationEnv(t, setupSSOHTTPIntegrationDB(t))
+	env := newOAuthIntegrationEnv(t, setupSSOHTTPIntegrationDB(t), nil)
 	issuer := env.server.URL
 	env.runtime.setPublicBaseURL(issuer)
 	client := newOAuthIntegrationClient(t, env.server, "")
@@ -246,7 +318,7 @@ type oauthIntegrationEnv struct {
 // buildTransportComposition for the OAuth discovery, authorization server, and
 // protected MCP routes. The MCP handler only reports the authenticated
 // principal.
-func newOAuthIntegrationEnv(t *testing.T, db *gorm.DB) *oauthIntegrationEnv {
+func newOAuthIntegrationEnv(t *testing.T, db *gorm.DB, transport nethttp.RoundTripper) *oauthIntegrationEnv {
 	t.Helper()
 	rls := storagepostgres.NewRLS()
 	runtime := &oauthIntegrationRuntimeConfig{}
@@ -256,6 +328,7 @@ func newOAuthIntegrationEnv(t *testing.T, db *gorm.DB) *oauthIntegrationEnv {
 	oauthStore := accesspostgres.NewOAuthASRepository(db, rls)
 	verifier := crypto.NewArgon2Verifier(4)
 	oauthAS := accessservice.NewOAuthASService(accessservice.OAuthASDeps{
+		CIMDTransport:            transport,
 		Store:                    oauthStore,
 		Authority:                ssoService,
 		SSO:                      ssoService,
@@ -372,6 +445,7 @@ func (p oauthIntegrationProxy) RoundTrip(req *nethttp.Request) (*nethttp.Respons
 }
 
 type oauthIntegrationClient struct {
+	redirectURI string
 	// discovery is handed to the go-sdk helpers.
 	discovery *nethttp.Client
 	// browser keeps consent cookies and never follows redirects.
@@ -385,7 +459,8 @@ func newOAuthIntegrationClient(t *testing.T, server *httptest.Server, basePath s
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
 	return &oauthIntegrationClient{
-		discovery: &nethttp.Client{Transport: transport},
+		redirectURI: oauthIntegrationRedirectURI,
+		discovery:   &nethttp.Client{Transport: transport},
 		browser: &nethttp.Client{
 			Transport:     transport,
 			Jar:           jar,
@@ -456,7 +531,7 @@ func (c *oauthIntegrationClient) beginConsent(t *testing.T, in oauthIntegrationA
 	state := "state-" + uuid.NewString()
 	query := url.Values{
 		"client_id":             {in.clientID},
-		"redirect_uri":          {oauthIntegrationRedirectURI},
+		"redirect_uri":          {c.redirectURI},
 		"response_type":         {"code"},
 		"state":                 {state},
 		"code_challenge":        {challenge},
@@ -543,7 +618,7 @@ func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthInte
 	require.NoError(t, json.Unmarshal(approved.body, &approval))
 	redirect, err := url.Parse(approval.Data.RedirectURL)
 	require.NoError(t, err)
-	require.Equal(t, oauthIntegrationRedirectURI, redirect.Scheme+"://"+redirect.Host+redirect.Path)
+	require.Equal(t, c.redirectURI, redirect.Scheme+"://"+redirect.Host+redirect.Path)
 	require.Equal(t, pending.state, redirect.Query().Get("state"))
 	require.Equal(t, in.issuer, redirect.Query().Get("iss"))
 	code := redirect.Query().Get("code")
@@ -592,7 +667,9 @@ func oauthIntegrationCodeForm(clientID, code, verifier string) url.Values {
 
 func (c *oauthIntegrationClient) exchangeCode(t *testing.T, endpoint, clientID, code, verifier string) oauthIntegrationTokens {
 	t.Helper()
-	return requireOAuthIntegrationTokens(t, c.tokenRequest(t, endpoint, oauthIntegrationCodeForm(clientID, code, verifier)))
+	form := oauthIntegrationCodeForm(clientID, code, verifier)
+	form.Set("redirect_uri", c.redirectURI)
+	return requireOAuthIntegrationTokens(t, c.tokenRequest(t, endpoint, form))
 }
 
 func (c *oauthIntegrationClient) refresh(t *testing.T, endpoint, clientID, refreshToken string) oauthIntegrationTokens {
