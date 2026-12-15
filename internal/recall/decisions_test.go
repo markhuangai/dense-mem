@@ -156,6 +156,9 @@ func TestRecallDecisionSelectionKeepsOnlyRelevantConflictMetadata(t *testing.T) 
 	require.Len(t, selected.EvidenceConflicts, 2)
 	require.Equal(t, "selected-conflict", selected.EvidenceConflicts[0].ConflictID)
 	require.Equal(t, "alias-conflict", selected.EvidenceConflicts[1].ConflictID)
+	merged := fuseRecallResults([]*RecallResult{recallResultFromRepository(selected, nil)}, 1)
+	require.Len(t, merged.Conflicts, 2)
+	require.Equal(t, "alias-conflict", merged.Conflicts[1].ConflictID)
 }
 
 func TestMCPStageTimingRerank(t *testing.T) {

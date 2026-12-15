@@ -1,10 +1,13 @@
 package recall
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"log/slog"
 	"math"
 	"testing"
 	"time"
@@ -76,7 +79,13 @@ func TestRecallProjectsEvidenceConflictPositionsAndJSONShape(t *testing.T) {
 	require.True(t, summaries[0].PositionsTruncated)
 	require.Len(t, summaries[0].Positions, recallConflictPositionLimit)
 	require.Equal(t, "position-9", summaries[0].Positions[recallConflictPositionLimit-1].PositionID)
+	branch := &RecallResult{Results: []RecallResultItem{{EvidenceID: "evidence-10", Rank: 1}}, Conflicts: summaries}
+	final := fuseRecallResults([]*RecallResult{branch}, 1)
+	require.Len(t, final.Conflicts, 1)
+	require.Empty(t, final.Conflicts[0].OmittedEvidenceIDs)
+	require.Equal(t, summaries[0].Positions, final.Conflicts[0].Positions)
 	encoded, err := json.Marshal(summaries[0])
+	require.NotContains(t, string(encoded), "evidence-10")
 	require.NoError(t, err)
 	var wire map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &wire))
@@ -271,3 +280,69 @@ func (s *recallProviderStub) ModelName() string { return s.model }
 func (s *recallProviderStub) Dimensions() int { return s.dims }
 
 func (s *recallProviderStub) IsAvailable() bool { return s.available }
+
+func fuseRecallResults(branches []*RecallResult, resultLimit int) *RecallResult {
+	fused := mergeRecallHits(branches, resultLimit)
+	selectRecallConflicts(fused, branches, nil)
+	return fused
+}
+
+func TestRecallConflictFinalLimit(t *testing.T) {
+	private := &RecallResult{Results: []RecallResultItem{{EvidenceID: "private", SpaceKind: "private", Rank: 1}}}
+	c := RecallConflictSummary{ConflictID: "case", Version: 3, Status: "resolved", PreferredPositionID: "preferred", Positions: []RecallConflictPosition{{EvidenceID: "shared", PositionID: "preferred", Disposition: "preferred"}, {EvidenceID: "other", Quote: "opposing"}}}
+	shared := &RecallResult{Results: []RecallResultItem{{EvidenceID: "shared", SpaceKind: "team_shared", Rank: 1}}, Conflicts: []RecallConflictSummary{c}}
+	branches := []*RecallResult{shared, private}
+	one := fuseRecallResults(branches, 1)
+	require.Empty(t, one.Conflicts)
+	require.Len(t, FeedbackResultRefs(one), 1)
+	require.Equal(t, shared.Conflicts, fuseRecallResults(branches, 2).Conflicts)
+	require.Equal(t, shared.Conflicts, fuseRecallResults(branches[:1], 1).Conflicts)
+	private.Results[0].Rank = 2
+	require.Equal(t, shared.Conflicts, fuseRecallResults(branches, 1).Conflicts)
+	private.Results[0].Rank = 1
+	for i := range 21 {
+		private.Conflicts = append(private.Conflicts, RecallConflictSummary{ConflictID: fmt.Sprint(i), Positions: []RecallConflictPosition{{EvidenceID: "private"}}})
+	}
+	private.Conflicts = append([]RecallConflictSummary{private.Conflicts[0]}, private.Conflicts...)
+	capped := fuseRecallResults(branches, 1)
+	require.Len(t, capped.Conflicts, 20)
+	require.Equal(t, "19", capped.Conflicts[19].ConflictID)
+}
+
+type conflictSearch struct {
+	*spaceRecallStub
+	shared string
+}
+
+func (s *conflictSearch) LoadRecallConflicts(_ context.Context, input recallcontract.RecallEvidenceInput, hits []recallcontract.RecallEvidenceHit) (*recallcontract.RecallConflicts, error) {
+	out := &recallcontract.RecallConflicts{}
+	if input.SpaceID == s.shared {
+		out.Evidence = []recallcontract.EvidenceConflictCaseRecord{{TeamID: input.TeamID, Kind: "evidence_conflict", ConflictID: "authorized-case", Positions: []recallcontract.EvidenceConflictPositionRecord{{CanonicalEvidenceID: hits[0].EvidenceID}, {CanonicalEvidenceID: "other", Quote: "private quote"}}}}
+	}
+	return out, nil
+}
+
+func TestRecallConflictSelectionConsole(t *testing.T) {
+	shared := uuid.New()
+	ctx := requestctx.WithActor(correlation.WithID(t.Context(), "selection-test"), requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), AllowedSpaces: []domain.MemorySpaceAccess{{ID: shared, Kind: domain.MemorySpaceTeamShared}, {ID: uuid.New(), Kind: domain.MemorySpacePrivate}}})
+	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
+		for limit := 1; limit <= 2; limit++ {
+			var console bytes.Buffer
+			protector := observability.NewCredentialProtector("configured-secret")
+			search := &conflictSearch{&spaceRecallStub{contract: &searchcontract.ActiveSearchContract{EmbeddingDimensions: 3}}, shared.String()}
+			svc := NewRecallService(RecallDependencies{Search: search, Logger: observability.NewConsoleWithProtector(level, protector, &console), DiagnosticProtector: protector})
+			result, err := svc.Recall(ctx, RecallRequest{Query: "configured-secret", Limit: limit, TopicLimit: intPtr(0)})
+			require.NoError(t, err)
+			require.Len(t, result.Conflicts, limit-1)
+			require.NotContains(t, console.String(), "configured-secret")
+			require.NotContains(t, console.String(), "private quote")
+			if level == slog.LevelInfo {
+				require.NotContains(t, console.String(), "recall_conflict_selection")
+				continue
+			}
+			require.Contains(t, console.String(), "recall_conflict_selection")
+			require.Contains(t, console.String(), result.RecallID)
+			require.Contains(t, console.String(), []string{"no_retained_evidence", "retained"}[limit-1])
+		}
+	}
+}

@@ -171,10 +171,7 @@ func pruneDecisionConflicts(result *recallcontract.RecallEvidenceResult) {
 		}
 	}
 	for index := len(result.EvidenceConflicts) - 1; index >= 0; index-- {
-		keep := false
-		for _, position := range result.EvidenceConflicts[index].Positions {
-			keep = keep || evidence[position.CanonicalEvidenceID]
-		}
+		keep := matchesConflict(evidence, result.EvidenceConflicts[index].Positions, func(p recallcontract.EvidenceConflictPositionRecord) string { return p.CanonicalEvidenceID })
 		if !keep {
 			result.EvidenceConflicts = append(result.EvidenceConflicts[:index], result.EvidenceConflicts[index+1:]...)
 		}

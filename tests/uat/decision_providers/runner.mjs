@@ -1,3 +1,4 @@
+import { structuredLogRecords, reconstructDiagnosticBody } from "../topic_assessment_diagnostics.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -110,6 +111,7 @@ try {
   const recalled = await rpc(userURL, "recall_memory", { query: `${prefix} Normal`, limit: 2 });
   assert(recalled.results.some((item) => item.evidence_id === stored.result.evidence[0].evidence_id));
   await verifyReranking(userURL, "openai", controlURL);
+  await verifyDecisionSpaceTies();
   await verifyTopicRouting(userURL, controlURL, "openai");
   await control(controlURL, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "false" }]);
   const saved = await control(controlURL);
@@ -439,3 +441,53 @@ async function getJSON(url, init) { const response = await fetch(url, init); ass
 async function until(check, timeoutMS = 30_000, intervalMS = 250) { const deadline = Date.now() + timeoutMS; let cause; while (Date.now() < deadline) { try { if (await check()) return; } catch (error) { cause = error; } await new Promise((resolve) => setTimeout(resolve, intervalMS)); } throw new Error("decision scenario condition did not complete", { cause }); }
 function docker(args) { const result = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }); assert.equal(result.status, 0, "decision test container operation failed"); return result.stdout; }
 function required(name) { const value = process.env[name]; assert(value, `${name} is required`); return value.replace(/\/$/, ""); }
+
+async function verifyDecisionSpaceTies() {
+  const create = async (path, body) => (await getJSON(`${controlURL}/control/api${path}`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  })).data;
+  const team = async () => (await create("/teams", { name: "decision-ties-" + randomUUID() })).id;
+  const member = async id => (await create(`/teams/${id}/credentials`, { name: randomUUID(), role: "member", scopes: ["read", "write"] })).api_key;
+  const id = await team();
+  const owner = await member(id), peer = await member(id), outsider = await member(await team());
+  const query = "When does the Solstice archive open?";
+  for (const target of ["team_shared", "private", "both"]) {
+    const metadata_filter = { tie: randomUUID() };
+    const ids = [];
+    for (const space of ["private", "team_shared"]) {
+      const text = target === "both" || target === space ? "opens in April" : "has a guest book";
+      const result = await rememberWithRetry(userURL, owner, { target_space: space, idempotency_key: randomUUID(),
+        evidence: [{ source_type: "manual", force_insert: true, metadata: metadata_filter,
+          content: `The Solstice archive ${text} according to the ${space} register ${metadata_filter.tie}.` }] });
+      ids.push(result.evidence[0].evidence_id);
+    }
+    for (const limit of [1, 2]) {
+      const since = new Date().toISOString();
+      const before = (await fixture()).exchanges.length;
+      const read = async (key, extra = {}) => (await callTool(userURL, key, "recall_memory", { query, limit, metadata_filter, ...extra })).receipt;
+      const result = await read(owner);
+      const actual = result.results.map(hit => hit.evidence_id);
+      assert.deepEqual(actual, ids.slice(0, limit));
+      const scores = (await fixture()).exchanges.slice(before).filter(item => item.types.includes("score"));
+      assert.equal(scores.length, 2);
+      assert(scores.every(item => item.vendor === "openai" && item.names.length === 1));
+      const logs = spawnSync("docker", ["compose", "-p", project, "-f", compose, "logs", "--no-color", "--since", since, "server"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+      assert.equal(logs.status, 0);
+      assert(!logs.stdout.includes(owner));
+      const records = structuredLogRecords(logs.stdout);
+      const selected = records.find(row => row.msg === "recall_selected" && row.recall_id === result.recall_id);
+      assert(selected?.correlation_id);
+      assert.deepEqual(selected.evidence_ids, actual);
+      const rows = records.filter(row => row.correlation_id === selected.correlation_id);
+      assert(rows.some(row => row.msg === "decision.reranking.selected" && row.recall_id === result.recall_id));
+      const chunks = rows.filter(row => row.msg === "recall_ranked_candidates");
+      const spaces = new Set(chunks.map(row => row.space_id));
+      assert.equal(spaces.size, 2);
+      assert.deepEqual([...spaces].flatMap(space => reconstructDiagnosticBody(chunks.filter(row => row.space_id === space)).selected).sort(), [...ids].sort());
+      console.log(JSON.stringify({ target, limit, rank: actual.indexOf(ids[target === "team_shared" ? 1 : 0]) + 1, decisions: true, shortlist: scores.map(item => item.names.length) }));
+      assert.deepEqual((await read(peer)).results.map(hit => hit.evidence_id), [ids[1]]);
+      assert.deepEqual((await read(outsider)).results, []);
+      assert.deepEqual((await read(owner, { known_evidence_ids: [ids[1]] })).results.map(hit => hit.evidence_id), [ids[0]]);
+    }
+  }
+}

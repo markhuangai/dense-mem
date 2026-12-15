@@ -9,6 +9,7 @@ import (
 func TestRecallResultJSONOmitsExecutionState(t *testing.T) {
 	result := RecallResult{
 		RecallID:    "recall-1",
+		Conflicts:   []RecallConflictSummary{{OmittedEvidenceIDs: []string{"hidden-member"}}},
 		SearchState: "current",
 		Degradation: &RecallDegradationResult{Code: "internal"},
 		Results:     []RecallResultItem{{EvidenceID: "evidence-1", EquivalentEvidenceIDs: []string{}}},
@@ -16,6 +17,9 @@ func TestRecallResultJSONOmitsExecutionState(t *testing.T) {
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		t.Fatalf("marshal recall result: %v", err)
+	}
+	if strings.Contains(string(encoded), "hidden-member") {
+		t.Fatal("internal membership exposed")
 	}
 	var wire map[string]any
 	if err := json.Unmarshal(encoded, &wire); err != nil {

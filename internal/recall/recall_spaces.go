@@ -2,6 +2,10 @@ package recall
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"sort"
 	"strings"
 
@@ -66,10 +70,12 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 	branches := recallBranches(actor)
 	results := make([]*RecallResult, 0, len(branches))
 	var teamErr error
+	var executed []domain.MemorySpaceAccess
 	for _, branch := range branches {
 		if req.TopicIDs != nil && branch.Kind != domain.MemorySpaceTeamShared {
 			continue
 		}
+		executed = append(executed, branch)
 		branchResult, err := s.recallWithExecution(withRecallBranch(ctx, branch), req)
 		if err != nil {
 			if branch.Kind == domain.MemorySpaceTeamShared || branch.Kind == "" {
@@ -91,7 +97,35 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		return nil, teamErr
 	}
 	spaceTiming := observability.StartMCPStage(ctx, "space_merge")
-	fused = fuseRecallResults(results, req.Limit)
+	fused = mergeRecallHits(results, req.Limit)
+	selectRecallConflicts(fused, results, func(index int, cases []conflictSelection) {
+		if len(cases) == 0 {
+			return
+		}
+		root, ok := s.logger.(interface{ ContextSlog() *slog.Logger })
+		if !ok || root.ContextSlog() == nil || !root.ContextSlog().Enabled(ctx, slog.LevelDebug) {
+			return
+		}
+		kept := 0
+		for _, c := range cases {
+			if c.Reason == "retained" {
+				kept++
+			}
+		}
+		payload, encodeErr := json.Marshal(map[string]any{
+			"limit": req.Limit, "selected_ids": recallResultEvidenceIDs(fused.Results),
+			"branch_ids": recallResultEvidenceIDs(results[index].Results),
+			"case_count": len(cases), "retained_count": kept, "cases": cases,
+		})
+		if encodeErr != nil {
+			s.logTopics(ctx, slog.LevelWarn, "diagnostic_body_unavailable", []observability.LogAttr{observability.String("reason_code", "diagnostic_encoding_failed")})
+			return
+		}
+		observability.LogDiagnosticBody(ctx, root.ContextSlog(), s.diagnosticProtector, "recall_conflict_selection", payload, modelprovider.MaxProviderDiagnosticBodyBytes,
+			slog.String("diagnostic_capture_id", uuid.NewString()), slog.String("recall_id", fused.RecallID),
+			slog.String("team_id", actor.TeamID.String()), slog.String("owner_profile_id", actor.OwnerID.String()),
+			slog.String("space_kind", branchKind(executed[index])), slog.String("space_id", branchID(executed[index])))
+	})
 	spaceTiming.Finish(nil)
 	fused.RankingMethod = recallRankingMethod(req.Query, len(req.recallEmbedding) != 0, s.expansionEnabled)
 	if embeddingDegradation != nil {
@@ -114,7 +148,7 @@ func applyRecallSpaceKind(result *RecallResult, kind string) {
 
 }
 
-func fuseRecallResults(branches []*RecallResult, resultLimit int) *RecallResult {
+func mergeRecallHits(branches []*RecallResult, resultLimit int) *RecallResult {
 	fused := &RecallResult{
 		RecallID:     "rec_" + uuid.NewString(),
 		Results:      []RecallResultItem{},
@@ -142,7 +176,6 @@ func fuseRecallResults(branches []*RecallResult, resultLimit int) *RecallResult 
 		} else {
 			fused.SearchStates.Evidence = domain.CombineSearchProjectionStates(fused.SearchStates.Evidence, branch.SearchStates.Evidence)
 		}
-		fused.Conflicts = append(fused.Conflicts, branch.Conflicts...)
 		fused.DecisionStages = append(fused.DecisionStages, branch.DecisionStages...)
 		for _, degradation := range branch.Degradations {
 			if _, seen := degradationSeen[degradation]; seen {
@@ -194,7 +227,6 @@ func fuseRecallResults(branches []*RecallResult, resultLimit int) *RecallResult 
 	for i := range fused.Results {
 		fused.Results[i].Rank = i + 1
 	}
-	fused.Conflicts = limitRecallConflictSummaries(fused.Conflicts, 20)
 	if len(fused.Degradations) > 0 {
 		fused.Degradation = &fused.Degradations[0]
 	}

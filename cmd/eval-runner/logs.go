@@ -196,6 +196,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			rejectPayload(failure, "runtime_transport_"+record.TransportState, "required runtime payload capture is unavailable or interrupted")
 			continue
 		}
+		if timings.replay != nil && (record.Message == "recall_selected" || record.Message == "recall_ranking") {
+			if err := timings.replay.observe(record.Message, []byte(line), nil); err != nil {
+				rejectPayload(failure, err.Error(), "invalid replay request")
+				continue
+			}
+		}
 		if err := timings.timing(ctx, capture, record.Message, line); err != nil {
 			return err
 		}
@@ -264,6 +270,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			delete(groups, key)
 			if !wire {
+				if timings.replay != nil && record.Message == "recall_ranked_candidates" {
+					if err := timings.replay.observe(record.Message, []byte(line), body); err != nil {
+						rejectPayload(failure, err.Error(), "invalid replay packet")
+					}
+				}
 				continue
 			}
 			if record.Exchange == "" {

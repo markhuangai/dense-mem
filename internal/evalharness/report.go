@@ -1,14 +1,18 @@
 package evalharness
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"unicode"
 )
 
 type CaseScore struct {
+	ReaderVersion       string  `json:"reader_input_version,omitempty"`
+	ReaderDigest        string  `json:"reader_input_sha256,omitempty"`
 	InitialMS           float64 `json:"initial_ms"`
 	InitialDigest       string  `json:"initial_sha256"`
 	AnswerWords         int     `json:"answer_words"`
@@ -345,6 +349,7 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 			return CaseScore{}, nil, errors.New("host initial Recall packet changed")
 		}
 		score := first
+		score.ReaderVersion, score.ReaderDigest = host.ReaderVersion, host.ReaderDigest
 		score.Policy, score.Completed = host.Policy, host.Error == ""
 		score.FinalTextCoverage = coverage(host.Calls)
 		score.MemoryCalls, score.ProviderCalls = len(host.Calls), len(host.Attempts)
@@ -525,4 +530,78 @@ func FinalizeReport(report *Report) error {
 		}
 	}
 	return nil
+}
+
+// CompareReaderInputs checks both policy rows against the independent dataset roster.
+func CompareReaderInputs(questions []Question, left, right Report, promptControl bool, capture *Capture) ([]string, error) {
+	var issues []string
+	type key struct{ Question, Policy, Condition string }
+	expected := map[key]bool{}
+	for _, q := range questions {
+		for _, policy := range []string{"single", "multi_turn"} {
+			k := key{q.ID, policy, scoringCondition}
+			if expected[k] || q.ID == "" {
+				issues = append(issues, fmt.Sprint("invalid roster ", k))
+			}
+			expected[k] = true
+		}
+	}
+	if len(expected) == 0 {
+		issues = append(issues, "empty roster")
+	}
+	if left.Identity.Dataset == "" || left.Identity.Dataset != right.Identity.Dataset {
+		issues = append(issues, "dataset mismatch")
+	}
+	prompt := bytesHash([]byte(answerInstruction(Manifest{})))
+	previous := bytesHash([]byte(hostInstruction))
+	a, b := left.Identity.PromptHash, right.Identity.PromptHash
+	if promptControl {
+		if !(a == prompt && b == previous || a == previous && b == prompt) {
+			issues = append(issues, "undeclared prompt difference")
+		}
+	} else if a != b || a != prompt && a != previous {
+		issues = append(issues, "prompt mismatch or unavailable")
+	}
+	valid := func(digest string) bool {
+		decoded, err := hex.DecodeString(digest)
+		return err == nil && len(decoded) == 32
+	}
+	index := func(side string, report Report) map[key]CaseScore {
+		rows := map[key]CaseScore{}
+		for _, score := range report.Scores {
+			k := key{score.QuestionID, score.Policy, score.Condition}
+			if !expected[k] {
+				issues = append(issues, fmt.Sprint(side, " extra ", k))
+			}
+			if _, ok := rows[k]; ok {
+				issues = append(issues, fmt.Sprint(side, " duplicate ", k))
+			}
+			if score.ReaderVersion != readerVersion || !valid(score.ReaderDigest) || !valid(score.InitialDigest) {
+				issues = append(issues, fmt.Sprint(side, " unverifiable ", k))
+			}
+			rows[k] = score
+		}
+		for k := range expected {
+			if _, ok := rows[k]; !ok {
+				issues = append(issues, fmt.Sprint(side, " missing ", k))
+			}
+		}
+		return rows
+	}
+	l, r := index("left", left), index("right", right)
+	for k := range expected {
+		x, ok := l[k]
+		y, exists := r[k]
+		if !ok || !exists {
+			continue
+		}
+		if x.InitialDigest != y.InitialDigest {
+			issues = append(issues, fmt.Sprint("retrieval mismatch ", k))
+		}
+		if x.ReaderDigest != y.ReaderDigest || x.ReaderVersion != y.ReaderVersion {
+			issues = append(issues, fmt.Sprint("reader mismatch ", k))
+		}
+	}
+	sort.Strings(issues)
+	return issues, capture.Emit("reader_input_comparison", map[string]any{"left": left.Identity.RunID, "right": right.Identity.RunID, "matched": len(issues) == 0, "issues": issues})
 }

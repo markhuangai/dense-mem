@@ -34,6 +34,7 @@ func (s *searchLogs) diagnostic(ctx context.Context, c *evalharness.Capture, lev
 
 type searchLogKey struct{}
 type searchLogs struct {
+	replay    *retrievalReplay
 	collect   bool
 	pass      string
 	counts    map[string]int64
@@ -246,6 +247,13 @@ func (s *searchLogs) freeze(ctx context.Context, c *evalharness.Capture, m evalh
 	}
 	if reason != "" {
 		return retrievalMismatch(c, reason)
+	}
+	if s.replay != nil {
+		if err := s.replay.checkVectors(vectors); err != nil {
+			return retrievalMismatch(c, err.Error())
+		}
+		s.replay.failures = failed
+		s.replay.successful = successful
 	}
 	if m.Pass != "b-live-1" {
 		return nil
