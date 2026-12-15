@@ -218,7 +218,7 @@ func testExpansionPressure(t *testing.T, f *recallOntologyFixture, private, fore
 	require.Equal(t, ids, ranked.Selected)
 	require.Contains(t, ranked.Order, peer.ID)
 	organizer, _ := f.organizer(t, map[string]string{"Cytomorphism distinctprobe": "same", "Distinctprobe measured.": "same"})
-	publication, err := organizer.Organize(ctx, f.team, topic.OrganizationInput{OperationKey: uuid.NewString(), Sources: []topic.SourceHandle{peer, other}})
+	publication, err := organizer.Organize(t.Context(), f.team, topic.OrganizationInput{OperationKey: uuid.NewString(), Sources: []topic.SourceHandle{peer, other}})
 	require.NoError(t, err)
 	require.Empty(t, publication.FailureCode)
 	require.NotNil(t, publication.Publication)
