@@ -16,8 +16,8 @@
 - Keep both root README languages concise, with a working quickstart and a
   prominent documentation site link. Put file-specific instructions in
   directory README files.
-- The `gh-pages` branch owns the documentation site. Feature PRs target
-  `main`. Link a companion PR targeting `gh-pages` for documented behavior
+- The `docs-source` branch owns the documentation site. Feature PRs target
+  `main`. Link a companion PR targeting `docs-source` for documented behavior
   changes, or explain why the site needs no update. Update affected directory
   guides with the feature. Keep one canonical explanation per subject, stable
   links, and a clear distinction between source and deployment availability.
