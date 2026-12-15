@@ -2,7 +2,57 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import { assertIdlePostHeartbeat, httpJSON } from "./mcp_heartbeat.mjs";
+import { assertIdlePostHeartbeat, assertRecallHeartbeatTiming, httpJSON } from "./mcp_heartbeat.mjs";
+
+function recallTiming(disconnect, embeddingEnd, joinDuration = 2) {
+  const outcome = disconnect ? "cancellation" : "success";
+  return {
+    application_outcome: disconnect ? "cancelled" : "success",
+    elapsed_us: 25,
+    intervals: [
+      { stage: "provider_wait", offset_us: 2, duration_us: 1 },
+      { stage: "provider_attempt", offset_us: 3, duration_us: embeddingEnd - 4 },
+      { stage: "lexical", offset_us: 1, duration_us: 6 },
+      { stage: "lexical", offset_us: 8, duration_us: 12 },
+      { stage: "query_embedding", offset_us: 1, duration_us: embeddingEnd - 1, outcome },
+      { stage: "join", offset_us: 20, duration_us: joinDuration, outcome },
+    ],
+  };
+}
+
+test("Recall heartbeat accepts either completion order and independently rounded ends", () => {
+  for (const disconnect of [false, true]) {
+    assertRecallHeartbeatTiming(recallTiming(disconnect, 18, 0), disconnect);
+    assertRecallHeartbeatTiming(recallTiming(disconnect, 21), disconnect);
+    assertRecallHeartbeatTiming(recallTiming(disconnect, 23), disconnect);
+    assert.throws(() => assertRecallHeartbeatTiming(recallTiming(disconnect, 24), disconnect), /embedding finished after join/);
+  }
+});
+
+test("Recall heartbeat enforces all lexical reads, root containment and required stages", () => {
+  const lateRead = recallTiming(false, 18);
+  lateRead.intervals.findLast(interval => interval.stage === "lexical").duration_us++;
+  assert.throws(() => assertRecallHeartbeatTiming(lateRead, false), /lexical read finished after join/);
+  const escaped = recallTiming(false, 23);
+  escaped.elapsed_us = 22;
+  assert.throws(() => assertRecallHeartbeatTiming(escaped, false), /query_embedding outside Recall root/);
+  for (const stage of ["lexical", "query_embedding", "join", "provider_wait", "provider_attempt"]) {
+    const timing = recallTiming(false, 18);
+    timing.intervals = timing.intervals.filter(interval => interval.stage !== stage);
+    assert.throws(() => assertRecallHeartbeatTiming(timing, false), /missing Recall stage/);
+  }
+});
+
+test("Recall heartbeat rejects downstream work or a successful join after cancellation", () => {
+  for (const stage of ["candidate_fetch", "rerank", "space_merge", "related_topics", "feedback_snapshot"]) {
+    const timing = recallTiming(true, 18);
+    timing.intervals.push({ stage, offset_us: 23, duration_us: 1 });
+    assert.throws(() => assertRecallHeartbeatTiming(timing, true), /cancelled join reached/);
+  }
+  const timing = recallTiming(true, 18);
+  timing.intervals.find(interval => interval.stage === "join").outcome = "success";
+  assert.throws(() => assertRecallHeartbeatTiming(timing, true), assert.AssertionError);
+});
 
 for (const [stall, expected, releases] of [
   ["health headers", /initial health/, 0],

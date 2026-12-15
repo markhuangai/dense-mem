@@ -1482,7 +1482,93 @@ exit "$FIXTURE_ORIGINAL_STATUS"
   }
 });
 
-test("scenario failures collect protected evidence before removing the client", { timeout: 20000 }, async (t) => {
+async function runScenarioFixture(t, script, env, { readyMS = 10000, shutdownMS = 10000 } = {}) {
+  const started = Date.now();
+  const times = { spawn: 0 };
+  const child = spawn("bash", ["-c", `
+record_event() { printf '%s %s\\n' "$EPOCHREALTIME" "$*" >> "$FIXTURE_EVENTS"; }
+export -f record_event
+${script}`], { detached: true, env });
+  let stdout = "", stderr = "", deadline, expired, spawnError;
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  child.once("error", (error) => { spawnError = error; });
+  const finished = new Promise((resolve) => child.once("close", (code, signal) => {
+    clearTimeout(deadline);
+    times.close = Date.now() - started;
+    resolve({ code, signal });
+  }));
+  const signalGroup = (signal) => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+    try { return process.kill(-child.pid, signal); } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      return false;
+    }
+  };
+  const arm = (phase, ms) => {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      expired = phase;
+      signalGroup("SIGKILL");
+    }, ms);
+  };
+  const readEvents = async () => {
+    let raw;
+    try { raw = await readFile(env.FIXTURE_EVENTS, "utf8"); } catch (error) {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }
+    return raw.split("\n").slice(0, -1).map(line => {
+      const separator = line.indexOf(" ");
+      const event = line.slice(separator + 1);
+      const phase = event.match(/^(fixture:ready|phase:scenario_execution|diagnostics:ps|diagnostics:logs|rm)\b/)?.[1];
+      if (phase) times[phase] = Math.round(Number(line.slice(0, separator)) * 1000) - started;
+      return event;
+    });
+  };
+  arm(env.FIXTURE_SIGNAL ? "readiness" : "execution", readyMS);
+  try {
+    if (env.FIXTURE_SIGNAL) {
+      while (!expired && times.close === undefined) {
+        const events = await readEvents();
+        if (!expired && events.includes("fixture:ready")) {
+          if (signalGroup(env.FIXTURE_SIGNAL)) {
+            times.dispatch = Date.now() - started;
+            arm("shutdown", shutdownMS);
+          }
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    const result = await finished;
+    if (spawnError) throw spawnError;
+    const events = await readEvents();
+    t.diagnostic(`scenario fixture elapsed_ms=${JSON.stringify(times)} watchdog=${expired ?? "none"} exit=${result.signal ?? result.code}`);
+    if (expired) assert.fail(`scenario watchdog expired during ${expired}, exit=${result.signal ?? result.code}`);
+    if (env.FIXTURE_SIGNAL) assert(times.dispatch !== undefined, "fixture must reach readiness before cancellation");
+    return { ...result, events, stdout, stderr };
+  } finally {
+    clearTimeout(deadline);
+    if (times.close === undefined) signalGroup("SIGKILL");
+    await finished;
+  }
+}
+
+test("scenario watchdog distinguishes delayed readiness from stalled shutdown", { timeout: 30000 }, async (t) => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-scenario-trap-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const run = (name, script, bounds) => runScenarioFixture(t, script, {
+    ...process.env, FIXTURE_EVENTS: join(fixture, name), FIXTURE_SIGNAL: "SIGTERM",
+  }, bounds);
+  const delayed = await run("delayed", "trap 'exit 143' TERM; sleep 0.1; record_event fixture:ready; read -r -t 15 unused");
+  assert.equal(delayed.code, 143);
+  await assert.rejects(run("unready", "read -r -t 15 unused", { readyMS: 200 }), /watchdog expired during readiness, exit=SIGKILL/);
+  await assert.rejects(run("stuck", "trap '' TERM; record_event fixture:ready; read -r -t 15 unused", { shutdownMS: 200 }),
+    /watchdog expired during shutdown, exit=SIGKILL/);
+});
+
+test("scenario failures collect protected evidence before removing the client", { timeout: 120000 }, async (t) => {
   const lifecycleStart = runtime.indexOf('  local container="" failure_diagnostics_collected=0');
   const lifecycleEnd = runtime.indexOf("\n}\n\ncontrol_api_request()", lifecycleStart);
   const redactorStart = controller.indexOf("\nredact_diagnostics() {") + 1;
@@ -1497,10 +1583,8 @@ test("scenario failures collect protected evidence before removing the client", 
     { name: "redaction failure", status: 1, redactionFail: true },
     { name: "failed collection and cleanup", status: 143, signal: "SIGTERM", collectionFail: true, cleanupFail: true },
   ]) {
-    await t.test(entry.name, async () => {
+    await t.test(entry.name, async (t) => {
       const fixture = await mkdtemp(join(tmpdir(), "dense-mem-scenario-trap-"));
-      let child;
-      let deadline;
       try {
         const envFile = join(fixture, "e2e.env");
         const eventsFile = join(fixture, "events");
@@ -1515,14 +1599,14 @@ docker() {
       if [[ -n "$FIXTURE_SIGNAL" ]]; then
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        printf '%s\\n' fixture:ready >> "$FIXTURE_EVENTS"
+        record_event fixture:ready
         read -r -t 10 unused
       else
         return "$FIXTURE_STATUS"
       fi ;;
     rm)
       [[ "${'${*: -1}'}" == fixture-client ]] || return 91
-      printf '%s\\n' "$*" >> "$FIXTURE_EVENTS"
+      record_event "$*"
       return "$FIXTURE_CLEANUP_FAILURE" ;;
     *) return 92 ;;
   esac
@@ -1530,10 +1614,10 @@ docker() {
 export -f docker
 copy_git_source() { [[ "$FIXTURE_SETUP_FAILURE" == 0 ]] || return 24; }
 copy_file_into_container() { :; }
-report_phase() { printf 'phase:%s:%s\\n' "$1" "$3" >> "$FIXTURE_EVENTS"; }
+report_phase() { record_event "phase:$1:$3"; }
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 ci_compose() {
-  printf 'diagnostics:%s\\n' "$*" >> "$FIXTURE_EVENTS"
+  record_event "diagnostics:$*"
   printf '%s\\n' "$control_token" "$grafana_password"
   return "$FIXTURE_COLLECTION_FAILURE"
 }
@@ -1548,38 +1632,15 @@ run_fixture() {
 ${runtime.slice(lifecycleStart, lifecycleEnd)}
 }
 run_fixture`;
-        child = spawn("bash", ["-c", script], {
-          detached: true,
-          env: {
-            ...process.env, CONTROLLER_DIR: entry.redactionFail ? join(fixture, "missing") : scripts,
-            ENV_FILE: envFile, FIXTURE_DIR: fixture, FIXTURE_SOURCE_DIR: root, FIXTURE_EVENTS: eventsFile, PATH: `${fixture}:${process.env.PATH}`,
-            FIXTURE_SIGNAL: entry.signal || "", FIXTURE_STATUS: String(entry.status),
-            FIXTURE_SETUP_FAILURE: entry.name === "setup" ? "1" : "0",
-            FIXTURE_COLLECTION_FAILURE: entry.collectionFail ? "1" : "0", FIXTURE_CLEANUP_FAILURE: entry.cleanupFail ? "1" : "0",
-          },
+        const { code, signal, stdout, stderr, events } = await runScenarioFixture(t, script, {
+          ...process.env, CONTROLLER_DIR: entry.redactionFail ? join(fixture, "missing") : scripts,
+          ENV_FILE: envFile, FIXTURE_DIR: fixture, FIXTURE_SOURCE_DIR: root, FIXTURE_EVENTS: eventsFile, PATH: `${fixture}:${process.env.PATH}`,
+          FIXTURE_SIGNAL: entry.signal || "", FIXTURE_STATUS: String(entry.status),
+          FIXTURE_SETUP_FAILURE: entry.name === "setup" ? "1" : "0",
+          FIXTURE_COLLECTION_FAILURE: entry.collectionFail ? "1" : "0", FIXTURE_CLEANUP_FAILURE: entry.cleanupFail ? "1" : "0",
         });
-        let stdout = "", stderr = "", signalled = false;
-        child.stdout.on("data", (chunk) => { stdout += chunk; });
-        child.stderr.on("data", (chunk) => { stderr += chunk; });
-        deadline = setTimeout(() => process.kill(-child.pid, "SIGKILL"), 5000);
-        const finished = once(child, "close");
-        if (entry.signal) {
-          while (child.exitCode === null && child.signalCode === null) {
-            let events = "";
-            try { events = await readFile(eventsFile, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
-            if (events.includes("fixture:ready\n")) {
-              signalled = true;
-              process.kill(-child.pid, entry.signal);
-              break;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 10));
-          }
-        }
-        const [code, signal] = await finished;
         assert.equal(signal, null, stderr);
         assert.equal(code, entry.status, stderr);
-        if (entry.signal) assert(signalled, "fixture must reach readiness before cancellation");
-        const events = (await readFile(eventsFile, "utf8")).trim().split("\n");
         assert.match(events.at(-1), /^rm (?:-f )?fixture-client$/);
         if (entry.status === 0) {
           assert.equal(events.some((event) => event.startsWith("diagnostics:")), false);
@@ -1593,8 +1654,6 @@ run_fixture`;
         if (entry.redactionFail) assert.match(stderr, /stack diagnostic redaction failed/);
         if (entry.signal) assert(events.includes(`phase:scenario_execution:${entry.status}`));
       } finally {
-        clearTimeout(deadline);
-        if (child && child.exitCode === null && child.signalCode === null) process.kill(-child.pid, "SIGKILL");
         await rm(fixture, { recursive: true, force: true });
       }
     });

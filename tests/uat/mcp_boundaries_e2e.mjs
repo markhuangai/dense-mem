@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { assertIdlePostHeartbeat, httpJSON, rowCorrelationID, streamFrames } from "./mcp_heartbeat.mjs";
+import { assertIdlePostHeartbeat, assertRecallHeartbeatTiming, httpJSON, rowCorrelationID, streamFrames } from "./mcp_heartbeat.mjs";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
@@ -308,18 +308,8 @@ async function assertTransportLogOutcomes() {
       });
       const timeline = structuredLogRecords(window).filter(row => row.correlation_id === correlationID && row.msg === "mcp_tool_timing");
       assert.equal(timeline.length, 1);
-      const [timing] = timeline;
-      assert.equal(timing.application_outcome, disconnect ? "cancelled" : "success");
-      const find = name => timing.intervals.find(interval => interval.stage === name);
-      const embedding = find("query_embedding"), join = find("join"), lexical = find("lexical");
-      const end = interval => interval.offset_us + interval.duration_us;
-      assert(embedding && lexical && join && find("provider_wait") && find("provider_attempt"));
-      assert(end(lexical) <= join.offset_us && join.offset_us < end(embedding));
-      assert(end(embedding) <= end(join) + 1 && end(join) <= timing.elapsed_us);
-      assert.equal(join.outcome, disconnect ? "cancellation" : "success");
+      assertRecallHeartbeatTiming(timeline[0], disconnect);
       if (disconnect) {
-        assert(!find("candidate_fetch"), "cancelled join reached downstream retrieval");
-        assert.equal(embedding.outcome, "cancellation");
         assert(structuredLogRecords(window).some(row => row.correlation_id === correlationID && row.msg === "http_request" && row.delivery_stage === "disconnect_observed"),
           "correlate the cancelled provider request with its client disconnect");
       }
