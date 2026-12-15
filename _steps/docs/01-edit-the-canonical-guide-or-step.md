@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["A feature that changes documented behavior carries a link to the companion documentation PR. Cite the implementation revision and identify deployment availability."]
 ---
 
-Start a worktree from gh-pages. Update the guide or step that owns the explanation, using shared example data for repeated values.
+Start a worktree from origin/docs-source. Update the guide or step that owns the explanation, using shared example data for repeated values.

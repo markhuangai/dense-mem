@@ -1,6 +1,6 @@
 # Dense-Mem documentation source
 
-This branch holds the structured source for
+The `docs-source` branch holds the structured source for
 [Dense-Mem documentation](https://markhuang.ai/docs/dense-mem). The
 `content.markhuang.ai` service pulls it every 30 minutes and compiles it for
 publication. GitHub Pages and Jekyll are retired.
@@ -61,9 +61,9 @@ After merge, wait for the next sync or, when authorized, run:
 gh workflow run sync-docs.yml --repo markhuangai/content.markhuang.ai -f project=dense-mem
 ```
 
-Compare `commitSha` at
-`https://cdn.markhuang.ai/docs/dense-mem/sync-state.json` with the merged
-`gh-pages` commit. Open the affected public routes and deep links. A passing PR
+Check that `https://cdn.markhuang.ai/docs/dense-mem/sync-state.json` names
+`docs-source` and compare `commitSha` with the merged documentation commit.
+Open the affected public routes and deep links. A passing PR
 check establishes the candidate source; the sync receipt and live routes
 establish publication.
 

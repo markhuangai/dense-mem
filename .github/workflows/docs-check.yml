@@ -2,9 +2,9 @@ name: Documentation site
 
 on:
   pull_request:
-    branches: [gh-pages]
+    branches: [docs-source]
   push:
-    branches: [gh-pages]
+    branches: [docs-source]
 
 permissions:
   contents: read
