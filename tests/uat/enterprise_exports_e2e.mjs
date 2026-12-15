@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { assertExportTelemetry } from "./enterprise_export_telemetry.mjs";
 import { assertTerminalRememberResult } from "./synchronous_write/surface.mjs";
 
 
@@ -61,11 +62,6 @@ const seed = rememberArguments("seed");
 const remembered = assertTerminalRememberResult(await tool("remember", seed));
 assert.equal(remembered.processing_state, "completed");
 const evidenceID = remembered.evidence[0].evidence_id;
-const trace = await tool("trace_memory", { evidence_id: evidenceID }); assert.equal(trace.evidence.evidence_id, evidenceID);
-await tool("recall_memory", { query: "Dense-Mem durable memory PostgreSQL" });
-await tool("list_evidence", { space: "private", page_size: 1 });
-const failed = assertTerminalRememberResult(await tool("remember", rememberArguments("provider-failure", "[fixture-fault:unavailable]"), { allowError: true }));
-assert.equal(failed.processing_state, "failed"); assert.ok(failed.errors.length > 0);
 const foreign = await controlJSON(`/teams/${second.id}/credentials`, { method: "POST", body: { name: "exports-foreign", scopes: ["read", "write"] } });
 prohibited.push(foreign.api_key);
 const deniedTrace = await tool("trace_memory", { evidence_id: evidenceID }, { key: foreign.api_key, allowError: true });
@@ -109,7 +105,18 @@ const cancelled = new AbortController(); const download = controlRaw("/audit/exp
 assert.equal((await controlRaw("/audit/export")).status, 200);
 
 // The child restarts the server, so the parent must keep processing pooled socket closures.
-await promisify(execFile)(process.execPath, [new URL("./private_memory_erasure_e2e.mjs", import.meta.url).pathname], { env: process.env, encoding: "utf8", timeout: 300000, maxBuffer: 8 << 20 });
+const erasure = await promisify(execFile)(process.execPath, [new URL("./private_memory_erasure_e2e.mjs", import.meta.url).pathname], { env: process.env, encoding: "utf8", timeout: 300000, maxBuffer: 8 << 20 });
+const { restart_to_stop_ms } = JSON.parse(erasure.stdout);
+assert(Number.isSafeInteger(restart_to_stop_ms) && restart_to_stop_ms >= 0);
+console.log(JSON.stringify({ restart_to_stop_ms }));
+
+// Erasure can interrupt a metric export, so exercise every required dimension in the final server process.
+const trace = await tool("trace_memory", { evidence_id: evidenceID }); assert.equal(trace.evidence.evidence_id, evidenceID);
+await tool("recall_memory", { query: "Dense-Mem durable memory PostgreSQL" });
+await tool("list_evidence", { space: "private", page_size: 1 });
+const failed = assertTerminalRememberResult(await tool("remember", rememberArguments("provider-failure", "[fixture-fault:unavailable]"), { allowError: true }));
+assert.equal(failed.processing_state, "failed"); assert.ok(failed.errors.length > 0);
+
 function sql(statement) {
   const result = spawnSync("docker", ["exec", "-i", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", postgresID, "sh", "-ec", 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At'], { input: statement, encoding: "utf8", timeout: 10000 });
   assert.equal(result.status, 0, "export authorization fixture SQL failed"); return result.stdout.trim();
@@ -150,31 +157,18 @@ try {
   for (const endpoint of ["audit/export", "diagnostics/bundle"]) assert.equal((await fetch(`http://${disabledName}:8090/control/api/${endpoint}`, { headers: { Authorization: `Bearer ${controlToken}` } })).status, 404);
   const before = await controlRaw("/diagnostics/bundle"); const beforeRaw = await before.text(); scan(beforeRaw); const bundle = JSON.parse(beforeRaw);
   assert.equal(bundle.version, 1); assert.ok(bundle.config_presence.audit_export); assert.ok(bundle.exporters.traces.enabled); assert.ok(Buffer.byteLength(beforeRaw) <= (1 << 20));
-  let payload = "";
-  for (let attempt = 0; attempt < 40; attempt++) {
+  async function* collectorSnapshots() {
     const destination = path.join(temporary, "telemetry.json");
-    const copied = spawnSync("docker", ["cp", `${collectorID}:/telemetry.json`, destination], { encoding: "utf8", timeout: 10000 });
-    if (copied.status === 0) { payload = fs.readFileSync(destination, "utf8"); if (payload.includes("densemem_mcp_stage_duration_seconds") && payload.includes("mcp.stage.page_read") && payload.endsWith("\n")) break; }
-    await delay(2000);
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (attempt) await delay(2000);
+      const copied = spawnSync("docker", ["cp", `${collectorID}:/telemetry.json`, destination], { encoding: "utf8", timeout: 10000 });
+      if (copied.status !== 0) continue;
+      const payload = fs.readFileSync(destination, "utf8");
+      scan(payload);
+      yield payload;
+    }
   }
-  scan(payload); assert.ok(payload.includes("resourceMetrics") && payload.includes("resourceSpans"), "Collector did not receive both signals");
-  for (const name of ["mcp.remember", "mcp.recall_memory", "mcp.trace_memory"]) assert.ok(payload.includes(name), `missing ${name} span`);
-  assert.ok(payload.includes("densemem_mcp_tool_results_total"));
-  const batches = payload.trim().split(/\r?\n/).map(JSON.parse);
-  const spans = batches.flatMap(batch => batch.resourceSpans ?? []).flatMap(resource => resource.scopeSpans).flatMap(scope => scope.spans);
-  const metrics = batches.flatMap(batch => batch.resourceMetrics ?? []).flatMap(resource => resource.scopeMetrics).flatMap(scope => scope.metrics);
-  for (const [toolName, stage] of [["list_evidence", "page_read"], ["recall_memory", "candidate_fetch"], ["remember", "assessment"]]) {
-    const child = spans.find(span => span.name === "mcp.stage." + stage);
-    const root = spans.find(span => span.name === "mcp." + toolName && span.spanId === child?.parentSpanId && span.traceId === child.traceId);
-    assert.ok(child && root && !root.parentSpanId, `missing local parent for ${stage}`);
-    assert.ok(BigInt(root.startTimeUnixNano) <= BigInt(child.startTimeUnixNano) && BigInt(child.endTimeUnixNano) <= BigInt(root.endTimeUnixNano));
-  }
-  for (const [name, key, value] of [["mcp_tool", "tool", "list_evidence"], ["mcp_stage", "stage", "candidate_fetch"],
-    ["read_stage", "stage", "fusion"], ["remember_phase", "phase", "assessment"]]) {
-    const points = metrics.filter(metric => metric.name === `densemem_${name}_duration_seconds`).flatMap(metric => metric.histogram.dataPoints);
-    assert.ok(points.some(point => Number(point.count) > 0 && point.attributes.some(attr => attr.key === key && attr.value.stringValue === value)), `missing ${name} dimension`);
-  }
-  for (const name of ["team_id", "profile_id", "credential_id", "exception.message", "baggage"]) assert.ok(!payload.includes(`"key":"${name}"`) && !payload.includes(`"key": "${name}"`), "unapproved external attribute");
+  await assertExportTelemetry(collectorSnapshots());
   // Rootless CI lacks a cgroup freezer; stop the Collector process instead.
   docker(["kill", "--signal=SIGSTOP", collectorID]);
   try {

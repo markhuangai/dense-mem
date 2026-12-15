@@ -124,6 +124,32 @@ export async function assertIdlePostHeartbeat({ providerURL, userURL, apiKey, co
   }
 }
 
+export function assertRecallHeartbeatTiming(timing, disconnect) {
+  const { intervals, elapsed_us } = timing;
+  const find = name => intervals.find(interval => interval.stage === name);
+  const end = interval => interval.offset_us + interval.duration_us;
+  const validTime = value => Number.isSafeInteger(value) && value >= 0;
+  assert.equal(timing.application_outcome, disconnect ? "cancelled" : "success");
+  assert(validTime(elapsed_us), "invalid Recall elapsed time");
+  for (const interval of intervals) {
+    assert(validTime(interval.offset_us) && validTime(interval.duration_us) && end(interval) <= elapsed_us,
+      `${interval.stage} outside Recall root`);
+  }
+  const embedding = find("query_embedding"), join = find("join");
+  const lexical = intervals.filter(interval => interval.stage === "lexical");
+  assert(embedding && join && lexical.length && find("provider_wait") && find("provider_attempt"), "missing Recall stage");
+  assert(lexical.every(read => end(read) <= join.offset_us), "lexical read finished after join started");
+  // Offsets and durations truncate independently, so two equal end times can differ by one microsecond.
+  assert(end(embedding) <= end(join) + 1, "embedding finished after join ended");
+  assert.equal(join.outcome, disconnect ? "cancellation" : "success");
+  if (disconnect) {
+    assert.equal(embedding.outcome, "cancellation");
+    for (const stage of ["candidate_fetch", "rerank", "space_merge", "related_topics", "feedback_snapshot"]) {
+      assert(!find(stage), `cancelled join reached ${stage}`);
+    }
+  }
+}
+
 export function streamFrames(reader) {
   const decoder = new TextDecoder();
   let buffer = "";

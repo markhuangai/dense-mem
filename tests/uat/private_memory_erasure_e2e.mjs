@@ -163,6 +163,7 @@ async function runScenario() {
         next_attempt_at = NULL, last_error_code = 'database_error', completed_at = now(), updated_at = now()
     WHERE id = ${sqlLiteral(recoveryInitialID)}::uuid AND status = 'processing'
   `);
+  const restartStarted = performance.now();
   startServer();
   await waitForServerReady();
   const terminalFailure = await waitControlOperation(recoveryInitialID, "failed");
@@ -222,6 +223,7 @@ async function runScenario() {
   assert(Number(firstClaim[0]) >= 1 && Number(firstClaim[1]) === 1, "first erasure claim did not establish its fence");
 
   stopServer();
+  const restartToStopMS = Math.ceil(performance.now() - restartStarted);
   await releaseKnowledgeIngestLock();
   assertWriteRejected(ssoCredentialSpace.id, teamAID, ssoCredentialTarget.credential.id, null, "sealed SSO credential space accepted a write");
   postgresExec(`UPDATE private_memory_erasure_operations SET lease_until = now() - interval '1 second' WHERE id = ${sqlLiteral(ssoDeleteOperationID)}::uuid AND status = 'processing'`);
@@ -273,6 +275,7 @@ async function runScenario() {
     status: "ok",
     scenario: "private_memory_erasure",
     tested_commit: requiredEnv("DENSE_MEM_E2E_COMMIT_SHA"),
+    restart_to_stop_ms: restartToStopMS,
     owner_control_retention_paths: true,
     session_only_retention: true,
     sso_profile_and_credential_paths: true,
