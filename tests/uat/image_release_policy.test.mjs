@@ -238,14 +238,16 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
   for (const command of [
     "npm ci --prefix .lint", "npm ci --prefix packages/mcp-proxy", "npm run --prefix .lint lint:lines",
     "npm run test:coverage --prefix packages/mcp-proxy", sharedRegressionsCommand,
-    "bash scripts/test-evaluation.sh", "node --test tests/eval/scripts/seed_publication_registry.test.mjs",
+    "bash scripts/test-evaluation.sh --policy-only", "node --test tests/eval/scripts/seed_publication_registry.test.mjs",
   ]) runStep(quality, command);
   assert.ok(local.split("\n").includes(sharedRegressionsCommand));
-  for (const suite of ["coverage_policy", "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
+  assert.ok(local.split("\n").includes("bash scripts/test-evaluation.sh --policy-only"));
+  for (const suite of ["coverage_policy", "development_e2e", "e2e_scenario_registry", "github_cleanup_api", "pr_image_cleanup",
+    "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
     "pr_validation_policy", "npm_vulnerability_scan_policy", "decision_providers/deployment", "topic_semantic_diagnostics"]) {
     assert.ok(regressions.includes("tests/uat/" + suite + ".test.mjs"), suite);
   }
-  for (const command of ["go test -timeout=", "scripts/static-analysis.sh", "scripts/go-vulnerability-scan.sh"]) {
+  for (const command of ["scripts/go-packages.sh", "go test -timeout=", "scripts/static-analysis.sh", "scripts/go-vulnerability-scan.sh"]) {
     runStep(shared.jobs["go-tests"], command);
   }
   const merge = shared.jobs["coverage-merge"];

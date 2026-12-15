@@ -51,7 +51,17 @@ flowchart LR
 The scenario registry starts the historically longest independent cases first.
 Its scenarios, settings, isolation and cleanup are preserved. Both standalone
 portal suites run on desktop and mobile Chromium alongside real Compose cases.
-The PostgreSQL inventory and instrumented coverage remain separate guarantees.
+The Go job runs evaluation packages through normal package discovery. The
+repository and browser job runs the evaluation policy tests with `--policy-only`.
+
+All five Python matrix jobs run the full package suite. The `python_client`
+scenario also runs it on Ubuntu Noble. The [Python test guide](../../packages/python/README.md)
+describes the separate server checks for each adapter.
+
+The seven PostgreSQL shards run every registered precheck exactly once. Shards
+0 and 1 each run a timing measurement in a separate container first. Each shard
+then groups its other cases in one Go driver container, retaining fresh database
+fixtures and the 27-minute deadline. Instrumented coverage remains a separate gate.
 
 ## Coverage retries
 

@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import policy from "../../.github/scripts/pr-image-cleanup.cjs";
 import { EMPTY_CONFIG_MEDIA_TYPE, RegistryClient } from "../../.github/scripts/oci-registry-client.cjs";
-import "./github_cleanup_api.test.mjs";
 
 const execFileAsync = promisify(execFile);
 const cleanupScriptPath = fileURLToPath(new URL("../../.github/scripts/pr-image-cleanup.cjs", import.meta.url));

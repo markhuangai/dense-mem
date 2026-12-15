@@ -123,6 +123,8 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   writeFixture(fixture, ".gitignore", "ignored/**\n");
   writeFixture(fixture, "cmd/server/main.go", "package main\nfunc main() {}\n");
   writeFixture(fixture, "cmd/eval-runner/main.go", "package main\nfunc main() {}\n");
+  writeFixture(fixture, "internal/evalharness/eval.go", "package evalharness\n");
+  writeFixture(fixture, "internal/testfixture/evaluation/fixture.go", "package evaluation\n");
   writeFixture(fixture, "cmd/internal/demo/postgres/cleanup.go", "package postgres\nfunc Cleanup() {}\n");
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/discovery/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/main.go", "package main\nfunc main() {}\n");
@@ -149,7 +151,14 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/with-tests/);
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/no-tests/);
   assert.match(complete.stdout, /example\.com\/discovery\/internal\/working-tree/);
-  assert.match(complete.stdout, /example\.com\/discovery\/cmd\/eval-runner/);
+  const ordinary = run("bash", [packageScript, "--root", fixture]);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  for (const result of [ordinary, complete]) {
+    const packages = new Set(result.stdout.trim().split(/\r?\n/));
+    for (const path of ["cmd/eval-runner", "internal/evalharness", "internal/testfixture/evaluation"]) {
+      assert.ok(packages.has("example.com/discovery/" + path), path);
+    }
+  }
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/cmd\/internal\/demo\/postgres/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/storage\/postgres\/(graphread|lockadmission)/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/example\/postgres/);

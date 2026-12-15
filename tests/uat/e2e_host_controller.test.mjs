@@ -2017,59 +2017,32 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   if (shardCount === 7) dedicated.push(
     "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
     "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-    "repository/TestOntologyMaintenanceCohort",
-    "repository/TestOntologyMaintenanceCoalescingPages",
-    "repository/TestOntologyMaintenanceMatchingCohort",
   );
   dedicated.sort();
   assert.equal(selections[1].split("|")[0], `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`);
   const dedicatedStage = selections[shardCount === 6 ? 0 : 2].split("|")[0];
-  assert.equal(dedicatedStage, `cases:${dedicated.join(",")}`);
   if (shardCount === 7) {
     assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
-    assert.ok(selections[0].split("|").length >= 3);
-    assert.ok(selections[1].split("|").length >= 4);
-    assert.equal(selections[1].split("|")[2], "access,privacy");
-    const coalescingWork = selections[0].split("|").slice(2).join(",").split(",");
-    assert.ok(!coalescingWork.includes("migration") || !coalescingWork.includes("operations"),
-      "the measured coalescing stages leave insufficient time for both migration and operations before the shared deadline");
-    assert.ok(selections[2].includes("|"), "use the remaining time after dedicated Topic cases");
-    const dedicatedWork = selections[2].split("|").slice(1).join(",").split(",");
-    assert.ok(!dedicatedWork.includes("migration") && !dedicatedWork.includes("evaluation"),
-      "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
-    for (const selection of selections) {
-      const work = selection.split(/[,|]/);
-      assert.ok(!["postgres", "migration", "session-ingest"].every((name) => work.includes(name)),
-        "postgres, migration and session ingestion shared the shard that timed out twice in run 49317286547");
-      assert.ok(!["server", "recall", "session-ingest"].every((name) => work.includes(name)),
-        "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
-    }
-    const discoveryWork = selections[1].split("|").slice(3).join(",").split(",");
-    assert.ok(!discoveryWork.includes("migration"),
-      "the discovery measurement and registered access/privacy work leave insufficient time for migration before the shared deadline");
+    assert.deepEqual(selections.map((selection) => selection.split("|").length), [2, 2, 1, 1, 1, 1, 1]);
   }
-  assert.ok(selections.slice(shardCount === 6 ? 3 : 4).every((selection) => !selection.split(",").includes("community")));
-  const inventory = [];
-  const discoveryStageIDs = [];
+  const inventory = new Map();
   const directory = join(root, "scripts/e2e-db-cases");
   for (const file of await readdir(directory)) {
     const fragment = JSON.parse(await readFile(join(directory, file), "utf8"));
     const caseIDs = fragment.cases.filter((item) => item.phase === "precheck").map((item) => item.id);
-    inventory.push(...caseIDs);
-    if (["access", "privacy"].includes(fragment.capability)) discoveryStageIDs.push(...caseIDs);
+    for (const id of caseIDs) inventory.set(id, fragment.capability);
   }
-  const actual = [];
-  const counts = [];
+  const shards = [];
   for (const selection of selections) {
-    let count = 0;
+    const shard = [];
     for (const stage of selection.split("|")) {
       const args = stage.startsWith("cases:") ? ["--case", stage.slice(6)] : ["--capability", stage];
       const selected = await run("go", ["-C", join(root, "cmd/e2e"), "run", ".", "--root", root, "--phase", "precheck", ...args, "--list"]);
       const ids = selected.stdout.trim().split(/\r?\n/);
-      count += ids.length;
+      shard.push(...ids);
       assert.ok(ids.length > 0);
-      if (stage === "access,privacy") assert.deepEqual(ids.toSorted(), discoveryStageIDs.toSorted());
-      if (stage === dedicatedStage) assert.deepEqual(ids, dedicated);
+      if (stage.startsWith("cases:")) assert.deepEqual(ids.toSorted(), stage.slice(6).split(",").sort());
+      if (stage === dedicatedStage) assert.deepEqual(ids.filter((id) => inventory.get(id) === "topics"), dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
       if (stage === selections[shardCount === 6 ? 2 : 3]) {
@@ -2078,18 +2051,35 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
           assert.ok(ids.includes(`repository/${name}`), `organizational case ${name} must execute in the remaining Topic shard`);
         }
       }
-      actual.push(...ids);
     }
-    counts.push(count);
+    shards.push(shard);
   }
+  const actual = shards.flat();
   assert.equal(new Set(actual).size, actual.length);
-  assert.deepEqual(actual.sort(), inventory.sort());
+  assert.deepEqual(actual.sort(), [...inventory.keys()].sort());
+  const work = shards.map((ids) => new Set(ids.map((id) => inventory.get(id))));
+  assert.ok(work.slice(shardCount === 6 ? 3 : 4).every((group) => !group.has("community")));
   if (shardCount === 6) {
-    assert.equal(counts[0], 11);
-    assert.equal(counts[1], 2);
+    assert.equal(shards[0].length, 11);
+    assert.equal(shards[1].length, 2);
   } else {
-    assert.ok(counts[0] > 7);
-    assert.ok(counts[1] > 9 + discoveryStageIDs.length);
+    assert.ok(shards[0].includes("repository/TestOntologyMaintenanceCoalescingPages"));
+    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceCohort"));
+    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceMatchingCohort"));
+    for (const [id, capability] of inventory) {
+      if (["access", "privacy"].includes(capability)) assert.ok(shards[1].includes(id), id);
+    }
+    assert.ok(work[2].size > 1, "use the remaining time alongside dedicated Topic cases");
+    assert.ok(!work[0].has("migration") || !work[0].has("operations"), "coalescing cannot fit both groups");
+    assert.ok(!work[1].has("migration"), "discovery and access/privacy leave insufficient time for migration");
+    assert.ok(!work[2].has("migration") && !work[2].has("evaluation"),
+      "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
+    for (const group of work) {
+      assert.ok(!["postgres", "migration", "session-ingest"].every((name) => group.has(name)),
+        "postgres, migration and session ingestion shared the shard that timed out twice in run 49317286547");
+      assert.ok(!["server", "recall", "session-ingest"].every((name) => group.has(name)),
+        "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
+    }
   }
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
   await assert.rejects(run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1" 4`, "bad-shards", root]), /three, six, or seven shards/);
