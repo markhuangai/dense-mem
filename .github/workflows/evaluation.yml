@@ -15,6 +15,12 @@ on:
       mode:
         required: true
         type: string
+      campaign_stage:
+        type: string
+        default: ''
+      campaign_pins:
+        type: string
+        default: ''
       evaluation_phase:
         type: string
         default: answers
@@ -40,6 +46,8 @@ on:
         type: string
         default: ''
     outputs:
+      completed_stage:
+        value: ${{ jobs.aggregate.outputs.completed_stage }}
       complete_report:
         value: ${{ jobs.aggregate.outputs.complete_report }}
       comparison_artifact_id:
@@ -71,6 +79,10 @@ env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: ${{ inputs.evaluation_phase }}
   EVAL_PR_NUMBER: ${{ inputs.pr_number }}
+  EVAL_CAMPAIGN_STAGE: ${{ inputs.campaign_stage }}
+  EVAL_CAMPAIGN_PINS: ${{ inputs.campaign_pins }}
+  EVAL_SEED_VERSION: ${{ inputs.seed_version }}
+  EVAL_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
 
 jobs:
   registry:
@@ -80,7 +92,7 @@ jobs:
       matrix: ${{ steps.registry.outputs.matrix }}
       max_parallel: ${{ steps.registry.outputs.max_parallel }}
       answer_workers: ${{ steps.registry.outputs.answer_workers }}
-      seed_images: ${{ steps.seeds.outputs.images }}
+      seed_images: ${{ inputs.campaign_pins || steps.seeds.outputs.images }}
     steps:
       - &checkout-source
         uses: actions/checkout@v7
@@ -101,17 +113,16 @@ jobs:
           EVAL_IMAGE: ${{ inputs.image }}
         run: node tests/eval/scripts/workflow.mjs matrix
       - uses: docker/login-action@v4
-        if: inputs.mode == 'live'
+        if: inputs.mode == 'live' && inputs.campaign_stage == ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Pin selected public seeds before model work
         id: seeds
-        if: inputs.mode == 'live'
+        if: inputs.mode == 'live' && inputs.campaign_stage == ''
         env:
           EVAL_MODE: live
-          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -241,9 +252,13 @@ jobs:
           password: ${{ github.token }}
       - name: Verify seed exports, protected failures and owned cleanup
         if: inputs.mode == 'fixtures'
+        env: &isolated-fixture
+          EVAL_CAMPAIGN_STAGE: ''
+          EVAL_CAMPAIGN_PINS: ''
         run: node --test tests/eval/scripts/workflow_docker.test.mjs tests/eval/scripts/seed_docker.test.mjs
       - name: Prove score recovery after worker interruption
         if: inputs.mode == 'fixtures'
+        env: *isolated-fixture
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
       - name: Score frozen ontology-off seed
         run: exec node tests/eval/scripts/workflow.mjs run
@@ -260,7 +275,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-${{ matrix.dataset }}-off
+          name: ${{ inputs.campaign_stage && format('evaluation-{0}-dataset-{1}-off', inputs.campaign_stage, matrix.dataset) || format('evaluation-{0}-off', matrix.dataset) }}
           path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off/public/**/*.json
           retention-days: 2
           if-no-files-found: warn
@@ -272,6 +287,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
+      completed_stage: ${{ steps.aggregate.outputs.completed_stage }}
       complete_report: ${{ steps.aggregate.outputs.complete_report }}
       comparison_artifact_id: ${{ steps.comparison.outputs.artifact-id }}
     steps:
@@ -282,7 +298,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: evaluation-*
+          pattern: ${{ inputs.campaign_stage && format('evaluation-{0}-dataset-*-off', inputs.campaign_stage) || 'evaluation-*' }}
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate
@@ -292,13 +308,14 @@ jobs:
           EVAL_IMAGE: ${{ inputs.image }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
+          EVAL_DATASET_RESULT: ${{ needs.datasets.result }}
         run: node tests/eval/scripts/workflow.mjs aggregate
       - name: Retain scores including missing datasets
         id: comparison
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-comparison
+          name: ${{ inputs.campaign_stage && format('evaluation-{0}-comparison', inputs.campaign_stage) || 'evaluation-comparison' }}
           path: ${{ runner.temp }}/evaluation-reports/aggregate/comparison.json
           retention-days: 2
           if-no-files-found: error

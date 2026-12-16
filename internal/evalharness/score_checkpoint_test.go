@@ -172,3 +172,33 @@ func TestScoreCheckpointLegacyReaderFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, bytesHash(raw), bytesHash(encoded))
 }
+
+func TestScoreCheckpointCampaignRejectsCrossStageRecovery(t *testing.T) {
+	m := Manifest{RunID: "42-hotpotqa-off", WorkflowRunID: "42", Dataset: "hotpotqa", PR: "7", Condition: "off", CampaignStage: "previous_prompt",
+		Phase: "previous_prompt", AnswerWorkers: 6, CampaignPins: strings.Repeat("c", 64), ModelDeadline: time.Now(), OutputDir: filepath.Join(t.TempDir(), "public")}
+	require.NoError(t, os.Mkdir(m.OutputDir, 0700))
+	r := NewReport(m, 1, 1)
+	r.Identity.CanonicalHash = strings.Repeat("a", 64)
+	r.ImportedRows = 1
+	checkpoint, err := newScoreCheckpoint(m.OutputDir, r)
+	require.NoError(t, err)
+	questions := []Question{{ID: "hotpotqa:0"}}
+	require.NoError(t, checkpoint.save(0, CaseScore{QuestionID: questions[0].ID, Condition: "off", Policy: "single", Completed: true,
+		ReaderVersion: readerVersion, ReaderDigest: strings.Repeat("b", 64), InitialDigest: strings.Repeat("c", 64)}))
+	other := m
+	other.Phase, other.CampaignStage = "answers", "answers"
+	changedPins := m
+	changedPins.CampaignPins = strings.Repeat("b", 64)
+	for _, wrong := range []Manifest{other, changedPins} {
+		_, _, err = RecoverScores(wrong, 1, questions)
+		require.ErrorContains(t, err, "different identity")
+	}
+	partial, recovered, err := RecoverScores(m, 1, questions)
+	require.NoError(t, err)
+	require.True(t, recovered)
+	require.False(t, partial.Complete)
+	require.Equal(t, 1, partial.CompletedAnswers)
+	require.Equal(t, r.Identity, partial.Identity)
+	_, _, err = RecoverScores(other, 1, questions)
+	require.ErrorContains(t, err, "different identity")
+}

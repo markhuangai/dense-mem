@@ -177,10 +177,35 @@ local dispatch after rollout. Only future qualifying releases trigger refresh.
 
 ## Run an evaluation
 
-For a PR comparison, require clean reviews, passing CI and full production-image E2E for the same head.
-Run fixtures first. On the validated own-PR branch use `production-image-e2e.yml` in live mode with
-`evaluation_phase` set to `retrieval`, then `previous_prompt`, then `answers`. Keep the seed version,
-three packs, model settings and six workers fixed. Each dispatch must be a fresh Actions run.
+For a complete pre-merge comparison, use **Actions → Production image E2E** once
+on the current branch of your open, non-draft PR to `main` in this repository.
+Both the initiating and triggering actors must be repository admins. First check
+that reviews, Repository CI, CodeQL, CodeQL analysis and full production-image
+E2E passed on the same head. Use `evaluation=none` for that validation.
+
+Enter the real `pr_number`, `evaluation=live`, `end_campaign=true`,
+`evaluation_phase=answers`, `answer_workers=6` and one verified dated
+`seed_version` shared by all five datasets. Leave all five boxes checked.
+The workflow verifies the published preview digest and its source, PR, base
+and publisher labels, then pins all five seeds once. It uses
+`dense-mem-testing`, 500,000 context tokens and `text-embedding-3-small`
+at 1,536 dimensions. Up to three dataset jobs run in parallel per stage.
+
+| Stage | Packs | Required observations |
+| --- | --- | ---: |
+| `fixtures` | Synthetic HotpotQA with a local provider and seed | 14 answers |
+| `retrieval` | HotpotQA, MuSiQue, 2WikiMultiHopQA | 84,000 searches |
+| `previous_prompt` | Same three | 6,000 answers |
+| `answers` | Same three plus NQ Rear and PopQA | 10,000 answers |
+
+Each stage requires a successful comparison and verified capture and cleanup
+before the next can start. Read `evaluation-<stage>-dataset-<id>-off`,
+`evaluation-<stage>-comparison` and the final `evaluation-end-campaign`
+receipt within two days. A missing final receipt means the campaign is
+incomplete. No campaign comment, baseline write or post-merge run is automatic.
+A new head needs fresh validation and authorization for another paid run.
+Actions reruns are rejected. Leave `end_campaign` off for an ordinary
+single phase or E2E run.
 
 Retrieval measures initial Recall only. B is the strict serial control, L adds lexical recovery,
 overlap schedules L concurrently, and default runs without a profile. E uses selective expansion
@@ -190,10 +215,33 @@ The private replay file comes from the first B pass and is removed on exit. Only
 latency and provider usage comparisons. Check each pass for missing searches, degradation, replay
 order differences, capture failure and owned cleanup before interpreting gains.
 
-The two answer phases share retrieval settings. Compare per-question initial digests across runs
-before attributing changes to prompt wording. Report both policies and retain failed and missing
-answers in the denominator. If a digest, seed or image differs, withhold the matched comparison.
-Use protected CI logs to diagnose the first failed stage. Never publish captures or vectors.
+For each shared question and policy, compare the initial packet and the actual
+first user message hashes. Only the system instruction changes. Count failed,
+missing, blank and unmatched answers separately. Withhold full paired claims
+on incomplete matches. Literal quote validity alone cannot establish support.
+This integrated host has no pre-change arm. Report latency and usage from live
+passes only. Fixed repeats check parity and add no independent samples.
+
+Use the protected job logs to investigate unavailable evidence. Collect them
+privately with `gh run view "$run" --job "$job" --log`. Match run, attempt,
+stage, dataset, pass and question ordinal. Reassemble workflow events by
+digest and contiguous chunk index (12,000 characters, 256 KiB limit).
+Check the runner packet hashes and complete sequence separately (2,048-byte
+chunks, 16 MiB limit). Keep missing or unsafe details unavailable. Never
+publish captures, references, vectors or answer text.
+
+On fixed drift, inspect `retrieval_replay_comparison` and the first divergence.
+Separate membership, order, score and text differences, including overlap
+against L. Report the last matching boundary and first difference, retain
+the failure and withhold ranking conclusions. Compare B/E and L/LE as whole
+profiles separately from isolated promotion fixtures. Reconcile stage gains
+and losses. For both default repeats inspect `partition_coverage` for source
+and item identity, byte and token ceilings, displaced ranks and support.
+Only HotpotQA and 2Wiki have annotated sentence checks. The weight screen
+records one calibration choice before opening confirmation and keeps
+official scores separate. See [#1063](https://github.com/markhuangai/dense-mem/issues/1063)
+for the frozen rule and the private inspection of the first 20 ordinal
+non-exact cases per available bucket and pack.
 
 Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
 Dense-Mem image tag such as `test-777` (resolved to
@@ -400,12 +448,14 @@ incomplete. A runner loss or failed upload can leave a dataset unavailable.
 The Actions summary shows per-policy counts, scores and available usage and
 timings. Read `evaluation-<dataset>-off` for each dataset’s scores and cleanup
 receipt, and `evaluation-comparison` for the aggregate. Both artifacts expire
-after two days. The aggregate reads only artifacts from its own run. When a
+after two days. The aggregate reads only artifacts from its own run. When an ordinary
 live PR run finishes both policies for all five datasets and passes verification,
 capture and cleanup, the workflow posts the full table in one PR comment.
 
 Replace [baseline.json](baseline.json) only after a newer verified complete
-campaign with `full_public_campaign=true`. Preserve historical evidence.
+campaign with `full_public_campaign=true`. For the four-stage route, first verify
+the final receipt and obtain separate approval for the baseline update.
+Preserve historical evidence.
 
 ## Delivery and acceptance
 

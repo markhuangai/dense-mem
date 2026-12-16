@@ -178,6 +178,9 @@ func TestWeightReplayFixedControls(t *testing.T) {
 	execute := func(pass, variant string) error {
 		run := "1-hotpotqa-off-" + pass
 		m := h.Manifest{Pass: pass, Dataset: "hotpotqa", Phase: "retrieval", Mode: "live", RunID: run, OutputDir: filepath.Join(root, "dense-mem-eval-"+run, "public")}
+		if variant == "campaign" {
+			m.CampaignStage, m.CampaignPins, m.PR = "retrieval", strings.Repeat("a", 64), "7"
+		}
 		require.NoError(t, os.MkdirAll(m.OutputDir, 0700))
 		other := q
 		other.ID = "hotpotqa:1"
@@ -252,7 +255,11 @@ func TestWeightReplayFixedControls(t *testing.T) {
 		duplicate := report.Searches[0]
 		duplicate.ID = other.ID
 		report.Searches = append(report.Searches, duplicate)
-		for file, v := range map[string]any{"scores.json": report, "cleanup.json": map[string]any{"run_id": run, "complete": true}} {
+		cleanup := map[string]any{"run_id": run, "complete": true}
+		if variant == "campaign" {
+			cleanup["identity"] = report.Identity
+		}
+		for file, v := range map[string]any{"scores.json": report, "cleanup.json": cleanup} {
 			data, err := json.Marshal(v)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(m.OutputDir, file), data, 0600))
@@ -302,6 +309,22 @@ func TestWeightReplayFixedControls(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, data, 0600))
 		}
 	}
+
+	root = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dense-mem-eval-1-hotpotqa-off-b-live-1"), 0700))
+	for _, name := range []string{"b", "l", "default"} {
+		require.NoError(t, execute(name+"-fixed-1", "campaign"))
+	}
+	dir := filepath.Join(root, "dense-mem-eval-1-hotpotqa-off-b-fixed-1", "public")
+	var report h.Report
+	data, err := os.ReadFile(filepath.Join(dir, "scores.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &report))
+	report.Identity.CampaignStage = "previous_prompt"
+	swapped, err := json.Marshal(map[string]any{"run_id": report.Identity.RunID, "complete": true, "identity": report.Identity})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cleanup.json"), swapped, 0600))
+	require.ErrorContains(t, execute("default-fixed-1", "campaign"), "invalid_control_cleanup")
 }
 
 func TestWeightReplayCancellation(t *testing.T) {

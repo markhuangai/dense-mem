@@ -1,9 +1,11 @@
 package evalharness
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +30,11 @@ func ReadManifest(path string) (Manifest, error) {
 	var manifest Manifest
 	if err := readJSON(path, &manifest); err != nil {
 		return manifest, err
+	}
+	if manifest.CampaignStage != "" || os.Getenv("EVAL_CAMPAIGN_STAGE") != "" || manifest.CampaignPins != "" || os.Getenv("EVAL_CAMPAIGN_PINS") != "" {
+		if err := manifest.validateCampaign(); err != nil {
+			return manifest, err
+		}
 	}
 	if manifest.SeedBuildID == "" {
 		if err := RequireRunner(); err != nil {
@@ -123,6 +130,67 @@ func ReadManifest(path string) (Manifest, error) {
 		return manifest, errors.New("model deadline is missing or exceeds the campaign limit")
 	}
 	return manifest, nil
+}
+
+func (m Manifest) validateCampaign() error {
+	const repository = "markhuangai/dense-mem"
+	ref := os.Getenv("GITHUB_REF")
+	env := os.Getenv
+	preview := previewPattern.FindStringSubmatch(m.Image)
+	pins := env("EVAL_CAMPAIGN_PINS")
+	if m.CampaignStage == "" || m.CampaignStage != env("EVAL_CAMPAIGN_STAGE") ||
+		m.SeedBuildID != "" || m.IntakeProof || m.SkipAISecurityReview || m.ResumeScope != nil ||
+		env("GITHUB_EVENT_NAME") != "workflow_dispatch" || env("GITHUB_REPOSITORY") != repository ||
+		env("EVAL_SOURCE_REPOSITORY") != repository || !strings.HasPrefix(ref, "refs/heads/") || ref == "refs/heads/" || ref == "refs/heads/main" ||
+		env("GITHUB_WORKFLOW_REF") != repository+"/.github/workflows/production-image-e2e.yml@"+ref ||
+		m.SourceRevision != env("GITHUB_WORKFLOW_SHA") || m.SourceRevision != env("GITHUB_SHA") ||
+		m.SourceRevision != env("EVAL_SOURCE_REVISION") || !prPattern.MatchString(m.WorkflowRunID) ||
+		!prPattern.MatchString(m.PR) || m.PR != env("EVAL_PR_NUMBER") || preview == nil || preview[1] != m.PR ||
+		m.Image != env("EVAL_IMAGE") || m.Dataset != env("EVAL_DATASET") || m.Mode != env("EVAL_MODE") ||
+		env("EVAL_ANSWER_WORKERS") != "6" || (m.Operation == "run" && m.AnswerWorkers != 6) ||
+		strconv.FormatInt(m.ModelDeadline.Unix(), 10) != env("EVAL_MODEL_DEADLINE_EPOCH") ||
+		!digestPattern.MatchString(m.RegistryHash) || pins == "" || m.CampaignPins != bytesHash([]byte(pins)) {
+		return errors.New("invalid campaign caller, settings or identity")
+	}
+	var frozen map[string]struct {
+		Image     string `json:"image"`
+		Registry  string `json:"registry_sha256"`
+		Dataset   string `json:"dataset"`
+		Version   string `json:"version"`
+		Canonical string `json:"canonical_sha256"`
+	}
+	if json.Unmarshal([]byte(pins), &frozen) != nil || len(frozen) != 5 {
+		return errors.New("invalid campaign seed set")
+	}
+	images := map[string]bool{}
+	for _, dataset := range []string{"hotpotqa", "musique", "2wikimultihopqa", "nq_rear", "popqa"} {
+		pin := frozen[dataset]
+		if pin.Dataset != dataset || !seedImagePattern.MatchString(pin.Image) || images[pin.Image] ||
+			!digestPattern.MatchString(pin.Canonical) || !digestPattern.MatchString(pin.Registry) ||
+			pin.Registry != frozen["hotpotqa"].Registry || pin.Version == "" || pin.Version == "latest" || pin.Version != env("EVAL_SEED_VERSION") {
+			return errors.New("invalid frozen campaign dataset")
+		}
+		images[pin.Image] = true
+	}
+	if m.CampaignStage == "fixtures" {
+		if m.Mode == "fixtures" && m.Dataset == "hotpotqa" && m.Model == "fixture" && m.ContextWindowTokens == 300000 &&
+			env("EVAL_PHASE") == "answers" && m.Pass == "" && env("EVAL_RETRIEVAL_PASS") == "" && env("EVAL_SEED_IMAGE") == "" &&
+			((m.Operation == "prepare" && m.Phase == "" && m.SeedImage == "") ||
+				(m.Operation == "run" && m.Phase == "answers" && localImagePattern.MatchString(m.SeedImage))) {
+			return nil
+		}
+		return errors.New("invalid campaign fixture")
+	}
+	if m.Mode != "live" || m.Operation != "run" || m.Model != "dense-mem-testing" || m.ContextWindowTokens != 500000 ||
+		m.Phase != m.CampaignStage || m.Phase != env("EVAL_PHASE") ||
+		(m.Phase != "answers" && m.Phase != "retrieval" && m.Phase != "previous_prompt") ||
+		(m.Dataset != "hotpotqa" && m.Dataset != "musique" && m.Dataset != "2wikimultihopqa" &&
+			(m.Phase != "answers" || (m.Dataset != "nq_rear" && m.Dataset != "popqa"))) ||
+		m.SeedImage != env("EVAL_SEED_IMAGE") || frozen[m.Dataset].Image != m.SeedImage || frozen[m.Dataset].Registry != m.RegistryHash ||
+		m.Pass != env("EVAL_RETRIEVAL_PASS") {
+		return errors.New("invalid campaign phase, pass or frozen seed")
+	}
+	return nil
 }
 
 func (m Manifest) effectiveAnswerWorkers() int {

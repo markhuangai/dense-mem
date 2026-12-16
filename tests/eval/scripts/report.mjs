@@ -28,7 +28,7 @@ function reportedTokens(axis) {
   return measured === calls ? tokens : `${tokens} (${number(measured)} of ${number(calls)} calls)`;
 }
 
-export function evaluationSummary(report, { heading, source, image, workers }) {
+export function evaluationSummary(report, { heading, source, image, workers, artifact = "evaluation-comparison" }) {
   const models = new Set(report.datasets.map((row) => row.identity?.model).filter(Boolean));
   const model = models.size === 1 ? label(models.values().next().value) : models.size > 1 ? "Mixed settings" : unavailable;
   const lines = [
@@ -38,7 +38,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Image: \`${label(image)}\``,
     `- Model: \`${model}\``,
     `- Answer workers per dataset: ${number(workers)}`,
-    "- Numeric report: `evaluation-comparison`",
+    `- Numeric report: \`${label(artifact)}\``,
     "",
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

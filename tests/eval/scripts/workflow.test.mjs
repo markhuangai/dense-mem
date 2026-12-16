@@ -1,3 +1,4 @@
+import "./campaign.test.mjs";
 import { evaluationSummary } from "./report.mjs";
 import { readPreviewWorkflow } from "../../uat/workflow_helpers.mjs";
 import assert from "node:assert/strict";

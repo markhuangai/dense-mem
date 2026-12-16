@@ -99,7 +99,7 @@ function assertWorkflowOrchestration(workflow) {
   assert.equal(scenarios.strategy["max-parallel"], 8);
   assert.equal(scenarios.strategy.matrix, "${{ fromJSON(needs.authorize.outputs.scenario_matrix) }}");
   assert.equal(scenarios.with.source_revision, "${{ needs.authorize.outputs.source_revision }}");
-  assert.deepEqual(new Set(report.needs), new Set(["authorize", "prechecks", "database-prechecks", "scenarios", "ci-trial", "evaluation"]));
+  assert.deepEqual(new Set(report.needs), new Set(["authorize", "prechecks", "database-prechecks", "scenarios", "ci-trial", "evaluation", "campaign_summary"]));
   assert.equal(runStep(report, "SCENARIO_RESULT").env.SCENARIO_RESULT, "${{ needs.scenarios.result }}");
   assert.equal(report.if, "always()");
 }

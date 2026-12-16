@@ -56,6 +56,10 @@ on:
         type: choice
         default: none
         options: [none, fixtures, live]
+      end_campaign:
+        description: Run fixtures, retrieval and both readers once on the validated PR image
+        type: boolean
+        default: false
       evaluation_phase:
         description: PR-only comparison on the validated image
         type: choice
@@ -105,6 +109,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      preview: ${{ steps.resolve.outputs.preview }}
       source_repository: ${{ steps.resolve.outputs.source_repository }}
       source_revision: ${{ steps.resolve.outputs.source_revision }}
       scenario_matrix: ${{ steps.matrix.outputs.scenario_matrix }}
@@ -135,11 +140,18 @@ jobs:
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           INPUT_EVALUATION: ${{ inputs.evaluation }}
           INPUT_PHASE: ${{ inputs.evaluation_phase }}
+          INPUT_END_CAMPAIGN: ${{ inputs.end_campaign }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
             const { loggedGate } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
-            await loggedGate({ context, core, name: 'production_authorization', fields: { source: context.payload?.workflow_run?.head_sha }, operation: async eventLog => {
+            const campaign = process.env.INPUT_END_CAMPAIGN === 'true';
+            const fields = campaign ? { authorization_policy: 'manual_validated_pr_campaign', caller: process.env.GITHUB_WORKFLOW_REF,
+              source: context.sha, level: 'INFO' } : { source: context.payload?.workflow_run?.head_sha };
+            await loggedGate({ context, core, name: 'production_authorization', fields, operation: async eventLog => {
+              if (campaign && (context.eventName !== 'workflow_dispatch' || process.env.INPUT_EVALUATION !== 'live')) {
+                throw new Error("Campaign requires a live PR dispatch");
+              }
               const policy = require("./.ci-policy/.github/scripts/image-release-policy.cjs");
               const owner = context.repo.owner;
               const repo = context.repo.repo;
@@ -163,6 +175,7 @@ jobs:
                 const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner, repo, username: context.actor,
                 });
+                if (campaign) fields.actor_permission = permission.permission;
                 if (permission.permission !== "admin") throw new Error("manual E2E trials require a repository admin");
                 const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
                 if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
@@ -178,6 +191,7 @@ jobs:
                 if (evaluation !== "none") {
                   if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
                   const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
+                  if (campaign) fields.triggering_permission = triggeringPermission.permission;
                   if (triggeringPermission.permission !== "admin") throw new Error("evaluation requires initiating and triggering admins");
                 }
                 core.setOutput("migration_base_ref", pull.base.sha);
@@ -220,6 +234,14 @@ jobs:
                   }
                 }
                 const imageReceipt = policy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository: fullName });
+                if (campaign) {
+                  const { authorizeCampaign } = await import(process.env.GITHUB_WORKSPACE + '/.ci-policy/.github/scripts/evaluation-policy.mjs');
+                  authorizeCampaign({ env: process.env, context, pull, statuses, receipt: imageReceipt, publisher: workflowRun,
+                    triggeringPermission: fields.triggering_permission });
+                  core.setOutput("preview", JSON.stringify(imageReceipt));
+                  eventLog("evaluation_campaign_authorized", { ...fields, pr_number: number, image: imageReceipt.image,
+                    publisher: workflowRun.id, publisher_attempt: imageReceipt.run_attempt, workers: 6 });
+                }
                 image = imageReceipt.image;
                 sourceRepository = pull.head.repo.full_name;
                 sourceRevision = pull.head.sha;
@@ -238,7 +260,14 @@ jobs:
               core.setOutput("image", image);
               core.setOutput("source_repository", sourceRepository);
               core.setOutput("source_revision", sourceRevision);
-            } });
+            } }).catch(error => {
+              if (campaign) {
+                const { workflowEvents } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
+                workflowEvents({ context, core })("evaluation_campaign_rejected", { ...fields, level: "ERROR", outcome: "failure",
+                  reason: "authorization_failed", next_action: "verify caller, admins, current PR validation and inputs" });
+              }
+              throw error;
+            });
       - name: Checkout exact tested scenario registry
         uses: actions/checkout@v7
         with:
@@ -386,7 +415,7 @@ jobs:
   evaluation:
     name: Public RAG evaluation
     needs: authorize
-    if: github.event_name == 'workflow_dispatch' && inputs.evaluation != '' && inputs.evaluation != 'none'
+    if: github.event_name == 'workflow_dispatch' && !inputs.end_campaign && inputs.evaluation != '' && inputs.evaluation != 'none'
     uses: ./.github/workflows/evaluation.yml
     with:
       image: ${{ needs.authorize.outputs.image }}
@@ -414,9 +443,167 @@ jobs:
       eval-team-api-key: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
       eval-database-password: ${{ secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD }}
 
+  campaign_pins:
+    name: Verify PR image and freeze five public seeds
+    needs: authorize
+    if: github.event_name == 'workflow_dispatch' && inputs.end_campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      pins: ${{ steps.seeds.outputs.images }}
+    env:
+      EVAL_IMAGE: ${{ needs.authorize.outputs.image }}
+      EVAL_PR_NUMBER: ${{ inputs.pr_number }}
+      EVAL_SOURCE_REVISION: ${{ needs.authorize.outputs.source_revision }}
+      EVAL_SEED_VERSION: ${{ inputs.seed_version }}
+      EVAL_CAMPAIGN_PREVIEW: ${{ needs.authorize.outputs.preview }}
+      EVAL_MODE: live
+    steps:
+      - &campaign-checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.authorize.outputs.source_revision }}
+          persist-credentials: false
+      - *setup-node
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: seeds
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tests/eval/scripts/workflow.mjs pin-seeds
+
+  fixtures:
+    name: Campaign fixtures
+    needs: [authorize, campaign_pins]
+    if: inputs.end_campaign && needs.campaign_pins.outputs.pins != ''
+    uses: ./.github/workflows/evaluation.yml
+    with:
+      campaign_stage: fixtures
+      campaign_pins: ${{ needs.campaign_pins.outputs.pins }}
+      image: ${{ needs.authorize.outputs.image }}
+      source_repository: ${{ needs.authorize.outputs.source_repository }}
+      source_revision: ${{ needs.authorize.outputs.source_revision }}
+      mode: fixtures
+      evaluation_phase: answers
+      pr_number: ${{ format('{0}', inputs.pr_number) }}
+      seed_version: ${{ inputs.seed_version }}
+      answer_workers: '6'
+
+  retrieval:
+    name: Campaign retrieval
+    needs: [authorize, campaign_pins, fixtures]
+    if: inputs.end_campaign && needs.campaign_pins.outputs.pins != '' && needs.fixtures.outputs.completed_stage == 'fixtures' && needs.fixtures.outputs.comparison_artifact_id != ''
+    uses: ./.github/workflows/evaluation.yml
+    with:
+      campaign_stage: retrieval
+      campaign_pins: ${{ needs.campaign_pins.outputs.pins }}
+      image: ${{ needs.authorize.outputs.image }}
+      source_repository: ${{ needs.authorize.outputs.source_repository }}
+      source_revision: ${{ needs.authorize.outputs.source_revision }}
+      mode: live
+      evaluation_phase: retrieval
+      pr_number: ${{ format('{0}', inputs.pr_number) }}
+      seed_version: ${{ inputs.seed_version }}
+      answer_workers: '6'
+      dataset_selection: '{"hotpotqa":true,"musique":true,"2wikimultihopqa":true}'
+      model: dense-mem-testing
+      context_window_tokens: '500000'
+    secrets:
+      eval-embedding-url: https://api.openai.com/v1
+      eval-embedding-api-key: ${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}
+      eval-team-api-key: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
+      eval-database-password: ${{ secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD }}
+
+  previous_prompt:
+    name: Campaign previous_prompt
+    needs: [authorize, campaign_pins, retrieval]
+    if: inputs.end_campaign && needs.campaign_pins.outputs.pins != '' && needs.retrieval.outputs.completed_stage == 'retrieval' && needs.retrieval.outputs.comparison_artifact_id != ''
+    uses: ./.github/workflows/evaluation.yml
+    with:
+      campaign_stage: previous_prompt
+      campaign_pins: ${{ needs.campaign_pins.outputs.pins }}
+      image: ${{ needs.authorize.outputs.image }}
+      source_repository: ${{ needs.authorize.outputs.source_repository }}
+      source_revision: ${{ needs.authorize.outputs.source_revision }}
+      mode: live
+      evaluation_phase: previous_prompt
+      pr_number: ${{ format('{0}', inputs.pr_number) }}
+      seed_version: ${{ inputs.seed_version }}
+      answer_workers: '6'
+      dataset_selection: '{"hotpotqa":true,"musique":true,"2wikimultihopqa":true}'
+      model: dense-mem-testing
+      context_window_tokens: '500000'
+    secrets: &reader-secrets
+      eval-verifier-url: ${{ vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL }}
+      eval-api-key: ${{ secrets.DENSE_MEM_EVAL_API_KEY }}
+      eval-embedding-url: https://api.openai.com/v1
+      eval-embedding-api-key: ${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}
+      eval-team-api-key: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
+      eval-database-password: ${{ secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD }}
+
+  answers:
+    name: Campaign answers
+    needs: [authorize, campaign_pins, previous_prompt]
+    if: inputs.end_campaign && needs.campaign_pins.outputs.pins != '' && needs.previous_prompt.outputs.completed_stage == 'previous_prompt' && needs.previous_prompt.outputs.comparison_artifact_id != ''
+    uses: ./.github/workflows/evaluation.yml
+    with:
+      campaign_stage: answers
+      campaign_pins: ${{ needs.campaign_pins.outputs.pins }}
+      image: ${{ needs.authorize.outputs.image }}
+      source_repository: ${{ needs.authorize.outputs.source_repository }}
+      source_revision: ${{ needs.authorize.outputs.source_revision }}
+      mode: live
+      evaluation_phase: answers
+      pr_number: ${{ format('{0}', inputs.pr_number) }}
+      seed_version: ${{ inputs.seed_version }}
+      answer_workers: '6'
+      model: dense-mem-testing
+      context_window_tokens: '500000'
+    secrets: *reader-secrets
+
+  campaign_summary:
+    name: Verify end campaign
+    needs: [authorize, campaign_pins, fixtures, retrieval, previous_prompt, answers]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.end_campaign && needs.authorize.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *campaign-checkout
+      - *setup-node
+      - name: Collect this run's numeric evidence
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: evaluation-*
+          path: ${{ runner.temp }}/evaluation-reports
+      - name: Verify campaign and preserve unavailable outcomes
+        uses: actions/github-script@v9
+        env:
+          EVAL_IMAGE: ${{ needs.authorize.outputs.image }}
+          EVAL_PR_NUMBER: ${{ inputs.pr_number }}
+          EVAL_SOURCE_REVISION: ${{ needs.authorize.outputs.source_revision }}
+          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
+          EVAL_CAMPAIGN_PINS: ${{ needs.campaign_pins.outputs.pins }}
+          EVAL_CAMPAIGN_JOBS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const { finishCampaign } = await import(process.env.GITHUB_WORKSPACE + '/tests/eval/scripts/campaign-report.mjs');
+            await finishCampaign(github, context, process.env);
+      - name: Retain combined numeric receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: evaluation-end-campaign
+          path: ${{ runner.temp }}/evaluation-end-campaign.json
+          if-no-files-found: error
+          retention-days: 2
+
   report:
     name: Aggregate production E2E results
-    needs: [authorize, prechecks, database-prechecks, scenarios, ci-trial, evaluation]
+    needs: [authorize, prechecks, database-prechecks, scenarios, ci-trial, evaluation, campaign_summary]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -426,6 +613,8 @@ jobs:
       - name: Publish workflow summary
         shell: bash
         env:
+          END_CAMPAIGN: ${{ inputs.end_campaign }}
+          CAMPAIGN_RESULT: ${{ needs.campaign_summary.result }}
           AUTH_RESULT: ${{ needs.authorize.result }}
           PRECHECK_RESULT: ${{ needs.prechecks.result }}
           DATABASE_PRECHECK_RESULT: ${{ needs.database-prechecks.result }}
@@ -447,7 +636,9 @@ jobs:
             echo "| Phase | Result |"
             echo "| --- | --- |"
             echo "| Authorization | ${AUTH_RESULT} |"
-            if [[ -n "${EVALUATION_MODE}" && "${EVALUATION_MODE}" != none ]]; then
+            if [[ "${END_CAMPAIGN:-}" == true ]]; then
+              echo "| End campaign | ${CAMPAIGN_RESULT} |"
+            elif [[ -n "${EVALUATION_MODE}" && "${EVALUATION_MODE}" != none ]]; then
               echo "| Public RAG evaluation | ${EVALUATION_RESULT} |"
             else
               echo "| Rootless controller precheck | ${PRECHECK_RESULT} |"
@@ -456,6 +647,10 @@ jobs:
               echo "| Candidate repository CI (manual trials) | ${CI_TRIAL_RESULT} |"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${END_CAMPAIGN:-}" == true ]]; then
+            [[ "${AUTH_RESULT}" == success && "${CAMPAIGN_RESULT}" == success ]]
+            exit
+          fi
           if [[ "${EVALUATION_MODE}" != "" && "${EVALUATION_MODE}" != none ]]; then
             [[ "${AUTH_RESULT}" == success && "${EVALUATION_RESULT}" == success ]]
             exit
@@ -495,7 +690,7 @@ jobs:
     name: Publish completed public evaluation to PR
     needs: [authorize, evaluation]
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.evaluation == 'live' &&
+      github.event_name == 'workflow_dispatch' && inputs.evaluation == 'live' && !inputs.end_campaign &&
       (inputs.evaluation_phase == 'answers' || inputs.evaluation_phase == '') &&
       inputs.run_hotpotqa && inputs.run_musique && inputs.run_2wikimultihopqa && inputs.run_nq_rear && inputs.run_popqa &&
       needs.authorize.result == 'success' && needs.evaluation.result == 'success'

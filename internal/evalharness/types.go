@@ -52,6 +52,8 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
+	CampaignStage        string             `json:"campaign_stage,omitempty"`
+	CampaignPins         string             `json:"campaign_pins_sha256,omitempty"`
 	Phase                string             `json:"evaluation_phase,omitempty"`
 	Pass                 string             `json:"retrieval_pass,omitempty"`
 	PR                   string             `json:"pr_number,omitempty"`
