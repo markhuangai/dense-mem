@@ -1873,8 +1873,8 @@ function assertHostedScenarioWorkflows(production, reusable) {
     assert.equal(String(docker.with["set-host"]), "true");
   }
   assert.ok(Object.hasOwn(production.on, "workflow_dispatch"));
-  assert.match(authorize, /parseSuccessfulPolicyStatus/);
-  assert.match(authorize, /Publish trusted preview/);
+  assert.match(authorize, /await authorizeDispatch\(/);
+  assert.match(authorize, /image = request\.image;/);
   runStep(workflowJob(production, "database-prechecks"), "scripts/e2e-host-controller.sh precheck");
   for (const [id, job] of Object.entries(production.jobs)) {
     assert.ok(!["shared-start", "shared-stop", "exclusive-cleanup"].includes(id));
