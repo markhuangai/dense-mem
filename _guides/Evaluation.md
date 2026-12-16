@@ -78,18 +78,41 @@ Flag every missing, extra or duplicate row before interpreting score changes.
 | `initial_sha256` | Recall delivered the same ordered canonical sources, Evidence IDs and context. |
 | `reader_input_version` and `reader_input_sha256` | The same projection produced the same first user message for that policy. |
 | `identity.prompt_sha256` | Both runs used the same system instruction. |
+| `identity.history_policy` | Both readers added memory calls to the conversation in the same way. |
+| `identity.text_followup_policy` | Both readers applied the same exclusions to text searches. |
 
-The [reader at application revision `6bf6b3d21f8f`](https://github.com/markhuangai/dense-mem/blob/6bf6b3d21f8f3a955291d3c7dd36d56478394fad/internal/evalharness/host.go)
+The [reader at application revision `167ecfe9d58d`](https://github.com/markhuangai/dense-mem/blob/167ecfe9d58d673dfbd6fadfc41e724ce960b817/internal/evalharness/host.go)
 uses `memory-calls-v1`. A slower Recall or a new request ID leaves the reader
 hash unchanged. Changing a conflict quote can change the reader hash even
 when the retrieval hash matches. Check every mismatch. A missing version or
 hash, including on legacy rows, leaves the comparison unverified.
 
+With `incremental-history-v1`, each user message carries the newest memory
+call. Earlier messages stay in order, so the reader can still cite the first
+passage after an empty search. The eight-call budget includes the initial
+Recall. At eight calls, the last request contains eight call entries. The
+cumulative reader repeated earlier calls for a total of 36 entries in that
+request. Check the source revision before treating an unversioned run as
+the cumulative control.
+
+With `unseen-text-v1`, a text follow-up after seeing passages B and A sends
+`"known_evidence_ids":["A","B"]`. The sorted IDs include text delivered by
+Trace. A reference to an equivalent Evidence ID alone does not count. The
+host omits the field when the list is empty and stops if it exceeds 200 IDs.
+An empty response is valid. Returning an excluded ID fails the call and
+stops the conversation. Earlier passages remain available for Trace and
+citations throughout a successful conversation.
+
+Exclusions also prevent concurrent lexical preparation and embedding.
+Local refinement still follows the retrieval profile. Compare the combined
+host when interpreting quality, token usage and timing. A matching first
+message alone cannot show which later calls changed.
+
 For a prompt-only control, allow just the declared change between the previous
 and current system instructions. Keep both row hashes and the reader version
 matched. For other host comparisons, require the same instruction hash too.
 Matching first messages leave later calls, answers and live accuracy open.
-The [comparison code](https://github.com/markhuangai/dense-mem/blob/6bf6b3d21f8f3a955291d3c7dd36d56478394fad/internal/evalharness/report.go)
+The [comparison code](https://github.com/markhuangai/dense-mem/blob/167ecfe9d58d673dfbd6fadfc41e724ce960b817/internal/evalharness/report.go)
 describes this source revision. Check release and deployment status separately.
 
 ## Validate And Smoke-Test
