@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "control-conflicts"
 area: "control-portal"
 order: 3
@@ -11,7 +10,7 @@ frames:
   - id: compare
     title: "Read the two sources"
     behavior: "Two authorized notes give different practice rooms. The operator opens their original quotes."
-    mechanics: "The case contains distinct evidence positions, exact passages, and the version used for changes."
+    mechanics: "From All teams, select the team and open Evidence conflicts. Check the exact passages, positions and case version before deciding."
     story:
       - ["first", "Source A", "$room", ""]
       - ["second", "Source B", "$replacement", ""]
