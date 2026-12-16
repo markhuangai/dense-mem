@@ -155,9 +155,46 @@ the 360-minute job limit. An interrupted job can recover committed numeric
 scores as an incomplete report. If an upload is missing, the aggregate shows
 that dataset as unavailable.
 
-A live PR run posts one combined comment once all five datasets finish both
+An ordinary live PR run posts one combined comment once all five datasets finish both
 policies and pass seed verification, protected capture, and cleanup. The
 comment includes the numeric table and links to the run and aggregate artifact.
+
+## One Pre-Merge Campaign
+
+The manual campaign in [#1063](https://github.com/markhuangai/dense-mem/issues/1063)
+runs on the validated PR branch. Check that the selected revision of
+[Production image E2E](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/production-image-e2e.yml)
+exposes `end_campaign` before use. Publishing this guide does not deploy the workflow.
+
+After clean reviews, passing CI and CodeQL, and full production-image E2E
+on the same head, an admin can run **Production image E2E** on their own
+open, non-draft PR branch. Enter the real `pr_number`, `end_campaign=true`,
+`evaluation=live`, `evaluation_phase=answers`, six answer workers and a
+verified dated seed suffix shared by all five packs. Keep every pack selected.
+Both actors must be admins.
+
+The workflow pins the tested preview and all five seeds. Each stage must
+pass verification, capture and cleanup before the next begins.
+
+| Stage | Scope | Expected |
+| --- | --- | ---: |
+| Hosted fixtures | Synthetic provider and seed | 14 answers |
+| Retrieval | 28 passes on HotpotQA, MuSiQue and 2WikiMultiHopQA | 84,000 searches |
+| Previous prompt | Both policies on those three packs | 6,000 answers |
+| Current prompt | Both policies on all five packs | 10,000 answers |
+
+Read `evaluation-<stage>-dataset-<id>-off` and `evaluation-<stage>-comparison`
+alongside the final `evaluation-end-campaign` receipt. Save numeric findings
+within two days. A missing receipt or failed stage leaves the campaign
+incomplete. Keep protected observations private. The campaign posts no
+automatic PR comment. Reruns are unsupported. A new head requires new
+validation and fresh authorization to spend provider credits.
+
+Compare prompts only on the same question, policy, initial packet and first
+user message. Report unmatched and unavailable pairs. Use live passes for
+latency and usage. Fixed repeats check reproducibility. They add no samples.
+See the [operator guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#run-an-evaluation)
+for failure diagnosis and the limits on inference.
 
 ## Change Gate And Artifacts
 
