@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
@@ -202,6 +202,39 @@ func TestAxisPerformanceUsesCapturedHostTimeAndObservedLatency(t *testing.T) {
 	}
 }
 
+func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
+	q, observation, items, mapping, canonical := scoringFixture()
+	repeated := q
+	q.ID, repeated.ID = "musique:0", "musique:1"
+	var recalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "recall_memory", r.Header.Get("Mcp-Name"))
+		recalls.Add(1)
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}}))
+	}))
+	defer server.Close()
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "synthetic", Capture: newRunnerCaptureFixture(io.Discard, "repeated")}
+	transport := scriptedAnswer(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		require.Equal(t, answerInstruction(Manifest{}), request.Messages[0].Content)
+		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers"}
+	scores, err := runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, recalls.Load())
+	var rows []string
+	for _, score := range scores {
+		require.True(t, score.Completed)
+		rows = append(rows, score.QuestionID+"/"+score.Policy)
+	}
+	require.ElementsMatch(t, []string{"musique:0/single", "musique:0/multi_turn", "musique:1/single", "musique:1/multi_turn"}, rows)
+}
+
 func TestAnswerNormalizationRules(t *testing.T) {
 	for _, tc := range []struct {
 		answer  string
@@ -370,74 +403,4 @@ func TestReaderInputRoster(t *testing.T) {
 	for _, kind := range []string{"missing", "extra", "duplicate", "unverifiable", "reader mismatch", "retrieval mismatch"} {
 		require.Contains(t, result, kind)
 	}
-}
-
-func TestEndCampaignReport(t *testing.T) {
-	q, o, corpus, mapping, canonical := scoringFixture()
-	for i := range o.Hosts {
-		o.Hosts[i].ReaderVersion = readerVersion
-		o.Hosts[i].ReaderDigest = bytesHash([]byte(o.Hosts[i].Policy))
-	}
-	rows, err := ScoreObservation(q, o, corpus, mapping, canonical)
-	require.NoError(t, err)
-	for stage, expected := range map[string]string{
-		"answers":         "6da96d5a3090757fb4763f081830579e1eff0a04ab58f4405522529d7dfddbe2",
-		"previous_prompt": "4c39746206934cc87577648fb8ab3323293ff127d949a09ef1f2b407583c7cee",
-		"fixtures":        "6da96d5a3090757fb4763f081830579e1eff0a04ab58f4405522529d7dfddbe2",
-	} {
-		t.Run(stage, func(t *testing.T) {
-			phase := stage
-			if stage == "fixtures" {
-				phase = "answers"
-			}
-			m := Manifest{CampaignStage: stage, Phase: phase, Condition: "off", PR: "7", AnswerWorkers: 6, CampaignPins: strings.Repeat("a", 64), ModelDeadline: time.Unix(1800000000, 0)}
-			fresh := func() Report {
-				r := NewReport(m, len(corpus), 1)
-				r.Scores = append([]CaseScore{}, rows...)
-				r.ImportedRows, r.ModelVerified, r.CaptureComplete = len(corpus), true, true
-				return r
-			}
-			r := fresh()
-			require.Equal(t, expected, r.Identity.PromptHash)
-			require.NoError(t, FinalizeReport(&r))
-			require.True(t, r.Complete)
-			for _, change := range []func(*Report){
-				func(r *Report) { r.Identity.PR = "" }, func(r *Report) { r.Identity.PromptHash = strings.Repeat("b", 64) },
-				func(r *Report) { r.Identity.ScoringPolicy = "v1" }, func(r *Report) { r.Identity.HistoryPolicy = "previous" },
-				func(r *Report) { r.Identity.TextFollowupPolicy = "" }, func(r *Report) { r.Identity.Phase = "other" },
-				func(r *Report) { r.Scores[0].ReaderDigest = "" }, func(r *Report) { r.Scores[0].InitialDigest = "" }} {
-				invalid := fresh()
-				change(&invalid)
-				require.Error(t, FinalizeReport(&invalid))
-				require.False(t, invalid.Complete)
-			}
-			for _, change := range []func(*Report){
-				func(r *Report) { r.Scores[1].Degraded = true }, func(r *Report) { r.CaptureFailure = &CaptureFailure{Reason: "interrupted"} },
-				func(r *Report) { r.ModelVerified = false }, func(r *Report) { r.Scores = r.Scores[:1] }} {
-				partial := fresh()
-				change(&partial)
-				require.NoError(t, FinalizeReport(&partial))
-				require.False(t, partial.Complete)
-			}
-		})
-	}
-}
-
-func TestEndCampaignProtectedCapture(t *testing.T) {
-	var output bytes.Buffer
-	capture := newRunnerCaptureFixture(&output, "42-hotpotqa-off")
-	payload := largeAnswerRequest()
-	require.NoError(t, capture.EmitContext(t.Context(), "reader_input_identity", map[string]string{
-		"campaign_stage": "answers", "input": payload, "authorization": runnerCaptureCanary,
-	}))
-	require.Contains(t, output.String(), `"level":"DEBUG"`)
-	require.Contains(t, output.String(), `"payload_chunk"`)
-	require.NotContains(t, output.String(), runnerCaptureCanary)
-	events := capturedEvents(t, output.Bytes())
-	require.Len(t, events, 1)
-	var got map[string]string
-	require.NoError(t, json.Unmarshal(events[0].Payload, &got))
-	require.Equal(t, payload, got["input"])
-	require.Equal(t, "answers", got["campaign_stage"])
-	require.Equal(t, 16<<20, captureLimit)
 }

@@ -62,7 +62,7 @@ export function nominate(calibration) {
   return ["default", ...choices].find(a => best - macro(calibration,a) <= 0.0025 + epsilon);
 }
 
-export function selectWeight(aggregate, recordNomination) {
+export function selectWeight(aggregate) {
   if (aggregate?.complete !== true || aggregate.evaluation_phase !== "retrieval" || !Array.isArray(aggregate.passes) ||
       aggregate.failures?.length !== 0 || aggregate.passes.some(p => p?.complete !== true)) return inconclusive;
   const receipts = [];
@@ -90,7 +90,6 @@ export function selectWeight(aggregate, recordNomination) {
   const calibration = receipts.map(c => summarize(c,"cal"));
   if (calibration.some(r => !r)) return inconclusive;
   const candidate = nominate(calibration);
-  recordNomination?.(candidate);
   const confirmation = receipts.map(c => summarize(c,"confirm"));
   if (confirmation.some(r => !r)) return { ...inconclusive, candidate };
   const report = { candidate, packs, calibration, confirmation };

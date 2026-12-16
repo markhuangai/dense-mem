@@ -6,11 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { campaignLog, verifyCampaignImage, requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, aggregateRetrieval, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
+import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { evaluationSummary } from "./report.mjs";
-import { campaignCleanup, campaignIdentity, campaignSeed, campaignSettings, checkPins } from "./campaign.mjs";
-import { aggregateCampaignStage } from "./campaign-report.mjs";
 
 const label = "io.dense-mem.eval.run";
 const secret = () => randomBytes(32).toString("base64url");
@@ -179,12 +177,6 @@ export async function setup(env, options = {}) {
   if (resumable && (!paths.seedBuildID || operation !== "prepare" || intakeProof || !seedImage)) throw new Error("Only local public seed preparation supports checkpoints");
   if (bootable && !seedImage) throw new Error("Evaluation requires a bootable PostgreSQL seed image");
   const checkpoint = resumable && fs.existsSync(paths.checkpointFile) ? read(paths.checkpointFile) : null;
-  const campaign = env.EVAL_CAMPAIGN_STAGE;
-  const pins = campaign && campaignSettings(env, operation);
-  if (campaign === "retrieval") {
-    // Retrieval never calls the answer provider. The runtime still requires a configured transport.
-    env = { ...env, DENSE_MEM_EVAL_API_KEY: secret(), DENSE_MEM_EVAL_VERIFIER_URL: "https://127.0.0.1:1/v1" };
-  }
   const configured = refreshing ? {
     model: fixture ? "fixture" : "dense-mem-testing", context: fixture ? 300_000 : 500_000,
     verifier: "https://127.0.0.1:1/v1", embedding: "https://127.0.0.1:1/v1",
@@ -218,17 +210,12 @@ export async function setup(env, options = {}) {
       if (pass) manifest.retrieval_pass = pass;
     }
   }
-  if (campaign) {
-    manifest.campaign_stage = campaign;
-    manifest.campaign_pins_sha256 = sha256(env.EVAL_CAMPAIGN_PINS);
-  }
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
   save(paths.manifestFile, manifest);
   const prefix = `densemem-eval-${paths.runID}`;
   const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
-  if (campaign) state.campaign = campaignIdentity(env, paths.runID, seedImage);
   const password = fixture || refreshing ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
   const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
@@ -250,9 +237,6 @@ export async function setup(env, options = {}) {
     const started = Date.now();
     try {
       seed = await verifySeedFiles(inputSeedDir, preparing ? "bootstrap" : paths.dataset, manifest.registry_sha256, expectedRows, { ...seedOptions, diagnostic });
-      if (campaign && !fixture && !isDeepStrictEqual(pins[paths.dataset], campaignSeed(seedImage, seed, env.EVAL_SEED_VERSION))) {
-        throw Object.assign(new Error("Campaign seed content differs from pins"), { code: "seed_campaign_drift" });
-      }
     } catch (error) {
       const reason = seedVerificationReason(error);
       process.stderr.write(`${JSON.stringify({ level: "ERROR", event: "eval_seed_restore_failed", ...diagnostic, reason, elapsed_ms: Date.now() - started })}\n`);
@@ -378,10 +362,7 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
   if (retainVolume && (!paths.seedBuildID || !fs.existsSync(paths.checkpointFile))) throw new Error("Retaining a volume requires its local seed checkpoint");
   if (!fs.existsSync(paths.stateFile)) { process.stdout.write("No evaluation runtime was allocated.\n"); return; }
   const state = read(paths.stateFile);
-  if (state.runID !== paths.runID || (env.EVAL_CAMPAIGN_STAGE &&
-      !isDeepStrictEqual(state.campaign, campaignIdentity(env, paths.runID, env.EVAL_MODE === "live" ? env.EVAL_SEED_IMAGE : state.campaign?.seed_image)))) {
-    throw new Error("Runtime cleanup receipt does not belong to this job");
-  }
+  if (state.runID !== paths.runID) throw new Error("Runtime cleanup receipt does not belong to this job");
   if (retainVolume) {
     const checkpoint = read(paths.checkpointFile);
     if (checkpoint.run_id !== paths.runID || checkpoint.volume !== state.volume || state.volume !== `densemem-eval-${paths.runID}-postgres`) throw new Error("Checkpoint volume ownership differs from this dataset job");
@@ -410,21 +391,12 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
     if (owned.some((name) => kind !== "volume" || !retainVolume || name !== state.volume)) throw new Error("Owned storage or network cleanup is incomplete");
   }
   for (const file of ["server.env", "postgres.env"]) { const target = path.join(paths.directory, file); if (fs.existsSync(target)) fs.unlinkSync(target); }
-  recordCleanup(env, paths, state);
+  if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
+    save(path.join(paths.directory, "public", "cleanup.json"), { run_id: paths.runID, complete: true });
+  }
+  delete state.environment; save(paths.stateFile, state);
   const storage = retainVolume ? "PostgreSQL checkpoint retained" : "borrowed images retained";
   process.stdout.write(`Evaluation runtime ${paths.runID} removed; ${storage}.\n`);
-}
-
-export function recordCleanup(env, paths, state) {
-  delete state.environment;
-  save(paths.stateFile, state);
-  const output = path.join(paths.directory, "public");
-  if (paths.condition && ((!env.EVAL_CAMPAIGN_STAGE && env.EVAL_RETRIEVAL_PASS) || fs.existsSync(path.join(output, "scores.json")))) {
-    const receipt = env.EVAL_CAMPAIGN_STAGE
-      ? campaignCleanup(env, state, read(path.join(output, "scores.json")))
-      : { run_id: paths.runID, complete: true };
-    save(path.join(output, "cleanup.json"), receipt);
-  }
 }
 
 export async function diagnostics(env, { scoring = false } = {}) {
@@ -453,25 +425,9 @@ export async function main(mode, env = process.env, signal) {
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
-  const phase = env.EVAL_PHASE || "answers";
-  if (env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
-    campaignSettings(env, mode);
-    if (mode === "aggregate") {
-      const comparison = aggregateCampaignStage(env);
-      const dir = path.join(env.RUNNER_TEMP, "evaluation-reports", "aggregate");
-      fs.mkdirSync(dir, { recursive: true });
-      save(path.join(dir, "comparison.json"), comparison);
-      campaignLog(env, "evaluation_phase_finished", { complete: comparison.complete, expected: comparison.expected,
-        completed: comparison.completed, failures: comparison.failures, capture: comparison.capture, cleanup: comparison.cleanup,
-        elapsed_ms: comparison.elapsed_ms, image: env.EVAL_IMAGE }, comparison.complete ? "INFO" : "ERROR");
-      if (!comparison.complete) throw new Error("Campaign stage incomplete");
-      fs.appendFileSync(env.GITHUB_OUTPUT, "completed_stage=" + env.EVAL_CAMPAIGN_STAGE + "\n");
-      return;
-    }
+  if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
+    throw new Error("The evaluation workflow only supports current answers");
   }
-  if (!["answers", "retrieval", "previous_prompt"].includes(phase) ||
-      (phase !== "answers" && (!live || !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER || "")))) throw new Error("Invalid PR evaluation phase");
-  if (phase === "retrieval" && ["run", "diagnostics", "recover", "cleanup"].includes(mode)) return retrievalCampaign(mode, env, signal);
   const registryPath = live ? "tests/eval/datasets.json" : "tests/eval/fixtures/datasets.json";
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   if (mode === "matrix") {
@@ -488,20 +444,6 @@ export async function main(mode, env = process.env, signal) {
     const registry = JSON.parse(bytes);
     const registryHash = sha256(bytes);
     const images = {};
-    const campaign = env.EVAL_CAMPAIGN_PREVIEW;
-    if (Object.hasOwn(env, "EVAL_CAMPAIGN_PREVIEW")) {
-      if (!campaign) throw new Error("Missing campaign image receipt");
-      try {
-        const receipt = JSON.parse(campaign);
-        docker(["pull", "--quiet", "--platform", "linux/amd64", env.EVAL_IMAGE]);
-        const inspected = JSON.parse(docker(["image", "inspect", env.EVAL_IMAGE]))[0];
-        const resolved = verifyCampaignImage(env, inspected, receipt);
-        campaignLog(env, "evaluation_image_verified", { expected: env.EVAL_IMAGE, observed: resolved.image, revision: resolved.revision,
-          publisher: receipt.run_id, publisher_attempt: receipt.run_attempt });
-      } catch (cause) {
-        throw new Error("Campaign preview verification failed", { cause });
-      }
-    }
     for (const { id, corpus } of evaluationDatasets(registry, selection)) {
       const reference = seedReference(id, env.EVAL_SEED_VERSION || "latest");
       const name = `seed-pin-${env.GITHUB_RUN_ID}-${id}-off`;
@@ -521,8 +463,8 @@ export async function main(mode, env = process.env, signal) {
         const bootable = { bootable: true };
         extractSeed(docker, image, directory, name, name, bootable);
         failure = "seed_verification_failed";
-        const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
-        images[id] = campaign ? campaignSeed(image, seed, env.EVAL_SEED_VERSION) : { image };
+        await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
+        images[id] = { image };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
         if (failure === "seed_verification_failed") failure = seedVerificationReason(error);
@@ -531,10 +473,6 @@ export async function main(mode, env = process.env, signal) {
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
       }
-    }
-    if (campaign) {
-      checkPins(images, env.EVAL_SEED_VERSION);
-      campaignLog(env, "evaluation_seeds_verified", { images, pins_sha256: sha256(JSON.stringify(images)) });
     }
     fs.appendFileSync(env.GITHUB_OUTPUT, `images=${JSON.stringify(images)}\n`);
     return;
@@ -559,8 +497,9 @@ export async function main(mode, env = process.env, signal) {
     const registry = read(registryPath);
     const datasets = evaluationDatasets(registry, selection);
     const root = path.join(env.RUNNER_TEMP, "evaluation-reports");
+    const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
-    for (const file of fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : []) {
+    for (const file of downloaded && fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : []) {
       if (path.basename(file) !== "scores.json") continue;
       let report;
       try {
@@ -581,23 +520,24 @@ export async function main(mode, env = process.env, signal) {
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    if (phase === "retrieval") {
-      const comparison = aggregateRetrieval(datasets, reports, { runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
-        registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers, pins: JSON.parse(env.EVAL_PINNED_SEEDS) });
-      fs.mkdirSync(path.join(root, "aggregate"), { recursive: true });
-      save(path.join(root, "aggregate/comparison.json"), comparison);
-      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, ["### Initial Recall", "", "|Dataset|Pass|Complete|R@5|R@10|All@10|p50 ms|p95 ms|p99 ms|",
-        "|---|---|---|---|---|---|---|---|---|", ...comparison.passes.map(p => [p.dataset, p.pass, p.complete, p.summary?.recall_at_5,
-          p.summary?.recall_at_10, p.summary?.all_support_at_10, p.summary?.p50_ms, p.summary?.p95_ms, p.summary?.p99_ms]
-          .map(v => typeof v === "number" ? v.toFixed(4) : v ?? "unavailable").join("|")), ""].join("\n"));
-      if (!comparison.complete) process.exitCode = 1;
-      return;
-    }
-    const report = { ...aggregate({ ...registry, datasets }, reports, { phase, pr: env.EVAL_PR_NUMBER,
-      runID: env.GITHUB_RUN_ID, source, image,
+    const report = aggregate({ ...registry, datasets }, reports, {
+      runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
-      pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS) : undefined,
-    }), full_public_campaign: live && phase === "answers" && datasets.length === registry.datasets.length };
+      pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
+    });
+    const failures = [];
+    if (!downloaded) failures.push("numeric artifact download did not succeed");
+    if (env.EVAL_DATASET_RESULT !== "success") failures.push("dataset jobs did not succeed");
+    if (failures.length) {
+      report.complete = false;
+      report.failure = [...failures, report.failure].filter(Boolean).join(", ");
+    }
+    report.full_public_campaign = live && datasets.length === registry.datasets.length;
+    console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+      download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
+      completed: report.completed_answers, expected: report.expected_answers,
+      datasets: report.datasets.map(row => ({ id: row.dataset, complete: row.complete, completed: row.completed,
+        expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
     const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
     const markdown = evaluationSummary(report, { heading, source, image, workers });
@@ -660,9 +600,6 @@ export async function retrievalCampaign(mode, env, signal) {
         const runtime = await setup(job, { signal });
         await runBinary("run", runtime, job, signal);
       } catch (error) {
-        if (job.EVAL_CAMPAIGN_STAGE) campaignLog(job, "evaluation_campaign_rejected", {
-          reason: Date.now() >= Number(job.EVAL_MODEL_DEADLINE_EPOCH) * 1000 ? "model_deadline" : "retrieval_pass_failed",
-          next_action: "inspect protected replay and capture evidence for this pass" }, "ERROR");
         errors.push(error);
         for (const stage of ["diagnostics", "recover"]) {
           try { await finishPass(stage, job); } catch (cause) { errors.push(cause); }
@@ -762,15 +699,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const mode = process.argv[2];
   const run = mode === "run" ? withScoringSignals((signal) => main(mode, process.env, signal)) : main(mode);
   run.catch((error) => {
-    if (process.env.EVAL_CAMPAIGN_STAGE || process.env.EVAL_CAMPAIGN_PINS || Object.hasOwn(process.env, "EVAL_CAMPAIGN_PREVIEW")) {
-      const reason = /Invalid campaign caller|fresh GitHub-hosted/.test(error.message) ? "invalid_caller" :
-        /campaign seed|campaign pins|seed version/.test(error.message) || error instanceof SyntaxError ? "invalid_seed_pins" :
-        /Campaign phase|Invalid campaign stage/.test(error.message) ? "invalid_phase_settings" :
-        mode === "cleanup" ? "cleanup_failed" : mode === "pin-seeds" ? "image_verification_failed" :
-        /deadline/.test(error.message) ? "model_deadline" : "incomplete_stage";
-      campaignLog(process.env, "evaluation_campaign_rejected", { operation: mode, reason,
-        next_action: "inspect the first failed check and retain the incomplete receipt" }, "ERROR");
-    }
     const message = /^(Missing required Actions setting:|Invalid Actions setting:|Public (?:source|seed)|Runner |Immutable |Dataset |Source validation|Production instance)/.test(error.message) ? error.message : "Evaluation workflow operation failed; inspect protected run logs.";
     process.stderr.write(`${message}\n`); process.exitCode = 1;
   });

@@ -72,9 +72,6 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
-	CampaignStage          string `json:"campaign_stage,omitempty"`
-	CampaignPins           string `json:"campaign_pins_sha256,omitempty"`
-	DeadlineEpoch          int64  `json:"model_deadline_epoch,omitempty"`
 	HistoryPolicy          string `json:"history_policy,omitempty"`
 	TextFollowupPolicy     string `json:"text_followup_policy,omitempty"`
 	Phase                  string `json:"evaluation_phase"`
@@ -417,11 +414,6 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		phase = "answers"
 	}
 	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
-	if manifest.CampaignStage != "" {
-		report.Identity.CampaignStage = manifest.CampaignStage
-		report.Identity.CampaignPins = manifest.CampaignPins
-		report.Identity.DeadlineEpoch = manifest.ModelDeadline.Unix()
-	}
 	if phase == "retrieval" {
 		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
 		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0
@@ -434,21 +426,6 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 
 func FinalizeReport(report *Report) error {
 	report.Complete = false
-	if id := report.Identity; id.CampaignStage != "" {
-		phase := id.CampaignStage
-		if phase == "fixtures" {
-			phase = "answers"
-		}
-		if (phase != "answers" && phase != "previous_prompt" && phase != "retrieval") ||
-			!prPattern.MatchString(id.PR) || phase != id.Phase || !digestPattern.MatchString(id.CampaignPins) ||
-			id.DeadlineEpoch <= 0 || id.AnswerWorkers != 6 ||
-			(phase == "retrieval" && (id.PromptHash != "" || id.ScoringPolicy != "initial-recall-canonical-sources-v1")) ||
-			(phase != "retrieval" && id.Pass != "") ||
-			(phase != "retrieval" && (id.ScoringPolicy != answerScoringPolicy || id.HistoryPolicy != historyPolicy ||
-				id.TextFollowupPolicy != followupPolicy || id.PromptHash != bytesHash([]byte(answerInstruction(Manifest{Phase: phase}))))) {
-			return errors.New("invalid campaign report identity")
-		}
-	}
 	if report.Identity.Phase == "retrieval" {
 		return finalizeSearches(report)
 	}
@@ -469,10 +446,6 @@ func FinalizeReport(report *Report) error {
 		key := score.Condition + ":" + score.Policy + ":" + score.QuestionID
 		if seen[key] {
 			return errors.New("duplicate scored observation")
-		}
-		if report.Identity.CampaignStage != "" && score.Completed &&
-			(score.ReaderVersion != readerVersion || !digestPattern.MatchString(score.ReaderDigest) || !digestPattern.MatchString(score.InitialDigest)) {
-			return errors.New("missing campaign reader input identity")
 		}
 		seen[key] = true
 	}
@@ -552,9 +525,6 @@ func FinalizeReport(report *Report) error {
 	}
 	report.Complete = report.Failure == "" && report.CaptureComplete && report.ModelVerified &&
 		report.CompletedAnswers == report.ExpectedAnswers && report.ImportedRows == report.CorpusRows
-	if report.Identity.CampaignStage != "" && report.CaptureFailure != nil {
-		report.Complete = false
-	}
 	if report.Identity.PR != "" {
 		for _, axis := range report.Matrix {
 			if axis.Degraded > 0 {

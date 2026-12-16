@@ -177,71 +177,18 @@ local dispatch after rollout. Only future qualifying releases trigger refresh.
 
 ## Run an evaluation
 
-For a complete pre-merge comparison, use **Actions → Production image E2E** once
-on the current branch of your open, non-draft PR to `main` in this repository.
-Both the initiating and triggering actors must be repository admins. First check
-that reviews, Repository CI, CodeQL, CodeQL analysis and full production-image
-E2E passed on the same head. Use `evaluation=none` for that validation.
+Both live entry points score one image with the current answer instructions.
+Each selected question gets one initial Recall shared by the single-turn and
+multi-turn policies. Questions with identical text keep their distinct IDs.
+The report includes retrieval metrics from those calls. There is no separate
+retrieval sweep or second prompt. Each dispatch requires initiating and
+triggering repository admins and a fresh Actions run.
 
-Enter the real `pr_number`, `evaluation=live`, `end_campaign=true`,
-`evaluation_phase=answers`, `answer_workers=6` and one verified dated
-`seed_version` shared by all five datasets. Leave all five boxes checked.
-The workflow verifies the published preview digest and its source, PR, base
-and publisher labels, then pins all five seeds once. It uses
-`dense-mem-testing`, 500,000 context tokens and `text-embedding-3-small`
-at 1,536 dimensions. Up to three dataset jobs run in parallel per stage.
-
-| Stage | Packs | Required observations |
-| --- | --- | ---: |
-| `fixtures` | Synthetic HotpotQA with a local provider and seed | 14 answers |
-| `retrieval` | HotpotQA, MuSiQue, 2WikiMultiHopQA | 84,000 searches |
-| `previous_prompt` | Same three | 6,000 answers |
-| `answers` | Same three plus NQ Rear and PopQA | 10,000 answers |
-
-Each stage requires a successful comparison and verified capture and cleanup
-before the next can start. Read `evaluation-<stage>-dataset-<id>-off`,
-`evaluation-<stage>-comparison` and the final `evaluation-end-campaign`
-receipt within two days. A missing final receipt means the campaign is
-incomplete. No campaign comment, baseline write or post-merge run is automatic.
-A new head needs fresh validation and authorization for another paid run.
-Actions reruns are rejected. Leave `end_campaign` off for an ordinary
-single phase or E2E run.
-
-Retrieval measures initial Recall only. B is the strict serial control, L adds lexical recovery,
-overlap schedules L concurrently, and default runs without a profile. E uses selective expansion
-and legacy uses length-first expansion. LE combines lexical and expansion, and LER adds refinement.
-Each dataset job runs twelve live passes and two fixed-vector passes for each of eight profiles.
-The private replay file comes from the first B pass and is removed on exit. Only live calls support
-latency and provider usage comparisons. Check each pass for missing searches, degradation, replay
-order differences, capture failure and owned cleanup before interpreting gains.
-
-For each shared question and policy, compare the initial packet and the actual
-first user message hashes. Only the system instruction changes. Count failed,
-missing, blank and unmatched answers separately. Withhold full paired claims
-on incomplete matches. Literal quote validity alone cannot establish support.
-This integrated host has no pre-change arm. Report latency and usage from live
-passes only. Fixed repeats check parity and add no independent samples.
-
-Use the protected job logs to investigate unavailable evidence. Collect them
-privately with `gh run view "$run" --job "$job" --log`. Match run, attempt,
-stage, dataset, pass and question ordinal. Reassemble workflow events by
-digest and contiguous chunk index (12,000 characters, 256 KiB limit).
-Check the runner packet hashes and complete sequence separately (2,048-byte
-chunks, 16 MiB limit). Keep missing or unsafe details unavailable. Never
-publish captures, references, vectors or answer text.
-
-On fixed drift, inspect `retrieval_replay_comparison` and the first divergence.
-Separate membership, order, score and text differences, including overlap
-against L. Report the last matching boundary and first difference, retain
-the failure and withhold ranking conclusions. Compare B/E and L/LE as whole
-profiles separately from isolated promotion fixtures. Reconcile stage gains
-and losses. For both default repeats inspect `partition_coverage` for source
-and item identity, byte and token ceilings, displaced ranks and support.
-Only HotpotQA and 2Wiki have annotated sentence checks. The weight screen
-records one calibration choice before opening confirmation and keeps
-official scores separate. See [#1063](https://github.com/markhuangai/dense-mem/issues/1063)
-for the frozen rule and the private inspection of the first 20 ordinal
-non-exact cases per available bucket and pack.
+For a PR, wait for clean reviews, passing CI and successful full production-image
+E2E on the current head. Open **Actions → Production image E2E → Run workflow**
+on your own open, non-draft PR branch. Set `pr_number` and `evaluation=live`.
+The workflow uses the validated preview for that head. The default
+`evaluation=none` runs ordinary production E2E.
 
 Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
 Dense-Mem image tag such as `test-777` (resolved to
@@ -285,11 +232,9 @@ state requires a deliberate seed rebuild. Older logical dataset images also
 require a rebuild. Reports record seed pull, PostgreSQL startup, and Dense-Mem
 migration and readiness times separately.
 
-The own-PR route remains `production-image-e2e.yml` dispatched on the current
-own-PR branch with `pr_number` and `evaluation=live`. It requires the current
-head's successful full production-image receipt and uses that image. Both live
-routes accept the dataset checkboxes, `seed_version`, and `answer_workers`.
-`evaluation=none` runs ordinary production E2E.
+Both live routes accept the same dataset checkboxes, `seed_version`, and
+`answer_workers`. For a separate dry run, select `mode=fixtures` on `main`
+or `evaluation=fixtures` on the PR branch.
 
 The `fixtures` mode prepares three synthetic documents through a deterministic
 provider, including a document that succeeds after two HTTP 524 responses.
@@ -345,7 +290,7 @@ equivalent IDs cannot inflate retrieval. Expect 2,000 answers per dataset and
 10,000 for all five. Failed and missing answers count toward the selected
 denominator. Scoring uses the locked references and rubric.
 
-Both answer prompts use `public-rag-em-f1-canonical-sources-v2`. A blank
+Current answers use `public-rag-em-f1-canonical-sources-v2`. A blank
 prediction earns zero and blank aliases are ineligible. When both nonblank
 strings normalize to empty, only trimmed case-insensitive literal agreement
 earns EM and F1. Against `!!!`, a blank or `???` earns 0/0 and `!!!` earns 1/1.
@@ -445,17 +390,31 @@ after each policy. If the scoring process is interrupted, the workflow can
 recover committed scores before cleanup and upload. Recovered reports are
 incomplete. A runner loss or failed upload can leave a dataset unavailable.
 
-The Actions summary shows per-policy counts, scores and available usage and
-timings. Read `evaluation-<dataset>-off` for each dataset’s scores and cleanup
-receipt, and `evaluation-comparison` for the aggregate. Both artifacts expire
-after two days. The aggregate reads only artifacts from its own run. When an ordinary
-live PR run finishes both policies for all five datasets and passes verification,
-capture and cleanup, the workflow posts the full table in one PR comment.
+Read the Actions summary for counts, retrieval and answer scores, available
+usage and timing by dataset and policy. Download the numeric artifacts within
+two days. `evaluation-<dataset>-off` contains the scores and cleanup receipt.
+Despite its historical name, `evaluation-comparison` contains only this run’s
+aggregate. A verified live PR run covering all five datasets also posts the
+full table and links to the run and numeric results in one PR comment.
+
+If a job fails, inspect the first failed step for that run, attempt and
+dataset. Check authorization, seed verification, scoring, protected capture,
+cleanup and artifact transfer. A failed download makes all unverified counts
+unavailable. After a successful download, verified partial results stay
+visible against the full selected denominator. A failed dataset job or
+download prevents a success comment. Keep protected logs and vectors private.
+
+### Optional manual comparison
+
+Save the run URL and numeric reports. You can review them alongside a previous
+run later. The workflow never fetches that run, reruns its image or gates CI
+or merge on a score difference. Check the image digest, runner source,
+dataset locks, seed digests, scoring policy, model, worker settings and
+coverage before interpreting a change. Report other differences explicitly
+and avoid attributing the result to the image alone when inputs differ.
 
 Replace [baseline.json](baseline.json) only after a newer verified complete
-campaign with `full_public_campaign=true`. For the four-stage route, first verify
-the final receipt and obtain separate approval for the baseline update.
-Preserve historical evidence.
+campaign with `full_public_campaign=true`. Preserve historical evidence.
 
 ## Delivery and acceptance
 
@@ -469,7 +428,7 @@ seed pins and run receipts with any measured result.
 
 ### Comparing reader inputs
 
-Use the pinned dataset question roster and both answer policies. Match each
+For a manual investigation, use the pinned question roster and both policies. Match each
 row in `scores.json` by question ID, condition and policy. Check these fields
 separately with `evalharness.CompareReaderInputs`.
 
@@ -501,9 +460,8 @@ Use `reader_turn_size` and `host_memory` to separate retries from new calls.
 
 Inspect every missing, extra, duplicate, unverifiable and differing row.
 Legacy scores and failed initial calls without identities cannot prove parity.
-Only the previous-prompt control permits the known pair of different system
-instructions. Equal first messages cannot establish equal later turns,
-answers or live accuracy. Compare the combined host in the later campaign.
+Different instruction hashes indicate different inputs. Equal first messages
+cannot establish equal later turns, answers or live accuracy.
 
 Join protected DEBUG `initial_recall` by run and question to
 `reader_input_identity`, then match policy, condition, operation, turn and
@@ -514,8 +472,10 @@ replace credentials, so only verify exact bytes on an unmodified fixture.
 
 ### Fixed retrieval replay diagnostics
 
-For #1063, keep every fixed pass and the aggregate result. In the protected
-hosted job log (`gh run view "$run" --job "$job" --log`), group
+Fixed-vector replay is an isolated diagnostic outside live scoring. If the
+same query produced different embeddings, the diagnostic rejects the freeze.
+Never choose an arbitrary vector. For existing replay reports, use the protected
+hosted job log (`gh run view "$run" --job "$job" --log`). Group
 `retrieval_replay_comparison` by dataset, pass and question. Check both
 overlap runs against L fixed-1 and other second runs against their own
 fixed-1. Reconstruct any split event by run and sequence, validating chunk

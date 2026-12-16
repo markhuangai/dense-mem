@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       mode:
-        description: Public benchmark or synthetic system dry run
+        description: Score the selected image once or run synthetic fixtures
         type: choice
         default: live
         options: [live, fixtures]

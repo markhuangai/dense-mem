@@ -274,7 +274,6 @@ func (r *retrievalReplay) controls(name string, report h.Report, rows map[string
 	var receipt struct {
 		Run      string `json:"run_id"`
 		Complete bool
-		Identity h.Reproducibility `json:"identity"`
 	}
 	var scores h.Report
 	for file, target := range map[string]any{"cleanup.json": &receipt, "scores.json": &scores} {
@@ -285,9 +284,6 @@ func (r *retrievalReplay) controls(name string, report h.Report, rows map[string
 	}
 	expected := report.Identity
 	expected.Pass, expected.RunID = pass, run
-	if expected.CampaignStage != "" && receipt.Identity != expected {
-		return nil, errors.New("invalid_control_cleanup")
-	}
 	if scores.Identity != expected || !scores.Complete || !scores.CaptureComplete || !scores.ModelVerified || scores.CaptureFailure != nil || receipt.Run != run || !receipt.Complete || len(scores.Searches) != len(rows) {
 		return nil, errors.New("invalid_control_report")
 	}

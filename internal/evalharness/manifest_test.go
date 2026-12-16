@@ -1,9 +1,7 @@
 package evalharness
 
 import (
-	"encoding/json"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -294,105 +292,4 @@ func TestReadManifestHostedSeedRefresh(t *testing.T) {
 	require.NoError(t, writeJSON(file, m))
 	_, err := ReadManifest(file)
 	require.Error(t, err)
-}
-
-func TestReadManifestEndCampaign(t *testing.T) {
-	const repo = "markhuangai/dense-mem"
-	const branch = "refs/heads/feature"
-	const version = "20261215T154439000Z-v2.9.6"
-	registry := strings.Repeat("a", 64)
-	pins := map[string]map[string]string{}
-	for _, dataset := range []string{"hotpotqa", "musique", "2wikimultihopqa", "nq_rear", "popqa"} {
-		pins[dataset] = map[string]string{"dataset": dataset, "version": version, "registry_sha256": registry,
-			"canonical_sha256": bytesHash([]byte(dataset)), "image": "ghcr.io/" + repo + "-eval-postgres@sha256:" + bytesHash([]byte(dataset))}
-	}
-	raw, err := json.Marshal(pins)
-	require.NoError(t, err)
-	deadline := time.Now().UTC().Add(300 * time.Minute).Truncate(time.Second)
-	m := Manifest{Version: 1, WorkflowRunID: "42", PR: "7", Image: "ghcr.io/" + repo + "-preview:test-7@sha256:" + strings.Repeat("c", 64),
-		SourceRevision: strings.Repeat("b", 40), RegistryHash: registry, Dataset: "hotpotqa", Mode: "live", Operation: "run",
-		Phase: "answers", CampaignStage: "answers", CampaignPins: bytesHash(raw), Model: "dense-mem-testing", ContextWindowTokens: 500000,
-		SeedImage: pins["hotpotqa"]["image"], SeedDir: "seed", Condition: "off", AnswerWorkers: 6, EmbeddingModel: "text-embedding-3-small",
-		EmbeddingDimensions: 1536, ModelDeadline: deadline, DataDir: "data", OutputDir: "public"}
-	m.RunID = m.DatasetRunID()
-	for k, v := range map[string]string{
-		"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "42",
-		"GITHUB_REPOSITORY": repo, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": branch, "GITHUB_SHA": m.SourceRevision,
-		"GITHUB_WORKFLOW_REF": repo + "/.github/workflows/production-image-e2e.yml@" + branch, "GITHUB_WORKFLOW_SHA": m.SourceRevision,
-		"EVAL_SOURCE_REPOSITORY": repo, "EVAL_SOURCE_REVISION": m.SourceRevision, "EVAL_PR_NUMBER": m.PR, "EVAL_IMAGE": m.Image,
-		"EVAL_MODEL_DEADLINE_EPOCH": strconv.FormatInt(deadline.Unix(), 10), "EVAL_ANSWER_WORKERS": "6", "EVAL_DATASET": m.Dataset,
-		"EVAL_SEED_IMAGE": m.SeedImage, "EVAL_SEED_VERSION": version, "EVAL_CAMPAIGN_PINS": string(raw), "EVAL_RETRIEVAL_PASS": "",
-		"EVAL_MODE": m.Mode, "EVAL_PHASE": m.Phase, "EVAL_CAMPAIGN_STAGE": m.CampaignStage,
-	} {
-		t.Setenv(k, v)
-	}
-	file := filepath.Join(t.TempDir(), "manifest.json")
-	check := func(t *testing.T, input Manifest, valid bool) {
-		t.Helper()
-		require.NoError(t, writeJSON(file, input))
-		got, err := ReadManifest(file)
-		if valid {
-			require.NoError(t, err)
-			require.Equal(t, input, got)
-		} else {
-			require.Error(t, err)
-		}
-	}
-	check(t, m, true)
-	for key, value := range map[string]string{"GITHUB_RUN_ATTEMPT": "2", "GITHUB_RUN_ID": "other", "RUNNER_ENVIRONMENT": "self-hosted",
-		"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_WORKFLOW_REF": "other", "EVAL_IMAGE": "",
-		"GITHUB_WORKFLOW_SHA": strings.Repeat("f", 40), "EVAL_PR_NUMBER": "", "EVAL_ANSWER_WORKERS": "4", "EVAL_CAMPAIGN_PINS": "{}",
-		"EVAL_SOURCE_REPOSITORY": "other", "EVAL_SEED_VERSION": "latest", "EVAL_PHASE": "previous_prompt", "EVAL_MODEL_DEADLINE_EPOCH": "0"} {
-		t.Run(key, func(t *testing.T) { t.Setenv(key, value); check(t, m, false) })
-	}
-	for name, change := range map[string]func(*Manifest){
-		"PR": func(m *Manifest) { m.PR = "" }, "image": func(m *Manifest) { m.Image = strings.Replace(m.Image, "test-7", "test-8", 1) },
-		"phase": func(m *Manifest) { m.Phase = "previous_prompt" }, "stage": func(m *Manifest) { m.CampaignStage = "" },
-		"operation": func(m *Manifest) { m.Operation = "verify-seed" }, "pass": func(m *Manifest) { m.Pass = "b-live-1" },
-		"seed": func(m *Manifest) { m.SeedImage = pins["musique"]["image"] }, "workers": func(m *Manifest) { m.AnswerWorkers = 4 },
-		"run": func(m *Manifest) { m.RunID = "42-musique-off" }, "source": func(m *Manifest) { m.SourceRevision = strings.Repeat("f", 40) },
-		"seed map": func(m *Manifest) { m.CampaignPins = strings.Repeat("1", 64) }, "model": func(m *Manifest) { m.Model = "fixture" },
-	} {
-		t.Run(name, func(t *testing.T) { invalid := m; change(&invalid); check(t, invalid, false) })
-	}
-	for _, stage := range []string{"previous_prompt", "retrieval", "fixtures"} {
-		t.Run(stage, func(t *testing.T) {
-			input := m
-			input.Phase, input.CampaignStage = stage, stage
-			t.Setenv("EVAL_CAMPAIGN_STAGE", stage)
-			if stage == "fixtures" {
-				input.Model, input.ContextWindowTokens, input.Mode, input.Phase = "fixture", 300000, stage, "answers"
-				input.SeedImage = "sha256:" + strings.Repeat("f", 64)
-				t.Setenv("EVAL_MODE", stage)
-				t.Setenv("EVAL_SEED_IMAGE", "")
-			}
-			if stage == "retrieval" {
-				input.Pass = "overlap-fixed-2"
-				t.Setenv("EVAL_RETRIEVAL_PASS", input.Pass)
-			}
-			t.Setenv("EVAL_PHASE", input.Phase)
-			input.RunID = input.DatasetRunID()
-			check(t, input, true)
-			switch stage {
-			case "retrieval":
-				input.Pass = "e-live-2"
-				t.Setenv("EVAL_RETRIEVAL_PASS", input.Pass)
-				input.RunID = input.DatasetRunID()
-				check(t, input, false)
-			case "previous_prompt":
-				input.Dataset = "popqa"
-				input.RunID, input.SeedImage = input.DatasetRunID(), pins[input.Dataset]["image"]
-				t.Setenv("EVAL_DATASET", input.Dataset)
-				t.Setenv("EVAL_SEED_IMAGE", input.SeedImage)
-				check(t, input, false)
-			case "fixtures":
-				input.SeedImage = m.SeedImage
-				check(t, input, false)
-				input.Phase, input.Condition, input.SeedImage, input.Operation = "", "", "", "prepare"
-				input.BaseRelease, input.AnswerWorkers, input.ImportWorkers = "v0.0.0", 0, 4
-				input.RunID = input.DatasetRunID()
-				check(t, input, true)
-			}
-		})
-	}
 }
