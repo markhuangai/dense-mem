@@ -7,8 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
+import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, manualEvaluationRequest, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
 import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
 
@@ -19,7 +20,6 @@ const repository = "markhuangai/dense-mem";
 const taggedImage = `ghcr.io/${repository}:candidate`;
 const pinnedImage = `ghcr.io/${repository}@sha256:${"a".repeat(64)}`;
 const revision = "b".repeat(40);
-const manualRequest = { image: taggedImage, repository, ref: "refs/heads/main", runAttempt: 1, actorPermission: "admin", triggeringPermission: "admin" };
 const inspectedImage = { Os: "linux", Architecture: "amd64", RepoDigests: [pinnedImage], Config: { Labels: { "org.opencontainers.image.variant": "production", "org.opencontainers.image.source": `https://github.com/${repository}`, "org.opencontainers.image.revision": revision } } };
 
 test("the local runtime rejects the retired ontology preparation operation", async (t) => {
@@ -54,27 +54,19 @@ test("evaluation requires an image supporting configurable import admission", ()
   assert.doesNotThrow(() => requireEvaluationImportSupport(inspected, { skipAISecurityReview: true }));
 });
 
-test("manual evaluation needs only an image and defaults to the full benchmark", () => {
-  assert.deepEqual(manualEvaluationRequest(manualRequest), { image: taggedImage, mode: "live" });
-  assert.equal(manualEvaluationRequest({ ...manualRequest, mode: "fixtures" }).mode, "fixtures");
+test("manual evaluation resolves release and preview image references", () => {
+  const resolve = image => dispatch.imageReference(image, repository);
   const previewTagged = `ghcr.io/${repository}-preview:test-777`;
   const previewPinned = `ghcr.io/${repository}-preview@sha256:${"a".repeat(64)}`;
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: "test-777" }).image, previewTagged);
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewTagged }).image, previewTagged);
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewPinned }).image, previewPinned);
+  assert.equal(resolve("test-777"), previewTagged);
+  for (const image of [taggedImage, previewTagged, previewPinned, pinnedImage]) assert.equal(resolve(image), image);
   for (const tag of ["v2.8.1-rc.6", "v2.8.1"]) {
     const image = `ghcr.io/${repository}:${tag}`;
-    assert.equal(manualEvaluationRequest({ ...manualRequest, image: tag }).image, image);
-    assert.equal(manualEvaluationRequest({ ...manualRequest, image }).image, image);
+    assert.equal(resolve(tag), image);
+    assert.equal(resolve(image), image);
   }
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: pinnedImage }).image, pinnedImage);
-  for (const change of [
-    { ref: "refs/heads/untrusted" }, { ref: "refs/tags/main" }, { runAttempt: 2 },
-    { actorPermission: "write" }, { triggeringPermission: "maintain" },
-    { image: "ghcr.io/other/project:latest" }, { image: `ghcr.io/${repository}-e2e:run-1-1` },
-    { image: `ghcr.io/${repository}-preview:latest` }, { image: `${taggedImage}\ncommand` },
-    { mode: "none" }, { mode: "unknown" }, { mode: "replay" },
-  ]) assert.throws(() => manualEvaluationRequest({ ...manualRequest, ...change }));
+  for (const image of ["ghcr.io/other/project:latest", `ghcr.io/${repository}-e2e:run-1-1`,
+    `ghcr.io/${repository}-preview:latest`, `${taggedImage}\ncommand`]) assert.throws(() => resolve(image));
 });
 
 test("image resolution freezes a production or preview digest and rejects changed or unrelated metadata", () => {
@@ -147,9 +139,10 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.equal(inputs.mode.default, "live"); assert.deepEqual(inputs.mode.options, ["live", "fixtures"]);
   const authorize = workflowJob(workflow, "authorize");
   const request = authorize.steps.find((step) => step.id === "request");
-  assert.match(request.with.script, /manualEvaluationRequest/);
-  assert.match(request.with.script, /actorPermission: await permission\(context.actor\)/);
-  assert.match(request.with.script, /triggeringPermission: await permission\(process.env.TRIGGERING_ACTOR\)/);
+  assert.match(request.with.script, /authorizeDispatch/);
+  assert.equal(authorize.steps[0].with.ref, "${{ github.workflow_sha }}");
+  assert.equal(workflow.jobs.evaluation.with.pr_number, "${{ needs.authorize.outputs.pr_number }}");
+  assert.equal(workflow.jobs.evaluation.with.benchmark_base, "${{ needs.authorize.outputs.benchmark_base }}");
   assert.match(request.with.script, /core.setOutput\("source_revision", context.sha\)/);
   for (const step of authorize.steps) {
     assert.doesNotMatch(JSON.stringify(step.env || {}), /secrets\./);
@@ -168,36 +161,35 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.deepEqual(evaluation.secrets, existing.secrets);
 });
 
-test("manual authorization executes both modes without PR or historical-run lookups", async (t) => {
+async function standaloneRequest() {
   const workflow = await readWorkflow("run-evaluation.yml");
   const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "request").with.script;
-  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", script);
+  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", script);
+  return async (github, context, env) => {
+    const outputs = {};
+    await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, file => {
+      assert.equal(file, "./.github/scripts/evaluation-dispatch.cjs");
+      return dispatch;
+    }, { env });
+    return outputs;
+  };
+}
+
+test("main accepts both modes without PR lookups and checks both dispatch actors", async () => {
+  const run = await standaloneRequest();
+  const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, eventName: "workflow_dispatch",
+    actor: "initiator", ref: "refs/heads/main", runAttempt: 1, sha: revision };
+  const github = { rest: { repos: { getCollaboratorPermissionLevel: async ({ username }) =>
+    ({ data: { permission: username === "writer" ? "write" : "admin" } }) } } };
+  const env = { INPUT_IMAGE: "candidate", INPUT_MODE: "live", TRIGGERING_ACTOR: "trigger" };
   for (const mode of ["live", "fixtures"]) {
-    await t.test(mode, async (t) => {
-      const settings = { GITHUB_WORKSPACE: process.cwd(), INPUT_IMAGE: "candidate", INPUT_MODE: mode, TRIGGERING_ACTOR: "initiator" };
-      const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
-      Object.assign(process.env, settings);
-      t.after(() => {
-        for (const [key, value] of Object.entries(previous)) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
-      });
-      const permissions = []; const outputs = {};
-      const github = { rest: {
-        repos: { getCollaboratorPermissionLevel: async ({ username }) => { permissions.push(username); return { data: { permission: "admin" } }; } },
-      } };
-      const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "initiator", ref: "refs/heads/main", runAttempt: 1, sha: "c".repeat(40) };
-      await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } });
-      assert.deepEqual(permissions, ["initiator", "initiator"]);
-      assert.equal(outputs.source_revision, context.sha);
-      assert.equal(outputs.image, taggedImage);
-      for (const change of [{ ref: "refs/heads/feature" }, { runAttempt: 2 }]) {
-        await assert.rejects(execute(github, { ...context, ...change }, { setOutput: () => assert.fail("Rejected requests must not publish outputs") }), /fresh workflow/);
-      }
-      github.rest.repos.getCollaboratorPermissionLevel = async () => ({ data: { permission: "write" } });
-      await assert.rejects(execute(github, context, { setOutput: () => assert.fail("Unauthorized request published outputs") }), /admins/);
-    });
+    assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
+  }
+  for (const change of [{ ref: "refs/heads/feature" }, { ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
+    await assert.rejects(run(github, { ...context, ...change }, env), /matching test-|Select a branch|fresh workflow|admins/);
+  }
+  for (const change of [{ TRIGGERING_ACTOR: "writer" }, { TRIGGERING_ACTOR: "" }, { INPUT_MODE: "none" }, { INPUT_MODE: "unknown" }, { INPUT_MODE: "replay" }]) {
+    await assert.rejects(run(github, context, { ...env, ...change }), /admins|actor|mode/);
   }
 });
 
@@ -230,21 +222,20 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   const pull = { number: 42, state: "open", draft: false, user: { login: "owner" }, base: { ref: "main", sha: "c".repeat(40) }, head: { ref: "feature", sha: revision, repo: { full_name: repository } } };
   const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "owner", serverUrl: "https://github.com", eventName: "workflow_dispatch", ref: "refs/heads/feature", sha: revision, runAttempt: 1 };
   const statuses = [{ id: 2, context: "PR test image policy", state: "success", description: "Published test-42 (run 100, attempt 1).", target_url: target }, { id: 3, context: "Production image E2E", state: "success", creator: { login: "github-actions[bot]" }, target_url: target }];
-  const latest = { id: 100, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "success" };
-  const published = { ...latest, run_attempt: 1, conclusion: "failure" };
+  const published = { id: 100, head_sha: revision, run_attempt: 1, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "failure" };
   const jobs = [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }];
   const previewPinnedImage = `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`;
   const receipt = { version: 1, pr_number: 42, source_sha: revision, image: previewPinnedImage, run_id: "100", run_attempt: "1", trusted_revision: "c".repeat(40) };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
   const github = { paginate: (method, args) => method(args), rest: {
     repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "admin" } }), listCommitStatusesForRef: async () => statuses }, pulls: { get: async () => ({ data: pull }) }, issues: { listComments: async () => comments },
-    actions: { getWorkflowRun: async () => ({ data: latest }), getWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return { data: published }; }, listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return jobs; } },
+    actions: { getWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return { data: published }; }, listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return jobs; } },
   } };
   let outputs;
   const env = { INPUT_PR_NUMBER: "42", INPUT_EVALUATION: "fixtures", TRIGGERING_ACTOR: "owner" };
   const run = () => {
     outputs = {};
-    return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : imagePolicy, { env });
+    return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : file.endsWith("evaluation-dispatch.cjs") ? dispatch : imagePolicy, { env });
   };
   for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, previewPinnedImage); }
   env.INPUT_EVALUATION = "intake";
@@ -259,15 +250,38 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   await run();
   assert.equal(outputs.image, previewPinnedImage);
   delete context.payload;
-  latest.run_attempt = 1; latest.conclusion = "success"; await run();
-  latest.run_attempt = 2;
-  for (const change of [{ conclusion: "failure" }, { conclusion: null }]) {
-    const original = { ...latest }; Object.assign(latest, change);
-    await assert.rejects(run(), /current-head production-image receipt/); Object.assign(latest, original);
+  const standalone = await standaloneRequest();
+  const manual = { TRIGGERING_ACTOR: "owner", INPUT_IMAGE: "test-42", INPUT_MODE: "live" };
+  for (const state of ["failure", "pending", "success"]) {
+    statuses[1].state = state;
+    await run();
+    assert.equal(outputs.image, previewPinnedImage);
+    for (const mode of ["live", "fixtures"]) {
+      const result = await standalone(github, context, { ...manual, INPUT_MODE: mode });
+      assert.deepEqual(result, { image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha });
+    }
   }
-  for (const change of [{ run_attempt: 0 }, { path: ".github/workflows/other.yml" }, { display_title: "PR test image: PR #43" }]) {
-    const original = { ...latest }; Object.assign(latest, change);
-    await assert.rejects(run(), /workflow receipt is invalid/); Object.assign(latest, original);
+  statuses.pop();
+  assert.equal((await standalone(github, context, { ...manual, INPUT_IMAGE: previewPinnedImage })).image, previewPinnedImage);
+  for (const image of ["test-43", "candidate", previewPinnedImage.replace(/a{64}$/, "b".repeat(64))]) {
+    await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: image }), /own open|matching test-|digest/);
+  }
+  for (const change of [{ sha: "d".repeat(40) }, { ref: "refs/heads/other" }, { actor: "another" }]) {
+    await assert.rejects(standalone(github, { ...context, ...change }, manual), /own open/);
+  }
+  for (const change of [{ state: "closed" }, { draft: true }, { head: { ...pull.head, repo: { full_name: "other/fork" } } }]) {
+    const original = { ...pull }; Object.assign(pull, change);
+    await assert.rejects(run(), /own open/); Object.assign(pull, original);
+  }
+  const base = pull.base.sha;
+  pull.base.sha = "d".repeat(40);
+  await assert.rejects(run(), /trusted base/);
+  pull.base.sha = base;
+  statuses[0].state = "pending";
+  await assert.rejects(run(), /policy status is pending/); statuses[0].state = "success";
+  for (const change of [{ head_sha: "d".repeat(40) }, { path: ".github/workflows/other.yml" }, { display_title: "PR test image: PR #43" }]) {
+    const original = { ...published }; Object.assign(published, change);
+    await assert.rejects(run(), /workflow receipt is invalid/); Object.assign(published, original);
   }
   published.run_attempt = 2;
   await assert.rejects(run(), /workflow receipt is invalid/); published.run_attempt = 1;
@@ -275,7 +289,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   await assert.rejects(run(), /publish job did not pass/); jobs[0].conclusion = "success";
   comments[0].body = imagePolicy.formatPreviewReceipt({ ...receipt, run_attempt: "2" }, target);
   await assert.rejects(run(), /preview receipt is missing/); comments[0].body = imagePolicy.formatPreviewReceipt(receipt, target);
-  env.INPUT_EVALUATION = "none"; latest.conclusion = "failure";
+  env.INPUT_EVALUATION = "none";
   await run(); assert.equal(outputs.image, previewPinnedImage);
 });
 
@@ -461,7 +475,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(secrets["eval-api-key"], "${{ secrets.DENSE_MEM_EVAL_API_KEY }}");
   assert.equal(secrets["eval-embedding-api-key"], "${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}");
   const resolve = workflowJob(caller, "authorize").steps.find((step) => step.id === "resolve").with.script;
-  assert.match(resolve, /triggeringPermission.permission !== "admin"/); assert.match(resolve, /current-head production-image receipt/);
+  assert.match(resolve, /authorizeDispatch/);
   const ci = await readWorkflow("ci-shared.yml"); runStep(workflowJob(ci, "quality"), "bash scripts/test-evaluation.sh");
 });
 

@@ -259,8 +259,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     assertNodeSetup(job);
     assertDockerSetup(job);
   }
-  for (const required of ["--matrix all", "--validate-compatible", "source_revision", "parseSuccessfulPolicyStatus",
-    "listJobsForWorkflowRun", "Publish trusted preview", "manual E2E trials require a repository admin"]) {
+  for (const required of ["--matrix all", "--validate-compatible", "source_revision", "authorizeDispatch"]) {
     assert.ok(jobScripts(authorize).includes(required));
   }
   assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));

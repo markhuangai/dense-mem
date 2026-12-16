@@ -49,15 +49,24 @@ permissions:
 jobs:
   authorize:
     name: Authorize and pin evaluation image
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      packages: read
+      pull-requests: read
+      statuses: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       image: ${{ steps.image.outputs.image }}
+      pr_number: ${{ steps.request.outputs.pr_number }}
+      benchmark_base: ${{ steps.request.outputs.benchmark_base }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Validate manual request
@@ -69,15 +78,15 @@ jobs:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
-            const { manualEvaluationRequest } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/evaluation-policy.mjs`);
-            const { owner, repo } = context.repo;
-            const permission = async (username) => (await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })).data.permission;
-            const request = manualEvaluationRequest({
+            const { authorizeDispatch } = require("./.github/scripts/evaluation-dispatch.cjs");
+            const request = await authorizeDispatch({
+              github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
               image: process.env.INPUT_IMAGE, mode: process.env.INPUT_MODE,
-              repository: `${owner}/${repo}`, ref: context.ref, runAttempt: context.runAttempt,
-              actorPermission: await permission(context.actor),
-              triggeringPermission: await permission(process.env.TRIGGERING_ACTOR),
             });
+            if (request.pull) {
+              core.setOutput("pr_number", String(request.pull.number));
+              core.setOutput("benchmark_base", request.pull.base.sha);
+            }
             core.setOutput("source_revision", context.sha);
             core.setOutput("image", request.image);
       - uses: actions/setup-node@v7
@@ -92,6 +101,7 @@ jobs:
       - name: Resolve immutable production image
         id: image
         env:
+          PR_NUMBER: ${{ steps.request.outputs.pr_number }}
           REQUESTED_IMAGE: ${{ steps.request.outputs.image }}
         run: |
           set -euo pipefail
@@ -102,6 +112,7 @@ jobs:
           import { resolveEvaluationImage } from "./.github/scripts/evaluation-policy.mjs";
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
           const resolved = resolveEvaluationImage(process.env.REQUESTED_IMAGE, process.env.GITHUB_REPOSITORY, inspected);
+          if (process.env.PR_NUMBER && resolved.revision !== process.env.GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `image=${resolved.image}\n`);
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Image: \`${resolved.image}\`\n\nImage source: \`${resolved.revision}\`\n`);
           NODE
@@ -115,6 +126,8 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
+      pr_number: ${{ needs.authorize.outputs.pr_number }}
+      benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}
       answer_workers: ${{ inputs.answer_workers }}
       dataset_selection: >-

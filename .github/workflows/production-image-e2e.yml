@@ -152,71 +152,14 @@ jobs:
                 }
                 core.setOutput('candidate', JSON.stringify(candidate));
               } else if (context.eventName === "workflow_dispatch") {
-                const number = Number(process.env.INPUT_PR_NUMBER);
-                if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
-                const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
-                  owner, repo, username: context.actor,
+                const { authorizeDispatch } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
+                const request = await authorizeDispatch({
+                  github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
+                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: process.env.INPUT_EVALUATION || "none",
                 });
-                if (permission.permission !== "admin") throw new Error("manual E2E trials require a repository admin");
-                const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-                if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
-                    pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
-                    pull.head.repo.full_name.toLowerCase() !== fullName.toLowerCase() ||
-                    context.ref !== `refs/heads/${pull.head.ref}` || context.sha !== pull.head.sha) {
-                  throw new Error("manual trial must target the actor's own current same-repository PR head");
-                }
-                const evaluation = process.env.INPUT_EVALUATION || "none";
-                if (!["none", "fixtures", "live"].includes(evaluation)) throw new Error("invalid evaluation mode");
-                const submitted = context.payload?.inputs;
-                if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
-                  throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
-                }
-                if (evaluation !== "none") {
-                  if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
-                  const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
-                  if (triggeringPermission.permission !== "admin") throw new Error("evaluation requires initiating and triggering admins");
-                }
+                const { pull } = request;
                 core.setOutput("migration_base_ref", pull.base.sha);
-                const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-                  owner, repo, ref: pull.head.sha, per_page: 100,
-                });
-                const receipt = policy.parseSuccessfulPolicyStatus({
-                  statuses, pullNumber: number, serverUrl: context.serverUrl, repository: fullName,
-                });
-                if (!receipt.status) throw new Error(receipt.reason);
-                const { data: workflowRun } = await github.rest.actions.getWorkflowRun({
-                  owner, repo, run_id: Number(receipt.status.runId),
-                });
-                const { data: publishedRun } = await github.rest.actions.getWorkflowRunAttempt({
-                  owner, repo, run_id: Number(receipt.status.runId), attempt_number: Number(receipt.status.runAttempt),
-                });
-                if (workflowRun.id !== Number(receipt.status.runId) ||
-                    publishedRun.id !== workflowRun.id || publishedRun.run_attempt !== Number(receipt.status.runAttempt) ||
-                    workflowRun.run_attempt < publishedRun.run_attempt ||
-                    workflowRun.event !== "pull_request_target" ||
-                    workflowRun.path !== ".github/workflows/pr-test-image.yml" ||
-                    workflowRun.display_title !== `PR test image: PR #${pull.number}`) {
-                  throw new Error("the trusted preview workflow receipt is invalid");
-                }
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-                  owner, repo, run_id: publishedRun.id, attempt_number: publishedRun.run_attempt, per_page: 100,
-                });
-                if (!policy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
-                  throw new Error("the trusted preview publish job did not pass");
-                }
-                const comments = await github.paginate(github.rest.issues.listComments, {
-                  owner, repo, issue_number: number, per_page: 100,
-                });
-                if (evaluation !== "none") {
-                  const full = statuses.find((status) => status.context === "Production image E2E");
-                  if (!full || full.state !== "success" || full.creator?.login !== "github-actions[bot]" ||
-                      workflowRun.conclusion !== "success" ||
-                      full.target_url !== `${context.serverUrl}/${fullName}/actions/runs/${workflowRun.id}`) {
-                    throw new Error("evaluation requires the successful current-head production-image receipt");
-                  }
-                }
-                const imageReceipt = policy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository: fullName });
-                image = imageReceipt.image;
+                image = request.image;
                 sourceRepository = pull.head.repo.full_name;
                 sourceRevision = pull.head.sha;
               } else {

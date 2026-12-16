@@ -1,0 +1,90 @@
+"use strict";
+
+const imagePolicy = require("./image-release-policy.cjs");
+
+async function requireDispatchAdmins(github, context, triggeringActor) {
+  for (const username of new Set([context.actor, triggeringActor])) {
+    if (!username) throw new Error("Missing dispatch actor");
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+    if (data.permission !== "admin") throw new Error("Dispatch requires initiating and triggering repository admins");
+  }
+}
+
+function imageReference(image, repository) {
+  let reference = image;
+  if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
+    const tag = image.includes("@") ? image.slice(0, image.indexOf("@")) : image;
+    const repoName = imagePolicy.isPreviewTag(tag)
+      ? imagePolicy.previewImageName(repository)
+      : imagePolicy.productionImageName(repository);
+    reference = image.startsWith("@") ? `${repoName}${image}` : `${repoName}:${image}`;
+  }
+  const decision = imagePolicy.validateProductionImageReference(reference, repository);
+  if (!decision.valid) throw new Error(decision.reason);
+  return reference;
+}
+
+async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber }) {
+  if (context.eventName !== "workflow_dispatch" || !context.ref.startsWith("refs/heads/")) {
+    throw new Error("Select a branch for manual dispatch");
+  }
+  const standalone = prNumber === undefined;
+  if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
+    throw new Error("invalid evaluation mode");
+  }
+  if (mode !== "none" && Number(context.runAttempt) !== 1) throw new Error("Evaluation requires a fresh workflow dispatch");
+  const submitted = context.payload?.inputs;
+  if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
+    throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
+  }
+  await requireDispatchAdmins(github, context, triggeringActor);
+
+  const { owner, repo } = context.repo;
+  const repository = `${owner}/${repo}`;
+  if (standalone) {
+    image = imageReference(image, repository);
+    if (context.ref === "refs/heads/main") return { image };
+    const prefix = `${imagePolicy.previewImageName(repository)}:test-`;
+    if (!image.startsWith(prefix)) {
+      throw new Error("A PR branch requires its matching test-<PR> preview");
+    }
+    prNumber = Number(image.slice(prefix.length).split("@")[0]);
+  }
+  if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error("invalid PR number");
+  const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+  if (pull.number !== prNumber || pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
+      pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
+      pull.head.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
+      context.ref !== `refs/heads/${pull.head.ref}` || context.sha !== pull.head.sha) {
+    throw new Error("Select the current branch of your own open same-repository PR");
+  }
+
+  const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+    owner, repo, ref: pull.head.sha, per_page: 100,
+  });
+  const receipt = imagePolicy.parseSuccessfulPolicyStatus({
+    statuses, pullNumber: prNumber, serverUrl: context.serverUrl, repository,
+  });
+  if (!receipt.status) throw new Error(receipt.reason);
+  const run = { owner, repo, run_id: Number(receipt.status.runId), attempt_number: Number(receipt.status.runAttempt) };
+  const { data: published } = await github.rest.actions.getWorkflowRunAttempt(run);
+  if (published.id !== run.run_id || published.run_attempt !== run.attempt_number ||
+      published.head_sha !== pull.head.sha || published.event !== "pull_request_target" ||
+      published.path !== ".github/workflows/pr-test-image.yml" ||
+      published.display_title !== `PR test image: PR #${prNumber}`) {
+    throw new Error("the trusted preview workflow receipt is invalid");
+  }
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
+  if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
+    throw new Error("the trusted preview publish job did not pass");
+  }
+  const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 });
+  const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
+  if (preview.trusted_revision !== pull.base.sha || !preview.image.startsWith(`${imagePolicy.previewImageName(repository)}:test-${prNumber}@`) ||
+      (standalone && image.includes("@") && image !== preview.image)) {
+    throw new Error("The preview differs from the requested digest or trusted base");
+  }
+  return { pull, image: preview.image };
+}
+
+module.exports = { authorizeDispatch, imageReference, requireDispatchAdmins };

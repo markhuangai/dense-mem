@@ -184,13 +184,25 @@ The report includes retrieval metrics from those calls. There is no separate
 retrieval sweep or second prompt. Each dispatch requires initiating and
 triggering repository admins and a fresh Actions run.
 
-For a PR, wait for clean reviews, passing CI and successful full production-image
-E2E on the current head. Open **Actions → Production image E2E → Run workflow**
-on your own open, non-draft PR branch. Set `pr_number` and `evaluation=live`.
-The workflow uses the validated preview for that head. The default
-`evaluation=none` runs ordinary production E2E.
+To test the runner in your PR, open **Actions → Run evaluation → Run workflow**.
+Select your PR branch under **Use workflow from**, enter `test-<PR>` as the
+image, and select `mode=live`. For example, use `test-777` for PR #777.
+The workflow and runner use the selected commit. Both dispatch actors must
+have effective repository admin permission. The PR must be your own open,
+non-draft PR from this repository targeting `main`.
 
-Use **Actions → Run evaluation → Run workflow**, select `main`, and enter a
+Both PR entry points require the trusted preview publisher to have finished
+publishing the image for that head and current base. The workflow pins the
+digest from its receipt. A supplied digest must match. Full production E2E
+can still be running or have failed. Evaluation does not change CI status
+or waive merge requirements. Review the selected workflow and runner before
+dispatching a job with provider credentials.
+
+For automatic PR reporting, use **Production image E2E** on the same branch
+with `pr_number` and `evaluation=live`. The default `evaluation=none` runs
+ordinary production E2E. Both workflows support a separate `fixtures` mode.
+
+To use the runner on `main`, select `main` in **Run evaluation** and enter a
 Dense-Mem image tag such as `test-777` (resolved to
 `ghcr.io/markhuangai/dense-mem-preview:test-777`) or a release/prerelease tag
 such as `v2.8.1-rc.6` or `v2.8.1` (resolved to `ghcr.io/markhuangai/dense-mem`).
@@ -394,7 +406,7 @@ Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Download the numeric artifacts within
 two days. `evaluation-<dataset>-off` contains the scores and cleanup receipt.
 Despite its historical name, `evaluation-comparison` contains only this run’s
-aggregate. A verified live PR run covering all five datasets also posts the
+aggregate. A verified live **Production image E2E** run covering all five datasets also posts the
 full table and links to the run and numeric results in one PR comment.
 
 If a job fails, inspect the first failed step for that run, attempt and
