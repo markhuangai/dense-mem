@@ -433,7 +433,10 @@ test("end campaign verifies the exact job and artifact set against raw rows and 
   assert.deepEqual(receipt().failures, ["artifact_download_failed"]);
   assert.equal(receipt().complete, false);
   assert.equal(receipt().readers.length, 0);
-  assert.ok(Object.values(receipt().stages).every(s => !s.complete && !s.completed));
+  const unavailable = Object.values(receipt().stages);
+  assert.ok(unavailable.every(s => !s.complete && s.completed === null && s.capture === null && s.cleanup === null));
+  assert.ok(unavailable.every(s => s.job_result === "success" && s.stage_reported_complete));
+  assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /retrieval\|success\|true\|unavailable\|84000\|false/);
   await finishCampaign(github, context, env);
   const report = receipt();
   assert.equal(report.complete, true);
@@ -462,6 +465,30 @@ test("end campaign verifies the exact job and artifact set against raw rows and 
   }
   assert.equal(report.readers[0].buckets["initial_incomplete/final_full/exact/valid"], 1000);
   assert.ok(fs.statSync(env.GITHUB_STEP_SUMMARY).size <= 48000);
+  const scores = path.join(path.dirname(cleanup.previous_prompt), "scores.json");
+  const original = fs.readFileSync(scores);
+  const malformed = JSON.parse(original);
+  malformed.scores[0] = null;
+  fs.writeFileSync(scores, JSON.stringify(malformed));
+  await assert.rejects(finishCampaign(github, context, env), /Incomplete campaign/);
+  const partial = receipt();
+  assert.ok(partial.failures.includes("previous_prompt/report_verification"));
+  assert.equal(partial.stages.previous_prompt.completed, null);
+  assert.equal(partial.stages.previous_prompt.stage_reported_complete, true);
+  assert.equal(partial.stages.retrieval.completed, 84000);
+  assert.equal(partial.stages.answers.complete, true);
+  assert.equal(partial.prompts.full_pairing, false);
+  fs.writeFileSync(scores, original);
+
+  const fixtureScores = path.join(path.dirname(cleanup.fixtures), "scores.json");
+  const fixture = fs.readFileSync(fixtureScores);
+  fs.writeFileSync(fixtureScores, JSON.stringify({ ...JSON.parse(fixture), scores: [], complete: false, completed_answers: 0 }));
+  const interrupted = { ...needs, fixtures: { result: "failure", outputs: {} } };
+  await assert.rejects(finishCampaign(github, context, { ...env, EVAL_CAMPAIGN_JOBS: JSON.stringify(interrupted) }), /Incomplete campaign/);
+  assert.equal(receipt().stages.fixtures.completed, 0);
+  assert.equal(receipt().stages.fixtures.job_result, "failure");
+  fs.writeFileSync(fixtureScores, fixture);
+
   fs.copyFileSync(cleanup.previous_prompt, cleanup.answers);
   jobs[0].conclusion = "skipped";
   artifacts[2].workflow_run.head_sha = base;
@@ -470,6 +497,8 @@ test("end campaign verifies the exact job and artifact set against raw rows and 
   await assert.rejects(finishCampaign(github, context, env), /Incomplete campaign/);
   const failed = receipt();
   assert.ok(Object.values(failed.stages).every(s => !s.complete));
+  assert.equal(failed.stages.previous_prompt.stage_reported_complete, false);
+  assert.ok(failed.failures.includes("fixtures/job_membership_or_deadline"));
   assert.equal(failed.stages.answers.cleanup, false);
   assert.equal(failed.prompts.full_pairing, false);
   assert.ok(failed.prompts.by_policy.every(row => row.matched === 0));

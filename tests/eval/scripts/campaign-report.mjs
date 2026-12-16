@@ -247,12 +247,20 @@ export async function finishCampaign(github, context, env) {
       "Literal citation validity does not establish semantic support. Slot counts, timeouts and semantic judgments require protected observations.",
       "Prompt comparisons cover shared inputs only. No pre-change host arm or cross-system comparison."] };
   for (const stage of campaignStages) {
-    summary.stages[stage] = { expected: expected(stagePlan(stage)), completed: 0, complete: false, capture: false, cleanup: false };
+    summary.stages[stage] = { expected: expected(stagePlan(stage)), completed: null, complete: false, capture: null, cleanup: null };
   }
   const readers = {};
   let reason = "missing_or_invalid_pins";
   try {
     const needs = JSON.parse(env.EVAL_CAMPAIGN_JOBS);
+    for (const stage of campaignStages) {
+      const job = needs[stage];
+      if (!["success", "failure", "cancelled", "skipped"].includes(job?.result)) continue;
+      const outcome = summary.stages[stage];
+      outcome.job_result = job.result;
+      outcome.stage_reported_complete = job.result === "success" && job.outputs?.completed_stage === stage &&
+        /^[1-9][0-9]*$/.test(job.outputs?.comparison_artifact_id);
+    }
     const pins = checkPins(JSON.parse(env.EVAL_CAMPAIGN_PINS), env.EVAL_SEED_VERSION);
     if (needs.authorize.result !== "success" || needs.campaign_pins.result !== "success" ||
         needs.campaign_pins.outputs.pins !== env.EVAL_CAMPAIGN_PINS) throw new Error(reason);
@@ -294,7 +302,7 @@ export async function finishCampaign(github, context, env) {
         const { elapsed_ms, ...saved } = JSON.parse(bytes);
         outcome.comparison_sha256 = sha256(bytes);
         gate = "stage_receipt";
-        if (!comparison.complete || needs[stage].result !== "success" || needs[stage].outputs.completed_stage !== stage ||
+        if (!comparison.complete || !outcome.stage_reported_complete ||
             !Number.isSafeInteger(elapsed_ms) || elapsed_ms < 0 ||
             !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(comparison)))) throw new Error(gate);
         gate = "job_membership_or_deadline";
@@ -318,8 +326,10 @@ export async function finishCampaign(github, context, env) {
   summary.prompts.full_pairing &&= summary.complete;
   if (!summary.prompts.full_pairing) campaignLog(env, "evaluation_pair_unavailable", {
     counts: summary.prompts.by_policy, next_action: "inspect matched ordinal inputs and unavailable rows" }, "WARN");
-  const lines = ["## End campaign", "", "| Stage | Completed | Expected | Verified |", "|---|---:|---:|---|",
-    ...Object.entries(summary.stages).map(([stage, row]) => [stage, row.completed, row.expected, row.complete].join("|")),
+  const lines = ["## End campaign", "", "| Stage | Job | Stage reported complete | Completed | Expected | Verified |",
+    "|---|---|---|---:|---:|---|",
+    ...Object.entries(summary.stages).map(([stage, row]) => [stage, row.job_result ?? "unavailable",
+      row.stage_reported_complete ?? "unavailable", row.completed ?? "unavailable", row.expected, row.complete].join("|")),
     "", "Full prompt pairing: " + summary.prompts.full_pairing + ". Numeric receipt: `evaluation-end-campaign`.", ""];
   fs.writeFileSync(path.join(env.RUNNER_TEMP, "evaluation-end-campaign.json"), JSON.stringify(summary) + "\n");
   fs.appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join("\n"));
