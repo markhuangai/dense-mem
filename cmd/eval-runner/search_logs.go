@@ -65,7 +65,7 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		}
 		return c.EmitContext(ctx, event, map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))})
 	}
-	var row struct {
+	type timingRow struct {
 		Correlation string           `json:"correlation_id,omitempty"`
 		Recall      string           `json:"recall_id,omitempty"`
 		Space       string           `json:"space_id,omitempty"`
@@ -88,7 +88,18 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		Vector      int              `json:"vector"`
 		Overlap     bool             `json:"overlap"`
 	}
-	if err := json.Unmarshal([]byte(line), &row); err != nil {
+	var row timingRow
+	if event == "recall_overlap" {
+		// Overlap logs the search index ID as generation, while ranking logs the numeric branch generation.
+		overlap := struct {
+			*timingRow
+			IndexID string `json:"generation"`
+		}{timingRow: &row}
+		if err := json.Unmarshal([]byte(line), &overlap); err != nil {
+			return errors.New("invalid retrieval stage timing")
+		}
+		row.Index = overlap.IndexID
+	} else if err := json.Unmarshal([]byte(line), &row); err != nil {
 		return errors.New("invalid retrieval stage timing")
 	}
 	if s.counts == nil {
