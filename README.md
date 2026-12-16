@@ -44,7 +44,10 @@ requires Redis or equivalent distributed coordination.
 isolated team and try disposable memory before self-hosting.
 
 <p align="center">
-  <img src="assets/readme-hero.jpg" alt="AI clients submit Evidence; Dense-Mem preserves provenance and lifecycle and returns authorized memory." />
+  <a href="https://youtu.be/pmoCIWFI8tg">
+    <img src="assets/beta-invite.jpg" width="480" alt="Who gets the beta invite? All 240 studios or just 12?" /><br />
+    Watch the walkthrough on YouTube (1:01)
+  </a>
 </p>
 
 ## Why Dense-Mem

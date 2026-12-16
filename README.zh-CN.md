@@ -43,7 +43,10 @@ PostgreSQL 与 pgvector 是唯一持久权威。Redis 只负责协调：单节�
 用一次性测试数据体验记忆流程，再决定如何自行部署。
 
 <p align="center">
-  <img src="assets/readme-hero.jpg" alt="AI 客户端提交 Evidence；Dense-Mem 保留来源和生命周期，并返回有权访问的记忆。" />
+  <a href="https://youtu.be/pmoCIWFI8tg">
+    <img src="assets/beta-invite.jpg" width="480" alt="首批内测邀请该发给全部 240 家工作室，还是只发给 12 家？" /><br />
+    在 YouTube 观看演示（英语，1 分 01 秒）
+  </a>
 </p>
 
 ## 为什么使用 Dense-Mem
