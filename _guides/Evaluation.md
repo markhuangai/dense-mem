@@ -81,7 +81,7 @@ Flag every missing, extra or duplicate row before interpreting score changes.
 | `identity.history_policy` | Both readers added memory calls to the conversation in the same way. |
 | `identity.text_followup_policy` | Both readers applied the same exclusions to text searches. |
 
-The [reader at application revision `167ecfe9d58d`](https://github.com/markhuangai/dense-mem/blob/167ecfe9d58d673dfbd6fadfc41e724ce960b817/internal/evalharness/host.go)
+The [reader at application revision `f43c04c039b0`](https://github.com/markhuangai/dense-mem/blob/f43c04c039b065050f64a575ff080d1db9dff376/internal/evalharness/host.go)
 uses `memory-calls-v1`. A slower Recall or a new request ID leaves the reader
 hash unchanged. Changing a conflict quote can change the reader hash even
 when the retrieval hash matches. Check every mismatch. A missing version or
@@ -112,7 +112,7 @@ For a prompt-only control, allow just the declared change between the previous
 and current system instructions. Keep both row hashes and the reader version
 matched. For other host comparisons, require the same instruction hash too.
 Matching first messages leave later calls, answers and live accuracy open.
-The [comparison code](https://github.com/markhuangai/dense-mem/blob/167ecfe9d58d673dfbd6fadfc41e724ce960b817/internal/evalharness/report.go)
+The [comparison code](https://github.com/markhuangai/dense-mem/blob/f43c04c039b065050f64a575ff080d1db9dff376/internal/evalharness/report.go)
 describes this source revision. Check release and deployment status separately.
 
 ## Validate And Smoke-Test
