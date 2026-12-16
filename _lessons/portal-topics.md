@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "portal-topics"
 area: "user-portal"
 order: 4
@@ -11,7 +10,7 @@ frames:
   - id: draft
     title: "Edit a Topic"
     behavior: "The manager adds a description to Rehearsals so the band can recognize it."
-    mechanics: "The editor keeps each selected record version with the pending change."
+    mechanics: "Open a topic in the editor drawer and add the change to the queue. Each queued edit keeps the selected record version."
     story:
       - ["topic", "Current Topic", "$topic", ""]
       - ["topic", "Edited Topic", "$topic", "gate"]
@@ -22,7 +21,7 @@ frames:
   - id: preview
     title: "Save and verify"
     behavior: "The manager enters the reason and selects Save."
-    mechanics: "Save checks record versions and commits the catalog change and audit together. The scheduler revisits affected memberships."
+    mechanics: "Select Review changes, verify the team and edits, enter an audit reason and save. The server checks versions and commits the catalog change and audit together. The scheduler revisits affected memberships."
     story:
       - ["topic", "Save", "Rehearsals with a description", ""]
       - ["topic", "Saved", "$topic", "result"]
@@ -41,5 +40,5 @@ frames:
       - ["topic", "Selected topic ID", "$topic", ""]
       - ["room", "Authorized direct member", "$room", "result"]
     fields: ["topic-filter", "topic-id"]
-sources: [["User Portal Topic editor", "web/src/user/TopicsPanel.tsx#L169"], ["Topic Save handler", "internal/http/user_portal_topic_management.go#L213"]]
+sources: [["User Portal Topic editor", "web/src/user/TopicsPanel.tsx#L215"], ["Topic Save handler", "internal/http/user_portal_topic_management.go#L213"]]
 ---

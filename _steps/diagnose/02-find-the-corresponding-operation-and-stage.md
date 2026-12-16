@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["A full diagnostic exchange can explain provider or validation failures when its protected capture is complete. Preserve the stated exposure and retention limits."]
 ---
 
-Use the appropriate portal, stage timings, and protected diagnostic records. Compare the observed status with the model, storage, and search boundaries.
+On deployments with the Workspace redesign, open Logs in Control. Start with the time range and team. Search for a distinctive fragment of the message or error. Percent signs and underscores match literally. For a known request, enter its correlation ID under Filters. Open a result to inspect stage timings and protected details. If the search times out, narrow the time range. Compare the observed status with the model, storage, and search boundaries.
