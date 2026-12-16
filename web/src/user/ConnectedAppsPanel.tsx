@@ -73,7 +73,7 @@ export function ConnectedAppsPanel({ api }: { api: UserApi }) {
 
   return (
     <section className="surface">
-      <SectionHeading
+      <SectionHeading page
         title="Connected apps"
         subtitle="Applications you authorized through OAuth for this team. Revoking one stops its access immediately."
         actions={(

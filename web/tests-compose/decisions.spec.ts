@@ -10,14 +10,14 @@ for (const width of [1440, 768, 390]) {
     await page.goto(controlURL);
     await page.getByLabel("Control token").fill(token);
     await page.getByRole("button", { name: "Unlock" }).click();
-    await navigate(page, "Settings");
+    await navigate(page, "Service settings");
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => { release = resolve; });
     await page.route("**/control/api/config/decisions", async (route) => {
       await held;
       await route.continue();
     });
-    await page.getByRole("tab", { name: "Decisions", exact: true }).click();
+    await page.getByRole("button", { name: /^Model decisions/ }).click();
     await expect(page.getByText("Loading config", { exact: true })).toBeVisible();
     await expectPageContained(page);
     await page.screenshot({ path: testInfo.outputPath(`decisions-${width}-loading.png`), fullPage: true });
@@ -27,6 +27,7 @@ for (const width of [1440, 768, 390]) {
     const security = page.getByRole("switch", { name: /Security review/ });
     const before = await security.getAttribute("aria-checked");
     await security.click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Changes saved");
     await expectPageContained(page);
@@ -34,19 +35,23 @@ for (const width of [1440, 768, 390]) {
     await page.getByRole("button", { name: "Refresh decision config" }).click();
     await expect(security).toHaveAttribute("aria-checked", before === "true" ? "false" : "true");
     await security.click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Changes saved");
     const requestBudget = page.getByLabel("Maximum request input tokens");
     const questionBudget = page.getByLabel("Maximum input tokens per question");
     await requestBudget.fill("40000");
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByText("Effective limit 40000 tokens").first()).toBeVisible();
     await expect(page.getByText("Effective limit 32000 tokens")).toBeVisible();
     await requestBudget.locator("..").getByRole("button", { name: "Clear override" }).click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Changes saved");
     await requestBudget.fill("100");
     await questionBudget.fill("101");
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("must not exceed");
     await page.getByRole("button", { name: "Refresh decision config" }).click();
@@ -58,6 +63,7 @@ for (const width of [1440, 768, 390]) {
       else await route.continue();
     });
     await page.getByRole("switch", { name: /Recall reranking/ }).click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Decision settings unavailable");
     await expectPageContained(page);

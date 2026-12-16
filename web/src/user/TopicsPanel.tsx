@@ -1,3 +1,5 @@
+import { ResponsiveInspector } from "../ui/inspector";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "../ui/primitives/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/primitives/tabs";
 import { useConfirmation } from "../ui/confirmation";
 import { useUnsavedChanges } from "../ui/navigation";
@@ -19,6 +21,9 @@ const recordLabel = (record: TopicRecord) => record.definition?.label ?? (record
 export function TopicsPanel({ api, session }: { api: UserApi; session: UserSession }) {
   const confirm = useConfirmation();
   const [activeTab, setActiveTab] = useState("catalog");
+  const [editing, setEditing] = useState(false);
+  const [review, setReview] = useState(false);
+  const [reason, setReason] = useState("");
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorEpoch, setEditorEpoch] = useState(0);
   const [records, setRecords] = useState<TopicRecord[]>([]);
@@ -37,8 +42,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [drafts, setDrafts] = useState<TopicDraft[]>([]);
   const [draftCursor, setDraftCursor] = useState("");
   const [edits, setEdits] = useState<TopicEdit[]>([]);
-  const [reasonDirty, setReasonDirty] = useState(false);
-  const [reasonEpoch, setReasonEpoch] = useState(0);
+
   const [publications, setPublications] = useState<TopicPublication[]>([]);
   const [historyCursor, setHistoryCursor] = useState(0);
   const [publication, setPublication] = useState<TopicPublication | null>(null);
@@ -47,9 +51,9 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [stale, setStale] = useState(false);
-  useUnsavedChanges(edits.length > 0 || editorDirty || reasonDirty);
+  useUnsavedChanges(edits.length > 0 || editorDirty || Boolean(reason));
   const operationKeys = useRef(new Map<string, string>());
-  const canWrite = session.membership.grants.includes("write");
+  const canWrite = session.membership.role === "manager" && session.membership.grants.includes("write");
   const labels = useMemo(() => definitionLabels(records), [records]);
   const publicationLabels = useMemo(() => definitionLabels(publication?.record_views ?? []), [publication]);
   async function load() {
@@ -76,10 +80,16 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   }
 
   function add(edit: TopicEdit) {
+    setEditing(false);
     setEdits((current) => {
       const index = edit.record_id ? current.findIndex((item) => item.record_id === edit.record_id) : -1;
       return index < 0 ? [...current, edit] : current.map((item, position) => position === index ? edit : item);
     });
+  }
+
+  function removeCorrection(index: number) {
+    if (edits.length === 1) setReason("");
+    setEdits(edits.filter((_, position) => position !== index));
   }
 
   async function selectTarget(record: TopicRecord | null) {
@@ -92,7 +102,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     setEditorDirty(false);
     setEditorEpoch((value) => value + 1);
     setTarget(record);
-    setActiveTab("edit");
+    setEditing(true);
   }
 
   async function save(reason: string) {
@@ -105,7 +115,8 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     }
     await api.saveTopicEdits({ ...body, operation_key: key });
     operationKeys.current.clear();
-    setReasonEpoch((value) => value + 1);
+    setReason("");
+    setReview(false);
     setEdits([]);
     setTarget(null);
     setEditorEpoch((value) => value + 1);
@@ -114,9 +125,11 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   }
 
   async function refreshEdits() {
+    if (!await confirm({ title: "Discard queued changes?", description: "Reloading current records removes your queued edits and reason.", confirmLabel: "Discard and refresh", destructive: true })) return;
     const selected = target;
     const [current] = await Promise.all([selected ? api.topicRecord(selected.id) : Promise.resolve(null), load()]);
     setTarget(current);
+    setReason("");
     setEdits([]);
     setEditorDirty(false);
     setEditorEpoch((value) => value + 1);
@@ -158,7 +171,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 
   if (loading) return <LoadingState label="Loading topic" />;
   return <div className="stack">
-    <SectionHeading title="Topics" subtitle="Browse and edit shared Topics." actions={<Button variant="outline" className="ghost-button" disabled={busy} onClick={() => void perform(load)}>Refresh topics</Button>} />
+    <SectionHeading page title="Topics" subtitle="Browse and edit shared Topics." actions={<Button variant="outline" className="ghost-button" disabled={busy} onClick={() => void perform(load)}>Refresh topics</Button>} />
     {error && <p className="field-error" role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {coverage && <section className="topic-team-coverage" aria-label="Team topic coverage">
       <SectionHeading title="Team processing coverage" actions={<span className={`status-pill ${coverage.coverage_complete ? "success" : "warning"}`}>{coverage.coverage_complete ? "Current" : "Reassessment pending"}</span>} />
@@ -168,7 +181,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       <p className="form-meta">Processing runs under the operator’s maintenance schedule. Refresh to check progress.</p>
     </section>}
     <Tabs className="panel-tabs topic-tabs" value={activeTab} onValueChange={openTab}>
-      <TabsList aria-label="Topic sections"><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="sources">Sources</TabsTrigger>{canWrite && <TabsTrigger value="edit">Edit</TabsTrigger>}<TabsTrigger value="history">History</TabsTrigger></TabsList>
+      <TabsList aria-label="Topic sections"><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="sources">Sources</TabsTrigger><TabsTrigger value="history">History</TabsTrigger></TabsList>
     <TabsContent value="catalog"><section className="surface" aria-label="Topic catalog"><SectionHeading title="Catalog and groups" actions={canWrite && <Button variant="outline" disabled={busy} onClick={() => void selectTarget(null)}>New topic</Button>} />
       <Label>Catalog type<NativeSelect aria-label="Catalog type" value={recordKind} disabled={busy} onChange={(event) => void perform(() => catalog(event.target.value as TopicKind | ""))}><NativeSelectOption value="">All records</NativeSelectOption>{["topic", "assignment", "evidence_group"].map((kind) => <NativeSelectOption key={kind} value={kind}>{kind.replaceAll("_", " ")}</NativeSelectOption>)}</NativeSelect></Label>
       <div className="table-wrap"><Table className="data-table"><TableHeader><TableRow><TableHead>Organization</TableHead><TableHead>Status</TableHead><TableHead>Sources or classification</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader><TableBody>{records.map((record) => <TableRow key={record.id}>
@@ -185,16 +198,6 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       {sources.map((source) => <p key={sourceKey(source)}>{source.text}{source.truncated && " … (excerpt)"}</p>)}
       {sourceCursor && <Button variant="outline" disabled={busy || sourceBusy} onClick={() => void sourcePage(true)}>Load more sources</Button>}<p>Text filtering applies to each inspected page. Load more sources to continue searching. A source ID looks up that shared source directly.</p>
     </section></TabsContent>
-    {canWrite && <TabsContent value="edit" forceMount hidden={activeTab !== "edit"}><section className="surface">
-      <h3>{target?.definition ? `Edit ${target.definition.label}` : "New topic"}</h3>
-      {stale && <Button variant="outline" disabled={busy} onClick={() => void perform(refreshEdits)}>Refresh records</Button>}
-      <TopicEditor key={editorEpoch} onDirtyChange={setEditorDirty} records={records} target={target} disabled={busy || stale || edits.length >= 64} onAdd={add} />
-      <ol>{edits.map((edit, index) => <li key={index}>
-        <EditDetails edit={edit} labels={labels} />
-        <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => setEdits((current) => current.filter((_, position) => position !== index))}>Remove</Button>
-      </li>)}</ol>
-      <SaveEditsField key={`reason-${reasonEpoch}`} busy={busy} canSave={!busy && !stale && !editorDirty && edits.length > 0} onDirtyChange={setReasonDirty} onSave={(reason) => void perform(() => save(reason))} />
-    </section></TabsContent>}
     <TabsContent value="history" forceMount hidden={activeTab !== "history"}><section className="surface"><h3>Publication history</h3>{publications.map((item) => <button type="button" className="interactive-card" key={item.id} disabled={busy} onClick={() => void perform(async () => setPublication(await api.topicPublication(item.id)))}>Revision {item.revision} · {item.origin} · {item.reason}</button>)}
       {historyCursor > 0 && <Button variant="outline" disabled={busy} onClick={() => void perform(async () => { const page = await api.topicPublications(historyCursor); setPublications((current) => [...current, ...page.publications]); setHistoryCursor(page.next_revision ?? 0); })}>Load more publications</Button>}
       {publication && <div aria-label="Publication detail"><h3>Publication revision {publication.revision}</h3><p>{publication.reason}</p><ul>{publication.record_views?.map((record) => <li key={record.id}>{recordLabel(record)} · revision {record.version} · {record.current ? "Current" : "Historical or awaiting reassessment"}<RecordDetails record={record} labels={publicationLabels} /></li>)}</ul>
@@ -213,6 +216,36 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       </section>}
     </section></TabsContent>
     </Tabs>
+    {canWrite && <>
+      <ResponsiveInspector compact title={target?.definition ? `Edit ${target.definition.label}` : "New topic"} open={editing}
+        onOpenChange={async (open) => {
+          if (open || (editorDirty && !await confirm({ title: "Discard editor changes?", description: "Queued changes will be kept.", confirmLabel: "Discard changes", destructive: true }))) return;
+          setEditorDirty(false);
+          setEditing(false);
+        }}>
+      <TopicEditor key={editorEpoch} onDirtyChange={setEditorDirty} records={records} target={target} disabled={busy || stale || edits.length >= 64} onAdd={add} />
+      </ResponsiveInspector>
+      <section className="surface topic-queue">
+        <SectionHeading title="Queued changes" meta={`${edits.length} / 64`} />
+        {stale && <Button variant="outline" disabled={busy} onClick={() => void perform(refreshEdits)}>Refresh records</Button>}
+      <ol>{edits.map((edit, index) => <li key={index}>
+        <EditDetails edit={edit} labels={labels} />
+        <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => removeCorrection(index)}>Remove</Button>
+      </li>)}</ol>
+        <Dialog open={review} onOpenChange={setReview}>
+          <DialogTrigger asChild><Button disabled={!edits.length || busy || stale || editorDirty}>Review changes</Button></DialogTrigger>
+          <DialogContent className="change-review">
+            <DialogHeader><DialogTitle>Review topic changes</DialogTitle><DialogDescription>{session.team.name} · Shared topics</DialogDescription></DialogHeader>
+            <ol>{edits.map((edit, i) => <li key={i}><EditDetails edit={edit} labels={labels} /></li>)}</ol>
+            <FieldRow label="Audit reason" htmlFor="topic-audit-reason"><Textarea id="topic-audit-reason" value={reason} maxLength={512} disabled={busy} onChange={(event) => setReason(event.target.value)} /></FieldRow>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReview(false)}>Keep editing</Button>
+              <Button disabled={busy || !reason.trim() || stale} onClick={() => { setReview(false); void perform(() => save(reason)); }}>Save</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </section>
+    </>}
   </div>;
 }
 
@@ -222,15 +255,6 @@ function readError(error: unknown) { return error instanceof Error ? error.messa
 function SourceQueryField({ disabled, onInspect }: { disabled: boolean; onInspect: (query: string) => void }) {
   const [query, setQuery] = useState("");
   return <><Label>Source text or ID<Input aria-label="Source text or ID" value={query} maxLength={128} onChange={(event) => setQuery(event.target.value)} /></Label><Button variant="outline" disabled={disabled} onClick={() => onInspect(query)}>Inspect sources</Button></>;
-}
-
-function SaveEditsField({ busy, canSave, onDirtyChange, onSave }: { busy: boolean; canSave: boolean; onDirtyChange: (dirty: boolean) => void; onSave: (reason: string) => void }) {
-  const [reason, setReason] = useState("");
-  useEffect(() => { onDirtyChange(Boolean(reason)); }, [reason, onDirtyChange]);
-  return <>
-    <FieldRow label="Audit reason" htmlFor="topic-audit-reason"><Textarea id="topic-audit-reason" value={reason} maxLength={512} disabled={busy} onChange={(event) => setReason(event.target.value)} /></FieldRow>
-    <Button className="primary-button" disabled={!canSave || !reason.trim()} onClick={() => onSave(reason)}>Save</Button>
-  </>;
 }
 
 type DefinitionLabels = ReadonlyMap<string, string>;

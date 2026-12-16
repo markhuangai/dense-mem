@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -839,4 +842,70 @@ func telemetryPricingConfigItemForTest(settings *domain.TelemetryPricingConfigSe
 		}
 	}
 	return domain.TelemetryPricingConfigItem{}
+}
+
+type configDiagnosticSink struct{ count int }
+
+func (s *configDiagnosticSink) WriteLog(context.Context, observability.LogRecord) error {
+	s.count++
+	return nil
+}
+
+func TestAppConfigServiceOperationLogSettingsDiagnostics(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
+		var console strings.Builder
+		const sensitive = "synthetic-config-credential"
+		root := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(sensitive), &console)
+		sink := &configDiagnosticSink{}
+		require.NoError(t, root.AttachSink(sink))
+		key := domain.AppConfigOperationLogRetentionDays
+		svc := NewAppConfigService(newAppConfigRepoStub(time.Now(), map[string]string{key: "21"}), nil)
+		svc.decisionOptions.Logger = root
+		_, err := svc.UpdateOperationLogSettings(context.Background(), map[string]string{key: "366"}, "control", "", "rejected")
+		require.Error(t, err)
+		_, err = svc.UpdateOperationLogSettings(context.Background(), map[string]string{key: "45"}, "control", "", "corrected-"+sensitive)
+		require.NoError(t, err)
+		require.Zero(t, sink.count)
+		require.NotContains(t, console.String(), sensitive)
+		if level == slog.LevelInfo {
+			require.NotContains(t, console.String(), "control_config_update")
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(console.String()), "\n")
+		require.Len(t, lines, 2)
+		for i, line := range lines {
+			var event map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &event))
+			require.Equal(t, "control_config_update", event["msg"])
+			require.Equal(t, []string{"failed", "success"}[i], event["outcome"])
+			require.Equal(t, map[string]any{key: []string{"366", "45"}[i]}, event["supplied"])
+			if i == 0 {
+				require.NotEmpty(t, event["cause"])
+			} else {
+				require.Equal(t, map[string]any{key: "21"}, event["previous"])
+				settings, ok := event["effective"].(map[string]any)
+				require.True(t, ok)
+				runtime, ok := settings["effective"].(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, float64(45), runtime["retention_days"])
+			}
+		}
+	}
+}
+
+func TestAppConfigServiceOperationLogSettingsRejectedDiagnostics(t *testing.T) {
+	var console strings.Builder
+	svc := NewAppConfigService(newAppConfigRepoStub(time.Now(), nil), nil)
+	svc.decisionOptions.Logger = observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &console)
+	for _, key := range []string{domain.AppConfigControlPublicBaseURL, domain.AppConfigSCIMPublicBaseURL, domain.AppConfigPublicBaseURL} {
+		console.Reset()
+		_, err := svc.UpdateSSOSettings(context.Background(), map[string]string{key: "https://fixture:unregistered-value@example.org"}, "control", "", "rejected")
+		require.ErrorIs(t, err, ErrInvalidAppConfig)
+		require.False(t, strings.Contains(console.String(), "unregistered-value"))
+		var event map[string]any
+		require.NoError(t, json.Unmarshal([]byte(console.String()), &event))
+		require.Equal(t, "failed", event["outcome"])
+		require.NotEmpty(t, event["cause"])
+		require.Equal(t, map[string]any{key: "[REDACTED]"}, event["supplied"])
+	}
 }

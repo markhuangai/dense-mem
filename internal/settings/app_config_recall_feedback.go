@@ -22,6 +22,7 @@ func (s *AppConfigServiceImpl) GetRecallFeedbackSettings(ctx context.Context) (*
 func (s *AppConfigServiceImpl) UpdateRecallFeedbackSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.RecallFeedbackConfigSettings, error) {
 	normalized, err := normalizeRecallFeedbackConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"recall_feedback", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,

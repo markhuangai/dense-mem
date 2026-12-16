@@ -91,7 +91,7 @@ func NewControlPortalServerWithServices(
 	e.Use(echomw.RequestLoggerWithConfig(echomw.RequestLoggerConfig{
 		HandleError:  true,
 		LogMethod:    true,
-		LogURI:       true,
+		LogURI:       false,
 		LogStatus:    true,
 		LogLatency:   true,
 		LogRoutePath: true,

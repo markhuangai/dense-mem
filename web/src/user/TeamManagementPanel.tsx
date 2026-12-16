@@ -1,6 +1,7 @@
 import { credentialExpiryInput, formatCredentialExpiry } from "../credentialExpiry";
 import { useConfirmation } from "../ui/confirmation";
-import { useUnsavedChanges } from "../ui/navigation";
+import { ResponsiveInspector } from "../ui/inspector";
+import { useViewTransition, useUnsavedChanges } from "../ui/navigation";
 import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
 import { Button } from "../ui/primitives/button";
@@ -9,7 +10,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { CreateCredentialInput, CreatedCredential, UserApi, UserCredential, UserSession, UserTeam } from "./api";
 import { isAbortError } from "../http";
-import { FieldRow, LoadingState, SecretBox, SectionHeading } from "../ui/components";
+import { FieldRow, LoadingState, CreatedCredentialNotice, SectionHeading } from "../ui/components";
 import { CredentialPermissionCheckboxes, normalizeCredentialScopes } from "../credentialPermissions";
 
 export function TeamManagementPanel(props: Parameters<typeof TeamManagementInventory>[0]) {
@@ -21,15 +22,21 @@ function TeamManagementInventory({
   session,
   onTeamUpdated,
   resetVersion = 0,
+  onRefresh,
+  refreshError,
   refreshing = false,
 }: {
   api: UserApi;
   session: UserSession;
   onTeamUpdated: (team: UserTeam) => void;
   resetVersion?: number;
+  onRefresh?: () => void;
+  refreshError?: string;
   refreshing?: boolean;
 }) {
   const confirm = useConfirmation();
+  const transition = useViewTransition();
+  const [editor, setEditor] = useState<"details" | "create">();
   const [teamName, setTeamName] = useState(session.team.name);
   const [teamDescription, setTeamDescription] = useState(session.team.description ?? "");
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
@@ -37,9 +44,12 @@ function TeamManagementInventory({
   const [nameFilter, setNameFilter] = useState("");
   const nameQuery = nameFilter.trim().toLowerCase();
   const matchingIDs = new Set(credentials.filter((credential) => credential.name.toLowerCase().includes(nameQuery)).map((credential) => credential.id));
+  const generatedKey = useRef<HTMLInputElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const [createdCredential, setCreatedCredential] = useState<CreatedCredential | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [teamBusy, setTeamBusy] = useState(false);
   const [savingCredentialId, setSavingCredentialId] = useState("");
   const [savingScopesCredentialId, setSavingScopesCredentialId] = useState("");
@@ -91,10 +101,12 @@ function TeamManagementInventory({
       setError("Team name must be at least 3 characters.");
       return;
     }
+    if (!await confirm({ title: "Save team details?", description: `Update ${session.team.name} to ${trimmedName} for all members?`, confirmLabel: "Save team" })) return;
     setTeamBusy(true);
     setError("");
     try {
       onTeamUpdated(await api.updateTeam({ name: trimmedName, description: teamDescription.trim() }));
+      setEditor(undefined);
     } catch (err) {
       setError(readError(err));
     } finally {
@@ -189,9 +201,20 @@ function TeamManagementInventory({
   return (
     <section className="surface team-management-surface">
       <div className="surface-section">
-        <SectionHeading title="Team" meta={credentialRoleLabel(session.membership.role)} />
-        {createdCredential && <CreatedCredentialNotice apiKey={createdCredential.api_key} onDismiss={() => setCreatedCredential(null)} />}
+        <SectionHeading page title="Team" meta={credentialRoleLabel(session.membership.role)} />
+        {createdCredential && <CreatedCredentialNotice inputRef={generatedKey} apiKey={createdCredential.api_key} onDismiss={() => setCreatedCredential(null)} />}
         {error && <div className="banner error" role="alert">{error}</div>}
+        <h3>{session.team.name}</h3><p>{session.team.description}</p>
+        <Button variant="outline" onClick={() => { setError(""); setEditor("details"); }}>Edit team</Button>
+        <ResponsiveInspector compact open={editor === "details"} title="Edit team" onOpenChange={(open) => {
+          if (!open && !teamBusy) void transition(() => {
+            setTeamName(session.team.name);
+            setTeamDescription(session.team.description ?? "");
+            setEditor(undefined);
+          });
+        }}>
+        {(error || refreshError) && <p role="alert">{error || refreshError}</p>}
+        {onRefresh && <Button variant="outline" disabled={teamBusy || refreshing} onClick={onRefresh}>Reload team details</Button>}
         <form className="edit-grid" onSubmit={saveTeam}>
           <FieldRow label="Name" htmlFor="user-team-name">
             <Input id="user-team-name" value={teamName} disabled={teamBusy || refreshing} onChange={(event) => setTeamName(event.target.value)} />
@@ -206,6 +229,7 @@ function TeamManagementInventory({
             </Button>
           </div>
         </form>
+        </ResponsiveInspector>
       </div>
 
 
@@ -221,14 +245,25 @@ function TeamManagementInventory({
             </div>
           )}
         />
+        <Button ref={createButton} disabled={loading || creating || Boolean(createdCredential)} onClick={() => setEditor("create")}>New member credential</Button>
+        <ResponsiveInspector compact title={`New credential · ${session.team.name}`} open={editor === "create"} restoreFocus={() => (generatedKey.current ?? createButton.current)?.focus()} onOpenChange={(open) => {
+          if (!open && !creating) void transition(() => setEditor(undefined));
+        }}>
         <ManagedCredentialCreateForm
-          disabled={loading}
+          disabled={loading || creating}
           onCreate={async (input) => {
-            const created = await api.createTeamCredential(input);
-            setCreatedCredential(created);
-            await loadCredentials();
+            setCreating(true);
+            try {
+              const created = await api.createTeamCredential(input);
+              setCreatedCredential(created);
+              setEditor(undefined);
+              await loadCredentials();
+            } finally {
+              setCreating(false);
+            }
           }}
         />
+        </ResponsiveInspector>
         <FieldRow label="Filter credential names" htmlFor="credential-name-filter">
           <Input id="credential-name-filter" type="search" value={nameFilter} onChange={(event) => setNameFilter(event.target.value)} />
         </FieldRow>
@@ -265,12 +300,12 @@ function ManagedCredentialCreateForm({
   const [rateLimit, setRateLimit] = useState("120");
   const [expiresAt, setExpiresAt] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
 
   useUnsavedChanges(expiresAt !== "" || name !== "member credential" || rateLimit !== "120" || scopes.join(",") !== "read,write");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError("Credential name is required.");
@@ -281,7 +316,6 @@ function ManagedCredentialCreateForm({
       setError("Rate limit must be greater than zero.");
       return;
     }
-    setBusy(true);
     setError("");
     try {
       const expiry = credentialExpiryInput(expiresAt);
@@ -294,32 +328,30 @@ function ManagedCredentialCreateForm({
       setName("member credential"); setRateLimit("120"); setExpiresAt(""); setScopes(["read", "write"]);
     } catch (err) {
       setError(readError(err));
-    } finally {
-      setBusy(false);
     }
   }
 
   return (
     <form className="key-form" onSubmit={submit}>
       <FieldRow label="Credential name" htmlFor="managed-credential-name">
-        <Input id="managed-credential-name" value={name} onChange={(event) => setName(event.target.value)} />
+        <Input disabled={disabled} id="managed-credential-name" value={name} onChange={(event) => setName(event.target.value)} />
       </FieldRow>
       <FieldRow label="Permission">
         <CredentialPermissionCheckboxes
           scopes={scopes}
-          disabled={busy || disabled}
+          disabled={disabled}
           ariaLabel="New member credential permissions"
           onChange={(nextScopes) => setScopes(normalizeCredentialScopes(nextScopes))}
         />
       </FieldRow>
       <FieldRow label="Rate limit" htmlFor="managed-credential-rate-limit">
-        <Input id="managed-credential-rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
+        <Input disabled={disabled} id="managed-credential-rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
       </FieldRow>
       <FieldRow label="Expiration (UTC, optional)" htmlFor="managed-credential-expiry">
-        <Input id="managed-credential-expiry" type="datetime-local" value={expiresAt} disabled={busy || disabled} onChange={(event) => setExpiresAt(event.target.value)} />
+        <Input id="managed-credential-expiry" type="datetime-local" value={expiresAt} disabled={disabled} onChange={(event) => setExpiresAt(event.target.value)} />
       </FieldRow>
       {error && <p className="field-error span" role="alert">{error}</p>}
-      <Button variant="default" className="primary-button span" type="submit" disabled={busy || disabled}>
+      <Button variant="default" className="primary-button span" type="submit" disabled={disabled}>
         <Plus size={16} aria-hidden="true" />
         Create member credential
       </Button>
@@ -488,18 +520,6 @@ function ManagedCredentialRow({
         </div>
       </TableCell>
     </TableRow>
-  );
-}
-
-function CreatedCredentialNotice({ apiKey, onDismiss }: { apiKey: string; onDismiss: () => void }) {
-  return (
-    <SecretBox
-      value={apiKey}
-      valueLabel="Generated API key"
-      copyLabel="Copy API key"
-      dismissLabel="Dismiss API key"
-      onDismiss={onDismiss}
-    />
   );
 }
 

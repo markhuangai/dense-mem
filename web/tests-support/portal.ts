@@ -11,6 +11,14 @@ export async function openNavigation(page: Page) {
 export async function navigate(page: Page, name: string | RegExp) {
   if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
   await expect(page.locator(".contextual-sheet")).toBeHidden();
+  if (typeof name === "string" && ["Overview", "Credentials", "Remember history", "Evidence conflicts", "Team settings"].includes(name)) {
+    if (!await page.locator(".team-pages").isVisible()) {
+      if (!await page.locator(".team-directory").isVisible()) await navigate(page, "All teams");
+      await page.locator(".team-directory-card").first().click();
+    }
+    await page.locator(".team-pages").getByRole("link", { name, exact: true }).click();
+    return;
+  }
   await openNavigation(page);
   await page.getByRole("link", { name, exact: true }).click();
 }
@@ -19,6 +27,7 @@ export async function confirmAction(page: Page, name: string) {
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name, exact: true }).click();
+  await expect(dialog).toBeHidden();
 }
 
 export async function expectPageContained(page: Page) {
@@ -79,4 +88,22 @@ export async function expectConflictCardsContained(page: Page) {
   expect(pagination!.y).toBeGreaterThanOrEqual(Math.max(...boxes.map((box) => box.bottom)));
   await cards.first().focus();
   await expect(cards.first()).toBeFocused();
+}
+
+export async function checkWorkspaceNavigation(page: Page, control: boolean) {
+  await openNavigation(page);
+  const links = page.locator(".rail-tabs:visible a");
+  await expect(links.locator("xpath=self::*[@aria-current='page']")).toHaveCount(1);
+  const paths = await links.evaluateAll(elements => elements.map(el => el.getAttribute("href")));
+  expect(new Set(paths).size).toBe(paths.length);
+  await expect(page.getByRole("link", { name:"IP bans",exact:true })).toHaveCount(control ? 1 : 0);
+  if (control) await expect(page.locator(".nav-group:visible").filter({hasText:"Administration"}).getByRole("link",{name:"IP bans"})).toHaveCount(1);
+  if (await page.locator(".mobile-navigation").isVisible()) await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Command",exact:true}).click();
+  const commands = page.getByRole("listbox",{name:"Commands"}).getByRole("option");
+  await expect(commands.first()).toBeVisible();
+  const ids = await commands.evaluateAll(elements=>elements.map(el=>el.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  await expect(commands.filter({hasText:"IP bans"})).toHaveCount(control ? 1 : 0);
+  await page.keyboard.press("Escape");
 }

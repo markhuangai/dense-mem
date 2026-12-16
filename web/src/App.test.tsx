@@ -14,6 +14,32 @@ beforeEach(() => {
 });
 
 describe("App", () => {
+  it("ignores a delayed expiry from the session before sign-out", async () => {
+    const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+    const fallback = fetchMock.getMockImplementation()!;
+    let release!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    let reads = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), location.origin).pathname;
+      if (path === "/control/auth/session" || path === "/control/auth/logout") return new Response(null, { status: 204 });
+      if (path === "/control/api/teams") {
+        if (++reads === 1) return delayed;
+        if (reads === 3) return jsonResponse({ message: "expired" }, 401);
+      }
+      return fallback(input, init);
+    });
+    render(<App />);
+    await waitFor(() => expect(reads).toBe(1));
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await userEvent.type(await screen.findByLabelText(/control token/i), "new-token");
+    await userEvent.click(screen.getByRole("button", { name: /unlock/i }));
+    await screen.findByRole("button", { name: /Default/ });
+    await act(async () => release(jsonResponse({ message: "expired" }, 401)));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh teams" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your session expired");
+  });
+
   it("validates the token before opening the portal", async () => {
     const fetchMock = vi.fn()
       .mockImplementation(() => Promise.resolve(jsonResponse({ message: "invalid token" }, 401)));
@@ -117,7 +143,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
     await userEvent.click(screen.getByLabelText("Recall feedback"));
     await userEvent.click(screen.getByRole("button", { name: /create credential/i }));
@@ -150,7 +176,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Team settings" }));
 
     const teamName = screen.getByLabelText("Name", { selector: "#team-name" });
@@ -214,7 +240,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
 
     expect(await screen.findByText("******abc123")).toBeInTheDocument();
@@ -245,7 +271,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
 
     const row = (await screen.findByText("******abc123")).closest("tr")!;
@@ -362,7 +388,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Overview" }));
     expect(screen.queryByRole("button", { name: /^metrics$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open Metrics" })).not.toBeInTheDocument();
@@ -382,7 +408,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Overview" }));
 
     await waitFor(() => expect(screen.getByLabelText("Team overview")).toHaveTextContent("Metrics unavailable"));
@@ -403,7 +429,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Overview" }));
 
     const topSignals = screen.getByLabelText("Top signals");
@@ -426,16 +452,19 @@ describe("App", () => {
     await act(() => vi.dynamicImportSettled());
 
     expect(await screen.findByText("GET /control/api/logs status 200")).toBeInTheDocument();
-    expect(screen.getByText("event=control_http_request")).toBeInTheDocument();
-    expect(screen.getByText("sso login oidc claims read")).toBeInTheDocument();
-    expect(screen.getByText("provider_kind=generic_oidc")).toBeInTheDocument();
-    expect(screen.getByText("submission failed")).toBeInTheDocument();
-    expect(screen.getByText("reference_type=submission")).toBeInTheDocument();
-	expect(screen.getByText("reason_code=provider_unavailable")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: /view raw log GET \/control\/api\/logs status 200/i }));
-    expect(await screen.findByLabelText(/Raw log body GET \/control\/api\/logs status 200/i)).toHaveTextContent('"msg": "control_http_request"');
-    expect(screen.getByLabelText(/Raw log body GET \/control\/api\/logs status 200/i)).toHaveTextContent('"request_id": "req-control-1"');
+    await userEvent.click(screen.getByText("control_http_request"));
+    await userEvent.click(screen.getByText("Raw log"));
+    const raw = screen.getByLabelText("Raw log body control_http_request");
+    expect(raw).toHaveTextContent('"msg": "control_http_request"');
+    expect(raw).toHaveTextContent('"request_id": "req-control-1"');
+    const drawer = within(screen.getByRole("dialog"));
+    await userEvent.click(drawer.getByRole("button", { name: "Next" }));
+    expect(drawer.getByText("generic_oidc")).toBeInTheDocument();
+    await userEvent.click(drawer.getByRole("button", { name: "Next" }));
+    expect(drawer.getByText("submission_failed")).toBeInTheDocument();
+    expect(drawer.getByText("submission")).toBeInTheDocument();
+    expect(drawer.getByText("provider_unavailable")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
 
     await userEvent.selectOptions(screen.getByLabelText("Rows"), "25");
     await waitFor(() => {
@@ -464,17 +493,17 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
     await userEvent.click(await screen.findByRole("tab", { name: /^Calls \(/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Inspect Remember call invocation-app" }));
     await userEvent.click(await screen.findByRole("button", { name: "View related logs" }));
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Correlation ID")).toHaveValue("stale-correlation");
+    expect(await screen.findByText(/Request stale-correlation/)).toBeVisible();
     await userEvent.click(screen.getByRole("link", { name: "All teams" }));
     await userEvent.click(screen.getByRole("link", { name: "Logs" }));
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText("Correlation ID")).toHaveValue(""));
+    await waitFor(() => expect(screen.queryByText(/Request (history|stale)-correlation/)).toBeNull());
   });
 
   it("opens a scoped Remember call from a control portal link", async () => {
@@ -496,6 +525,7 @@ describe("App", () => {
     expect(await screen.findByRole("region", { name: "Remember call details" })).toHaveTextContent("linked-call");
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`/teams/${profileA.id}/remember-invocations/linked-call`))).toBe(true);
     await userEvent.click(screen.getByRole("link", { name: "All teams" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Remember call details" })).not.toBeInTheDocument();
@@ -536,7 +566,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     const { unmount } = render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/remember-attempts/attempt-a"))).toBe(false);
     await userEvent.click(await screen.findByRole("button", { name: "Inspect Remember attempt attempt-a" }));
@@ -569,6 +599,8 @@ describe("App", () => {
 
     const { unmount } = render(<App />);
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("link", { name: "All teams" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(await screen.findByRole("link", { name: "Remember history" }));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("section")).toBe("teams");
@@ -624,8 +656,9 @@ describe("App", () => {
     expect(screen.queryByRole("heading", { name: "Remember Attempts" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/teams?limit=100&offset=0"))).toBe(true);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("remember-attempts"))).toBe(false);
-    await userEvent.click(screen.getByRole("button", { name: "Choose team" }));
-    await userEvent.click(screen.getByRole("button", { name: "Default" }));
+    await userEvent.click(screen.getByRole("link",{name:"All teams"}));
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
+    await userEvent.click(screen.getByRole("link",{name:"Remember history"}));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     expect(window.location.search).not.toContain("missing-attempt");
   });
@@ -638,12 +671,13 @@ describe("App", () => {
 
     render(<App />);
     await screen.findByRole("button", { name: /Default/ });
-    await userEvent.click(screen.getByRole("link", { name: "Settings" }));
-    await userEvent.click(within(await screen.findByRole("tablist", { name: /Settings sections/i })).getByRole("tab", { name: /^SSO runtime$/i }));
+    await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Sign-in & endpoints/i }));
 
-    expect((await screen.findByRole("tablist", { name: /Settings sections/i })).closest(".surface")).toBeNull();
+    expect(await screen.findByRole("dialog", {name:"Sign-in & endpoints"})).toBeVisible();
     expect(await screen.findByRole("heading", { name: "SSO" })).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Public base URL"), "https://portal.example.com");
+    await userEvent.click(screen.getByRole("button", {name:"Review changes"}));
     await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
     await waitFor(() => {
@@ -664,10 +698,12 @@ describe("App", () => {
 
     render(<App />);
     await screen.findByRole("button", { name: /Default/ });
-    await userEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
 
+    await userEvent.click(await screen.findByRole("button", {name:/^Service time/}));
     expect(await screen.findByRole("heading", { name: "General" })).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText("Timezone", { selector: "select" }), "America/New_York");
+    await userEvent.click(screen.getByRole("button", {name:"Review changes"}));
     await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
     await waitFor(() => {
@@ -691,8 +727,8 @@ describe("App", () => {
 
     render(<App />);
     await screen.findByRole("button", { name: /Default/ });
-    await userEvent.click(screen.getByRole("link", { name: "Settings" }));
-    await userEvent.click(within(await screen.findByRole("tablist", { name: /Settings sections/i })).getByRole("tab", { name: /^Operation logs$/i }));
+    await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Log retention/i }));
 
     expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
     const retention = screen.getByLabelText("Retention days");
@@ -703,6 +739,7 @@ describe("App", () => {
     expect(threshold).toHaveAttribute("max", "1048576");
     await userEvent.clear(threshold);
     await userEvent.type(threshold, "512");
+    await userEvent.click(screen.getByRole("button", {name:"Review changes"}));
     await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
     await waitFor(() => {
@@ -724,7 +761,7 @@ describe("App", () => {
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
     render(<App />);
-    await screen.findByRole("button", { name: /Default/ });
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Team settings" }));
     await userEvent.click(screen.getByRole("button", { name: /^delete$/i }));
     await userEvent.click(screen.getByRole("button", { name: "Delete team" }));

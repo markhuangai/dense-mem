@@ -20,6 +20,7 @@ export type OperationLogQuery = {
   sort?: "timestamp" | "severity";
   direction?: "asc" | "desc";
   event?: string;
+  message?: string;
   team_id?: string;
   reference_type?: string;
   reference_id?: string;
@@ -194,6 +195,7 @@ export function buildOperationLogsPath(query: OperationLogQuery): string {
   appendParam(params, "sort", query.sort);
   appendParam(params, "direction", query.direction);
   appendParam(params, "event", query.event);
+  appendParam(params, "message", query.message?.trim() || undefined);
   appendParam(params, "team_id", query.team_id);
   appendParam(params, "reference_type", query.reference_type);
   appendParam(params, "reference_id", query.reference_id);

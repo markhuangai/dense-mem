@@ -44,12 +44,16 @@ test("shows saved logs and warns while the writer fails", async ({ page, request
     await expect.poll(async () => (await request.get(`${control}/control/api/logs?allow_persisted=true&correlation_id=${correlation}`, {
       headers: { "X-Control-Portal-Token": token },
     })).json()).toMatchObject({ recent_events_may_be_missing: true });
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page.getByLabel("Correlation ID").fill(correlation);
+    await page.getByRole("button", { name: "Apply filters" }).click();
     await expect(page.getByText("Recent events may be missing.")).toBeVisible();
     await expect(page.getByText(correlation).first()).toBeVisible();
     await expect(page.getByText(`1-${Math.min(100, savedTotal)} of ${savedTotal}`, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page.getByLabel("Correlation ID").fill(randomUUID());
-    await expect(page.getByText("No logs")).toBeVisible();
+    await page.getByRole("button", { name: "Apply filters" }).click();
+    await expect(page.getByText(/No matching logs/)).toBeVisible();
     await expect(page.getByText("0-0 of 0", { exact: true })).toBeVisible();
     await expect(page.getByText("Recent events may be missing.")).toBeVisible();
   } finally {

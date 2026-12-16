@@ -89,7 +89,15 @@ for (const message of ["operation_log_persist_failed", "operation_log_persist_re
   }
 }
 const gapMarker = await waitForGapMarker(markerFrom);
+const partial = await controlJSON(`/logs?message=GAP%20recov&from=${encodeURIComponent(markerFrom)}&limit=20`);
+if (!partial.body?.data?.some((row) => row.id === gapMarker.id)) throw new Error("Partial message search missed the recovered gap marker.");
 
+const exactPartial = await controlJSON("/logs?event=GAP%20recov&limit=1");
+if (exactPartial.response.status !== 200 || exactPartial.body.data.length) throw new Error("Exact event accepted a partial name.");
+for (const message of ["%00", "%FF", "a".repeat(129)]) {
+  const rejected = await controlJSON(`/logs?message=${message}`);
+  if (rejected.response.status !== 422 || JSON.stringify(rejected.body).length > 2048) throw new Error("Invalid keyword was not bounded.");
+}
 const traceFilter = await controlJSON("/logs?severity=TRACE&limit=1");
 if (traceFilter.response.status !== 200) {
   throw new Error(`TRACE operation-log filter was rejected: ${traceFilter.response.status}`);

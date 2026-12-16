@@ -54,7 +54,7 @@ describe("App coverage additions", () => {
     cleanup();
   });
 
-  it("loads secondary control sections and team rail empty states", async () => {
+  it("loads secondary control sections and team directory empty states", async () => {
     mockPortalFetch({ teams: [profileA], keys: [] });
     sessionStorage.setItem("denseMem.controlToken", "secret");
 
@@ -72,13 +72,17 @@ describe("App coverage additions", () => {
     await act(() => vi.dynamicImportSettled());
     expect(await screen.findByRole("heading", { name: /SSO providers/i })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "All teams" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Remember history" }));
     expect(await screen.findByRole("heading", { name: "Remember Attempts" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Search readiness" }));
     expect(await screen.findByRole("heading", { name: /Search convergence/i })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Service time/ }));
     expect(await screen.findByRole("heading", { name: "General" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Close details panel" }));
     await userEvent.click(screen.getByRole("link", { name: "All teams" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Team settings" }));
     const teamName = screen.getByLabelText("Name", { selector: "#team-name" });
     await userEvent.clear(teamName);

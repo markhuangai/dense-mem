@@ -28,11 +28,13 @@ import {
   UserCredential,
   UserSession,
 } from "./api";
-import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, SecretBox, SectionHeading, writeClipboardText } from "../ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, CreatedCredentialNotice, SectionHeading, writeClipboardText } from "../ui/components";
 import { DenseMemMark } from "../ui/motion";
 import { SearchPanel } from "./SearchPanel";
 import { MemoryAccessSummary, memoryPermissionLabel } from "../credentialPermissions";
-import { PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "../ui/navigation";
+import { credentialExpiryInput } from "../credentialExpiry";
+import { ResponsiveInspector } from "../ui/inspector";
+import { useViewTransition, PortalEnvironment, portalHref, usePortalNavigation, useUnsavedChanges } from "../ui/navigation";
 import { ThemeControl, usePortalTheme } from "../ui/theme";
 import type { ThemeName } from "../ui/theme";
 import { WorkspacePicker } from "../ui/workspace-picker";
@@ -385,8 +387,19 @@ function UserPortal({
       }
       return false;
     } catch (err) {
-      if (switchRequestId.current === requestId) {
+      if (switchRequestId.current !== requestId) return false;
+      try {
+        const verified = await api.session();
+        if (switchRequestId.current !== requestId) return false;
+        setSession(verified);
+        onAuthModeChange(sessionAuthMode(verified, token));
+        if (verified.team.id === teamId) return true;
         setError(readError(err));
+      } catch (verificationError) {
+        if (switchRequestId.current === requestId) {
+          setSession(null);
+          setError(`Could not verify the active team. Refresh your session. ${readError(verificationError)}`);
+        }
       }
       return false;
     } finally {
@@ -446,12 +459,12 @@ function UserPortal({
       workspacePicker={session && <WorkspacePicker options={authMode === "sso" ? ssoTeamOptions.map((item) => item.team) : [session.team]} selectedID={session.team.id} disabled={!canSwitchTeams} loading={switchingTeam} onSelect={selectTeam} />}
       contextBar={<>
         <span className="current-team" aria-label="Current workspace">{session?.team.name ?? "Knowledge"}</span>
-        {authMode === "sso" && session && <span className="form-meta whitespace-nowrap">· {credentialRoleLabel(session.membership.role)}</span>}
+        {session && <span className="form-meta whitespace-nowrap">· {credentialRoleLabel(session.membership.role)}</span>}
       </>}
       detailLabel="Knowledge details"
       error={error || (session && requestedTab && !allowedTabs.includes(requestedTab as UserTab) ? "This section is unavailable for your current access." : "")}
     >
-      {(!session || switchingTeam) ? <LoadingState label={switchingTeam ? "Switching team" : loading ? "Loading workspace" : "Workspace unavailable. Refresh your session to retry."} /> : <PanelErrorBoundary key={session.team.id + ":" + activeTab}>
+      {(!session || switchingTeam) ? <LoadingState label={switchingTeam ? "Switching team" : loading ? "Loading workspace" : "Workspace unavailable. Refresh your session to retry."} /> : <PanelErrorBoundary key={[session.team.id, session.membership.role, ...session.membership.grants, activeTab].join(":")}>
         <Suspense fallback={<LazyPanelFallback />}>
           {activeTab === "search" && <SearchPanel api={api} />}
           {activeTab === "connected-apps" && <ConnectedAppsPanel api={api} />}
@@ -460,7 +473,9 @@ function UserPortal({
             <TeamManagementPanel
               api={api}
               session={session}
+              onRefresh={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadSession(); })}
               resetVersion={teamEditorResetVersion}
+              refreshError={error}
               refreshing={loading}
               onTeamUpdated={(team) => setSession((current) => current ? { ...current, team } : current)}
             />
@@ -538,6 +553,10 @@ function CredentialPanel({
   onRotated: (rotated: RotateResponse) => void;
   onSSOCredentialsChanged: (credentials: UserCredential[]) => void;
 }) {
+  const [creating, setCreating] = useState(false);
+  const transition = useViewTransition();
+  const generatedKey = useRef<HTMLInputElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const [createdAPIKey, setCreatedAPIKey] = useState("");
   const [name, setName] = useState("");
   const [permission, setPermission] = useState<CredentialPermission>(() => (session.membership.grants.includes("write") ? "read_write" : "read"));
@@ -579,9 +598,10 @@ function CredentialPanel({
         name: trimmedName,
         scopes: permission === "read_write" && canCreateWrite ? ["read", "write"] : ["read"],
         rate_limit: parsedRateLimit,
-        expires_at: expiresAt ? new Date(expiresAt).toISOString() : undefined,
+        expires_at: credentialExpiryInput(expiresAt),
       });
       setCreatedAPIKey(created.api_key);
+      setCreating(false);
       const nextCredentials = [...personalCredentials, created.credential];
       setSelectedCredentialID(created.credential.id);
       onSSOCredentialsChanged(nextCredentials);
@@ -641,10 +661,10 @@ function CredentialPanel({
 
   return (
     <section className="surface">
-      <SectionHeading title="My credentials" meta={memoryPermissionLabel((personalCredential?.memory_access ?? session.memory_access).team_shared, true)} />
+      <SectionHeading page title="My credentials" meta={memoryPermissionLabel((personalCredential?.memory_access ?? session.memory_access).team_shared, true)} />
       <MemoryAccessSummary access={session.memory_access} />
       <p>Each API key has separate private memory. Your SSO session uses its own private space. Choose private or team shared in each Remember request.</p>
-      {createdAPIKey && <CreatedCredentialNotice apiKey={createdAPIKey} onDismiss={() => setCreatedAPIKey("")} />}
+      {createdAPIKey && <CreatedCredentialNotice inputRef={generatedKey} apiKey={createdAPIKey} onDismiss={() => setCreatedAPIKey("")} />}
       {error && <div className="banner error" role="alert">{error}</div>}
       {isSSO && personalCredentials.length > 0 && (
         <div className="credential-list" aria-label="Owned API credentials">
@@ -693,7 +713,17 @@ function CredentialPanel({
           </div>
         </>
       )}
-      {isSSO && (
+      {isSSO && <>
+        <Button ref={createButton} disabled={Boolean(createdAPIKey)} onClick={() => { setError(""); setCreating(true); }}>New API key</Button>
+        <ResponsiveInspector compact open={creating} restoreFocus={() => (generatedKey.current ?? createButton.current)?.focus()} title={`Create API key · ${session.team.name}`} onOpenChange={(open) => {
+          if (!open && !busy) void transition(() => {
+            setName(""); setExpiresAt(""); setRateLimit("120");
+            setPermission(canCreateWrite ? "read_write" : "read");
+            setCreating(false);
+          });
+        }}>
+        <p>This key has a separate private space from your SSO account.</p>
+        {error && <p role="alert">{error}</p>}
         <form className={`key-form${personalCredential ? " credential-create-form" : ""}`} onSubmit={createSSOCredential}>
           {personalCredential && <h3>Create another API key</h3>}
           <FieldRow label="Credential name" htmlFor="sso-personal-credential-name">
@@ -713,7 +743,7 @@ function CredentialPanel({
           <FieldRow label="Rate limit" htmlFor="sso-personal-credential-rate-limit">
             <Input id="sso-personal-credential-rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
           </FieldRow>
-          <FieldRow label="Expires (optional)" htmlFor="sso-personal-credential-expires">
+          <FieldRow label="Expires (UTC, optional)" htmlFor="sso-personal-credential-expires">
             <Input id="sso-personal-credential-expires" type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
           </FieldRow>
           <Button variant="default" className="primary-button span" type="submit" disabled={busy || !session.membership.grants.includes("read")}>
@@ -721,20 +751,9 @@ function CredentialPanel({
             Create API key
           </Button>
         </form>
-      )}
+        </ResponsiveInspector>
+      </>}
     </section>
-  );
-}
-
-function CreatedCredentialNotice({ apiKey, onDismiss }: { apiKey: string; onDismiss: () => void }) {
-  return (
-    <SecretBox
-      value={apiKey}
-      valueLabel="Generated API key"
-      copyLabel="Copy API key"
-      dismissLabel="Dismiss API key"
-      onDismiss={onDismiss}
-    />
   );
 }
 

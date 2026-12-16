@@ -775,3 +775,64 @@ func TestOperationLogMaintenanceBoundsConfigLoad(t *testing.T) {
 	require.Zero(t, repo.measures)
 	require.Zero(t, repo.maintenance)
 }
+
+type keywordReadFixture struct {
+	id uuid.UUID
+	operationLogRepoStub
+	wait      bool
+	remaining time.Duration
+}
+
+func (r *keywordReadFixture) List(ctx context.Context, _ domain.OperationLogFilter) (*domain.OperationLogPage, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		r.remaining = time.Until(deadline)
+	}
+	if r.wait {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &domain.OperationLogPage{Items: []domain.OperationLog{{ID: r.id}}, Total: 1}, nil
+}
+
+func TestOperationLogKeywordRead(t *testing.T) {
+	repo := &keywordReadFixture{id: uuid.New()}
+	svc := NewOperationLogService(repo, nil)
+	var console strings.Builder
+	root := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector("synthetic-query"), &console)
+	sink := &recordingOperationSink{}
+	require.NoError(t, root.AttachSink(sink))
+	svc.SetPruneLogger(root.Slog())
+	_, err := svc.ListOperationLogs(context.Background(), domain.OperationLogFilter{Event: "exact"})
+	require.NoError(t, err)
+	require.Zero(t, repo.remaining)
+	team, from := uuid.New(), time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	filter := domain.OperationLogFilter{Message: "partial synthetic-query", TeamID: &team, From: &from}
+	_, err = svc.ListOperationLogs(context.Background(), filter)
+	require.NoError(t, err)
+	require.Contains(t, console.String(), team.String())
+	require.Contains(t, console.String(), from.Format(time.RFC3339))
+	require.Contains(t, console.String(), repo.id.String())
+	require.Positive(t, repo.remaining)
+	require.LessOrEqual(t, repo.remaining, 5*time.Second)
+	repo.wait = true
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = svc.ListOperationLogs(ctx, filter)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = svc.ListOperationLogs(context.Background(), filter)
+	require.ErrorIs(t, err, ErrOperationLogSearchTimeout)
+	require.Empty(t, sink.records)
+	require.NotContains(t, console.String(), "synthetic-query")
+	var info strings.Builder
+	quiet := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector("synthetic-query"), &info)
+	require.NoError(t, quiet.AttachSink(sink))
+	svc.SetPruneLogger(quiet.Slog())
+	repo.wait = false
+	_, err = svc.ListOperationLogs(context.Background(), filter)
+	require.NoError(t, err)
+	require.NotContains(t, info.String(), "operation_log_search")
+	require.Empty(t, sink.records)
+	for _, term := range []string{"operation_log_search", "partial", "success", "cancelled", "timeout"} {
+		require.Contains(t, console.String(), term)
+	}
+}

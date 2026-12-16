@@ -2,17 +2,19 @@ import { Button } from "../ui/primitives/button";
 import { Label } from "../ui/primitives/label";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
 import { Switch } from "../ui/primitives/switch";
-import { Textarea } from "../ui/primitives/textarea";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "../ui/primitives/dialog";
+import { ResponsiveInspector } from "../ui/inspector";
+import { ModelPrices, priceError, priceSummary } from "./ModelPrices";
 import { Input } from "../ui/primitives/input";
-import { FormEvent, Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Check, Clock, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
+import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Check, ChevronRight, Search, Clock, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
 import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfigItem, RecallFeedbackConfigItem, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
 import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
 import { TopicTeamConcurrencyField } from "./TopicTeamConcurrencyField";
 import type { TopicMaintenanceStatus } from "../api";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/primitives/tabs";
+
 import { useUnsavedChanges, useViewTransition } from "../ui/navigation";
 
 export type ConfigTab = "general" | "sso" | "operation-logs" | "recall-feedback" | "telemetry-pricing" | "decisions";
@@ -49,7 +51,7 @@ const CONFIG_LABELS: Record<string, string> = {
   TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS: "Verifier input USD / million tokens",
   TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS: "Verifier output USD / million tokens",
   TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS: "Embedding input USD / million tokens",
-  TELEMETRY_COST_MODEL_PRICES_JSON: "Additional model prices (JSON)",
+  TELEMETRY_COST_MODEL_PRICES_JSON: "Additional model prices",
 };
 
 const CONFIG_DESCRIPTIONS: Record<string, string> = {
@@ -62,8 +64,8 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
   APP_TIMEZONE: "Timezone used to display service activity.",
   PUBLIC_BASE_URL: "Public address used for MCP discovery and the employee sign-in callback.",
-  OPERATION_LOG_RETENTION_DAYS: "Days to retain operational records.",
-  OPERATION_LOG_MAX_MIB: "Pause database logging if pruning completed days cannot bring storage below this threshold.",
+  OPERATION_LOG_RETENTION_DAYS: "Keep operational records for 1–365 days.",
+  OPERATION_LOG_MAX_MIB: "16–1,048,576 MiB. Pause database logging if pruning completed days cannot bring storage below this threshold.",
   RECALL_FEEDBACK_RETENTION_DAYS: "Days to retain recall investigations.",
 };
 
@@ -75,9 +77,9 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Required before model processing",
   TOPIC_MAINTENANCE_MAX_CONCURRENCY: "1",
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "1",
-  PUBLIC_BASE_URL: "https://memory.example.com",
-  SCIM_PUBLIC_BASE_URL: "https://memory.example.com",
-  CONTROL_PUBLIC_BASE_URL: "https://control.example.com",
+  PUBLIC_BASE_URL: "https://memory.example.org",
+  SCIM_PUBLIC_BASE_URL: "https://memory.example.org",
+  CONTROL_PUBLIC_BASE_URL: "https://control.example.org",
   SSO_ENTITLEMENT_CACHE_TTL_SECONDS: "300",
   SSO_SESSION_TTL_SECONDS: "28800",
   SSO_STATE_TTL_SECONDS: "600",
@@ -113,28 +115,37 @@ const FALLBACK_TIMEZONES = [
 
 const SUPPORTED_TIMEZONES = getSupportedTimezones();
 
-export function ConfigPanel({ api, tab, onTabChange }: { api: ControlApi; tab?: string; onTabChange?: (tab: ConfigTab) => void }) {
+const sections = [
+  { id: "operation-logs", label: "Log retention", info: "Set how long to keep logs and when to pause database logging.", icon: ListFilter, Panel: OperationLogConfigPanel },
+  { id: "decisions", label: "Model decisions", info: "Choose model-assisted tasks and token limits.", icon: Network, Panel: DecisionConfigPanel },
+  { id: "telemetry-pricing", label: "Model pricing", info: "Estimate verifier and embedding costs per million tokens.", icon: Settings, Panel: TelemetryPricingConfigPanel },
+  { id: "recall-feedback", label: "Feedback collection & retention", info: "Collect feedback and set the lifetime of investigations.", icon: MessageSquare, Panel: RecallFeedbackConfigPanel },
+  { id: "sso", label: "Sign-in & endpoints", info: "Manage SSO, public URLs, OAuth callbacks and session duration.", icon: Settings, Panel: SSOConfigPanel },
+  { id: "general", label: "Service time", info: "Set the timezone used for service activity.", icon: Clock, Panel: GeneralConfigPanel },
+] as const;
+
+export function ConfigDrawer({ api, tab, onClose, guarded }: { guarded?: boolean; api: ControlApi; tab: ConfigTab; onClose: () => void }) {
   const transition = useViewTransition();
-  const [localTab, setLocalTab] = useState<ConfigTab>("general");
-  const tabs = [
-    { id: "general", label: "General", icon: Clock },
-    { id: "sso", label: "SSO runtime", icon: Settings },
-    { id: "operation-logs", label: "Operation logs", icon: ListFilter },
-    { id: "recall-feedback", label: "Recall feedback", icon: MessageSquare },
-    { id: "telemetry-pricing", label: "Pricing", icon: Settings },
-    { id: "decisions", label: "Decisions", icon: Network },
-  ] as const;
-  const activeTab = tab && tabs.some((item) => item.id === tab) ? tab : localTab;
-  return <div className="stack"><SectionHeading title="Settings" subtitle="Configure service behavior, retention, and model pricing." />
-    <Tabs className="panel-tabs" value={activeTab} onValueChange={(next) => { if (onTabChange) onTabChange(next as ConfigTab); else void transition(() => setLocalTab(next as ConfigTab)); }}>
-      <TabsList aria-label="Settings sections">{tabs.map((item) => <TabsTrigger value={item.id} key={item.id}><item.icon size={16} aria-hidden="true" />{item.label}</TabsTrigger>)}</TabsList>
-      <TabsContent value="general"><GeneralConfigPanel api={api} /></TabsContent>
-      <TabsContent value="sso"><SSOConfigPanel api={api} /></TabsContent>
-      <TabsContent value="operation-logs"><OperationLogConfigPanel api={api} /></TabsContent>
-      <TabsContent value="recall-feedback"><RecallFeedbackConfigPanel api={api} /></TabsContent>
-      <TabsContent value="telemetry-pricing"><TelemetryPricingConfigPanel api={api} /></TabsContent>
-      <TabsContent value="decisions"><DecisionConfigPanel api={api} /></TabsContent>
-    </Tabs>
+  const section = sections.find((item) => item.id === tab);
+  if (!section) return null;
+  return <ResponsiveInspector compact title={section.label} open onOpenChange={(open) => { if (!open) { if (guarded) onClose(); else void transition(onClose); } }}>
+    <p className="scope-note">Service-wide · All teams</p>
+    <section.Panel api={api} />
+  </ResponsiveInspector>;
+}
+
+export function ConfigPanel({ api, tab, onTabChange }: { api: ControlApi; tab?: string; onTabChange?: (tab?: ConfigTab) => void }) {
+  const [local, setLocal] = useState<ConfigTab>();
+  const [filter, setFilter] = useState("");
+  const active = sections.find((section) => section.id === (tab ?? local));
+  const matches = sections.filter((item) => [item.label, item.info, item.id].join(" ").toLowerCase().includes(filter.toLowerCase().trim()));
+  return <div className="settings-directory"><SectionHeading page title="Service settings" subtitle="Changes here apply to every team." />
+    <label className="workspace-input"><Search size={17}/><Input type="search" aria-label="Find a setting" placeholder="Find a setting" value={filter} onChange={(event) => setFilter(event.target.value)} /></label>
+    {matches.map(({ id, label, info, icon: Icon }) => <button key={id} className="directory-row" aria-haspopup="dialog" onClick={() => (onTabChange ?? setLocal)(id)}>
+      <Icon size={19} /><span><strong>{label}</strong><small>{info}</small></span><ChevronRight size={16} />
+    </button>)}
+    {!matches.length && <p role="status">No matching settings. Try another name.</p>}
+    {active && <ConfigDrawer guarded={Boolean(onTabChange)} key={active.id} api={api} tab={active.id} onClose={() => (onTabChange ?? setLocal)(undefined)} />}
   </div>;
 }
 
@@ -287,7 +298,7 @@ export function DecisionConfigPanel({ api }: { api: ControlApi }) {
   const load = useCallback(() => api.getDecisionConfig(), [api]);
   return <RuntimeConfigPanel<DecisionConfig>
     title="Decisions" refreshLabel="Refresh decision config" load={load}
-    save={(input) => api.updateDecisionConfig(input)} changedOnly
+    save={(input) => api.updateDecisionConfig(input)}
     detail={(config) => <>
       <p>{config.effective.provider.configured
         ? `Provider configured: ${config.effective.provider.provider} · ${config.effective.provider.model}`
@@ -330,6 +341,34 @@ export function DecisionConfigPanel({ api }: { api: ControlApi }) {
   />;
 }
 
+function fieldProblem(key: string, value: string) {
+  if (!value) return "";
+  if (key === "TELEMETRY_COST_MODEL_PRICES_JSON") return priceError(value);
+  if (key.startsWith("TELEMETRY_COST_")) return value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1000000 ? "" : "Use a rate from 0 to 1,000,000.";
+  if (key.endsWith("BASE_URL")) {
+    try {
+      const url = new URL(value);
+      const local = url.protocol === "http:" && /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(url.hostname);
+      if ((!local && url.protocol !== "https:") || url.username || url.password || url.hash || url.search) return "Use an HTTPS address without credentials, query or fragment.";
+    } catch { return "Enter a complete URL."; }
+  }
+  if (key.endsWith("_LOCAL") && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return "Use HH:MM in 24-hour time.";
+  if (key.endsWith("CADENCE_HOURS") && !["12","24"].includes(value)) return "Choose 12 or 24 hours.";
+  if (/(_DAYS|_MIB|_SECONDS|_TOKENS|_CONCURRENCY)$/.test(key)) {
+    const min = key.endsWith("_MIB") ? 16 : 1;
+    const max = key.endsWith("_MIB") ? 1048576 : key.endsWith("_DAYS") ? 365 : key.endsWith("TEAM_MAX_CONCURRENCY") ? 8 : Number.MAX_SAFE_INTEGER;
+    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) return max === Number.MAX_SAFE_INTEGER ? "Use a positive whole number." : `Use a whole number from ${min} to ${max}.`;
+  }
+  return "";
+}
+
+function displaySetting(key: string, value: string) {
+  if (!value) return "Inherited";
+  if (key === "TELEMETRY_COST_MODEL_PRICES_JSON") return priceSummary(value);
+  const units = key.endsWith("_DAYS") ? " days" : key.endsWith("_MIB") ? " MiB" : key.endsWith("_SECONDS") ? " seconds" : key.endsWith("_TOKENS") ? " tokens" : "";
+  return value + units;
+}
+
 function RuntimeConfigPanel<T extends RuntimeConfig>({
   title,
   refreshLabel,
@@ -337,7 +376,6 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
   save,
   detail,
   renderItem,
-  changedOnly = false,
 }: {
   title: string;
   refreshLabel: string;
@@ -345,7 +383,6 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
   save: (input: RuntimeConfigInput) => Promise<T>;
   detail?: (config: T) => ReactNode;
   renderItem?: (item: ConfigItem, value: string, onChange: (value: string) => void, loading: boolean) => ReactNode;
-  changedOnly?: boolean;
 }) {
   const transition = useViewTransition();
   const [config, setConfig] = useState<T | null>(null);
@@ -353,7 +390,12 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
-  const clearDirty = useUnsavedChanges(Boolean(config && config.items.some((item) => (draft[item.key] ?? "") !== item.value)));
+  const [review, setReview] = useState(false);
+  const changes = config?.items.filter((item) => draft[item.key] !== item.value) ?? [];
+  const invalid = changes.some((item) => fieldProblem(item.key, draft[item.key]));
+  const clearDirty = useUnsavedChanges(changes.length > 0);
+  const canSave = !loading && !invalid && changes.length > 0;
+  const retention = changes.some((item) => item.key.startsWith("OPERATION_LOG_"));
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -374,14 +416,15 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
     void loadConfig();
   }, [loadConfig]);
 
-  async function saveConfig(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function saveConfig() {
+    if (!canSave) return;
+    setReview(false);
     setLoading(true);
     setError("");
     setMessage("");
     try {
       const next = await save({
-        items: Object.entries(draft).filter(([key, value]) => !changedOnly || config?.items.find((item) => item.key === key)?.value !== value).map(([key, value]) => ({ key, value })),
+        items: changes.map(({ key }) => ({ key, value: draft[key] })),
       });
       setConfig(next);
       setDraft(Object.fromEntries(next.items.map((item) => [item.key, item.value])));
@@ -406,7 +449,7 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
         actions={(
           <div className="button-row">
             {config?.update_time && <span className="form-meta">{formatDate(config.update_time)}</span>}
-            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={refreshLabel} onClick={() => void transition(loadConfig)}>
+            <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label={refreshLabel} disabled={loading} onClick={() => void transition(loadConfig)}>
               <RefreshCw size={16} aria-hidden="true" />
             </Button>
           </div>
@@ -418,22 +461,35 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
       {loading && !config ? (
         <LoadingState label="Loading config" compact />
       ) : (
-        <form className="edit-grid" onSubmit={saveConfig}>
-          {[...groups].map(([group, items]) => <fieldset className="setting-group" key={group}>
+        config && <form className="edit-grid runtime-editor" onSubmit={(event) => { event.preventDefault(); if (canSave) setReview(true); }}>
+          {[...groups].map(([group, items]) => <fieldset className="setting-group" disabled={loading} key={group}>
             <legend>{group}</legend>
             {items.map((item) => {
               const onChange = (value: string) => setDraft((current) => ({ ...current, [item.key]: value }));
-              return <Fragment key={item.key}>{renderItem?.(item, draft[item.key] ?? "", onChange, loading) ?? <ConfigField item={item} value={draft[item.key] ?? ""} onChange={onChange} />}</Fragment>;
+              const problem = fieldProblem(item.key, draft[item.key] ?? "");
+              return <Fragment key={item.key}>{renderItem?.(item, draft[item.key] ?? "", onChange, loading) ?? <ConfigField item={item} value={draft[item.key] ?? ""} onChange={onChange} />}
+                {item.key === "OPERATION_LOG_RETENTION_DAYS" && <div className="button-row">{[7,14,30,90].map((n) => <Button key={n} type="button" variant="outline" onClick={() => onChange(String(n))}>{n} days</Button>)}</div>}
+                <div className="setting-value"><span>{item.value ? "Saved" : "Inherited"}{item.value && " · " + displaySetting(item.key, item.value)}</span>
+                  <span>Effective · {item.effective_value ? displaySetting(item.key, item.effective_value) : "Not set"}</span></div>
+                {problem && <p role="alert" className="field-error">{problem}</p>}
+              </Fragment>;
             })}
           </fieldset>)}
-          <div className="button-row span">
-            <Button variant="default" className="primary-button" type="submit" disabled={loading || !config || (changedOnly && !config.items.some((item) => (draft[item.key] ?? "") !== item.value))}>
-              <Check size={16} aria-hidden="true" />
-              Save config
-            </Button>
+          {retention && <p className="banner warning">Shortening retention can permanently remove old logs. Database logging pauses if the storage threshold is still exceeded after pruning.</p>}
+          <div className="drawer-footer span">
+            <Button type="button" variant="ghost" disabled={!changes.length || loading} onClick={() => void transition(() => setDraft(Object.fromEntries(config.items.map((item) => [item.key, item.value]))))}>Discard</Button>
+            <Button type="submit" disabled={!canSave}>Review changes</Button>
           </div>
         </form>
       )}
+      <Dialog open={review} onOpenChange={setReview}><DialogContent className="change-review">
+        <DialogHeader><DialogTitle>Review changes</DialogTitle><DialogDescription>{title} · Applies to all teams</DialogDescription></DialogHeader>
+        <dl>{changes.map(({ key, value }) => <div key={key}><dt>{CONFIG_LABELS[key] ?? key}</dt>
+          <dd>Current · {displaySetting(key, value)}</dd><dd>Proposed · {displaySetting(key, draft[key])}</dd></div>)}</dl>
+        {retention && <p className="banner warning">Old logs may be permanently pruned. Logging can pause if storage remains over the threshold.</p>}
+        <DialogFooter><Button variant="outline" onClick={() => setReview(false)}>Keep editing</Button>
+          <Button disabled={!canSave} onClick={() => void saveConfig()}><Check />Save config</Button></DialogFooter>
+      </DialogContent></Dialog>
     </section>
   );
 }
@@ -525,24 +581,11 @@ function ConfigField({
     );
   }
 
-  if (item.key === "TELEMETRY_COST_MODEL_PRICES_JSON") {
-    return (
-      <>
-        <div className="setting-row">
-          {fieldLabel}
-        <Textarea
-          id={item.key} aria-describedby={description ? `${item.key}-help` : undefined}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={CONFIG_PLACEHOLDERS[item.key]}
-          aria-invalid={item.validation_error ? true : undefined}
-          rows={5}
-        />
-        </div>
-        {item.validation_error && <p className="field-error span" role="alert">{item.validation_error}</p>}
-      </>
-    );
-  }
+  if (item.key === "TELEMETRY_COST_MODEL_PRICES_JSON") return <ModelPrices value={value} onChange={onChange} />;
+  if (item.key === "TOPIC_MAINTENANCE_CADENCE_HOURS") return <div className="setting-row">{fieldLabel}
+    <NativeSelect id={item.key} value={value || item.effective_value} onChange={(e) => onChange(e.target.value)}>
+      <NativeSelectOption value="12">12 hours</NativeSelectOption><NativeSelectOption value="24">24 hours</NativeSelectOption>
+    </NativeSelect></div>;
 
   const pricing = item.key.startsWith("TELEMETRY_COST_");
   const topicNumber = ["TOPIC_MAINTENANCE_CADENCE_HOURS", "TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"].includes(item.key);

@@ -31,6 +31,7 @@ type OperationLogFilter struct {
 	Sort           string
 	Direction      string
 	Event          string
+	Message        string
 	CorrelationID  string
 	InvocationID   string
 	RequestHash    string
@@ -46,7 +47,7 @@ type OperationLogFilter struct {
 
 // OperationLogPage is a paginated operation log response.
 type OperationLogPage struct {
-	Items []OperationLog `json:"items"`
-	Total int64          `json:"total"`
-	RecentEventsMayBeMissing bool `json:"recent_events_may_be_missing,omitempty"`
+	Items                    []OperationLog `json:"items"`
+	Total                    int64          `json:"total"`
+	RecentEventsMayBeMissing bool           `json:"recent_events_may_be_missing,omitempty"`
 }

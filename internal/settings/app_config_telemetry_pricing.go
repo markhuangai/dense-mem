@@ -31,6 +31,7 @@ func (s *AppConfigServiceImpl) GetTelemetryPricingSettings(ctx context.Context) 
 func (s *AppConfigServiceImpl) UpdateTelemetryPricingSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.TelemetryPricingConfigSettings, error) {
 	normalized, err := normalizeTelemetryPricingConfigValues(values)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"telemetry_pricing", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	updated, _, err := updateConfigSection(ctx, s,

@@ -56,6 +56,7 @@ func TestOperationLogOwnershipEquivalentFilters(t *testing.T) {
 		{"classification", domain.OperationLogFilter{RequestHash: "hash-1", Classification: " replay "}, 1, operationLogOwnershipIDs(2, 2, 1)},
 		{"explicit false", domain.OperationLogFilter{RequestHash: "hash-1", Retryable: &falseValue}, 2, operationLogOwnershipIDs(1, 3, 2)},
 		{"explicit true", domain.OperationLogFilter{RequestHash: "hash-1", Retryable: &trueValue}, 1, operationLogOwnershipIDs(2, 2, 1)},
+		{"keyword and reference", domain.OperationLogFilter{Message: " OwNER ", ReferenceType: "submission", ReferenceID: "ref-1", Limit: 1, Offset: 1}, 3, operationLogOwnershipIDs(2, 2, 1)},
 		{"event and reference", domain.OperationLogFilter{Event: " operation ownership ", ReferenceType: " submission ", ReferenceID: " ref-1 "}, 3, operationLogOwnershipIDs(1, 3, 1)},
 		{"UTC inclusive range", domain.OperationLogFilter{From: &from, To: &to}, 3, operationLogOwnershipIDs(1, 3, 1)},
 		{"UTC inclusive point", domain.OperationLogFilter{From: &point, To: &point}, 1, operationLogOwnershipIDs(2, 2, 1)},
