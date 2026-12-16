@@ -67,6 +67,29 @@ func TestRetrievalStageReconciliation(t *testing.T) {
 		require.Equal(t, n, counts["stage_v1."+name], name)
 	}
 	require.NotContains(t, counts, "stage_v1.strict.available")
+	t.Run("stage_availability", func(t *testing.T) {
+		empty := replayPacket{Space: "private", TextRun: true, CandidateLimit: 1}
+		check := func(want int64) {
+			stats := map[string]int64{}
+			testRow := replayRow{Spaces: map[string]replayPacket{"s": p, "private": empty}}
+			require.NoError(t, r.diagnose(score, &testRow, stats, emit))
+			require.EqualValues(t, 1, stats["stage_v1.private.strict.available"])
+			require.Equal(t, want, stats["stage_v1.private.relaxed.available"])
+			require.Equal(t, want, stats["stage_v1.relaxed.available"])
+			require.Zero(t, stats["stage_v1.private.relaxed.slots"])
+			for _, stage := range []string{"hydrated", "hydrated10", "refined", "refined10", "selected"} {
+				require.NotContains(t, stats, "stage_v1.private."+stage+".available")
+				require.EqualValues(t, 1, stats["stage_v1."+stage+".available"])
+			}
+		}
+		check(0)
+		empty.Plan.Pairs = []string{"ada lovelace"}
+		check(1)
+		empty.Text = []search.SearchHit{{SourceID: "excluded", SourceKind: "evidence"}}
+		empty.Known = []string{"excluded"}
+		empty.Strict = 1
+		check(0)
+	})
 	for _, omitted := range []string{"9", "1"} {
 		t.Run("hydration_"+omitted, func(t *testing.T) {
 			branch := p
@@ -156,7 +179,7 @@ func TestWeightReplayFixedControls(t *testing.T) {
 		r.seed = seed
 		r.successful = 2
 		r.vectors = map[string]string{hashBytes([]byte(q.Query)): "frozen"}
-		if variant == "fingerprint" {
+		if variant == "fingerprint" || variant == "duplicate_unmatched" {
 			r.vectors[hashBytes([]byte(q.Query))] = "other"
 		}
 		var initial replayInitial
@@ -253,6 +276,12 @@ func TestWeightReplayFixedControls(t *testing.T) {
 			if file == "scores.json" {
 				var stale h.Report
 				require.NoError(t, json.Unmarshal(data, &stale))
+				stale.Searches[1] = stale.Searches[0]
+				repeated, err := json.Marshal(stale)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, repeated, 0600))
+				require.ErrorContains(t, execute("default-fixed-2", "duplicate_unmatched"), "control_score_drift")
+				require.NoError(t, json.Unmarshal(data, &stale))
 				stale.Searches[0].R5 = 0
 				encoded, err := json.Marshal(stale)
 				require.NoError(t, err)
@@ -274,7 +303,8 @@ func TestWeightReplayCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, publishReplay(ctx, path, replayReference{}), context.Canceled)
-	require.NoDirExists(t, path)
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, os.WriteFile(path, []byte("untouched"), 0600))
 	require.True(t, errors.Is(publishReplay(t.Context(), path, replayReference{}), os.ErrExist))
 	body, err := os.ReadFile(path)

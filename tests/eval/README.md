@@ -473,7 +473,10 @@ indices, count and SHA-256. Follow its correlation ID and space to the
 `retrieval_replay_candidates` packet. The initial score digest trims outer
 whitespace as the scorer does. Delivered context digests retain exact bytes.
 Join strict prefixes by request, space and diagnostic capture ID. Check
-`retrieval_stage_summary` for source losses, gains and final misses.
+`retrieval_stage_summary` for counts of source losses, gains and final misses.
+A missing availability counter means the stage did not run. To trace a
+specific source, join Evidence IDs in the protected packet to the verified
+seed mapping inside the runner.
 
 Inspect the first differing stage and rank, membership versus permutation,
 context length and digest, then compare source recall and coverage. Private

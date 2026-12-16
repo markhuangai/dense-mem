@@ -84,7 +84,10 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 		channels := map[string][]string{}
 		if p.TextRun {
 			channels["strict"] = hitIDs(strict)
-			channels["relaxed"] = hitIDs(p.Text[p.Strict:])
+			// PostgreSQL skips the relaxed query without pairs or when strict hits fill the pool.
+			if len(p.Plan.Pairs) > 0 && p.Strict < p.CandidateLimit {
+				channels["relaxed"] = hitIDs(p.Text[p.Strict:])
+			}
 		}
 		if p.VectorRun {
 			channels["vector"] = hitIDs(p.Vector)
@@ -132,15 +135,18 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 		for _, k := range []int{1, 5, 10, 20, 50} {
 			channels[fmt.Sprintf("fused%d", k)] = fused[:min(k, len(fused))]
 		}
-		channels["fused"], channels["pool"], channels["hydrated"], channels["refined"], channels["selected"] = fused, p.Pool, hydrated, refined, p.Selected
-		channels["omitted"], channels["suppressed"] = p.Omitted, p.Suppressed
+		channels["fused"] = fused
+		if len(p.Pool) > 0 {
+			channels["pool"], channels["hydrated"], channels["refined"], channels["selected"] = p.Pool, hydrated, refined, p.Selected
+			channels["omitted"], channels["suppressed"] = p.Omitted, p.Suppressed
+			channels["hydrated10"] = hydrated[:min(10, len(hydrated))]
+			channels["refined10"] = refined[:min(10, len(refined))]
+		}
 		for _, id := range p.Known {
 			if union[id] {
 				channels["known"] = append(channels["known"], id)
 			}
 		}
-		channels["hydrated10"] = hydrated[:min(10, len(hydrated))]
-		channels["refined10"] = refined[:min(10, len(refined))]
 		if p.DecisionOrder != nil {
 			channels["decision"] = p.DecisionOrder
 		}
@@ -275,13 +281,15 @@ func (r *retrievalReplay) controls(name string, report h.Report, rows map[string
 		return nil, errors.New("invalid_control_report")
 	}
 	result := map[string][6]float64{}
+	seen := make(map[string]bool, len(rows))
 	for _, s := range scores.Searches {
 		first, ok := ref.Rows[s.ID]
-		_, duplicate := result[s.ID]
-		if !ok || duplicate || !s.Completed || s.Degraded || first.Initial != s.Digest || first.Metrics != [4]float64{s.R1, s.R5, s.R10, s.Coverage} {
+		current, present := rows[s.ID]
+		if !ok || !present || seen[s.ID] || !s.Completed || s.Degraded || first.Initial != s.Digest || first.Metrics != [4]float64{s.R1, s.R5, s.R10, s.Coverage} {
 			return nil, errors.New("control_score_drift")
 		}
-		if first.Control != rows[s.ID].Control || strings.HasSuffix(pass, "2") && ref.Second[s.ID] != rows[s.ID].Control {
+		seen[s.ID] = true
+		if first.Control != current.Control || strings.HasSuffix(pass, "2") && ref.Second[s.ID] != current.Control {
 			continue
 		}
 		result[s.ID] = [6]float64{s.R1, s.R5, s.R10, binaryCredit(s.R5 == 1), binaryCredit(s.R10 == 1), s.Coverage}
