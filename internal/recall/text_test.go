@@ -3,6 +3,7 @@ package recall
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -443,4 +444,69 @@ func TestMCPStageTimingRecallOverlap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWeightReplayOrderAndFallback(t *testing.T) {
+	hit := func(id string) search.SearchHit { return search.SearchHit{SourceID: id, SourceKind: "evidence"} }
+	text := map[string]string{"a": "first", "b": "other", "c": "Ada Lovelace", "d": "name only"}
+	p := RankingPacket{Text: []search.SearchHit{hit("d")}, Vector: []search.SearchHit{hit("a"), hit("b"), hit("c")}, Pool: []string{"a", "b", "c", "d"}, Limit: 3, Plan: planText("Ada Lovelace"), Hydrated: map[string]string{}}
+	for id, v := range text {
+		p.Hydrated[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(v)))
+	}
+	before, _ := json.Marshal(p)
+	full, err := ReplayRanking(p, text, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "d", "b", "c"}, recallCandidateIDs(full.Fused))
+	require.Equal(t, []string{"a", "c", "d"}, full.Selected)
+	zero, err := ReplayRanking(p, text, 0, false)
+	require.NoError(t, err)
+	removed, err := ReplayRanking(p, text, 0, true)
+	require.NoError(t, err)
+	require.Contains(t, zero.Refined, "d")
+	require.NotContains(t, removed.Refined, "d")
+	require.Contains(t, zero.Selected, "b")
+	after, _ := json.Marshal(p)
+	require.Equal(t, before, after)
+	p.Vector = nil
+	fallback, err := ReplayRanking(p, text, 0, false)
+	require.NoError(t, err)
+	require.Equal(t, 1.0/61, fallback.Scores[0])
+	delete(text, "d")
+	_, err = ReplayRanking(p, text, 1, false)
+	require.ErrorContains(t, err, "unverified_context")
+}
+
+func TestRetrievalPlanOnlyInProtectedPacket(t *testing.T) {
+	var console bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	r := NewRetrieval(&retrievalReadFixture{evidenceBatch: &rc.RecallCandidateBatch{}})
+	r.logger = observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console)
+	r.protector = protector
+	input := rc.RecallEvidenceInput{TeamID: uuid.NewString(), Query: "orchid valley", Limit: 10, TextPlan: planText("orchid valley")}
+	require.NotEmpty(t, input.TextPlan.Terms)
+	_, err := r.RecallEvidence(t.Context(), input)
+	require.NoError(t, err)
+	var capture string
+	var body bytes.Buffer
+	for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+		var event struct {
+			Msg     string
+			Capture string                            `json:"diagnostic_capture_id"`
+			Chunk   observability.DiagnosticBodyChunk `json:"payload_chunk"`
+		}
+		require.NoError(t, json.Unmarshal(line, &event))
+		switch event.Msg {
+		case "recall_ranking":
+			require.NotContains(t, string(line), `"plan"`)
+			require.NotContains(t, string(line), "orchid")
+			capture = event.Capture
+		case "recall_ranked_candidates":
+			require.Equal(t, capture, event.Capture)
+			body.WriteString(event.Chunk.Body)
+		}
+	}
+	require.NotEmpty(t, capture)
+	var packet RankingPacket
+	require.NoError(t, json.Unmarshal(body.Bytes(), &packet))
+	require.Equal(t, input.TextPlan, packet.Plan)
 }

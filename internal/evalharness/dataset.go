@@ -90,6 +90,9 @@ func FileHash(path string) (string, error) {
 func bytesHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 
 func LoadDataset(dataset Dataset, directory string) ([]CorpusItem, []Question, error) {
+	return LoadDatasetWithFacts(dataset, directory, nil)
+}
+func LoadDatasetWithFacts(dataset Dataset, directory string, facts map[string][]SupportFact) ([]CorpusItem, []Question, error) {
 	var rows []struct {
 		Index json.RawMessage `json:"idx"`
 		Title string          `json:"title"`
@@ -116,6 +119,9 @@ func LoadDataset(dataset Dataset, directory string) ([]CorpusItem, []Question, e
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return nil, nil, err
+			}
+			if bytesHash(data) != source.SHA256 {
+				return nil, nil, errors.New("question source changed")
 			}
 			if err = json.Unmarshal(data, &questions); err != nil {
 				return nil, nil, err
@@ -154,6 +160,9 @@ func LoadDataset(dataset Dataset, directory string) ([]CorpusItem, []Question, e
 		}
 		if question.Query == "" || len(question.Answers) == 0 || len(question.GoldSources) == 0 || seen[question.ID] {
 			return nil, nil, errors.New("incomplete or duplicated public question")
+		}
+		if facts != nil {
+			facts[question.ID] = supportFacts(dataset.Adapter, raw, byText)
 		}
 		seen[question.ID] = true
 		result = append(result, question)
@@ -284,4 +293,52 @@ func adaptQuestion(adapter string, raw map[string]json.RawMessage, index int, by
 		}
 	}
 	return q, nil
+}
+
+type SupportFact struct {
+	Source     string
+	Start, End int
+}
+
+func supportFacts(adapter string, raw map[string]json.RawMessage, byText map[string][]string) []SupportFact {
+	if adapter != "hotpotqa" && adapter != "2wikimultihopqa" {
+		return nil
+	}
+	join := ""
+	if adapter == "2wikimultihopqa" {
+		join = " "
+	}
+	var annotations, contexts [][]json.RawMessage
+	if json.Unmarshal(raw["supporting_facts"], &annotations) != nil || json.Unmarshal(raw["context"], &contexts) != nil {
+		return nil
+	}
+	var result []SupportFact
+	for _, pair := range annotations {
+		var title string
+		var index *int
+		fact := SupportFact{}
+		if len(pair) == 2 && json.Unmarshal(pair[0], &title) == nil && title != "" && json.Unmarshal(pair[1], &index) == nil && index != nil && *index >= 0 {
+			var sentences []string
+			matches := 0
+			for _, entry := range contexts {
+				var name string
+				if len(entry) == 2 && json.Unmarshal(entry[0], &name) == nil && name == title {
+					matches++
+					if json.Unmarshal(entry[1], &sentences) != nil {
+						sentences = nil
+					}
+				}
+			}
+			ids := byText[title+"\n"+strings.Join(sentences, join)]
+			if matches == 1 && len(ids) == 1 && *index < len(sentences) && sentences[*index] != "" {
+				start := utf8.RuneCountInString(title) + 1
+				for _, sentence := range sentences[:*index] {
+					start += utf8.RuneCountInString(sentence + join)
+				}
+				fact = SupportFact{ids[0], start, start + utf8.RuneCountInString(sentences[*index])}
+			}
+		}
+		result = append(result, fact)
+	}
+	return result
 }

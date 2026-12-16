@@ -3,15 +3,19 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -102,6 +106,66 @@ func testScopedLexicalOverlap(t *testing.T) {
 		require.Equal(t, strict.ID, refreshed.Results[0].EvidenceID)
 		require.Equal(t, peer.ID, refreshed.Results[1].EvidenceID)
 	}
+	t.Run("matched_exclusions", func(t *testing.T) {
+		type serialSearch struct{ rc.SearchRepository }
+		var plan rc.TextPlan
+		run := func(search rc.SearchRepository, overlap bool, known ...string) []string {
+			var logs bytes.Buffer
+			protector := observability.NewCredentialProtector()
+			logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+			embed := heldQuery{make(chan struct{}), make(chan struct{}), contract.EmbeddingModel}
+			close(embed.release)
+			service := recall.NewRecallService(recall.RecallDependencies{Search: search, Provider: embed, Logger: logger, DiagnosticProtector: protector})
+			result, err := service.Recall(ctx, recall.RecallRequest{Query: input.Query, Limit: 10, KnownEvidenceIDs: known})
+			require.NoError(t, err)
+			var ids []string
+			for _, h := range result.Results {
+				ids = append(ids, h.EvidenceID)
+			}
+			require.Equal(t, overlap, bytes.Contains(logs.Bytes(), []byte(`"msg":"recall_overlap"`)))
+			found := false
+			var body bytes.Buffer
+			for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+				var event struct {
+					Msg      string
+					Skip     *bool                             `json:"skip_refinement"`
+					Chunk    observability.DiagnosticBodyChunk `json:"payload_chunk"`
+					Overlap  bool
+					Returned int
+				}
+				require.NoError(t, json.Unmarshal(line, &event))
+				if event.Msg == "recall_ranked_candidates" {
+					require.Equal(t, "captured", event.Chunk.State)
+					body.WriteString(event.Chunk.Body)
+				}
+				if event.Msg != "recall_ranking" {
+					continue
+				}
+				found = true
+				require.NotNil(t, event.Skip)
+				require.False(t, *event.Skip)
+				require.Equal(t, overlap, event.Overlap)
+				require.Equal(t, len(ids), event.Returned)
+			}
+			require.True(t, found)
+			var packet recall.RankingPacket
+			require.NoError(t, json.Unmarshal(body.Bytes(), &packet))
+			require.Equal(t, ids, packet.Selected)
+			require.NotEmpty(t, packet.Plan.Terms)
+			if plan.Terms == nil {
+				plan = packet.Plan
+			}
+			require.Equal(t, plan, packet.Plan)
+			return ids
+		}
+		concurrent := run(store, true)
+		require.Equal(t, concurrent, run(serialSearch{store}, false))
+		require.Contains(t, concurrent, strict.ID)
+		unseen := run(store, false, strict.ID)
+		require.Equal(t, unseen, run(serialSearch{store}, false, strict.ID))
+		require.NotContains(t, unseen, strict.ID)
+		require.Contains(t, unseen, peer.ID)
+	})
 	testOverlapBranchErrors(t, ctx, f, contract)
 	early, err := store.ReadLexicalCandidates(ctx, input, contract, 60)
 	require.NoError(t, err)

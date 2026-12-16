@@ -214,3 +214,33 @@ func TestRetrievalBoundsAndRequiredReadFailures(t *testing.T) {
 	require.Equal(t, 60, recallOverfetchLimit(1))
 	require.Equal(t, recallcontract.MaxRecallCandidateCount, recallOverfetchLimit(50))
 }
+
+func TestWeightReplayRanks(t *testing.T) {
+	hit := func(id string) searchcontract.SearchHit {
+		return searchcontract.SearchHit{SourceKind: "evidence", SourceID: id}
+	}
+	batch := &recallcontract.RecallCandidateBatch{TextHits: []searchcontract.SearchHit{hit("5")}}
+	for i := 1; i <= 11; i++ {
+		batch.VectorHits = append(batch.VectorHits, hit(fmt.Sprint(i)))
+	}
+	require.Equal(t, "5", fuseWithTail(batch, "evidence", nil, 0.125)[0].ID)
+	for _, rank := range []int{2, 9, 10, 11} {
+		id := fmt.Sprint(rank)
+		batch.TextHits = []searchcontract.SearchHit{hit("name"), hit(id)}
+		batch.StrictTextCount = 1
+		for _, w := range []float64{0, 0.0625, 0.125, 0.25, 1} {
+			result := fuseWithTail(batch, "evidence", nil, w)
+			scores := map[string]float64{}
+			for _, v := range result {
+				scores[v.ID] = v.Score
+			}
+			require.Equal(t, 1.0/61, scores["name"])
+			require.Equal(t, w/62+1/float64(60+rank), scores[id])
+			if w == 1 {
+				require.Equal(t, fuseRecallCandidates(batch, "evidence", nil), result)
+			}
+		}
+	}
+	batch.TextHits = []searchcontract.SearchHit{hit("z"), hit("z")}
+	require.Equal(t, "z", fuseWithTail(batch, "evidence", nil, 1)[0].ID)
+}

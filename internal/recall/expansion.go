@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -33,6 +34,12 @@ func recallRankingMethod(query string, vector, expanded bool) string {
 }
 
 func (r *Retrieval) expandEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, batch *recallcontract.RecallCandidateBatch, ordinary []recallCandidate) ([]recallCandidate, map[string]recallcontract.EvidenceBridge, error) {
+	return r.expandWithPacket(ctx, input, contract, batch, ordinary, nil)
+}
+func (r *Retrieval) expandWithPacket(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, batch *recallcontract.RecallCandidateBatch, ordinary []recallCandidate, packet *RankingPacket) ([]recallCandidate, map[string]recallcontract.EvidenceBridge, error) {
+	if packet != nil {
+		packet.ExpansionRun = true
+	}
 	reader, ok := r.repository.(recallcontract.EvidenceBridgeRepository)
 	if !ok {
 		return nil, nil, errors.New("recall: evidence expansion reader is required")
@@ -72,6 +79,9 @@ func (r *Retrieval) expandEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	batch.ExpansionHits = hits
 	ranked := fuseRecallCandidates(batch, "evidence", input.KnownEvidenceIDs)
+	if packet != nil {
+		packet.Fused = slices.Clone(ranked)
+	}
 	if len(ranked) > recallcontract.MaxRecallCandidateCount {
 		// Keep space for new peers before hydration, even when both ordinary channels fill their limits.
 		graphSeats := min(len(hits), 10)

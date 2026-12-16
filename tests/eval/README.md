@@ -436,6 +436,19 @@ and nested metadata survive. A clock change leaves the reader hash stable.
 An opposing quote can change it even when retrieval matches. Raw calls stay
 in protected capture for scoring and recovery.
 
+Answer identities record `history_policy=incremental-history-v1` and
+`text_followup_policy=unseen-text-v1`. Each additional user message carries
+one new call. Earlier messages stay in order. Eight calls including initial
+Recall use eight entries in the last request, down from 36. Verify the source
+revision before treating an unversioned run as the cumulative control.
+
+If Recall delivered text for B and A, a text follow-up includes
+`"known_evidence_ids":["A","B"]`. The host includes text from Trace, omits
+an empty list and stops above 200 IDs. An empty result keeps earlier quotes
+available. Returning an excluded ID fails the call. Nonempty exclusions
+prevent lexical overlap while refinement still follows the profile.
+Use `reader_turn_size` and `host_memory` to separate retries from new calls.
+
 Inspect every missing, extra, duplicate, unverifiable and differing row.
 Legacy scores and failed initial calls without identities cannot prove parity.
 Only the previous-prompt control permits the known pair of different system
@@ -459,7 +472,11 @@ fixed-1. Reconstruct any split event by run and sequence, validating chunk
 indices, count and SHA-256. Follow its correlation ID and space to the
 `retrieval_replay_candidates` packet. The initial score digest trims outer
 whitespace as the scorer does. Delivered context digests retain exact bytes.
-Strict counts are unordered at request level only.
+Join strict prefixes by request, space and diagnostic capture ID. Check
+`retrieval_stage_summary` for counts of source losses, gains and final misses.
+A missing availability counter means the stage did not run. To trace a
+specific source, join Evidence IDs in the protected packet to the verified
+seed mapping inside the runner.
 
 Inspect the first differing stage and rank, membership versus permutation,
 context length and digest, then compare source recall and coverage. Private

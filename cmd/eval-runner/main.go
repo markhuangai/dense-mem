@@ -96,7 +96,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
-	corpus, questions, err := evalharness.LoadDataset(dataset, manifest.DataDir)
+	var facts map[string][]evalharness.SupportFact
+	if manifest.Mode == "live" && strings.HasPrefix(manifest.Pass, "default-fixed-") {
+		facts = map[string][]evalharness.SupportFact{}
+	}
+	corpus, questions, err := evalharness.LoadDatasetWithFacts(dataset, manifest.DataDir, facts)
 	if err != nil {
 		return err
 	}
@@ -150,9 +154,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
 	var replay *retrievalReplay
-	if manifest.Operation == "run" && manifest.Phase == "retrieval" && strings.Contains(manifest.Pass, "-fixed-") {
+	if manifest.Operation == "run" && manifest.Phase == "retrieval" {
 		replay = newRetrievalReplay(manifest, questions)
+		replay.facts = facts
 		capture.Replay = replay
+		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
@@ -169,6 +175,12 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		if logs != nil && logs.collect && requireUsage {
 			native.RetrievalCounters = logs.counts
+			if replay != nil {
+				replay.seed = native.TakeRetrievalSeed()
+				if replay.seed == nil {
+					return errors.New("missing verified retrieval seed")
+				}
+			}
 			n := int64(len(questions))
 			if logs.counts["recall_timing"] != n || logs.counts["recall_embedding_time"] != n || logs.counts["recall_ranking"] < n || logs.counts["sql_statements"] == 0 {
 				return errors.New("incomplete retrieval timing capture")

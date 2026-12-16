@@ -31,7 +31,26 @@ type Scope struct {
 	CredentialID string `json:"credential_id"`
 }
 
+type RetrievalSeed struct {
+	Identity  string
+	Mapping   KnowledgeMapping
+	Canonical map[string]CanonicalEvidence
+	Corpus    map[string]CorpusItem
+	Scope     Scope
+	verified  bool
+}
+
+func (n *Native) TakeRetrievalSeed() *RetrievalSeed {
+	seed := n.retrieval
+	n.retrieval = nil
+	if seed == nil || !seed.verified {
+		return nil
+	}
+	return seed
+}
+
 type Native struct {
+	retrieval           *RetrievalSeed
 	legacyMaintenance   bool
 	DB                  *sql.DB
 	Scope               Scope

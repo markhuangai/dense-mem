@@ -90,7 +90,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			if err := client.Capture.EmitContext(ctx, "reader_input_identity", map[string]any{
 				"question_id": question.ID, "condition": condition, "policy": policy, "turn": 1, "attempt": 1,
 				"operation_id": condition + ":" + policy + ":" + question.ID, "reader_input_version": readerVersion,
-				"reader_input_sha256": result.ReaderDigest, "scope": "first_user_content",
+				"history_policy": historyPolicy, "text_followup_policy": followupPolicy, "reader_input_sha256": result.ReaderDigest, "scope": "first_user_content",
 				"prompt_sha256": bytesHash([]byte(messages[0].Content)),
 			}); err != nil {
 				result.Error = err.Error()
@@ -114,6 +114,13 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			inputTokens, err := modelprovider.CountStructuredRequestTokens(modelprovider.StructuredRequest{
 				Model: manifest.Model, SchemaName: "public_rag_answer_v1", Schema: schema, Messages: base,
 			}, "o200k_base")
+			if captureErr := client.Capture.EmitContext(ctx, "reader_turn_size", map[string]any{
+				"operation_id": condition + ":" + policy + ":" + question.ID, "question_id": question.ID, "condition": condition, "policy": policy, "history_policy": historyPolicy, "text_followup_policy": followupPolicy,
+				"turn": len(result.Calls), "call_index": len(result.Calls) - 1, "memory_messages": len(result.Calls), "calls_in_message": 1, "remaining_memory_calls": 8 - len(result.Calls), "messages": len(base), "regeneration": regeneration, "attempt": len(result.Attempts) + 1, "estimated_input_tokens": inputTokens, "estimate_available": err == nil, "input_limit": manifest.ContextWindowTokens - 8192, "headroom": manifest.ContextWindowTokens - 8192 - inputTokens,
+			}); captureErr != nil {
+				result.Error = captureErr.Error()
+				return result
+			}
 			if err != nil || inputTokens+8192 > manifest.ContextWindowTokens {
 				result.Error = "complete answer request exceeds verified context window"
 				return result
@@ -167,6 +174,17 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		messages = append(messages, modelprovider.Message{Role: "assistant", Content: string(responseText)})
 		tool := "recall_memory"
 		args := map[string]any{"query": action.Query, "limit": 10, "topic_limit": 3}
+		var excluded []string
+		if action.Action == "recall" {
+			excluded = knownEvidence(result.Calls)
+			if len(excluded) > 200 {
+				result.Error = "text follow-up exceeds 200 known Evidence IDs"
+				return result
+			}
+			if len(excluded) > 0 {
+				args["known_evidence_ids"] = excluded
+			}
+		}
 		if action.Action == "topic" {
 			args = map[string]any{"topic_ids": []string{action.TopicID}, "known_evidence_ids": knownEvidence(result.Calls), "limit": 10, "topic_limit": 3}
 		}
@@ -179,6 +197,14 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			if tool == "recall_memory" {
 				if err := validateInitial(call); err != nil {
 					call.Error = err.Error()
+				} else if len(excluded) > 0 {
+					for _, raw := range call.Result["results"].([]any) {
+						id := stringValue(raw.(map[string]any)["evidence_id"])
+						if slices.Contains(excluded, id) {
+							call.Error = "text follow-up returned excluded Evidence"
+							break
+						}
+					}
 				}
 			} else {
 				root, ok := call.Result["evidence"].(map[string]any)
@@ -318,6 +344,8 @@ func validateInitial(call MemoryCall) error {
 }
 
 const readerVersion = "memory-calls-v1"
+const historyPolicy = "incremental-history-v1"
+const followupPolicy = "unseen-text-v1"
 
 func readerMessage(question, policy string, calls []MemoryCall) ([]byte, error) {
 	type readerCall struct {
@@ -326,8 +354,8 @@ func readerMessage(question, policy string, calls []MemoryCall) ([]byte, error) 
 		Result    map[string]any `json:"result"`
 		Error     string         `json:"error,omitempty"`
 	}
-	projected := make([]readerCall, 0, len(calls))
-	for _, call := range calls {
+	projected := make([]readerCall, 0, 1)
+	for _, call := range calls[max(0, len(calls)-1):] {
 		result := maps.Clone(call.Result)
 		delete(result, "correlation_id")
 		if call.Tool == "recall_memory" {

@@ -72,6 +72,8 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 		ctx := context.WithValue(t.Context(), searchLogKey{}, s)
 		report := h.NewReport(m, 1, 7)
 		report.Identity.CanonicalHash = "canonical"
+		report.RetrievalCounters = map[string]int64{}
+		replay.seed = &h.RetrievalSeed{Identity: "verified", Scope: scope, Corpus: map[string]h.CorpusItem{"source": {Content: "passage"}}, Mapping: h.KnowledgeMapping{Partitions: map[string][]h.ImportedPartition{"source": {{EvidenceID: "a", SpanEnd: 7}}}}, Canonical: canonical}
 		wire := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &raw).ContextSlog()
 		var selections []func()
 		for i, q := range questions {
@@ -133,10 +135,19 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 			selections = append(selections, func() { log.Debug("recall_selected", "recall_id", recall, "evidence_ids", ids) })
 			for j, space := range []string{private, scope.SpaceID} {
 				strict := j
-				if strings.HasSuffix(pass, "2") {
+				if variant == "strict" {
 					strict = 1 - j
 				}
-				log.Debug("recall_ranking", "strict", strict)
+				capture := uuid.NewString()
+				summary := func() {
+					log.Debug("recall_ranking", "strict", strict, "space_id", space, "diagnostic_capture_id", capture, "generation", 1, "index_id", "index", "index_generation", 1)
+				}
+				if j == 1 {
+					summary()
+				}
+				if variant == "mixed" && j == 1 {
+					capture = uuid.NewString()
+				}
 				if variant == "missing" && i == 0 && j == 1 {
 					continue
 				}
@@ -144,13 +155,19 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 				if variant == "drift" && i == 3 && j == 0 {
 					hit.Distance += 1e-12
 				}
-				packet := replayPacket{Text: []search.SearchHit{{SourceID: []string{"a", "b"}[j], TextRank: 1}}, Vector: []search.SearchHit{hit}, Order: []string{"a", "b", "c"}, Selected: ids[:1]}
+				packet := replayPacket{Query: q.Query, TextRun: true, VectorRun: true, Strict: strict, Generation: 1, IndexID: "index", IndexGeneration: 1, Space: space, Capture: capture, Expected: map[string]int64{private: 1, scope.SpaceID: 1}, Text: []search.SearchHit{{SourceID: []string{"a", "b"}[j], TextRank: 1}}, Vector: []search.SearchHit{hit}, Order: []string{"a", "b", "c"}, Selected: ids[:1]}
+				if j == 1 {
+					packet.Selected = []string{"b", "c", "d"}
+				}
 				if variant == "drift" && i == 4 && j == 1 {
 					packet.Order = []string{"c", "a", "b"}
 				}
 				body, err := json.Marshal(packet)
 				require.NoError(t, err)
-				observability.LogDiagnosticBody(ctx, log, protector, "recall_ranked_candidates", body, maxReplayPacket, slog.String("space_id", space), slog.String("diagnostic_capture_id", uuid.NewString()))
+				observability.LogDiagnosticBody(ctx, log, protector, "recall_ranked_candidates", body, maxReplayPacket, slog.String("space_id", space), slog.String("diagnostic_capture_id", capture))
+				if j == 0 {
+					summary()
+				}
 			}
 		}
 		for i := len(selections) - 1; i >= 0; i-- {
@@ -226,6 +243,11 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 			require.Contains(t, out, "l-fixed-1")
 		}
 	}
+	strictOut, strictErr := run("default-fixed-2", "strict")
+	require.NoError(t, strictErr)
+	require.Contains(t, strictOut, "strict_prefix")
+	require.Contains(t, strictOut, "retrieval_stage_summary")
+	require.NotContains(t, strictOut, "retrieval_replay_divergence")
 	file := filepath.Join(filepath.Dir(base.OutputDir), "replay-default-fixed-1.json")
 	stat, err := os.Stat(file)
 	require.NoError(t, err)
@@ -287,7 +309,7 @@ func TestRetrievalReplayFixedPair(t *testing.T) {
 	for _, signal := range []string{"membership", "permutation", "context_sha256", "Distance", `"Stage":"order"`, `"upstream_only":true`} {
 		require.Contains(t, out, signal)
 	}
-	for variant, reason := range map[string]string{"stale": "missing_or_stale_join", "missing": "missing_or_stale_join", "extra": "extra_success", "vector": "frozen_vector_mismatch"} {
+	for variant, reason := range map[string]string{"mixed": "mixed_ranking_pair", "stale": "missing_or_stale_join", "missing": "missing_or_stale_join", "extra": "extra_success", "vector": "frozen_vector_mismatch"} {
 		_, err := run("default-fixed-2", variant)
 		require.ErrorContains(t, err, reason)
 	}
