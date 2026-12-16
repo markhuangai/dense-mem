@@ -475,3 +475,38 @@ func TestWeightReplayOrderAndFallback(t *testing.T) {
 	_, err = ReplayRanking(p, text, 1, false)
 	require.ErrorContains(t, err, "unverified_context")
 }
+
+func TestRetrievalPlanOnlyInProtectedPacket(t *testing.T) {
+	var console bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	r := NewRetrieval(&retrievalReadFixture{evidenceBatch: &rc.RecallCandidateBatch{}})
+	r.logger = observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console)
+	r.protector = protector
+	input := rc.RecallEvidenceInput{TeamID: uuid.NewString(), Query: "orchid valley", Limit: 10, TextPlan: planText("orchid valley")}
+	require.NotEmpty(t, input.TextPlan.Terms)
+	_, err := r.RecallEvidence(t.Context(), input)
+	require.NoError(t, err)
+	var capture string
+	var body bytes.Buffer
+	for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
+		var event struct {
+			Msg     string
+			Capture string                            `json:"diagnostic_capture_id"`
+			Chunk   observability.DiagnosticBodyChunk `json:"payload_chunk"`
+		}
+		require.NoError(t, json.Unmarshal(line, &event))
+		switch event.Msg {
+		case "recall_ranking":
+			require.NotContains(t, string(line), `"plan"`)
+			require.NotContains(t, string(line), "orchid")
+			capture = event.Capture
+		case "recall_ranked_candidates":
+			require.Equal(t, capture, event.Capture)
+			body.WriteString(event.Chunk.Body)
+		}
+	}
+	require.NotEmpty(t, capture)
+	var packet RankingPacket
+	require.NoError(t, json.Unmarshal(body.Bytes(), &packet))
+	require.Equal(t, input.TextPlan, packet.Plan)
+}

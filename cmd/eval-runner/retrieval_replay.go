@@ -137,10 +137,13 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 		}
 		channels["fused"] = fused
 		if len(p.Pool) > 0 {
-			channels["pool"], channels["hydrated"], channels["refined"], channels["selected"] = p.Pool, hydrated, refined, p.Selected
+			channels["pool"], channels["hydrated"], channels["selected"] = p.Pool, hydrated, p.Selected
 			channels["omitted"], channels["suppressed"] = p.Omitted, p.Suppressed
 			channels["hydrated10"] = hydrated[:min(10, len(hydrated))]
-			channels["refined10"] = refined[:min(10, len(refined))]
+			if !p.SkipRefinement {
+				channels["refined"] = refined
+				channels["refined10"] = refined[:min(10, len(refined))]
+			}
 		}
 		for _, id := range p.Known {
 			if union[id] {
@@ -178,7 +181,11 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 		if stages[prefix+"union"] == nil {
 			continue
 		}
-		boundaries := []string{"union", "fused", "pool", "hydrated", "hydrated10", "refined10", "selected", "merged"}
+		boundaries := []string{"union", "fused", "pool", "hydrated", "hydrated10"}
+		if stages[prefix+"refined10"] != nil {
+			boundaries = append(boundaries, "refined10")
+		}
+		boundaries = append(boundaries, "selected", "merged")
 		if stages[prefix+"decision"] != nil {
 			boundaries = slices.Insert(boundaries, len(boundaries)-1, "decision")
 		}

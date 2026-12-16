@@ -369,7 +369,7 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		p.Selected[i] = h.EvidenceID
 		p.Scores = append(p.Scores, h.Score)
 	}
-	logger.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement, "plan", p.Plan)
+	logger.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
 	body, err := json.Marshal(p)
 	if err != nil {
 		logger.WarnContext(ctx, "diagnostic_body_unavailable", "reason_code", "diagnostic_encoding_failed")

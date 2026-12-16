@@ -102,6 +102,13 @@ func TestRetrievalStageReconciliation(t *testing.T) {
 			testRow := replayRow{Spaces: map[string]replayPacket{"s": branch, "private": {Space: "private", Known: p.Known}}}
 			stats := map[string]int64{}
 			require.NoError(t, r.diagnose(score, &testRow, stats, emit))
+			for _, prefix := range []string{"stage_v1.", "stage_v1.shared."} {
+				require.NotContains(t, stats, prefix+"refined.available")
+				require.NotContains(t, stats, prefix+"refined10.available")
+				require.EqualValues(t, 1, stats[prefix+"selected.available"])
+				require.Zero(t, stats[prefix+"selected.gained"])
+				require.Zero(t, stats[prefix+"selected.lost"])
+			}
 			require.Zero(t, stats["stage_v1.refined10.gained"])
 			require.Zero(t, stats["stage_v1.refined10.lost"])
 			require.Zero(t, stats["stage_v1.private.miss.known"])
