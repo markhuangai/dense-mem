@@ -137,11 +137,11 @@ jobs:
       model: dense-mem-testing
       context_window_tokens: '500000'
     secrets:
-      eval-model: ${{ secrets.DENSE_MEM_EVAL_MODEL }}
-      eval-context-window: ${{ secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS }}
-      eval-verifier-url: ${{ '' || vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL }}
-      eval-embedding-url: ${{ 'https://api.openai.com/v1' || vars.DENSE_MEM_EVAL_EMBED_URL || secrets.DENSE_MEM_EVAL_EMBED_URL }}
-      eval-api-key: ${{ secrets.DENSE_MEM_EVAL_API_KEY }}
-      eval-embedding-api-key: ${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}
-      eval-team-api-key: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
-      eval-database-password: ${{ secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD }}
+      eval-model: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_MODEL || '' }}
+      eval-context-window: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || '' }}
+      eval-verifier-url: ${{ inputs.mode == 'live' && (vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL) || '' }}
+      eval-embedding-url: ${{ inputs.mode == 'live' && 'https://api.openai.com/v1' || '' }}
+      eval-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_API_KEY || '' }}
+      eval-embedding-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_EMBED_API_KEY || '' }}
+      eval-team-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_TEAM_API_KEY || '' }}
+      eval-database-password: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD || '' }}

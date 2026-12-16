@@ -157,8 +157,26 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.equal(evaluation.with.image, "${{ needs.authorize.outputs.image }}");
   assert.equal(evaluation.with.source_revision, "${{ needs.authorize.outputs.source_revision }}");
   assert.equal(evaluation.with.model, "dense-mem-testing"); assert.equal(evaluation.with.context_window_tokens, "500000");
-  const existing = workflowJob(await readWorkflow("production-image-e2e.yml"), "evaluation");
-  assert.deepEqual(evaluation.secrets, existing.secrets);
+});
+
+test("both evaluation callers withhold all live settings and credentials from fixtures", async () => {
+  const sources = {
+    "eval-model": "secrets.DENSE_MEM_EVAL_MODEL",
+    "eval-context-window": "secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS",
+    "eval-verifier-url": "(vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL)",
+    "eval-embedding-url": "'https://api.openai.com/v1'",
+    "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
+    "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
+    "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
+    "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
+  };
+  for (const [file, selector] of [["run-evaluation.yml", "mode"], ["production-image-e2e.yml", "evaluation"]]) {
+    const job = workflowJob(await readWorkflow(file), "evaluation");
+    assert.equal(job.with.mode, "${{ inputs." + selector + " }}");
+    const expected = Object.fromEntries(Object.entries(sources).map(([name, source]) =>
+      [name, "${{ inputs." + selector + " == 'live' && " + source + " || '' }}"]));
+    assert.deepEqual(job.secrets, expected);
+  }
 });
 
 async function standaloneRequest() {
@@ -464,16 +482,11 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(caller.on.workflow_dispatch.inputs.evaluation.default, "none");
   assert.deepEqual(caller.on.workflow_dispatch.inputs.evaluation.options, ["none", "fixtures", "live"]);
   assert.doesNotMatch((await readWorkflow("run-evaluation.yml")).on.workflow_dispatch.inputs.mode.options.join(" "), /intake/);
-  const secrets = workflowJob(caller, "evaluation").secrets;
   const inputs = workflowJob(caller, "evaluation").with;
   assert.equal(inputs.model, "dense-mem-testing");
   assert.equal(inputs.context_window_tokens, "500000");
   assert.match(datasets.env.DENSE_MEM_EVAL_MODEL, /inputs\.model \|\| vars\.DENSE_MEM_EVAL_MODEL \|\| secrets\.eval-model/);
   assert.match(datasets.env.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS, /inputs\.context_window_tokens \|\| vars\.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS \|\| secrets\.eval-context-window/);
-  assert.match(secrets["eval-verifier-url"], /'' \|\| vars\.[A-Z_]+ \|\| secrets\.[A-Z_]+/);
-  assert.equal(secrets["eval-embedding-url"], "${{ 'https://api.openai.com/v1' || vars.DENSE_MEM_EVAL_EMBED_URL || secrets.DENSE_MEM_EVAL_EMBED_URL }}");
-  assert.equal(secrets["eval-api-key"], "${{ secrets.DENSE_MEM_EVAL_API_KEY }}");
-  assert.equal(secrets["eval-embedding-api-key"], "${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}");
   const resolve = workflowJob(caller, "authorize").steps.find((step) => step.id === "resolve").with.script;
   assert.match(resolve, /authorizeDispatch/);
   const ci = await readWorkflow("ci-shared.yml"); runStep(workflowJob(ci, "quality"), "bash scripts/test-evaluation.sh");
