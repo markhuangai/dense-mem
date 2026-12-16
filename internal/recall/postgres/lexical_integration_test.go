@@ -124,15 +124,20 @@ func testScopedLexicalOverlap(t *testing.T) {
 			}
 			require.Equal(t, overlap, bytes.Contains(logs.Bytes(), []byte(`"msg":"recall_overlap"`)))
 			found := false
+			var body bytes.Buffer
 			for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
 				var event struct {
 					Msg      string
-					Skip     *bool `json:"skip_refinement"`
-					Plan     rc.TextPlan
+					Skip     *bool                             `json:"skip_refinement"`
+					Chunk    observability.DiagnosticBodyChunk `json:"payload_chunk"`
 					Overlap  bool
 					Returned int
 				}
 				require.NoError(t, json.Unmarshal(line, &event))
+				if event.Msg == "recall_ranked_candidates" {
+					require.Equal(t, "captured", event.Chunk.State)
+					body.WriteString(event.Chunk.Body)
+				}
 				if event.Msg != "recall_ranking" {
 					continue
 				}
@@ -141,13 +146,16 @@ func testScopedLexicalOverlap(t *testing.T) {
 				require.False(t, *event.Skip)
 				require.Equal(t, overlap, event.Overlap)
 				require.Equal(t, len(ids), event.Returned)
-				require.NotEmpty(t, event.Plan.Terms)
-				if plan.Terms == nil {
-					plan = event.Plan
-				}
-				require.Equal(t, plan, event.Plan)
 			}
 			require.True(t, found)
+			var packet recall.RankingPacket
+			require.NoError(t, json.Unmarshal(body.Bytes(), &packet))
+			require.Equal(t, ids, packet.Selected)
+			require.NotEmpty(t, packet.Plan.Terms)
+			if plan.Terms == nil {
+				plan = packet.Plan
+			}
+			require.Equal(t, plan, packet.Plan)
 			return ids
 		}
 		concurrent := run(store, true)
