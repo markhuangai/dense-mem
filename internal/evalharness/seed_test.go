@@ -173,3 +173,41 @@ func TestEvaluationManifestRejectsImportCapacityAndUnpinnedSeeds(t *testing.T) {
 	_, err = ReadManifest(file)
 	require.ErrorContains(t, err, "immutable seed")
 }
+
+func TestVerifySeedRetrievalHandoff(t *testing.T) {
+	seed, m := validSeedFixture(t)
+	_, _, corpus, mapping, canonical := scoringFixture()
+	rows := []CorpusItem{corpus["source-a"]}
+	for _, drift := range []string{"", "search", "scope", "corpus", "canonical", "mapping", "registry", "seed"} {
+		n := Native{Scope: seed.Scope}
+		next := seed
+		manifest := m
+		require.NoError(t, n.bindRetrievalSeed(m, seed, rows, mapping, canonical))
+		changed := append([]CorpusItem(nil), rows...)
+		c, k := canonical, mapping
+		switch drift {
+		case "search":
+			next.SearchHash = "different"
+		case "scope":
+			n.Scope.Generation++
+		case "corpus":
+			changed[0].Content += "!"
+		case "canonical":
+			c = nil
+		case "mapping":
+			k = KnowledgeMapping{}
+		case "registry":
+			manifest.RegistryHash = "other"
+		case "seed":
+			manifest.SeedImage = "other"
+		}
+		err := n.bindRetrievalSeed(manifest, next, changed, k, c)
+		if drift == "" {
+			require.NoError(t, err)
+			require.Equal(t, canonical, n.TakeRetrievalSeed().Canonical)
+		} else {
+			require.Error(t, err)
+		}
+		require.Nil(t, n.TakeRetrievalSeed())
+	}
+}

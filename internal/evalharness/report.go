@@ -72,6 +72,8 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
+	HistoryPolicy          string `json:"history_policy,omitempty"`
+	TextFollowupPolicy     string `json:"text_followup_policy,omitempty"`
 	Phase                  string `json:"evaluation_phase"`
 	Pass                   string `json:"retrieval_pass,omitempty"`
 	PromptHash             string `json:"prompt_sha256,omitempty"`
@@ -416,6 +418,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
 		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0
 	} else {
+		report.Identity.HistoryPolicy, report.Identity.TextFollowupPolicy = historyPolicy, followupPolicy
 		report.Identity.PromptHash = bytesHash([]byte(answerInstruction(manifest)))
 	}
 	return report

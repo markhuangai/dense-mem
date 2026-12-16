@@ -44,7 +44,7 @@ type searchLogs struct {
 
 func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, line string) error {
 	switch event {
-	case "recall_timing", "recall_overlap", "recall_embedding_time", "recall_ranking", "recall_decision_time", "recall_decision_route":
+	case "recall_selected", "recall_timing", "recall_overlap", "recall_embedding_time", "recall_ranking", "recall_decision_time", "recall_decision_route":
 	default:
 		return nil
 	}
@@ -66,17 +66,27 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		return c.EmitContext(ctx, event, map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))})
 	}
 	var row struct {
-		Queue    int64            `json:"queue_us"`
-		Stages   map[string]int64 `json:"stages_us"`
-		Count    int              `json:"statements"`
-		Time     int64            `json:"elapsed_us"`
-		Join     int64            `json:"join_us"`
-		Lexical  int64            `json:"lexical_us"`
-		Promoted int              `json:"promoted"`
-		Strict   int              `json:"strict"`
-		Text     int              `json:"text"`
-		Vector   int              `json:"vector"`
-		Overlap  bool             `json:"overlap"`
+		Correlation string           `json:"correlation_id,omitempty"`
+		Recall      string           `json:"recall_id,omitempty"`
+		Space       string           `json:"space_id,omitempty"`
+		Capture     string           `json:"diagnostic_capture_id,omitempty"`
+		Selected    []string         `json:"evidence_ids,omitempty"`
+		Skip        bool             `json:"skip_refinement"`
+		Plan        json.RawMessage  `json:"plan,omitempty"`
+		Limit       int              `json:"limit,omitempty"`
+		Generation  int64            `json:"generation,omitempty"`
+		Index       string           `json:"index_id,omitempty"`
+		Queue       int64            `json:"queue_us"`
+		Stages      map[string]int64 `json:"stages_us"`
+		Count       int              `json:"statements"`
+		Time        int64            `json:"elapsed_us"`
+		Join        int64            `json:"join_us"`
+		Lexical     int64            `json:"lexical_us"`
+		Promoted    int              `json:"promoted"`
+		Strict      int              `json:"strict"`
+		Text        int              `json:"text"`
+		Vector      int              `json:"vector"`
+		Overlap     bool             `json:"overlap"`
 	}
 	if err := json.Unmarshal([]byte(line), &row); err != nil {
 		return errors.New("invalid retrieval stage timing")
@@ -249,8 +259,18 @@ func (s *searchLogs) freeze(ctx context.Context, c *evalharness.Capture, m evalh
 		return retrievalMismatch(c, reason)
 	}
 	if s.replay != nil {
-		if err := s.replay.checkVectors(vectors); err != nil {
-			return retrievalMismatch(c, err.Error())
+		if strings.Contains(m.Pass, "-fixed-") {
+			if err := s.replay.checkVectors(vectors); err != nil {
+				return retrievalMismatch(c, err.Error())
+			}
+			s.replay.vectors = map[string]string{}
+			for key, v := range vectors {
+				digest, err := replayHash(v)
+				if err != nil {
+					return err
+				}
+				s.replay.vectors[key] = digest
+			}
 		}
 		s.replay.failures = failed
 		s.replay.successful = successful

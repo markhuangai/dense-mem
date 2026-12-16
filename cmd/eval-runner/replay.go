@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/recall"
+	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"maps"
 	"os"
 	"path/filepath"
@@ -34,16 +36,19 @@ type replayInitial struct {
 	}
 }
 
-type replayPacket struct {
-	Text     []search.SearchHit `json:"text"`
-	Vector   []search.SearchHit `json:"vector"`
-	Order    []string           `json:"order"`
-	Selected []string           `json:"selected"`
+type replayPacket = recall.RankingPacket
+type rankingSummary struct {
+	Capture         string
+	Strict          int
+	Generation      int64
+	Index           string
+	IndexGeneration int
 }
 type replayRequest struct {
 	Team, Owner, Credential, Recall string
 	Selected                        []string
-	Strict                          []int
+	Decisions                       map[string][]string
+	Summaries                       map[string]rankingSummary
 	Spaces                          map[string]replayPacket
 }
 type replayItem struct {
@@ -51,16 +56,20 @@ type replayItem struct {
 	Bytes              int
 }
 type replayRow struct {
-	Correlation string
-	Spaces      map[string]replayPacket
-	Strict      []int
-	Delivered   []replayItem
-	Initial     string
-	Metrics     [4]float64
-	Elapsed     float64
+	Correlation   string
+	Spaces        map[string]replayPacket
+	Control, Arms string
+	Delivered     []replayItem
+	Initial       string
+	Metrics       [4]float64
+	Elapsed       float64
 }
 type retrievalReplay struct {
 	manifest             evalharness.Manifest
+	seed                 *evalharness.RetrievalSeed
+	vectors              map[string]string
+	questions            map[string]evalharness.Question
+	facts                map[string][]evalharness.SupportFact
 	expected             map[string]bool
 	mu                   sync.Mutex
 	initial              map[string]replayInitial
@@ -71,7 +80,7 @@ type retrievalReplay struct {
 }
 
 func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question) *retrievalReplay {
-	r := &retrievalReplay{manifest: m, expected: map[string]bool{}, initial: map[string]replayInitial{}, requests: map[string]*replayRequest{}, correlations: map[string]string{}, captures: map[string]bool{}}
+	r := &retrievalReplay{manifest: m, questions: map[string]evalharness.Question{}, expected: map[string]bool{}, initial: map[string]replayInitial{}, requests: map[string]*replayRequest{}, correlations: map[string]string{}, captures: map[string]bool{}}
 	if len(questions) > 1000 {
 		return r
 	}
@@ -81,6 +90,7 @@ func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question
 			break
 		}
 		r.expected[q.ID] = true
+		r.questions[q.ID] = q
 	}
 	return r
 }
@@ -106,15 +116,18 @@ func (r *retrievalReplay) Initial(data json.RawMessage) error {
 
 func (r *retrievalReplay) observe(event string, line, body []byte) error {
 	var h struct {
-		Correlation string   `json:"correlation_id"`
-		Team        string   `json:"team_id"`
-		Owner       string   `json:"profile_id"`
-		Credential  string   `json:"credential_id"`
-		Space       string   `json:"space_id"`
-		Capture     string   `json:"diagnostic_capture_id"`
-		Recall      string   `json:"recall_id"`
-		Selected    []string `json:"evidence_ids"`
-		Strict      *int
+		Correlation     string   `json:"correlation_id"`
+		Team            string   `json:"team_id"`
+		Owner           string   `json:"profile_id"`
+		Credential      string   `json:"credential_id"`
+		Space           string   `json:"space_id"`
+		Capture         string   `json:"diagnostic_capture_id"`
+		Recall          string   `json:"recall_id"`
+		Selected        []string `json:"evidence_ids"`
+		Strict          *int
+		Generation      int64
+		Index           string `json:"index_id"`
+		IndexGeneration int    `json:"index_generation"`
 	}
 	if json.Unmarshal(line, &h) != nil || h.Correlation == "" || h.Team == "" || h.Owner == "" || h.Credential == "" {
 		return errors.New("missing_request_scope")
@@ -124,13 +137,18 @@ func (r *retrievalReplay) observe(event string, line, body []byte) error {
 		if len(r.requests) >= len(r.expected) {
 			return errors.New("extra_request")
 		}
-		req = &replayRequest{Team: h.Team, Owner: h.Owner, Credential: h.Credential, Spaces: map[string]replayPacket{}}
+		req = &replayRequest{Team: h.Team, Owner: h.Owner, Credential: h.Credential, Decisions: map[string][]string{}, Summaries: map[string]rankingSummary{}, Spaces: map[string]replayPacket{}}
 		r.requests[h.Correlation] = req
 	}
 	if req.Team != h.Team || req.Owner != h.Owner || req.Credential != h.Credential {
 		return errors.New("mixed_request_scope")
 	}
 	switch event {
+	case "recall_decision_order":
+		if h.Space == "" || h.Selected == nil || req.Decisions[h.Space] != nil || len(req.Decisions) >= 2 {
+			return errors.New("invalid_decision_order")
+		}
+		req.Decisions[h.Space] = h.Selected
 	case "recall_selected":
 		if h.Recall == "" || req.Recall != "" || r.correlations[h.Recall] != "" || h.Selected == nil {
 			return errors.New("ambiguous_selection")
@@ -139,10 +157,10 @@ func (r *retrievalReplay) observe(event string, line, body []byte) error {
 		req.Selected = h.Selected
 		r.correlations[h.Recall] = h.Correlation
 	case "recall_ranking":
-		if h.Strict == nil || *h.Strict < 0 || len(req.Strict) >= 2 {
+		if h.Strict == nil || *h.Strict < 0 || len(req.Summaries) >= 2 || h.Space == "" || h.Capture == "" || req.Summaries[h.Space].Capture != "" {
 			return errors.New("invalid_request_summary")
 		}
-		req.Strict = append(req.Strict, *h.Strict)
+		req.Summaries[h.Space] = rankingSummary{h.Capture, *h.Strict, h.Generation, h.Index, h.IndexGeneration}
 	case "recall_ranked_candidates":
 		if _, ok := req.Spaces[h.Space]; ok || len(req.Spaces) >= 2 || h.Space == "" || h.Capture == "" || r.captures[h.Capture] {
 			return errors.New("ambiguous_space")
@@ -157,7 +175,10 @@ func (r *retrievalReplay) observe(event string, line, body []byte) error {
 				return errors.New("missing_candidate_field")
 			}
 		}
-		for _, hits := range [][]search.SearchHit{packet.Text, packet.Vector} {
+		if packet.Capture != h.Capture || packet.Space != h.Space || packet.Strict < 0 || packet.Strict > len(packet.Text) || packet.Generation < 1 || packet.Expected[h.Space] != packet.Generation || packet.IndexID == "" || packet.IndexGeneration < 1 {
+			return errors.New("invalid_branch_identity")
+		}
+		for _, hits := range [][]search.SearchHit{packet.Text, packet.Vector, packet.Organization, packet.Expansion} {
 			for _, hit := range hits {
 				if hit.SourceID == "" {
 					return errors.New("invalid_hit_identity")
@@ -199,14 +220,35 @@ func (r *retrievalReplay) row(scope evalharness.Scope, canonical map[string]eval
 	in := r.initial[score.QuestionID]
 	corr := r.correlations[in.Call.Result.ID]
 	req := r.requests[corr]
-	if req == nil || req.Team != scope.TeamID || req.Owner != scope.OwnerID || req.Credential != scope.CredentialID || len(req.Strict) != len(req.Spaces) || len(req.Spaces) == 0 {
+	if req == nil || req.Team != scope.TeamID || req.Owner != scope.OwnerID || req.Credential != scope.CredentialID || len(req.Summaries) != len(req.Spaces) || len(req.Spaces) == 0 {
 		return replayRow{}, errors.New("missing_or_stale_join")
 	}
 	if _, ok := req.Spaces[scope.SpaceID]; !ok {
 		return replayRow{}, errors.New("missing_shared_space")
 	}
-	slices.Sort(req.Strict)
-	row := replayRow{Correlation: corr, Strict: req.Strict, Spaces: req.Spaces, Initial: score.InitialDigest, Metrics: [4]float64{score.Recall1, score.Recall5, score.Recall10, score.InitialTextCoverage}, Elapsed: score.InitialMS}
+	for space, ids := range req.Decisions {
+		p, ok := req.Spaces[space]
+		if !ok || !p.Decision {
+			return replayRow{}, errors.New("unbound_decision")
+		}
+		for _, id := range ids {
+			if !slices.Contains(p.Selected, id) {
+				return replayRow{}, errors.New("unknown_decision_id")
+			}
+		}
+		p.DecisionOrder = ids
+		req.Spaces[space] = p
+	}
+	shared := req.Spaces[scope.SpaceID]
+	if shared.Generation != scope.Generation || len(shared.Expected) != len(req.Spaces) {
+		return replayRow{}, errors.New("incomplete_space_inventory")
+	}
+	for space, p := range req.Spaces {
+		if req.Summaries[space] != (rankingSummary{p.Capture, p.Strict, p.Generation, p.IndexID, p.IndexGeneration}) || !maps.Equal(shared.Expected, p.Expected) || p.IndexID != shared.IndexID || p.IndexGeneration != shared.IndexGeneration || p.Query != strings.TrimSpace(r.questions[score.QuestionID].Query) {
+			return replayRow{}, errors.New("mixed_ranking_pair")
+		}
+	}
+	row := replayRow{Correlation: corr, Spaces: req.Spaces, Initial: score.InitialDigest, Metrics: [4]float64{score.Recall1, score.Recall5, score.Recall10, score.InitialTextCoverage}, Elapsed: score.InitialMS}
 	ordered := [][]string{}
 	var selected []string
 	for _, hit := range in.Call.Result.Results {
@@ -217,6 +259,9 @@ func (r *retrievalReplay) row(scope evalharness.Scope, canonical map[string]eval
 		ordered = append(ordered, []string{source, hit.ID, strings.TrimSpace(hit.Context)})
 		row.Delivered = append(row.Delivered, replayItem{source, hit.ID, hashBytes([]byte(hit.Context)), len(hit.Context)})
 		for _, id := range append([]string{hit.ID}, hit.Equivalents...) {
+			if canonical[id].SourceID == "" {
+				return replayRow{}, errors.New("unknown_equivalent")
+			}
 			if !slices.Contains(selected, id) {
 				selected = append(selected, id)
 			}
@@ -233,18 +278,30 @@ type replayReference struct {
 	Identity string
 	Rows     map[string]replayRow
 	Digest   string
+	Second   map[string]string
 }
 
 func publishReplay(ctx context.Context, path string, ref replayReference) (err error) {
+	replace := ref.Second != nil
 	f, err := os.CreateTemp(filepath.Dir(path), ".replay-*")
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.Remove(f.Name())) }()
+	renamed := false
+	defer func() {
+		if !renamed {
+			err = errors.Join(err, os.Remove(f.Name()))
+		}
+	}()
 	if err = errors.Join(json.NewEncoder(f).Encode(ref), f.Close()); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if replace {
+		err = os.Rename(f.Name(), path)
+		renamed = err == nil
 		return err
 	}
 	return os.Link(f.Name(), path)
@@ -259,6 +316,17 @@ func replayHash(value any) (string, error) {
 
 func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, canonical map[string]evalharness.CanonicalEvidence, report evalharness.Report, emit func(string, any) error) error {
 	m := r.manifest
+	defer func() {
+		r.seed = nil
+		r.requests = nil
+		r.initial = nil
+		r.vectors = nil
+		r.questions = nil
+		r.facts = nil
+	}()
+	if r.seed == nil || scope != r.seed.Scope || !maps.Equal(canonical, r.seed.Canonical) || report.RetrievalCounters == nil {
+		return errors.New("unverified_replay_seed")
+	}
 	n := len(r.expected)
 	if n == 0 || len(r.initial) != n || len(r.requests) != n || len(report.Scores) != n || r.successful != n || report.Identity.Pass != m.Pass || report.Identity.RunID != m.RunID || report.Identity.CanonicalHash == "" {
 		return errors.New("incomplete_fixed_pass")
@@ -268,9 +336,9 @@ func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, c
 		profile = "l"
 	}
 	prior := profile + "-fixed-1"
-	dir, id := r.base()
+	dir, _ := r.base()
 	path := filepath.Join(dir, "replay-"+prior+".json")
-	identity, err := replayHash([]any{id, prior, m.Dataset, m.SeedImage, m.SourceRevision, m.RegistryHash, m.EmbeddingModel, m.EmbeddingDimensions, report.Identity.CanonicalHash, scope})
+	identity, err := r.referenceIdentity(prior, report)
 	if err != nil {
 		return err
 	}
@@ -286,21 +354,34 @@ func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, c
 		if err != nil {
 			return err
 		}
+		if err := r.diagnose(score, &row, report.RetrievalCounters, emit); err != nil {
+			return err
+		}
 		rows[score.QuestionID] = row
+	}
+	if !strings.Contains(m.Pass, "-fixed-") {
+		return ctx.Err()
+	}
+	if err := r.screen(ctx, report, rows, emit); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		for space, p := range row.Spaces {
+			p.Query = ""
+			p.Plan = rc.TextPlan{}
+			p.Hydrated = nil
+			p.Groups = nil
+			p.Pool = nil
+			p.Fused = nil
+			p.Omitted = nil
+			row.Spaces[space] = p
+		}
 	}
 	ref := replayReference{Identity: identity, Rows: rows}
 	if prior != m.Pass {
-		body, err := os.ReadFile(path)
+		ref, err = readReference(path, identity, n)
 		if err != nil {
-			return errors.New("missing_comparison_reference")
-		}
-		ref = replayReference{}
-		if jsonstrict.RejectDuplicateFields(body) != nil || json.Unmarshal(body, &ref) != nil || ref.Identity != identity || len(ref.Rows) != n {
-			return errors.New("stale_comparison_reference")
-		}
-		digest, err := replayHash(ref.Rows)
-		if err != nil || ref.Digest != digest {
-			return errors.New("corrupt_comparison_reference")
+			return err
 		}
 	}
 	mismatches := 0
@@ -319,11 +400,17 @@ func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, c
 			}
 		}
 		diff := compareReplay(before, after)
+		if m.Mode == "live" && profile == "default" && (before.Arms != after.Arms || before.Control != after.Control) {
+			if err := emit("retrieval_replay_divergence", map[string]any{"question_id": qid, "stage": "arm_repeat", "expected": before.Arms, "observed": after.Arms, "action": "check frozen inputs and per-arm order"}); err != nil {
+				return err
+			}
+			return errors.New("arm_repeat_mismatch")
+		}
 		changed := before.Initial != after.Initial || before.Metrics != after.Metrics
 		if changed {
 			mismatches++
 		}
-		event := map[string]any{"pass": m.Pass, "reference": prior, "question_id": qid, "correlation_id": after.Correlation, "reference_correlation": before.Correlation, "scope": scope, "first_difference": diff, "mismatches_so_far": mismatches, "parity": !changed, "upstream_only": !changed && diff.Stage != "", "elapsed_ms": after.Elapsed, "reference_ms": before.Elapsed, "strict_per_space": "unavailable", "successes": r.successful, "failed_attempts": r.failures, "model": m.EmbeddingModel, "dimensions": m.EmbeddingDimensions, "initial_sha256": after.Initial, "reference_sha256": before.Initial, "metrics": after.Metrics, "reference_metrics": before.Metrics}
+		event := map[string]any{"pass": m.Pass, "reference": prior, "question_id": qid, "correlation_id": after.Correlation, "reference_correlation": before.Correlation, "scope": scope, "first_difference": diff, "mismatches_so_far": mismatches, "parity": !changed, "upstream_only": !changed && diff.Stage != "", "elapsed_ms": after.Elapsed, "reference_ms": before.Elapsed, "strict_per_space": true, "successes": r.successful, "failed_attempts": r.failures, "model": m.EmbeddingModel, "dimensions": m.EmbeddingDimensions, "initial_sha256": after.Initial, "reference_sha256": before.Initial, "metrics": after.Metrics, "reference_metrics": before.Metrics}
 		if err := emit("retrieval_replay_comparison", event); err != nil {
 			return err
 		}
@@ -336,8 +423,17 @@ func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, c
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if prior == m.Pass {
-		ref.Digest, err = replayHash(rows)
+	if m.Mode == "live" && (m.Pass == "b-fixed-2" || m.Pass == "l-fixed-2") {
+		if ref.Second != nil {
+			return errors.New("duplicate_control_repeat")
+		}
+		ref.Second = map[string]string{}
+		for id, row := range rows {
+			ref.Second[id] = row.Control
+		}
+	}
+	if prior == m.Pass || m.Mode == "live" && (m.Pass == "b-fixed-2" || m.Pass == "l-fixed-2") {
+		ref.Digest, err = replayHash([]any{ref.Identity, ref.Rows, ref.Second})
 		if err != nil {
 			return err
 		}
@@ -412,8 +508,10 @@ func compareReplay(a, b replayRow) replayDifference {
 			}
 		}
 	}
-	if !slices.Equal(a.Strict, b.Strict) {
-		return replayDifference{Stage: "request", Field: "strict_multiset", Expected: a.Strict, Actual: b.Strict}
+	for _, space := range spaces {
+		if x, y := a.Spaces[space].Strict, b.Spaces[space].Strict; x != y {
+			return replayDifference{Stage: "text", Field: "strict_prefix", Space: space, Expected: x, Actual: y}
+		}
 	}
 	for _, stage := range []string{"order", "selected"} {
 		for _, space := range spaces {

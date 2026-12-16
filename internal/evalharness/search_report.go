@@ -87,3 +87,17 @@ func finalizeSearches(report *Report) error {
 	report.Complete = summary.Completed == n && report.Failure == "" && report.CaptureComplete && report.CaptureFailure == nil && report.ModelVerified && report.ImportedRows == report.CorpusRows
 	return nil
 }
+
+type ReplayHit struct {
+	ID      string `json:"evidence_id"`
+	Context string `json:"context"`
+}
+
+func (s *RetrievalSeed) ScoreReplay(q Question, hits []ReplayHit) (CaseScore, error) {
+	rows := make([]any, 0, len(hits))
+	for _, h := range hits {
+		rows = append(rows, map[string]any{"evidence_id": h.ID, "context": h.Context})
+	}
+	score, _, err := scoreInitial(q, Observation{QuestionID: q.ID, Condition: scoringCondition, Initial: MemoryCall{Tool: "recall_memory", Result: map[string]any{"results": rows}}}, s.Corpus, s.Mapping, s.Canonical)
+	return score, err
+}

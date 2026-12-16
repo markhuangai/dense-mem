@@ -166,3 +166,15 @@ func TestRetrievalPhaseReplayFailurePreservesScores(t *testing.T) {
 	require.Equal(t, 2, recovered.SearchSummary.Failed)
 	require.Zero(t, recovered.SearchSummary.Missing)
 }
+
+func TestWeightReplayCanonicalScoring(t *testing.T) {
+	q, o, c, m, k := scoringFixture()
+	seed := RetrievalSeed{Corpus: c, Mapping: m, Canonical: k}
+	want, _, err := scoreInitial(q, o, c, m, k)
+	require.NoError(t, err)
+	got, err := seed.ScoreReplay(q, []ReplayHit{{testEvidenceA1, "Alpha. "}, {testEvidenceA2, "Beta."}, {testEvidenceB, "truncated"}})
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	_, err = seed.ScoreReplay(q, []ReplayHit{{"unknown", "Alpha."}})
+	require.Error(t, err)
+}

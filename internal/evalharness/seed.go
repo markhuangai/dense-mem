@@ -2,6 +2,9 @@ package evalharness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -116,7 +119,11 @@ func VerifySeed(ctx context.Context, manifest Manifest, corpus []CorpusItem, cli
 	if err == nil {
 		err = verifySeedCondition(native, manifest, observation)
 	}
+	if err == nil && manifest.Phase == "retrieval" && manifest.Operation == "run" {
+		err = native.bindRetrievalSeed(manifest, seed, corpus, mapping, canonical)
+	}
 	if err != nil {
+		native.retrieval = nil
 		_ = client.Capture.EmitTerminal(ctx, "seed_verification_failed", map[string]any{
 			"dataset": manifest.Dataset, "seed_image": manifest.SeedImage, "scope": native.Scope,
 			"expected_rows": len(corpus), "mapped_rows": len(mapping.BySourceDocID),
@@ -295,5 +302,29 @@ WHERE a.team_id=$1::uuid AND a.owner_profile_id=$2::uuid AND a.space_id=$3::uuid
 	if total != expected || skipped != expected {
 		return errors.New("seed assessment provenance differs from the selected AI security review policy")
 	}
+	return nil
+}
+
+func (n *Native) bindRetrievalSeed(m Manifest, seed SeedMetadata, corpus []CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) error {
+	hash := sha256.New()
+	for _, v := range []any{n.Scope, m.SeedImage, m.RegistryHash, m.SourceRevision, m.Image, seed, corpus, mapping, canonical} {
+		if err := json.NewEncoder(hash).Encode(v); err != nil {
+			return err
+		}
+	}
+	identity := hex.EncodeToString(hash.Sum(nil))
+	if previous := n.retrieval; previous != nil {
+		if previous.verified || previous.Identity != identity {
+			n.retrieval = nil
+			return errors.New("retrieval seed changed during scoring")
+		}
+		previous.verified = true
+		return nil
+	}
+	byID := make(map[string]CorpusItem, len(corpus))
+	for _, item := range corpus {
+		byID[item.SourceDocID] = item
+	}
+	n.retrieval = &RetrievalSeed{Identity: identity, Mapping: mapping, Canonical: canonical, Scope: n.Scope, Corpus: byID}
 	return nil
 }

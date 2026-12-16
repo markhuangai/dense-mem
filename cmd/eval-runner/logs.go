@@ -196,7 +196,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			rejectPayload(failure, "runtime_transport_"+record.TransportState, "required runtime payload capture is unavailable or interrupted")
 			continue
 		}
-		if timings.replay != nil && (record.Message == "recall_selected" || record.Message == "recall_ranking") {
+		if timings.replay != nil && (record.Message == "recall_decision_order" || record.Message == "recall_selected" || record.Message == "recall_ranking") {
 			if err := timings.replay.observe(record.Message, []byte(line), nil); err != nil {
 				rejectPayload(failure, err.Error(), "invalid replay request")
 				continue
@@ -249,7 +249,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			group = &captured{Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, First: failure}
 			groups[key] = group
 		}
-		if chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
+		if len(chunk.Body) > 2048 || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
 			rejectPayload(failure, "inconsistent_chunks", "runtime payload chunks are inconsistent")
 			continue
 		}

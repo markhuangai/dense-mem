@@ -3,6 +3,7 @@ package recall
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -443,4 +444,34 @@ func TestMCPStageTimingRecallOverlap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWeightReplayOrderAndFallback(t *testing.T) {
+	hit := func(id string) search.SearchHit { return search.SearchHit{SourceID: id, SourceKind: "evidence"} }
+	text := map[string]string{"a": "first", "b": "other", "c": "Ada Lovelace", "d": "name only"}
+	p := RankingPacket{Text: []search.SearchHit{hit("d")}, Vector: []search.SearchHit{hit("a"), hit("b"), hit("c")}, Pool: []string{"a", "b", "c", "d"}, Limit: 3, Plan: planText("Ada Lovelace"), Hydrated: map[string]string{}}
+	for id, v := range text {
+		p.Hydrated[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(v)))
+	}
+	before, _ := json.Marshal(p)
+	full, err := ReplayRanking(p, text, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "d", "b", "c"}, recallCandidateIDs(full.Fused))
+	require.Equal(t, []string{"a", "c", "d"}, full.Selected)
+	zero, err := ReplayRanking(p, text, 0, false)
+	require.NoError(t, err)
+	removed, err := ReplayRanking(p, text, 0, true)
+	require.NoError(t, err)
+	require.Contains(t, zero.Refined, "d")
+	require.NotContains(t, removed.Refined, "d")
+	require.Contains(t, zero.Selected, "b")
+	after, _ := json.Marshal(p)
+	require.Equal(t, before, after)
+	p.Vector = nil
+	fallback, err := ReplayRanking(p, text, 0, false)
+	require.NoError(t, err)
+	require.Equal(t, 1.0/61, fallback.Scores[0])
+	delete(text, "d")
+	_, err = ReplayRanking(p, text, 1, false)
+	require.ErrorContains(t, err, "unverified_context")
 }

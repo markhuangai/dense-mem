@@ -170,3 +170,34 @@ func TestPublicAdaptersRejectMalformedPublishedRecords(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicAdaptersIndexedUnicodeFacts(t *testing.T) {
+	for adapter, join := range map[string]string{"hotpotqa": "", "2wikimultihopqa": " "} {
+		ctx := []any{"名", []string{"é🍎", "é🍎"}}
+		raw := rawQuestion(t, map[string]any{"context": []any{ctx}, "supporting_facts": []any{[]any{"名", 1}, []any{"名", 2}, []any{"名", 0.5}}})
+		byText := map[string][]string{"名\né🍎" + join + "é🍎": {"id"}}
+		start := 4 + len(join)
+		require.Equal(t, []SupportFact{{"id", start, start + 2}, {}, {}}, supportFacts(adapter, raw, byText))
+		raw["context"], _ = json.Marshal([]any{ctx, ctx})
+		require.Equal(t, SupportFact{}, supportFacts(adapter, raw, byText)[0])
+		require.Nil(t, supportFacts("musique", raw, byText))
+	}
+}
+
+func TestPublicAdaptersLockedFacts(t *testing.T) {
+	const root = "../../tests/eval/fixtures"
+	registry, err := ReadRegistry(root + "/datasets.json")
+	require.NoError(t, err)
+	dataset, err := registry.Dataset("hotpotqa")
+	require.NoError(t, err)
+	facts := map[string][]SupportFact{}
+	corpus, questions, err := LoadDatasetWithFacts(dataset, root, facts)
+	require.NoError(t, err)
+	require.Len(t, facts, len(questions))
+	require.Equal(t, []SupportFact{{Source: corpus[0].SourceDocID, Start: 6, End: len([]rune(corpus[0].Content))}}, facts[questions[0].ID])
+	dataset.Questions.SHA256 = strings.Repeat("0", 64)
+	invalid := map[string][]SupportFact{}
+	_, _, err = LoadDatasetWithFacts(dataset, root, invalid)
+	require.ErrorContains(t, err, "digest")
+	require.Empty(t, invalid)
+}

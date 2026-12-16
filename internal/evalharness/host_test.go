@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -364,7 +365,20 @@ func TestAnswer524MultiTurn(t *testing.T) {
 	var recalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recalls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}})
+		var request struct {
+			Params struct {
+				Arguments struct {
+					Known []string `json:"known_evidence_ids"`
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		if !slices.Equal(request.Params.Arguments.Known, knownEvidence([]MemoryCall{observation.Initial})) {
+			t.Error("incorrect exclusion list")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": map[string]any{"results": []any{}}}})
 	}))
 	defer server.Close()
 	var inputs []string
@@ -442,7 +456,8 @@ func TestReaderInputProjection(t *testing.T) {
 		require.Contains(t, string(events[0].Payload), "elapsed_ms")
 		require.Equal(t, "reader_input_identity", events[1].Kind)
 		require.Contains(t, string(events[1].Payload), got.ReaderDigest)
-		require.Equal(t, "answer_request", events[2].Kind)
+		require.Equal(t, "reader_turn_size", events[2].Kind)
+		require.Equal(t, "answer_request", events[3].Kind)
 		return wire
 	}
 	first := run("single", call)
