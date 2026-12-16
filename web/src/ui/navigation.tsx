@@ -6,7 +6,7 @@ export type NavigationPatch = Partial<Record<typeof parameterNames[number], stri
 type Navigation = {
   parameters: URLSearchParams;
   entryIndex: number;
-  navigate: (patch: NavigationPatch, replace?: boolean) => Promise<boolean>;
+  navigate: (patch: NavigationPatch, replace?: boolean, onPush?: (index: number) => void) => Promise<boolean>;
   transition: (action: () => void | boolean | Promise<void | boolean>) => Promise<boolean>;
   registerDirty: (id: string, dirty: boolean) => void;
 };
@@ -27,9 +27,9 @@ export function portalHref(patch: NavigationPatch) {
 
 function NavigationProvider({ children }: { children: ReactNode }) {
   const confirm = useConfirmation();
-  const [search, setSearch] = useState(window.location.search);
   const dirtyForms = useRef(new Set<string>());
   const accepted = useRef({ url: window.location.href, index: Number(window.history.state?.denseMemIndex ?? 0) });
+  const [entry, setEntry] = useState(accepted.current);
   const restoring = useRef(false);
   const popRequest = useRef(0);
 
@@ -44,14 +44,15 @@ function NavigationProvider({ children }: { children: ReactNode }) {
     return true;
   }, [confirm]);
 
-  const navigate = useCallback(async (patch: NavigationPatch, replace = false) => {
+  const navigate = useCallback(async (patch: NavigationPatch, replace = false, onPush?: (index: number) => void) => {
     const href = portalHref(patch);
     if (new URL(href, window.location.origin).href === accepted.current.url) return true;
     return transition(() => {
       const index = accepted.current.index + (replace ? 0 : 1);
       window.history[replace ? "replaceState" : "pushState"]({ ...window.history.state, denseMemIndex: index }, "", href);
+      if (!replace) onPush?.(index);
       accepted.current = { url: window.location.href, index };
-      setSearch(window.location.search);
+      setEntry(accepted.current);
     });
   }, [transition]);
 
@@ -66,7 +67,7 @@ function NavigationProvider({ children }: { children: ReactNode }) {
       if (request !== popRequest.current) return;
       if (approved) {
         accepted.current = { url: nextURL, index: nextIndex };
-        setSearch(new URL(nextURL).search);
+        setEntry(accepted.current);
       } else if (nextIndex !== accepted.current.index) {
         restoring.current = true;
         window.history.go(accepted.current.index - nextIndex);
@@ -82,7 +83,7 @@ function NavigationProvider({ children }: { children: ReactNode }) {
     return () => { window.removeEventListener("popstate", onPop); window.removeEventListener("beforeunload", beforeUnload); };
   }, [confirm]);
 
-  const value = useMemo(() => ({ parameters: new URLSearchParams(search), entryIndex: accepted.current.index, navigate, transition, registerDirty }), [search, navigate, transition, registerDirty]);
+  const value = useMemo(() => ({ parameters: new URL(entry.url).searchParams, entryIndex: entry.index, navigate, transition, registerDirty }), [entry, navigate, transition, registerDirty]);
   return <NavigationContext.Provider value={value}><DirtyContext.Provider value={registerDirty}>{children}</DirtyContext.Provider></NavigationContext.Provider>;
 }
 

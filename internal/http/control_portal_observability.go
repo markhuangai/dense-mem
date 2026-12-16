@@ -2,6 +2,11 @@ package http
 
 import (
 	"context"
+	"errors"
+	"unicode/utf8"
+
+	"github.com/markhuangai/dense-mem/internal/http/middleware"
+	"github.com/markhuangai/dense-mem/internal/operations"
 	nethttp "net/http"
 	"strconv"
 	"strings"
@@ -64,13 +69,18 @@ func (h *controlDiagnosticsHandler) listOperationLogs(c *echo.Context) error {
 		return err
 	}
 	page, err := h.operationLogs.ListOperationLogs(c.Request().Context(), filter)
+	if errors.Is(err, operations.ErrOperationLogSearchTimeout) {
+		return httperr.WithGuidance(httperr.New(httperr.SERVICE_UNAVAILABLE, "operation log search timed out"),
+			"operation_log_search_timeout", "correct_and_resubmit", "Search timed out. Choose a shorter time range and try again.", false, nil,
+			middleware.GetCorrelationID(c.Request().Context()))
+	}
 	if err != nil {
 		return err
 	}
 	return c.JSON(nethttp.StatusOK, struct {
-		Data interface{} `json:"data"`
-		Pagination response.Pagination `json:"pagination"`
-		RecentEventsMayBeMissing bool `json:"recent_events_may_be_missing,omitempty"`
+		Data                     interface{}         `json:"data"`
+		Pagination               response.Pagination `json:"pagination"`
+		RecentEventsMayBeMissing bool                `json:"recent_events_may_be_missing,omitempty"`
 	}{page.Items, response.Pagination{Limit: filter.Limit, Offset: filter.Offset, Total: page.Total}, page.RecentEventsMayBeMissing})
 }
 
@@ -150,6 +160,10 @@ func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, err
 		}
 		teamID = &parsed
 	}
+	message := strings.TrimSpace(c.QueryParam("message"))
+	if !utf8.ValidString(message) || strings.IndexByte(message, 0) >= 0 || utf8.RuneCountInString(message) > 128 {
+		return domain.OperationLogFilter{}, httperr.New(httperr.VALIDATION_ERROR, "message must be valid text of at most 128 characters without NUL")
+	}
 	event := strings.TrimSpace(c.QueryParam("event"))
 	if len(event) > 128 {
 		return domain.OperationLogFilter{}, httperr.New(httperr.VALIDATION_ERROR, "event must be at most 128 characters")
@@ -211,6 +225,7 @@ func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, err
 		Sort:           sort,
 		Direction:      direction,
 		Event:          event,
+		Message:        message,
 		CorrelationID:  correlationID,
 		InvocationID:   invocationID,
 		RequestHash:    requestHash,

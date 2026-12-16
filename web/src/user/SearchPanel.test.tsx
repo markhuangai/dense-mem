@@ -29,10 +29,14 @@ describe("Evidence-only SearchPanel", () => {
     const list = await search();
     expect(within(list).getAllByRole("option")).toHaveLength(2);
     expect(list).toHaveTextContent("Exact café Evidence.");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("More related topics are available.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Storage · 2 Evidence" }));
     expect(recall).toHaveBeenLastCalledWith("", 10, { topicIDs: [payload().related_topics[0].topic_id] });
     expect(await screen.findByText("Topic: Storage")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back to search" }));
+    expect(screen.getByText("Results for “postgres”")).toBeVisible();
+    expect(recall).toHaveBeenCalledTimes(2);
   });
 
   it("filters by source, sorts by date, and opens Evidence details by keyboard", async () => {
@@ -45,7 +49,7 @@ describe("Evidence-only SearchPanel", () => {
     option.focus();
     await userEvent.keyboard("{Enter}");
     const details = await screen.findByRole("dialog", { name: "Evidence details" });
-    expect(details).toHaveTextContent("private");
+    expect(details).toHaveTextContent("Private");
     expect(details).toHaveTextContent("equivalent");
     expect(details).toHaveTextContent("Exact café Evidence.");
   });
@@ -93,15 +97,25 @@ describe("Evidence-only SearchPanel", () => {
     }
   });
 
-  it("returns focus to the details trigger when it opened the compact sheet", async () => {
-    render(<SearchPanel api={{ recall: vi.fn().mockResolvedValue(payload()) } as unknown as UserApi} />);
-    await search();
-
-    await userEvent.click(screen.getByRole("button", { name: "Open details" }));
+  it("retries the applied query and exposes partial context only on selection", async () => {
+    const response = payload();
+    response.results[0].context_truncated = true;
+    const recall = vi.fn().mockRejectedValueOnce(new Error("Lookup failed")).mockResolvedValue(response);
+    render(<SearchPanel api={{ recall } as unknown as UserApi} />);
+    await userEvent.type(screen.getByLabelText("Keyword"), "postgres{Enter}");
+    await screen.findByText(/Lookup failed/);
+    await userEvent.type(screen.getByLabelText("Keyword"), " draft");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(recall).toHaveBeenLastCalledWith("postgres", 10, {});
+    const row = within(await screen.findByRole("listbox")).getAllByRole("option")[0];
+    expect(row).toHaveTextContent("Context truncated");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(row);
     const details = await screen.findByRole("dialog", { name: "Evidence details" });
+    expect(details).toHaveTextContent("Context truncated");
     expect(within(details).getByRole("button", { name: "Close details panel" })).toHaveFocus();
-    await userEvent.click(within(details).getByRole("button", { name: "Close details panel" }));
-    expect(screen.getByRole("button", { name: "Open details" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(row).toHaveFocus();
   });
 
   it("reports explicit topic failure and ordinary optional degradation visibly", async () => {
@@ -116,6 +130,7 @@ describe("Evidence-only SearchPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Storage · 2 Evidence" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Topic is unavailable");
     expect(list).toHaveTextContent("Exact café Evidence.");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("ignores a late response after the authenticated API changes", async () => {

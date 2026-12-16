@@ -27,12 +27,13 @@ for (const portal of ["Control", "Knowledge"] as const) {
         await page.getByLabel("API key").fill(credential.api_key);
         await page.getByRole("button", { name: "Sign in" }).click();
       }
+      if (portal !== "Control") await page.getByRole("button", { name: "Edit team" }).click();
       const name = page.getByLabel("Name", { exact: true });
       const description = page.getByLabel("Description", { exact: true });
       await expect(name).toHaveValue(originalName);
       await name.fill(`${originalName} edited`);
       await description.fill("Unsaved description");
-      const refresh = page.getByRole("button", { name: portal === "Control" ? "Refresh teams" : "Refresh session", exact: true });
+      const refresh = page.getByRole("button", { name: portal === "Control" ? "Refresh teams" : "Reload team details", exact: true });
       await refresh.click();
       await confirmAction(page, "Cancel");
       await expect(name).toHaveValue(`${originalName} edited`);
@@ -45,7 +46,14 @@ for (const portal of ["Control", "Knowledge"] as const) {
       await navigate(page, portal === "Control" ? "Logs" : "Search memory");
       await expect(page.getByRole("alertdialog")).toHaveCount(0);
       await expect(name).toHaveCount(0);
-      await navigate(page, portal === "Control" ? "Team settings" : "Team");
+      if (portal === "Control") {
+        await navigate(page, "All teams");
+        await page.locator(".team-directory-card").filter({hasText:originalName}).click();
+        await navigate(page,"Team settings");
+      } else {
+        await navigate(page,"Team");
+        await page.getByRole("button", { name: "Edit team" }).click();
+      }
       await expect(name).toHaveValue(originalName);
       await name.fill("Discard before changed server response");
       await control(request, `/teams/${team.id}`, { name: `${originalName} changed`, description: "Changed on server" }, "PATCH");
@@ -121,6 +129,7 @@ test.describe("Team credential expiration in UTC", () => {
           await page.getByLabel("API key").fill(manager.api_key);
           await page.getByRole("button", { name: "Sign in" }).click();
         }
+        if (portal !== "Control") await page.getByRole("button",{name:"New member credential"}).click();
         const expiry = page.getByLabel("Expiration (UTC, optional)");
         const create = page.getByRole("button", { name: portal === "Control" ? "Create credential" : "Create member credential", exact: true });
         await expect(expiry).toHaveValue("");
@@ -136,7 +145,8 @@ test.describe("Team credential expiration in UTC", () => {
         const submitted = page.waitForRequest((req) => new URL(req.url()).pathname === endpoint && req.method() === "POST");
         await create.click();
         expect((await submitted).postDataJSON().expires_at).toBe("2099-07-08T09:10:00.000Z");
-        await expect(expiry).toHaveValue("");
+        if (portal !== "Control") await page.getByRole("button",{name:"Dismiss API key"}).click();
+        else await expect(expiry).toHaveValue("");
         const credentialTable = page.getByRole("table").filter({ has: page.getByRole("columnheader", { name: "Expires (UTC)", exact: true }) });
         await expect(credentialTable.getByRole("columnheader", { name: "Expires (UTC)", exact: true })).toBeVisible();
         const expiryColumn = await credentialTable.getByRole("columnheader").allTextContents();
@@ -144,6 +154,7 @@ test.describe("Team credential expiration in UTC", () => {
         expect(column).toBeGreaterThanOrEqual(0);
         const expiringRow = credentialTable.getByRole("row").filter({ has: page.getByLabel("Credential name Expiring credential", { exact: true }) });
         await expect(expiringRow.getByRole("cell").nth(column)).toHaveText("2099-07-08 09:10:00 UTC");
+        if (portal !== "Control") await page.getByRole("button",{name:"New member credential"}).click();
         await expect(create).toBeEnabled();
         await name.fill("Indefinite credential");
         const blank = page.waitForRequest((req) => new URL(req.url()).pathname === endpoint && req.method() === "POST");

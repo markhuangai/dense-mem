@@ -4,10 +4,9 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import "./portal-state";
 import "./portal-obsidian";
+import { bearer, controlToken, controlUrl, openControlPanel, requiredEnv } from "./portal-operations";
 
-const controlUrl = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");
 const userUrl = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
-const controlToken = requiredEnv("DENSE_MEM_CONTROL_TOKEN");
 const seedTeamId = requiredEnv("DENSE_MEM_E2E_TEAM_ID");
 const seedTeamName = requiredEnv("DENSE_MEM_E2E_TEAM_NAME");
 const seedApiKey = requiredEnv("DENSE_MEM_E2E_API_KEY");
@@ -256,7 +255,12 @@ test("Prometheus telemetry remains available without portal dashboards", async (
   await expect(page.getByRole("button", { name: /^Metrics$/ })).toHaveCount(0);
   await openNavigation(page);
   await expect(page.getByRole("link", { name: "Logs" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Remember history", exact: true })).toBeVisible();
+  const history = page.getByRole("link", { name: "Remember history", exact: true });
+  await expect(history).toHaveCount(0);
+  await page.getByRole("link", { name: "All teams", exact: true }).click();
+  await expect(page.locator(".mobile-navigation")).toBeHidden();
+  await page.locator(".team-directory-card").filter({ has: page.getByText(seedTeamName, { exact: true }) }).click();
+  await expect(history).toBeVisible();
   await openUserPortal(page, seedApiKey);
   await expect(page.getByRole("button", { name: "Usage" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Dream history" })).toHaveCount(0);
@@ -442,7 +446,35 @@ test("user portal logs in with a real API key and shows only that credential", a
 
   await navigate(page, "Search memory");
   await expect(page.getByLabel("Knowledge explorer")).toBeVisible();
-  await expect(page.getByText("No recall results")).toBeVisible();
+  await expect(page.getByText(/Enter a question or phrase/)).toBeVisible();
+  const marker = randomUUID();
+  for (const space of ["private", "team_shared"]) {
+    const res = await request.post(`${userUrl}/mcp`, {
+      headers:{...bearer(seedApiKey),Accept:"application/json","MCP-Protocol-Version":"2025-11-25"},
+      data:{jsonrpc:"2.0",id:marker,method:"tools/call",params:{name:"remember",arguments:{
+        target_space:space,idempotency_key:randomUUID(),evidence:[{source_type:"manual",content:`The ${space} workspace marker is ${marker}.`}],
+      }}},
+    });
+    expect(res.status()).toBe(200);
+    expect((await res.json()).result.isError).not.toBe(true);
+  }
+  const query = page.getByLabel("Keyword");
+  await page.route("**/ui/api/recall?**",route=>route.abort(),{times:1});
+  await query.fill(marker);
+  await query.press("Enter");
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  const rows = page.getByRole("listbox").getByRole("option").filter({hasText:marker});
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await rows.first().press("Enter");
+  await expect(page.getByRole("dialog",{name:"Evidence details"})).toContainText(marker);
+  await page.keyboard.press("Escape");
+  await expect(rows.first()).toBeFocused();
+  const peer = await request.get(`${userUrl}/ui/api/recall?query=${marker}&limit=10`,{headers:bearer(otherCredential.api_key)});
+  expect(peer.status()).toBe(200);
+  const contexts = (await peer.json()).data.results.map((item:{context:string})=>item.context).join(" ");
+  expect(contexts.includes(`private workspace marker is ${marker}`)).toBe(false);
+  expect(contexts.includes(`team_shared workspace marker is ${marker}`)).toBe(true);
 
   await expect(page.getByRole("link", { name: "Dream history" })).toHaveCount(0);
 });
@@ -493,27 +525,23 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
     await filter.clear();
   }
   await rename.fill(manager.credential.name);
-  await navigate(page, "Settings");
-  await page.getByRole("tab", { name: "General", exact: true }).focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "SSO runtime", exact: true })).toHaveAttribute("aria-selected", "true");
-  const publicURL = page.getByLabel("Public base URL", { exact: true });
-  await publicURL.fill("https://unsaved.example.com");
+  await navigate(page, "Service settings");
   await page.getByRole("button", { name: "Choose theme", exact: true }).click();
   await page.getByRole("menuitem", { name: "Dark", exact: true }).click();
+  await page.getByRole("button", { name: /^Sign-in & endpoints/ }).click();
+  const publicURL = page.getByLabel("Public base URL", { exact: true });
+  await publicURL.fill("https://unsaved.example.com");
+  await page.keyboard.press("Escape");
+  await confirmAction(page, "Cancel");
   await expect(publicURL).toHaveValue("https://unsaved.example.com");
-  await navigate(page, "Logs");
-  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  if (await page.locator(".mobile-navigation").isVisible()) await page.keyboard.press("Escape");
-  await expect(publicURL).toHaveValue("https://unsaved.example.com");
+  await page.keyboard.press("Escape");
+  await confirmAction(page, "Discard changes");
   const logsRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/control/api/logs");
   await navigate(page, "Logs");
-  await confirmAction(page, "Discard changes");
   expect(new URL((await logsRequest).url()).searchParams.has("team_id")).toBe(false);
   await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
   await page.goBack();
-  await expect(page.getByRole("tab", { name: "SSO runtime", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(publicURL).not.toHaveValue("https://unsaved.example.com");
+  await expect(page.getByLabel("Find a setting")).toBeVisible();
   await page.goForward();
   await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
   const refreshedLogs = page.waitForRequest((request) => new URL(request.url()).pathname === "/control/api/logs");
@@ -539,40 +567,6 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   }
   await expectPageContained(page);
 });
-
-test("control Logs renders and inspects a source-less record", async ({ page }) => {
-  const id = randomUUID();
-  const message = "source-less operation log fixture " + id;
-  const operationLogSQL = (sql: string) => {
-    execFileSync("docker", ["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"), "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
-      "exec", "-T", "postgres", "sh", "-ec", 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
-    ], { input: `BEGIN; SET LOCAL app.tx_mode='system'; ${sql}; COMMIT;`, stdio: "pipe" });
-  };
-  operationLogSQL(`INSERT INTO public.operation_logs(id,severity,severity_rank,message,correlation_id)
-    VALUES ('${id}','INFO',20,'${message}','${id}')`);
-  try {
-    await openControlPanel(page);
-    await navigate(page, "Logs");
-    await page.getByLabel("Correlation ID").fill(id);
-    const row = page.getByRole("row").filter({ hasText: message });
-    await expect(row).toHaveCount(1);
-    await expect(row.getByText("Not recorded", { exact: true })).toBeVisible();
-    await row.getByRole("button", { name: `View raw log ${message}`, exact: true }).click();
-    const raw = page.getByLabel(`Raw log body ${message}`, { exact: true });
-    await expect(raw).toBeVisible();
-    const record = JSON.parse((await raw.textContent())!);
-    expect(record.id).toBe(id);
-    expect(record).not.toHaveProperty("source");
-    if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
-    await expect(page.locator(".contextual-sheet")).toBeHidden();
-    await expect(page.getByRole("heading", { name: "Operation Logs", exact: true })).toBeVisible();
-    await expectPageContained(page);
-  } finally {
-    operationLogSQL(`DELETE FROM public.operation_logs WHERE id='${id}' AND correlation_id='${id}'`);
-  }
-});
-
-
 
 test("read-only user key cannot regenerate itself", async ({ page, request }, testInfo) => {
   const readOnly = await createTeamCredential(request, uniqueName("Read only", testInfo), ["read"]);
@@ -703,13 +697,6 @@ test("user portal shows an invalid API key error", async ({ page }) => {
 
   await expect(page.getByRole("alert")).toContainText(/invalid|auth/i);
 });
-
-async function openControlPanel(page: Page) {
-  await page.goto(`${controlUrl}/`);
-  await page.getByLabel("Control token").fill(controlToken);
-  await page.getByRole("button", { name: "Unlock" }).click();
-  await expect(page.getByRole("heading", { name: "Teams" })).toBeVisible();
-}
 
 async function openUserPortal(page: Page, apiKey: string) {
   await page.goto(`${userUrl}/ui/`);
@@ -968,21 +955,6 @@ async function expectMetricDetailContained(row: Locator, detail: Locator) {
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
   await expect(detail).toHaveCSS("overflow-wrap", "anywhere");
   await expect(detail).toHaveCSS("white-space", "normal");
-}
-
-function bearer(token: string) {
-  return {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-  };
-}
-
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`${name} is required for compose e2e`);
-  }
-  return value;
 }
 
 function uniqueName(prefix: string, testInfo: { project: { name: string }; workerIndex: number }) {

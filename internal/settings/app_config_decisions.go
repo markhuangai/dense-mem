@@ -68,14 +68,18 @@ func (s *AppConfigServiceImpl) DecisionRuntimeConfig(ctx context.Context) (domai
 
 func (s *AppConfigServiceImpl) UpdateDecisionSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.DecisionConfigSettings, error) {
 	if err := validateDecisionValues(values); err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"decisions", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	current, err := s.GetDecisionSettings(ctx)
 	if err != nil {
+		s.logConfigUpdate(ctx, configSectionUpdate{"decisions", values, actorRole, clientIP, correlationID}, nil, nil, err)
 		return nil, err
 	}
 	if current.Effective.Stale {
-		return nil, fmt.Errorf("decision settings refresh failed; refusing update from stale configuration")
+		err = fmt.Errorf("decision settings refresh failed; refusing update from stale configuration")
+		s.logConfigUpdate(ctx, configSectionUpdate{"decisions", values, actorRole, clientIP, correlationID}, nil, nil, err)
+		return nil, err
 	}
 	updated, changed, err := updateConfigSection(ctx, s,
 		configSectionUpdate{"decisions", values, actorRole, clientIP, correlationID},

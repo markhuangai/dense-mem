@@ -1,4 +1,4 @@
-import { navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
+import { navigate, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
@@ -6,7 +6,7 @@ const controlURL = process.env.DENSE_MEM_CONTROL_URL!;
 const token = process.env.DENSE_MEM_CONTROL_TOKEN!;
 
 const retryTest = test.extend<{ topicRequest: APIRequestContext }>({
-  topicRequest: [async ({ playwright }, use) => {
+  topicRequest: [async ({ playwright }, runFixture) => {
     const request = await playwright.request.newContext();
     const headers = { Authorization: `Bearer ${token}` };
     try {
@@ -17,7 +17,7 @@ const retryTest = test.extend<{ topicRequest: APIRequestContext }>({
       expect(status.ok()).toBeTruthy();
       const initial = (await status.json()).data;
       try {
-        await use(request);
+        await runFixture(request);
       } finally {
         const failures: unknown[] = [];
         for (const restore of [
@@ -59,11 +59,13 @@ test("operators save per-team concurrency for the next window and retain rejecte
     await page.getByLabel("Concurrency override").fill("3");
     await page.getByRole("button", { name: "Stage team override" }).click();
     await page.getByLabel("Default concurrency per team").fill("9");
-    await page.getByRole("button", { name: "Save config", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("invalid topic maintenance input");
+    await expect(page.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    const rejected = await request.patch(`${controlURL}/control/api/config/topic-maintenance`, {headers, data:{items:[{key:"TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY",value:"9"}]}});
+    expect(rejected.status()).toBe(422);
     await expect(page.getByLabel("Default concurrency per team")).toHaveValue("9");
     await expect(page.getByText(/Staged: 3/)).toBeVisible();
     await page.getByLabel("Default concurrency per team").fill("2");
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByText("Changes saved", { exact: true })).toBeVisible();
     const saved = await control("/config/topic-maintenance");
@@ -74,6 +76,7 @@ test("operators save per-team concurrency for the next window and retain rejecte
     expect((await control("/topic-maintenance/status")).window.policy).toEqual(before.window.policy);
     await expectPageContained(page);
     await page.getByRole("button", { name: `Use default for ${team.name}`, exact: true }).click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect.poll(async () => (await control("/config/topic-maintenance")).effective.team_concurrency_overrides.some((item: { team_id: string }) => item.team_id === team.id)).toBe(false);
   } finally {
@@ -94,7 +97,9 @@ test("operators inspect topic coverage and pause or resume durable admission", a
   await expect(page.getByRole("group", { name: "Schedule", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Processing", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Model capacity", exact: true })).toBeVisible();
-  await expectCompactNumberField(page, "Cadence (hours)");
+  const cadence = page.getByRole("combobox", { name: "Cadence (hours)", exact: true });
+  await expect(cadence).toBeVisible();
+  expect(await cadence.locator("option").evaluateAll(options => options.map(option => option.getAttribute("value")))).toEqual(["12", "24"]);
   await expectCompactNumberField(page, "Window start time");
   await expectCompactNumberField(page, "Concurrent assessments");
   await expectPageContained(page);
@@ -121,6 +126,7 @@ test("operators configure context capacity and retired budget controls reject wr
     await page.getByRole("button", { name: "Unlock" }).click();
     await navigate(page, "Topic maintenance");
     await page.getByLabel("Model context window (tokens)").fill("262144");
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByText("Changes saved", { exact: true })).toBeVisible();
     expect((await control("/config/topic-maintenance")).effective.context_window_tokens).toBe(262144);

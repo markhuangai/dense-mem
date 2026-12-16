@@ -87,6 +87,17 @@ test("one SSO user can approve two independent teams for the same client and URL
   await expectPrivateRead(request, second, secondEvidenceID, true);
   await expectPrivateRead(request, second, firstEvidenceID, false);
 
+  const account = await context.newPage();
+  await account.goto(`${userURL}/ui/?section=connected-apps`);
+  await expect(account.getByLabel("Current workspace")).toHaveText(firstTeamName);
+  const disconnect = account.getByRole("button", {name:`Revoke Dense-Mem Playwright for ${rootResource}`,exact:true}).first();
+  await disconnect.click();
+  await account.getByRole("alertdialog").getByRole("button",{name:"Cancel"}).click();
+  await expectPrivateRead(request,first,firstEvidenceID,true);
+  await disconnect.click();
+  await account.getByRole("alertdialog").getByRole("button",{name:"Revoke access"}).click();
+  await expect.poll(async () => (await mcpRequest(request,first,"tools/list",{})).status()).toBe(401);
+  await account.close();
   const revoked = await request.post(`${userURL}/oauth/revoke`, {
     form: { token: first.refresh, token_type_hint: "refresh_token", client_id: clientID },
   });

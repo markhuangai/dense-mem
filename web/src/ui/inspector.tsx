@@ -40,7 +40,7 @@ export function ResponsiveInspector({ compact, open, onOpenChange, title, childr
     wasOpen.current = open;
   }, [compact, open, focusCloseOnOpen, restoreFocus]);
   if (compact) return <Sheet open={open} onOpenChange={onOpenChange}>
-    <SheetContent className="contextual-sheet w-[min(440px,calc(100vw-20px))] overflow-auto sm:max-w-none" showCloseButton={false} onOpenAutoFocus={() => {
+    <SheetContent className="contextual-sheet w-full sm:w-[min(544px,100vw)] overflow-auto sm:max-w-none" showCloseButton={false} onOpenAutoFocus={() => {
       returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }} onCloseAutoFocus={(event) => {
       event.preventDefault();

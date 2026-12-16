@@ -39,6 +39,20 @@ test("SSO workspace keeps the shared MCP URL when the portal team changes", asyn
   await connection.getByRole("button", { name: "Copy MCP URL" }).click();
   await expect(connection.getByRole("button", { name: "MCP URL copied" })).toBeVisible();
   await page.keyboard.press("Escape");
+  let releaseRead!: () => void;
+  const holdRead = new Promise<void>(resolve => {releaseRead=resolve;});
+  let captured!: () => void;
+  const ready = new Promise<void>(resolve => {captured=resolve;});
+  await page.route("**/ui/api/recall?**", async route => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    captured();
+    await holdRead;
+    await route.fulfill({response});
+  }, {times:1});
+  await page.getByLabel("Keyword").fill("first workspace marker");
+  await page.getByLabel("Keyword").press("Enter");
+  await ready;
   await openNavigation(page);
   await page.getByRole("button", { name: "Choose team", exact: true }).click();
   await page.getByRole("textbox", { name: "Find a team" }).fill(secondTeamID);
@@ -65,6 +79,11 @@ test("SSO workspace keeps the shared MCP URL when the portal team changes", asyn
     })(),
   ]);
   expect(switchRequests).toBe(1);
+  const delivered=page.waitForResponse(response=>response.url().includes("/ui/api/recall?"));
+  releaseRead();
+  await delivered;
+  await expect(page.getByLabel("Keyword")).toHaveValue("");
+  await expect(page.getByText(/first workspace marker/)).toHaveCount(0);
   await expect(page.locator(".workspace-picker")).toBeHidden();
   if (await page.locator(".mobile-navigation").isVisible()) await page.keyboard.press("Escape");
   await expect(page.locator(".mobile-navigation")).toBeHidden();

@@ -27,6 +27,7 @@ const (
 )
 
 var (
+	ErrOperationLogSearchTimeout     = errors.New("operation log keyword read exceeded five seconds")
 	ErrOperationLogQueueFull         = errors.New("operation log queue full")
 	ErrOperationLogAdmissionCanceled = errors.New("operation log admission canceled")
 	ErrOperationLogShutdown          = errors.New("operation log service is shutting down")
@@ -296,20 +297,69 @@ func operationLogGapSeverity(level slog.Level) (string, int) {
 	}
 }
 
-func (s *OperationLogServiceImpl) ListOperationLogs(ctx context.Context, filter domain.OperationLogFilter) (*domain.OperationLogPage, error) {
+func (s *OperationLogServiceImpl) ListOperationLogs(ctx context.Context, filter domain.OperationLogFilter) (page *domain.OperationLogPage, err error) {
 	if s == nil || s.repo == nil {
 		return nil, fmt.Errorf("operation log service unavailable")
 	}
+	filter = operationscontract.NormalizeOperationLogFilter(filter)
+	start := time.Now()
 	flushErr := s.Flush(ctx)
+	flushed := time.Now()
+	s.stateMu.RLock()
+	logger := s.pruneLogger
+	s.stateMu.RUnlock()
+	stage := "flush"
+	if filter.Message != "" && logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
+		defer func() {
+			outcome := "success"
+			if err != nil {
+				outcome = "failed"
+				if errors.Is(err, ErrOperationLogSearchTimeout) {
+					outcome = "timeout"
+				} else if ctx.Err() != nil {
+					outcome = "cancelled"
+				}
+			}
+			var ids []string
+			var total int64
+			var missing bool
+			if page != nil {
+				total, missing = page.Total, page.RecentEventsMayBeMissing
+				for _, item := range page.Items {
+					ids = append(ids, item.ID.String())
+				}
+			}
+			logger.DebugContext(sinkSuppressedLogContext(ctx), "operation_log_search",
+				"filter", observability.DecisionLogValue(map[string]any{
+					"message": filter.Message, "event": filter.Event, "team_id": filter.TeamID, "from": filter.From, "to": filter.To,
+					"severity": filter.Severity, "sort": filter.Sort, "direction": filter.Direction, "limit": filter.Limit, "offset": filter.Offset,
+					"correlation_id": filter.CorrelationID, "invocation_id": filter.InvocationID, "attempt_id": filter.AttemptID,
+					"request_hash": filter.RequestHash, "classification": filter.Classification, "retryable": filter.Retryable,
+					"reference_type": filter.ReferenceType, "reference_id": filter.ReferenceID, "allow_persisted": filter.AllowPersisted,
+				}), "flush_us", flushed.Sub(start).Microseconds(), "read_us", time.Since(flushed).Microseconds(),
+				"total", total, "returned_ids", ids, "recent_events_may_be_missing", missing,
+				"stage", stage, "outcome", outcome, "cause", err, "flush_error", flushErr)
+		}()
+	}
 	if flushErr != nil && (!filter.AllowPersisted || ctx.Err() != nil) {
 		return nil, flushErr
 	}
-	page, err := s.repo.List(observability.WithSinkSuppressed(ctx), operationscontract.NormalizeOperationLogFilter(filter))
+	stage = "read"
+	readCtx := observability.WithSinkSuppressed(ctx)
+	if filter.Message != "" {
+		var cancel context.CancelFunc
+		readCtx, cancel = context.WithTimeoutCause(readCtx, 5*time.Second, ErrOperationLogSearchTimeout)
+		defer cancel()
+	}
+	page, err = s.repo.List(readCtx, filter)
+	if errors.Is(context.Cause(readCtx), ErrOperationLogSearchTimeout) {
+		return nil, ErrOperationLogSearchTimeout
+	}
 	if err != nil {
 		return nil, err
 	}
 	s.stateMu.RLock()
-	shedding, logger := s.budgetShedding, s.pruneLogger
+	shedding := s.budgetShedding
 	s.stateMu.RUnlock()
 	if flushErr != nil || shedding {
 		page.RecentEventsMayBeMissing = true

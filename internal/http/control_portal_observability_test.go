@@ -2,9 +2,13 @@ package http
 
 import (
 	"context"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +87,8 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 		ResultRefs:    []domain.RecallFeedbackResultRef{{Type: domain.RecallFeedbackResultTypeEvidence, ID: "evidence-1", Rank: 1}},
 		SnapshotState: domain.RecallFeedbackSnapshotCaptured,
 	}}
+	var console strings.Builder
+	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
 	profiles := &controlProfileSvc{profiles: []*domain.Team{{ID: teamID, Name: "Default"}}}
 	server, err := NewControlPortalServerWithServices(&config.Config{
 		ControlHTTPAddr:    "127.0.0.1:8090",
@@ -90,7 +96,7 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 	}, profiles, &controlKeySvc{}, nil, ControlPortalServices{
 		Logs:           logs,
 		RecallFeedback: feedback,
-	}, HealthConfig{}, nil)
+	}, HealthConfig{}, logger)
 	require.NoError(t, err)
 
 	do := func(path string) *httptest.ResponseRecorder {
@@ -101,6 +107,26 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 		return rec
 	}
 
+	require.Equal(t, http.StatusOK, do("/control/api/logs?message=private-marker").Code)
+	require.NotContains(t, console.String(), "private-marker")
+	require.NotContains(t, console.String(), "message=")
+	for _, part := range []string{"control_http_request", "/control/api/logs", "duration_ms", `"status":200`} {
+		require.Contains(t, console.String(), part)
+	}
+	for _, term := range []string{"\x00", "\xff", strings.Repeat("界", 129)} {
+		invalid := do("/control/api/logs?message=" + url.QueryEscape(term))
+		require.Equal(t, http.StatusUnprocessableEntity, invalid.Code)
+	}
+	for _, term := range []string{"  ", "  %_\\  ", strings.Repeat("界", 128)} {
+		r := do("/control/api/logs?message=" + url.QueryEscape(term))
+		require.Equal(t, http.StatusOK, r.Code)
+		require.Equal(t, strings.TrimSpace(term), logs.filter.Message)
+	}
+	logs.listErr = operations.ErrOperationLogSearchTimeout
+	timeout := do("/control/api/logs?message=partial")
+	require.Equal(t, http.StatusServiceUnavailable, timeout.Code)
+	require.Contains(t, timeout.Body.String(), "operation_log_search_timeout")
+	logs.listErr = nil
 	logFrom := "2026-06-01T00:00:00Z"
 	logTo := "2026-06-23T00:00:00Z"
 	rec := do("/control/api/logs?limit=5&offset=2&severity=warn&sort=severity&direction=asc&event=submission_failed&team_id=" + teamID.String() + "&reference_type=submission&reference_id=submission-1&from=" + logFrom + "&to=" + logTo + "&correlation_id=corr-1&invocation_id=inv-1&request_hash=hash-1&attempt_id=attempt-1&classification=replay&retryable=true")

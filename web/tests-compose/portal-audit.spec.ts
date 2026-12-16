@@ -94,6 +94,13 @@ test("opens a cookie session from one probe and keeps the form with Retry when t
     await page.unrouteAll();
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(page.getByLabel("Current workspace")).toHaveText(team.name);
+    await expect(page.getByRole("link",{ name:"Team",exact:true })).toHaveCount(0);
+    const denied = await page.request.get(`${userUrl}/ui/api/team/credentials`);
+    expect(denied.status()).toBe(403);
+    await page.context().clearCookies();
+    await page.getByRole("button",{name:"Refresh session"}).click();
+    await expect(page.getByText(/Session expired/)).toBeVisible();
+    await expect(page.getByLabel("Current workspace")).toHaveCount(0);
   } finally {
     await control(request, `/teams/${team.id}`, undefined, "DELETE");
   }

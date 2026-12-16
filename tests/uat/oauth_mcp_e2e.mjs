@@ -381,6 +381,11 @@ async function assertCredentialEntitlementRefresh() {
   expire();
   const limited = await publicJSON("/ui/api/session", { headers: { Cookie: cookie } });
   assert(limited.status === 200, "read-only owner lost private credential access after refresh");
+  const deniedRevoke = await publicJSON(`/ui/api/sso/credentials/${created.payload.data.credential.id}`, {
+    method: "DELETE",
+    headers: { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`, "X-Dense-Mem-CSRF": csrf },
+  });
+  assert(deniedRevoke.status === 403, "read-only membership must not revoke a personal key");
   const access = limited.payload.data?.credential?.memory_access;
   assert(access?.private?.write === true && access?.team_shared?.write === false, "SSO refresh bypassed the owner grant ceiling");
   const shared = await mcpRPC(key, "/mcp", "tools/call", { name: "remember", arguments: {

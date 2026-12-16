@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ControlApi, DirectoryConnector, DirectoryPreview, SSOProvider, Team } from "./api";
@@ -252,12 +252,13 @@ describe("coverage contracts", () => {
     expect(api.rotateDirectoryCredentials).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Add control admin group" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("group ID is required");
-    await user.clear(screen.getByLabelText("Role entitlements (JSON)"));
-    await user.type(screen.getByLabelText("Role entitlements (JSON)"), "not-json");
+    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    const captures = screen.getAllByLabelText("Role capture");
+    await user.type(captures[1], " Member ");
     await user.click(screen.getByRole("button", { name: "Save directory policy" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("valid JSON");
-    await user.clear(screen.getByLabelText("Role entitlements (JSON)"));
-    fireEvent.change(screen.getByLabelText("Role entitlements (JSON)"), { target: { value: "{}" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Duplicate role capture");
+    await user.clear(captures[1]);
+    await user.type(captures[1], "Analyst");
     await user.clear(screen.getByLabelText("Maximum auto-created teams"));
     await user.type(screen.getByLabelText("Maximum auto-created teams"), "no");
     await user.click(screen.getByRole("button", { name: "Save directory policy" }));
@@ -282,6 +283,8 @@ describe("coverage contracts", () => {
     const user = userEvent.setup();
     render(<TeamManagementPanel api={api} session={session} onTeamUpdated={vi.fn()} />);
     expect(await screen.findByDisplayValue("Member key")).toBeInTheDocument();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", {name:"Edit team"}));
     const teamName = screen.getByLabelText("Name", { selector: "#user-team-name" });
     await user.clear(teamName);
     await user.type(teamName, "ab");
@@ -292,6 +295,8 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Save team" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("team update failed");
 
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", {name:"New member credential"}));
     const createForm = screen.getByRole("button", { name: "Create member credential" }).closest("form") as HTMLElement;
     const createName = within(createForm).getByLabelText("Credential name");
     await user.clear(createName);
@@ -307,6 +312,7 @@ describe("coverage contracts", () => {
     await user.click(within(createForm).getByRole("button", { name: "Create member credential" }));
     expect(await within(createForm).findByRole("alert")).toHaveTextContent("credential create failed");
 
+    await user.keyboard("{Escape}");
     const row = screen.getByDisplayValue("Member key").closest("tr") as HTMLElement;
     const rowName = within(row).getByLabelText("Credential name Member key");
     await user.clear(rowName);
@@ -421,12 +427,14 @@ describe("coverage contracts", () => {
   it("covers runtime config load and save failures", async () => {
     const api = { getGeneralConfig: vi.fn(async () => ({ update_time: "2026-09-01T00:00:00Z", items: [{ key: "APP_TIMEZONE", value: "UTC", effective_value: "UTC", updated_at: "" }] })), updateGeneralConfig: vi.fn(async () => { throw new Error("config save failed"); }) } as unknown as ControlApi;
     const user = userEvent.setup();
-    render(<ConfigPanel api={api} />);
+    const view = render(<ConfigPanel api={api} tab="general" />);
     await user.selectOptions(await screen.findByLabelText("Timezone"), "America/New_York");
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
     await user.click(screen.getByRole("button", { name: "Save config" }));
     expect(await screen.findByText("config save failed")).toBeInTheDocument();
     const failingApi = { getGeneralConfig: vi.fn(async () => { throw new Error("config load failed"); }) } as unknown as ControlApi;
-    render(<ConfigPanel api={failingApi} />);
+    view.unmount();
+    render(<ConfigPanel api={failingApi} tab="general" />);
     expect(await screen.findByText("config load failed")).toBeInTheDocument();
   });
 

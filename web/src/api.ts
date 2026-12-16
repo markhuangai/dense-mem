@@ -11,7 +11,7 @@ import type { OAuthProtectedResourceConfig } from "./oauth-protected-resource-ty
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
-import { collectAllPages, requestJson } from "./http";
+import { ApiError, collectAllPages, requestJson } from "./http";
 import {
   buildRememberAttemptDiagnosticPath, buildRememberAttemptDiagnosticsPath,
   buildRememberInvocationDiagnosticPath, buildRememberInvocationDiagnosticsPath,
@@ -523,7 +523,7 @@ export class ControlApi {
   private readonly token: string;
   private readonly baseUrl: string;
 
-  constructor(token = "", baseUrl = "/control/api") {
+  constructor(token = "", baseUrl = "/control/api", private readonly onExpired?: () => void) {
     this.token = token;
     this.baseUrl = baseUrl;
   }
@@ -893,8 +893,8 @@ export class ControlApi {
     return this.requestEnvelope<TelemetryPricingConfig>("/config/telemetry-pricing", { method: "PATCH", body: input });
   }
 
-  listOperationLogs(query: OperationLogQuery = {}): Promise<Page<OperationLog> & { recent_events_may_be_missing?: boolean }> {
-    return this.request<Page<OperationLog> & { recent_events_may_be_missing?: boolean }>(buildOperationLogsPath(query));
+  listOperationLogs(query: OperationLogQuery = {}, signal?: AbortSignal): Promise<Page<OperationLog> & { recent_events_may_be_missing?: boolean }> {
+    return this.request<Page<OperationLog> & { recent_events_may_be_missing?: boolean }>(buildOperationLogsPath(query), { signal });
   }
 
   listRememberAttemptDiagnostics(query: RememberAttemptDiagnosticQuery = {}): Promise<Page<RememberAttemptDiagnosticSummary>> {
@@ -975,6 +975,9 @@ export class ControlApi {
       signal: options.signal,
       credentials: this.token ? undefined : "include",
       csrf: this.token ? undefined : { cookieName: "dense_mem_control_csrf", headerName: "X-Dense-Mem-Control-CSRF" },
+    }).catch((error) => {
+      if (error instanceof ApiError && error.status === 401) this.onExpired?.();
+      throw error;
     });
   }
 }

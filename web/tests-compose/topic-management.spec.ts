@@ -80,6 +80,7 @@ async function clickSave(page: Page) {
 
 async function addEdit(page: Page, reason: string) {
   await page.getByRole("button", { name: "Add topic change", exact: true }).click();
+  await page.getByRole("button", { name: "Review changes" }).click();
   await page.getByLabel("Audit reason").fill(reason);
 }
 
@@ -113,7 +114,10 @@ test("manager saves, replays and clears a Topic parent", async ({ page, request 
     await expect(page.getByLabel("Definition parent")).toHaveValue(parent.id);
     await expectPortalAccessible(page, `${theme} populated Topic editor`);
     await expectPageContained(page);
-    if (theme === "Light") await tab(page, "Catalog").click();
+    if (theme === "Light") {
+      await page.keyboard.press("Escape");
+      await expect(editChild).toBeFocused();
+    }
   }
   await expect(page.getByLabel("Definition parent")).toHaveValue(parent.id);
   await page.getByLabel("Definition parent").fill(alternate.id);
@@ -196,15 +200,16 @@ test("manager saves with cookie authentication and reviews a real version confli
   const rejected = await clickSave(page);
   expect(rejected.status()).toBe(409);
   await expect(page.getByRole("alert").filter({ hasText: /refresh the record/i })).toBeVisible();
-  await expect(page.getByLabel("Audit reason")).toHaveValue(reason);
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Review changes" })).toBeDisabled();
   expect((await readRecord(request, manager, id)).definition?.description).toBe("Intervening description");
-
   await page.getByRole("button", { name: "Refresh records", exact: true }).click();
+  await confirmAction(page, "Cancel");
+  await expect(page.getByRole("button", { name: "Remove correction 1" })).toBeVisible();
+  await page.getByRole("button", { name: "Refresh records", exact: true }).click();
+  await confirmAction(page, "Discard and refresh");
   await expect(page.getByRole("status").filter({ hasText: /Topic records refreshed/ })).toBeVisible();
+  await page.getByRole("button", { name: `Edit ${label}`, exact: true }).click();
   await expect(page.getByLabel("Definition description")).toHaveValue("Intervening description");
-  await expect(page.getByLabel("Audit reason")).toHaveValue(reason);
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await page.getByLabel("Definition description").fill("Reviewed browser edit");
   await addEdit(page, reason);
   expect((await clickSave(page)).status()).toBe(200);
@@ -240,10 +245,8 @@ test("manager inspects shared sources and keeps both revisions in Topic history"
   const editTopic = page.getByRole("button", { name: `Edit ${original.label}`, exact: true });
   await editTopic.click();
   await page.getByLabel("Definition description").fill(description);
-  await tab(page, "Catalog").click();
-  await editTopic.click();
+  await page.keyboard.press("Escape");
   await confirmAction(page, "Cancel");
-  await tab(page, "Edit").click();
   await expect(page.getByLabel("Definition description")).toHaveValue(description);
   await addEdit(page, reason);
   const response = await clickSave(page);

@@ -62,15 +62,24 @@ for (const portal of ["Control", "Knowledge"] as const) {
       const indefiniteRow = screen.getByLabelText("Credential name Indefinite", { exact: true }).closest("tr")!;
       expect(within(expiringRow).getAllByRole("cell")[column]).toHaveTextContent(/^2099-07-08 09:10:00 UTC$/);
       expect(within(indefiniteRow).getAllByRole("cell")[column]).toHaveTextContent(/^Never$/);
-      const expiry = screen.getByLabelText("Expiration (UTC, optional)");
-      const submit = screen.getByRole("button", { name: portal === "Control" ? "Create credential" : "Create member credential" });
+      async function openForm() {
+        if (portal === "Knowledge") {
+          const open = screen.getByRole("button", { name: "New member credential" });
+          await waitFor(() => expect(open).toBeEnabled());
+          fireEvent.click(open);
+        }
+        return screen.findByLabelText("Expiration (UTC, optional)");
+      }
+      const expiry = await openForm();
+      const submitButton = () => screen.getByRole("button", { name: portal === "Control" ? "Create credential" : "Create member credential" });
+      const submit = submitButton();
       expect(expiry).toHaveValue("");
       expect(expiry).toHaveAttribute("type", "datetime-local");
       await waitFor(() => expect(submit).toBeEnabled());
       expect(unloadPrevented()).toBe(false);
       fireEvent.change(expiry, { target: { value: "2099-07-08T09:10" } });
       expect(unloadPrevented()).toBe(true);
-      fireEvent.click(screen.getByRole("button", { name: "Leave form" }));
+      fireEvent.click(screen.getByRole("button", { name: portal === "Control" ? "Leave form" : "Close details panel" }));
       expect(await screen.findByRole("alertdialog")).toHaveAccessibleName("Discard unsaved changes?");
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -87,15 +96,21 @@ for (const portal of ["Control", "Knowledge"] as const) {
       expect(inputs[0].expires_at).toBe("2099-07-08T09:10:00.000Z");
       fail = false;
       fireEvent.click(submit);
+      if (portal === "Knowledge") {
+        fireEvent.click(await screen.findByRole("button", { name: "Dismiss API key" }));
+        expect(expiry).not.toBeInTheDocument();
+      }
+      const freshExpiry = await openForm();
       await waitFor(() => {
-        expect(expiry).toHaveValue("");
-        expect(submit).toBeEnabled();
+        expect(freshExpiry).toHaveValue("");
+        expect(submitButton()).toBeEnabled();
         expect(unloadPrevented()).toBe(false);
       });
-      fireEvent.click(submit);
+      fireEvent.click(submitButton());
       await waitFor(() => expect(inputs).toHaveLength(3));
       expect(inputs[2]).not.toHaveProperty("expires_at");
-      await waitFor(() => expect(submit).toBeEnabled());
+      if (portal === "Knowledge") await screen.findByRole("button", { name: "Dismiss API key" });
+      else await waitFor(() => expect(submit).toBeEnabled());
     });
   });
 }

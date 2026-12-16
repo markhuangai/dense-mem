@@ -64,6 +64,30 @@ test("Control Portal configures Entra claims-only login and employees see their 
   expect(providerResponse.status()).toBe(201);
   const { data: provider } = await providerResponse.json();
 
+  await page.getByRole("tab", { name: "Directory provisioning" }).click();
+  const captures = page.getByLabel("Role capture");
+  await expect(captures).toHaveCount(3);
+  await page.getByRole("button", { name: "Add mapping", exact: true }).click();
+  await captures.last().fill(" Member ");
+  const create = page.getByRole("button", { name: "Create connector" });
+  await create.click();
+  await expect(page.getByRole("alert")).toContainText("Duplicate role capture");
+  await captures.last().fill("Reader");
+  const mappingRow = page.getByRole("group", { name: "Mapping 4", exact: true });
+  await mappingRow.getByLabel("read", { exact: true }).uncheck();
+  await create.click();
+  await expect(page.getByRole("alert")).toContainText("at least one scope");
+  await mappingRow.getByLabel("read", { exact: true }).check();
+  await mappingRow.getByLabel("feedback:read", { exact: true }).check();
+  await create.click();
+  await expect(page.getByText(/Connector created disabled/)).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss directory credentials" }).first().click();
+  await page.getByRole("tab", { name: "Providers", exact: true }).click();
+  await page.getByRole("tab", { name: "Directory provisioning" }).click();
+  await expect(page.getByText("disabled", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("fieldset").filter({ has: page.locator('input[value="Reader"]') }).last().getByRole("checkbox", { checked: true })).toHaveCount(2);
+
+
   await page.getByRole("tab", { name: "Mappings", exact: true }).click();
   const mappings = page.getByRole("tabpanel", { name: "Mappings", exact: true });
   await mappings.getByLabel("Team", { exact: true }).selectOption(teamID);
@@ -189,6 +213,7 @@ test("Control Portal configures Entra claims-only login and employees see their 
       knownSecrets.push(...cookies.map(({ value }) => value));
       const credentialName = `Revocation disclosure ${Date.now()}`;
       await navigate(employeePage, "My credentials");
+      await employeePage.getByRole("button", { name: "New API key" }).click();
       await employeePage.getByLabel("Credential name", { exact: true }).fill(credentialName);
       const createdResponse = employeePage.waitForResponse((response) =>
         new URL(response.url()).pathname === "/ui/api/sso/credentials" && response.request().method() === "POST");

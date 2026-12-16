@@ -18,6 +18,7 @@ func TestNormalizeOperationLogFilterBounds(t *testing.T) {
 		filter domain.OperationLogFilter
 		want   domain.OperationLogFilter
 	}{
+		{"message", domain.OperationLogFilter{Message: "  DéF% "}, domain.OperationLogFilter{Message: "DéF%", Limit: 100, Sort: "timestamp", Direction: "desc"}},
 		{"default", domain.OperationLogFilter{}, domain.OperationLogFilter{Limit: 100, Sort: "timestamp", Direction: "desc"}},
 		{"negative", domain.OperationLogFilter{Limit: -1, Offset: -1, Sort: "unknown", Direction: "unknown"}, domain.OperationLogFilter{Limit: 100, Sort: "timestamp", Direction: "desc"}},
 		{"maximum", domain.OperationLogFilter{Limit: 501, Offset: 9, Sort: " SEVERITY ", Direction: " ASC ", Severity: " warn "}, domain.OperationLogFilter{Limit: 500, Offset: 9, Sort: "severity", Direction: "asc", Severity: "WARN"}},

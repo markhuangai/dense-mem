@@ -91,6 +91,7 @@ export type RecallEvidenceContext = {
   evidence_id: string;
   rank: number;
   context: string;
+  context_truncated?: boolean;
   source?: string;
   source_type?: string;
   created_at?: string;

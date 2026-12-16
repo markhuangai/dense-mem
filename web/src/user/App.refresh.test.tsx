@@ -42,16 +42,17 @@ it.each(["unchanged", "changed", "failed"])("discards a confirmed user team draf
   render(<UserPortalApp />);
   await screen.findByLabelText("Current workspace");
   await userEvent.click(await screen.findByRole("link", { name: "Team" }));
+  await userEvent.click(await screen.findByRole("button", {name:"Edit team"}));
   const name = await screen.findByLabelText("Name", { exact: true });
   await userEvent.type(name, " edited");
   await userEvent.type(screen.getByLabelText("Description", { exact: true }), "discard this");
   const count = fetchMock.mock.calls.length;
-  await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload team details" }));
   await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(name).toHaveValue("Default edited");
   expect(fetchMock.mock.calls.length).toBe(count);
   refreshing = true;
-  await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload team details" }));
   await userEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
   await waitFor(() => expect(name).toHaveValue("Default"));
   expect(name).toBeDisabled();
@@ -61,6 +62,7 @@ it.each(["unchanged", "changed", "failed"])("discards a confirmed user team draf
   await waitFor(() => expect(name).toBeEnabled());
   await waitFor(() => expect(name).toHaveValue(team.name));
   if (outcome === "failed") expect(await screen.findByRole("alert")).toHaveTextContent("refresh unavailable");
+  await userEvent.keyboard("{Escape}");
   await userEvent.click(screen.getByRole("link", { name: "Search memory" }));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Name", { exact: true })).not.toBeInTheDocument();

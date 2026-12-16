@@ -215,12 +215,13 @@ it("edits recall feedback retention config", async () => {
 
   render(<App />);
   await screen.findByRole("button", { name: /Default/ });
-  await userEvent.click(screen.getByRole("link", { name: "Settings" }));
-  await userEvent.click(within(await screen.findByRole("tablist", { name: /Settings sections/i })).getByRole("tab", { name: /^Recall feedback$/i }));
-
-  expect(await screen.findByRole("heading", { name: "Recall Feedback" })).toBeInTheDocument();
-  await userEvent.clear(screen.getByLabelText("Investigation retention days"));
-  await userEvent.type(screen.getByLabelText("Investigation retention days"), "45");
+  await userEvent.click(screen.getByRole("link", { name: "Service settings" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Feedback collection/ }));
+  expect(await screen.findByRole("dialog", { name: "Feedback collection & retention" })).toBeVisible();
+  const retention = await screen.findByLabelText("Investigation retention days");
+  await userEvent.clear(retention);
+  await userEvent.type(retention, "45");
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   await userEvent.click(screen.getByRole("button", { name: /save config/i }));
 
   await waitFor(() => {
@@ -228,7 +229,7 @@ it("edits recall feedback retention config", async () => {
       expect.stringContaining("/config/recall-feedback"),
       expect.objectContaining({
         method: "PATCH",
-        body: expect.stringContaining(`"RECALL_FEEDBACK_RETENTION_DAYS"`),
+        body: JSON.stringify({ items: [{ key: "RECALL_FEEDBACK_RETENTION_DAYS", value: "45" }] }),
       }),
     );
   });
