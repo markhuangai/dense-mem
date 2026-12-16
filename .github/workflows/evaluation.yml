@@ -298,8 +298,9 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ inputs.campaign_stage && format('evaluation-{0}-dataset-*-off', inputs.campaign_stage) || 'evaluation-*' }}
-          path: ${{ runner.temp }}/evaluation-reports
+          name: ${{ inputs.campaign_stage == 'fixtures' && 'evaluation-fixtures-dataset-hotpotqa-off' || '' }}
+          pattern: ${{ inputs.campaign_stage != 'fixtures' && (inputs.campaign_stage && format('evaluation-{0}-dataset-*-off', inputs.campaign_stage) || 'evaluation-*') || '' }}
+          path: ${{ runner.temp }}/evaluation-reports${{ inputs.campaign_stage == 'fixtures' && '/evaluation-fixtures-dataset-hotpotqa-off' || '' }}
       - name: Aggregate frozen dataset reports
         id: aggregate
         env:
@@ -308,6 +309,7 @@ jobs:
           EVAL_IMAGE: ${{ inputs.image }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
+          EVAL_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           EVAL_DATASET_RESULT: ${{ needs.datasets.result }}
         run: node tests/eval/scripts/workflow.mjs aggregate
       - name: Retain scores including missing datasets

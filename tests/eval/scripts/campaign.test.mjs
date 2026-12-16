@@ -29,7 +29,7 @@ const common = { GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dis
   RUNNER_ENVIRONMENT: "github-hosted", GITHUB_SHA: source, GITHUB_WORKFLOW_SHA: source,
   EVAL_SOURCE_REPOSITORY: repository, EVAL_SOURCE_REVISION: source, EVAL_IMAGE: image, EVAL_PR_NUMBER: "42",
   EVAL_ANSWER_WORKERS: "6", EVAL_SEED_VERSION: version, EVAL_CAMPAIGN_PINS: JSON.stringify(pins),
-  EVAL_MODEL_DEADLINE_EPOCH: "1800000000", EVAL_DATASET_RESULT: "success" };
+  EVAL_MODEL_DEADLINE_EPOCH: "1800000000", EVAL_DATASET_RESULT: "success", EVAL_DOWNLOAD_OUTCOME: "success" };
 const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "owner", serverUrl: "https://github.com",
   eventName: "workflow_dispatch", ref: common.GITHUB_REF, sha: source, runId: 1234, runAttempt: 1 };
 const preview = { version: 1, pr_number: 42, source_sha: source, image, run_id: "100", run_attempt: "1", trusted_revision: base };
@@ -92,7 +92,15 @@ test("end campaign orders exactly four stage receipts and isolates routes, artif
   }
   const { datasets, aggregate } = child.jobs;
   assert.match(datasets.steps.at(-1).with.name, /evaluation-\{0\}-dataset-\{1\}-off/);
-  assert.match(aggregate.steps.find(step => step.id === "download").with.pattern, /evaluation-\{0\}-dataset-\*-off/);
+  const download = aggregate.steps.find(step => step.id === "download");
+  const fixtureName = "evaluation-fixtures-dataset-hotpotqa-off";
+  assert.equal(download.with.name, "${{ inputs.campaign_stage == 'fixtures' && '" + fixtureName + "' || '' }}");
+  assert.equal(download.with.path, "${{ runner.temp }}/evaluation-reports${{ inputs.campaign_stage == 'fixtures' && '/" + fixtureName + "' || '' }}");
+  assert.match(download.with.pattern, /inputs.campaign_stage != 'fixtures'.*evaluation-\{0\}-dataset-\*-off/);
+  assert.equal(aggregate.steps.find(step => step.id === "aggregate").env.EVAL_DOWNLOAD_OUTCOME, "${{ steps.download.outcome }}");
+  const summary = jobs.campaign_summary.steps;
+  assert.equal(summary.find(step => step.id === "download").uses, "actions/download-artifact@v8");
+  assert.equal(summary.find(step => step.env?.EVAL_CAMPAIGN_JOBS).env.EVAL_DOWNLOAD_OUTCOME, "${{ steps.download.outcome }}");
   assert.match(aggregate.steps.at(-1).with.name, /evaluation-\{0\}-comparison/);
   assert.equal(aggregate.steps.at(-1).with["retention-days"], 2);
   assert.equal(runStep(datasets, "workflow_docker.test.mjs").env.EVAL_CAMPAIGN_STAGE, "");
@@ -355,6 +363,13 @@ test("end campaign stage rejects lost cleanup, duplicate files, interrupted capt
   saveReport(env, fixture);
   await assert.rejects(main("aggregate", { ...env, EVAL_DATASET_RESULT: "failure" }), /stage incomplete/);
   assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
+  for (const outcome of ["failure", "skipped", undefined]) {
+    await assert.rejects(main("aggregate", { ...env, EVAL_DOWNLOAD_OUTCOME: outcome }), /stage incomplete/);
+    const failed = JSON.parse(fs.readFileSync(path.join(env.RUNNER_TEMP, "evaluation-reports/aggregate/comparison.json")));
+    assert.ok(failed.failures.includes("artifact_download_failed"));
+    assert.equal(failed.completed, 0);
+    assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
+  }
   await main("aggregate", env);
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "completed_stage=fixtures\n");
   saveArtifact(env, "evaluation-fixtures-dataset-hotpotqa-off", "copy/scores.json", fixture);
@@ -414,6 +429,11 @@ test("end campaign verifies the exact job and artifact set against raw rows and 
   }
   env.EVAL_CAMPAIGN_JOBS = JSON.stringify(needs);
   const receipt = () => JSON.parse(fs.readFileSync(path.join(env.RUNNER_TEMP, "evaluation-end-campaign.json")));
+  await assert.rejects(finishCampaign(github, context, { ...env, EVAL_DOWNLOAD_OUTCOME: "failure" }), /Incomplete campaign/);
+  assert.deepEqual(receipt().failures, ["artifact_download_failed"]);
+  assert.equal(receipt().complete, false);
+  assert.equal(receipt().readers.length, 0);
+  assert.ok(Object.values(receipt().stages).every(s => !s.complete && !s.completed));
   await finishCampaign(github, context, env);
   const report = receipt();
   assert.equal(report.complete, true);
@@ -453,6 +473,44 @@ test("end campaign verifies the exact job and artifact set against raw rows and 
   assert.equal(failed.stages.answers.cleanup, false);
   assert.equal(failed.prompts.full_pairing, false);
   assert.ok(failed.prompts.by_policy.every(row => row.matched === 0));
+});
+
+test("end campaign requires complete weight evidence before advancing and accepts measured inconclusive results", async t => {
+  const env = stageEnv(workspace(t), "retrieval");
+  const repeats = [];
+  for (const d of stagePlan("retrieval").datasets) {
+    for (const pass of retrievalPasses) {
+      const report = reportFor("retrieval", d, pass);
+      if (pass.startsWith("default-fixed")) {
+        const counters = report.retrieval_counters;
+        counters["weight_v1.confirm.w8.d1.text"] += d.id === "musique" ? -20 : 20;
+        if (d.id === "musique") repeats.push(report);
+      }
+      saveReport(env, report, pass);
+    }
+  }
+  const saveRepeats = () => repeats.forEach(r => saveReport(env, r, r.identity.retrieval_pass));
+  const nomination = path.join(env.RUNNER_TEMP, "evaluation-nomination.json");
+  const missing = "weight_v1.cal.missing";
+  for (const repeat of repeats) {
+    repeat.retrieval_counters[missing] = 1;
+    saveRepeats();
+    await assert.rejects(main("aggregate", env), /stage incomplete/);
+    const result = JSON.parse(fs.readFileSync(path.join(env.RUNNER_TEMP, "evaluation-reports/aggregate/comparison.json")));
+    assert.equal(result.completed, 84000);
+    assert.deepEqual(result.failures, ["weight_evidence_incomplete"]);
+    assert.deepEqual(result.weights, { outcome: "inconclusive" });
+    assert.equal(fs.existsSync(nomination), false);
+    assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
+  }
+  for (const r of repeats) delete r.retrieval_counters[missing];
+  saveRepeats();
+  const result = aggregateCampaignStage(env);
+  assert.equal(result.complete, true);
+  assert.equal(result.weights.outcome, "inconclusive");
+  assert.deepEqual(result.weights.flags, ["musique"]);
+  assert.equal(result.weights.confirmation.length, 3);
+  assert.equal(JSON.parse(fs.readFileSync(nomination)).candidate, result.weights.candidate);
 });
 
 test("end campaign logs distinguish caller, phase, lost cleanup and failed pins without publishing inputs", t => {

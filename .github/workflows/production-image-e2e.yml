@@ -574,6 +574,7 @@ jobs:
       - *campaign-checkout
       - *setup-node
       - name: Collect this run's numeric evidence
+        id: download
         uses: actions/download-artifact@v8
         continue-on-error: true
         with:
@@ -587,6 +588,7 @@ jobs:
           EVAL_SOURCE_REVISION: ${{ needs.authorize.outputs.source_revision }}
           EVAL_SEED_VERSION: ${{ inputs.seed_version }}
           EVAL_CAMPAIGN_PINS: ${{ needs.campaign_pins.outputs.pins }}
+          EVAL_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           EVAL_CAMPAIGN_JOBS: ${{ toJSON(needs) }}
         with:
           script: |

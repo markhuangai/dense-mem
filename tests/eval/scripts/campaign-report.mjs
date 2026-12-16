@@ -89,13 +89,15 @@ function retrievalSummary(result) {
   }) };
 }
 
-function verifyStage(env, stage, pins, result) {
+function verifyStage(env, stage, pins, result, recordNomination) {
   const plan = stagePlan(stage);
   const failures = [], hashes = {};
   const names = plan.datasets.map(d => datasetName(stage, d.id));
   if (fs.existsSync(root(env)) && fs.readdirSync(root(env)).some(name =>
     name.startsWith("evaluation-" + stage + "-dataset-") && !names.includes(name))) failures.push("unexpected_dataset");
-  const reports = plan.datasets.flatMap(d => readDataset(env, stage, d.id, failures, hashes));
+  const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
+  if (!downloaded) failures.push("artifact_download_failed");
+  const reports = downloaded ? plan.datasets.flatMap(d => readDataset(env, stage, d.id, failures, hashes)) : [];
   const options = { runID: env.GITHUB_RUN_ID, pr: env.EVAL_PR_NUMBER, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE,
     registryHash: plan.registryHash, answerWorkers: 6, pins: plan.mode === "live" ? pins : undefined,
     stage, phase: plan.phase, pinsHash: sha256(env.EVAL_CAMPAIGN_PINS) };
@@ -117,8 +119,13 @@ function verifyStage(env, stage, pins, result) {
   const all = reports.length === names.length * (search ? retrievalPasses.length : 1);
   const capture = all && reports.every(r => r.capture_complete === true && !r.capture_failure);
   const cleanup = all && reports.every(r => r.owned_cleanup);
-  const complete = raw.complete && !failures.length && completed === expected(plan) && capture && cleanup;
-  return { reports, raw, comparison: { ...comparison, stage, hashes, expected: expected(plan), completed, capture, cleanup, failures,
+  const verified = raw.complete && !failures.length && completed === expected(plan) && capture && cleanup;
+  if (search && verified) {
+    comparison.weights = selectedWeights(raw, recordNomination);
+    if (!comparison.weights.confirmation) failures.push("weight_evidence_incomplete");
+  }
+  const complete = verified && !failures.length;
+  return { reports, comparison: { ...comparison, stage, hashes, expected: expected(plan), completed, capture, cleanup, failures,
     pins_sha256: options.pinsHash, complete, full_public_campaign: stage === "answers" && complete } };
 }
 
@@ -126,7 +133,11 @@ export function aggregateCampaignStage(env) {
   const started = Date.now();
   const stage = env.EVAL_CAMPAIGN_STAGE;
   const pins = checkPins(JSON.parse(env.EVAL_CAMPAIGN_PINS), env.EVAL_SEED_VERSION);
-  const { comparison } = verifyStage(env, stage, pins, env.EVAL_DATASET_RESULT);
+  const { comparison } = verifyStage(env, stage, pins, env.EVAL_DATASET_RESULT, candidate => {
+    const record = { rule: "weight_v1", run: env.GITHUB_RUN_ID, candidate, pins_sha256: sha256(env.EVAL_CAMPAIGN_PINS) };
+    fs.writeFileSync(path.join(env.RUNNER_TEMP, "evaluation-nomination.json"), JSON.stringify(record), { flag: "wx", flush: true });
+    campaignLog(env, "evaluation_weight_nominated", record);
+  });
   const artifact = comparisonName(stage);
   const markdown = stage === "retrieval"
     ? "### Initial Recall\n\n" + comparison.completed + "/" + comparison.expected + " searches. See `" + artifact + "` for live and fixed results.\n"
@@ -190,12 +201,8 @@ export function compareReaders(datasets, previous, current) {
   return { full_pairing: byPolicy.every(c => c.matched === c.expected), by_policy: byPolicy };
 }
 
-function selectedWeights(raw, env) {
-  const result = selectWeight(raw, candidate => {
-    const record = { rule: "weight_v1", run: env.GITHUB_RUN_ID, candidate, pins_sha256: sha256(env.EVAL_CAMPAIGN_PINS) };
-    fs.writeFileSync(path.join(env.RUNNER_TEMP, "evaluation-nomination.json"), JSON.stringify(record), { flag: "wx", flush: true });
-    campaignLog(env, "evaluation_weight_nominated", record);
-  });
+function selectedWeights(raw, recordNomination) {
+  const result = selectWeight(raw, recordNomination);
   if (!result.confirmation) return result;
   const visible = new Set(["n", "default", "b", "removed", result.candidate]);
   return { ...result, confirmation: result.confirmation.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => visible.has(key)))) };
@@ -251,6 +258,8 @@ export async function finishCampaign(github, context, env) {
         needs.campaign_pins.outputs.pins !== env.EVAL_CAMPAIGN_PINS) throw new Error(reason);
     summary.pins = pins;
     summary.pins_sha256 = sha256(env.EVAL_CAMPAIGN_PINS);
+    reason = "artifact_download_failed";
+    if (env.EVAL_DOWNLOAD_OUTCOME !== "success") throw new Error(reason);
     reason = "job_or_artifact_listing_failed";
     const args = { ...context.repo, run_id: Number(run), per_page: 100 };
     const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...args, attempt_number: 1 });
@@ -269,7 +278,7 @@ export async function finishCampaign(github, context, env) {
       const outcome = summary.stages[stage], plan = stagePlan(stage);
       let gate = "report_verification";
       try {
-        const { reports, comparison, raw } = verifyStage(env, stage, pins, needs[stage].result);
+        const { reports, comparison } = verifyStage(env, stage, pins, needs[stage].result);
         const { completed, capture, cleanup, failures } = comparison;
         Object.assign(outcome, { completed, capture, cleanup, failures });
         if (stage === "retrieval") {
@@ -294,10 +303,7 @@ export async function finishCampaign(github, context, env) {
           readers[stage] = reports;
           summary.readers.push(...summarizeReaders(stage, reports, comparison));
         }
-        if (stage === "retrieval") {
-          gate = "weight_screen";
-          summary.weights = selectedWeights(raw, env);
-        }
+        if (stage === "retrieval") summary.weights = comparison.weights;
         outcome.complete = true;
       } catch {
         summary.failures.push(stage + "/" + gate);
