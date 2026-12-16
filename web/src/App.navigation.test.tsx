@@ -307,3 +307,19 @@ it.each(["Filters", "Logs"])("restores each investigation after returning throug
   expect(await search()).toHaveValue("");
   expect(screen.queryByRole("button", { name: "Back to results" })).toBeNull();
 });
+
+it("keeps a restored log investigation when branching to All teams", async () => {
+  window.history.replaceState(null, "", "?section=logs&logs_scope=all");
+  mockPortalFetch({ teams: [profileA], keys: [] });
+  render(<App />);
+  await userEvent.type(await screen.findByLabelText("Search log messages"), "saved investigation{Enter}");
+  await userEvent.click(await screen.findByRole("button", { name: "Inspect log sso login oidc claims read" }));
+  await userEvent.click(await screen.findByRole("button", { name: "View related logs" }));
+  await screen.findByRole("button", { name: "Back to results" });
+  act(() => history.back());
+  await screen.findByDisplayValue("saved investigation");
+  await userEvent.click(screen.getByRole("link", { name: "All teams" }));
+  await screen.findByRole("button", { name: /Default/ });
+  act(() => history.back());
+  expect(await screen.findByLabelText("Search log messages")).toHaveValue("saved investigation");
+});

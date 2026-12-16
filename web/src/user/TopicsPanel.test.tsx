@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfirmationProvider } from "../ui/confirmation";
+import { PortalEnvironment } from "../ui/navigation";
 import { UserApi, type UserSession } from "./api";
 import { TopicsPanel } from "./TopicsPanel";
 import { TopicEditor } from "./TopicEditor";
@@ -324,7 +324,7 @@ describe("TopicsPanel", () => {
       if (!(pathname in pages)) throw new Error("Unexpected Topic request: " + pathname);
       return topicResponse(pages[pathname]);
     }));
-    render(<ConfirmationProvider><TopicsPanel api={new UserApi("key")} session={session} /></ConfirmationProvider>);
+    render(<PortalEnvironment><TopicsPanel api={new UserApi("key")} session={session} /></PortalEnvironment>);
 
     await userEvent.click(await screen.findByRole("button", { name: "Edit Storage" }));
     fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "Queued Storage" } });
@@ -351,12 +351,25 @@ describe("TopicsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     const review = screen.getByRole("button", { name: "Review changes" });
     await waitFor(() => expect(review).toHaveFocus());
+    await userEvent.click(screen.getByRole("button", { name: "Edit Archive" }));
+    fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "New Archive" } });
+    await userEvent.click(screen.getByRole("button", { name: "Add topic change" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove correction 2" }));
     await userEvent.click(review);
+    expect(screen.getByLabelText("Audit reason")).toHaveValue("Clarify storage");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(review).toHaveFocus());
     await userEvent.click(screen.getByRole("button", { name: "Remove correction 1" }));
     expect(screen.queryByText(/Revised Storage.*Database, Archive/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Edit Storage" }));
+    fireEvent.change(screen.getByLabelText("Definition label"), { target: { value: "New Storage" } });
+    await userEvent.click(screen.getByRole("button", { name: "Add topic change" }));
+    await userEvent.click(review);
+    expect(screen.getByLabelText("Audit reason")).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
 
     await selectTab("Catalog");
     await userEvent.click(screen.getByRole("button", { name: "New topic" }));

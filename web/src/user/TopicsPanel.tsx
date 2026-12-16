@@ -87,6 +87,11 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     });
   }
 
+  function removeCorrection(index: number) {
+    if (edits.length === 1) setReason("");
+    setEdits(edits.filter((_, position) => position !== index));
+  }
+
   async function selectTarget(record: TopicRecord | null) {
     if (editorDirty && !await confirm({
       title: "Discard editor changes?",
@@ -225,7 +230,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
         {stale && <Button variant="outline" disabled={busy} onClick={() => void perform(refreshEdits)}>Refresh records</Button>}
       <ol>{edits.map((edit, index) => <li key={index}>
         <EditDetails edit={edit} labels={labels} />
-        <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => setEdits((current) => current.filter((_, position) => position !== index))}>Remove</Button>
+        <Button variant="ghost-destructive" aria-label={`Remove correction ${index + 1}`} disabled={busy} onClick={() => removeCorrection(index)}>Remove</Button>
       </li>)}</ol>
         <Dialog open={review} onOpenChange={setReview}>
           <DialogTrigger asChild><Button disabled={!edits.length || busy || stale || editorDirty}>Review changes</Button></DialogTrigger>

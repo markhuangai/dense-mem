@@ -247,7 +247,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     return navigateTo(patch, replace, (index) => {
       // A new branch reuses the discarded forward entries' indices.
       for (const source of investigations.current.keys()) {
-        if (source >= index - 1) investigations.current.delete(source);
+        if (source >= index) investigations.current.delete(source);
       }
       if (origin) investigations.current.set(index - 1, origin);
     });
