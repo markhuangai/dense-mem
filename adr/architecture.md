@@ -242,7 +242,14 @@ response within bounds. Never splice answers or accept a partial semantic
 result. Transport failure, refusal or exhausted retries remain explicit.
 
 Use the [typed Decision port](../internal/modelprovider/decision.go) for
-OpenAI Decisions, TypeSafe Jev and Google Gemini Decisions. Each supports
+OpenAI Decisions, TypeSafe Jev, Google Gemini Decisions and Microsoft
+Foundry Microsoft-Decision-1.1. Select one adapter at startup so credentials
+and wire formats cannot drift between batches. Use an independent API key
+for the selected direct or compatible gateway base. Only direct Foundry
+HTTPS resource endpoints may use system-assigned managed identity instead.
+Authenticate before admission without credential fallback or redirects.
+Require the resolved Microsoft model independently of its deployment alias.
+Each supports
 typed predicates, choices and scores over supplied text. Validate each
 provider's own envelope before applying common policy. Preserve a requested
 model separately when a provider omits the resolved identity. Keep model identity, distributions,
@@ -282,7 +289,9 @@ wire request. TypeSafe limits are 64,000 input tokens per request and 32,000
 per question, or 262,000 each with explicit long-context opt-in. Enforce
 TypeSafe's 32 MiB body limit. Gemini Decision 1 and 2 share a 262,144-token
 limit across input and all questions. For OpenAI and Gemini an omitted
-question limit follows the effective request limit. A model's
+question limit follows the effective request limit. Microsoft requires
+both limits explicitly. Its 32,768-token ceiling applies to shared state
+plus each question, independently of the aggregate request budget. A model's
 advertised window alone cannot establish an endpoint's limit. Reject an
 oversized group explicitly without truncating Evidence.
 

@@ -22,7 +22,7 @@ import (
 )
 
 func decisionServiceForPostgres(db *gorm.DB, rls *storagepostgres.RLS, provider string) *settings.AppConfigServiceImpl {
-	return settings.NewAppConfigServiceWithDecisions(settingspostgres.NewAppConfigRepository(db, rls), auditapp.New(auditpostgres.NewStore(db, rls)), settings.DecisionSettingsOptions{Provider: domain.DecisionProviderStatus{Configured: provider != "disabled", Provider: provider, Model: map[string]string{"openai": "gpt-6-luna", "typesafe": "jev-1.14.0", "gemini": "gemini-decision-2"}[provider], MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}, QuestionInputInheritsRequest: provider == "openai" || provider == "gemini"})
+	return settings.NewAppConfigServiceWithDecisions(settingspostgres.NewAppConfigRepository(db, rls), auditapp.New(auditpostgres.NewStore(db, rls)), settings.DecisionSettingsOptions{Provider: domain.DecisionProviderStatus{Configured: provider != "disabled", Provider: provider, Model: map[string]string{"openai": "gpt-6-luna", "typesafe": "jev-1.14.0", "gemini": "gemini-decision-2", "microsoft": "deployment-one"}[provider], MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}, QuestionInputInheritsRequest: provider == "openai" || provider == "gemini"})
 }
 
 func preserveDecisionConfig(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS) func() {
@@ -209,9 +209,17 @@ func TestDecisionBudgetPostgresProviderSwitchAndControl(t *testing.T) {
 	for _, tc := range []struct{ provider, label, over string }{
 		{"typesafe", "TypeSafe", "65000"},
 		{"gemini", "Gemini", "262145"},
+		{"microsoft", "Microsoft", "32769"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
-			_, err := openAI.UpdateDecisionSettings(context.Background(), map[string]string{domain.AppConfigDecisionMaxInputTokens: "922000"}, "control", "", "budget-provider-switch")
+			overrides := map[string]string{domain.AppConfigDecisionMaxInputTokens: "922000"}
+			index, key := 6, domain.AppConfigDecisionMaxInputTokens
+			if tc.provider == "microsoft" {
+				index, key = 7, domain.AppConfigDecisionMaxQuestionInputTokens
+				overrides[domain.AppConfigDecisionMaxInputTokens] = "64000"
+				overrides[key] = tc.over
+			}
+			_, err := openAI.UpdateDecisionSettings(context.Background(), overrides, "control", "", "budget-provider-switch")
 			require.NoError(t, err)
 			active := decisionServiceForPostgres(db, rls, tc.provider)
 			e, err := densehttp.NewControlPortalServerWithServices(&config.Config{ControlPortalToken: "decision-settings-control"}, nil, nil, nil, densehttp.ControlPortalServices{Config: active, Decisions: active}, densehttp.HealthConfig{}, nil, nil)
@@ -224,17 +232,17 @@ func TestDecisionBudgetPostgresProviderSwitchAndControl(t *testing.T) {
 			require.NoError(t, json.Unmarshal(read.Body.Bytes(), &envelope))
 			require.Len(t, envelope.Data.Items, 8)
 			require.Contains(t, envelope.Data.Effective.ConfigurationError, tc.label)
-			require.NotEmpty(t, envelope.Data.Items[6].ValidationError)
-			rejected := controlRequest(e, http.MethodPatch, "/control/api/config/decisions", "decision-settings-control", `{"items":[{"key":"DECISION_MAX_INPUT_TOKENS","value":"`+tc.over+`"}]}`)
+			require.NotEmpty(t, envelope.Data.Items[index].ValidationError)
+			rejected := controlRequest(e, http.MethodPatch, "/control/api/config/decisions", "decision-settings-control", `{"items":[{"key":"`+key+`","value":"`+tc.over+`"}]}`)
 			require.Equal(t, http.StatusUnprocessableEntity, rejected.Code)
-			cleared := controlRequest(e, http.MethodPatch, "/control/api/config/decisions", "decision-settings-control", `{"items":[{"key":"DECISION_MAX_INPUT_TOKENS","value":""}]}`)
+			cleared := controlRequest(e, http.MethodPatch, "/control/api/config/decisions", "decision-settings-control", `{"items":[{"key":"DECISION_MAX_INPUT_TOKENS","value":""},{"key":"DECISION_MAX_QUESTION_INPUT_TOKENS","value":""}]}`)
 			require.Equal(t, http.StatusOK, cleared.Code, cleared.Body.String())
 			envelope.Data = domain.DecisionConfigSettings{}
 			require.NoError(t, json.Unmarshal(cleared.Body.Bytes(), &envelope))
 			require.Len(t, envelope.Data.Items, 8)
 			require.Empty(t, envelope.Data.Effective.ConfigurationError)
-			require.Empty(t, envelope.Data.Items[6].ValidationError)
-			require.Equal(t, "default", envelope.Data.Items[6].Source)
+			require.Empty(t, envelope.Data.Items[index].ValidationError)
+			require.Equal(t, "default", envelope.Data.Items[index].Source)
 			require.Equal(t, 32000, envelope.Data.Effective.Provider.MaxInputTokens)
 		})
 	}

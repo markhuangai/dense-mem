@@ -9,6 +9,7 @@ import (
 func decisionEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("AI_DECISION_API_KEY_FILE", "")
+	t.Setenv("AI_DECISION_AUTH_MODE", "")
 	for _, key := range []string{"AI_DECISION_PROVIDER", "AI_DECISION_API_URL", "AI_DECISION_API_KEY", "AI_DECISION_MODEL", "AI_DECISION_MAX_INPUT_TOKENS", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS", "AI_DECISION_TIMEOUT_SECONDS", "AI_DECISION_MAX_CONCURRENCY", "AI_DECISION_LONG_CONTEXT_ENABLED"} {
 		t.Setenv(key, "")
 	}
@@ -163,5 +164,37 @@ func TestDecisionGeminiConfiguration(t *testing.T) {
 				t.Fatal("accepted invalid Gemini setting")
 			}
 		})
+	}
+}
+
+func TestDecisionMicrosoftConfig(t *testing.T) {
+	decisionEnvironment(t)
+	const base = "https://example.services.ai.azure.com/providers/microsoft/v1"
+	for key, value := range map[string]string{"PROVIDER": "microsoft", "API_URL": base, "MODEL": "alias", "AUTH_MODE": "managed_identity", "MAX_INPUT_TOKENS": "64000", "MAX_QUESTION_INPUT_TOKENS": "32768"} {
+		t.Setenv("AI_DECISION_"+key, value)
+	}
+	c, err := loadDecisionProviderConfig()
+	if err != nil || !c.Configured() || c.QuestionInputInheritsRequest {
+		t.Fatalf("managed identity: %v", err)
+	}
+	for key, value := range map[string]string{"PROVIDER": "openai", "API_KEY": "synthetic-key", "API_KEY_FILE": "/not-a-key", "AUTH_MODE": "automatic", "MAX_QUESTION_INPUT_TOKENS": "32769", "LONG_CONTEXT_ENABLED": "true"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("AI_DECISION_"+key, value)
+			if _, err := loadDecisionProviderConfig(); err == nil || key == "API_KEY_FILE" && !strings.Contains(err.Error(), "managed identity") {
+				t.Fatalf("wrong validation: %v", err)
+			}
+		})
+	}
+	for _, url := range []string{"http://example.services.ai.azure.com/providers/microsoft/v1", base + "?q", base + "#", base + "/systemone", strings.Replace(base, "example", "example:443@other", 1), strings.Replace(base, "example", "a.b", 1), strings.Replace(base, ".com/", ".com:444/", 1), strings.Replace(base, ".com/", ".com.evil/", 1), "https://gateway.example.com/foundry/v1", base + "/..", base + "/extra"} {
+		c.APIURL = url
+		if c.Configured() || c.Validate() == nil {
+			t.Errorf("accepted %s", url)
+		}
+	}
+	t.Setenv("AI_DECISION_PROVIDER", "disabled")
+	t.Setenv("AI_DECISION_API_KEY_FILE", "/missing")
+	t.Setenv("AI_DECISION_AUTH_MODE", "unknown")
+	if disabled, err := loadDecisionProviderConfig(); err != nil || disabled.Configured() {
+		t.Fatal("disabled mode read credentials")
 	}
 }

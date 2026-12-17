@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
+import { createServer as createTLSServer } from "node:https";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -617,6 +619,10 @@ function isRepairPayload(payload) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  if (process.env.DECISION_TLS === "1") {
+    createTLSServer({ key: readFileSync("/e2e/decision.key"), cert: readFileSync("/e2e/decision.pem") },
+      (req, res) => server.emit("request", req, res)).listen(8788, "0.0.0.0");
+  }
   server.listen(port, "0.0.0.0", () => {
     process.stdout.write(`synchronous-write-provider listening on ${port}\n`);
   });
