@@ -7,6 +7,22 @@ import (
 	"sort"
 )
 
+// QueryGroup is a dataset-local ordinal. Equal trimmed queries share uncertainty,
+// while the score and its source ordinals remain bound to the individual question.
+type WeightReplay struct {
+	Version    int                    `json:"version"`
+	Excluded   string                 `json:"excluded,omitempty"`
+	QueryGroup int                    `json:"query_group,omitempty"`
+	RareName   bool                   `json:"rare_name,omitempty"`
+	Arms       map[string]WeightScore `json:"arms,omitempty"`
+}
+
+type WeightScore struct {
+	Recall   [3]float64 `json:"recall"`
+	Text     float64    `json:"text"`
+	Returned []uint32   `json:"returned"`
+}
+
 // SourceMembership uses little-endian 32-bit words so each JSON number is exact
 // in both Go and the report renderer. The enclosing identity pins the seed map.
 type SourceMembership struct {
@@ -113,6 +129,9 @@ func (m *SourceMembership) validate(score CaseScore, q *Question) error {
 }
 
 func validateTrialScore(score CaseScore, q *Question) error {
+	if score.WeightReplay != nil && (score.Policy != "single" || score.Membership == nil || score.Timing == nil) {
+		return errors.New("unbound weight replay")
+	}
 	if score.FirstReaderVersion != firstReaderVersion || !digestPattern.MatchString(score.FirstReaderDigest) ||
 		!digestPattern.MatchString(score.InitialDigest) || score.Completed && (score.ReaderVersion != readerVersion || !digestPattern.MatchString(score.ReaderDigest)) {
 		return errors.New("invalid first reader receipt")

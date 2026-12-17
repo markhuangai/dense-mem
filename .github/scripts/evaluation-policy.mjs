@@ -416,8 +416,37 @@ function validSplitTiming(row) {
     t.calls.every((call, i) => validSplitCallTiming(call, i, row.initial_ms));
 }
 
+export function validWeightReplay(row) {
+  const value = row.weight_replay;
+  if (row.policy !== "single") return value === undefined;
+  if (value?.version !== 1 || !validSourceMembership(row.membership)) return false;
+  if (value.excluded !== undefined) {
+    return Object.keys(value).length === 2 && ["multiple_spaces", "reranking", "organization", "unsupported_branch",
+      "incomplete_default", "missing_hydration"].includes(value.excluded);
+  }
+  if (!count(value.query_group) || value.query_group < 1 || value.query_group > 1000 ||
+      (value.rare_name !== undefined && typeof value.rare_name !== "boolean") ||
+      Object.keys(value).some(key => !["version", "query_group", "rare_name", "arms"].includes(key)) ||
+      !value.arms || Object.keys(value.arms).length !== 4) return false;
+  for (const name of ["reduced", "full", "zero", "removed"]) {
+    const arm = value.arms[name];
+    if (!arm || Object.keys(arm).length !== 3 || !Array.isArray(arm.recall) || arm.recall.length !== 3 ||
+        !arm.recall.every(fraction) || !fraction(arm.text) ||
+        !validSourceMembership({ ...row.membership, returned_top10: arm.returned })) return false;
+    const [one, five, ten] = arm.recall;
+    const n = row.membership.gold_count;
+    let hits = 0;
+    for (let word of arm.returned) while (word) { word &= word - 1; hits++; }
+    if (one > five || five > ten || hits > 10 || hits / n !== ten ||
+        [one, five].some((r, i) => Math.round(r*n) / n !== r || Math.round(r*n) > [1,5][i])) return false;
+    if (name === "reduced" && (one !== row.recall_at_1 || five !== row.recall_at_5 || ten !== row.recall_at_10 ||
+        arm.text !== row.initial_supporting_text_coverage || arm.returned.some((bits, i) => bits !== row.membership.returned_top10[i]))) return false;
+  }
+  return true;
+}
+
 function validSplitScore(row) {
-  if (!validSourceMembership(row.membership) || row.reader_input_version !== "memory-calls-v1" ||
+  if (!validWeightReplay(row) || !validSourceMembership(row.membership) || row.reader_input_version !== "memory-calls-v1" ||
       !isHash(row.reader_input_sha256) || row.degraded || !validSplitTiming(row) ||
       !row.timing.calls[0].successful ||
       !count(row.citations) || !count(row.valid_citations) || row.valid_citations > row.citations ||

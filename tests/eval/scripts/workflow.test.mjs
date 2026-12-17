@@ -1130,6 +1130,9 @@ function splitReport(dataset, policy) {
   report.scores = report.scores.filter(s => s.policy === policy);
   for (const [index, score] of report.scores.entries()) {
     const elapsedMS = index + 1, elapsedUS = elapsedMS * 1000;
+    if (policy === "single") score.weight_replay = { version: 1, query_group: index + 1,
+      arms: Object.fromEntries(["reduced", "full", "zero", "removed"].map(name =>
+        [name, { recall: [0.5, 0.5, 1], text: 0.5, returned: [3] }])) };
     Object.assign(score, { reader_input_version: "memory-calls-v1", reader_input_sha256: "9".repeat(64),
       first_reader_version: "first-reader-v1", first_reader_sha256: (policy === "single" ? "a" : "b").repeat(64),
       initial_supporting_text_coverage: 0.5, final_supporting_text_coverage: 0.5, f1: 0.4, cited_gold_source_coverage: 0.2,
@@ -1177,6 +1180,9 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   assert.ok(complete.complete && complete.split_complete && !complete.full_public_campaign);
   assert.equal(complete.completed_answers, 10000);
   assert.equal(complete.datasets[0].source_metrics.single.valid_quote_rate, 1);
+  assert.equal(complete.datasets[0].cells[0].weight_replay.all.ties, 1000);
+  assert.equal(complete.datasets[0].cells[1].weight_replay, undefined);
+  assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /Same-packet replay/);
   // The first call took two server HTTP attempts and a backoff, but the reader never retried.
   const serverRetried = structuredClone(reports[0]);
   const first = serverRetried.scores[0].timing.calls[0];
@@ -1212,6 +1218,9 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
     reference: { report: historical, sha256: sha256(JSON.stringify(historical)) }, referenceType: "historical",
     emit: (...event) => comparisonEvents.push(event) });
   assert.ok(Buffer.byteLength(offline) <= 48_000);
+  const stale = structuredClone(complete);
+  stale.datasets[0].cells[0].weight_replay.all.ties--;
+  assert.throws(() => renderTrialComparison({ current: { report: stale, sha256: sha256(JSON.stringify(stale)), artifacts: root } }), /Inconsistent weight comparison/);
   assert.ok(offline.includes("2026-12-16T20:08:10Z"));
   assert.ok(offline.includes("[Job 123](https://github.com/markhuangai/dense-mem/actions/runs/42/job/123)"));
   assert.match(offline, /hotpotqa\/single \| 1000\/1000 \| 0 \/ 0 \/ 0 \| 999\/1000 \| 1 \/ 0 \/ 0 \| Descriptive only/);
@@ -1250,6 +1259,7 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   assert.equal(duplicate.action, "Inspect the attempt, cell result, capture and owned cleanup; do not use as a complete trial");
   for (const [name, bytes] of original) fs.writeFileSync(path.join(firstArtifact, name), bytes);
   for (const change of [r => { r.identity.run_attempt = 2; }, r => { r.identity.base_revision = revision; },
+    r => { delete r.scores[0].weight_replay; }, r => { r.scores[0].weight_replay.arms.full.gold = "label"; },
     r => { r.scores[0].question_id = r.scores[1].question_id; }, r => { r.scores[0].membership.candidate_union = [1]; },
     r => { delete r.successful_timings.time_to_answer; },
     r => { r.scores[0].membership.returned_top10 = [1]; }, r => { delete r.scores[0].timing; }, r => { r.owned_cleanup = false; },

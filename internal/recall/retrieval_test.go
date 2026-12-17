@@ -2,6 +2,7 @@ package recall
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -92,7 +93,7 @@ func TestRetrievalFusesEvidenceAtOriginalBranchPositions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{a, b}, []string{result.Results[0].EvidenceID, result.Results[1].EvidenceID})
 	require.Equal(t, []int{1, 2}, []int{result.Results[0].Rank, result.Results[1].Rank})
-	require.InDelta(t, 1.0/63+1.0/61+0.5/62, result.Results[0].Score, 1e-12)
+	require.InDelta(t, RelaxedTextWeight/63+1.0/61+0.5/62, result.Results[0].Score, 1e-12)
 	require.Equal(t, "pending", result.Results[0].SearchState)
 	require.Equal(t, "failed", result.SearchState)
 	require.Equal(t, "memory", fixture.evidenceInput.Query)
@@ -108,6 +109,7 @@ func TestRetrievalTieBreakers(t *testing.T) {
 		a, b = b, a
 	}
 	evidence := fuseRecallCandidates(&recallcontract.RecallCandidateBatch{
+		StrictTextCount: 2,
 		TextHits: []searchcontract.SearchHit{
 			{SourceKind: "evidence", SourceID: b},
 			{SourceKind: "evidence", SourceID: a},
@@ -116,7 +118,7 @@ func TestRetrievalTieBreakers(t *testing.T) {
 			{SourceKind: "evidence", SourceID: a},
 			{SourceKind: "evidence", SourceID: b},
 		},
-	}, "evidence", nil)
+	}, recallcontract.RecallEvidenceInput{})
 	require.Equal(t, []string{a, b}, recallCandidateIDs(evidence))
 	require.Equal(t, evidence[0].Score, evidence[1].Score)
 
@@ -131,13 +133,13 @@ func TestRetrievalOntologyMembershipDoesNotAddRankingVotes(t *testing.T) {
 					SourceKind: kind, SourceID: fmt.Sprintf("candidate-%02d", index), SearchState: "current",
 				})
 			}
-			ordinary := fuseRecallCandidates(batch, kind, nil)
+			ordinary := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 			batch.OrganizationHits = []searchcontract.SearchHit{batch.VectorHits[59], batch.VectorHits[0], batch.VectorHits[59]}
-			withOntology := fuseRecallCandidates(batch, kind, nil)
+			withOntology := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 			require.Equal(t, ordinary, withOntology)
 			require.InDelta(t, 1.0/120, withOntology[59].Score, 1e-12)
 			batch.ExpansionHits = []searchcontract.SearchHit{batch.VectorHits[59]}
-			explicit := fuseRecallCandidates(batch, kind, nil)
+			explicit := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 			require.Equal(t, batch.VectorHits[59].SourceID, explicit[0].ID)
 			require.InDelta(t, 1.0/120+0.5/61, explicit[0].Score, 1e-12)
 		})
@@ -159,15 +161,15 @@ func TestRetrievalOntologyFallbackIsUniqueUnweightedAndKnownScoped(t *testing.T)
 					{SourceKind: kind},
 				},
 			}
-			result := fuseRecallCandidates(batch, kind, []string{"known"})
+			result := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{KnownEvidenceIDs: []string{"known"}})
 			require.Equal(t, []string{"scored", "a", "b"}, recallCandidateIDs(result))
 			require.Positive(t, result[0].Score)
 			require.Zero(t, result[1].Score)
 			require.Zero(t, result[2].Score)
 			require.Equal(t, "failed", result[1].SearchState)
 			batch.TextHits = nil
-			require.Equal(t, []string{"a", "b", "scored"}, recallCandidateIDs(fuseRecallCandidates(batch, kind, []string{"known"})))
-			require.Empty(t, fuseRecallCandidates(&recallcontract.RecallCandidateBatch{}, kind, nil))
+			require.Equal(t, []string{"a", "b", "scored"}, recallCandidateIDs(fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{KnownEvidenceIDs: []string{"known"}})))
+			require.Empty(t, fuseRecallCandidates(&recallcontract.RecallCandidateBatch{}, recallcontract.RecallEvidenceInput{}))
 		})
 	}
 }
@@ -236,11 +238,117 @@ func TestWeightReplayRanks(t *testing.T) {
 			}
 			require.Equal(t, 1.0/61, scores["name"])
 			require.Equal(t, w/62+1/float64(60+rank), scores[id])
-			if w == 1 {
-				require.Equal(t, fuseRecallCandidates(batch, "evidence", nil), result)
+			if w == RelaxedTextWeight {
+				require.Equal(t, fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{}), result)
 			}
 		}
 	}
 	batch.TextHits = []searchcontract.SearchHit{hit("z"), hit("z")}
 	require.Equal(t, "z", fuseWithTail(batch, "evidence", nil, 1)[0].ID)
+}
+
+func TestRelaxedVote(t *testing.T) {
+	hit := func(id string) searchcontract.SearchHit {
+		return searchcontract.SearchHit{SourceKind: "evidence", SourceID: id}
+	}
+	var batch recallcontract.RecallCandidateBatch
+	for i := 1; i <= 60; i++ {
+		batch.VectorHits = append(batch.VectorHits, hit(fmt.Sprintf("v%d", i)))
+		batch.TextHits = append(batch.TextHits, hit(fmt.Sprintf("t%d", i)))
+	}
+	batch.TextHits[59] = hit("v60")
+	input := recallcontract.RecallEvidenceInput{}
+	ordinary := fuseRecallCandidates(&batch, input)
+	require.Len(t, ordinary, 119)
+	require.Equal(t, "v1", ordinary[0].ID)
+	input.FullRelaxedVote = true
+	control := fuseRecallCandidates(&batch, input)
+	require.Equal(t, "v60", control[0].ID)
+	require.InDelta(t, 2.0/120, control[0].Score, 1e-12)
+	input = recallcontract.RecallEvidenceInput{KnownEvidenceIDs: []string{"known"}}
+	batch.TextHits = []searchcontract.SearchHit{hit("a"), hit("name")}
+	batch.StrictTextCount = 1
+	batch.VectorHits = nil
+	require.Equal(t, 1.0/62, fuseRecallCandidates(&batch, input)[1].Score)
+	batch.VectorHits = []searchcontract.SearchHit{hit("known"), hit(""), {SourceKind: "topic", SourceID: "other"}}
+	require.Equal(t, 1.0/62, fuseRecallCandidates(&batch, input)[1].Score)
+	batch.VectorHits = []searchcontract.SearchHit{hit("b")}
+	require.Equal(t, []string{"a", "b", "name"}, recallCandidateIDs(fuseRecallCandidates(&batch, input)))
+	batch.ExpansionHits = []searchcontract.SearchHit{hit("name")}
+	expanded := fuseRecallCandidates(&batch, input)
+	require.InDelta(t, RelaxedTextWeight/62+0.5/61, expanded[2].Score, 1e-12)
+	require.Empty(t, planText("Ada Lovelace never travelled").Pairs)
+	require.Equal(t, []string{"1815"}, planText("Ada Lovelace in 1815").Required)
+	require.True(t, ContainsRankingPhrase("About Ada Lovelace, 1815.", "ada lovelace"))
+	require.False(t, ContainsRankingPhrase("Ada Lovelaces", "ada lovelace"))
+}
+
+type relaxedVoteReader struct{ *retrievalReadFixture }
+
+func (r relaxedVoteReader) GetActiveSearchContract(context.Context) (*searchcontract.ActiveSearchContract, error) {
+	return &searchcontract.ActiveSearchContract{EmbeddingModel: "recall-model", EmbeddingDimensions: 3}, nil
+}
+
+func (r relaxedVoteReader) ReadLexicalCandidates(context.Context, recallcontract.RecallEvidenceInput, *searchcontract.ActiveSearchContract, int) (*recallcontract.LexicalCandidates, error) {
+	return &recallcontract.LexicalCandidates{Hits: r.evidenceBatch.TextHits}, nil
+}
+
+func TestRelaxedVoteServiceProfiles(t *testing.T) {
+	team := uuid.New()
+	ctx := authenticatedRememberContext(team, uuid.New(), uuid.New())
+	type serial struct {
+		recallcontract.SearchRepository
+	}
+	run := func(profile recallcontract.EvaluationProfile, scheduled bool) []string {
+		f := relaxedVoteReader{&retrievalReadFixture{evidenceBatch: &recallcontract.RecallCandidateBatch{
+			TextHits:   []searchcontract.SearchHit{{SourceKind: "evidence", SourceID: "a"}},
+			VectorHits: []searchcontract.SearchHit{{SourceKind: "evidence", SourceID: "b"}},
+		}, evidence: map[string]recallcontract.RecallEvidenceHit{
+			"a": {EvidenceID: "a", TeamID: team.String(), Context: "Ada Lovelace"},
+			"b": {EvidenceID: "b", TeamID: team.String(), Context: "Other"},
+		}}}
+		var reader recallcontract.SearchRepository = f
+		if !scheduled {
+			reader = serial{f}
+		}
+		service := NewRecallService(RecallDependencies{Search: reader, Provider: &recallEmbeddingProviderStub{}, EvaluationProfile: profile})
+		result, err := service.Recall(ctx, RecallRequest{Query: "Ada Lovelace biography", Limit: 2, TopicLimit: intPtr(0)})
+		require.NoError(t, err)
+		require.Equal(t, scheduled && profile.Overlap(), f.evidenceInput.PreparedText != nil)
+		require.Equal(t, profile != "", f.evidenceInput.FullRelaxedVote)
+		require.Len(t, result.Results, 2)
+		return []string{result.Results[0].EvidenceID, result.Results[1].EvidenceID}
+	}
+	ordinary := run("", false)
+	require.Equal(t, []string{"b", "a"}, ordinary)
+	require.Equal(t, ordinary, run("", true))
+	for _, profile := range []recallcontract.EvaluationProfile{"l", "overlap"} {
+		require.Equal(t, []string{"a", "b"}, run(profile, true))
+	}
+}
+
+func TestRelaxedVoteDuplicateAndRemoval(t *testing.T) {
+	a := searchcontract.SearchHit{SourceKind: "evidence", SourceID: "a"}
+	b := searchcontract.SearchHit{SourceKind: "evidence", SourceID: "b"}
+	batch := &recallcontract.RecallCandidateBatch{TextHits: []searchcontract.SearchHit{a, a, b}, VectorHits: []searchcontract.SearchHit{b}}
+	votes := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
+	require.Equal(t, []string{"b", "a"}, recallCandidateIDs(votes))
+	require.InDelta(t, RelaxedTextWeight/61+RelaxedTextWeight/62, votes[1].Score, 1e-12)
+	c := searchcontract.SearchHit{SourceKind: "evidence", SourceID: "c"}
+	tied := &recallcontract.RecallCandidateBatch{StrictTextCount: 1, TextHits: []searchcontract.SearchHit{b, c}, VectorHits: []searchcontract.SearchHit{a}}
+	ranked := fuseRecallCandidates(tied, recallcontract.RecallEvidenceInput{})
+	require.Equal(t, ranked[0].Score, ranked[1].Score)
+	require.Equal(t, []string{"a", "b", "c"}, recallCandidateIDs(ranked))
+	require.Equal(t, RelaxedTextWeight/62, ranked[2].Score)
+	text := map[string]string{"a": "name", "b": "vector"}
+	packet := RankingPacket{Limit: 2, Pool: []string{"b", "a"}, Text: []searchcontract.SearchHit{a}, Vector: batch.VectorHits, Hydrated: map[string]string{}}
+	for id, content := range text {
+		packet.Hydrated[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	}
+	zero, err := ReplayRanking(packet, text, 0, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"b", "a"}, zero.Selected)
+	removed, err := ReplayRanking(packet, text, 0, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"b"}, removed.Selected)
 }

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { validSourceMembership } from "../../../.github/scripts/evaluation-policy.mjs";
-import { reportedTokens } from "./report.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { summarizeWeightReplay } from "./weight_replay.mjs";
+import { reportedTokens, replayLines } from "./report.mjs";
 import { mkdirSync, openSync, fstatSync, closeSync, readSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -258,10 +260,16 @@ function projectReceipt(input, role) {
       const pairs = [rawPairs?.wins, rawPairs?.losses, rawPairs?.ties, rawPairs?.unpaired].every(count) &&
         rawPairs.wins + rawPairs.losses + rawPairs.ties + rawPairs.unpaired === axis.expected ?
         [rawPairs.wins, rawPairs.losses, rawPairs.ties, rawPairs.unpaired] : null;
-      const cases = verified && input.artifacts ?
-        projectCaseScores(readTrialReceipt(path.join(input.artifacts, `evaluation-${row.dataset}-off-${p}`, "scores.json"), cell.scores_sha256).report,
-          identity, axis, row.dataset, p) : null;
-      rows.set(key, { axis, identity: axisIdentity, numeric, times, pairs, cases, stages, activity, verified, meta,
+      const artifact = verified && input.artifacts ?
+        readTrialReceipt(path.join(input.artifacts, `evaluation-${row.dataset}-off-${p}`, "scores.json"), cell.scores_sha256).report : null;
+      const cases = artifact ? projectCaseScores(artifact, identity, axis, row.dataset, p) : null;
+      let replay;
+      if (artifact && (cell.weight_replay !== undefined || artifact.scores.some(score => score.weight_replay !== undefined))) {
+        requireValid(p === "single", "Unexpected weight comparison");
+        replay = summarizeWeightReplay(artifact.scores);
+        requireValid(isDeepStrictEqual(replay, cell.weight_replay), "Inconsistent weight comparison");
+      }
+      rows.set(key, { replay, axis, identity: axisIdentity, numeric, times, pairs, cases, stages, activity, verified, meta,
         parity: rawPairs,
         timingVersion: show(timing?.version ?? identity.timing_version, 60),
         split: identity.recall_trial === "split" || report.recall_trial === "split" });
@@ -307,8 +315,21 @@ export function renderTrialComparison({ current, reference = null, referenceType
   const prev = projectReceipt(reference, referenceType);
   const lines = ["## Split Recall evaluation", "", lineFor(next, "Current"), lineFor(prev, `Reference (${referenceType})`), "",
     "Single-turn is primary. Historical shared-search values are descriptive; aggregate differences do not establish causation. Missing or incompatible values stay unavailable.", "",
+  ];
+  lines.push("", "| Equal-weight single-turn mean | Metric | Current | Reference | Difference |", "| --- | --- | ---: | ---: | ---: |");
+  for (const [title, group] of [["Three multi-hop datasets", datasets.slice(0, 3)], ["Five datasets", datasets]]) {
+    for (const metric of ["recall_at_5", "recall_at_1", "recall_at_10", "all_at_10", "exact_match", "initial_supporting_text_coverage", "f1"]) {
+      const mean = receipt => {
+        const values = group.map(d => receipt?.rows.get(`${d}/single`)?.numeric[metric]);
+        return values.every(fraction) ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined;
+      };
+      const compatible = group.every(d => comparisonLevel(next.rows.get(`${d}/single`), prev?.rows.get(`${d}/single`), referenceType) === "Matched aggregate scope");
+      lines.push(`| ${title} | ${metric} | ${triple(mean(next), mean(prev), compatible, "percent")} |`);
+    }
+  }
+  lines.push(...replayLines(datasets.map(d => [d, next.rows.get(`${d}/single`)?.replay])),
     "| Dataset / reader | Current completed / expected | Current failed / missing / degraded | Reference completed / expected | Reference failed / missing / degraded | Reference status |",
-    "| --- | ---: | ---: | ---: | ---: | --- |"];
+    "| --- | ---: | ---: | ---: | ---: | --- |");
   const fmtCount = v => count(v) ? v : none;
   const failures = row => row ? [row.axis.failed, row.axis.missing, row.activity.degraded].map(fmtCount).join(" / ") : none;
   const answers = row => row ? `${row.axis.completed}/${row.axis.expected}` : none;
@@ -361,17 +382,6 @@ export function renderTrialComparison({ current, reference = null, referenceType
     const row = next.rows.get(`${d}/single`);
     const comparable = row?.verified && row.pairs && row.pairs.slice(0, 3).some(n => n > 0);
     lines.push(`| ${d} | ${comparable ? row.pairs.slice(0, 3).join(" / ") : none} | ${fmtCount(row?.parity?.unpaired)} | ${fmtCount(row?.parity?.mismatched)} | ${fmtCount(row?.parity?.unavailable)} |`);
-  }
-  lines.push("", "| Equal-weight single-turn mean | Metric | Current | Reference | Difference |", "| --- | --- | ---: | ---: | ---: |");
-  for (const [title, group] of [["Three multi-hop datasets", datasets.slice(0, 3)], ["Five datasets", datasets]]) {
-    for (const metric of ["recall_at_10", "all_at_10", "exact_match", "f1"]) {
-      const mean = receipt => {
-        const values = group.map(d => receipt?.rows.get(`${d}/single`)?.numeric[metric]);
-        return values.every(fraction) ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined;
-      };
-      const compatible = group.every(d => comparisonLevel(next.rows.get(`${d}/single`), prev?.rows.get(`${d}/single`), referenceType) === "Matched aggregate scope");
-      lines.push(`| ${title} | ${metric} | ${triple(mean(next), mean(prev), compatible, "percent")} |`);
-    }
   }
   lines.push("", "### Current versus saved per-question evidence",
     "Pairs require verified score artifacts and comparable scopes. Membership changes count gold-source ordinals only in pairs with identical ordinal receipts.", "",

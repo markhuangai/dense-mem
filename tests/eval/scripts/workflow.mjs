@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, seedRepository, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, aggregateSplit, splitManifest, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
+import { summarizeWeightReplay } from "./weight_replay.mjs";
 import { evaluationSummary } from "./report.mjs";
 
 const label = "io.dense-mem.eval.run";
@@ -664,7 +665,15 @@ export async function main(mode, env = process.env, signal) {
       report.failure = [...failures, report.failure].filter(Boolean).join(", ");
     }
     report.full_public_campaign = !trial && live && datasets.length === registry.datasets.length;
-    if (trial) report.split_complete = report.complete;
+    if (trial) {
+      report.split_complete = report.complete;
+      for (const row of report.datasets) {
+        const cell = row.cells.find(c => c.reader_policy === "single" && c.complete);
+        if (!cell) continue;
+        const source = reports.find(r => r.identity === cell.identity);
+        cell.weight_replay = summarizeWeightReplay(source.scores);
+      }
+    }
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
       completed: report.completed_answers, expected: report.expected_answers,

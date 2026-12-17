@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { retrievalPasses } from "../../../.github/scripts/evaluation-policy.mjs";
+import { retrievalPasses, validWeightReplay } from "../../../.github/scripts/evaluation-policy.mjs";
 
 const packs = ["hotpotqa", "musique", "2wikimultihopqa"];
 const choices = ["b", "removed", "conditional", "zero", "w16", "w8", "w4"];
@@ -8,6 +8,10 @@ const arms = ["default", "l", ...choices];
 const epsilon = 1e-12;
 const valid = value => Number.isSafeInteger(value) && value >= 0;
 const inconclusive = { outcome: "inconclusive" };
+
+function groupedError(residual, groups, n) {
+  return groups > 1 ? Math.sqrt(Math.max(0, residual) * groups / (groups - 1)) / n : null;
+}
 
 function summarize(counters, split) {
   const prefix = "weight_v1." + split + ".";
@@ -50,7 +54,7 @@ function summarize(counters, split) {
     const residual = get("sum2")/1e9 - 2*delta*get("sum_n")/1e9 + delta*delta*n2;
     if (get("sum2")/1e9 > n2 + epsilon || Math.abs(get("sum_n")/1e9) > n2 + epsilon ||
         residual < -groups*2e-9 || residual > 4*n2 + epsilon) return;
-    scores.standardError = groups > 1 ? Math.sqrt(Math.max(0,residual)*groups/(groups-1))/n : null;
+    scores.standardError = groupedError(residual, groups, n);
     result[arm] = scores;
   }
   return result;
@@ -101,4 +105,52 @@ export function selectWeight(aggregate) {
   const failed = value(candidate) - value("default") < .01 - epsilon || value(control) - value(candidate) > .0025 + epsilon ||
     measures.some(m => value("default",m) - value(candidate,m) > .005 + epsilon);
   return { ...report, control, flags, outcome: failed ? "retain" : flags.length ? "inconclusive" : "independent_test" };
+}
+
+// Split trials compare a fixed proposal to the full vote on each initial packet.
+// They never enter the calibration or nomination procedure.
+export function summarizeWeightReplay(scores) {
+  if (!scores.length || scores.length > 1000 || new Set(scores.map(s => s.question_id)).size !== scores.length ||
+      scores.some(row => row.policy !== "single" || !row.completed || !validWeightReplay(row))) {
+    throw new Error("Invalid split weight evidence");
+  }
+  const excluded = {};
+  const matched = scores.filter(({ weight_replay: value }) => {
+    if (!value.excluded) return true;
+    excluded[value.excluded] = (excluded[value.excluded] ?? 0) + 1;
+    return false;
+  });
+  function paired(rows) {
+    if (!rows.length) return { n: 0 };
+    const n = rows.length;
+    const out = { n, wins: 0, losses: 0, ties: 0, recovered: 0, displaced: 0 };
+    const groups = new Map();
+    for (const name of ["reduced", "full", "zero", "removed"]) {
+      const values = rows.map(row => row.weight_replay.arms[name]);
+      const mean = fn => values.reduce((sum, value) => sum + fn(value), 0) / n;
+      const summary = { text: mean(value => value.text) };
+      for (const [i, k] of [1, 5, 10].entries()) {
+        summary["r" + k] = mean(value => value.recall[i]);
+        summary["hit" + k] = mean(value => Number(value.recall[i] > 0));
+        summary["all" + k] = mean(value => Number(value.recall[i] === 1));
+      }
+      out[name] = summary;
+    }
+    const delta = out.reduced.r5 - out.full.r5;
+    for (const { weight_replay: { query_group, arms: { reduced, full } } } of rows) {
+      const d = reduced.recall[1] - full.recall[1];
+      out[d > 0 ? "wins" : d < 0 ? "losses" : "ties"]++;
+      groups.set(query_group, (groups.get(query_group) ?? 0) + d - delta);
+      for (const [i, word] of reduced.returned.entries()) {
+        for (let gain = word & ~full.returned[i]; gain; gain &= gain - 1) out.recovered++;
+        for (let loss = full.returned[i] & ~word; loss; loss &= loss - 1) out.displaced++;
+      }
+    }
+    out.groups = groups.size;
+    out.standard_error = groupedError([...groups.values()].reduce((sum, x) => sum + x*x, 0), groups.size, n);
+    return out;
+  }
+  return { version: 1, expected: scores.length, excluded, all: paired(matched),
+    rare_name: paired(matched.filter(row => row.weight_replay.rare_name)),
+    four_sources: paired(matched.filter(row => row.membership.gold_count === 4)) };
 }

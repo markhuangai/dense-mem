@@ -82,6 +82,37 @@ func (r timedLexicalStore) ReadLexicalCandidates(ctx context.Context, in RecallE
 }
 
 func testScopedLexicalOverlap(t *testing.T) {
+	t.Run("rare_name_displacement", func(t *testing.T) {
+		f := newRecallOntologyFixture(t)
+		ctx := f.actor(0, "member")
+		rare := f.evidence(t, 0, "Elara Voss worked here.", nil)
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE search_documents SET search_state='failed', embedding_error='fixture timeout' WHERE team_id=?::uuid AND source_id=?::uuid", f.team, rare.ID).Error
+		}))
+		for range 25 {
+			f.evidence(t, 0, "Another vector candidate.", nil)
+		}
+		in := RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, SpaceKind: "team_shared", Query: "Elara Voss biography", QueryEmbedding: []float32{1, 0, 0}, Limit: 10,
+			TextPlan: rc.TextPlan{Terms: []string{"elara", "voss", "biography"}, Pairs: []string{"elara voss"}, Phrases: []string{"elara voss"}}}
+		run := func() []string {
+			result, err := f.search.RecallEvidence(ctx, in)
+			require.NoError(t, err)
+			var ids []string
+			for _, item := range result.Results {
+				ids = append(ids, item.EvidenceID)
+			}
+			return ids
+		}
+		reduced := run()
+		require.Len(t, reduced, 10)
+		require.NotContains(t, reduced, rare.ID)
+		in.FullRelaxedVote = true
+		require.Contains(t, run(), rare.ID)
+		in.FullRelaxedVote = false
+		in.QueryEmbedding = nil
+		require.Equal(t, []string{rare.ID}, run())
+	})
+
 	f := newRecallOntologyFixture(t)
 	ctx, cancel := context.WithTimeout(f.actor(0, "member"), 60*time.Second)
 	defer cancel()
@@ -95,7 +126,7 @@ func testScopedLexicalOverlap(t *testing.T) {
 	store := f.search.recall
 	foreign := createLedgerTeam(t, f.admin, f.rls, "lexical foreign")
 	owner := createLedgerProfile(t, f.admin, f.rls, foreign, "lexical foreign owner")
-	addExpansionDocument(t, t.Context(), f, foreign, owner, "", 0, "Foreign Ada Lovelace in 1815.")
+	foreignID := addExpansionDocument(t, t.Context(), f, foreign, owner, "", 0, "Foreign Ada Lovelace in 1815.")
 	for i, cred := range f.credentials[:2] {
 		space := domain.MemorySpaceAccess{ID: cred.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: cred.MemorySpaceGeneration}
 		actor, ok := requestctx.ActorFromContext(f.actor(i, "member"))
@@ -117,6 +148,7 @@ func testScopedLexicalOverlap(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result.Results, 1)
 		require.Equal(t, id, result.Results[0].EvidenceID)
+		require.InDelta(t, 1.0/61, result.Results[0].Score, 1e-12)
 		other := f.actor(1-i, "member")
 		shared := input
 		shared.PreparedText = hits
@@ -172,6 +204,13 @@ func testScopedLexicalOverlap(t *testing.T) {
 			var packet recall.RankingPacket
 			require.NoError(t, json.Unmarshal(body.Bytes(), &packet))
 			require.Equal(t, ids, packet.Selected)
+			require.NotContains(t, body.String(), foreignID)
+			require.Equal(t, 60, packet.CandidateLimit)
+			if len(packet.Vector) > 0 {
+				require.Equal(t, recall.RelaxedTextWeight, packet.RelaxedWeight)
+			} else {
+				require.Equal(t, 1.0, packet.RelaxedWeight)
+			}
 			require.NotEmpty(t, packet.Plan.Terms)
 			if plan.Terms == nil {
 				plan = packet.Plan

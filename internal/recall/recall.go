@@ -245,7 +245,7 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	}
 	recalled, err := s.retrieval.RecallEvidence(ctx, recallcontract.RecallEvidenceInput{
 		TextPlan: req.textPlan, PreparedText: early.text, PreparedContract: req.recallContract,
-		SkipRefinement: !s.profile.Refine(), LengthFirst: s.profile == "legacy",
+		FullRelaxedVote: s.profile != "", SkipRefinement: !s.profile.Refine(), LengthFirst: s.profile == "legacy",
 		OrganizationEnabled: req.organizationEnabled && teamSharedBranch,
 		ExpansionEnabled:    s.expansionEnabled && req.Query != "",
 		TopicIDs:            req.TopicIDs,

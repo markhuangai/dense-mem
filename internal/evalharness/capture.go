@@ -303,9 +303,9 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		level, message = slog.LevelInfo, "eval_progress"
 	} else if event.Kind == "resources" {
 		level, message = slog.LevelInfo, "eval_resources"
-	} else if event.Kind == "phase_started" || event.Kind == "finished" {
+	} else if event.Kind == "phase_started" || event.Kind == "finished" || event.Kind == "retrieval_weight_coverage" {
 		level = slog.LevelInfo
-	} else if event.Kind == "answer_transport_retry" || event.Kind == "runtime_transport_failure" {
+	} else if event.Kind == "answer_transport_retry" || event.Kind == "runtime_transport_failure" || event.Kind == "retrieval_weight_excluded" {
 		level = slog.LevelWarn
 	} else if event.Kind == "retrieval_replay_divergence" || event.Kind == "campaign_failed" || event.Kind == "seed_verification_failed" {
 		level = slog.LevelError

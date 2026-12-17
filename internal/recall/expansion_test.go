@@ -62,7 +62,7 @@ func TestRecallExpansionReservesHydrationForAuthorizedPeers(t *testing.T) {
 			f.evidence[id] = recallcontract.RecallEvidenceHit{EvidenceID: id, TeamID: team, Context: contextText}
 		}
 	}
-	ordinary := fuseRecallCandidates(batch, "evidence", nil)
+	ordinary := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 	seedID := ordinary[0].ID
 	f.paths = []recallcontract.EvidenceBridge{
 		{SeedID: seedID, EvidenceID: peer, Term: "zirconium", Fanout: 1},
@@ -156,9 +156,10 @@ func TestBridgeVoteHydrationAndPromotion(t *testing.T) {
 	for i := range recallcontract.MaxRecallCandidateCount {
 		batch.TextHits = append(batch.TextHits, searchcontract.SearchHit{SourceKind: "evidence", SourceID: fmt.Sprintf("ordinary-%03d", i)})
 	}
+	batch.StrictTextCount = len(batch.TextHits)
 	batch.VectorHits = slices.Clone(batch.TextHits)
 	slices.Reverse(batch.VectorHits)
-	ordinary := fuseRecallCandidates(batch, "evidence", nil)
+	ordinary := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 	seed := ordinary[0].ID
 	input := recallcontract.RecallEvidenceInput{Limit: 10, SkipRefinement: true, ExpansionEnabled: true}
 	f := &bridgeReadFixture{retrievalReadFixture: &retrievalReadFixture{evidence: map[string]recallcontract.RecallEvidenceHit{}}}
@@ -171,7 +172,7 @@ func TestBridgeVoteHydrationAndPromotion(t *testing.T) {
 	require.Len(t, bridges, 12)
 	require.NotContains(t, bridges, "missing")
 	require.Equal(t, 0.375, batch.ExpansionHits[0].TextRank)
-	voted := fuseRecallCandidates(batch, "evidence", nil)
+	voted := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 	require.Len(t, voted, 212)
 	require.Equal(t, ordinary, voted[:200])
 	require.Equal(t, "peer-00", voted[200].ID)

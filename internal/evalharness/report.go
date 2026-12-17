@@ -11,6 +11,7 @@ import (
 )
 
 type CaseScore struct {
+	WeightReplay        *WeightReplay     `json:"weight_replay,omitempty"`
 	FirstReaderVersion  string            `json:"first_reader_version,omitempty"`
 	FirstReaderDigest   string            `json:"first_reader_sha256,omitempty"`
 	Membership          *SourceMembership `json:"membership,omitempty"`
@@ -479,7 +480,7 @@ func FinalizeReport(report *Report) error {
 				return err
 			}
 			measured = measured && score.Membership != nil && score.Timing != nil
-		} else if score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
+		} else if score.WeightReplay != nil || score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
 			return errors.New("trial measurement in shared score")
 		}
 		if score.Condition != scoringCondition || (score.Policy != "single" && score.Policy != "multi_turn") {

@@ -295,7 +295,9 @@ if (scenario === "mcp_boundaries") {
   serverEnvironment.set("SSE_MAX_DURATION_SECONDS", "6");
   serverEnvironment.set("SSE_MAX_CONCURRENT_STREAMS", "1");
 }
-if (scenario === "space_aware_recall") {
+const localSharedRecall = scenario === "shared" && process.env.DENSE_MEM_CI_LOCAL === "1" &&
+  process.env.DENSE_MEM_E2E_SCENARIO === "space_aware_recall";
+if (scenario === "space_aware_recall" || localSharedRecall) {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("RECALL_EXPANSION_ENABLED", "true");
 }
