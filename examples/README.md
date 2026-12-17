@@ -35,6 +35,9 @@ docker compose run --rm --no-deps --entrypoint sh server -ec 'test -r /etc/dense
 
 For other UID mappings, grant equivalent read access and verify it with the
 last command. After editing, reapply permissions and recreate the server.
+For telemetry deployments, keep the active overlays and follow the
+[monitoring steps](grafana/README.md#start-grafana) for scrape token changes
+and rollbacks.
 
 ```bash
 docker compose config --quiet
