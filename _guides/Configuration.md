@@ -29,7 +29,7 @@ Compose forwards a selected set of environment variables. Use a deployment overr
 
 ### YAML Startup Configuration
 
-Use a compatible image before enabling YAML. The [source example](https://github.com/markhuangai/dense-mem/blob/864b24e64dbecc4291ce28f882098c58598f6600/examples/config.example.yaml) and [Compose migration instructions](https://github.com/markhuangai/dense-mem/blob/864b24e64dbecc4291ce28f882098c58598f6600/examples/README.md#yaml-startup-configuration) describe source support. Older images can ignore the selector. Environment v1 remains supported.
+Use a compatible image before enabling YAML. The [source example](https://github.com/markhuangai/dense-mem/blob/2aca79439fe1406f3529adc36a41a8aec0739b52/examples/config.example.yaml) and [Compose migration instructions](https://github.com/markhuangai/dense-mem/blob/2aca79439fe1406f3529adc36a41a8aec0739b52/examples/README.md#yaml-startup-configuration) describe source support. Older images can ignore the selector. Environment v1 remains supported.
 
 Set `DENSE_MEM_CONFIG_FILE=/etc/dense-mem/config.yaml` in the server process and mount a private file there read-only. An unset or empty selector keeps environment-only startup. Compose reads `.env` for interpolation and chooses what to forward. Dense-Mem reads the process environment. It never searches for files automatically.
 
