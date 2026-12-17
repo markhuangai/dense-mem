@@ -6,18 +6,18 @@ view; team and credential usage has its own private view.
 
 ## Start Grafana
 
-From the repository root, configure the existing application and telemetry
-environment values. Generate a high-entropy Grafana admin password, then start
-the three compose files together:
+Use the [private deployment directory](../README.md#yaml-startup-configuration).
+Copy the matching `docker-compose.telemetry.yml`, `docker-compose.grafana.yml`,
+`prometheus.yml` and `grafana/` directory there from `examples/`. Keep the
+directory layout intact. Configure [telemetry](../README.md#telemetry-and-grafana)
+in `config.yaml`. Supply the matching scrape token to the Prometheus Compose
+secret and a separate strong Grafana administrator password through your
+deployment secret manager. The overlay expects `TELEMETRY_SCRAPE_TOKEN` and
+`GRAFANA_ADMIN_PASSWORD` for those services.
 
 ```bash
-export TELEMETRY_SCRAPE_TOKEN="$(openssl rand -hex 32)"
-export GRAFANA_ADMIN_PASSWORD="$(openssl rand -hex 32)"
-docker compose \
-  -f examples/docker-compose.base.yml \
-  -f examples/docker-compose.telemetry.yml \
-  -f examples/docker-compose.grafana.yml \
-  up -d
+docker compose -f compose.yaml -f docker-compose.telemetry.yml \
+  -f docker-compose.grafana.yml up -d --wait
 ```
 
 Open Grafana at `http://127.0.0.1:3000` and sign in with the configured

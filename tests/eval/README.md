@@ -28,7 +28,7 @@ and the release's merged-PR checks pass. The builder requires repository-admin
 access and checks the source and validation again before public pushes.
 
 ```bash
-node --env-file=eval.env tests/eval/scripts/local-seeds.mjs --pr 777
+node tests/eval/scripts/local-seeds.mjs --pr 777
 ```
 
 The builder uses the shared empty bootstrap and processes one dataset at a time.
@@ -38,7 +38,7 @@ keeps the private build receipt under `tmp/eval-seeds/`. Resume using the printe
 `local-…` build ID and the same tested checkout and evaluation credentials.
 
 ```bash
-node --env-file=eval.env tests/eval/scripts/local-seeds.mjs --resume "$build_id"
+node tests/eval/scripts/local-seeds.mjs --resume "$build_id"
 ```
 
 Set `build_id` to the ID printed by the builder. Resume uses the saved dataset
@@ -116,8 +116,8 @@ PostgreSQL 18/pgvector cluster on the pinned base, metadata, mappings and source
 notices. The private archive is a build input. The shared bootstrap uses a
 logical archive under the same package with a `bootstrap-` prefix.
 
-Supply the following dedicated settings through the environment or a private,
-ignored `eval.env` file with mode `0600`. Configure the corresponding Secrets
+Supply the following dedicated settings to the builder process through your
+secret manager. Configure the corresponding Secrets
 for hosted scoring separately.
 
 - `DENSE_MEM_EVAL_API_KEY` and `DENSE_MEM_EVAL_VERIFIER_URL` for generation
@@ -261,7 +261,7 @@ checkout commit and label the image `io.dense-mem.eval.source-sha256` with the
 build context fingerprint. Build `./cmd/eval-runner` from the same source tree.
 
 ```bash
-node --env-file=eval.env tests/eval/scripts/local-intake-proof.mjs \
+node tests/eval/scripts/local-intake-proof.mjs \
   --image <local-image-id> --runner <eval-runner-binary>
 ```
 

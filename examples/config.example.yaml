@@ -1,10 +1,12 @@
 version: 2
 logging:
   level: info
-# In a private copy, set control.portal_token and ai.embedding.api_key
-# or supply CONTROL_PORTAL_TOKEN and AI_API_KEY through Compose.
+# Uncomment both credential fields in your private copy and fill them in.
+# control:
+#   portal_token: ""
 ai:
   embedding:
+    # api_key: ""
     api_url: https://api.openai.com/v1
     model: text-embedding-3-large
     dimensions: 3072

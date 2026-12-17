@@ -2,7 +2,7 @@
 services:
   postgres:
     image: pgvector/pgvector:0.8.2-pg18-trixie
-    # Server tuning defaults; set the variables in .env and recreate the
+    # After changing the server tuning settings, recreate the
     # postgres container to apply new values.
     command:
       - postgres
@@ -19,7 +19,7 @@ services:
     shm_size: ${POSTGRES_SHM_SIZE:-256mb}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-densemem}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the database password to Compose}
       POSTGRES_DB: ${POSTGRES_DB:-densemem}
     volumes:
       - postgres-data:/var/lib/postgresql
@@ -45,10 +45,8 @@ services:
           create_host_path: false
     environment:
       DENSE_MEM_CONFIG_FILE: /etc/dense-mem/config.yaml
-      CONTROL_PORTAL_TOKEN:
-      AI_API_KEY:
       POSTGRES_USER: ${POSTGRES_USER:-densemem}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the database password to Compose}
       POSTGRES_DB: ${POSTGRES_DB:-densemem}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -56,7 +54,7 @@ services:
     ports:
       - "127.0.0.1:${DENSE_MEM_PORT:-8080}:8080"
       - "127.0.0.1:${CONTROL_PORTAL_PORT:-8090}:8090"
-    # Lets AI_API_URL reach an OpenAI-compatible provider running on the
+    # Lets ai.embedding.api_url reach an OpenAI-compatible provider running on the
     # Docker host (for example Ollama at http://host.docker.internal:11434/v1).
     # Docker Desktop defines host.docker.internal already; this mapping makes
     # the same URL work on Linux.

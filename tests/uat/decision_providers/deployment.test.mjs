@@ -27,30 +27,41 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
   }
 }
 
-test("base deployment accepts an explicit operator secret override", () => {
-  const directory = mkdtempSync(join(tmpdir(), "dense-mem-secret-compose-"));
-  try {
-    const credential = join(directory, "credential");
-    const override = join(directory, "override.yml");
-    writeFileSync(credential, "synthetic-mounted-key\n", { mode: 0o444 });
-    const readme = readFileSync("examples/README.md", "utf8");
-    const snippet = /```yaml\n([\s\S]*?)\n```/.exec(readme)?.[1];
-    assert(snippet?.includes("file: ./private/model-api-key"), "documented provider secret override must exist");
-    const credentialRelativePath = relative(resolve("examples"), credential);
-    writeFileSync(override, snippet.replace("./private/model-api-key", JSON.stringify(credentialRelativePath)));
-    const env = { PATH: process.env.PATH, POSTGRES_PASSWORD: "synthetic-database", CONTROL_PORTAL_TOKEN: "synthetic-control", AI_VERIFIER_MODEL: "fixture" };
-    const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f", "examples/docker-compose.base.yml", "-f", override, "config", "--format", "json"], { env, encoding: "utf8" });
-    assert.equal(result.status, 0, "explicit secret override must render");
-    const configured = JSON.parse(result.stdout);
-    assert.equal(configured.services.server.environment.AI_API_KEY, "");
-    assert.equal(configured.services.server.environment.AI_API_KEY_FILE, "/run/secrets/model_api_key");
-    assert(configured.services.server.secrets.some((secret) => secret.source === "model_api_key"));
-    assert.equal(configured.secrets.model_api_key.file, credential);
-    assert(!result.stdout.includes("synthetic-mounted-key"));
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+for (const variant of ["base", "config-v2"]) {
+  test(`${variant} deployment accepts an explicit operator secret override`, () => {
+    const directory = mkdtempSync(join(tmpdir(), "dense-mem-secret-compose-"));
+    try {
+      const credential = join(directory, "credential");
+      const override = join(directory, "override.yml");
+      writeFileSync(credential, "synthetic-mounted-key\n", { mode: 0o444 });
+      const readme = readFileSync("examples/README.md", "utf8");
+      const snippet = /```yaml\n([\s\S]*?)\n```/.exec(readme.split("## Provider and local-model setup")[1])?.[1];
+      assert(snippet?.includes("file: ./private/model-api-key"), "documented provider secret override must exist");
+      const credentialRelativePath = relative(resolve("examples"), credential);
+      writeFileSync(override, snippet.replace("./private/model-api-key", JSON.stringify(credentialRelativePath)));
+      const env = { PATH: process.env.PATH, POSTGRES_PASSWORD: "synthetic-database", DENSE_MEM_IMAGE: "dense-mem:fixture" };
+      if (variant === "base") {
+        Object.assign(env, { CONTROL_PORTAL_TOKEN: "synthetic-control", AI_VERIFIER_MODEL: "fixture", AI_API_KEY_FILE: "/run/secrets/model_api_key" });
+      }
+      const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f", `examples/docker-compose.${variant}.yml`, "-f", override, "config", "--format", "json"], { env, encoding: "utf8" });
+      assert.equal(result.status, 0, "explicit secret override must render");
+      const configured = JSON.parse(result.stdout);
+      const server = configured.services.server.environment;
+      assert(!server.AI_API_KEY);
+      if (variant === "base") {
+        assert.equal(server.AI_API_KEY_FILE, "/run/secrets/model_api_key");
+      } else {
+        assert.equal(server.DENSE_MEM_CONFIG_FILE, "/etc/dense-mem/config.yaml");
+        assert(readme.includes("`ai.embedding.api_key_file` to `/run/secrets/model_api_key`"));
+      }
+      assert(configured.services.server.secrets.some((secret) => secret.source === "model_api_key"));
+      assert.equal(configured.secrets.model_api_key.file, credential);
+      assert(!result.stdout.includes("synthetic-mounted-key"));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
   for (const [provider, url, model] of [
@@ -85,7 +96,7 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
   }
 }
 
-test("YAML Compose and documented base override mount a private file without creating it", () => {
+test("YAML Compose and base override mount a private file without creating it", () => {
   const env = { PATH: process.env.PATH, DENSE_MEM_IMAGE: "dense-mem:fixture", POSTGRES_PASSWORD: "synthetic-db" };
   const render = (variant, input) => {
     const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f",
@@ -110,10 +121,18 @@ test("YAML Compose and documented base override mount a private file without cre
   env.CONTROL_PORTAL_TOKEN = "synthetic-control";
   env.AI_API_KEY = "synthetic-key";
   env.AI_VERIFIER_MODEL = "fallback";
-  const mixed = render("config-v2");
-  assert(mixed.CONTROL_PORTAL_TOKEN === env.CONTROL_PORTAL_TOKEN && mixed.AI_API_KEY === env.AI_API_KEY);
-  assert(!mixed.AI_VERIFIER_MODEL);
-  const override = readFileSync("examples/README.md", "utf8").split("### Migrate an existing base deployment")[1].match(/```yaml\n([\s\S]*?)\n```/)[1];
+  assert.deepEqual(render("config-v2"), initial);
+  const override = `services:
+  server:
+    environment:
+      DENSE_MEM_CONFIG_FILE: /etc/dense-mem/config.yaml
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/dense-mem/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false`;
   assert.equal(render("base", override).AI_VERIFIER_MODEL, env.AI_VERIFIER_MODEL);
   for (const file of [".gitignore", ".dockerignore"]) {
     const lines = readFileSync(file, "utf8").split("\n");
