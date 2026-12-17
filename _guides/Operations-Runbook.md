@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-Migrations have no overall deadline by default (`POSTGRES_MIGRATION_TIMEOUT_SECONDS=0`); shutdown still cancels. Structured phase/count observations and liveness heartbeats are described in [Telemetry]({{ '/Telemetry/#migration-observations' | relative_url }}). Extend startup/healthcheck grace and rollout deadlines for a long migration instead of launching a competing migration process. See [Configuration]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}).
+Migrations have no overall deadline by default (`postgres.migration_timeout_seconds` set to `0`); shutdown still cancels. Structured phase/count observations and liveness heartbeats are described in [Telemetry]({{ '/Telemetry/#migration-observations' | relative_url }}). Extend startup/healthcheck grace and rollout deadlines for a long migration instead of launching a competing migration process. See [Configuration]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}).
 
 Before the public URL migration, verify a restore-tested backup and inspect both legacy settings on the old release. A conflict or invalid URL stops migration before the listener opens. The repair and recovery sequence is in the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}).
 
@@ -329,7 +329,7 @@ Keep access to both control portals until every covered copy is accounted for, a
 
 ## Backup
 
-Use a PostgreSQL backup/PITR policy matching durability requirements. For a custom-format logical backup of the bundled base Compose stack, run this from the directory containing its Compose file and private `.env`. It uses `pg_dump` from the running `postgres` container, with that container's database/user settings:
+Use a PostgreSQL backup/PITR policy matching durability requirements. For a custom-format logical backup of the quickstart stack, run this from the directory containing its `compose.yaml` and `config.yaml` with the original Compose inputs available. It uses `pg_dump` from the running `postgres` container, with that container's database/user settings:
 
 ```bash
 (
@@ -399,9 +399,9 @@ Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backup
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
 
-The [Compose examples at this source revision](https://github.com/markhuangai/dense-mem/tree/c687fbf2b82edf655734517a1921da74d22f1ce2/examples) set `stop_grace_period: 60s` on `server` in the base and expert templates and `demo` in the demo template. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
+The [YAML Compose template](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/docker-compose.config-v2.yml) sets `stop_grace_period: 60s` on `server`. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
 
-Check the effective allowance using the deployment's Compose files, environment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the base or expert service. Replace `server` with `demo` for the demo template.
+Check the effective allowance using the deployment's Compose files, deployment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the `server` service. Replace `server` with `demo` for the demo template.
 
 ```bash
 docker compose config --format json | jq '.services.server.stop_grace_period'
@@ -409,7 +409,7 @@ docker compose config --format json | jq '.services.server.stop_grace_period'
 
 Inspect the stopped container with `docker inspect CONTAINER_ID | jq '.[0].State | {ExitCode, OOMKilled, FinishedAt}'` for `ExitCode`, `OOMKilled`, and `FinishedAt`. Correlate those fields with the application info log `shutting down server` and retained Docker events for the same container and stop interval. A stop signal followed by `SIGKILL` near the effective timeout supports timeout escalation. Exit code `137` alone leaves the cause unconfirmed. Check OOM state and host diagnostics for memory pressure or other external kills. Log filtering can hide the application's shutdown message.
 
-An explicit CLI timeout such as `docker compose stop --timeout 10 server` or a later Compose override file can shorten the window and force termination while work is draining. For example, merge this override after the main file for the base or expert service. Use `demo` for the demo template and preserve the deployment's file order when checking the effective configuration.
+An explicit CLI timeout such as `docker compose stop --timeout 10 server` or a later Compose override file can shorten the window and force termination while work is draining. For example, merge this override after the main file for `server`. Use `demo` for the demo template and preserve the deployment's file order when checking the effective configuration.
 
 ```yaml
 services:

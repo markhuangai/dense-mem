@@ -146,7 +146,7 @@ Entries marked #885 come from the pending [application change #885](https://gith
 Start from the failed request's `X-Correlation-ID` response header when the host exposes it. Otherwise, `/control/api/logs` filters by team, event, severity, and correlation. Filter `stage` and `reason_code` in the console JSON:
 
 ~~~bash
-docker compose -f examples/docker-compose.base.yml logs --no-color --no-log-prefix server |
+docker compose -f compose.yaml logs --no-color --no-log-prefix server |
   jq -Rc --arg id "$CORRELATION_ID" \
     'fromjson? | select(.correlation_id == $id and ((.stage // "") | test("oauth")))'
 ~~~
@@ -157,11 +157,11 @@ Replay and operator revocations also write audit events. Interpretation and resp
 
 ### PostgreSQL Load Diagnostics
 
-These events arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each survives `LOG_LEVEL=info`.
+These events arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}). Each survives `logging.level` set to `info`.
 
 | Event | Where and level | Fields |
 | --- | --- | --- |
-| `slow postgres query` | Console WARN, one per statement over `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `sql`, `rows`, `duration_ms`, `sql_fingerprint`, correlation |
+| `slow postgres query` | Console WARN, one per statement over `postgres.slow_query_threshold_ms` | `sql`, `rows`, `duration_ms`, `sql_fingerprint`, correlation |
 | `slow_postgres_query_summary` | Operation log and console WARN, one per fingerprint per 60-second window (at most 256 fingerprints, then `untracked`) | `sql_fingerprint`, `sql` (bounded prefix), `sql_bytes`, `sql_truncated`, `count`, `total_duration_ms`, `max_duration_ms`, `window_start`, `window_seconds` |
 | `operation_log_persist_failed` / `operation_log_persist_recovered` | Console WARN / INFO, once per sink failure episode | `error`, `batch_size`, `retained_rows`, `queued`, `retry_after_ms` / `failure_duration_ms` |
 | `operation_log_events_dropped` | Console WARN, once per drop episode | `reason`, `dropped_events`, `dropped_total`, `queued` |
@@ -179,7 +179,7 @@ A Recall failure caused by a cancelled request context is not persisted as an ER
 
 ## Migration Observations
 
-Capture startup migration events with the console logger at INFO or more verbose. Before the operation-log sink attaches, they are console-only. See [logging configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}) for `LOG_LEVEL` and [PostgreSQL settings]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}) for migration deadlines.
+Capture startup migration events with the console logger at INFO or more verbose. Before the operation-log sink attaches, they are console-only. See [logging configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}) for `logging.level` and [PostgreSQL settings]({{ '/Configuration/#postgresql-and-pgvector' | relative_url }}) for migration deadlines.
 
 All event names below start with `evidence_only_migration_`. Group an execution by `migration_execution_id`.
 
@@ -218,7 +218,7 @@ A committed migration can have incomplete capture. `capture_reason` records noti
 Collect one startup execution from the bundled stack:
 
 ~~~bash
-docker compose -f examples/docker-compose.base.yml logs --no-color --no-log-prefix server |
+docker compose -f compose.yaml logs --no-color --no-log-prefix server |
   jq -Rc --arg run "$MIGRATION_EXECUTION_ID" \
     'fromjson? | select(.migration_execution_id == $run)'
 ~~~
@@ -256,7 +256,7 @@ histogram_quantile(0.95,
 )
 ```
 
-Use bounded windows and supported scope labels. `TELEMETRY_PROMETHEUS_JOB` adds the configured job selector to dashboard queries. Diagnose changes with activity, latency, errors, and source readiness together.
+Use bounded windows and supported scope labels. `telemetry.prometheus_job` adds the configured job selector to dashboard queries. Diagnose changes with activity, latency, errors, and source readiness together.
 
 ## Enterprise Exports
 

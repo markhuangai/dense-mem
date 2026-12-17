@@ -58,7 +58,7 @@ Exact-query paths are bounded and must be permitted by the active contract.
 | Physical index definition | Validate/rebuild the index against the existing contract; unchanged vectors do not require provider regeneration solely for an index build. |
 | Ranking or candidate policy | Measure retrieval quality and cost on request through a [manual evaluation]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
-A normal environment edit is not an online embedding-model migration API.
+Editing the YAML configuration cannot migrate an existing embedding index online.
 Startup fails on incompatible persisted contracts.
 
 ## Separate Versioned Contracts

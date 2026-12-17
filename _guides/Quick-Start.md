@@ -7,7 +7,7 @@ workflows: ["start"]
 
 # Quick Start
 
-Set up a fresh local server, connect a client, and verify one Evidence workflow. Choose a published image whose discovered contract matches this guide. An older deployed image can differ from current source.
+Start one local server with a private [YAML configuration]({{ '/Configuration/#yaml-startup-configuration' | relative_url }}), connect a client and verify an Evidence workflow.
 
 ## Local Shape
 
@@ -25,31 +25,57 @@ Redis is optional for this one-process setup. [Public HTTPS And Redis]({{ '/Publ
 
 ## 1. Pin Deployment Inputs
 
-This fresh-install example selects the published stable release `v2.9.2`:
+Use Git, Docker with Compose, and OpenSSL. Build the image from the same source revision as the YAML loader and Compose file. Older published images may ignore the file. Start in a new directory and stop if any command fails.
 
 ```bash
-mkdir dense-mem-local
-cd dense-mem-local
-export DENSE_MEM_VERSION=v2.9.2
-export DENSE_MEM_IMAGE="ghcr.io/markhuangai/dense-mem:${DENSE_MEM_VERSION}"
-curl -fsSLo docker-compose.yml \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/docker-compose.base.yml"
-curl -fsSLo .env.example \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/.env.example"
-cp .env.example .env
+git clone https://github.com/markhuangai/dense-mem.git dense-mem-source
+cd dense-mem-source
+git checkout --detach 82d5f65c3799c8967b75e0abf2d5b83ad854a44b
+export DENSE_MEM_IMAGE="dense-mem:$(git rev-parse --short HEAD)"
+docker build --target production -t "$DENSE_MEM_IMAGE" .
+umask 077
+mkdir -m 700 ../dense-mem-local || exit 1
+cp examples/docker-compose.config-v2.yml ../dense-mem-local/compose.yaml
+cd ../dense-mem-local
+openssl rand -hex 32 > postgres.password
+${EDITOR:-vi} config.yaml
 ```
 
-Retain the image pin for later starts. The [deployment examples guide](https://github.com/markhuangai/dense-mem/blob/main/examples/README.md) identifies the Compose variants and overlays. When testing source before its release, build the matching repository image rather than assuming a published tag contains it.
+Keep the same image tag and private password file for subsequent starts. Compose provisions the database and mounts the configuration read-only. Only generate the database password once.
 
 ## 2. Configure And Start
 
-Set the private `.env` values for `POSTGRES_PASSWORD`, `CONTROL_PORTAL_TOKEN`, `AI_API_KEY`, and `AI_VERIFIER_MODEL`. The example supplies embedding endpoint/model/dimensions; change applicable values together for another provider. [Configuration]({{ '/Configuration/' | relative_url }}) owns defaults and bounds.
+Save this as your private `config.yaml`. Replace both empty strings with a strong random control token and your provider key. Check that the endpoint, models and embedding dimensions match your provider. The bundled database connection comes from Compose.
 
-For both model roles on a host-run Ollama instance, use [Local Ollama For A First Memory]({{ '/Configuration/#local-ollama-for-a-first-memory' | relative_url }}) before starting.
+```yaml
+version: 2
+logging:
+  level: info
+control:
+  portal_token: ""
+ai:
+  embedding:
+    api_key: ""
+    api_url: https://api.openai.com/v1
+    model: text-embedding-3-large
+    dimensions: 3072
+  verifier:
+    model: gpt-4.1-mini
+    max_concurrency: 3
+```
+
+For both model roles on a host-run Ollama instance, replace the entire `ai` section using [Local Ollama For A First Memory]({{ '/Configuration/#local-ollama-for-a-first-memory' | relative_url }}) before starting.
+
+On Linux with ordinary Docker UID mapping, install the ACL tools and grant the service user read access as shown below. For another platform or user namespace, use the equivalent host permissions in place of the UID and ACL commands. Stop if the read check fails.
 
 ```bash
-docker compose up -d
-docker compose ps
+chmod 600 config.yaml postgres.password
+export POSTGRES_PASSWORD="$(cat postgres.password)"
+docker compose config --quiet
+uid=$(docker compose run --rm --no-deps --entrypoint id server -u)
+setfacl -m "u:$uid:r" config.yaml
+docker compose run --rm --no-deps --entrypoint sh server -ec 'test -r /etc/dense-mem/config.yaml'
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/ready
 ```
@@ -60,7 +86,7 @@ Startup applies pending migrations and verifies required dependencies before rea
 
 Open `http://127.0.0.1:8090/` privately with the control token. Create a team and credential, saving the one-time raw key. For a shared smoke test, grant read/write.
 
-For the pinned v2.9.2 release, a local client can connect to `http://127.0.0.1:8080/mcp` with the team key. For built-in browser sign-in on that release, configure **Settings → SSO runtime → MCP public base URL**. Images with the shared setting use **Public base URL** and show `<base>/mcp` in the user portal’s **Connect** dialog. Configure the host using [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), or use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for Python/ADK/LangChain.
+Connect a local client to `http://127.0.0.1:8080/mcp` with the team key. For browser sign-in, configure **Settings → SSO runtime → Public base URL** and copy the MCP address from **Connect** in the user portal. Configure the host using [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), or use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for Python/ADK/LangChain.
 
 ## 4. Discover And Test Memory
 
