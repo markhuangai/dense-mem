@@ -42,7 +42,7 @@ Provider setup is version-sensitive: match the deployed release and the provider
 
 ### Knowledge portal behind a path prefix
 
-This opt-in setup requires an application image containing [YAML configuration and the shared mount](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the portal stays at the origin’s `/ui/`; a prefixed MCP issuer still requires the proxy to serve or rewrite those root assets.
+This opt-in setup requires an application image containing [YAML configuration and the shared mount](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the portal stays at the origin’s `/ui/`; a prefixed MCP issuer still requires the proxy to serve or rewrite those root assets.
 
 For a public base of `https://memory.example.com/lab`:
 

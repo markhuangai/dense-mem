@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["Choose 4 to 10 answer workers. Ten workers allow up to two dataset jobs at a time."]
 ---
 
-Dispatch Run evaluation from main, or use Production image E2E on your validated PR head. Verify the pinned source and image in each result.
+On explicit request, dispatch **Run evaluation** from `main` or your PR branch with its published preview. Verify the pinned source and image in each result.

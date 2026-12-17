@@ -165,7 +165,7 @@ Required foreground embeddings finish before Remember success. Later source or c
 | Missing topic follow-up | Organization enablement, current memberships, dependencies, and unseen eligible counts. |
 | Slow provider phase | Model, request/context size, concurrency, and provider diagnostics. |
 | Slow database phase | Scoped full-text/vector plans, active index definition, connection pressure, and slow-query logs. |
-| Quality changed | Compare remote live evaluation results with matched inputs under the [evaluation gate]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
+| Quality changed | Compare remote live evaluation results with matched inputs under the [manual evaluation procedure]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
 Use trace for individual Evidence state. Metrics cannot establish the lifecycle or truth of a source.
 
@@ -399,7 +399,7 @@ Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backup
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
 
-The [YAML Compose template](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/examples/docker-compose.config-v2.yml) sets `stop_grace_period: 60s` on `server`. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
+The [YAML Compose template](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/docker-compose.config-v2.yml) sets `stop_grace_period: 60s` on `server`. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
 
 Check the effective allowance using the deployment's Compose files, deployment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the `server` service. Replace `server` with `demo` for the demo template.
 

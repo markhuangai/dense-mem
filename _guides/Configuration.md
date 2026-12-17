@@ -22,7 +22,7 @@ flowchart LR
 
 ### YAML Startup Configuration
 
-Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
+Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
 
 ```yaml
 version: 2
@@ -52,7 +52,7 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `ai.embedding` | `api_url`, `api_key`, `api_key_file`, `model`, `dimensions`, `omit_dimensions`, `timeout_seconds`, `max_concurrency`, `max_batch_items` |
 | `ai.verifier` | `api_url`, `api_key`, `api_key_file`, `headers_file`, `model`, `disable_temperature`, `timeout_seconds`, `max_concurrency`, `max_input_tokens`, `max_output_tokens`, `max_candidate_context_tokens`, `tokenizer` |
 | `ai.remember` | `model` |
-| `ai.decision` | `provider`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` |
+| `ai.decision` | `provider`, `auth_mode`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` |
 | `session` | `ingest_enabled` |
 | `recall` | `expansion_enabled`, `disable_query_embedding` |
 | `memory` | `auto_write_confidence_threshold` |
@@ -196,7 +196,7 @@ postgres:
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `0700859da378`](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/config/config.go#L872-L885).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `11650f609c49`](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go#L872-L885).
 
 Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
@@ -269,7 +269,7 @@ Keep assessment on a separately configured supported provider: explicitly set bo
 
 For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
 
-This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/config/config.go) at source revision `0700859da378`; it does not establish deployed availability or live Azure validation.
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go) at source revision `11650f609c49`; it does not establish deployed availability or live Azure validation.
 
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
@@ -289,7 +289,7 @@ ai:
 
 Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. Source at application revision `0700859da378`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/embedding/openai_provider.go#L299-L306).
+Check your deployment revision for this option before using it. Source at application revision `11650f609c49`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go#L299-L306).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
@@ -354,7 +354,7 @@ Start the stack using the quickstart, then complete [Create A Credential And Con
 | Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `ai.embedding.dimensions`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
 | Provider connection refused or timeout | Check the container-visible URL includes `/v1`, host alias resolution, Ollama's listening address, and private firewall reachability. A successful request from the host's loopback does not establish container access. Use the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}) to distinguish transport failures from model/schema rejection. |
 
-See [configuration loading](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/internal/provider/structured/openai.go) at application revision `0700859da378`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
+See [configuration loading](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/provider/structured/openai.go) at application revision `11650f609c49`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
 
 ## Search Index Construction
 
@@ -399,13 +399,13 @@ ai:
 
 The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
 
-When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
 ## Typed Decision Providers
 
 Decisions are optional. **Administration → Service settings → Model decisions** applies to every team on the server. The project-memory client cannot select a provider. For a project-only trial, use a separate instance with synthetic Evidence. Save the other five preferences off before configuring the provider and leave **Recall reranking** on. Select **Review changes**, then **Save config**.
 
-Enabled providers require independent credentials. Supply one key privately or mount a file readable by the server. The following example assumes a mounted file.
+API-key mode requires an independent credential. Supply one key privately or mount a file readable by the server. The following example assumes a mounted file.
 
 ```yaml
 ai:
@@ -413,6 +413,7 @@ ai:
     provider: openai
     api_url: https://api.openai.com/v1
     model: gpt-6-luna
+    api_key: ""
     api_key_file: /run/secrets/decision_api_key
     max_input_tokens: 32000
     max_question_input_tokens: 32000
@@ -426,17 +427,19 @@ To switch providers, replace the first three values and supply the corresponding
 | `openai` | `https://api.openai.com/v1` | `gpt-6-luna`. Start at 32,000 tokens for both limits. A model's advertised input capacity does not establish the Decisions endpoint limit. |
 | `typesafe` | `https://api.typesafe.ai/v1` | Pin `jev-1.16.0` or retain `jev-1.14.0`. [Aliases can move](https://docs.typesafe.ai/models). The body limit is 32 MiB. |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-decision-2` or `gemini-decision-1`. The [262,144-token ceiling](https://aistudio.google.com/docs/decisions-api#limits) covers input and all questions together. Keep long context off. |
+| `microsoft` | `https://<resource>.services.ai.azure.com/providers/microsoft/v1` | Use the deployment name for [Microsoft-Decision-1.1](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-microsoft-decision). Set both limits explicitly. Start at 32,000 each. Shared state plus each question must fit within 32,768 tokens. The aggregate request has its own budget. |
 
 Review [Google's data-use terms](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) before enabling a provider for private data. Free-tier content may be used to improve products. Use an approved account and check representative labeled batches before changing models. Gemini Decision 2 uses spread-aware score confidence. Confidence and probability have different meanings, and routing thresholds stay unchanged.
 
 
 | Setting | Default or requirement |
 | --- | --- |
-| `ai.decision.provider` | Defaults to `disabled`. Choose `openai`, `typesafe` or `gemini` to enable. |
+| `ai.decision.provider` | Defaults to `disabled`. Choose `openai`, `typesafe`, `gemini` or `microsoft` to enable. |
+| `ai.decision.auth_mode` | Omitted or empty selects `api_key`. Only direct Microsoft Foundry supports `managed_identity`. |
 | `ai.decision.api_url`, `ai.decision.model` | Required when enabled. |
-| `ai.decision.api_key` or `ai.decision.api_key_file` | Independent direct credential or [mounted file](#mounted-provider-credentials), required when enabled. The file is not opened when disabled. |
+| `ai.decision.api_key` or `ai.decision.api_key_file` | Independent direct credential or [mounted file](#mounted-provider-credentials), required in API-key mode. The file is not opened when disabled. |
 | `ai.decision.max_input_tokens` | Explicit positive per-request limit when enabled. |
-| `ai.decision.max_question_input_tokens` | Positive and at most the request limit. Required for TypeSafe. If omitted for OpenAI or Gemini, it follows the effective request limit. |
+| `ai.decision.max_question_input_tokens` | Positive and at most the request limit. Required for TypeSafe and Microsoft. If omitted for OpenAI or Gemini, it follows the effective request limit. |
 | `ai.decision.timeout_seconds` | `10`; maximum 86400. |
 | `ai.decision.max_concurrency` | `4`; maximum 128. |
 | `ai.decision.long_context_enabled` | `false`; TypeSafe only. |
@@ -456,6 +459,43 @@ Missing preferences default true after successful settings load. Effective enabl
 Set `DECISION_MAX_INPUT_TOKENS` for a request and `DECISION_MAX_QUESTION_INPUT_TOKENS` for its shared state plus one question. Each override must be a positive integer, and the question limit cannot exceed the request limit. Clearing an override restores the startup value or its inheritance rule. New operations use the saved settings within five seconds.
 
 Recall sends the query, relevant filters, time or bridge context and up to 50 authorized candidates per space for scoring. Remember sends submitted content and authorized candidates for the enabled checks. Batches keep related questions together, with at most 400 questions and 64 MiB per request, subject to lower provider limits. Local token counts are estimates. Oversized groups fail without truncating Evidence.
+
+### Microsoft Foundry Decisions
+
+Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
+
+```yaml
+ai:
+  decision:
+    provider: microsoft
+    api_url: https://<resource>.services.ai.azure.com/providers/microsoft/v1
+    model: <your-deployment-name>
+    auth_mode: api_key
+    api_key: ""
+    api_key_file: /run/secrets/foundry-key
+    max_input_tokens: 32000
+    max_question_input_tokens: 32000
+    long_context_enabled: false
+```
+
+Mount the key file read-only using [mounted provider credentials](#mounted-provider-credentials). Send text and JSON only. The deployment alias may differ from the required returned model ID `microsoft-decision-1.1`. A mismatched model or invalid distribution fails validation.
+
+For Azure-hosted servers enable the host’s system-assigned identity, grant [Cognitive Services User or equivalent inference access](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/configure-entra-id) on the resource and allow access to the host identity service. Keep the direct HTTPS base above on port 443, set `ai.decision.auth_mode` to `managed_identity` and set both `api_key` and `api_key_file` to `""`. The SDK obtains and refreshes tokens automatically. An authentication phase failure happens before inference. For an HTTP 401 or 403 check permissions on the target resource.
+
+### Decision gateways
+
+In API-key mode set `ai.decision.api_url` to the approved gateway base including its path prefix. Exclude the final route, embedded credentials, queries and fragments. Use HTTPS, which Microsoft requires. Supply the gateway key through `ai.decision.api_key` or its mounted file. The gateway receives that key and all submitted data. It must support the selected Decisions protocol and handle upstream credentials. A chat-only proxy cannot serve these requests.
+
+| Provider | Example base | Appended route | Gateway key header |
+| --- | --- | --- | --- |
+| `openai` | `https://gateway.example.com/openai/v1` | `/decisions` | `Authorization: Bearer` |
+| `typesafe` | `https://gateway.example.com/jev/v1` | `/systemone` | `Authorization: Bearer` |
+| `gemini` | `https://gateway.example.com/google/v1beta` | `/decisions` | `x-goog-api-key` |
+| `microsoft` | `https://gateway.example.com/foundry/v1` | `/systemone` | `api-key` |
+
+Redirects and alternate credential fallback are disabled. Check the logged endpoint and appended path on 404. For 401 or 403 verify the native header and gateway key. Status alone cannot identify which hop rejected the request. Microsoft 422 indicates a rejected request, so check deployment and questions. For 429 check quota and retry timing.
+
+For a [network forward proxy](#model-provider-outbound-proxy), keep the intended API base and set `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` on the server process as appropriate. The Decision key authenticates the API endpoint only.
 
 ### Verify Decision processing
 

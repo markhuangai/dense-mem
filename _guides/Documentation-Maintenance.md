@@ -80,7 +80,7 @@ If the sync fails, inspect the run and source commit. Make the fix through a doc
 | Startup, incidents, maintenance, backup and recovery procedures | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}). |
 | Metrics, operational diagnostics, cost and export interpretation | [Telemetry]({{ '/Telemetry/' | relative_url }}). |
 | Source-change workflow, test layers and release checks | [Development And Testing]({{ '/Development-And-Testing/' | relative_url }}). |
-| Evaluation protocol, identity, quality gates and artifacts | [Evaluation]({{ '/Evaluation/' | relative_url }}). |
+| Evaluation protocol, identity, manual runs and artifacts | [Evaluation]({{ '/Evaluation/' | relative_url }}). |
 
 ## Single-Source Rules
 
