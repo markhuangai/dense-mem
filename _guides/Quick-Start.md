@@ -9,6 +9,8 @@ workflows: ["start"]
 
 Set up a fresh local server, connect a client, and verify one Evidence workflow. Choose a published image whose discovered contract matches this guide. An older deployed image can differ from current source.
 
+For an image with YAML support, you can [move settings from the environment to a private YAML file]({{ '/Configuration/' | relative_url }}#yaml-startup-configuration) one group at a time. The steps below keep the release environment template.
+
 ## Local Shape
 
 ```mermaid

@@ -7,14 +7,18 @@ workflows: ["deploy","storage"]
 
 # Configuration
 
-Startup environment variables configure connections, providers, listeners, and hard bounds. PostgreSQL-backed runtime settings configure supported operator policy. This page owns setting names and defaults; procedures belong to [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).
+Startup environment variables and optional YAML configure connections, providers, listeners, and hard bounds. PostgreSQL-backed runtime settings configure supported operator policy. This page owns setting names and defaults; procedures belong to [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).
 
 ## Sources And Precedence
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart LR
-  Environment["Deployment environment"] --> Startup["Validated startup configuration<br/>Restart to change"]
+  Environment[Process environment v1] -->|fallback| Resolve[Resolve each setting]
+  Environment -->|DENSE_MEM_CONFIG_FILE| YAML[Read one YAML v2 file]
+  YAML -->|present fields win| Resolve
+  YAML -->|invalid| Stop[Stop startup]
+  Resolve --> Startup["Validated startup configuration<br/>Restart to change"]
   Database[("PostgreSQL app_config")] --> Runtime["Validated runtime snapshot"]
   Control["Private control settings"] --> Database
   Startup --> Effective["Effective operation configuration"]
@@ -22,6 +26,60 @@ flowchart LR
 ```
 
 Compose forwards a selected set of environment variables. Use a deployment override for additional startup variables. Runtime keys are not automatically environment overrides. Examples can explicitly choose values different from application defaults.
+
+### YAML Startup Configuration
+
+Use a compatible image before enabling YAML. The [source example](https://github.com/markhuangai/dense-mem/blob/864b24e64dbecc4291ce28f882098c58598f6600/examples/config.example.yaml) and [Compose migration instructions](https://github.com/markhuangai/dense-mem/blob/864b24e64dbecc4291ce28f882098c58598f6600/examples/README.md#yaml-startup-configuration) describe source support. Older images can ignore the selector. Environment v1 remains supported.
+
+Set `DENSE_MEM_CONFIG_FILE=/etc/dense-mem/config.yaml` in the server process and mount a private file there read-only. An unset or empty selector keeps environment-only startup. Compose reads `.env` for interpolation and chooses what to forward. Dense-Mem reads the process environment. It never searches for files automatically.
+
+```yaml
+version: 2
+ai:
+  verifier:
+    max_concurrency: 3
+```
+
+With the remaining required settings supplied, this changes `AI_VERIFIER_MAX_CONCURRENCY=5` to **3**. Remove the YAML leaf to restore **5**. An omitted leaf inherits the process value, then the existing default. Explicit `false`, zero and `""` win. Empty strings follow each setting's usual rules for defaults, inheritance and required values. Invalid input stops startup without retrying the environment.
+
+Use one regular file up to 64 KiB, including any comments. Relative paths resolve from the process working directory. Use exact nested keys and an integer version of 2. Quote strings resembling numbers, dates or booleans. Use decimal integers for counts and the PostgreSQL port, a finite decimal for the confidence threshold, and `true` or `false` for switches. Unknown or duplicate keys, dotted key names, lists, nulls, anchors, aliases, merge keys and explicit tags fail validation. There is no variable substitution or hot reload.
+
+#### YAML field reference
+
+Read dots as nesting. For a prefix ending in an underscore, append the uppercase leaf name. Other rows pair names in order. Existing defaults and bounds below apply to both sources.
+
+| Group | Leaves | Environment names or prefix |
+| --- | --- | --- |
+| `logging` | `level` | `LOG_LEVEL` |
+| `app` | `timezone`, `user_portal_base_path` | `APP_TIMEZONE`, `USER_PORTAL_BASE_PATH` |
+| `control` | `http_addr`, `portal_token` | `CONTROL_` |
+| `postgres` | `dsn`, `dsn_file`, `host`, `port`, `user`, `password`, `db`, `sslmode`, `max_open_conns`, `max_idle_conns`, `advisory_lock_concurrency`, `conn_max_lifetime_seconds`, `migration_timeout_seconds`, `slow_query_threshold_ms` | `POSTGRES_` |
+| `redis` | `addr`, `password`, `db`, `tls_enabled` | `REDIS_` |
+| `coordination` | `distributed_required` | `DISTRIBUTED_COORDINATION_REQUIRED` |
+| `http` | `max_body_bytes`, `auth_verify_max_concurrency`, `rate_limit_per_minute` | `HTTP_MAX_BODY_BYTES`, `AUTH_VERIFY_MAX_CONCURRENCY`, `RATE_LIMIT_PER_MINUTE` |
+| `sse` | `heartbeat_seconds`, `max_duration_seconds`, `max_concurrent_streams` | `SSE_` |
+| `ai.embedding` | `api_url`, `api_key`, `api_key_file` | `AI_API_URL`, `AI_API_KEY`, `AI_API_KEY_FILE` |
+| `ai.embedding` | `model`, `dimensions`, `omit_dimensions`, `timeout_seconds`, `max_concurrency`, `max_batch_items` | `AI_API_EMBEDDING_` |
+| `ai.verifier` | `api_url`, `api_key`, `api_key_file`, `headers_file`, `model`, `disable_temperature`, `timeout_seconds`, `max_concurrency`, `max_input_tokens`, `max_output_tokens`, `max_candidate_context_tokens`, `tokenizer` | `AI_VERIFIER_` |
+| `ai.remember` | `model` | `AI_REMEMBER_MODEL` |
+| `ai.decision` | `provider`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` | `AI_DECISION_` |
+| `session` | `ingest_enabled` | `SESSION_INGEST_ENABLED` |
+| `recall` | `expansion_enabled`, `disable_query_embedding` | `RECALL_` |
+| `memory` | `auto_write_confidence_threshold` | `MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD` |
+| `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` | `TELEMETRY_` |
+| `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` | `OTLP_` |
+| `exports` | `audit_enabled`, `diagnostic_bundle_enabled` | `AUDIT_EXPORT_ENABLED`, `DIAGNOSTIC_BUNDLE_ENABLED` |
+
+Keep image pins, published ports, `HTTP_ADDR`, proxy variables, database provisioning and tuning, demo URLs, SSO lookups and evaluation controls outside YAML. PostgreSQL still owns runtime policy including the public URL, general timezone and Decision overrides.
+
+#### Secrets and migration
+
+Literal API keys, passwords and the control portal token are supported in private YAML. Restrict writes to trusted operators and grant the non-root service user read access. Keep secrets outside version control and the Docker build context. Never print a private file or rendered manifest. With YAML enabled each resolved credential, including the encoded DSN, must fit within 8192 bytes. Header settings still reference files.
+
+1. Back up the complete deployment inputs privately. Keep the existing project, volumes and required Compose interpolations. Add the read-only mount and selector with just `version: 2` in the file.
+2. Move one group at a time. Verify the database first. An inherited DSN still wins over YAML components. Clear it to switch modes. A direct credential conflicts with its file even across sources. Remove one or explicitly clear it. Check endpoint and key together to avoid sending an inherited key to another host. Preserve embedding identity and dimensions.
+3. Render with `docker compose config --quiet` using the same files and flags as deployment. Recreate only the server after each edit or rotation. Check `/ready` and the effective models in the control portal. At INFO, `config.resolved` lists source keys, overrides, empty values, database mode and verifier concurrency. For failure read `config.rejected` on stderr for a field or location and repair. These events precede the database log sink.
+4. Before dropping a template account for every forwarded setting. Removing a YAML leaf may reactivate an old credential. To roll back restore the previous manifest and environment on the same compatible image, remove the selector and mount, recreate only the server and verify readiness. Leave the database and volume intact.
 
 ### Model Provider Outbound Proxy
 
@@ -149,7 +207,7 @@ Preloading `pg_stat_statements` does not create the extension; the [Operations R
 
 Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
 
-`POSTGRES_DSN_FILE` loads once at startup. Choose at most one nonempty setting from `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. Setting both fails configuration. When neither is set, Dense-Mem builds the DSN from components as before. Direct DSN behavior stays unchanged. An explicit caller-supplied `LoadWithPostgresDSN` override takes precedence over both environment settings.
+`POSTGRES_DSN_FILE` loads once at startup. Choose at most one nonempty setting from `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. Setting both fails configuration. When neither is set, Dense-Mem builds the DSN from components as before. Direct DSN behavior stays unchanged. An explicit caller-supplied `LoadWithPostgresDSN` override takes precedence over both settings from either source.
 
 The file must contain one nonempty pgx connection-string line, at most 8,192 bytes plus an optional trailing LF or CRLF. Dense-Mem removes that one line terminator and preserves other bytes, including significant spaces in keyword values. NUL and embedded line breaks are invalid. An unreadable, empty, oversized, or invalid selected file stops startup without falling back to components. File errors name `POSTGRES_DSN_FILE` with a bounded reason.
 
