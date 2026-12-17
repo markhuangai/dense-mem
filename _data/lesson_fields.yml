@@ -498,9 +498,9 @@ demo-expiry:
   use: "The demo writes the workspace’s expiry. The cleaner selects expired demo teams and applies the team deletion service to those teams."
   value: "2026-11-24T15:00:00Z"
 control-address:
-  path: "CONTROL_HTTP_ADDR"
+  path: "control.http_addr"
   type: "listener address"
-  from: "Deployment environment"
+  from: "Private config.yaml"
   to: "Separate Control Portal listener"
   use: "The server binds control traffic on this listener. In the documented deployment it is reachable only through the private administrative network or ingress."
   value: ":8090"

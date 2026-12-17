@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["The local path requires PostgreSQL credentials, an embedding and assessment configuration, and the control portal token. The hosted demo uses disposable memory and limits intended for a shared evaluation workspace."]
 ---
 
-Choose the local base Compose deployment or a disposable hosted demo. Pin the image and matching Compose examples before starting the local stack.
+Choose the local YAML quickstart or a disposable hosted demo. For a local stack, use a matching application image and Compose manifest, then edit the private `config.yaml` before starting.

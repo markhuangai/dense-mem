@@ -42,21 +42,19 @@ Provider setup is version-sensitive: match the deployed release and the provider
 
 ### Knowledge portal behind a path prefix
 
-This opt-in setup requires an application image containing [the shared-mount implementation](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the portal stays at the origin’s `/ui/`; a prefixed MCP issuer still requires the proxy to serve or rewrite those root assets.
+This opt-in setup requires an application image containing [YAML configuration and the shared mount](https://github.com/markhuangai/dense-mem/blob/0700859da378961a24c1f03200e090eb2f8d7f44/examples/README.md#knowledge-portal-behind-a-path-prefix). Check the deployed revision before using it; publication of this guide does not upgrade a deployment. With no startup mount configured (empty or `/`), the portal stays at the origin’s `/ui/`; a prefixed MCP issuer still requires the proxy to serve or rewrite those root assets.
 
 For a public base of `https://memory.example.com/lab`:
 
-1. Supply the startup environment variable to the application container and recreate the server. If your Compose manifest does not forward it, add this deployment override:
+1. Set the mount in `config.yaml` and recreate the server.
 
    ```yaml
-   services:
-     server:
-       environment:
-         USER_PORTAL_BASE_PATH: /lab
+   app:
+     user_portal_base_path: /lab
    ```
 
    The path is at most 1024 characters, absolute, and contains only nonempty segments of letters, digits, `.`, `_`, `~`, or `-`; whole `.` and `..` segments and trailing slashes are rejected. Forwarded headers cannot select the mount.
-2. In the private Control portal, open **Settings → SSO runtime → Public base URL** and set `PUBLIC_BASE_URL` to `https://memory.example.com/lab`. This one runtime key supplies both the employee callback and MCP public base; it is not a startup environment override. For an older installation with separate SSO and MCP bases, follow the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}) first.
+2. In the private Control portal, open **Settings → SSO runtime → Public base URL** and set `PUBLIC_BASE_URL` to `https://memory.example.com/lab`. This one runtime key supplies both the employee callback and MCP public base; edit it in Control. For an older installation with separate SSO and MCP bases, follow the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}) first.
 3. Configure the public proxy using the routes below. Strip only `/lab` from ordinary application requests, preserving their query strings. Forward standards-defined metadata paths unchanged, including the issuer suffix after `/.well-known/`.
 4. Register `https://memory.example.com/lab/ui/api/sso/callback` as the IdP's Web redirect URI. The Control provider form shows the actual callback derived from `PUBLIC_BASE_URL`. Keep Control on its separate private listener or dedicated administrative ingress; `/lab/control/...` on the public listener does not expose it.
 
@@ -79,7 +77,7 @@ flowchart LR
   Operator -->|separate private ingress| Control[Control listener]
 ```
 
-A `PUBLIC_BASE_URL` whose path differs from `USER_PORTAL_BASE_PATH` blocks portal SSO start with `503`. SSO-assisted built-in consent also requires an active built-in issuer at that public base. A mismatch blocks that SSO flow and removes its provider choices from consent; Control reports `portal_base_mismatch`, and protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/internal/service/access/sso_service.go#L1003-L1067).
+A `PUBLIC_BASE_URL` whose path differs from `app.user_portal_base_path` blocks portal SSO start with `503`. SSO-assisted built-in consent also requires an active built-in issuer at that public base. A mismatch blocks that SSO flow and removes its provider choices from consent; Control reports `portal_base_mismatch`, and protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/dfa65ed3c9d688ef2c2cdb80f6884ba37b6137e0/internal/service/access/sso_service.go#L1003-L1067).
 
 | Browser state | Set, refresh, and clear scope at this mount |
 | --- | --- |
@@ -272,7 +270,7 @@ a directory-created team to make it manual before that removal.
 
 ## Control Portal SSO
 
-The control portal keeps the break-glass `CONTROL_PORTAL_TOKEN`, and can also
+The control portal keeps the break-glass `control.portal_token`, and can also
 use an enabled OIDC provider plus explicitly configured control-admin group IDs.
 Set `CONTROL_PUBLIC_BASE_URL` to the dedicated HTTPS administrative ingress and
 register this separate callback with the selected provider:

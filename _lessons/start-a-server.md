@@ -1,5 +1,5 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
+source_revision: 0700859da378961a24c1f03200e090eb2f8d7f44
 slug: "start-a-server"
 area: "operations"
 order: 1
@@ -11,12 +11,12 @@ frames:
   - id: configure
     title: "Connect the dependencies"
     behavior: "An operator sets up a new Dense-Mem server for the band."
-    mechanics: "Startup loads environment settings, connects to writable PostgreSQL, runs compatible migrations, and prepares providers and search."
+    mechanics: "Startup validates config.yaml, connects to writable PostgreSQL, runs compatible migrations, and prepares providers and search."
     story:
       - ["server", "Band server", "Starting", ""]
       - ["db", "Memory database", "Preparing durable storage", "gate"]
     flow:
-      - ["server", "Configuration", "Select production settings", ""]
+      - ["server", "Configuration", "Load config.yaml", ""]
       - ["db", "PostgreSQL", "Writable primary and active schema", "gate"]
       - ["worker", "Application", "Compose listeners and workers", ""]
     fields: ["control-address", "mcp-base"]
@@ -44,5 +44,5 @@ frames:
       - ["server", "Readiness response", "Ready", "result"]
       - ["public", "Deployment", "Enable normal routing", ""]
     fields: ["ready-status"]
-sources: [["Readiness response", "internal/http/router_public.go#L58"], ["Listener settings", "internal/config/config.go#L575"]]
+sources: [["Readiness response", "internal/http/router_public.go#L60"], ["Read YAML", "internal/config/sources.go#L56"], ["Listener settings", "internal/config/config.go#L618"]]
 ---
