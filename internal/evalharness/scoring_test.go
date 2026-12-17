@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -199,6 +200,39 @@ func TestAxisPerformanceUsesCapturedHostTimeAndObservedLatency(t *testing.T) {
 	for _, axis := range untimed.Matrix {
 		require.Nil(t, axis.ThroughputPerSecond)
 	}
+}
+
+func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
+	q, observation, items, mapping, canonical := scoringFixture()
+	repeated := q
+	q.ID, repeated.ID = "musique:0", "musique:1"
+	var recalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "recall_memory", r.Header.Get("Mcp-Name"))
+		recalls.Add(1)
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}}))
+	}))
+	defer server.Close()
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "synthetic", Capture: newRunnerCaptureFixture(io.Discard, "repeated")}
+	transport := scriptedAnswer(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		require.Equal(t, answerInstruction(Manifest{}), request.Messages[0].Content)
+		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers"}
+	scores, err := runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, recalls.Load())
+	var rows []string
+	for _, score := range scores {
+		require.True(t, score.Completed)
+		rows = append(rows, score.QuestionID+"/"+score.Policy)
+	}
+	require.ElementsMatch(t, []string{"musique:0/single", "musique:0/multi_turn", "musique:1/single", "musique:1/multi_turn"}, rows)
 }
 
 func TestAnswerNormalizationRules(t *testing.T) {

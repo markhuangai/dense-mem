@@ -7,10 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
+import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, manualEvaluationRequest, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup } from "./workflow.mjs";
+import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -19,7 +20,6 @@ const repository = "markhuangai/dense-mem";
 const taggedImage = `ghcr.io/${repository}:candidate`;
 const pinnedImage = `ghcr.io/${repository}@sha256:${"a".repeat(64)}`;
 const revision = "b".repeat(40);
-const manualRequest = { image: taggedImage, repository, ref: "refs/heads/main", runAttempt: 1, actorPermission: "admin", triggeringPermission: "admin" };
 const inspectedImage = { Os: "linux", Architecture: "amd64", RepoDigests: [pinnedImage], Config: { Labels: { "org.opencontainers.image.variant": "production", "org.opencontainers.image.source": `https://github.com/${repository}`, "org.opencontainers.image.revision": revision } } };
 
 test("the local runtime rejects the retired ontology preparation operation", async (t) => {
@@ -54,27 +54,19 @@ test("evaluation requires an image supporting configurable import admission", ()
   assert.doesNotThrow(() => requireEvaluationImportSupport(inspected, { skipAISecurityReview: true }));
 });
 
-test("manual evaluation needs only an image and defaults to the full benchmark", () => {
-  assert.deepEqual(manualEvaluationRequest(manualRequest), { image: taggedImage, mode: "live" });
-  assert.equal(manualEvaluationRequest({ ...manualRequest, mode: "fixtures" }).mode, "fixtures");
+test("manual evaluation resolves release and preview image references", () => {
+  const resolve = image => dispatch.imageReference(image, repository);
   const previewTagged = `ghcr.io/${repository}-preview:test-777`;
   const previewPinned = `ghcr.io/${repository}-preview@sha256:${"a".repeat(64)}`;
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: "test-777" }).image, previewTagged);
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewTagged }).image, previewTagged);
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: previewPinned }).image, previewPinned);
+  assert.equal(resolve("test-777"), previewTagged);
+  for (const image of [taggedImage, previewTagged, previewPinned, pinnedImage]) assert.equal(resolve(image), image);
   for (const tag of ["v2.8.1-rc.6", "v2.8.1"]) {
     const image = `ghcr.io/${repository}:${tag}`;
-    assert.equal(manualEvaluationRequest({ ...manualRequest, image: tag }).image, image);
-    assert.equal(manualEvaluationRequest({ ...manualRequest, image }).image, image);
+    assert.equal(resolve(tag), image);
+    assert.equal(resolve(image), image);
   }
-  assert.equal(manualEvaluationRequest({ ...manualRequest, image: pinnedImage }).image, pinnedImage);
-  for (const change of [
-    { ref: "refs/heads/untrusted" }, { ref: "refs/tags/main" }, { runAttempt: 2 },
-    { actorPermission: "write" }, { triggeringPermission: "maintain" },
-    { image: "ghcr.io/other/project:latest" }, { image: `ghcr.io/${repository}-e2e:run-1-1` },
-    { image: `ghcr.io/${repository}-preview:latest` }, { image: `${taggedImage}\ncommand` },
-    { mode: "none" }, { mode: "unknown" }, { mode: "replay" },
-  ]) assert.throws(() => manualEvaluationRequest({ ...manualRequest, ...change }));
+  for (const image of ["ghcr.io/other/project:latest", `ghcr.io/${repository}-e2e:run-1-1`,
+    `ghcr.io/${repository}-preview:latest`, `${taggedImage}\ncommand`]) assert.throws(() => resolve(image));
 });
 
 test("image resolution freezes a production or preview digest and rejects changed or unrelated metadata", () => {
@@ -147,9 +139,10 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.equal(inputs.mode.default, "live"); assert.deepEqual(inputs.mode.options, ["live", "fixtures"]);
   const authorize = workflowJob(workflow, "authorize");
   const request = authorize.steps.find((step) => step.id === "request");
-  assert.match(request.with.script, /manualEvaluationRequest/);
-  assert.match(request.with.script, /actorPermission: await permission\(context.actor\)/);
-  assert.match(request.with.script, /triggeringPermission: await permission\(process.env.TRIGGERING_ACTOR\)/);
+  assert.match(request.with.script, /authorizeDispatch/);
+  assert.equal(authorize.steps[0].with.ref, "${{ github.workflow_sha }}");
+  assert.equal(workflow.jobs.evaluation.with.pr_number, "${{ needs.authorize.outputs.pr_number }}");
+  assert.equal(workflow.jobs.evaluation.with.benchmark_base, "${{ needs.authorize.outputs.benchmark_base }}");
   assert.match(request.with.script, /core.setOutput\("source_revision", context.sha\)/);
   for (const step of authorize.steps) {
     assert.doesNotMatch(JSON.stringify(step.env || {}), /secrets\./);
@@ -164,40 +157,57 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.equal(evaluation.with.image, "${{ needs.authorize.outputs.image }}");
   assert.equal(evaluation.with.source_revision, "${{ needs.authorize.outputs.source_revision }}");
   assert.equal(evaluation.with.model, "dense-mem-testing"); assert.equal(evaluation.with.context_window_tokens, "500000");
-  const existing = workflowJob(await readWorkflow("production-image-e2e.yml"), "evaluation");
-  assert.deepEqual(evaluation.secrets, existing.secrets);
 });
 
-test("manual authorization executes both modes without PR or historical-run lookups", async (t) => {
+test("both evaluation callers withhold all live settings and credentials from fixtures", async () => {
+  const sources = {
+    "eval-model": "secrets.DENSE_MEM_EVAL_MODEL",
+    "eval-context-window": "secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS",
+    "eval-verifier-url": "(vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL)",
+    "eval-embedding-url": "'https://api.openai.com/v1'",
+    "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
+    "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
+    "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
+    "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
+  };
+  for (const [file, selector] of [["run-evaluation.yml", "mode"], ["production-image-e2e.yml", "evaluation"]]) {
+    const job = workflowJob(await readWorkflow(file), "evaluation");
+    assert.equal(job.with.mode, "${{ inputs." + selector + " }}");
+    const expected = Object.fromEntries(Object.entries(sources).map(([name, source]) =>
+      [name, "${{ inputs." + selector + " == 'live' && " + source + " || '' }}"]));
+    assert.deepEqual(job.secrets, expected);
+  }
+});
+
+async function standaloneRequest() {
   const workflow = await readWorkflow("run-evaluation.yml");
   const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "request").with.script;
-  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", script);
+  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", script);
+  return async (github, context, env) => {
+    const outputs = {};
+    await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, file => {
+      assert.equal(file, "./.github/scripts/evaluation-dispatch.cjs");
+      return dispatch;
+    }, { env });
+    return outputs;
+  };
+}
+
+test("main accepts both modes without PR lookups and checks both dispatch actors", async () => {
+  const run = await standaloneRequest();
+  const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, eventName: "workflow_dispatch",
+    actor: "initiator", ref: "refs/heads/main", runAttempt: 1, sha: revision };
+  const github = { rest: { repos: { getCollaboratorPermissionLevel: async ({ username }) =>
+    ({ data: { permission: username === "writer" ? "write" : "admin" } }) } } };
+  const env = { INPUT_IMAGE: "candidate", INPUT_MODE: "live", TRIGGERING_ACTOR: "trigger" };
   for (const mode of ["live", "fixtures"]) {
-    await t.test(mode, async (t) => {
-      const settings = { GITHUB_WORKSPACE: process.cwd(), INPUT_IMAGE: "candidate", INPUT_MODE: mode, TRIGGERING_ACTOR: "initiator" };
-      const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
-      Object.assign(process.env, settings);
-      t.after(() => {
-        for (const [key, value] of Object.entries(previous)) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
-      });
-      const permissions = []; const outputs = {};
-      const github = { rest: {
-        repos: { getCollaboratorPermissionLevel: async ({ username }) => { permissions.push(username); return { data: { permission: "admin" } }; } },
-      } };
-      const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "initiator", ref: "refs/heads/main", runAttempt: 1, sha: "c".repeat(40) };
-      await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } });
-      assert.deepEqual(permissions, ["initiator", "initiator"]);
-      assert.equal(outputs.source_revision, context.sha);
-      assert.equal(outputs.image, taggedImage);
-      for (const change of [{ ref: "refs/heads/feature" }, { runAttempt: 2 }]) {
-        await assert.rejects(execute(github, { ...context, ...change }, { setOutput: () => assert.fail("Rejected requests must not publish outputs") }), /fresh workflow/);
-      }
-      github.rest.repos.getCollaboratorPermissionLevel = async () => ({ data: { permission: "write" } });
-      await assert.rejects(execute(github, context, { setOutput: () => assert.fail("Unauthorized request published outputs") }), /admins/);
-    });
+    assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
+  }
+  for (const change of [{ ref: "refs/heads/feature" }, { ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
+    await assert.rejects(run(github, { ...context, ...change }, env), /matching test-|Select a branch|fresh workflow|admins/);
+  }
+  for (const change of [{ TRIGGERING_ACTOR: "writer" }, { TRIGGERING_ACTOR: "" }, { INPUT_MODE: "none" }, { INPUT_MODE: "unknown" }, { INPUT_MODE: "replay" }]) {
+    await assert.rejects(run(github, context, { ...env, ...change }), /admins|actor|mode/);
   }
 });
 
@@ -230,35 +240,66 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   const pull = { number: 42, state: "open", draft: false, user: { login: "owner" }, base: { ref: "main", sha: "c".repeat(40) }, head: { ref: "feature", sha: revision, repo: { full_name: repository } } };
   const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "owner", serverUrl: "https://github.com", eventName: "workflow_dispatch", ref: "refs/heads/feature", sha: revision, runAttempt: 1 };
   const statuses = [{ id: 2, context: "PR test image policy", state: "success", description: "Published test-42 (run 100, attempt 1).", target_url: target }, { id: 3, context: "Production image E2E", state: "success", creator: { login: "github-actions[bot]" }, target_url: target }];
-  const latest = { id: 100, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "success" };
-  const published = { ...latest, run_attempt: 1, conclusion: "failure" };
+  const published = { id: 100, head_sha: revision, run_attempt: 1, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", conclusion: "failure" };
   const jobs = [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }];
   const previewPinnedImage = `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`;
   const receipt = { version: 1, pr_number: 42, source_sha: revision, image: previewPinnedImage, run_id: "100", run_attempt: "1", trusted_revision: "c".repeat(40) };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
   const github = { paginate: (method, args) => method(args), rest: {
     repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "admin" } }), listCommitStatusesForRef: async () => statuses }, pulls: { get: async () => ({ data: pull }) }, issues: { listComments: async () => comments },
-    actions: { getWorkflowRun: async () => ({ data: latest }), getWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return { data: published }; }, listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return jobs; } },
+    actions: { getWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return { data: published }; }, listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => { assert.equal(run_id, 100); assert.equal(attempt_number, 1); return jobs; } },
   } };
   let outputs;
   const env = { INPUT_PR_NUMBER: "42", INPUT_EVALUATION: "fixtures", TRIGGERING_ACTOR: "owner" };
   const run = () => {
     outputs = {};
-    return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : imagePolicy, { env });
+    return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : file.endsWith("evaluation-dispatch.cjs") ? dispatch : imagePolicy, { env });
   };
   for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, previewPinnedImage); }
   env.INPUT_EVALUATION = "intake";
   await assert.rejects(run(), /invalid evaluation mode/);
   env.INPUT_EVALUATION = "live";
-  latest.run_attempt = 1; latest.conclusion = "success"; await run();
-  latest.run_attempt = 2;
-  for (const change of [{ conclusion: "failure" }, { conclusion: null }]) {
-    const original = { ...latest }; Object.assign(latest, change);
-    await assert.rejects(run(), /current-head production-image receipt/); Object.assign(latest, original);
+  for (const inputs of [{ end_campaign: "true" }, { evaluation_phase: "previous_prompt" }, { evaluation_phase: "retrieval" }]) {
+    context.payload = { inputs };
+    await assert.rejects(run(), /retired/);
+    assert.deepEqual(outputs, {});
   }
-  for (const change of [{ run_attempt: 0 }, { path: ".github/workflows/other.yml" }, { display_title: "PR test image: PR #43" }]) {
-    const original = { ...latest }; Object.assign(latest, change);
-    await assert.rejects(run(), /workflow receipt is invalid/); Object.assign(latest, original);
+  context.payload = { inputs: { evaluation_phase: "answers", end_campaign: "false" } };
+  await run();
+  assert.equal(outputs.image, previewPinnedImage);
+  delete context.payload;
+  const standalone = await standaloneRequest();
+  const manual = { TRIGGERING_ACTOR: "owner", INPUT_IMAGE: "test-42", INPUT_MODE: "live" };
+  for (const state of ["failure", "pending", "success"]) {
+    statuses[1].state = state;
+    await run();
+    assert.equal(outputs.image, previewPinnedImage);
+    for (const mode of ["live", "fixtures"]) {
+      const result = await standalone(github, context, { ...manual, INPUT_MODE: mode });
+      assert.deepEqual(result, { image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha });
+    }
+  }
+  statuses.pop();
+  assert.equal((await standalone(github, context, { ...manual, INPUT_IMAGE: previewPinnedImage })).image, previewPinnedImage);
+  for (const image of ["test-43", "candidate", previewPinnedImage.replace(/a{64}$/, "b".repeat(64))]) {
+    await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: image }), /own open|matching test-|digest/);
+  }
+  for (const change of [{ sha: "d".repeat(40) }, { ref: "refs/heads/other" }, { actor: "another" }]) {
+    await assert.rejects(standalone(github, { ...context, ...change }, manual), /own open/);
+  }
+  for (const change of [{ state: "closed" }, { draft: true }, { head: { ...pull.head, repo: { full_name: "other/fork" } } }]) {
+    const original = { ...pull }; Object.assign(pull, change);
+    await assert.rejects(run(), /own open/); Object.assign(pull, original);
+  }
+  const base = pull.base.sha;
+  pull.base.sha = "d".repeat(40);
+  await assert.rejects(run(), /trusted base/);
+  pull.base.sha = base;
+  statuses[0].state = "pending";
+  await assert.rejects(run(), /policy status is pending/); statuses[0].state = "success";
+  for (const change of [{ head_sha: "d".repeat(40) }, { path: ".github/workflows/other.yml" }, { display_title: "PR test image: PR #43" }]) {
+    const original = { ...published }; Object.assign(published, change);
+    await assert.rejects(run(), /workflow receipt is invalid/); Object.assign(published, original);
   }
   published.run_attempt = 2;
   await assert.rejects(run(), /workflow receipt is invalid/); published.run_attempt = 1;
@@ -266,7 +307,7 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   await assert.rejects(run(), /publish job did not pass/); jobs[0].conclusion = "success";
   comments[0].body = imagePolicy.formatPreviewReceipt({ ...receipt, run_attempt: "2" }, target);
   await assert.rejects(run(), /preview receipt is missing/); comments[0].body = imagePolicy.formatPreviewReceipt(receipt, target);
-  env.INPUT_EVALUATION = "none"; latest.conclusion = "failure";
+  env.INPUT_EVALUATION = "none";
   await run(); assert.equal(outputs.image, previewPinnedImage);
 });
 
@@ -361,7 +402,7 @@ test("registry additions and removals change the matrix and all public denominat
   assert.throws(() => registryMatrix({ ...registry, datasets: [...registry.datasets, registry.datasets[0]] }), /duplicate/);
   const empty = aggregate(registry, [], {});
   assert.equal(empty.expected_answers, 10000);
-  assert.equal(empty.completed_answers, 0);
+  assert.equal(empty.completed_answers, null);
   assert.equal(empty.complete, false);
   assert.equal(empty.datasets.length, 5);
 });
@@ -387,10 +428,27 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(Object.hasOwn(datasets.env, "EVAL_CONDITION"), false);
   const workerInput = workflow.on.workflow_call.inputs.answer_workers;
   assert.deepEqual(workerInput, { type: "string", default: "4" });
+  assert.equal(workflow.env.EVAL_PHASE, "answers");
+  assert.equal(runStep(datasets, "workflow.mjs run").if, undefined);
+  const results = workflowJob(workflow, "aggregate");
+  const download = results.steps.find(step => step.id === "download");
+  assert.equal(download.with.pattern, "evaluation-*-off");
+  assert.equal(download.with["run-id"], undefined);
+  const aggregateStep = runStep(results, "workflow.mjs aggregate");
+  assert.equal(aggregateStep.env.EVAL_DOWNLOAD_OUTCOME, "${{ steps.download.outcome }}");
+  assert.equal(aggregateStep.env.EVAL_DATASET_RESULT, "${{ needs.datasets.result }}");
   for (const entrypoint of ["run-evaluation.yml", "production-image-e2e.yml"]) {
     const caller = await readWorkflow(entrypoint);
     const inputs = caller.on.workflow_dispatch.inputs;
-    const call = workflowJob(caller, "evaluation").with;
+    const evaluation = workflowJob(caller, "evaluation");
+    const call = evaluation.with;
+    assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
+    assert.equal(call.mode, entrypoint === "run-evaluation.yml" ? "${{ inputs.mode }}" : "${{ inputs.evaluation }}");
+    assert.equal(call.image, "${{ needs.authorize.outputs.image }}");
+    assert.equal(call.source_revision, "${{ needs.authorize.outputs.source_revision }}");
+    for (const key of ["end_campaign", "evaluation_phase", "campaign_stage", "campaign_pins"]) {
+      for (const fields of [inputs, call, workflow.on.workflow_call.inputs]) assert.equal(Object.hasOwn(fields, key), false);
+    }
     assert.equal(Object.hasOwn(inputs, "import_workers"), false);
     assert.equal(Object.hasOwn(call, "import_workers"), false);
     assert.equal(Object.hasOwn(inputs, "ontology_seed_version"), false);
@@ -421,24 +479,33 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(runStep(datasets, "node --test tests/eval/scripts/workflow_docker.test.mjs").if, "inputs.mode == 'fixtures'");
   assert.match(workflowJob(workflow, "aggregate").if, /always/);
   const caller = await readWorkflow("production-image-e2e.yml");
+  assert.equal(caller.on.workflow_dispatch.inputs.evaluation.default, "none");
   assert.deepEqual(caller.on.workflow_dispatch.inputs.evaluation.options, ["none", "fixtures", "live"]);
   assert.doesNotMatch((await readWorkflow("run-evaluation.yml")).on.workflow_dispatch.inputs.mode.options.join(" "), /intake/);
-  const secrets = workflowJob(caller, "evaluation").secrets;
   const inputs = workflowJob(caller, "evaluation").with;
   assert.equal(inputs.model, "dense-mem-testing");
   assert.equal(inputs.context_window_tokens, "500000");
   assert.match(datasets.env.DENSE_MEM_EVAL_MODEL, /inputs\.model \|\| vars\.DENSE_MEM_EVAL_MODEL \|\| secrets\.eval-model/);
   assert.match(datasets.env.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS, /inputs\.context_window_tokens \|\| vars\.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS \|\| secrets\.eval-context-window/);
-  assert.match(secrets["eval-verifier-url"], /'' \|\| vars\.[A-Z_]+ \|\| secrets\.[A-Z_]+/);
-  assert.equal(secrets["eval-embedding-url"], "${{ 'https://api.openai.com/v1' || vars.DENSE_MEM_EVAL_EMBED_URL || secrets.DENSE_MEM_EVAL_EMBED_URL }}");
-  assert.equal(secrets["eval-api-key"], "${{ secrets.DENSE_MEM_EVAL_API_KEY }}");
-  assert.equal(secrets["eval-embedding-api-key"], "${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}");
   const resolve = workflowJob(caller, "authorize").steps.find((step) => step.id === "resolve").with.script;
-  assert.match(resolve, /triggeringPermission.permission !== "admin"/); assert.match(resolve, /current-head production-image receipt/);
+  assert.match(resolve, /authorizeDispatch/);
   const ci = await readWorkflow("ci-shared.yml"); runStep(workflowJob(ci, "quality"), "bash scripts/test-evaluation.sh");
 });
 
 const hostedTest = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1" };
+const successfulJobs = { EVAL_DOWNLOAD_OUTCOME: "success", EVAL_DATASET_RESULT: "success" };
+
+test("retired evaluation requests cannot start work from either live entry point", async () => {
+  for (const pr of ["", "42"]) {
+    const job = { ...hostedTest, EVAL_MODE: "live", EVAL_PR_NUMBER: pr };
+    for (const change of [{ EVAL_PHASE: "previous_prompt" }, { EVAL_PHASE: "retrieval" }, { EVAL_CAMPAIGN_STAGE: "answers" },
+      { EVAL_RETRIEVAL_PASS: "b-live-1" }, { EVAL_CAMPAIGN_PINS: "{}" }]) {
+      for (const operation of ["matrix", "pin-seeds", "run"]) {
+        await assert.rejects(main(operation, { ...job, ...change }), /only supports current answers/);
+      }
+    }
+  }
+});
 
 test("the matrix supports selected public datasets and requires at least one", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "evaluation-matrix-test-"));
@@ -492,12 +559,18 @@ const campaign = { runID: "42", source: revision, image: pinnedImage,
   registryHash: sha256(fs.readFileSync(new URL("../datasets.json", import.meta.url))), answerWorkers: 10 };
 const seedPin = `ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:${"d".repeat(64)}`;
 
-function frozenReport({ id, questions, corpus }) {
+function frozenReport({ id, adapter, questions, corpus }) {
   return {
     identity: { dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
       image: campaign.image, registry_sha256: campaign.registryHash, answer_workers: 10, seed_image: seedPin,
       canonical_sha256: "c".repeat(64), model: "fixture", embedding_model: "text-embedding-3-small",
-      embedding_dimensions: 1536, context_window_tokens: 500000, scoring_policy: "fixture" },
+      embedding_dimensions: 1536, context_window_tokens: 500000, scoring_policy: "public-rag-em-f1-canonical-sources-v2",
+      evaluation_phase: "answers", prompt_sha256: "e".repeat(64) },
+    scores: ["single", "multi_turn"].flatMap(policy => Array.from({ length: questions.rows }, (_, i) => ({
+      question_id: `${adapter}:${i}`, condition: "off", policy, completed: true, degraded: false,
+      initial_sha256: "a".repeat(64), exact_match: Number(i % 10 < 3),
+      recall_at_1: 0.5, recall_at_5: 0.6, recall_at_10: 0.7,
+    }))),
     corpus_rows: corpus.rows, restored_rows: corpus.rows, expected_answers: questions.rows * 2, completed_answers: questions.rows * 2,
     complete: true, capture_complete: true, owned_cleanup: true, model_verified_before_cutoff: true,
     timings_ms: { ontology_off_scoring: 7000, capture_sink_ms: 80, runtime_log_capture: 2700 },
@@ -519,7 +592,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(fixture));
   const cleanupReceipt = path.join(artifact, "cleanup.json");
   fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: fixture.identity.run_id, complete: true }));
-  const env = { ...hostedTest, EVAL_MODE: "live", EVAL_DATASET_SELECTION: '{"hotpotqa":true}', RUNNER_TEMP: directory,
+  const env = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_DATASET_SELECTION: '{"hotpotqa":true}', RUNNER_TEMP: directory,
     EVAL_SOURCE_REVISION: campaign.source, EVAL_IMAGE: campaign.image, EVAL_ANSWER_WORKERS: "10",
     EVAL_PINNED_SEEDS: JSON.stringify({ hotpotqa: { image: seedPin } }), GITHUB_STEP_SUMMARY: path.join(directory, "summary") };
   const resultPath = path.join(directory, "evaluation-reports", "aggregate", "comparison.json");
@@ -534,8 +607,15 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   assert.deepEqual(result.datasets.map(({ dataset }) => dataset), ["hotpotqa"]);
   assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /hotpotqa \| single \| Complete \| 1,000 \/ 1,000/);
 
+  await main("aggregate", { ...env, EVAL_PINNED_SEEDS: JSON.stringify({ hotpotqa: { failure: "published_seed_missing" } }) });
+  const missingSeed = JSON.parse(fs.readFileSync(resultPath));
+  assert.equal(missingSeed.complete, false);
+  assert.equal(missingSeed.datasets[0].unavailable, "published_seed_missing");
+  assert.equal(missingSeed.completed_answers, null);
+
   const partial = structuredClone(fixture);
   partial.complete = false;
+  for (const row of partial.scores.slice(-2)) row.completed = false;
   partial.completed_answers = 1998;
   Object.assign(partial.comparison_matrix[1], { completed: 998, failed: 2 });
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(partial));
@@ -549,6 +629,17 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   assert.match(partialSummary, /hotpotqa \| multi_turn \| Incomplete \| 998 \/ 1,000 \| 2 \| 0/);
   assert.match(partialSummary, /policy answers failed or missing/);
   assert.doesNotMatch(partialSummary, /verification, capture or cleanup incomplete/);
+
+  const zero = structuredClone(fixture);
+  zero.complete = false;
+  zero.completed_answers = 0;
+  zero.scores = [];
+  for (const axis of zero.comparison_matrix) Object.assign(axis, { completed: 0, missing: axis.expected });
+  fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(zero));
+  fs.writeFileSync(env.GITHUB_STEP_SUMMARY, "");
+  await main("aggregate", env);
+  assert.equal(JSON.parse(fs.readFileSync(resultPath)).completed_answers, 0);
+  assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /completed 0\/2000 answers/);
 
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(fixture));
   fs.writeFileSync(cleanupReceipt, "{");
@@ -564,12 +655,13 @@ test("aggregate renders and publishes output only for a verified complete public
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "evaluation-full-summary-"));
   const originalCode = process.exitCode;
   t.after(() => { fs.rmSync(directory, { recursive: true, force: true }); process.exitCode = originalCode; });
-  const inputs = { ...hostedTest, EVAL_MODE: "live", RUNNER_TEMP: directory,
+  const inputs = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", RUNNER_TEMP: directory,
     EVAL_SOURCE_REVISION: campaign.source, EVAL_IMAGE: campaign.image, EVAL_ANSWER_WORKERS: "10",
     EVAL_PINNED_SEEDS: JSON.stringify(Object.fromEntries(registry.datasets.map(({ id }) => [id, { image: seedPin }]))),
     GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output"),
   };
   const work = path.join(directory, "evaluation-reports");
+  const numeric = () => JSON.parse(fs.readFileSync(path.join(work, "aggregate", "comparison.json")));
   for (const [index, row] of registry.datasets.entries()) {
     const folder = path.join(work, `evaluation-${row.id}-off`);
     fs.mkdirSync(folder, { recursive: true });
@@ -585,11 +677,16 @@ test("aggregate renders and publishes output only for a verified complete public
     }
     if (index !== 1) fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(result));
   }
-  await main("aggregate", inputs);
+  await main("aggregate", { ...inputs, EVAL_DATASET_RESULT: "failure" });
+  assert.equal(process.exitCode, 1);
+  assert.equal(numeric().completed_answers, 8000);
+  assert.equal(numeric().datasets[1].completed, null);
+  assert.equal(numeric().datasets[2].complete, true);
   const summary = fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8");
+  assert.match(summary, /dataset jobs did not succeed/);
   assert.match(summary, /completed 8000\/10000 answers/);
   assert.match(summary, /hotpotqa \| single \| Incomplete \| 1,000 \/ 1,000/);
-  assert.match(summary, /musique \| multi_turn \| Unavailable \| 0 \/ 1,000/);
+  assert.match(summary, /musique \| multi_turn \| Unavailable \| Unavailable \/ 1,000/);
   assert.match(summary, /verification, capture or cleanup incomplete/);
   assert.match(summary, /phase log capture, record runtime_log, sequence 37, reason enqueue_interrupted/);
   assert.match(summary, /hotpotqa \| single .*50\.00%.*60\.00%.*70\.00%.*\| Unavailable \|/);
@@ -599,8 +696,30 @@ test("aggregate renders and publishes output only for a verified complete public
   for (const row of registry.datasets.slice(0, 2)) {
     fs.writeFileSync(path.join(work, `evaluation-${row.id}-off`, "scores.json"), JSON.stringify(frozenReport(row)));
   }
+  for (const [change, reason, count] of [
+    [{ EVAL_DOWNLOAD_OUTCOME: "failure" }, /artifact download did not succeed/, null],
+    [{ EVAL_DATASET_RESULT: "failure" }, /dataset jobs did not succeed/, 10000],
+  ]) {
+    process.exitCode = 0;
+    fs.writeFileSync(inputs.GITHUB_STEP_SUMMARY, "");
+    await main("aggregate", { ...inputs, ...change });
+    const failed = numeric();
+    assert.equal(process.exitCode, 1);
+    assert.equal(failed.complete, false);
+    assert.equal(failed.expected_answers, 10000);
+    assert.equal(failed.completed_answers, count);
+    assert.match(failed.failure, reason);
+    assert.match(fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8"), reason);
+    assert.equal(fs.existsSync(inputs.GITHUB_OUTPUT), false);
+    if (count === null) {
+      assert.ok(failed.datasets.every(row => row.unavailable && !row.matrix));
+      assert.match(fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8"), /no verified counts/);
+    }
+  }
+  process.exitCode = 0;
   fs.writeFileSync(inputs.GITHUB_STEP_SUMMARY, "");
   await main("aggregate", inputs);
+  assert.equal(process.exitCode, 0);
   const receipt = JSON.parse(fs.readFileSync(inputs.GITHUB_OUTPUT, "utf8").trim().slice("complete_report=".length));
   assert.equal(receipt.source, campaign.source);
   assert.equal(receipt.image, campaign.image);
@@ -608,6 +727,11 @@ test("aggregate renders and publishes output only for a verified complete public
   assert.equal(receipt.answers, 10000);
   assert.equal(receipt.markdown, fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8"));
   assert.match(receipt.markdown, /completed 10000\/10000 answers\. The run passed/);
+  assert.match(receipt.markdown, /public-rag-em-f1-canonical-sources-v2/);
+  assert.match(receipt.markdown, /evaluation-comparison.*two days/);
+  assert.equal(numeric().datasets[0].identity.seed_image, seedPin);
+  assert.equal(numeric().image, campaign.image);
+  assert.equal(numeric().source_revision, campaign.source);
 });
 
 test("production report summary shows evaluation status and propagates failure", async (t) => {
@@ -676,7 +800,7 @@ test("only the complete own-PR workflow path can write and reconcile the evaluat
   } };
   const run = (overrides = {}) => script(github, context, { notice: (url) => assert.equal(url, "comment-link") }, { env: { ...env, ...overrides } });
   await assert.rejects(run({ EVAL_REPORT: "" }), /invalid completed evaluation receipt/);
-  await assert.rejects(run({ EVAL_REPORT: JSON.stringify({ ...receipt, answers: 9999 }) }), /authorized full campaign/);
+  await assert.rejects(run({ EVAL_REPORT: JSON.stringify({ ...receipt, answers: 9999 }) }), /authorized full run/);
   await assert.rejects(run({ EVAL_ARTIFACT_ID: "7" }), /artifact is unavailable/);
   pull.head.sha = "f".repeat(40);
   await assert.rejects(run(), /no longer the authorized head/);
@@ -686,10 +810,29 @@ test("only the complete own-PR workflow path can write and reconcile the evaluat
   await run();
   assert.equal(comments.length, 2);
   assert.match(comments[1].body, /Scores.*10,000/);
+  assert.match(comments[1].body, /Numeric results/);
   assert.match(comments[1].body, /actions\/runs\/42\/artifacts\/63/);
   await run({ EVAL_REPORT: JSON.stringify({ ...receipt, markdown: "Reconciled metric table" }) });
   assert.equal(comments.length, 2);
   assert.match(comments[1].body, /Reconciled metric table/);
+});
+
+test("a verified PR report requires its own current image, complete rows and matching PR", () => {
+  const dataset = registry.datasets[0];
+  const report = frozenReport(dataset);
+  report.identity.pr_number = "42";
+  const run = () => aggregate({ datasets: [dataset] }, [report], { ...campaign, pr: "42", pins: { hotpotqa: { image: seedPin } } });
+  assert.equal(run().complete, true);
+  report.identity.pr_number = "43";
+  assert.equal(run().complete, false);
+  report.identity.pr_number = "42";
+  const last = report.scores.pop();
+  assert.equal(run().complete, false);
+  report.scores.push({ ...last, initial_sha256: "b".repeat(64) });
+  assert.equal(run().complete, false);
+  report.scores[report.scores.length - 1] = last;
+  report.scores.push(last);
+  assert.equal(run().complete, false);
 });
 
 test("a failed or missing dataset preserves a frozen denominator and other scores", () => {
@@ -722,6 +865,11 @@ test("a failed or missing dataset preserves a frozen denominator and other score
     (row) => { row.identity.answer_workers = 4; },
     (row) => { row.identity.seed_image = "other"; },
     (row) => { row.identity.run_id = "foreign-off"; },
+    (row) => { row.identity.image = "other"; },
+    (row) => { row.identity.evaluation_phase = "previous_prompt"; },
+    (row) => { row.identity.retrieval_pass = "b-live-1"; },
+    (row) => { delete row.identity.prompt_sha256; },
+    (row) => { row.identity.pr_number = "9"; },
     (row) => { row.expected_answers = 1999; },
     (row) => { row.comparison_matrix[1] = null; },
   ]) {
@@ -750,7 +898,7 @@ test("retrieval retains scores and fails closed when cleanup rejects an unrelate
   fs.mkdirSync(path.join(paths.directory, "public"), { recursive: true });
   fs.writeFileSync(paths.stateFile, JSON.stringify({ runID: "different-job" }));
   fs.writeFileSync(path.join(paths.directory, "public", "scores.json"), JSON.stringify(scores));
-  await assert.rejects(main("cleanup", env), error => {
+  await assert.rejects(retrievalCampaign("cleanup", env), error => {
     assert(error instanceof AggregateError);
     assert.match(error.errors[0].message, /does not belong to this job/);
     return true;

@@ -52,15 +52,10 @@ on:
         required: true
         type: number
       evaluation:
-        description: Optional runner-only evaluation; full E2E remains the default
+        description: Full E2E (none), synthetic fixtures, or one live evaluation of this PR image
         type: choice
         default: none
         options: [none, fixtures, live]
-      evaluation_phase:
-        description: PR-only comparison on the validated image
-        type: choice
-        default: answers
-        options: [answers, retrieval, previous_prompt]
       seed_version:
         description: Public evaluation seed suffix (latest or UTCtimestamp-release)
         type: string
@@ -134,7 +129,6 @@ jobs:
           INPUT_REVISION: ${{ inputs.source_revision }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           INPUT_EVALUATION: ${{ inputs.evaluation }}
-          INPUT_PHASE: ${{ inputs.evaluation_phase }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
@@ -158,69 +152,14 @@ jobs:
                 }
                 core.setOutput('candidate', JSON.stringify(candidate));
               } else if (context.eventName === "workflow_dispatch") {
-                const number = Number(process.env.INPUT_PR_NUMBER);
-                if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
-                const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
-                  owner, repo, username: context.actor,
+                const { authorizeDispatch } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
+                const request = await authorizeDispatch({
+                  github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
+                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: process.env.INPUT_EVALUATION || "none",
                 });
-                if (permission.permission !== "admin") throw new Error("manual E2E trials require a repository admin");
-                const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-                if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" ||
-                    pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
-                    pull.head.repo.full_name.toLowerCase() !== fullName.toLowerCase() ||
-                    context.ref !== `refs/heads/${pull.head.ref}` || context.sha !== pull.head.sha) {
-                  throw new Error("manual trial must target the actor's own current same-repository PR head");
-                }
-                const evaluation = process.env.INPUT_EVALUATION || "none";
-                if (!["none", "fixtures", "live"].includes(evaluation)) throw new Error("invalid evaluation mode");
-                const phase = process.env.INPUT_PHASE || "answers";
-                if (!["answers", "retrieval", "previous_prompt"].includes(phase) || (evaluation !== "live" && phase !== "answers")) throw new Error("Invalid evaluation phase");
-                if (evaluation !== "none") {
-                  if (Number(context.runAttempt) !== 1) throw new Error("evaluation job reruns are unsupported");
-                  const { data: triggeringPermission } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: process.env.TRIGGERING_ACTOR });
-                  if (triggeringPermission.permission !== "admin") throw new Error("evaluation requires initiating and triggering admins");
-                }
+                const { pull } = request;
                 core.setOutput("migration_base_ref", pull.base.sha);
-                const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-                  owner, repo, ref: pull.head.sha, per_page: 100,
-                });
-                const receipt = policy.parseSuccessfulPolicyStatus({
-                  statuses, pullNumber: number, serverUrl: context.serverUrl, repository: fullName,
-                });
-                if (!receipt.status) throw new Error(receipt.reason);
-                const { data: workflowRun } = await github.rest.actions.getWorkflowRun({
-                  owner, repo, run_id: Number(receipt.status.runId),
-                });
-                const { data: publishedRun } = await github.rest.actions.getWorkflowRunAttempt({
-                  owner, repo, run_id: Number(receipt.status.runId), attempt_number: Number(receipt.status.runAttempt),
-                });
-                if (workflowRun.id !== Number(receipt.status.runId) ||
-                    publishedRun.id !== workflowRun.id || publishedRun.run_attempt !== Number(receipt.status.runAttempt) ||
-                    workflowRun.run_attempt < publishedRun.run_attempt ||
-                    workflowRun.event !== "pull_request_target" ||
-                    workflowRun.path !== ".github/workflows/pr-test-image.yml" ||
-                    workflowRun.display_title !== `PR test image: PR #${pull.number}`) {
-                  throw new Error("the trusted preview workflow receipt is invalid");
-                }
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-                  owner, repo, run_id: publishedRun.id, attempt_number: publishedRun.run_attempt, per_page: 100,
-                });
-                if (!policy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
-                  throw new Error("the trusted preview publish job did not pass");
-                }
-                const comments = await github.paginate(github.rest.issues.listComments, {
-                  owner, repo, issue_number: number, per_page: 100,
-                });
-                if (evaluation !== "none") {
-                  const full = statuses.find((status) => status.context === "Production image E2E");
-                  if (!full || full.state !== "success" || full.creator?.login !== "github-actions[bot]" ||
-                      workflowRun.conclusion !== "success" ||
-                      full.target_url !== `${context.serverUrl}/${fullName}/actions/runs/${workflowRun.id}`) {
-                    throw new Error("evaluation requires the successful current-head production-image receipt");
-                  }
-                }
-                const imageReceipt = policy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository: fullName });
-                image = imageReceipt.image;
+                image = request.image;
                 sourceRepository = pull.head.repo.full_name;
                 sourceRevision = pull.head.sha;
               } else {
@@ -393,7 +332,6 @@ jobs:
       source_repository: ${{ needs.authorize.outputs.source_repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.evaluation }}
-      evaluation_phase: ${{ inputs.evaluation_phase || 'answers' }}
       pr_number: ${{ format('{0}', inputs.pr_number) }}
       seed_version: ${{ inputs.seed_version || 'latest' }}
       answer_workers: ${{ inputs.answer_workers }}
@@ -405,14 +343,14 @@ jobs:
       model: dense-mem-testing
       context_window_tokens: '500000'
     secrets:
-      eval-model: ${{ secrets.DENSE_MEM_EVAL_MODEL }}
-      eval-context-window: ${{ secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS }}
-      eval-verifier-url: ${{ '' || vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL }}
-      eval-embedding-url: ${{ 'https://api.openai.com/v1' || vars.DENSE_MEM_EVAL_EMBED_URL || secrets.DENSE_MEM_EVAL_EMBED_URL }}
-      eval-api-key: ${{ secrets.DENSE_MEM_EVAL_API_KEY }}
-      eval-embedding-api-key: ${{ secrets.DENSE_MEM_EVAL_EMBED_API_KEY }}
-      eval-team-api-key: ${{ secrets.DENSE_MEM_EVAL_TEAM_API_KEY }}
-      eval-database-password: ${{ secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD }}
+      eval-model: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_MODEL || '' }}
+      eval-context-window: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || '' }}
+      eval-verifier-url: ${{ inputs.evaluation == 'live' && (vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL) || '' }}
+      eval-embedding-url: ${{ inputs.evaluation == 'live' && 'https://api.openai.com/v1' || '' }}
+      eval-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_API_KEY || '' }}
+      eval-embedding-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_EMBED_API_KEY || '' }}
+      eval-team-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_TEAM_API_KEY || '' }}
+      eval-database-password: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD || '' }}
 
   report:
     name: Aggregate production E2E results
@@ -496,7 +434,6 @@ jobs:
     needs: [authorize, evaluation]
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.evaluation == 'live' &&
-      (inputs.evaluation_phase == 'answers' || inputs.evaluation_phase == '') &&
       inputs.run_hotpotqa && inputs.run_musique && inputs.run_2wikimultihopqa && inputs.run_nq_rear && inputs.run_popqa &&
       needs.authorize.result == 'success' && needs.evaluation.result == 'success'
     runs-on: ubuntu-latest
@@ -531,16 +468,16 @@ jobs:
             const receipt = JSON.parse(raw);
             if (receipt?.run_id !== String(context.runId) || receipt.source !== revision || receipt.image !== process.env.EVAL_IMAGE ||
                 receipt.datasets !== 5 || receipt.answers !== 10_000 || typeof receipt.markdown !== "string" || !receipt.markdown.trim()) {
-              throw new Error("Evaluation receipt differs from the authorized full campaign");
+              throw new Error("Evaluation receipt differs from the authorized full run");
             }
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, { owner, repo, run_id: context.runId, per_page: 100 });
             if (!artifacts.some((artifact) => artifact.id === artifactId && artifact.name === "evaluation-comparison" && !artifact.expired)) {
-              throw new Error("Completed evaluation comparison artifact is unavailable");
+              throw new Error("Completed evaluation results artifact is unavailable");
             }
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const marker = `<!-- dense-mem-evaluation-v1:${context.runId} -->`;
             const bot = "github-actions[bot]";
-            const body = `${marker}\n## Public RAG evaluation\n\n${receipt.markdown}\n[Actions run](${runUrl}) · [Numeric comparison](${runUrl}/artifacts/${artifactId})\n`;
+            const body = `${marker}\n## Public RAG evaluation\n\n${receipt.markdown}\n[Actions run](${runUrl}) · [Numeric results](${runUrl}/artifacts/${artifactId})\n`;
             if (Buffer.byteLength(body) > 60_000) throw new Error("Evaluation comment exceeds its size limit");
             const target = { owner, repo, issue_number: number };
             const matches = (await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 }))

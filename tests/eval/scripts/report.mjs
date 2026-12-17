@@ -29,16 +29,21 @@ function reportedTokens(axis) {
 }
 
 export function evaluationSummary(report, { heading, source, image, workers }) {
-  const models = new Set(report.datasets.map((row) => row.identity?.model).filter(Boolean));
-  const model = models.size === 1 ? label(models.values().next().value) : models.size > 1 ? "Mixed settings" : unavailable;
+  const setting = (key) => {
+    const values = new Set(report.datasets.map(row => row.identity?.[key]).filter(Boolean));
+    return values.size === 1 ? label(values.values().next().value) : values.size > 1 ? "Mixed settings" : unavailable;
+  };
+  const count = report.completed_answers == null ? `has no verified counts for ${report.expected_answers} expected` :
+    `completed ${report.completed_answers}/${report.expected_answers}`;
   const lines = [
-    `**${heading}** completed ${report.completed_answers}/${report.expected_answers} answers. The run ${report.complete ? "passed" : "is incomplete"}.`,
+    `**${heading}** ${count} answers. The run ${report.complete ? "passed" : "is incomplete"}.`,
     "",
-    `- Source: \`${label(source)}\``,
+    `- Runner source: \`${label(source)}\``,
     `- Image: \`${label(image)}\``,
-    `- Model: \`${model}\``,
+    `- Model: \`${setting("model")}\``,
+    `- Scoring policy: \`${setting("scoring_policy")}\``,
     `- Answer workers per dataset: ${number(workers)}`,
-    "- Numeric report: `evaluation-comparison`",
+    "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -50,7 +55,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       const axis = row.matrix?.find((entry) => entry.policy === policy);
       const mean = axis?.mean;
       const tokens = reportedTokens(axis);
-      lines.push(`| ${label(row.dataset)} | ${policy} | ${status} | ${number(axis?.completed ?? 0)} / ${number(row.expected / 2)} | ${number(axis?.failed)} | ${number(axis ? axis.missing : row.expected / 2)} | ${fraction(mean?.recall_at_1)} | ${fraction(mean?.recall_at_5)} | ${fraction(mean?.recall_at_10)} | ${fraction(axis?.all_support_recovery_rate)} | ${fraction(mean?.exact_match)} | ${fraction(mean?.f1)} | ${fraction(mean?.cited_gold_source_coverage)} | ${tokens} |`);
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${status} | ${number(axis?.completed)} / ${number(row.expected / 2)} | ${number(axis?.failed)} | ${number(axis?.missing)} | ${fraction(mean?.recall_at_1)} | ${fraction(mean?.recall_at_5)} | ${fraction(mean?.recall_at_10)} | ${fraction(axis?.all_support_recovery_rate)} | ${fraction(mean?.exact_match)} | ${fraction(mean?.f1)} | ${fraction(mean?.cited_gold_source_coverage)} | ${tokens} |`);
     }
     if (row.unavailable || row.failure) {
       const capture = row.capture_failure;
@@ -58,7 +63,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       failures.push(`- **${label(row.dataset)}** — ${label(row.unavailable || row.failure)}${detail}`);
     }
   }
-  lines.push("", "Reported tokens cover available measurements. The comparison artifact records usage limitations.",
+  lines.push("", "Reported tokens cover available measurements. Each dataset report records usage limitations.",
     "", "| Dataset | Scoring (s) | Capture sink (s) | Runtime log preservation (s) |",
     "| --- | ---: | ---: | ---: |");
   for (const { dataset, timings_ms: timings } of report.datasets) {

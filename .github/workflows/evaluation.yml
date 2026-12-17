@@ -15,9 +15,6 @@ on:
       mode:
         required: true
         type: string
-      evaluation_phase:
-        type: string
-        default: answers
       pr_number:
         type: string
         default: ''
@@ -69,7 +66,7 @@ permissions:
 
 env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
-  EVAL_PHASE: ${{ inputs.evaluation_phase }}
+  EVAL_PHASE: answers
   EVAL_PR_NUMBER: ${{ inputs.pr_number }}
 
 jobs:
@@ -282,7 +279,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: evaluation-*
+          pattern: evaluation-*-off
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate
@@ -292,6 +289,8 @@ jobs:
           EVAL_IMAGE: ${{ inputs.image }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
+          EVAL_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          EVAL_DATASET_RESULT: ${{ needs.datasets.result }}
         run: node tests/eval/scripts/workflow.mjs aggregate
       - name: Retain scores including missing datasets
         id: comparison

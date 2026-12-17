@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, aggregateRetrieval, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
+import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { evaluationSummary } from "./report.mjs";
 
@@ -425,10 +425,9 @@ export async function main(mode, env = process.env, signal) {
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
-  const phase = env.EVAL_PHASE || "answers";
-  if (!["answers", "retrieval", "previous_prompt"].includes(phase) ||
-      (phase !== "answers" && (!live || !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER || "")))) throw new Error("Invalid PR evaluation phase");
-  if (phase === "retrieval" && ["run", "diagnostics", "recover", "cleanup"].includes(mode)) return retrievalCampaign(mode, env, signal);
+  if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
+    throw new Error("The evaluation workflow only supports current answers");
+  }
   const registryPath = live ? "tests/eval/datasets.json" : "tests/eval/fixtures/datasets.json";
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   if (mode === "matrix") {
@@ -498,8 +497,9 @@ export async function main(mode, env = process.env, signal) {
     const registry = read(registryPath);
     const datasets = evaluationDatasets(registry, selection);
     const root = path.join(env.RUNNER_TEMP, "evaluation-reports");
+    const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
-    for (const file of fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : []) {
+    for (const file of downloaded && fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : []) {
       if (path.basename(file) !== "scores.json") continue;
       let report;
       try {
@@ -520,23 +520,24 @@ export async function main(mode, env = process.env, signal) {
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    if (phase === "retrieval") {
-      const comparison = aggregateRetrieval(datasets, reports, { runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
-        registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers, pins: JSON.parse(env.EVAL_PINNED_SEEDS) });
-      fs.mkdirSync(path.join(root, "aggregate"), { recursive: true });
-      save(path.join(root, "aggregate/comparison.json"), comparison);
-      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, ["### Initial Recall", "", "|Dataset|Pass|Complete|R@5|R@10|All@10|p50 ms|p95 ms|p99 ms|",
-        "|---|---|---|---|---|---|---|---|---|", ...comparison.passes.map(p => [p.dataset, p.pass, p.complete, p.summary?.recall_at_5,
-          p.summary?.recall_at_10, p.summary?.all_support_at_10, p.summary?.p50_ms, p.summary?.p95_ms, p.summary?.p99_ms]
-          .map(v => typeof v === "number" ? v.toFixed(4) : v ?? "unavailable").join("|")), ""].join("\n"));
-      if (!comparison.complete) process.exitCode = 1;
-      return;
-    }
-    const report = { ...aggregate({ ...registry, datasets }, reports, { phase, pr: env.EVAL_PR_NUMBER,
-      runID: env.GITHUB_RUN_ID, source, image,
+    const report = aggregate({ ...registry, datasets }, reports, {
+      runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
-      pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS) : undefined,
-    }), full_public_campaign: live && phase === "answers" && datasets.length === registry.datasets.length };
+      pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
+    });
+    const failures = [];
+    if (!downloaded) failures.push("numeric artifact download did not succeed");
+    if (env.EVAL_DATASET_RESULT !== "success") failures.push("dataset jobs did not succeed");
+    if (failures.length) {
+      report.complete = false;
+      report.failure = [...failures, report.failure].filter(Boolean).join(", ");
+    }
+    report.full_public_campaign = live && datasets.length === registry.datasets.length;
+    console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+      download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
+      completed: report.completed_answers, expected: report.expected_answers,
+      datasets: report.datasets.map(row => ({ id: row.dataset, complete: row.complete, completed: row.completed,
+        expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
     const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
     const markdown = evaluationSummary(report, { heading, source, image, workers });

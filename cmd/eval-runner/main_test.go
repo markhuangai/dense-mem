@@ -768,7 +768,8 @@ func testRuntimeLogRouting(t *testing.T, timing string) {
 		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
 		capture := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "startup")
 		logs := timing + `{"msg":"recall_decision_route","reason":"task_disabled","configured_model":"fixture-model"}
-{"msg":"recall_overlap","lexical_us":12,"join_us":34}
+{"msg":"recall_overlap","generation":"overlap-index","lexical_us":12,"join_us":34}
+{"msg":"recall_ranking","generation":42,"index_id":"ranking-index"}
 {"msg":"recall_timing","stages_us":{"evidence_recall.vector.success":33}}
 {"level":"FATAL","msg":"startup failed","body":"private unclassified data"}
 unknown private startup text
@@ -777,6 +778,9 @@ unknown private startup text
 		protected := runtimeCapturePayloads(t, out.Bytes())
 		require.Contains(t, protected, "task_disabled")
 		require.Contains(t, protected, "recall_overlap")
+		require.Contains(t, protected, `"index_id":"overlap-index"`)
+		require.Contains(t, protected, `"generation":42`)
+		require.Contains(t, protected, `"index_id":"ranking-index"`)
 		if retrieval {
 			require.NotContains(t, protected, "private")
 			require.Contains(t, protected, "unstructured_startup")
@@ -787,6 +791,22 @@ unknown private startup text
 		} else {
 			require.Contains(t, protected, "startup failed")
 		}
+	}
+}
+
+func TestRuntimeLogCollectorRejectsWrongGenerationType(t *testing.T) {
+	for _, line := range []string{
+		`{"msg":"recall_overlap","generation":42}`,
+		`{"msg":"recall_ranking","generation":"index-id"}`,
+	} {
+		var out bytes.Buffer
+		protector := observability.NewCredentialProtector()
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &out)
+		capture := evalharness.NewConsoleCapture(&out, logger.ContextSlog(), protector, "retrieval")
+		search := &searchLogs{}
+		ctx := context.WithValue(t.Context(), searchLogKey{}, search)
+		require.EqualError(t, logReader(ctx, strings.NewReader(line), capture, map[string]evalharness.UsageTotals{}), "invalid retrieval stage timing")
+		require.Empty(t, search.counts)
 	}
 }
 

@@ -1,23 +1,6 @@
 import { createHash } from "node:crypto";
 import imagePolicy from "./image-release-policy.cjs";
 
-export function manualEvaluationRequest({ image, mode = "live", repository, ref, runAttempt, actorPermission, triggeringPermission }) {
-  if (ref !== "refs/heads/main" || Number(runAttempt) !== 1) throw new Error("Manual evaluation requires a fresh workflow dispatch from main");
-  if (actorPermission !== "admin" || triggeringPermission !== "admin") throw new Error("Manual evaluation requires initiating and triggering repository admins");
-  let reference = image;
-  if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
-    const tag = image.includes("@") ? image.slice(0, image.indexOf("@")) : image;
-    const repoName = imagePolicy.isPreviewTag(tag)
-      ? imagePolicy.previewImageName(repository)
-      : imagePolicy.productionImageName(repository);
-    reference = image.startsWith("@") ? `${repoName}${image}` : `${repoName}:${image}`;
-  }
-  const decision = imagePolicy.validateProductionImageReference(reference, repository);
-  if (!decision.valid) throw new Error(decision.reason);
-  if (!["fixtures", "live"].includes(mode)) throw new Error("Invalid evaluation mode");
-  return { image: reference, mode };
-}
-
 export function resolveEvaluationImage(reference, repository, inspected) {
   const decision = imagePolicy.validateProductionImageReference(reference, repository);
   if (!decision.valid) throw new Error(decision.reason);
@@ -188,12 +171,12 @@ function sourceMetrics(dataset, report, pass = "") {
   return result;
 }
 
-export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, phase, pr }) {
+export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr }) {
   const configs = new Set();
   const datasets = registry.datasets.map(dataset => {
     const { id, questions, corpus } = dataset;
     const expected = questions.rows * 2;
-    const unavailable = (reason) => ({ dataset: id, expected, completed: 0, complete: false, unavailable: reason });
+    const unavailable = (reason) => ({ dataset: id, expected, completed: null, complete: false, unavailable: reason });
     if (pins && !pins[id]?.image) return unavailable(pins[id]?.failure || "seed pin missing");
     const matches = reports.filter((report) => report.identity?.dataset === id);
     if (matches.length !== 1) return unavailable(matches.length ? "duplicate reports" : "missing or timed-out dataset");
@@ -205,8 +188,8 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
       return unavailable("report identity differs from the planned dataset");
     }
-    if (identity.retrieval_pass || (identity.evaluation_phase || "answers") !== (phase || "answers") ||
-        (pr && (identity.pr_number !== pr || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")))) {
+    if (identity.retrieval_pass || identity.evaluation_phase !== "answers" ||
+        (identity.pr_number || "") !== (pr || "") || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")) {
       return unavailable("answer phase, PR or prompt identity mismatch");
     }
     const matrix = report.comparison_matrix;
@@ -217,29 +200,33 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         report.completed_answers !== matrix.reduce((sum, axis) => sum + axis.completed, 0)) {
       return unavailable("invalid report denominator or scoring policies");
     }
-    const verified = report.capture_complete === true && report.model_verified_before_cutoff === true &&
+    const verified = report.capture_complete === true && !report.capture_failure && report.model_verified_before_cutoff === true &&
       report.owned_cleanup === true && report.restored_rows === corpus.rows &&
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");
     const scored = report.completed_answers === expected;
-    const complete = report.complete === true && verified && scored;
+    const metrics = sourceMetrics(dataset, report);
+    const complete = report.complete === true && !report.failure && verified && scored && metrics.paired_em?.unpaired === 0;
     let failure = report.failure || "";
     if (!complete && !failure) {
       if (!verified) failure = "verification, capture or cleanup incomplete";
       else if (!scored) failure = "policy answers failed or missing";
+      else if (metrics.paired_em?.unpaired !== 0) failure = "missing or inconsistent current answer rows";
       else failure = "terminal report incomplete";
     }
     configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
-      dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: sourceMetrics(dataset, report),
+      dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
       capture_failure: report.capture_failure, failure,
     };
   });
   return {
+    workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
     condition: "off",
     complete: datasets.every((row) => row.complete) && configs.size === 1,
     expected_answers: datasets.reduce((sum, row) => sum + row.expected, 0),
-    completed_answers: datasets.reduce((sum, row) => sum + row.completed, 0),
+    completed_answers: datasets.some(row => row.completed !== null) ?
+      datasets.reduce((sum, row) => sum + (row.completed ?? 0), 0) : null,
     datasets,
     failure: configs.size > 1 ? "datasets used different scoring settings" : "",
   };
