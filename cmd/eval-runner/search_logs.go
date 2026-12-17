@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
@@ -34,6 +35,12 @@ func (s *searchLogs) diagnostic(ctx context.Context, c *evalharness.Capture, lev
 
 type searchLogKey struct{}
 type searchLogs struct {
+	scope     evalharness.Scope
+	wires     map[string]string
+	answers   bool
+	split     bool
+	capture   *evalharness.Capture
+	calls     map[string]*callRecords
 	replay    *retrievalReplay
 	collect   bool
 	pass      string
@@ -44,15 +51,18 @@ type searchLogs struct {
 
 func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, line string) error {
 	switch event {
+	case "eval_sql_intervals", "mcp_tool_timing":
+		return s.captureTiming(ctx, c, event, []byte(line))
 	case "recall_selected", "recall_timing", "recall_overlap", "recall_embedding_time", "recall_ranking", "recall_decision_time", "recall_decision_route":
 	default:
 		return nil
 	}
 	var route struct {
-		Reason   string `json:"reason"`
-		Revision string `json:"settings_revision"`
-		Provider string `json:"provider"`
-		Model    string `json:"configured_model"`
+		Correlation string `json:"correlation_id"`
+		Reason      string `json:"reason"`
+		Revision    string `json:"settings_revision"`
+		Provider    string `json:"provider"`
+		Model       string `json:"configured_model"`
 	}
 	if event == "recall_decision_route" {
 		if err := json.Unmarshal([]byte(line), &route); err != nil {
@@ -63,7 +73,15 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		default:
 			return errors.New("unknown retrieval route")
 		}
-		return c.EmitContext(ctx, event, map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))})
+		receipt := map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))}
+		if s.split {
+			id, err := uuid.Parse(route.Correlation)
+			if err != nil || id == uuid.Nil || id.String() != route.Correlation {
+				return errors.New("invalid split routing correlation")
+			}
+			receipt["correlation_sha256"] = hashBytes([]byte(route.Correlation))
+		}
+		return c.EmitContext(ctx, event, receipt)
 	}
 	type timingRow struct {
 		Correlation string           `json:"correlation_id,omitempty"`

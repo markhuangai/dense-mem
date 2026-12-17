@@ -30,6 +30,26 @@ The read-stage `total` can occur once per space. Use the handler's `elapsed_us`
 for the complete call. Check retrieval quality separately with matched Recall
 and supporting-text scores. See [Grafana](../../examples/grafana/README.md#find-a-slow-mcp-call).
 
+The protected DEBUG console also emits `eval_sql_intervals` for measured
+Recall and Trace calls. Join by authenticated scope and echoed correlation ID,
+not query text or delivery order. Timing version 1 uses monotonic microseconds
+from the same handler start: SQL pairs are [begin, end), other stages are
+offset plus duration. GORM Trace stops before formatting. It includes client
+wait and row work where observed, not database CPU. RLS setup statements
+are included; transaction begin/commit outside Trace are not. The channel
+holds 256 statement pairs separately from the 64 MCP stages. Missing groups
+or a positive `sql_omitted` or `omitted` make the split result unavailable.
+
+The evaluator partitions SQL-only, HTTP-only, their overlap, backoff,
+admission wait, direct application stages and residual in that order.
+HTTP ends at body read, not provider-side computation. The enclosing
+`provider_attempt`, `invoke`, `join` and read totals are not additive.
+Fusion ends before expansion; selection excludes diagnostic serialization,
+hydration and space merge. Unmeasured application work stays residual.
+Returned Recall includes runner-side transport and decoding, on a separate
+clock. Never subtract the server's timestamps from the runner's. Reader HTTP,
+capacity waits and actual retry delays are measured on the runner.
+
 ## MCP inventory contract
 
 ```json

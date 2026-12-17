@@ -18,6 +18,10 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
+// These scoped receipts never enter MCP arguments, reader projections or legacy digests.
+type echoedCorrelationKey struct{}
+type readerHTTPKey struct{}
+
 type HTTPClient struct {
 	BaseURL         string
 	APIKey          string
@@ -99,7 +103,9 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	httpStarted := time.Now()
 	response, err := client.Do(req)
 	received := time.Now()
+	reader, _ := ctx.Value(readerHTTPKey{}).(*ReaderWaitTiming)
 	if err != nil {
+		reader.observeHTTP(received.Sub(httpStarted))
 		c.ExchangeCapture.recordHTTP(httpStarted)
 		if c.ExchangeCapture != nil {
 			if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_unavailable", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": "no_response", "http_ms": float64(received.Sub(httpStarted)) / float64(time.Millisecond), "error": c.ExchangeCapture.ProtectError(err)}); captureErr != nil {
@@ -114,6 +120,13 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		return errors.New("HTTP transport failed or cancelled: " + safeContextError(ctx))
 	}
 	defer response.Body.Close()
+	if id, ok := ctx.Value(echoedCorrelationKey{}).(*string); ok {
+		if values := response.Header.Values("X-Correlation-ID"); len(values) == 1 {
+			if parsed, err := uuid.Parse(values[0]); err == nil && parsed != uuid.Nil && values[0] == parsed.String() {
+				*id = parsed.String()
+			}
+		}
+	}
 	var statusErr *HTTPStatusError
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		statusErr = &HTTPStatusError{StatusCode: response.StatusCode}
@@ -137,6 +150,7 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (16<<20)+1))
 	finished := time.Now()
+	reader.observeHTTP(finished.Sub(httpStarted))
 	c.ExchangeCapture.recordHTTP(httpStarted)
 	if c.answerProvider && response.StatusCode == 524 && statusErr.retryAt.IsZero() {
 		statusErr.hintSource = "incomplete_body"

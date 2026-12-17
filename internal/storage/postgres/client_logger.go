@@ -80,8 +80,10 @@ func (l *sanitizingGORMLogger) Trace(
 	sql func() (string, int64),
 	err error,
 ) {
+	end := time.Now()
+	observability.RecordSQLInterval(ctx, begin, end)
 	query, rows := sql()
-	duration := time.Since(begin)
+	duration := end.Sub(begin)
 	observability.RecordReadSQLStatement(ctx)
 	suppressed := observability.SinkSuppressed(ctx)
 	if suppressed {

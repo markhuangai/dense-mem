@@ -24,11 +24,48 @@ function imageReference(image, repository) {
   return reference;
 }
 
-async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber }) {
+async function validatedSplitJobs({ github, repository, statuses, receipt, published }) {
+  const latest = name => statuses.filter(status => status.context === name).sort((a, b) => b.id - a.id)[0];
+  const preview = latest("PR test image policy");
+  const e2e = latest("Production image E2E");
+  if (preview?.creator?.login !== "github-actions[bot]" || e2e?.creator?.login !== "github-actions[bot]" ||
+      e2e.state !== "success" || e2e.target_url !== receipt.targetUrl || !(e2e.id > preview.id)) {
+    throw new Error("Split requires a successful full production-image E2E status from the current preview publisher");
+  }
+
+  // A successful validation retry can reuse the same published digest, but not an older E2E proof.
+  const { data: validation } = await github.rest.actions.getWorkflowRun({ ...repository, run_id: published.id });
+  if (validation.id !== published.id || validation.head_sha !== published.head_sha || validation.path !== published.path ||
+      validation.event !== published.event || validation.display_title !== published.display_title ||
+      !Number.isSafeInteger(validation.run_attempt) || validation.run_attempt < published.run_attempt ||
+      validation.status !== "completed" || validation.conclusion !== "success") {
+    throw new Error("Split requires completed full production-image E2E validation for this PR head");
+  }
+  const { jobsThroughAttempt } = require("./prerelease-history.cjs");
+  const jobs = (await jobsThroughAttempt(github, repository, validation.id, validation.run_attempt))
+    .filter(job => job.run_attempt >= published.run_attempt);
+  const aggregate = "Run production-image E2E / Aggregate production E2E results";
+  for (const name of ["Run production-image E2E / Authorize and resolve production image", aggregate, "Report production-image E2E"]) {
+    if (!imagePolicy.successfulPreviewJob(jobs, name, validation.run_attempt)) {
+      throw new Error(`Split requires full production-image E2E for the published image: ${name}`);
+    }
+  }
+  const report = jobs.find(job => job.name === aggregate || job.name === "Validate approved PR / " + aggregate);
+  if (report?.steps?.filter(step => step.name === "Require exact successful scenario and database membership" &&
+      step.conclusion === "success").length !== 1) {
+    throw new Error("Split requires full production-image E2E scenario and database membership");
+  }
+  return jobs;
+}
+
+async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber, recallTrial = "" }) {
   if (context.eventName !== "workflow_dispatch" || !context.ref.startsWith("refs/heads/")) {
     throw new Error("Select a branch for manual dispatch");
   }
   const standalone = prNumber === undefined;
+  if (recallTrial && (recallTrial !== "split" || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
+    throw new Error("Only a manual live evaluation on your own PR branch accepts recall_trial=split");
+  }
   if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
     throw new Error("invalid evaluation mode");
   }
@@ -74,7 +111,9 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       published.display_title !== `PR test image: PR #${prNumber}`) {
     throw new Error("the trusted preview workflow receipt is invalid");
   }
-  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
+  const jobs = recallTrial === "split"
+    ? await validatedSplitJobs({ github, repository: context.repo, statuses, receipt: receipt.status, published })
+    : await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
     throw new Error("the trusted preview publish job did not pass");
   }

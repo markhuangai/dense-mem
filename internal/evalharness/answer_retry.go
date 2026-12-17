@@ -137,8 +137,15 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 	var callErr error
 	operation := e.condition + ":" + result.Policy + ":" + e.questionID
 	capture := e.client.Capture
+	retrying := false
+	admit := func() error {
+		start := time.Now()
+		err := e.client.answerAdmission.wait(ctx, time.Time{})
+		result.ReaderWait.QueueUS += time.Since(start).Microseconds()
+		return err
+	}
 	for {
-		if err := e.client.answerAdmission.wait(ctx, time.Time{}); err != nil {
+		if err := admit(); err != nil {
 			return response, errors.Join(callErr, err)
 		}
 		number := len(result.Attempts) + 1
@@ -152,7 +159,7 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		if err := capture.EmitContext(ctx, "answer_request", event); err != nil {
 			return response, err
 		}
-		if err := e.client.answerAdmission.wait(ctx, time.Time{}); err != nil {
+		if err := admit(); err != nil {
 			return response, errors.Join(callErr, err)
 		}
 		called := time.Now()
@@ -161,6 +168,10 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		callCtx = context.WithValue(callCtx, answerRateLimitKey{}, func(retryAt time.Time) time.Time {
 			return e.holdRateLimit(retryAt, backoff)
 		})
+		callCtx = context.WithValue(callCtx, readerHTTPKey{}, &result.ReaderWait)
+		if retrying {
+			result.ReaderWait.Retries++
+		}
 		response, callErr = e.transport.Complete(callCtx, request)
 		attempt := ProviderAttempt{Number: number, ElapsedMS: float64(time.Since(called)) / float64(time.Millisecond), UsageState: "unavailable"}
 		if response.UsageAvailable {
@@ -174,6 +185,10 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			attempt.Error = capture.ProtectError(callErr)
 		}
 		retryAt, status, network := e.retryTime(callErr, backoff)
+		var failureStatus *HTTPStatusError
+		if status == 524 || status == http.StatusGatewayTimeout || errors.As(callErr, &failureStatus) && failureStatus.StatusCode == http.StatusRequestTimeout || network == modelprovider.NetworkTimeout || errors.Is(callErr, context.DeadlineExceeded) {
+			result.ReaderWait.Timeouts++
+		}
 		limit := maxAnswerTransportRetries
 		if status == 524 {
 			limit++
@@ -219,6 +234,9 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		}
 		*retries = *retries + 1
 		wait, waitErr := e.readmit(ctx, retryAt, status)
+		retrying = true
+		result.ReaderWait.BackoffUS += wait.backoff.Microseconds()
+		result.ReaderWait.QueueUS += wait.queue.Microseconds()
 		outcome := "admitted"
 		if waitErr != nil {
 			outcome = waitErr.Error()
@@ -237,6 +255,7 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 }
 
 type retryWait struct {
+	backoff, queue         time.Duration
 	timer, slot, admission *float64
 	total, overhead        float64
 	interrupted            string
@@ -250,6 +269,15 @@ func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) 
 		err := run()
 		elapsed := time.Since(start)
 		measured += elapsed
+		// A shared admission hold can extend the caller's own retry deadline.
+		backoff := time.Duration(0)
+		if stage == "timer" {
+			backoff = elapsed
+		} else if stage == "admission" {
+			backoff = min(elapsed, max(0, due.Sub(start)))
+		}
+		wait.backoff += backoff
+		wait.queue += elapsed - backoff
 		ms := float64(elapsed) / float64(time.Millisecond)
 		*dst = &ms
 		if err != nil {

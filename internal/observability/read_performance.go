@@ -74,7 +74,7 @@ type ReadStageObservation struct {
 }
 
 func (observation ReadStageObservation) Active() bool {
-	return observation.recorder != nil && !observation.started.IsZero()
+	return !observation.started.IsZero()
 }
 
 // WithReadPerformance attaches a read recorder without changing the required
@@ -96,9 +96,13 @@ func StartReadStage(ctx context.Context, operation ReadOperation, stage ReadStag
 	if ctx == nil {
 		return ctx, ReadStageObservation{}
 	}
-	parent, ok := ctx.Value(readPerformanceContextKey{}).(*readPerformanceContext)
-	if !ok || parent == nil || parent.recorder == nil {
-		return ctx, ReadStageObservation{}
+	parent, _ := ctx.Value(readPerformanceContextKey{}).(*readPerformanceContext)
+	call, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	if parent == nil {
+		if call == nil || !call.detail {
+			return ctx, ReadStageObservation{}
+		}
+		parent = &readPerformanceContext{}
 	}
 	if operation == "" {
 		operation = parent.operation
@@ -110,7 +114,6 @@ func StartReadStage(ctx context.Context, operation ReadOperation, stage ReadStag
 	scoped.operation = operation
 	scoped.stage = stage
 	stageCtx := context.WithValue(ctx, readPerformanceContextKey{}, &scoped)
-	call, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
 	return stageCtx, ReadStageObservation{call: call,
 		recorder:  parent.recorder,
 		operation: operation,
@@ -120,7 +123,7 @@ func StartReadStage(ctx context.Context, operation ReadOperation, stage ReadStag
 }
 
 func (observation ReadStageObservation) Finish(err error, items int) {
-	if observation.recorder == nil || observation.started.IsZero() {
+	if observation.started.IsZero() {
 		return
 	}
 	if items < 0 {
@@ -130,6 +133,9 @@ func (observation ReadStageObservation) Finish(err error, items int) {
 	outcome := readOutcome(err)
 	if observation.call != nil {
 		observation.call.record(string(observation.operation)+"."+string(observation.stage), string(outcome), observation.started, end)
+	}
+	if observation.recorder == nil {
+		return
 	}
 	observation.recorder.ObserveReadStage(
 		observation.operation,

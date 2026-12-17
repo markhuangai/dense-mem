@@ -77,10 +77,8 @@ func finalizeSearches(report *Report) error {
 	for _, x := range []*float64{&summary.R1, &summary.R5, &summary.R10, &summary.All5, &summary.All10, &summary.Coverage} {
 		*x /= float64(n)
 	}
-	sort.Float64s(elapsed)
-	if len(elapsed) > 0 {
-		quantile := func(p int) *float64 { return &elapsed[(len(elapsed)*p-1)/100] }
-		summary.P50, summary.P95, summary.P99 = quantile(50), quantile(95), quantile(99)
+	if times := nearestRankTimes(elapsed); times != nil {
+		summary.P50, summary.P95, summary.P99 = &times.P50, &times.P95, &times.P99
 	}
 	report.Scores = nil
 	report.SearchSummary = summary

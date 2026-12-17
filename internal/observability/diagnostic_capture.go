@@ -175,6 +175,11 @@ func logDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Diagn
 	ctx = WithSinkSuppressed(ctx)
 	started := time.Now()
 	chunks := CaptureDiagnosticBody(ctx, protector, body, maxBytes)
+	protectedBytes := 0
+	for _, chunk := range chunks {
+		protectedBytes += len(chunk.Body)
+	}
+	attrs = append(attrs, slog.Int("protected_bytes", protectedBytes))
 	for _, chunk := range chunks {
 		fields := append(append([]slog.Attr{}, attrs...), slog.Any("payload_chunk", chunk))
 		fields = append(fields, eventAttrs...)
