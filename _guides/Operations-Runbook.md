@@ -399,7 +399,7 @@ Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backup
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
 
-The [YAML Compose template](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/examples/docker-compose.config-v2.yml) sets `stop_grace_period: 60s` on `server`. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
+The [YAML Compose template](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/docker-compose.config-v2.yml) sets `stop_grace_period: 60s` on `server`. Existing deployments adopt this setting through their Compose files and overrides. Updating a container image leaves a copied Compose file unchanged. Docker allows the process up to this window before forced termination. Clean exits can finish sooner, and shutdown or flush failures remain possible.
 
 Check the effective allowance using the deployment's Compose files, deployment inputs, profiles, and project selection. Filter the rendered configuration to avoid exposing credentials. This command requires `jq` and selects the `server` service. Replace `server` with `demo` for the demo template.
 

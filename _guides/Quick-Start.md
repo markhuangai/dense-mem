@@ -30,7 +30,7 @@ Use Git, Docker with Compose, and OpenSSL. Build the image from the same source 
 ```bash
 git clone https://github.com/markhuangai/dense-mem.git dense-mem-source
 cd dense-mem-source
-git checkout --detach becbaf1d67032f685bb1a63ad6829dffa48cbc1e
+git checkout --detach 82d5f65c3799c8967b75e0abf2d5b83ad854a44b
 export DENSE_MEM_IMAGE="dense-mem:$(git rev-parse --short HEAD)"
 docker build --target production -t "$DENSE_MEM_IMAGE" .
 umask 077
