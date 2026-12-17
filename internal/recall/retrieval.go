@@ -117,16 +117,15 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	_, fusion := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFusion)
 	candidates := fuseRecallCandidates(batch, "evidence", input.KnownEvidenceIDs)
+	fusion.Finish(nil, len(candidates))
 	packet := r.rankingPacket(ctx, input, contract, candidateLimit, candidates)
 	var bridges map[string]recallcontract.EvidenceBridge
 	if input.ExpansionEnabled && len(candidates) > 0 {
 		candidates, bridges, err = r.expandWithPacket(ctx, input, contract, batch, candidates, packet)
 		if err != nil {
-			fusion.Finish(err, 0)
 			return nil, err
 		}
 	}
-	fusion.Finish(nil, len(candidates))
 	if len(candidates) == 0 {
 		r.logRanking(ctx, input, batch, packet, nil, nil, nil, 0)
 		return &recallcontract.RecallEvidenceResult{
@@ -159,6 +158,7 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	candidates, promoted := localOrder(candidates, batch, hydrated, input)
 	results, conflictSources, organizationCode := selectRecallEvidence(candidates, hydrated, input)
+	selection.Finish(nil, len(results))
 	r.logRanking(ctx, input, batch, packet, hydrated, candidates, results, promoted)
 	searchState := batch.SearchState
 	for _, hit := range results {
@@ -167,7 +167,6 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	if organizationCode == "" {
 		organizationCode = batch.OrganizationDegradation
 	}
-	selection.Finish(nil, len(results))
 	conflictsCtx, conflictsStage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageConflicts)
 	requestctx.ReportProgress(conflictsCtx, requestctx.ProgressUpdate{Stage: "recall_conflicts"})
 	conflicts, err := r.repository.LoadRecallConflicts(conflictsCtx, input, conflictSources)

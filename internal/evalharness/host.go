@@ -37,8 +37,9 @@ type hostAction struct {
 func memoryCall(ctx context.Context, client *HTTPClient, tool string, arguments map[string]any) MemoryCall {
 	started := time.Now()
 	var output map[string]any
-	err := client.CallTool(ctx, tool, arguments, &output)
-	call := MemoryCall{Tool: tool, Arguments: arguments, Result: output, ElapsedMS: float64(time.Since(started)) / float64(time.Millisecond)}
+	var correlationID string
+	err := client.CallTool(context.WithValue(ctx, echoedCorrelationKey{}, &correlationID), tool, arguments, &output)
+	call := MemoryCall{CorrelationID: correlationID, Tool: tool, Arguments: arguments, Result: output, ElapsedMS: float64(time.Since(started)) / float64(time.Millisecond)}
 	if err != nil {
 		call.Error = client.Capture.ProtectError(err)
 	}
@@ -53,7 +54,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 	started := time.Now()
 	result = HostResult{Policy: policy, Citations: []Citation{}, Calls: []MemoryCall{}, Attempts: []ProviderAttempt{}}
 	defer func() { result.ElapsedMS = float64(time.Since(started)) / float64(time.Millisecond) }()
-	if policy != "single" && policy != "multi_turn" {
+	if policy != "single" && policy != "multi_turn" || manifest.RecallTrial != "" && (manifest.RecallTrial != "split" || manifest.ReaderPolicy != policy) {
 		result.Error = "unknown answer policy"
 		return result
 	}
@@ -68,7 +69,16 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		result.Error = "initial packet decoding failed"
 		return result
 	}
+	first.CorrelationID = initial.CorrelationID
 	result.Calls = append(result.Calls, first)
+	if manifest.RecallTrial == "split" {
+		projection, err := readerMessage(question.Query, "", result.Calls)
+		if err != nil {
+			result.Error = "first reader projection failed"
+			return result
+		}
+		result.FirstReaderDigest = bytesHash(projection)
+	}
 	if first.Error != "" {
 		result.Error = "initial Recall failed"
 		return result
@@ -87,12 +97,17 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		}
 		if len(result.Calls) == 1 {
 			result.ReaderVersion, result.ReaderDigest = readerVersion, bytesHash(body)
-			if err := client.Capture.EmitContext(ctx, "reader_input_identity", map[string]any{
+			identity := map[string]any{
 				"question_id": question.ID, "condition": condition, "policy": policy, "turn": 1, "attempt": 1,
 				"operation_id": condition + ":" + policy + ":" + question.ID, "reader_input_version": readerVersion,
 				"history_policy": historyPolicy, "text_followup_policy": followupPolicy, "reader_input_sha256": result.ReaderDigest, "scope": "first_user_content",
 				"prompt_sha256": bytesHash([]byte(messages[0].Content)),
-			}); err != nil {
+			}
+			if result.FirstReaderDigest != "" {
+				identity["first_reader_version"], identity["first_reader_sha256"] = firstReaderVersion, result.FirstReaderDigest
+				identity["correlation_id"] = first.CorrelationID
+			}
+			if err := client.Capture.EmitContext(ctx, "reader_input_identity", identity); err != nil {
 				result.Error = err.Error()
 				return result
 			}
@@ -193,6 +208,10 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			args = map[string]any{"evidence_id": action.EvidenceID, "include_evidence_content": true, "max_fragment_content_runes": 16384}
 		}
 		call := memoryCall(ctx, client, tool, args)
+		if err := client.Capture.EmitTerminal(ctx, "memory_call_identity", map[string]any{"question_id": question.ID, "condition": condition, "policy": policy, "call_index": len(result.Calls), "tool": tool, "correlation_id": call.CorrelationID}); err != nil {
+			result.Error = err.Error()
+			return result
+		}
 		if call.Error == "" {
 			if tool == "recall_memory" {
 				if err := validateInitial(call); err != nil {
@@ -343,6 +362,7 @@ func validateInitial(call MemoryCall) error {
 	return nil
 }
 
+const firstReaderVersion = "first-reader-v1"
 const readerVersion = "memory-calls-v1"
 const historyPolicy = "incremental-history-v1"
 const followupPolicy = "unseen-text-v1"
@@ -374,5 +394,9 @@ func readerMessage(question, policy string, calls []MemoryCall) ([]byte, error) 
 		}
 		projected = append(projected, readerCall{call.Tool, call.Arguments, result, call.Error})
 	}
-	return json.Marshal(map[string]any{"question": question, "policy": policy, "memory_calls": projected, "remaining_memory_calls": 8 - len(calls)})
+	message := map[string]any{"question": question, "memory_calls": projected, "remaining_memory_calls": 8 - len(calls)}
+	if policy != "" {
+		message["policy"] = policy
+	}
+	return json.Marshal(message)
 }

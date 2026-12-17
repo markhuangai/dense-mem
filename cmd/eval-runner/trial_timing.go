@@ -1,0 +1,320 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	"github.com/markhuangai/dense-mem/internal/observability"
+)
+
+type callIdentity struct {
+	Version     int    `json:"timing_version"`
+	Clock       string `json:"clock"`
+	Correlation string `json:"correlation_id"`
+	Team        string `json:"team_id"`
+	Profile     string `json:"profile_id"`
+	Credential  string `json:"credential_id"`
+	Tool        string `json:"tool"`
+	Statements  int    `json:"statements"`
+	SQLOmitted  int    `json:"sql_omitted"`
+}
+
+type stageInterval struct {
+	Stage    string `json:"stage"`
+	Outcome  string `json:"outcome"`
+	Offset   int64  `json:"offset_us"`
+	Duration int64  `json:"duration_us"`
+	Exchange string `json:"exchange_id,omitempty"`
+}
+
+type timingRecord struct {
+	callIdentity
+	Count     int             `json:"interval_count"`
+	Elapsed   int64           `json:"elapsed_us"`
+	Outcome   string          `json:"application_outcome"`
+	Intervals []stageInterval `json:"intervals"`
+	Omitted   int             `json:"omitted"`
+	SQL       [][]int64       `json:"sql_offsets_us"`
+}
+
+type callRecords struct {
+	identity callIdentity
+	mcp      *timingRecord
+	sql      [][]int64
+	measured *evalharness.CallTiming
+}
+
+func (s *searchLogs) invalidTiming(id, question, reason string) error {
+	if c := s.capture; c != nil {
+		c.RecordRuntimeLogFailure(evalharness.CaptureFailure{Kind: "eval_call_timing", Reason: reason})
+		if c.Logger != nil {
+			c.Logger.ErrorContext(observability.WithSinkSuppressed(context.Background()), "eval_cell_invalid", "run_id", c.RunID, "question_id", question, "correlation_id", id, "expected", "one complete call with matching statement and HTTP intervals", "observed", reason, "capture", "unavailable", "action", "inspect protected MCP, SQL and provider records for this run; do not compare")
+		}
+	}
+	return errors.New("evaluation timing unavailable: " + reason)
+}
+
+func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, event string, line []byte) error {
+	var r timingRecord
+	if json.Unmarshal(line, &r) != nil {
+		return s.invalidTiming("", "", "malformed_timing")
+	}
+	if r.Tool != "recall_memory" && r.Tool != "trace_memory" {
+		return nil
+	}
+	// Historical logs without explicit clocks cannot furnish independent-job evidence.
+	if r.Version == 0 && !s.split {
+		return nil
+	}
+	parsed, err := uuid.Parse(r.Correlation)
+	if r.Version != 1 || r.Clock != "server_monotonic" || err != nil || parsed == uuid.Nil || parsed.String() != r.Correlation || jsonstrict.RejectDuplicateFields(line) != nil ||
+		r.Statements < 0 || r.Statements > observability.MaxSQLIntervals || len(r.SQL) > observability.MaxSQLIntervals || len(r.Intervals) > 64 {
+		return s.invalidTiming("", "", "invalid_timing_identity_or_bounds")
+	}
+	if s.split && (r.Team == "" || r.Profile == "" || r.Credential == "" || r.Team != s.scope.TeamID || r.Credential != s.scope.CredentialID || s.scope.OwnerID != "" && r.Profile != s.scope.OwnerID) {
+		return s.invalidTiming(r.Correlation, "", "mixed_timing_scope")
+	}
+	if s.calls == nil {
+		s.calls = map[string]*callRecords{}
+	}
+	pair := s.calls[r.Correlation]
+	if pair == nil {
+		if len(s.calls) >= 8000 {
+			return s.invalidTiming(r.Correlation, "", "timing_call_limit")
+		}
+		pair = &callRecords{identity: r.callIdentity}
+		s.calls[r.Correlation] = pair
+	}
+	if pair.identity != r.callIdentity {
+		return s.invalidTiming(r.Correlation, "", "inconsistent_timing_identity")
+	}
+	if event == "eval_sql_intervals" {
+		if pair.sql != nil || len(r.SQL) != r.Statements || r.Statements == 0 || len(r.Intervals) != 0 {
+			return s.invalidTiming(r.Correlation, "", "duplicate_or_inconsistent_sql_group")
+		}
+		pair.sql = r.SQL
+	} else {
+		if pair.mcp != nil || len(r.SQL) != 0 || r.Count != len(r.Intervals) {
+			return s.invalidTiming(r.Correlation, "", "duplicate_or_inconsistent_mcp_group")
+		}
+		pair.mcp = &r
+	}
+	return c.EmitContext(ctx, event, r)
+}
+
+func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) error {
+	for id, pair := range s.calls {
+		result, err := pair.partition(s.wires, s.split)
+		if err != nil {
+			if s.split {
+				return s.invalidTiming(id, "", err.Error())
+			}
+			if err := c.EmitContext(ctx, "eval_call_timing", map[string]string{"correlation_id": id, "state": "unavailable", "reason": err.Error()}); err != nil {
+				return err
+			}
+			continue
+		}
+		pair.measured = &result
+		pair.sql = nil
+		pair.mcp = nil
+		// This stage has only the server clock. Client elapsed is attached by scoreTiming.
+		server := struct {
+			evalharness.CallTiming
+			ClientUS *int64 `json:"client_us"`
+		}{CallTiming: result}
+		if err := c.EmitContext(ctx, "eval_call_timing", map[string]any{"correlation_id": id, "clock": "server_monotonic", "version": 1, "timing": server}); err != nil {
+			return err
+		}
+	}
+	if s.split {
+		for _, id := range s.wires {
+			if s.calls[id] != nil {
+				return s.invalidTiming(id, "", "unmatched_provider_exchange")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *searchLogs) scoreTiming(o evalharness.Observation) (evalharness.TrialTiming, error) {
+	var t evalharness.TrialTiming
+	if len(o.Hosts) != 1 || len(o.Hosts[0].Calls) == 0 || o.Hosts[0].Calls[0].CorrelationID != o.Initial.CorrelationID {
+		return t, s.invalidTiming("", o.QuestionID, "initial_correlation_unavailable")
+	}
+	host := o.Hosts[0]
+	t.Version = 1
+	t.ReaderWaitTiming = host.ReaderWait
+	if t.Attempts != len(host.Attempts) {
+		return t, s.invalidTiming("", o.QuestionID, "reader_http_unavailable")
+	}
+	for index, call := range host.Calls {
+		id := call.CorrelationID
+		pair := s.calls[id]
+		if pair == nil || pair.measured == nil || pair.measured.Tool != call.Tool {
+			return t, s.invalidTiming(id, o.QuestionID, "missing_or_reused_call")
+		}
+		row := *pair.measured
+		row.ClientUS = int64(call.ElapsedMS * 1000)
+		row.Successful = row.Successful && call.Error == ""
+		t.Calls = append(t.Calls, row)
+		delete(s.calls, id)
+		if c := s.capture; c != nil && c.Logger != nil {
+			c.Logger.DebugContext(observability.WithSinkSuppressed(context.Background()), "eval_call_timing", "run_id", c.RunID, "question_id", o.QuestionID, "policy", host.Policy, "call_index", index, "tool", call.Tool, "correlation_id", id, "server_us", row.ServerUS, "client_us", row.ClientUS, "reader_http_us", t.HTTPUS, "reader_queue_us", t.QueueUS, "reader_backoff_us", t.BackoffUS, "reader_retries", t.Retries, "reader_timeouts", t.Timeouts)
+		}
+	}
+	return t, nil
+}
+
+type intervalKind int
+
+const (
+	sqlClient intervalKind = iota
+	embedding
+	assessment
+	reranking
+	providerWait
+	retry
+	direct
+	fusion
+	selection
+	merge
+	kindCount
+)
+
+type timingEdge struct {
+	at    int64
+	kind  intervalKind
+	delta int
+}
+
+func (p *callRecords) partition(wires map[string]string, strict bool) (evalharness.CallTiming, error) {
+	var t evalharness.CallTiming
+	r := p.mcp
+	if r == nil || len(r.Intervals) == 0 || r.Elapsed < 0 || r.Elapsed > (6*time.Hour).Microseconds() || r.Outcome == "" {
+		return t, errors.New("missing_mcp_intervals")
+	}
+	if r.Omitted != 0 || r.SQLOmitted != 0 {
+		return t, errors.New("interval_overflow")
+	}
+	if len(p.sql) != r.Statements || r.Outcome == "success" && len(p.sql) == 0 {
+		return t, errors.New("missing_sql_intervals")
+	}
+	t.Tool, t.Successful, t.ServerUS, t.Statements = r.Tool, r.Outcome == "success", r.Elapsed, len(p.sql)
+	edges := make([]timingEdge, 0, 2*(len(r.Intervals)+len(p.sql)))
+	add := func(k intervalKind, start, end int64) {
+		edges = append(edges, timingEdge{start, k, 1}, timingEdge{end, k, -1})
+	}
+	for _, span := range p.sql {
+		if len(span) != 2 || span[0] < 0 || span[1] < span[0] || span[1] > r.Elapsed {
+			return t, errors.New("invalid_sql_interval")
+		}
+		add(sqlClient, span[0], span[1])
+	}
+	attempts := 0
+	seen := map[string]bool{}
+	for _, span := range r.Intervals {
+		if span.Stage == "" || span.Outcome == "" || span.Offset < 0 || span.Duration < 0 || span.Offset > r.Elapsed || span.Duration > r.Elapsed-span.Offset {
+			return t, errors.New("invalid_mcp_interval")
+		}
+		seen[span.Stage] = true
+		var kind intervalKind
+		switch span.Stage {
+		case "embedding_http", "assessment_http":
+			if strict && (span.Exchange == "" || wires[span.Exchange] != r.Correlation) {
+				return t, errors.New("missing_provider_exchange")
+			}
+			delete(wires, span.Exchange)
+			kind = embedding
+			if span.Stage == "assessment_http" {
+				kind = assessment
+			}
+			t.ProviderAttempts++
+		case "rerank_http":
+			kind = reranking
+			t.ProviderAttempts++
+		case "provider_wait", "provider_admission":
+			kind = providerWait
+		case "provider_attempt":
+			attempts++
+			continue
+		case "backoff":
+			kind = retry
+		case "decode", "validation", "encode":
+			kind = direct
+		case "evidence_recall.fusion":
+			kind = fusion
+		case "evidence_recall.selection":
+			kind = selection
+		case "space_merge":
+			kind = merge
+		default:
+			// Enclosing invoke, join, retrieval, hydration and transaction spans are not direct application work.
+			continue
+		}
+		add(kind, span.Offset, span.Offset+span.Duration)
+	}
+	if strict && t.Successful && (!seen["invoke"] || !seen["encode"] || !seen["validation"] || !seen["decode"] || t.Tool == "recall_memory" && !seen["evidence_recall.fusion"] || t.Tool == "trace_memory" && !seen["trace_read"]) {
+		return t, errors.New("missing_application_interval")
+	}
+	if strict && (attempts != t.ProviderAttempts || attempts > 0 && !seen["provider_wait"]) {
+		return t, errors.New("missing_provider_interval")
+	}
+	partitionElapsed(&t, edges)
+	return t, nil
+}
+
+// Partition one monotonic clock. HTTP and SQL have priority over nested waits;
+// subtype unions are descriptive, not additional elapsed-time buckets.
+func partitionElapsed(t *evalharness.CallTiming, edges []timingEdge) {
+	sort.Slice(edges, func(i, j int) bool { return edges[i].at < edges[j].at })
+	var active [kindCount]int
+	var prior int64
+	for _, edge := range edges {
+		d := edge.at - prior
+		if active[embedding] > 0 {
+			t.Embedding += d
+		}
+		if active[assessment] > 0 {
+			t.Assessment += d
+		}
+		if active[reranking] > 0 {
+			t.Rerank += d
+		}
+		if active[fusion] > 0 {
+			t.Fusion += d
+		}
+		if active[selection] > 0 {
+			t.Selection += d
+		}
+		if active[merge] > 0 {
+			t.Merge += d
+		}
+		sql := active[sqlClient] > 0
+		provider := active[embedding]+active[assessment]+active[reranking] > 0
+		switch {
+		case sql && provider:
+			t.Overlap += d
+		case sql:
+			t.SQLOnly += d
+		case provider:
+			t.ProviderOnly += d
+		case active[retry] > 0:
+			t.Backoff += d
+		case active[providerWait] > 0:
+			t.Queue += d
+		case active[direct]+active[fusion]+active[selection]+active[merge] > 0:
+			t.Application += d
+		default:
+			t.Residual += d
+		}
+		active[edge.kind] += edge.delta
+		prior = edge.at
+	}
+	t.Residual += t.ServerUS - prior
+}

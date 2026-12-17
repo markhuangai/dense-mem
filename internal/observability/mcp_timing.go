@@ -9,7 +9,8 @@ import (
 )
 
 const maxMCPIntervals = 64
-const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge related_topics feedback_snapshot lock_wait replay_lookup partition duplicate_preparation assessment embedding topic_preparation commit failure_record session_staging extraction checkpoint page_read trace_read retraction feedback_write feedback_batch provider_wait provider_attempt backoff"
+const MaxSQLIntervals = 256
+const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge related_topics feedback_snapshot lock_wait replay_lookup partition duplicate_preparation assessment embedding topic_preparation commit failure_record session_staging extraction checkpoint page_read trace_read retraction feedback_write feedback_batch provider_wait provider_attempt backoff provider_admission rerank_http"
 const mcpOutcomes = "success cancelled rpc_error tool_error missing_result"
 
 type MCPObserver struct {
@@ -27,18 +28,21 @@ type mcpTimingKey struct{}
 
 // MCPCall collects completed intervals shared by concurrent branches of one dispatch.
 type MCPCall struct {
-	observer  *MCPObserver
-	logger    *slog.Logger
-	tool      string
-	start     time.Time
-	detail    bool
-	mu        sync.Mutex
-	intervals []mcpInterval
-	omitted   int
-	closed    bool
+	observer   *MCPObserver
+	logger     *slog.Logger
+	tool       string
+	start      time.Time
+	detail     bool
+	mu         sync.Mutex
+	statements [][2]int64
+	sqlOmitted int
+	intervals  []mcpInterval
+	omitted    int
+	closed     bool
 }
 
 type mcpInterval struct {
+	Exchange   string `json:"exchange_id,omitempty"`
 	Stage      string `json:"stage"`
 	Outcome    string `json:"outcome"`
 	Offset     int64  `json:"offset_us"`
@@ -86,6 +90,9 @@ func RecordMCPStage(ctx context.Context, name string, start time.Time, err error
 	if c == nil || exportAllowed(name, mcpStages) == "other" {
 		return
 	}
+	if (name == "rerank_http" || name == "provider_admission") && c.tool != "recall_memory" {
+		return
+	}
 	MCPStage{call: c, name: name, start: start}.Finish(err)
 }
 
@@ -107,7 +114,33 @@ func (s MCPStage) End(outcome string) {
 	s.call.record(s.name, outcome, s.start, end)
 }
 
+// RecordSQLInterval uses the GORM client's elapsed time, not PostgreSQL execution time.
+// Begin/commit bypass Trace; no statement text, parameters or row values are collected.
+func RecordSQLInterval(ctx context.Context, begin, end time.Time) {
+	if ctx == nil {
+		return
+	}
+	c, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	if c == nil || !c.detail || c.logger == nil || !c.logger.Enabled(ctx, slog.LevelDebug) || (c.tool != "recall_memory" && c.tool != "trace_memory") {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	if len(c.statements) >= MaxSQLIntervals || begin.Before(c.start) || end.Before(begin) {
+		c.sqlOmitted++
+		return
+	}
+	c.statements = append(c.statements, [2]int64{begin.Sub(c.start).Microseconds(), end.Sub(c.start).Microseconds()})
+}
+
 func (c *MCPCall) record(name, outcome string, start, end time.Time) {
+	c.recordExchange(name, outcome, start, end, "")
+}
+
+func (c *MCPCall) recordExchange(name, outcome string, start, end time.Time, exchange string) {
 	if c == nil || !c.detail {
 		return
 	}
@@ -120,7 +153,7 @@ func (c *MCPCall) record(name, outcome string, start, end time.Time) {
 		c.omitted++
 		return
 	}
-	c.intervals = append(c.intervals, mcpInterval{Stage: name, Outcome: outcome, Offset: start.Sub(c.start).Microseconds(), Duration: end.Sub(start).Microseconds(), start: start, end: end})
+	c.intervals = append(c.intervals, mcpInterval{Stage: name, Exchange: exchange, Outcome: outcome, Offset: start.Sub(c.start).Microseconds(), Duration: end.Sub(start).Microseconds(), start: start, end: end})
 }
 
 func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
@@ -134,6 +167,7 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 	}
 	c.closed = true
 	intervals, omitted := c.intervals, c.omitted
+	statements, sqlOmitted := c.statements, c.sqlOmitted
 	c.mu.Unlock()
 	elapsed := end.Sub(c.start)
 	outcome = exportAllowed(outcome, mcpOutcomes)
@@ -144,9 +178,21 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 	if c.logger != nil && c.logger.Enabled(ctx, slog.LevelDebug) {
 		details := make([]map[string]any, 0, len(intervals))
 		for _, v := range intervals {
-			details = append(details, map[string]any{"stage": v.Stage, "outcome": v.Outcome, "offset_us": v.Offset, "duration_us": v.Duration})
+			detail := map[string]any{"stage": v.Stage, "outcome": v.Outcome, "offset_us": v.Offset, "duration_us": v.Duration}
+			if v.Exchange != "" {
+				detail["exchange_id"] = v.Exchange
+			}
+			details = append(details, detail)
 		}
 		attrs := []slog.Attr{slog.String("tool", c.tool), slog.String("application_outcome", outcome), slog.Int64("elapsed_us", elapsed.Microseconds()), slog.Any("intervals", details), slog.Int("omitted", omitted)}
+		if c.tool == "recall_memory" || c.tool == "trace_memory" {
+			identity := []slog.Attr{slog.Int("timing_version", 1), slog.String("clock", "server_monotonic"), slog.Int("statements", len(statements)), slog.Int("sql_omitted", sqlOmitted)}
+			attrs = append(attrs, identity...)
+			attrs = append(attrs, slog.Int("interval_count", len(intervals)))
+			if len(statements) > 0 || sqlOmitted != 0 {
+				c.logger.LogAttrs(WithSinkSuppressed(context.WithoutCancel(ctx)), slog.LevelDebug, "eval_sql_intervals", append(identity, slog.String("tool", c.tool), slog.Any("sql_offsets_us", statements))...)
+			}
+		}
 		if traceID != "" {
 			attrs = append(attrs, slog.String("trace_id", traceID))
 		}

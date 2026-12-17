@@ -92,6 +92,9 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
+	if err := manifest.VerifyTrialMatrix(registry); err != nil {
+		return err
+	}
 	dataset, err := registry.Dataset(manifest.Dataset)
 	if err != nil {
 		return err
@@ -154,33 +157,34 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
 	var replay *retrievalReplay
-	if manifest.Operation == "run" && manifest.Phase == "retrieval" {
+	if manifest.Operation == "run" && (manifest.Phase == "retrieval" || manifest.RecallTrial == "split") {
 		replay = newRetrievalReplay(manifest, questions)
 		replay.facts = facts
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
+	}
+	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial == "split", capture: capture}
+	if replay != nil && manifest.RecallTrial == "split" {
+		replay.trialLogs = logs
 	}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
 		if manifest.Operation == "run" {
 			requireUsage = native.RequireRuntimeUsage
 		}
-		var logs *searchLogs
-		if manifest.Phase == "retrieval" {
-			logs = &searchLogs{collect: true, pass: manifest.Pass, replay: replay}
-			ctx = context.WithValue(ctx, searchLogKey{}, logs)
-		}
+		logs.scope = native.Scope
+		ctx = context.WithValue(ctx, searchLogKey{}, logs)
 		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
 			return err
 		}
-		if logs != nil && logs.collect && requireUsage {
-			native.RetrievalCounters = logs.counts
-			if replay != nil {
-				replay.seed = native.TakeRetrievalSeed()
-				if replay.seed == nil {
-					return errors.New("missing verified retrieval seed")
-				}
+		if replay != nil && requireUsage {
+			replay.seed = native.TakeRetrievalSeed()
+			if replay.seed == nil {
+				return errors.New("missing verified retrieval seed")
 			}
+		}
+		if logs.collect && requireUsage {
+			native.RetrievalCounters = logs.counts
 			n := int64(len(questions))
 			if logs.counts["recall_timing"] != n || logs.counts["recall_embedding_time"] != n || logs.counts["recall_ranking"] < n || logs.counts["sql_statements"] == 0 {
 				return errors.New("incomplete retrieval timing capture")

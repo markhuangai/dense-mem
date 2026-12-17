@@ -1,11 +1,16 @@
 package evalharness
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -69,7 +74,10 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.ResumeScope != nil && (manifest.SeedBuildID == "" || manifest.Operation != "prepare" || manifest.IntakeProof || !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("resuming requires a local public seed build and its pinned bootstrap")
 	}
-	if manifest.Version != 1 || manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {
+	if err := manifest.validateTrial(); err != nil {
+		return manifest, err
+	}
+	if manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {
 		return manifest, errors.New("execution manifest identity is invalid")
 	}
 	if manifest.Mode != "live" && manifest.Mode != "fixtures" {
@@ -154,6 +162,9 @@ func (m Manifest) DatasetRunID() string {
 	if m.Pass != "" {
 		id += "-" + m.Pass
 	}
+	if m.ReaderPolicy != "" {
+		id += "-" + m.ReaderPolicy
+	}
 	return id
 }
 
@@ -162,4 +173,123 @@ func validateImportWorkers(workers int) error {
 		return errors.New("import workers must be between 1 and 100")
 	}
 	return nil
+}
+
+var datedSeed = regexp.MustCompile(`^[0-9]{8}T[0-9]{9}Z-v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?$`)
+
+func (m Manifest) validateTrial() error {
+	invalid := errors.New("invalid evaluation trial identity")
+	if m.RecallTrial == "" {
+		if m.Version != 1 || m.TrialIdentity != (TrialIdentity{}) || os.Getenv("EVAL_RECALL_TRIAL") != "" || os.Getenv("EVAL_READER_POLICY") != "" {
+			return invalid
+		}
+		return nil
+	}
+	if m.RecallTrial != "split" || m.Version != 2 || !recallcontract.SplitEvaluation(m.Dataset, m.ReaderPolicy) ||
+		m.Operation != "run" || m.Phase != "answers" || m.Pass != "" || m.Condition != scoringCondition ||
+		m.SeedBuildID != "" || m.SourceRepository != "markhuangai/dense-mem" || !prPattern.MatchString(m.PR) ||
+		!prPattern.MatchString(m.WorkflowRunID) || m.RunAttempt != 1 || m.RunID != m.DatasetRunID() ||
+		!revisionPattern.MatchString(m.BaseRevision) || !revisionPattern.MatchString(m.SourceRevision) ||
+		!digestPattern.MatchString(m.ManifestHash) || !digestPattern.MatchString(m.RegistryHash) || !datedSeed.MatchString(m.SeedVersion) ||
+		m.ModelDeadline.Nanosecond() != 0 || m.AnswerWorkers != 6 || m.EmbeddingModel != "text-embedding-3-small" || m.EmbeddingDimensions != 1536 {
+		return invalid
+	}
+	switch m.Mode {
+	case "live":
+		if !previewPattern.MatchString(m.Image) || !strings.HasPrefix(m.Image, "ghcr.io/markhuangai/dense-mem-preview:test-"+m.PR+"@") ||
+			os.Getenv("GITHUB_REPOSITORY") != m.SourceRepository || os.Getenv("GITHUB_SHA") != m.SourceRevision ||
+			os.Getenv("GITHUB_WORKFLOW_SHA") != m.SourceRevision || !seedImagePattern.MatchString(m.SeedImage) || m.Model != "dense-mem-testing" || m.ContextWindowTokens != 500000 {
+			return invalid
+		}
+	case "fixtures":
+		// Only the internal hosted Docker contract test can bind this synthetic cell.
+		if m.Dataset != "hotpotqa" || !localImagePattern.MatchString(m.SeedImage) || m.Model != "fixture" || m.ContextWindowTokens != 300000 {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	for key, want := range map[string]string{
+		"EVAL_MODEL_DEADLINE_EPOCH": strconv.FormatInt(m.ModelDeadline.Unix(), 10),
+		"GITHUB_RUN_ID":             m.WorkflowRunID, "GITHUB_RUN_ATTEMPT": strconv.Itoa(m.RunAttempt),
+		"EVAL_BASE_REVISION": m.BaseRevision, "EVAL_SOURCE_REVISION": m.SourceRevision, "EVAL_IMAGE": m.Image,
+		"EVAL_SOURCE_REPOSITORY": m.SourceRepository, "EVAL_PR_NUMBER": m.PR,
+		"EVAL_RECALL_TRIAL": m.RecallTrial, "EVAL_READER_POLICY": m.ReaderPolicy, "EVAL_DATASET": m.Dataset,
+		"EVAL_MODE": m.Mode, "EVAL_PHASE": m.Phase, "EVAL_RETRIEVAL_PASS": "", "EVAL_MANIFEST_SHA256": m.ManifestHash,
+		"EVAL_SEED_VERSION": m.SeedVersion, "EVAL_SEED_IMAGE": m.SeedImage, "EVAL_ANSWER_WORKERS": strconv.Itoa(m.AnswerWorkers),
+	} {
+		if os.Getenv(key) != want {
+			return errors.New("split evaluation identity mismatch: " + key)
+		}
+	}
+	return RequireRunner()
+}
+
+// VerifyTrialMatrix regenerates the closed matrix from the checked-in registry,
+// independently of the caller's serialized matrix and manifest file.
+func (m Manifest) VerifyTrialMatrix(registry Registry) error {
+	if m.RecallTrial == "" {
+		return nil
+	}
+	type cell struct {
+		Dataset  string `json:"dataset"`
+		Strategy string `json:"strategy"`
+		Policy   string `json:"reader_policy"`
+	}
+	matrix := struct {
+		Version int    `json:"version"`
+		Trial   string `json:"recall_trial"`
+		Cells   []cell `json:"cells"`
+	}{Version: 1, Trial: "split"}
+	datasets, questions := 5, 1000
+	if m.Mode == "fixtures" {
+		datasets, questions = 1, 7
+	}
+	if len(registry.Datasets) != datasets {
+		return errors.New("invalid split evaluation dataset count")
+	}
+	for _, d := range registry.Datasets {
+		if !recallcontract.SplitEvaluation(d.ID, m.ReaderPolicy) || d.Questions.Rows != questions {
+			return errors.New("invalid split evaluation dataset or denominator")
+		}
+		for _, policy := range []string{"single", "multi_turn"} {
+			matrix.Cells = append(matrix.Cells, cell{d.ID, "ordinary", policy})
+		}
+	}
+	data, err := json.Marshal(matrix)
+	if err != nil || string(data) != os.Getenv("EVAL_TRIAL_MANIFEST") || bytesHash(data) != m.ManifestHash {
+		return errors.New("split evaluation matrix does not match registry")
+	}
+	return nil
+}
+
+func (m Manifest) checkRoster(questions []Question) error {
+	if len(questions) == 0 || m.Mode == "live" && len(questions) != 1000 {
+		return errors.New("invalid split question denominator")
+	}
+	for i, q := range questions {
+		if q.ID != m.Dataset+":"+strconv.Itoa(i) {
+			return errors.New("invalid split question roster")
+		}
+	}
+	return nil
+}
+
+func (m Manifest) matchesTrialSeed(id Reproducibility) bool {
+	if !digestPattern.MatchString(id.MappingHash) || !digestPattern.MatchString(id.CanonicalHash) {
+		return false
+	}
+	if m.Mode == "fixtures" {
+		return true
+	}
+	var pins map[string]struct {
+		Image     string `json:"image"`
+		Canonical string `json:"canonical_sha256"`
+		Mapping   string `json:"mapping_sha256"`
+	}
+	if jsonstrict.Decode(strings.NewReader(os.Getenv("EVAL_PINNED_SEEDS")), &pins, 16384) != nil || len(pins) != 5 {
+		return false
+	}
+	pin := pins[m.Dataset]
+	return pin.Image == m.SeedImage && pin.Canonical == id.CanonicalHash && pin.Mapping == id.MappingHash
 }

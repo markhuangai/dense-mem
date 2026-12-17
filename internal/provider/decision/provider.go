@@ -448,6 +448,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	if err = modelprovider.NotifyAdmission(ctx); err != nil {
 		return result, receipt, err
 	}
+	observability.RecordMCPStage(ctx, "provider_admission", admission, nil)
 	admissionMS := time.Since(admission).Milliseconds()
 	diagnostics.AdmissionMS = &admissionMS
 	if accounting != nil {
@@ -467,6 +468,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	httpMS := time.Since(httpStarted).Milliseconds()
 	diagnostics.HTTPMS = &httpMS
 	if err != nil {
+		observability.RecordMCPStage(ctx, "rerank_http", httpStarted, err)
 		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
 			exchange.Outcome, exchange.CaptureState = kind, "no_response"
 		}
@@ -480,6 +482,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	receipt.ProviderRequestID = boundedIdentity(response.Header.Get("x-request-id"))
 	diagnostics.FailurePhase = "response_body"
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, modelprovider.MaxProviderDiagnosticBodyBytes+1))
+	observability.RecordMCPStage(ctx, "rerank_http", httpStarted, readErr)
 	exchange.ResponseBodySize = len(body)
 	if len(body) > modelprovider.MaxProviderDiagnosticBodyBytes {
 		exchange.CaptureState, exchange.CaptureReason = "unavailable", "body_limit"

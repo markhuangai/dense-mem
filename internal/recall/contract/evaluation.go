@@ -23,3 +23,20 @@ type TextPlan struct {
 	Pairs    []string
 	Required []string
 }
+
+// SplitEvaluation is the ordinary shipping Recall route, not a ranking profile.
+func SplitEvaluation(dataset, policy string) bool {
+	switch dataset {
+	case "hotpotqa", "musique", "2wikimultihopqa", "nq_rear", "popqa":
+		return policy == "single" || policy == "multi_turn"
+	}
+	return false
+}
+
+type SplitBinding struct {
+	RunID        string            `json:"run_id"`
+	Profile      EvaluationProfile `json:"profile"`
+	Trial        string            `json:"recall_trial"`
+	ReaderPolicy string            `json:"reader_policy"`
+	ManifestHash string            `json:"manifest_sha256"`
+}

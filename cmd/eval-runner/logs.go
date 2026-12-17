@@ -151,12 +151,14 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			Message        string                             `json:"msg"`
 			Exchange       string                             `json:"exchange_id"`
 			Direction      string                             `json:"direction"`
+			Correlation    string                             `json:"correlation_id"`
+			ProtectedBytes *int                               `json:"protected_bytes"`
 			TransportState string                             `json:"transport_capture_state"`
 			Chunk          *observability.DiagnosticBodyChunk `json:"payload_chunk"`
 			CaptureState   string                             `json:"capture_state"`
 		}
 		if json.Unmarshal([]byte(line), &record) != nil {
-			if search != nil {
+			if search != nil && !search.answers {
 				if err := search.diagnostic(ctx, capture, "unstructured", line); err != nil {
 					return err
 				}
@@ -205,7 +207,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		if err := timings.timing(ctx, capture, record.Message, line); err != nil {
 			return err
 		}
-		if search != nil {
+		if search != nil && !search.answers {
 			switch level := strings.ToUpper(record.Level); level {
 			case "WARN", "ERROR", "FATAL":
 				if err := search.diagnostic(ctx, capture, level, line); err != nil {
@@ -263,6 +265,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		group.Parts[chunk.Index] = chunk.Body
 		if len(group.Seen) == group.Count {
 			body := []byte(strings.Join(group.Parts, ""))
+			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) || timings.split && record.ProtectedBytes == nil && (wire || record.Message == "recall_ranked_candidates") {
+				rejectPayload(failure, "chunk_length_mismatch", "runtime payload length mismatch")
+				delete(groups, key)
+				continue
+			}
 			if hashBytes(body) != group.Hash {
 				rejectPayload(failure, "chunk_hash_mismatch", "runtime payload hash mismatch")
 				delete(groups, key)
@@ -285,7 +292,17 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if record.Direction == "transport_error" {
 				kind = "runtime_transport_failure"
 			}
-			if search != nil {
+			if timings.split {
+				if timings.wires == nil {
+					timings.wires = map[string]string{}
+				}
+				if prev, seen := timings.wires[record.Exchange]; seen && prev != record.Correlation || !seen && len(timings.wires) >= 8*1000*64 {
+					rejectPayload(failure, "mixed_exchange_scope", "runtime exchange correlation mismatch or limit")
+					continue
+				}
+				timings.wires[record.Exchange] = record.Correlation
+			}
+			if search != nil && !search.answers {
 				if err := search.exchange(ctx, capture, record.Exchange, record.Direction, identity, body); err != nil {
 					return err
 				}
@@ -296,6 +313,10 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if item == nil {
 				item = &exchange{First: failure}
 				exchanges[record.Exchange] = item
+			}
+			if (record.Direction == "request" && item.Request) || (record.Direction == "response" && item.Response) {
+				rejectPayload(failure, "duplicate_exchange_direction", "runtime exchange direction duplicated")
+				continue
 			}
 			if record.Direction == "request" {
 				item.Request = true
@@ -380,12 +401,21 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			measured := item.Usage
 			if measured.Input != nil {
 				total.Input += *measured.Input
+				if timings.split {
+					total.InputAttempts++
+				}
 			}
 			if measured.Output != nil {
 				total.Output += *measured.Output
+				if timings.split {
+					total.OutputAttempts++
+				}
 			}
 			if measured.Total != nil {
 				total.Total += *measured.Total
+				if timings.split {
+					total.TotalAttempts++
+				}
 			}
 			if measured.Input == nil || measured.Output == nil || measured.Total == nil || *measured.Input+*measured.Output != *measured.Total {
 				total.Partial++
@@ -395,7 +425,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 		usage[item.Phase] = total
 	}
-	return nil
+	return timings.joinTimings(ctx, capture)
 }
 
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
