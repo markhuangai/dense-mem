@@ -19,7 +19,7 @@ It has no effect on CI or merge readiness.
 The default [shared search](https://github.com/markhuangai/dense-mem/pull/1073)
 and the optional [split trial](#independent-reader-jobs) differ in how they
 obtain the first Recall. Check the selected branch against the
-[application revision `ac97bed`](https://github.com/markhuangai/dense-mem/blob/ac97bed8128bd4893d2a91b337d529272c2fad06/tests/eval/README.md#independent-reader-jobs). Publishing this guide does not deploy the workflow.
+[application revision `aba7503`](https://github.com/markhuangai/dense-mem/blob/aba75038605d70e8569a0b43ecaa0ec7d8582c91/tests/eval/README.md#independent-reader-jobs). Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface
 
