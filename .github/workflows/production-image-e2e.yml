@@ -164,7 +164,7 @@ jobs:
                 const { authorizeDispatch } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
                 const request = await authorizeDispatch({
                   github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
-                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: process.env.INPUT_EVALUATION || "none",
+                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: process.env.INPUT_EVALUATION || "none", recallTrial: trial,
                 });
                 const { pull } = request;
                 core.setOutput("migration_base_ref", pull.base.sha);

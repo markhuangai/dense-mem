@@ -338,6 +338,7 @@ export async function setup(env, options = {}) {
     admissionMount.push("--mount", "type=bind,source=" + path.join(paths.directory, "seed-admission.json") + ",target=/run/dense-mem-seed-admission.json,readonly");
   }
   for (const value of [serverVerifier, serverEmbedding, configured.verifier, configured.embedding]) mask(value, env);
+  if (manifest.recall_trial && !fixture) await requireCurrentSplitSource(env);
   const serverFile = path.join(paths.directory, "server.env");
   fs.writeFileSync(serverFile, Object.entries(serverEnv).map(([key, value]) => `${key}=${value}`).join("\n") + "\n", { mode: 0o600 });
   Object.assign(state.environment, { DENSE_MEM_EVAL_VERIFIER_URL: configured.verifier, DENSE_MEM_EVAL_EMBED_URL: configured.embedding, AI_VERIFIER_API_URL: serverVerifier, AI_API_URL: serverEmbedding });
@@ -477,7 +478,7 @@ function requireSplitRequest(env, registry, mode) {
   } else if (!manifest.cells.some(cell => cell.dataset === env.EVAL_DATASET && cell.reader_policy === env.EVAL_READER_POLICY)) {
     throw new Error("Dataset reader not in the split manifest");
   }
-  if (["run", "recover"].includes(mode)) {
+  if (["authorize-split", "run", "recover"].includes(mode)) {
     const pins = JSON.parse(env.EVAL_PINNED_SEEDS || "{}");
     if (!pins || Object.keys(pins).length !== datasets.length || !datasets.every(({ id }) => {
       const pin = pins[id];
@@ -528,6 +529,10 @@ export async function main(mode, env = process.env, signal) {
   const trial = env.EVAL_RECALL_TRIAL ? requireSplitRequest(env, read(registryPath), mode) : null;
   if (!trial && (env.EVAL_READER_POLICY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256)) {
     throw new Error("Unexpected split identity on a shared evaluation");
+  }
+  if (mode === "authorize-split") {
+    if (!trial) throw new Error("Runner split authorization requires a split request");
+    return requireCurrentSplitSource(env);
   }
   if (mode === "matrix") {
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);

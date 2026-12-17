@@ -258,8 +258,8 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   };
   for (const mode of ["fixtures", "live"]) { env.INPUT_EVALUATION = mode; await run(); assert.equal(outputs.image, previewPinnedImage); }
   env.INPUT_RECALL_TRIAL = "split";
-  await run();
-  assert.equal(outputs.migration_base_ref, pull.base.sha);
+  await assert.rejects(run(), /full production-image E2E/i);
+  assert.deepEqual(outputs, {});
   for (const mode of ["none", "fixtures"]) {
     env.INPUT_EVALUATION = mode;
     await assert.rejects(run(), /only|Only/);
@@ -1308,8 +1308,16 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   const duplicate = child.stderr.split("\n").filter(line => line.startsWith("eval_cell_invalid "))
     .map(line => JSON.parse(line.slice("eval_cell_invalid ".length))).find(event => event.reason === "duplicate reports");
   assert.ok(duplicate, "duplicate reader evidence must emit an ERROR diagnostic on workflow stderr");
-  assert.equal(duplicate.expected, "42-hotpotqa-off-multi_turn");
-  assert.equal(duplicate.observed, duplicate.expected);
+  assert.equal(duplicate.dataset, "hotpotqa");
+  assert.equal(duplicate.reader_policy, "multi_turn");
+  assert.equal(duplicate.run_identity, "matches");
+  assert.equal(Object.hasOwn(duplicate, "expected"), false);
+  assert.equal(Object.hasOwn(duplicate, "observed"), false);
+  const outcomes = child.stdout.split("\n").filter(line => line.startsWith("eval_dataset_outcome "))
+    .map(line => JSON.parse(line.slice("eval_dataset_outcome ".length)));
+  assert.equal(outcomes.length, registry.datasets.length);
+  assert.ok(outcomes.every(event => !Object.hasOwn(event, "run_id")));
+  assert.equal(result().workflow_run_id, splitPlan.runID);
   assert.equal(duplicate.reports, 2);
   assert.equal(duplicate.expected_attempt, 1);
   assert.equal(duplicate.observed_attempt, 1);
@@ -1365,6 +1373,9 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   assert.equal(partial.cells[0].complete, true);
   assert.equal(partial.cells[1].complete, false);
   assert.equal(partial.cells[1].successful_timings, undefined);
+  const partialSummary = evaluationSummary(interrupted, { heading: "QA", source: revision, image: pinnedImage, workers: 6 });
+  assert.match(partialSummary, /\| hotpotqa \| single \| Complete \| 1,000 \/ 1,000 \|/);
+  assert.match(partialSummary, /\| hotpotqa \| multi_turn \| Incomplete \| 250 \/ 1,000 \|/);
   assert.equal(partial.source_metrics.single.all_at_10, 1);
   assert.equal(partial.source_metrics.single.timing_us.residual, 500475000);
   assert.equal(partial.source_metrics.multi_turn.recall_at_10, 0.25);

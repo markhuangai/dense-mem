@@ -139,5 +139,20 @@ func TestRecallTrialTimingProtectedSinkLateSQLAndLoss(t *testing.T) {
 			_, err = s.scoreTiming(obs)
 			require.ErrorContains(t, err, "missing_or_reused_call")
 		}
+
+		// A shared run still needs the provider exchange following a rejected timing group.
+		var output bytes.Buffer
+		capture := evalharness.NewConsoleCapture(&output, nil, protector, "123-hotpotqa-shared")
+		shared := &searchLogs{answers: true, capture: capture}
+		usage := map[string]evalharness.UsageTotals{}
+		err = logReader(context.WithValue(t.Context(), searchLogKey{}, shared), strings.NewReader(sql+sql+ordered), capture, usage)
+		require.NoError(t, err)
+		require.Nil(t, capture.FirstFailure())
+		require.EqualValues(t, 1, usage["embedding"].Available)
+		protected := runtimeCapturePayloads(t, output.Bytes())
+		require.Contains(t, protected, `"reason":"duplicate_or_inconsistent_sql_group"`)
+		require.Contains(t, protected, `"state":"unavailable"`)
+		require.NotContains(t, protected, `"timing":`)
+		require.NotContains(t, protected, runtimeLogKeyCanary)
 	})
 }

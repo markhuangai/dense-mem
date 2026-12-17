@@ -193,10 +193,11 @@ non-draft PR from this repository targeting `main`.
 
 Both PR entry points require the trusted preview publisher to have finished
 publishing the image for that head and current base. The workflow pins the
-digest from its receipt. A supplied digest must match. Full production E2E
-can still be running or have failed. Evaluation does not change CI status
-or waive merge requirements. Review the selected workflow and runner before
-dispatching a job with provider credentials.
+digest from its receipt. A supplied digest must match. For the default shared
+route, full production E2E may still be pending or failed; split mode instead
+requires a successful full E2E result for the same verified preview. Evaluation
+does not change CI status or waive merge requirements. Review the selected
+workflow and runner before dispatching a job with provider credentials.
 
 For automatic PR reporting, use **Production image E2E** on the same branch
 with `pr_number` and `evaluation=live`. The default `evaluation=none` runs
@@ -456,11 +457,26 @@ receipts and artifact digests before the two-day retention window ends.
 
 Prepare a comparison without starting another evaluation. Supply the saved
 `evaluation-comparison` JSON files and their independently recorded SHA-256
-digests. The optional artifact directories contain the extracted per-cell ZIP
-directories, with `scores.json` at the path expected by the numeric report.
+digests. To compare ordinal-level source membership, download the split ZIP
+artifacts named `evaluation-<dataset>-off-<reader_policy>`. Extract each into a
+matching subdirectory of its run’s artifact root, so its score file is at
+`evaluation-<dataset>-off-<reader_policy>/scores.json`. For example, use
+`evaluation-hotpotqa-off-single/scores.json` for the HotpotQA single-turn job.
+Do not mix jobs from different runs or extract multiple score files into the
+same directory.
 
 ```bash
-node tests/eval/scripts/trial-comparison.mjs comparison.md   "$current_json" "$current_sha256" "$reference_json" "$reference_sha256"   saved "$current_artifacts" "$reference_artifacts"
+node tests/eval/scripts/trial-comparison.mjs comparison.md \
+  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" \
+  saved "$current_artifacts" "$reference_artifacts"
+```
+
+If only the aggregate JSON files are available, omit both artifact roots.
+The comparison will report per-source changes as unavailable.
+
+```bash
+node tests/eval/scripts/trial-comparison.mjs comparison.md \
+  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" saved
 ```
 
 Use `accepted` for the selected compatible human-accepted result on the base

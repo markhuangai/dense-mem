@@ -20,8 +20,12 @@ type DecisionProviderConfig struct {
 	LongContextEnabled           bool
 }
 
+func (c DecisionProviderConfig) supportedProvider() bool {
+	return c.Provider == "openai" || c.Provider == "typesafe" || c.Provider == "gemini"
+}
+
 func (c DecisionProviderConfig) Configured() bool {
-	return (c.Provider == "openai" || c.Provider == "typesafe") &&
+	return c.supportedProvider() &&
 		c.APIURL != "" && c.APIKey != "" && c.Model != "" &&
 		c.MaxInputTokens > 0 && c.MaxQuestionInputTokens > 0
 }
@@ -59,7 +63,7 @@ func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 			return c, err
 		}
 	}
-	if c.Provider == "openai" && strings.TrimSpace(os.Getenv("AI_DECISION_MAX_QUESTION_INPUT_TOKENS")) == "" {
+	if (c.Provider == "openai" || c.Provider == "gemini") && strings.TrimSpace(os.Getenv("AI_DECISION_MAX_QUESTION_INPUT_TOKENS")) == "" {
 		c.MaxQuestionInputTokens = c.MaxInputTokens
 		c.QuestionInputInheritsRequest = true
 	}
@@ -71,8 +75,8 @@ func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 }
 
 func (c DecisionProviderConfig) Validate() error {
-	if c.Provider != "openai" && c.Provider != "typesafe" {
-		return &ValidationError{Field: "AI_DECISION_PROVIDER", Message: "must be disabled, openai, or typesafe"}
+	if !c.supportedProvider() {
+		return &ValidationError{Field: "AI_DECISION_PROVIDER", Message: "must be disabled, openai, typesafe, or gemini"}
 	}
 	for _, field := range []struct{ name, value string }{
 		{"AI_DECISION_API_URL", c.APIURL}, {"AI_DECISION_API_KEY", c.APIKey}, {"AI_DECISION_MODEL", c.Model},
@@ -80,6 +84,9 @@ func (c DecisionProviderConfig) Validate() error {
 		if strings.TrimSpace(field.value) == "" {
 			return &ValidationError{Field: field.name, Message: "required for an enabled decision provider"}
 		}
+	}
+	if c.Provider == "gemini" && c.Model != "gemini-decision-1" && c.Model != "gemini-decision-2" {
+		return &ValidationError{Field: "AI_DECISION_MODEL", Message: "must be gemini-decision-1 or gemini-decision-2"}
 	}
 	endpoint, err := url.Parse(c.APIURL)
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
@@ -116,6 +123,9 @@ func ValidateDecisionTokenBudgets(provider string, longContext bool, maxInput, m
 	}
 	if maxQuestion > maxInput {
 		return &ValidationError{Field: "AI_DECISION_MAX_QUESTION_INPUT_TOKENS", Message: "must not exceed AI_DECISION_MAX_INPUT_TOKENS"}
+	}
+	if provider == "gemini" && maxInput > 262144 {
+		return &ValidationError{Field: "AI_DECISION_MAX_INPUT_TOKENS", Message: "configured Gemini input must not exceed 262144 tokens per request"}
 	}
 	if provider == "typesafe" {
 		requestLimit, questionLimit := 64000, 32000

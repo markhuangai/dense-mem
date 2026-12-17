@@ -468,9 +468,11 @@ function splitCell(dataset, policy, reports, plan) {
   const matches = reports.filter(report => report.identity?.dataset === id && report.identity?.reader_policy === policy);
   const invalid = (reason, verified = {}) => {
     const actual = matches[0];
+    // Keep run identifiers in the verified artifact, not workflow console output.
     const observed = actual?.identity?.run_id;
-    console.error("eval_cell_invalid", JSON.stringify({ expected: run, reports: matches.length, reason,
-      observed: typeof observed === "string" && /^[1-9][0-9]{0,19}-[a-z0-9_]{1,24}-off-(single|multi_turn)$/.test(observed) ? observed : null,
+    const runIdentity = observed === run ? "matches" : typeof observed === "string" ? "mismatches" : "unavailable";
+    console.error("eval_cell_invalid", JSON.stringify({ dataset: id, reader_policy: policy, reports: matches.length, reason,
+      run_identity: runIdentity,
       expected_attempt: 1, observed_attempt: count(actual?.identity?.run_attempt) ? actual.identity.run_attempt : null,
       capture_complete: actual?.capture_complete === true, owned_cleanup: actual?.owned_cleanup === true,
       action: "Inspect the attempt, cell result, capture and owned cleanup; do not use as a complete trial" }));
@@ -539,7 +541,7 @@ export function aggregateSplit(registry, reports, plan) {
       }), source_metrics,
       owned_cleanup: cells.every(cell => cell.owned_cleanup), failure: complete ? "" : "missing or invalid reader evidence" };
     console.info("eval_dataset_outcome", JSON.stringify({ dataset: row.dataset, expected: row.expected,
-      completed: row.completed, complete: row.complete, run_id: plan.runID }));
+      completed: row.completed, complete: row.complete }));
     return row;
   });
   const expected = splitManifest(registry.datasets);

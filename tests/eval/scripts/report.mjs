@@ -53,9 +53,11 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   const split = report.recall_trial === "split";
   const failures = [];
   for (const row of report.datasets) {
-    const status = row.unavailable ? "Unavailable" : row.complete ? "Complete" : "Incomplete";
     for (const policy of policies) {
       const axis = row.matrix?.find((entry) => entry.policy === policy);
+      const cell = split ? row.cells?.find((entry) => entry.reader_policy === policy) : row;
+      const status = !cell || (split ? !axis && cell.completed == null : row.unavailable) ? unavailable :
+        cell.complete ? "Complete" : "Incomplete";
       const mean = axis?.mean;
       const tokens = reportedTokens(axis);
       lines.push(`| ${label(row.dataset)} | ${policy} | ${status} | ${number(axis?.completed)} / ${number(axis?.expected ?? row.expected / 2)} | ${number(axis?.failed)} | ${number(axis?.missing)} | ${fraction(mean?.recall_at_1)} | ${fraction(mean?.recall_at_5)} | ${fraction(mean?.recall_at_10)} | ${fraction(axis?.all_support_recovery_rate)} | ${fraction(mean?.exact_match)} | ${fraction(mean?.f1)} | ${fraction(mean?.cited_gold_source_coverage)} | ${tokens} |`);

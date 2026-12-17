@@ -57,7 +57,7 @@ func encodePreparedBatch(provider, model string, groups []preparedDecisionGroup)
 	var body bytes.Buffer
 	body.WriteString(`{"model":`)
 	body.Write(modelJSON)
-	if provider == "openai" {
+	if provider == "openai" || provider == "gemini" {
 		body.WriteString(`,"input":"{`)
 	} else {
 		body.WriteString(`,"state":{`)
@@ -68,7 +68,7 @@ func encodePreparedBatch(provider, model string, groups []preparedDecisionGroup)
 		}
 		body.Write(group.wire)
 	}
-	if provider == "openai" {
+	if provider == "openai" || provider == "gemini" {
 		body.WriteString(`}"`)
 	} else {
 		body.WriteByte('}')
@@ -96,13 +96,18 @@ func encodePreparedBatch(provider, model string, groups []preparedDecisionGroup)
 }
 
 func encodePreparedQuestion(provider, groupID string, question modelprovider.DecisionQuestion) (preparedDecisionQuestion, error) {
+	if provider == "gemini" {
+		if err := validateGeminiQuestion(question); err != nil {
+			return preparedDecisionQuestion{}, err
+		}
+	}
 	question = normalizeDecisionQuestion(groupID, question)
 	var wire []byte
 	var err error
 	if provider == "openai" {
 		wire, err = json.Marshal(question)
 	} else {
-		wire, err = json.Marshal(map[string]any{question.Name: typeSafeQuestion(question)})
+		wire, err = json.Marshal(map[string]any{question.Name: keyedQuestion(question)})
 		if err == nil {
 			wire = wire[1 : len(wire)-1]
 		}
@@ -130,7 +135,7 @@ func normalizeDecisionQuestion(groupID string, question modelprovider.DecisionQu
 	return question
 }
 
-func typeSafeQuestion(question modelprovider.DecisionQuestion) map[string]any {
+func keyedQuestion(question modelprovider.DecisionQuestion) map[string]any {
 	item := map[string]any{"type": question.Type, "instructions": question.Instructions}
 	switch question.Type {
 	case modelprovider.DecisionPredicate:
@@ -152,13 +157,10 @@ func typeSafeQuestion(question modelprovider.DecisionQuestion) map[string]any {
 }
 
 type wireUsage struct {
-	InputTokens  *int `json:"input_tokens"`
-	OutputTokens *int `json:"output_tokens"`
-	TotalTokens  *int `json:"total_tokens,omitempty"`
-	InputDetails *struct {
-		CachedTokens     int `json:"cached_tokens"`
-		CacheWriteTokens int `json:"cache_write_tokens"`
-	} `json:"input_tokens_details,omitempty"`
+	InputTokens   *int                       `json:"input_tokens"`
+	OutputTokens  *int                       `json:"output_tokens"`
+	TotalTokens   *int                       `json:"total_tokens,omitempty"`
+	InputDetails  map[string]json.RawMessage `json:"input_tokens_details,omitempty"`
 	OutputDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"output_tokens_details,omitempty"`
@@ -187,13 +189,28 @@ func encodeRequest(provider, model string, groups []modelprovider.DecisionGroup)
 	} else {
 		mapped := make(map[string]any, len(questions))
 		for _, question := range questions {
-			mapped[question.Name] = typeSafeQuestion(question)
+			mapped[question.Name] = keyedQuestion(question)
 		}
-		body = struct {
-			Model     string         `json:"model"`
-			State     map[string]any `json:"state"`
-			Questions map[string]any `json:"questions"`
-		}{model, state, mapped}
+		switch provider {
+		case "typesafe":
+			body = struct {
+				Model     string         `json:"model"`
+				State     map[string]any `json:"state"`
+				Questions map[string]any `json:"questions"`
+			}{model, state, mapped}
+		case "gemini":
+			input, err := json.Marshal(state)
+			if err != nil {
+				return nil, nil, err
+			}
+			body = struct {
+				Model     string         `json:"model"`
+				Input     string         `json:"input"`
+				Questions map[string]any `json:"questions"`
+			}{model, string(input), mapped}
+		default:
+			return nil, nil, fmt.Errorf("unsupported decision provider")
+		}
 	}
 	data, err := json.Marshal(body)
 	return data, questions, err
@@ -206,22 +223,11 @@ func levelText(level modelprovider.DecisionLevel) string {
 	return level.Label + ": " + level.Description
 }
 
-func decodeResponse(provider string, body []byte, questions []modelprovider.DecisionQuestion) (modelprovider.DecisionResult, string, *modelprovider.DecisionUsage, error) {
-	var envelope struct {
-		Model   string          `json:"model"`
-		Answers json.RawMessage `json:"answers"`
-		Usage   *wireUsage      `json:"usage"`
-	}
+func decodeResponse(provider, model string, body []byte, questions []modelprovider.DecisionQuestion) (modelprovider.DecisionResult, string, *modelprovider.DecisionUsage, error) {
 	result := modelprovider.DecisionResult{Answers: make(map[string]modelprovider.DecisionAnswer)}
-	if err := strict(body, &envelope); err != nil {
-		return result, "", nil, err
-	}
-	if strings.TrimSpace(envelope.Model) == "" || len(envelope.Model) > 256 {
-		return result, "", nil, fmt.Errorf("missing or invalid resolved model")
-	}
-	usage, err := normalizeUsage(envelope.Usage)
+	answersJSON, resolved, usage, err := decodeEnvelope(provider, body)
 	if err != nil {
-		return result, envelope.Model, nil, err
+		return result, resolved, usage, err
 	}
 	known := make(map[string]modelprovider.DecisionQuestion, len(questions))
 	for _, question := range questions {
@@ -229,45 +235,73 @@ func decodeResponse(provider string, body []byte, questions []modelprovider.Deci
 	}
 	if provider == "openai" {
 		var answers []json.RawMessage
-		if err = strict(envelope.Answers, &answers); err != nil {
-			return result, envelope.Model, usage, err
+		if err = strict(answersJSON, &answers); err != nil {
+			return result, resolved, usage, err
 		}
 		for _, raw := range answers {
 			var identity struct {
 				Name string `json:"name"`
 			}
 			if err = json.Unmarshal(raw, &identity); err != nil {
-				return result, envelope.Model, usage, err
+				return result, resolved, usage, err
 			}
 			question, ok := known[identity.Name]
 			if _, duplicate := result.Answers[identity.Name]; !ok || duplicate {
-				return result, envelope.Model, usage, fmt.Errorf("unknown or duplicate answer name %q", identity.Name)
+				return result, resolved, usage, fmt.Errorf("unknown or duplicate answer name %q", identity.Name)
 			}
 			answer, decodeErr := decodeOpenAIAnswer(raw, question)
 			if decodeErr != nil {
-				return result, envelope.Model, usage, decodeErr
+				return result, resolved, usage, decodeErr
 			}
 			result.Answers[identity.Name] = answer
 		}
 	} else {
 		var answers map[string]json.RawMessage
-		if err = strict(envelope.Answers, &answers); err != nil {
-			return result, envelope.Model, usage, err
+		if err = strict(answersJSON, &answers); err != nil {
+			return result, resolved, usage, err
 		}
 		for name, raw := range answers {
 			question, ok := known[name]
 			if !ok {
-				return result, envelope.Model, usage, fmt.Errorf("unknown answer name %q", name)
+				return result, resolved, usage, fmt.Errorf("unknown answer name %q", name)
 			}
-			answer, decodeErr := decodeTypeSafeAnswer(raw, question)
+			answer, decodeErr := decodeKeyedAnswer(provider, raw, question)
 			if decodeErr != nil {
-				return result, envelope.Model, usage, decodeErr
+				return result, resolved, usage, decodeErr
 			}
 			result.Answers[name] = answer
 		}
 	}
 	err = modelprovider.ValidateDecisionAnswers(questions, result.Answers)
-	return result, envelope.Model, usage, err
+	if err == nil && provider == "gemini" {
+		err = validateGeminiConfidence(model, result.Answers)
+	}
+	return result, resolved, usage, err
+}
+
+func decodeEnvelope(provider string, body []byte) (json.RawMessage, string, *modelprovider.DecisionUsage, error) {
+	if provider == "gemini" {
+		return decodeGeminiEnvelope(body)
+	}
+	if provider != "openai" && provider != "typesafe" {
+		return nil, "", nil, fmt.Errorf("unsupported decision provider")
+	}
+	var envelope struct {
+		Model   string          `json:"model"`
+		Answers json.RawMessage `json:"answers"`
+		Usage   *wireUsage      `json:"usage"`
+	}
+	if err := strict(body, &envelope); err != nil {
+		return nil, "", nil, err
+	}
+	if strings.TrimSpace(envelope.Model) == "" || len(envelope.Model) > 256 {
+		return nil, "", nil, fmt.Errorf("missing or invalid resolved model")
+	}
+	usage, err := normalizeUsage(provider, envelope.Usage)
+	if err != nil {
+		return nil, envelope.Model, nil, err
+	}
+	return envelope.Answers, envelope.Model, usage, nil
 }
 
 func decodeOpenAIAnswer(raw []byte, question modelprovider.DecisionQuestion) (modelprovider.DecisionAnswer, error) {
@@ -321,7 +355,7 @@ func decodeOpenAIAnswer(raw []byte, question modelprovider.DecisionQuestion) (mo
 	return answer, nil
 }
 
-func decodeTypeSafeAnswer(raw []byte, question modelprovider.DecisionQuestion) (modelprovider.DecisionAnswer, error) {
+func decodeKeyedAnswer(provider string, raw []byte, question modelprovider.DecisionQuestion) (modelprovider.DecisionAnswer, error) {
 	var wire struct {
 		Type          string              `json:"type"`
 		Noul          *float64            `json:"noul,omitempty"`
@@ -335,10 +369,18 @@ func decodeTypeSafeAnswer(raw []byte, question modelprovider.DecisionQuestion) (
 		return modelprovider.DecisionAnswer{}, err
 	}
 	kind := modelprovider.DecisionKind(wire.Type)
-	if wire.Type == "noul" {
+	switch wire.Type {
+	case "noul":
 		kind = modelprovider.DecisionPredicate
+	case "choice", "score":
+	case "refusal":
+		if provider != "typesafe" {
+			return modelprovider.DecisionAnswer{}, fmt.Errorf("unexpected refusal answer")
+		}
+	default:
+		return modelprovider.DecisionAnswer{}, fmt.Errorf("unsupported keyed answer type")
 	}
-	if err := validateAnswerFields(raw, kind, "typesafe"); err != nil {
+	if err := validateAnswerFields(raw, kind, provider); err != nil {
 		return modelprovider.DecisionAnswer{}, err
 	}
 	answer := modelprovider.DecisionAnswer{Type: kind, Probability: wire.Noul, Choice: wire.Choice, Score: wire.Score, Confidence: wire.Confidence}
@@ -374,17 +416,18 @@ func validateAnswerFields(raw []byte, kind modelprovider.DecisionKind, provider 
 	switch kind {
 	case modelprovider.DecisionPredicate:
 		field := "probability"
-		if provider == "typesafe" {
+		if provider != "openai" {
 			field = "noul"
 		}
 		allowed[field] = true
+		allowed["confidence"] = provider == "gemini"
 	case modelprovider.DecisionChoice, modelprovider.DecisionScore:
 		allowed["confidence"], allowed["probabilities"] = true, true
 		if kind == modelprovider.DecisionChoice {
 			allowed["choice"] = true
 		} else {
 			allowed["score"] = true
-			if provider == "typesafe" {
+			if provider != "openai" {
 				allowed["legend"] = true
 			}
 		}
@@ -401,15 +444,46 @@ func validateAnswerFields(raw []byte, kind modelprovider.DecisionKind, provider 
 	return nil
 }
 
-func normalizeUsage(wire *wireUsage) (*modelprovider.DecisionUsage, error) {
-	if wire == nil || wire.InputTokens == nil || wire.OutputTokens == nil {
+func normalizeUsage(provider string, wire *wireUsage) (*modelprovider.DecisionUsage, error) {
+	if wire == nil {
 		return nil, nil
 	}
-	usage := &modelprovider.DecisionUsage{InputTokens: *wire.InputTokens, OutputTokens: *wire.OutputTokens}
-	if wire.InputDetails != nil {
-		usage.CachedTokens, usage.CacheWriteTokens = wire.InputDetails.CachedTokens, wire.InputDetails.CacheWriteTokens
+	usage := &modelprovider.DecisionUsage{}
+	var breakdown map[string]*int
+	for field, raw := range wire.InputDetails {
+		switch field {
+		case "cached_tokens", "cache_write_tokens":
+			var count *int
+			if err := json.Unmarshal(raw, &count); err != nil || count == nil || *count < 0 {
+				return nil, fmt.Errorf("invalid %s", field)
+			}
+			if field == "cached_tokens" {
+				usage.CachedTokens = *count
+			} else {
+				usage.CacheWriteTokens = *count
+			}
+		case "cache_write_tokens_details":
+			if provider != "openai" || json.Unmarshal(raw, &breakdown) != nil || len(breakdown) != 2 {
+				return nil, fmt.Errorf("invalid cache_write_tokens_details")
+			}
+		default:
+			return nil, fmt.Errorf("unknown input_tokens_details field %q", field)
+		}
 	}
-	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.CachedTokens < 0 || usage.CacheWriteTokens < 0 || usage.CachedTokens+usage.CacheWriteTokens > usage.InputTokens || (wire.TotalTokens != nil && *wire.TotalTokens != usage.InputTokens+usage.OutputTokens) || (wire.OutputDetails != nil && (wire.OutputDetails.ReasoningTokens < 0 || wire.OutputDetails.ReasoningTokens > usage.OutputTokens)) {
+	if breakdown != nil {
+		short, long := breakdown["ttl_30m_tokens"], breakdown["ttl_12h_tokens"]
+		if wire.InputDetails["cache_write_tokens"] == nil || short == nil || long == nil ||
+			*short < 0 || *long < 0 || usage.CacheWriteTokens-*short != *long {
+			return nil, fmt.Errorf("cache_write_tokens_details must partition cache_write_tokens")
+		}
+	}
+	if wire.InputTokens == nil || wire.OutputTokens == nil {
+		return nil, nil
+	}
+	usage.InputTokens, usage.OutputTokens = *wire.InputTokens, *wire.OutputTokens
+	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.InputTokens-usage.CachedTokens < usage.CacheWriteTokens ||
+		(wire.TotalTokens != nil && (*wire.TotalTokens < 0 || *wire.TotalTokens-usage.InputTokens != usage.OutputTokens)) ||
+		(wire.OutputDetails != nil && (wire.OutputDetails.ReasoningTokens < 0 || wire.OutputDetails.ReasoningTokens > usage.OutputTokens)) {
 		return nil, fmt.Errorf("invalid reported token usage")
 	}
 	return usage, nil

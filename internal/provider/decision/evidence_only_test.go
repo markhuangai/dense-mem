@@ -140,33 +140,37 @@ func TestEvidenceOnlyUnitDecisionFailuresPreserveCompleteExchanges(t *testing.T)
 }
 
 func TestEvidenceOnlyUnitDecisionAdmissionAndRedirectNeverLeakCredentials(t *testing.T) {
-	var logs bytes.Buffer
-	targetCalls := 0
-	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { targetCalls++ }))
-	defer target.Close()
-	sourceCalls := 0
-	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sourceCalls++
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
-	}))
-	defer source.Close()
-	p := fixtureProvider(t, "openai", source.URL, &logs)
-	_, err := p.Decide(context.Background(), fixtureRequest())
-	require.Error(t, err)
-	require.Equal(t, 1, sourceCalls)
-	require.Zero(t, targetCalls)
-	admissionErr := errors.New("admission denied")
-	ctx := modelprovider.WithAdmissionCallback(context.Background(), func(context.Context) error { return admissionErr })
-	_, err = p.Decide(ctx, fixtureRequest())
-	require.ErrorIs(t, err, admissionErr)
-	require.Equal(t, 1, sourceCalls)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx = modelprovider.WithAdmissionCallback(ctx, func(context.Context) error { cancel(); return nil })
-	_, err = p.Decide(ctx, fixtureRequest())
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, sourceCalls)
-	require.NotContains(t, logs.String(), p.config.APIKey)
+	for _, vendor := range []string{"openai", "gemini"} {
+		t.Run(vendor, func(t *testing.T) {
+			var logs bytes.Buffer
+			targetCalls := 0
+			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { targetCalls++ }))
+			defer target.Close()
+			sourceCalls := 0
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sourceCalls++
+				http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+			}))
+			defer source.Close()
+			p := fixtureProvider(t, vendor, source.URL, &logs)
+			_, err := p.Decide(context.Background(), fixtureRequest())
+			require.Error(t, err)
+			require.Equal(t, 1, sourceCalls)
+			require.Zero(t, targetCalls)
+			admissionErr := errors.New("admission denied")
+			ctx := modelprovider.WithAdmissionCallback(context.Background(), func(context.Context) error { return admissionErr })
+			_, err = p.Decide(ctx, fixtureRequest())
+			require.ErrorIs(t, err, admissionErr)
+			require.Equal(t, 1, sourceCalls)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ctx = modelprovider.WithAdmissionCallback(ctx, func(context.Context) error { cancel(); return nil })
+			_, err = p.Decide(ctx, fixtureRequest())
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, 1, sourceCalls)
+			require.NotContains(t, logs.String(), p.config.APIKey)
+		})
+	}
 }
 
 func TestEvidenceOnlyUnitDecisionConstructorRejectsUnusableDiagnostics(t *testing.T) {

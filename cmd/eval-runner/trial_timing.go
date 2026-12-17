@@ -43,11 +43,14 @@ type timingRecord struct {
 	SQL       [][]int64       `json:"sql_offsets_us"`
 }
 
+const maxTimingCalls = 8000
+
 type callRecords struct {
-	identity callIdentity
-	mcp      *timingRecord
-	sql      [][]int64
-	measured *evalharness.CallTiming
+	identity    callIdentity
+	mcp         *timingRecord
+	sql         [][]int64
+	measured    *evalharness.CallTiming
+	unavailable bool
 }
 
 func (s *searchLogs) invalidTiming(id, question, reason string) error {
@@ -60,10 +63,32 @@ func (s *searchLogs) invalidTiming(id, question, reason string) error {
 	return errors.New("evaluation timing unavailable: " + reason)
 }
 
+func timingCorrelation(id string) string {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed == uuid.Nil || parsed.String() != id {
+		return ""
+	}
+	return id
+}
+
+func (s *searchLogs) unavailableTiming(ctx context.Context, c *evalharness.Capture, id, reason string) error {
+	if s.split {
+		return s.invalidTiming(id, "", reason)
+	}
+	// Shared runs can still score answers, but a later matching record cannot repair a rejected group.
+	if id != "" && (s.calls[id] != nil || len(s.calls) < maxTimingCalls) {
+		if s.calls == nil {
+			s.calls = map[string]*callRecords{}
+		}
+		s.calls[id] = &callRecords{unavailable: true}
+	}
+	return c.EmitContext(ctx, "eval_call_timing", map[string]string{"correlation_id": id, "state": "unavailable", "reason": reason})
+}
+
 func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, event string, line []byte) error {
 	var r timingRecord
 	if json.Unmarshal(line, &r) != nil {
-		return s.invalidTiming("", "", "malformed_timing")
+		return s.unavailableTiming(ctx, c, timingCorrelation(r.Correlation), "malformed_timing")
 	}
 	if r.Tool != "recall_memory" && r.Tool != "trace_memory" {
 		return nil
@@ -72,10 +97,10 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 	if r.Version == 0 && !s.split {
 		return nil
 	}
-	parsed, err := uuid.Parse(r.Correlation)
-	if r.Version != 1 || r.Clock != "server_monotonic" || err != nil || parsed == uuid.Nil || parsed.String() != r.Correlation || jsonstrict.RejectDuplicateFields(line) != nil ||
+	id := timingCorrelation(r.Correlation)
+	if r.Version != 1 || r.Clock != "server_monotonic" || id == "" || jsonstrict.RejectDuplicateFields(line) != nil ||
 		r.Statements < 0 || r.Statements > observability.MaxSQLIntervals || len(r.SQL) > observability.MaxSQLIntervals || len(r.Intervals) > 64 {
-		return s.invalidTiming("", "", "invalid_timing_identity_or_bounds")
+		return s.unavailableTiming(ctx, c, id, "invalid_timing_identity_or_bounds")
 	}
 	if s.split && (r.Team == "" || r.Profile == "" || r.Credential == "" || r.Team != s.scope.TeamID || r.Credential != s.scope.CredentialID || s.scope.OwnerID != "" && r.Profile != s.scope.OwnerID) {
 		return s.invalidTiming(r.Correlation, "", "mixed_timing_scope")
@@ -85,23 +110,26 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 	}
 	pair := s.calls[r.Correlation]
 	if pair == nil {
-		if len(s.calls) >= 8000 {
-			return s.invalidTiming(r.Correlation, "", "timing_call_limit")
+		if len(s.calls) >= maxTimingCalls {
+			return s.unavailableTiming(ctx, c, r.Correlation, "timing_call_limit")
 		}
 		pair = &callRecords{identity: r.callIdentity}
 		s.calls[r.Correlation] = pair
 	}
+	if pair.unavailable {
+		return nil
+	}
 	if pair.identity != r.callIdentity {
-		return s.invalidTiming(r.Correlation, "", "inconsistent_timing_identity")
+		return s.unavailableTiming(ctx, c, r.Correlation, "inconsistent_timing_identity")
 	}
 	if event == "eval_sql_intervals" {
 		if pair.sql != nil || len(r.SQL) != r.Statements || r.Statements == 0 || len(r.Intervals) != 0 {
-			return s.invalidTiming(r.Correlation, "", "duplicate_or_inconsistent_sql_group")
+			return s.unavailableTiming(ctx, c, r.Correlation, "duplicate_or_inconsistent_sql_group")
 		}
 		pair.sql = r.SQL
 	} else {
 		if pair.mcp != nil || len(r.SQL) != 0 || r.Count != len(r.Intervals) {
-			return s.invalidTiming(r.Correlation, "", "duplicate_or_inconsistent_mcp_group")
+			return s.unavailableTiming(ctx, c, r.Correlation, "duplicate_or_inconsistent_mcp_group")
 		}
 		pair.mcp = &r
 	}
@@ -110,12 +138,12 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 
 func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) error {
 	for id, pair := range s.calls {
+		if pair.unavailable {
+			continue
+		}
 		result, err := pair.partition(s.wires, s.split)
 		if err != nil {
-			if s.split {
-				return s.invalidTiming(id, "", err.Error())
-			}
-			if err := c.EmitContext(ctx, "eval_call_timing", map[string]string{"correlation_id": id, "state": "unavailable", "reason": err.Error()}); err != nil {
+			if err := s.unavailableTiming(ctx, c, id, err.Error()); err != nil {
 				return err
 			}
 			continue

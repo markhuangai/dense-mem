@@ -215,12 +215,6 @@ jobs:
       WORKFLOW_EMBEDDING_DIMENSIONS: '1536'
       DENSE_MEM_EVAL_MODEL: ${{ inputs.model || vars.DENSE_MEM_EVAL_MODEL || secrets.eval-model }}
       DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: ${{ inputs.context_window_tokens || vars.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || secrets.eval-context-window }}
-      DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
-      DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
-      DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
-      DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
-      DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
-      DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
     steps:
       - name: Freeze model deadline
         run: |
@@ -258,8 +252,19 @@ jobs:
       - name: Prove score recovery after worker interruption
         if: inputs.mode == 'fixtures'
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
+      - name: Authorize current split cell before releasing evaluation credentials
+        if: inputs.recall_trial == 'split'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tests/eval/scripts/workflow.mjs authorize-split
       - name: Score frozen ontology-off seed
         env:
+          DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
+          DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
+          DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
+          DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
+          DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
+          DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
           GITHUB_TOKEN: ${{ inputs.recall_trial == 'split' && github.token || '' }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs

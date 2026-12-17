@@ -208,6 +208,13 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 	return result, p.failure("decision attempts exhausted", "provider_protocol", 0, nil)
 }
 
+func (p *Provider) wireLimit() int {
+	if p.config.Provider == "typesafe" {
+		return 32 << 20
+	}
+	return modelprovider.MaxDecisionRequestWireBytes
+}
+
 func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGroup, attrs []observability.LogAttr) ([]batch, error) {
 	emptyBody, emptyPrefix, _, _, err := encodePreparedBatch(p.config.Provider, p.config.Model, nil)
 	if err != nil {
@@ -235,7 +242,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 			return nil, err
 		}
 		wire := entry[1 : len(entry)-1]
-		if p.config.Provider == "openai" {
+		if p.config.Provider == "openai" || p.config.Provider == "gemini" {
 			encoded, err := json.Marshal(string(wire))
 			if err != nil {
 				return nil, err
@@ -295,7 +302,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 			nextMaxSuffix := max(maxSuffix, item.maxSuffixTokens)
 			requestEstimate := nextPrefix + baseSuffixTokens + nextQuestionEstimate
 			questionLimitEstimate := nextPrefix + nextMaxSuffix
-			exceeds := nextQuestions > modelprovider.DecisionMaxBatchQuestions || nextWire > modelprovider.MaxDecisionRequestWireBytes ||
+			exceeds := nextQuestions > modelprovider.DecisionMaxBatchQuestions || nextWire > p.wireLimit() ||
 				requestEstimate > p.config.MaxInputTokens && requestEstimate-p.config.MaxInputTokens > bpeBoundarySlack ||
 				questionLimitEstimate > p.config.MaxQuestionInputTokens && questionLimitEstimate-p.config.MaxQuestionInputTokens > bpeBoundarySlack
 			if exceeds && count > 0 {
@@ -335,7 +342,7 @@ func (p *Provider) encodePreparedBatch(ctx context.Context, groups []preparedDec
 	if err != nil {
 		return batch{}, err
 	}
-	if len(body) > modelprovider.MaxDecisionRequestWireBytes {
+	if len(body) > p.wireLimit() {
 		return batch{}, fmt.Errorf("decision batch exceeds body or question limit")
 	}
 	tokens, err := p.inputTokens(ctx, body)
@@ -418,7 +425,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		}
 		p.payload(ctx, "request", exchange.RequestBody, fields)
 		p.payload(ctx, "response", exchange.ResponseBody, fields)
-		finished := append(append([]observability.LogAttr{}, fields...), attr("action", "complete_exchange"), attr("status", exchange.StatusCode), attr("resolved_model", receipt.Model), attr("provider_request_id", receipt.ProviderRequestID), attr("usage", observability.DecisionLogValue(receipt.Usage)), attr("diagnostics", observability.DecisionLogValue(diagnostics)), attr("total_ms", time.Since(started).Milliseconds()), attr("capture_state", exchange.CaptureState), attr("capture_reason", exchange.CaptureReason))
+		finished := append(append([]observability.LogAttr{}, fields...), attr("action", "complete_exchange"), attr("status", exchange.StatusCode), attr("resolved_model", receipt.Model), attr("resolved_model_available", receipt.Model != ""), attr("provider_request_id", receipt.ProviderRequestID), attr("usage", observability.DecisionLogValue(receipt.Usage)), attr("diagnostics", observability.DecisionLogValue(diagnostics)), attr("total_ms", time.Since(started).Milliseconds()), attr("capture_state", exchange.CaptureState), attr("capture_reason", exchange.CaptureReason))
 		if err != nil {
 			finished = append(finished, attr("error", err.Error()), attr("reason_code", failureReason(err)))
 		}
@@ -432,7 +439,11 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, p.failure("decision request construction failed", "request_invalid", 0, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+	if p.config.Provider == "gemini" {
+		request.Header.Set("x-goog-api-key", p.config.APIKey)
+	} else {
+		request.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+	}
 	if p.config.LongContextEnabled {
 		request.Header.Set("TypeSafe-Danger-Zone-Long-Context", "true")
 	}
@@ -502,11 +513,17 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, err
 	}
 	diagnostics.FailurePhase = "response_status"
+	if p.config.Provider == "gemini" && response.StatusCode == http.StatusBadRequest && geminiSafetyError(body) {
+		return result, receipt, p.refused(ctx, fields, response.StatusCode)
+	}
 	if response.StatusCode != http.StatusOK {
 		return result, receipt, p.statusError(ctx, response, fields)
 	}
 	diagnostics.FailurePhase = "response_decode"
-	result, receipt.Model, receipt.Usage, err = decodeResponse(p.config.Provider, body, batch.questions)
+	result, receipt.Model, receipt.Usage, err = decodeResponse(p.config.Provider, p.config.Model, body, batch.questions)
+	if errors.Is(err, errGeminiBlocked) {
+		return modelprovider.DecisionResult{}, receipt, p.refused(ctx, fields, response.StatusCode)
+	}
 	if err != nil {
 		p.log(ctx, slog.LevelDebug, "decision.validation.discrepancy", append(fields, attr("error", err.Error()), attr("action", "reject_complete_response"))...)
 		return modelprovider.DecisionResult{}, receipt, p.malformed(err.Error(), attempt)
@@ -519,12 +536,16 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	for name, answer := range result.Answers {
 		p.log(ctx, slog.LevelDebug, "decision.answer.validated", append(fields, attr("question_id", name), attr("answer", observability.DecisionLogValue(answer)))...)
 		if answer.Type == modelprovider.DecisionRefusal {
-			p.log(ctx, slog.LevelWarn, "decision.refused", append(fields, attr("action", "fail_task"), attr("reason_code", "refusal"))...)
-			return modelprovider.DecisionResult{}, receipt, p.failure("decision provider refused a required answer", "refusal", 200, nil)
+			return modelprovider.DecisionResult{}, receipt, p.refused(ctx, fields, response.StatusCode)
 		}
 	}
 	diagnostics.FailurePhase = ""
 	return result, receipt, nil
+}
+
+func (p *Provider) refused(ctx context.Context, fields []observability.LogAttr, status int) error {
+	p.log(ctx, slog.LevelWarn, "decision.refused", append(fields, attr("action", "fail_task"), attr("reason_code", "refusal"))...)
+	return p.failure("decision provider refused a required answer", "refusal", status, nil)
 }
 
 func (p *Provider) statusError(ctx context.Context, response *http.Response, fields []observability.LogAttr) error {
