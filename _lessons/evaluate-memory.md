@@ -32,5 +32,5 @@ frames:
       - ["room", "Expected source mapping", "Score retrieved support", "gate"]
       - ["result", "Dataset report", "Record score and completion", "result"]
     fields: ["eval-result", "recall-id"]
-sources: [["PR evaluation selection", ".github/workflows/production-image-e2e.yml"], ["Public evaluation workflow", ".github/workflows/evaluation.yml"], ["Source scoring", "internal/evalharness/report.go"], ["Evaluation guide", "tests/eval/README.md"]]
+sources: [["Manual evaluation selection", ".github/workflows/run-evaluation.yml"], ["Public evaluation workflow", ".github/workflows/evaluation.yml"], ["Source scoring", "internal/evalharness/report.go"], ["Evaluation guide", "tests/eval/README.md"]]
 ---

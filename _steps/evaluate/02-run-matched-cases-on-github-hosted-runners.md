@@ -11,4 +11,8 @@ question: "Inspect this step"
 details: ["The default route accepts 4 to 10 workers. A split trial uses six workers per job, with up to three jobs at once."]
 ---
 
-Dispatch Run evaluation from main, or use Production image E2E on your validated PR head. Only the latter accepts `recall_trial=split`, and only for live scoring. Omit the selector for fixtures. Verify the pinned source and image in each result.
+Only dispatch **Run evaluation** on explicit request. For shared search,
+select `main` or your PR branch with its published preview. For a live
+[split trial]({{ '/Evaluation/#independent-reader-jobs' | relative_url }}),
+select your own validated PR branch and its preview. Omit the trial for
+fixtures. Verify the pinned source and image in each result.
