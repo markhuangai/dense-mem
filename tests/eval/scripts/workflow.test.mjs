@@ -1188,6 +1188,33 @@ test("split dispatch is closed, isolated, fresh-only and pinned to the verified 
   }
 });
 
+test("split summary retains known missing seed pins without labeling a valid pin as failed", t => {
+  const errors = t.mock.method(console, "error", () => {});
+  t.mock.method(console, "info", () => {});
+  const report = aggregateSplit(registry, [], { ...splitPlan, pins: {
+    ...splitPins, popqa: { failure: "published_seed_missing" }, musique: { failure: "unrecognized diagnostic" },
+  } });
+  const rows = Object.fromEntries(report.datasets.map(row => [row.dataset, row]));
+  assert.equal(report.complete, false);
+  assert.equal(report.split_complete, false);
+  assert.equal(report.completed_answers, null);
+  assert.equal(rows.popqa.unavailable, "published_seed_missing");
+  assert.equal(rows.musique.unavailable, "seed pin missing");
+  assert.equal(rows.hotpotqa.unavailable, "no verified reader cell");
+  for (const [dataset, failure] of [["popqa", "published_seed_missing"], ["musique", "seed pin missing"],
+    ["hotpotqa", "missing or timed-out reader"]]) {
+    assert.deepEqual(rows[dataset].cells.map(cell => [cell.complete, cell.failure]), [[false, failure], [false, failure]]);
+  }
+  const diagnostics = errors.mock.calls.map(call => JSON.parse(call.arguments[1]));
+  const popqaDiagnostics = diagnostics.filter(event => event.dataset === "popqa");
+  assert.equal(popqaDiagnostics.length, 2);
+  assert.ok(popqaDiagnostics.every(event => event.reason === "published_seed_missing" &&
+    event.action === "Inspect the seed pinning step; do not use as a complete trial"));
+  assert.ok(!JSON.stringify(diagnostics).includes("unrecognized diagnostic"));
+  const markdown = evaluationSummary(report, { heading: "QA", source: revision, image: splitPlan.image, workers: 6 });
+  assert.ok(markdown.includes("**popqa** — published_seed_missing"));
+});
+
 function splitReport(dataset, policy) {
   const report = frozenReport(dataset);
   const id = dataset.id;

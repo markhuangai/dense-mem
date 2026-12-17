@@ -462,8 +462,22 @@ function validSplitAxis(axis, scores) {
     scores.every(row => row.completed && validSplitScore(row)) && validSplitAxisMetrics(axis, scores);
 }
 
+const splitSeedFailures = [
+  "published_seed_missing", "registry_lookup_failed", "seed_extraction_failed", "seed_verification_failed",
+  "seed_file_missing", "seed_metadata_invalid_json", "ontology_preparation_present",
+  "seed_admission_incompatible", "seed_dump_checksum_mismatch", "seed_fingerprint_missing",
+  "seed_format_incompatible", "seed_generation_invalid", "seed_identity_incompatible",
+  "seed_mapping_checksum_mismatch", "seed_runtime_incompatible", "seed_scope_incomplete",
+];
+
+function splitSeedFailure(pin) {
+  if (pin?.image) return undefined;
+  return splitSeedFailures.find(reason => reason === pin?.failure) || "seed pin missing";
+}
+
 function splitCell(dataset, policy, reports, plan) {
   const { id, corpus, questions: { rows: expected } } = dataset;
+  const pin = plan.pins?.[id];
   const run = `${plan.runID}-${id}-off-${policy}`;
   const matches = reports.filter(report => report.identity?.dataset === id && report.identity?.reader_policy === policy);
   const invalid = (reason, verified = {}) => {
@@ -471,15 +485,19 @@ function splitCell(dataset, policy, reports, plan) {
     // Keep run identifiers in the verified artifact, not workflow console output.
     const observed = actual?.identity?.run_id;
     const runIdentity = observed === run ? "matches" : typeof observed === "string" ? "mismatches" : "unavailable";
+    const action = !matches.length && splitSeedFailure(pin)
+      ? "Inspect the seed pinning step; do not use as a complete trial"
+      : "Inspect the attempt, cell result, capture and owned cleanup; do not use as a complete trial";
     console.error("eval_cell_invalid", JSON.stringify({ dataset: id, reader_policy: policy, reports: matches.length, reason,
       run_identity: runIdentity,
       expected_attempt: 1, observed_attempt: count(actual?.identity?.run_attempt) ? actual.identity.run_attempt : null,
       capture_complete: actual?.capture_complete === true, owned_cleanup: actual?.owned_cleanup === true,
-      action: "Inspect the attempt, cell result, capture and owned cleanup; do not use as a complete trial" }));
+      action }));
     return { reader_policy: policy, expected, completed: null, ...verified, complete: false, failure: reason };
   };
-  if (matches.length !== 1) return invalid(matches.length ? "duplicate reports" : "missing or timed-out reader");
-  const report = matches[0], identity = report.identity, pin = plan.pins?.[id];
+  if (matches.length === 0) return invalid(splitSeedFailure(pin) || "missing or timed-out reader");
+  if (matches.length > 1) return invalid("duplicate reports");
+  const report = matches[0], identity = report.identity;
   if (report.transfer_mismatch) return invalid("artifact directory or cleanup digest mismatch");
   if (identity.version !== 2 || identity.recall_trial !== "split" || identity.run_id !== run ||
       identity.run_attempt !== 1 || identity.workflow_run_id !== plan.runID ||
@@ -531,7 +549,7 @@ export function aggregateSplit(registry, reports, plan) {
     const complete = cells.every(cell => cell.complete) && !source_metrics.incompatible_source_ordinals && readers.every(reader =>
       source_metrics[reader]?.available === dataset.questions.rows && source_metrics[reader].failed === 0);
     const row = { dataset: dataset.id, expected: dataset.questions.rows * 2,
-      unavailable: identity ? undefined : "no verified reader cell",
+      unavailable: identity ? undefined : splitSeedFailure(plan.pins?.[dataset.id]) || "no verified reader cell",
       completed: admitted.length ? admitted.reduce((sum, report) => sum + report.completed_answers, 0) : null,
       complete, identity, cells, matrix: admitted.map(r => {
         const [axis] = r.comparison_matrix;
