@@ -48,10 +48,10 @@ test("repository guidance requires material, scoped, simple review findings", as
   assert.match(normalizedAgents, /Combine variants that share one root cause/);
   assert.match(normalizedAgents, /simplest sufficient verified fix/);
   assert.match(normalizedAgents, /request replanning/);
-  assert.match(normalizedAgents, /Start or retry an evaluation only when the user explicitly requests that run/);
   assert.match(agents, /### Falsification/);
   assert.match(normalizedAgents, /construct a concrete supported counterexample/);
   assert.match(normalizedAgents, /reject hypothetical, pre-existing, unreachable, contradicted/);
+  assert.match(normalizedAgents, /Start or retry an evaluation only when the user explicitly requests that run/);
   assert.match(normalizedAgents, /PR readiness requires neither evaluation results nor a waiver/);
   assert.ok(agents.includes("](adr/README.md)"));
   assert.ok(agents.includes(`](adr/${designADRFile})`));
