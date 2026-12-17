@@ -56,7 +56,7 @@ Exact-query paths are bounded and must be permitted by the active contract.
 | Provider/model/dimensions or vector-space definition | Existing vectors cannot simply be relabeled; a compatible embedding contract and derived generation are required. |
 | Source-kind document renderer | Affected documents and vectors need reconciliation under the correct projection format. |
 | Physical index definition | Validate/rebuild the index against the existing contract; unchanged vectors do not require provider regeneration solely for an index build. |
-| Ranking or candidate policy | Verify retrieval quality and cost through the [remote live evaluation gate]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
+| Ranking or candidate policy | Measure retrieval quality and cost on request through a [manual evaluation]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
 A normal environment edit is not an online embedding-model migration API.
 Startup fails on incompatible persisted contracts.
@@ -123,4 +123,4 @@ and provider pressure; it does not add database search capacity by itself.
 | Search IDs cross a private boundary | Test candidate SQL and final hydration under real PostgreSQL RLS. |
 
 See [Vector Search And Ranking]({{ '/Vector-Search-And-Ranking/' | relative_url }}) for distance and
-fusion, and [Evaluation]({{ '/Evaluation/' | relative_url }}) for the quality gate.
+fusion, and [Evaluation]({{ '/Evaluation/' | relative_url }}) for manual quality measurements.

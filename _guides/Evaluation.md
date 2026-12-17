@@ -11,12 +11,12 @@ Public QA evaluation scores five saved PostgreSQL datasets through the
 production runtime and the supported MCP Recall and Trace tools. A full run
 expects 10,000 answers from 5,000 questions across two answer policies.
 
-Both live workflows score one image with the current answer instructions.
-They report retrieval quality from the initial Recall and score both answer
+The manual **Run evaluation** workflow scores one image with the current answer instructions.
+It reports retrieval quality from the initial Recall and scores both answer
 policies. Any comparison with an earlier run is a separate manual review.
 It has no effect on CI or merge readiness.
 
-This guide describes [the workflow revision in #1073](https://github.com/markhuangai/dense-mem/pull/1073).
+This guide describes [workflow revision `119c3f43`](https://github.com/markhuangai/dense-mem/blob/119c3f432d145255e5371839d610f165fddce30d/.github/workflows/run-evaluation.yml).
 Check the workflow on the selected branch before dispatch. Publishing this
 guide does not deploy the workflow.
 
@@ -122,8 +122,7 @@ describes this source revision. Check release and deployment status separately.
 
 ## Validate And Smoke-Test
 
-Use `mode=fixtures` in **Run evaluation** on the selected branch, or `evaluation=fixtures`
-in **Production image E2E** on your PR branch with a published preview. The hosted fixture
+Use `mode=fixtures` in **Run evaluation** on `main` or your PR branch with a published preview. The hosted fixture
 builds and boots one synthetic seed and scores both answer policies with a
 deterministic provider. It exercises cutoff, protected log capture, and
 cleanup. See the [repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#delivery-and-acceptance)
@@ -132,26 +131,24 @@ for the fixture size and covered regressions.
 ## Matched Campaign And Comparison
 
 Use a fresh manual dispatch with initiating and triggering repository admins.
-Choose the entry point for the image you want to measure.
+Select the branch for the image you want to measure.
 
 | Workflow | Branch and inputs | Image |
 | --- | --- | --- |
 | **Run evaluation** | Select `main`, `mode=live` and `image`. | Production or preview tag or digest |
 | **Run evaluation** | Select your PR branch, `mode=live` and `image=test-<PR>`. | Published preview for that exact head |
-| **Production image E2E** | Select your PR branch. Set `pr_number` and `evaluation=live`. | Same published preview with PR reporting |
 
 **Use workflow from** selects the workflow and the runner source. For example,
 select the branch for PR #777 and enter `test-777` to use its runner. Selecting
 `main` with the same image uses the runner from `main`.
 
-Both branch routes require your own open, non-draft PR in this repository
+Running from a PR branch requires your own open, non-draft PR in this repository
 targeting `main`. The trusted publisher must have published a matching preview
 for the current head and base. Evaluation can start even if full E2E is pending
 or has failed. Merge checks remain mandatory. Review branch code before
 dispatching a job that uses provider credentials.
 
-The PR workflow defaults to ordinary full E2E with `evaluation=none`.
-Both live routes select all five datasets by default. Select at least one.
+Live runs select all five datasets by default. Select at least one.
 `seed_version` defaults to `latest`. Use a dated suffix to reproduce a specific
 published seed. The five tags move individually. During publication, use the
 same verified dated suffix for all selected datasets to keep them on one
@@ -179,12 +176,6 @@ the 360-minute job limit. An interrupted job can recover committed numeric
 scores as an incomplete report. If an upload is missing, the aggregate shows
 that dataset as unavailable.
 
-A live **Production image E2E** run posts one combined comment after all five datasets finish both
-policies and pass seed verification, protected capture, cleanup and artifact
-transfer. A failed dataset job leaves verified partial scores visible. A failed
-download leaves unverified scores unavailable. Neither produces a success
-comment.
-
 Save the run URL and numeric artifacts within two days if you want to review
 them alongside an earlier report. The workflow does not fetch a previous run,
 execute an older image or calculate a historical difference. Compare the
@@ -195,15 +186,11 @@ for diagnosis and manual review.
 
 ## Change Gate And Artifacts
 
-Quality, ranking, placement, semantic assessment or review, embeddings, search
-documents, migration placement, and performance changes require remote live
-evaluation results for the applicable final-head PR image. The linked issue may
-record an explicit maintainer-approved waiver and replacement verification
-before implementation. See the [repository validation policy at revision `aa22286e`](https://github.com/markhuangai/dense-mem/blob/aa22286eb7fb5f0423947cd5756b47b1f12a4015/AGENTS.md#release-and-evaluation-rules).
-
-For changes covered by that policy, use **Production image E2E** after full validation. The
-synthetic smoke test checks the evaluation machinery. Only the live report
-provides measurements for the PR image.
+Start or retry an evaluation only when the user explicitly requests that run.
+Use **Run evaluation** manually. CI and E2E never dispatch it, and PR readiness
+requires neither a live result nor a waiver. The fixture checks the runner.
+Claims about retrieval or placement quality require measured results for the
+tested image. See the [testing principles](https://github.com/markhuangai/dense-mem/blob/119c3f432d145255e5371839d610f165fddce30d/adr/testing-principles.md#evaluation-and-release-evidence).
 
 Keep generated seeds, downloaded corpora, databases, and protected captures in
 ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/tests/eval/baseline.json)
