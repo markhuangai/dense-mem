@@ -22,7 +22,7 @@ export async function verifyYAMLConfiguration(project, sourceID, dsn) {
   const model = lookup("AI_API_EMBEDDING_MODEL");
   const dimensions = Number(lookup("AI_API_EMBEDDING_DIMENSIONS"));
   assert(model && Number.isInteger(dimensions) && dimensions > 0);
-  const prefix = `${project.slice(0, 30)}-yaml-${randomUUID()}`;
+  const prefix = `yaml-${randomUUID()}`;
   const labels = Object.entries(source.Config.Labels).filter(([key]) => key.startsWith("io.dense-mem.ci."));
   labels.push(["com.docker.compose.project", project], ["com.docker.compose.service", "yaml-probe"], ["com.docker.compose.oneoff", "True"]);
   const metadata = labels.flatMap(([key, value]) => ["--label", key + "=" + value]);
@@ -71,6 +71,7 @@ export async function verifyYAMLConfiguration(project, sourceID, dsn) {
     }
     async function probe(file, environment, check) {
       const name = prefix + "-" + file;
+      assert(name.length <= 63, "child hostname must fit one DNS label");
       const env = { ...environment, DENSE_MEM_CONFIG_FILE: "/run/private/" + file };
       const id = docker(["create", "--name", name, "--network", check ? "none" : network,
         ...metadata, "--mount", mount + ",readonly", ...Object.keys(env).flatMap((k) => ["-e", k]),
