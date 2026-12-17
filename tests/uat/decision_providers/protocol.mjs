@@ -9,19 +9,22 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     send(response, 200, { mode, exchanges });
     return true;
   }
-  const vendor = request.url === "/v1beta/decisions" ? "gemini" : request.url === "/v1/decisions" ? "openai" : request.url === "/v1/systemone" ? "typesafe" : "";
+  const vendor = request.url === "/foundry/v1/systemone" ? "microsoft" : request.url === "/v1beta/decisions" ? "gemini" : request.url === "/v1/decisions" ? "openai" : request.url === "/v1/systemone" ? "typesafe" : "";
   if (!vendor) return false;
   const google = vendor === "gemini";
-  const authorized = google
+  const microsoft = vendor === "microsoft";
+  const authorized = microsoft
+    ? request.socket.encrypted && request.headers["api-key"] === "fixture-foundry-decision" && !request.headers.authorization && !request.headers["x-goog-api-key"]
+    : !request.headers["api-key"] && (google
     ? request.headers["x-goog-api-key"] === "fixture-google-decision" && !request.headers.authorization
-    : request.headers.authorization === "Bearer dense-mem-e2e-decision-key" && !request.headers["x-goog-api-key"];
-  const model = { openai: "gpt-6-luna", gemini: "gemini-decision-2", typesafe: "jev-1.16.0" }[vendor];
-  if (!authorized || request.headers["typesafe-danger-zone-long-context"] || payload.model !== model) {
+    : request.headers.authorization === "Bearer dense-mem-e2e-decision-key" && !request.headers["x-goog-api-key"]);
+  const model = { microsoft: "decision-deployment", openai: "gpt-6-luna", gemini: "gemini-decision-2", typesafe: "jev-1.16.0" }[vendor];
+  if (request.method !== "POST" || !authorized || request.headers["typesafe-danger-zone-long-context"] || payload.model !== model) {
     send(response, 401, { error: { code: "unexpected_fixture_configuration" } });
     return true;
   }
   attempts += 1;
-  const state = vendor === "typesafe" ? payload.state : JSON.parse(payload.input);
+  const state = microsoft || vendor === "typesafe" ? payload.state : JSON.parse(payload.input);
   const questions = vendor === "openai" ? payload.questions : Object.entries(payload.questions).map(([name, question]) => ({ ...question, name }));
   exchanges.push({ vendor, mode, question_count: questions.length, names: questions.map((question) => question.name), types: questions.map((question) => question.type) });
   if (mode === "hold-score" && questions.some(question => question.type === "score")) {
@@ -35,7 +38,7 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     send(response, 529, { error: { message: "community placement fixture outage", code: "fixture_community_unavailable" } });
     return true;
   }
-  if (["401", "429", "529"].includes(mode)) { send(response, Number(mode), { error: { message: "decision fixture rejection", code: `fixture_${mode}` } }); return true; }
+  if (["401", "422", "429", "529"].includes(mode)) { send(response, Number(mode), { error: { message: "decision fixture rejection", code: `fixture_${mode}` } }); return true; }
   if (google && mode === "refusal") {
     send(response, 400, { error: { code: "safety", message: "Synthetic input blocked" } });
     return true;
@@ -93,6 +96,16 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     return { ...base, score, confidence: 1, probabilities: vendor === "openai" ? probabilities : Object.fromEntries(probabilities.map((item) => [String(item.value), item.probability])), ...(vendor !== "openai" ? { legend: Object.fromEntries(question.criteria.map((description, index) => [String(index), description])) } : {}) };
   });
   const mapped = vendor === "openai" ? answers : Object.fromEntries(answers.map(({ name, ...answer }) => [name, answer]));
+  if (microsoft) {
+    for (const answer of Object.values(mapped)) {
+      if (answer.type === "score") {
+        delete answer.legend;
+        if (mode === "bad-distribution") answer.probabilities["0"] = 2;
+      }
+    }
+    send(response, 200, { model: mode === "wrong-model" ? "other-model" : "Microsoft-Decision-1.1", answers: mapped, usage: { input_tokens: 122, output_tokens: 3 } });
+    return true;
+  }
   if (google) {
     send(response, 200, { answers: mapped, usage: { total_input_tokens: 100, total_output_tokens: 0, total_tokens: 100, input_tokens_by_modality: [{ modality: "text", tokens: 100 }] } });
     return true;

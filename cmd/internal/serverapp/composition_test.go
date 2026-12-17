@@ -18,6 +18,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 )
 
@@ -341,5 +342,17 @@ func TestTelemetryListenerCapturesRecoveredPanic(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `"msg":"telemetry_http_request"`) || !strings.Contains(logs.String(), `"delivery_stage":"write_observed"`) {
 		t.Fatalf("recovered panic transport observation missing: %s", logs.String())
+	}
+}
+
+func TestDecisionAdapterComposition(t *testing.T) {
+	cfg := config.Config{Decision: config.DecisionProviderConfig{Provider: "microsoft", AuthMode: config.DecisionManagedIdentity, APIURL: "https://fixture.services.ai.azure.com/providers/microsoft/v1", Model: "deployment-one", MaxInputTokens: 64000, MaxQuestionInputTokens: 32768, MaxConcurrency: 1, TimeoutSeconds: 10}}
+	logger := observability.New(slog.LevelInfo)
+	opts := decisionOptions(cfg, logger)
+	if !opts.Provider.Configured || opts.Provider.Provider != "microsoft" || opts.Provider.Model != "deployment-one" || opts.QuestionInputInheritsRequest {
+		t.Fatal("keyless provider missing from settings")
+	}
+	if _, err := decisionprovider.New(cfg.Decision, "cl100k_base", nil, logger, observability.NewCredentialProtector(), nil); err != nil {
+		t.Fatal(err)
 	}
 }

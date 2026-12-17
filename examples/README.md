@@ -35,7 +35,12 @@ The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
 page owns setting meanings and bounds, including [typed decisions](https://markhuang.ai/docs/dense-mem/guides/configuration#typed-decision-providers).
 
 Decisions are disabled by default. Set the independent `AI_DECISION_*` values
-in the [template](.env.example) for OpenAI, TypeSafe Jev or Gemini. Review
+in the [template](.env.example) for OpenAI, TypeSafe Jev, Gemini or
+Microsoft-Decision-1.1. Set `AI_DECISION_API_URL` to the direct base or an
+approved compatible HTTPS gateway base and supply its key. Microsoft uses
+the deployment name and requires HTTPS. For direct Foundry access from
+Azure, set `AI_DECISION_AUTH_MODE=managed_identity` and leave both key
+sources empty to use the host’s system-assigned identity. Review
 **Administration → Service settings → Model decisions** first. Task preferences
 apply to every team, default on and survive provider changes. Use synthetic
 data on an isolated server for a Recall-only trial. Recreate the server after

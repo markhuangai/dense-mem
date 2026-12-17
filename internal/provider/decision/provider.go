@@ -27,6 +27,7 @@ const (
 )
 
 type Provider struct {
+	adapter   adapter
 	config    config.DecisionProviderConfig
 	client    *http.Client
 	gate      modelprovider.ConcurrencyGate
@@ -57,11 +58,14 @@ func New(cfg config.DecisionProviderConfig, tokenizer string, client *http.Clien
 	copyClient := *client
 	// Redirects must not replay a private credential or an admitted evidence body.
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	path := "/decisions"
-	if cfg.Provider == "typesafe" {
-		path = "/systemone"
+	if cfg.AuthMode == "" {
+		cfg.AuthMode = config.DecisionAPIKey
 	}
-	return &Provider{config: cfg, client: &copyClient, gate: modelprovider.NewConcurrencyGate(cfg.MaxConcurrency), tokenizer: tokenizer, counter: counter, logger: logger, protector: protector, metrics: metrics, endpoint: strings.TrimRight(cfg.APIURL, "/") + path}, nil
+	a, err := newAdapter(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Provider{adapter: a, config: cfg, client: &copyClient, gate: modelprovider.NewConcurrencyGate(cfg.MaxConcurrency), tokenizer: tokenizer, counter: counter, logger: logger, protector: protector, metrics: metrics, endpoint: strings.TrimRight(cfg.APIURL, "/") + a.route()}, nil
 }
 
 type batch struct {
@@ -208,15 +212,19 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 	return result, p.failure("decision attempts exhausted", "provider_protocol", 0, nil)
 }
 
-func (p *Provider) wireLimit() int {
-	if p.config.Provider == "typesafe" {
-		return 32 << 20
+func (c codec) prepareState(wire []byte) ([]byte, error) {
+	if !c.stringInput {
+		return wire, nil
 	}
-	return modelprovider.MaxDecisionRequestWireBytes
+	encoded, err := json.Marshal(string(wire))
+	if err != nil {
+		return nil, err
+	}
+	return encoded[1 : len(encoded)-1], nil
 }
 
 func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGroup, attrs []observability.LogAttr) ([]batch, error) {
-	emptyBody, emptyPrefix, _, _, err := encodePreparedBatch(p.config.Provider, p.config.Model, nil)
+	emptyBody, emptyPrefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -241,16 +249,12 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 		if err != nil {
 			return nil, err
 		}
-		wire := entry[1 : len(entry)-1]
-		if p.config.Provider == "openai" || p.config.Provider == "gemini" {
-			encoded, err := json.Marshal(string(wire))
-			if err != nil {
-				return nil, err
-			}
-			wire = encoded[1 : len(encoded)-1]
+		wire, err := p.adapter.prepareState(entry[1 : len(entry)-1])
+		if err != nil {
+			return nil, err
 		}
 		item := preparedDecisionGroup{id: group.ID, wire: wire}
-		_, prefix, _, _, err := encodePreparedBatch(p.config.Provider, p.config.Model, []preparedDecisionGroup{item})
+		_, prefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, []preparedDecisionGroup{item})
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +264,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 		}
 		item.prefixTokens = prefixTokens - basePrefixTokens
 		for _, question := range group.Questions {
-			preparedQuestion, err := encodePreparedQuestion(p.config.Provider, group.ID, question)
+			preparedQuestion, err := p.adapter.encodePreparedQuestion(group.ID, question)
 			if err != nil {
 				return nil, err
 			}
@@ -302,7 +306,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 			nextMaxSuffix := max(maxSuffix, item.maxSuffixTokens)
 			requestEstimate := nextPrefix + baseSuffixTokens + nextQuestionEstimate
 			questionLimitEstimate := nextPrefix + nextMaxSuffix
-			exceeds := nextQuestions > modelprovider.DecisionMaxBatchQuestions || nextWire > p.wireLimit() ||
+			exceeds := nextQuestions > modelprovider.DecisionMaxBatchQuestions || nextWire > p.adapter.wireLimit() ||
 				requestEstimate > p.config.MaxInputTokens && requestEstimate-p.config.MaxInputTokens > bpeBoundarySlack ||
 				questionLimitEstimate > p.config.MaxQuestionInputTokens && questionLimitEstimate-p.config.MaxQuestionInputTokens > bpeBoundarySlack
 			if exceeds && count > 0 {
@@ -338,11 +342,11 @@ func (p *Provider) encodePreparedBatch(ctx context.Context, groups []preparedDec
 	if err := ctx.Err(); err != nil {
 		return batch{}, err
 	}
-	body, prefix, questions, largest, err := encodePreparedBatch(p.config.Provider, p.config.Model, groups)
+	body, prefix, questions, largest, err := p.adapter.encodePreparedBatch(p.config.Model, groups)
 	if err != nil {
 		return batch{}, err
 	}
-	if len(body) > p.wireLimit() {
+	if len(body) > p.adapter.wireLimit() {
 		return batch{}, fmt.Errorf("decision batch exceeds body or question limit")
 	}
 	tokens, err := p.inputTokens(ctx, body)
@@ -439,13 +443,18 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, p.failure("decision request construction failed", "request_invalid", 0, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if p.config.Provider == "gemini" {
-		request.Header.Set("x-goog-api-key", p.config.APIKey)
-	} else {
-		request.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+	diagnostics.FailurePhase = "authentication"
+	authStart := time.Now()
+	token, authErr := p.adapter.authenticate(request, p.config)
+	fields = append(fields, attr("authentication_ms", time.Since(authStart).Milliseconds()))
+	if ctx.Err() != nil {
+		return result, receipt, ctx.Err()
 	}
-	if p.config.LongContextEnabled {
-		request.Header.Set("TypeSafe-Danger-Zone-Long-Context", "true")
+	if authErr != nil {
+		return result, receipt, p.failure(authErr.Error(), "authentication", 0, nil)
+	}
+	if token != "" {
+		ctx = observability.WithAuthenticationSecrets(ctx, append(observability.AuthenticationSecretsFromContext(ctx), token)...)
 	}
 	diagnostics.FailurePhase = "admission"
 	admission := time.Now()
@@ -484,11 +493,11 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		if ctx.Err() != nil {
 			return result, receipt, ctx.Err()
 		}
-		return result, receipt, p.failure("decision HTTP transport failed", "transport", 0, err)
+		return result, receipt, p.failure("decision HTTP transport failed", "transport", 0, p.safeCause(ctx, err))
 	}
 	defer response.Body.Close()
-	exchange.StatusCode, exchange.ResponseContentType = response.StatusCode, response.Header.Get("Content-Type")
-	receipt.ProviderRequestID = boundedIdentity(response.Header.Get("x-request-id"))
+	exchange.StatusCode, exchange.ResponseContentType = response.StatusCode, p.safeText(ctx, response.Header.Get("Content-Type"))
+	receipt.ProviderRequestID = p.safeText(ctx, p.adapter.requestID(response.Header))
 	diagnostics.FailurePhase = "response_body"
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, modelprovider.MaxProviderDiagnosticBodyBytes+1))
 	exchange.ResponseBodySize = len(body)
@@ -504,26 +513,27 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		if ctx.Err() != nil {
 			return result, receipt, ctx.Err()
 		}
-		return result, receipt, p.failure("decision response read failed", "transport", response.StatusCode, readErr)
+		return result, receipt, p.failure("decision response read failed", "transport", response.StatusCode, p.safeCause(ctx, readErr))
 	}
 	if err = ctx.Err(); err != nil {
 		return result, receipt, err
 	}
 	diagnostics.FailurePhase = "response_status"
-	if p.config.Provider == "gemini" && response.StatusCode == http.StatusBadRequest && geminiSafetyError(body) {
+	if p.adapter.refused(response.StatusCode, body) {
 		return result, receipt, p.refused(ctx, fields, response.StatusCode)
 	}
 	if response.StatusCode != http.StatusOK {
 		return result, receipt, p.statusError(ctx, response, fields)
 	}
 	diagnostics.FailurePhase = "response_decode"
-	result, receipt.Model, receipt.Usage, err = decodeResponse(p.config.Provider, p.config.Model, body, batch.questions)
+	result, receipt.Model, receipt.Usage, err = p.adapter.decodeResponse(p.config.Model, body, batch.questions)
+	receipt.Model = p.safeText(ctx, receipt.Model)
 	if errors.Is(err, errGeminiBlocked) {
 		return modelprovider.DecisionResult{}, receipt, p.refused(ctx, fields, response.StatusCode)
 	}
 	if err != nil {
-		p.log(ctx, slog.LevelDebug, "decision.validation.discrepancy", append(fields, attr("error", err.Error()), attr("action", "reject_complete_response"))...)
-		return modelprovider.DecisionResult{}, receipt, p.malformed(err.Error(), attempt)
+		p.log(ctx, slog.LevelDebug, "decision.validation.discrepancy", append(fields, attr("error", p.safeText(ctx, err.Error())), attr("action", "reject_complete_response"))...)
+		return modelprovider.DecisionResult{}, receipt, p.malformed(p.safeText(ctx, err.Error()), attempt)
 	}
 	diagnostics.FailurePhase = "validation"
 	if receipt.Usage != nil && receipt.Usage.InputTokens > p.config.MaxInputTokens {
@@ -555,7 +565,7 @@ func (p *Provider) statusError(ctx context.Context, response *http.Response, fie
 		reason, class = "rate_limited", modelprovider.ProviderFailureClassRateLimited
 	case status == 529 || status == 503:
 		reason, class = "overloaded", modelprovider.ProviderFailureClassHTTPServer
-	case status == 413 || status == 422:
+	case p.adapter.contextRejected(status):
 		reason, class = "context_rejected", modelprovider.ProviderFailureClassHTTPClient
 	case status >= 500:
 		reason, class = "provider_server", modelprovider.ProviderFailureClassHTTPServer
@@ -642,7 +652,7 @@ func onlyInterruption(err error) bool {
 
 func (p *Provider) attributes(request modelprovider.DecisionRequest) []observability.LogAttr {
 	endpoint, _ := url.Parse(p.endpoint)
-	return []observability.LogAttr{attr("workload", request.Workload), attr("operation_id", request.OperationID), attr("settings_revision", request.SettingsVersion), attr("provider", p.config.Provider), attr("configured_model", p.config.Model), attr("endpoint", endpoint.Scheme+"://"+endpoint.Host+endpoint.Path), attr("group_count", len(request.Groups)), attr("max_input_tokens", p.config.MaxInputTokens), attr("max_question_input_tokens", p.config.MaxQuestionInputTokens), attr("timeout_seconds", p.config.TimeoutSeconds), attr("max_concurrency", p.config.MaxConcurrency), attr("long_context_enabled", p.config.LongContextEnabled)}
+	return []observability.LogAttr{attr("workload", request.Workload), attr("operation_id", request.OperationID), attr("settings_revision", request.SettingsVersion), attr("provider", p.config.Provider), attr("auth_mode", p.config.AuthMode), attr("configured_model", p.config.Model), attr("endpoint", endpoint.Scheme+"://"+endpoint.Host+endpoint.Path), attr("group_count", len(request.Groups)), attr("max_input_tokens", p.config.MaxInputTokens), attr("max_question_input_tokens", p.config.MaxQuestionInputTokens), attr("timeout_seconds", p.config.TimeoutSeconds), attr("max_concurrency", p.config.MaxConcurrency), attr("long_context_enabled", p.config.LongContextEnabled)}
 }
 
 func (p *Provider) log(ctx context.Context, level slog.Level, event string, fields ...observability.LogAttr) {
@@ -672,4 +682,19 @@ func (p *Provider) payload(ctx context.Context, direction string, body []byte, c
 		fields := append(append([]observability.LogAttr{}, common...), attr("direction", direction), attr("payload_chunk", chunk))
 		p.log(ctx, slog.LevelDebug, "decision.exchange.payload", fields...)
 	}
+}
+
+func (p *Provider) safeText(ctx context.Context, value string) string {
+	protected, reason := observability.ProtectDiagnosticText(ctx, p.protector, []byte(value), 4096)
+	if reason != observability.CredentialProtectionAvailable || string(protected) != value {
+		return "unavailable"
+	}
+	return value
+}
+
+func (p *Provider) safeCause(ctx context.Context, err error) error {
+	if p.safeText(ctx, err.Error()) != err.Error() {
+		return nil
+	}
+	return err
 }

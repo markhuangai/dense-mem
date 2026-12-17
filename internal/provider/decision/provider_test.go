@@ -1078,7 +1078,7 @@ func TestDecisionJevWireLimit(t *testing.T) {
 	p.config.MaxInputTokens, p.config.MaxQuestionInputTokens = 262000, 262000
 	require.NoError(t, p.config.Validate())
 	group := fixtureRequest().Groups[0]
-	question, err := encodePreparedQuestion("typesafe", group.ID, group.Questions[0])
+	question, err := (codec{}).encodePreparedQuestion(group.ID, group.Questions[0])
 	require.NoError(t, err)
 	// Test the byte gate before token counting, since a 128-byte token cannot fit 32 MiB into 262,000 tokens.
 	wire := bytes.Repeat([]byte(strings.Repeat(" ", 128)+"a"), (32<<20)/129+1)
@@ -1089,4 +1089,54 @@ func TestDecisionJevWireLimit(t *testing.T) {
 	require.ErrorContains(t, err, "decision batch exceeds body or question limit")
 	require.Empty(t, result.body)
 	require.NotErrorIs(t, err, modelprovider.ErrDecisionInputBudgetExceeded)
+}
+
+func encodeRequest(provider, model string, groups []modelprovider.DecisionGroup) ([]byte, []modelprovider.DecisionQuestion, error) {
+	state := make(map[string]any, len(groups))
+	questions := make([]modelprovider.DecisionQuestion, 0)
+	for _, group := range groups {
+		state[group.ID] = group.Input
+		for _, question := range group.Questions {
+			questions = append(questions, normalizeDecisionQuestion(group.ID, question))
+		}
+	}
+	var body any
+	if provider == "openai" {
+		input, err := json.Marshal(state)
+		if err != nil {
+			return nil, nil, err
+		}
+		body = struct {
+			Model     string                           `json:"model"`
+			Input     string                           `json:"input"`
+			Questions []modelprovider.DecisionQuestion `json:"questions"`
+		}{model, string(input), questions}
+	} else {
+		mapped := make(map[string]any, len(questions))
+		for _, question := range questions {
+			mapped[question.Name] = keyedQuestion(question)
+		}
+		switch provider {
+		case "typesafe", "microsoft":
+			body = struct {
+				Model     string         `json:"model"`
+				State     map[string]any `json:"state"`
+				Questions map[string]any `json:"questions"`
+			}{model, state, mapped}
+		case "gemini":
+			input, err := json.Marshal(state)
+			if err != nil {
+				return nil, nil, err
+			}
+			body = struct {
+				Model     string         `json:"model"`
+				Input     string         `json:"input"`
+				Questions map[string]any `json:"questions"`
+			}{model, string(input), mapped}
+		default:
+			return nil, nil, fmt.Errorf("unsupported decision provider")
+		}
+	}
+	data, err := json.Marshal(body)
+	return data, questions, err
 }
