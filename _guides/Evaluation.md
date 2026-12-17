@@ -21,7 +21,7 @@ manual evaluation is separate from PR CI and Production image E2E. The default
 [shared search](https://github.com/markhuangai/dense-mem/pull/1073) uses one
 initial Recall for both readers; the optional [split trial](#independent-reader-jobs)
 runs two independent searches. Check the selected branch against the
-[application revision `8886088`](https://github.com/markhuangai/dense-mem/blob/8886088a1f0b8af1078ffb09a8418fba8e2f5b4e/tests/eval/README.md#independent-reader-jobs).
+[application revision `16cc711`](https://github.com/markhuangai/dense-mem/blob/16cc711c8e3804ceb52b3c0e5e6c35c74a0125fd/tests/eval/README.md#independent-reader-jobs).
 Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface

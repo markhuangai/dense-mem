@@ -34,7 +34,7 @@ flowchart TB
   Optional --> Results["Ordered per-space Evidence"]
 ```
 
-The [pinned application source](https://github.com/markhuangai/dense-mem/blob/8886088a1f0b8af1078ffb09a8418fba8e2f5b4e/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
+The [pinned application source](https://github.com/markhuangai/dense-mem/blob/16cc711c8e3804ceb52b3c0e5e6c35c74a0125fd/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
 
 Ranks start at 1 and keep their original positions, including after known Evidence is excluded.
 
