@@ -137,3 +137,31 @@ func TestUnsetDecisionProviderIgnoresResidualConnectionSettings(t *testing.T) {
 		t.Fatal("enabled provider did not validate its limits")
 	}
 }
+
+func TestDecisionGeminiConfiguration(t *testing.T) {
+	decisionEnvironment(t)
+	t.Setenv("AI_DECISION_PROVIDER", "gemini")
+	t.Setenv("AI_DECISION_API_URL", "https://generativelanguage.googleapis.com/v1beta")
+	t.Setenv("AI_DECISION_MODEL", "gemini-decision-2")
+	t.Setenv("AI_DECISION_MAX_INPUT_TOKENS", "262144")
+	t.Setenv("AI_VERIFIER_API_KEY", "verifier-only")
+	if _, err := loadDecisionProviderConfig(); err == nil {
+		t.Fatal("missing independent Gemini credential")
+	}
+	t.Setenv("AI_DECISION_API_KEY", "fixture")
+	for _, model := range []string{"gemini-decision-1", "gemini-decision-2"} {
+		t.Setenv("AI_DECISION_MODEL", model)
+		cfg, err := loadDecisionProviderConfig()
+		if err != nil || !cfg.Configured() || !cfg.QuestionInputInheritsRequest || cfg.MaxQuestionInputTokens != 262144 {
+			t.Fatalf("Gemini inherited limit: %v", err)
+		}
+	}
+	for key, value := range map[string]string{"AI_DECISION_MODEL": "gemini-chat", "AI_DECISION_MAX_INPUT_TOKENS": "262145", "AI_DECISION_LONG_CONTEXT_ENABLED": "true", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS": "262145", "AI_DECISION_API_URL": "https://example.org/v1beta?key=fixture"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, value)
+			if _, err := loadDecisionProviderConfig(); err == nil {
+				t.Fatal("accepted invalid Gemini setting")
+			}
+		})
+	}
+}

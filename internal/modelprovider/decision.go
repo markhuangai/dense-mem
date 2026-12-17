@@ -225,8 +225,8 @@ func validateDecisionAnswer(q DecisionQuestion, a DecisionAnswer) error {
 		return fmt.Errorf("expected type %q, received %q", q.Type, a.Type)
 	}
 	if q.Type == DecisionPredicate {
-		if !decisionProbability(a.Probability) || a.Score != nil || a.Choice != "" || a.Confidence != nil || len(a.Probabilities) != 0 {
-			return fmt.Errorf("predicate must contain only one finite probability in [0,1]")
+		if !decisionProbability(a.Probability) || a.Score != nil || a.Choice != "" || (a.Confidence != nil && !decisionProbability(a.Confidence)) || len(a.Probabilities) != 0 {
+			return fmt.Errorf("predicate requires a finite probability and optional confidence in [0,1]")
 		}
 		return nil
 	}

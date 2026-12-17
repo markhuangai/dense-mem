@@ -9,10 +9,19 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     send(response, 200, { mode, exchanges });
     return true;
   }
-  const vendor = request.url?.endsWith("/decisions") ? "openai" : request.url?.endsWith("/systemone") ? "typesafe" : "";
+  const vendor = request.url === "/v1beta/decisions" ? "gemini" : request.url === "/v1/decisions" ? "openai" : request.url === "/v1/systemone" ? "typesafe" : "";
   if (!vendor) return false;
+  const google = vendor === "gemini";
+  const authorized = google
+    ? request.headers["x-goog-api-key"] === "fixture-google-decision" && !request.headers.authorization
+    : request.headers.authorization === "Bearer dense-mem-e2e-decision-key" && !request.headers["x-goog-api-key"];
+  const model = { openai: "gpt-6-luna", gemini: "gemini-decision-2", typesafe: "jev-1.16.0" }[vendor];
+  if (!authorized || request.headers["typesafe-danger-zone-long-context"] || payload.model !== model) {
+    send(response, 401, { error: { code: "unexpected_fixture_configuration" } });
+    return true;
+  }
   attempts += 1;
-  const state = vendor === "openai" ? JSON.parse(payload.input) : payload.state;
+  const state = vendor === "typesafe" ? payload.state : JSON.parse(payload.input);
   const questions = vendor === "openai" ? payload.questions : Object.entries(payload.questions).map(([name, question]) => ({ ...question, name }));
   exchanges.push({ vendor, mode, question_count: questions.length, names: questions.map((question) => question.name), types: questions.map((question) => question.type) });
   if (mode === "hold-score" && questions.some(question => question.type === "score")) {
@@ -27,7 +36,11 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     return true;
   }
   if (["401", "429", "529"].includes(mode)) { send(response, Number(mode), { error: { message: "decision fixture rejection", code: `fixture_${mode}` } }); return true; }
-  if (mode === "malformed" || (mode === "regenerate" && attempts === 1)) { send(response, 200, { model: payload.model, answers: vendor === "openai" ? [] : {} }); return true; }
+  if (google && mode === "refusal") {
+    send(response, 400, { error: { code: "safety", message: "Synthetic input blocked" } });
+    return true;
+  }
+  if (mode === "malformed" || (mode === "regenerate" && attempts === 1)) { send(response, 200, google ? { answers: {} } : { model: payload.model, answers: vendor === "openai" ? [] : {} }); return true; }
   const assignment = state.assignment && topicAssignment(state.assignment);
   const answers = questions.map((question) => {
     const base = { name: question.name, type: question.type };
@@ -60,6 +73,7 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
         probability = texts.length === 2 && texts.every((text) => equivalent.has(text)) ? 0.999 : 0.001;
       }
       if (question.name === "sufficiently_supported") probability = mode === "uncertain" ? 0.5 : 0.999;
+      if (google) return { ...base, noul: probability, confidence: Math.max(probability, 1 - probability) };
       return { ...base, [vendor === "openai" ? "probability" : "noul"]: probability };
     }
     if (question.type === "choice") {
@@ -76,10 +90,19 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     const candidateID = candidate?.evidence?.EvidenceID;
     const score = mode === "ranking" && !preferredIDs.includes(candidateID) ? 0 : top;
     const probabilities = levels.map((level, value) => ({ value, label: level.label, probability: value === score ? 1 : 0 }));
-    return { ...base, score, confidence: 1, probabilities: vendor === "openai" ? probabilities : Object.fromEntries(probabilities.map((item) => [String(item.value), item.probability])), ...(vendor === "typesafe" ? { legend: Object.fromEntries(question.criteria.map((description, index) => [String(index), description])) } : {}) };
+    return { ...base, score, confidence: 1, probabilities: vendor === "openai" ? probabilities : Object.fromEntries(probabilities.map((item) => [String(item.value), item.probability])), ...(vendor !== "openai" ? { legend: Object.fromEntries(question.criteria.map((description, index) => [String(index), description])) } : {}) };
   });
   const mapped = vendor === "openai" ? answers : Object.fromEntries(answers.map(({ name, ...answer }) => [name, answer]));
-  send(response, 200, { model: payload.model, answers: mapped, usage: { input_tokens: 100, output_tokens: 0 } });
+  if (google) {
+    send(response, 200, { answers: mapped, usage: { total_input_tokens: 100, total_output_tokens: 0, total_tokens: 100, input_tokens_by_modality: [{ modality: "text", tokens: 100 }] } });
+    return true;
+  }
+  const usage = { input_tokens: 100, output_tokens: 0 };
+  if (vendor === "openai") {
+    usage.input_tokens_details = { cached_tokens: 20, cache_write_tokens: 10,
+      cache_write_tokens_details: { ttl_30m_tokens: mode === "bad-cache" ? 9 : 10, ttl_12h_tokens: 0 } };
+  }
+  send(response, 200, { model: payload.model, answers: mapped, usage });
   return true;
 }
 

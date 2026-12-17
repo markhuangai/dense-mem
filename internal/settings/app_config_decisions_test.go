@@ -137,37 +137,39 @@ func TestDecisionBudgetOverridesAndProviderSwitch(t *testing.T) {
 }
 
 func TestDecisionRequestOverrideRespectsQuestionLimitOrigin(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		inherited bool
-		want      int
-	}{
-		{name: "inherited", inherited: true, want: 64000},
-		{name: "explicit equal", want: 32000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			repo := newAppConfigRepoStub(time.Now(), nil)
-			provider := domain.DecisionProviderStatus{Configured: true, Provider: "openai", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}
-			svc := NewAppConfigServiceWithDecisions(repo, nil, DecisionSettingsOptions{Provider: provider, QuestionInputInheritsRequest: tc.inherited})
-			updated, err := svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "64000"}, "control", "", "")
-			require.NoError(t, err)
-			require.Equal(t, 64000, updated.Effective.Provider.MaxInputTokens)
-			require.Equal(t, tc.want, updated.Effective.Provider.MaxQuestionInputTokens)
-			updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxQuestionInputTokens: "48000"}, "control", "", "")
-			require.NoError(t, err)
-			require.Equal(t, 48000, updated.Effective.Provider.MaxQuestionInputTokens)
-			updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxQuestionInputTokens: ""}, "control", "", "")
-			require.NoError(t, err)
-			require.Equal(t, tc.want, updated.Effective.Provider.MaxQuestionInputTokens)
-			updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "16000"}, "control", "", "")
-			if tc.inherited {
+	for _, vendor := range []string{"openai", "gemini"} {
+		for _, tc := range []struct {
+			name      string
+			inherited bool
+			want      int
+		}{
+			{name: "inherited", inherited: true, want: 64000},
+			{name: "explicit equal", want: 32000},
+		} {
+			t.Run(vendor+"/"+tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				repo := newAppConfigRepoStub(time.Now(), nil)
+				provider := domain.DecisionProviderStatus{Configured: true, Provider: vendor, MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}
+				svc := NewAppConfigServiceWithDecisions(repo, nil, DecisionSettingsOptions{Provider: provider, QuestionInputInheritsRequest: tc.inherited})
+				updated, err := svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "64000"}, "control", "", "")
 				require.NoError(t, err)
-				require.Equal(t, 16000, updated.Effective.Provider.MaxQuestionInputTokens)
-			} else {
-				require.ErrorIs(t, err, ErrInvalidAppConfig)
-			}
-		})
+				require.Equal(t, 64000, updated.Effective.Provider.MaxInputTokens)
+				require.Equal(t, tc.want, updated.Effective.Provider.MaxQuestionInputTokens)
+				updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxQuestionInputTokens: "48000"}, "control", "", "")
+				require.NoError(t, err)
+				require.Equal(t, 48000, updated.Effective.Provider.MaxQuestionInputTokens)
+				updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxQuestionInputTokens: ""}, "control", "", "")
+				require.NoError(t, err)
+				require.Equal(t, tc.want, updated.Effective.Provider.MaxQuestionInputTokens)
+				updated, err = svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "16000"}, "control", "", "")
+				if tc.inherited {
+					require.NoError(t, err)
+					require.Equal(t, 16000, updated.Effective.Provider.MaxQuestionInputTokens)
+				} else {
+					require.ErrorIs(t, err, ErrInvalidAppConfig)
+				}
+			})
+		}
 	}
 }
 

@@ -164,7 +164,7 @@ func decisionSettingsFromEntries(entries map[string]domain.AppConfigEntry, optio
 		}
 		settings.Items = append(settings.Items, domain.DecisionConfigItem{Key: field.key, Value: entry.Value, Source: source, UpdatedAt: entry.UpdatedAt})
 	}
-	if provider.Provider == "openai" && options.QuestionInputInheritsRequest && strings.TrimSpace(entries[domain.AppConfigDecisionMaxQuestionInputTokens].Value) == "" {
+	if options.QuestionInputInheritsRequest && strings.TrimSpace(entries[domain.AppConfigDecisionMaxQuestionInputTokens].Value) == "" {
 		provider.MaxQuestionInputTokens = provider.MaxInputTokens
 	}
 	settings.Effective.Provider = provider
