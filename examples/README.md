@@ -10,6 +10,7 @@ setup, client connection, and a first memory workflow.
 | File | Use |
 | --- | --- |
 | [docker-compose.base.yml](docker-compose.base.yml) | Local PostgreSQL + pgvector and one server, with loopback listeners |
+| [docker-compose.config-v2.yml](docker-compose.config-v2.yml) | [Opt in to YAML](#yaml-startup-configuration) with a compatible image |
 | [docker-compose.expert.yml](docker-compose.expert.yml) | Operator-managed deployment and optional Redis coordination |
 | [docker-compose.telemetry.yml](docker-compose.telemetry.yml) | Optional Prometheus collection on the base stack |
 | [docker-compose.grafana.yml](docker-compose.grafana.yml) | Provisioned Grafana dashboards; follow the [Grafana guide](grafana/README.md) |
@@ -333,3 +334,94 @@ Background group endpoints must receive the employee's subject in a complete
 `{subject}` path segment or query value. Static and `/me` endpoints keep an
 interactive expiry cap. Dense-Mem warns when such a source cannot verify the
 employee using machine credentials.
+
+## YAML startup configuration
+
+Use an image built from a revision that supports YAML. An older binary can
+ignore the selector. Keep the release quickstart for older images.
+
+### Fresh installation
+
+Pin `DENSE_MEM_IMAGE` and set `POSTGRES_PASSWORD` in a private root
+`.env`. Compose provisions PostgreSQL separately and forwards its connection
+settings to the server. Keep the password in sync. The only optional application
+fallbacks in this manifest are `CONTROL_PORTAL_TOKEN` and `AI_API_KEY`.
+Supply both there or set the corresponding fields in the private copy.
+
+```sh
+umask 077
+cp -n examples/config.example.yaml examples/config.yaml
+chmod 600 .env examples/config.yaml
+${EDITOR:-vi} examples/config.yaml
+docker compose --env-file .env -f examples/docker-compose.config-v2.yml config --quiet
+```
+
+Give the image's non-root user read access before starting. For example, on
+Linux with ordinary Docker UID mapping and POSIX ACLs, run the following.
+Keep write access restricted to trusted operators. An endpoint change could
+send an inherited key to another service.
+
+```sh
+yaml_stack() { docker compose --env-file .env -f examples/docker-compose.config-v2.yml "$@"; }
+uid=$(yaml_stack run --rm --no-deps --entrypoint id server -u)
+setfacl -m "u:$uid:r" examples/config.yaml
+yaml_stack up -d --wait
+curl -fsS http://127.0.0.1:8080/ready
+```
+
+Keep other private files and backups outside Git and the Docker build context.
+Never print the YAML or a rendered manifest. After rotation reapply permissions,
+run `yaml_stack up -d --no-deps --force-recreate --wait server` and check readiness.
+
+### Migrate an existing base deployment
+
+Back up the complete private inputs and manifest securely. First run a matching
+YAML-capable image with the existing settings. Keep your project name, volume,
+ports and Compose files. Add a private override next to the base file, for
+example in your deployment directory outside the checkout.
+
+```yaml
+services:
+  server:
+    environment:
+      DENSE_MEM_CONFIG_FILE: /etc/dense-mem/config.yaml
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/dense-mem/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Start with a restricted `config.yaml` containing just `version: 2`. Grant read
+access as above. Keep required base interpolations including the verifier model
+and control token. Move one group at a time. Use your existing Compose invocation
+and project flags in place of the example below.
+
+```sh
+base_stack() { docker compose --env-file .env -f docker-compose.base.yml "$@"; }
+mixed_stack() { base_stack -f config.override.yml "$@"; }
+mixed_stack config --quiet
+mixed_stack up -d --no-deps --force-recreate --wait server
+curl -fsS http://127.0.0.1:8080/ready
+```
+
+Before restarting verify the database target, endpoints, credentials, embedding
+model and dimensions. A DSN still wins over components. Clear an inherited DSN
+before changing to components. A direct key and its file cannot both be active.
+At INFO check `config.resolved` for the winning keys, overrides, PostgreSQL mode
+and verifier concurrency. Confirm the effective models in the control portal.
+YAML wins per leaf, even for empty strings. Removing a leaf can reactivate a
+stale credential. Remove duplicates when the manifest permits and account for
+every forwarded variable before retiring a template.
+
+To roll back restore the complete previous environment and manifest on the same
+compatible image. Remove the selector and mount by omitting the override. Leave
+PostgreSQL and its volume in place.
+
+```sh
+base_stack config --quiet
+base_stack up -d --no-deps --force-recreate --wait server
+curl -fsS http://127.0.0.1:8080/ready
+```

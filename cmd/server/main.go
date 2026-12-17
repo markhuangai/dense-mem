@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -31,6 +30,7 @@ func main() {
 		err = fmt.Errorf("usage: %s [%s|%s]", os.Args[0], migrationControlRetirementCommand, privateMemoryPreflightCommand)
 	}
 	if err != nil {
-		log.Fatalf("server runtime failed: %v", err)
+		serverapp.LogCommandFailure(processCtx, err)
+		os.Exit(1)
 	}
 }

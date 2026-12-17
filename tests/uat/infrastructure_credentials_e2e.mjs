@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { proveComposeStopGrace } from "./compose_stop_grace.mjs";
+import { verifyYAMLConfiguration } from "./yaml_configuration.mjs";
 import { verifyProviderKeyFiles } from "./provider_key_files.mjs";
 
 proveComposeStopGrace();
@@ -28,7 +29,8 @@ if (inspect.status !== 0 || !inspect.stdout.includes("docker-entrypoint.sh")) {
   throw new Error("server does not use the exec-only Docker entrypoint");
 }
 
-proveMountedPostgresDSN(container.stdout.trim());
+const connection = proveMountedPostgresDSN(container.stdout.trim());
+await verifyYAMLConfiguration(project, container.stdout.trim(), connection);
 const providerFiles = await verifyProviderKeyFiles(project, container.stdout.trim());
 
 console.log(JSON.stringify({
@@ -39,6 +41,7 @@ console.log(JSON.stringify({
   postgres_dsn_file_connected: true,
   postgres_dsn_file_missing_rejected: true,
   postgres_dsn_file_cleanup_complete: true,
+  yaml_configuration_verified: true,
   ...providerFiles,
   example_stop_grace_verified: true,
 }, null, 2));
@@ -109,6 +112,7 @@ function proveMountedPostgresDSN(serverContainer) {
     if (removed.status !== 0) cleanupFailed = true;
     if (cleanupFailed) throw new Error("DSN file fixture cleanup failed");
   }
+  return dsn;
 }
 
 function commandOptions(input) { return { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024, input }; }

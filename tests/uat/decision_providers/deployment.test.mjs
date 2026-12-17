@@ -84,3 +84,39 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
     });
   }
 }
+
+test("YAML Compose and documented base override mount a private file without creating it", () => {
+  const env = { PATH: process.env.PATH, DENSE_MEM_IMAGE: "dense-mem:fixture", POSTGRES_PASSWORD: "synthetic-db" };
+  const render = (variant, input) => {
+    const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f",
+      `examples/docker-compose.${variant}.yml`, ...(input ? ["-f", "-"] : []), "config", "--format", "json"],
+    { env, encoding: "utf8", input, timeout: 30000 });
+    assert.equal(result.status, 0, "offline render failed");
+    const { server, postgres } = JSON.parse(result.stdout).services;
+    const target = "/etc/dense-mem/config.yaml";
+    assert.equal(server.environment.DENSE_MEM_CONFIG_FILE, target);
+    const mount = server.volumes.find((v) => v.target === target);
+    assert.equal(mount.source, resolve("examples/config.yaml"));
+    assert.equal(mount.type, "bind");
+    assert.equal(mount.read_only, true);
+    assert(!mount.bind?.create_host_path);
+    assert(server.ports.length === 2 && server.ports.every((port) => port.host_ip === "127.0.0.1"));
+    assert(server.environment.POSTGRES_PASSWORD === postgres.environment.POSTGRES_PASSWORD);
+    assert.equal(server.image, env.DENSE_MEM_IMAGE);
+    return server.environment;
+  };
+  const initial = render("config-v2");
+  assert(!initial.CONTROL_PORTAL_TOKEN && !initial.AI_API_KEY && !initial.AI_VERIFIER_MODEL);
+  env.CONTROL_PORTAL_TOKEN = "synthetic-control";
+  env.AI_API_KEY = "synthetic-key";
+  env.AI_VERIFIER_MODEL = "fallback";
+  const mixed = render("config-v2");
+  assert(mixed.CONTROL_PORTAL_TOKEN === env.CONTROL_PORTAL_TOKEN && mixed.AI_API_KEY === env.AI_API_KEY);
+  assert(!mixed.AI_VERIFIER_MODEL);
+  const override = readFileSync("examples/README.md", "utf8").split("### Migrate an existing base deployment")[1].match(/```yaml\n([\s\S]*?)\n```/)[1];
+  assert.equal(render("base", override).AI_VERIFIER_MODEL, env.AI_VERIFIER_MODEL);
+  for (const file of [".gitignore", ".dockerignore"]) {
+    const lines = readFileSync(file, "utf8").split("\n");
+    assert(lines.includes("/config.yaml") && lines.includes("/examples/config.yaml"));
+  }
+});

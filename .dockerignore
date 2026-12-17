@@ -55,3 +55,7 @@ temp/
 # Node artifacts (none expected, but mirror .gitignore)
 **/node_modules/
 bun.lockb
+
+# Private startup configuration
+/config.yaml
+/examples/config.yaml

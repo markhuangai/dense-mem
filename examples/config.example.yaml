@@ -1,0 +1,13 @@
+version: 2
+logging:
+  level: info
+# In a private copy, set control.portal_token and ai.embedding.api_key
+# or supply CONTROL_PORTAL_TOKEN and AI_API_KEY through Compose.
+ai:
+  embedding:
+    api_url: https://api.openai.com/v1
+    model: text-embedding-3-large
+    dimensions: 3072
+  verifier:
+    model: gpt-4.1-mini
+    max_concurrency: 3

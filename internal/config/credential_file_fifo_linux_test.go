@@ -15,9 +15,12 @@ import (
 func TestCredentialFileFIFO(t *testing.T) {
 	const marker = "DENSE_MEM_TEST_CREDENTIAL_FIFO"
 	if path := os.Getenv(marker); path != "" {
+		t.Setenv(configFileKey, path)
+		_, err := Load()
+		require.ErrorContains(t, err, "regular YAML file")
 		for _, field := range []string{"AI_API_KEY", "AI_VERIFIER_API_KEY", "AI_DECISION_API_KEY"} {
 			t.Setenv(field+"_FILE", path)
-			_, err := loadCredentialFile(field, "")
+			_, err := inputs(nil).loadCredentialFile(field, "")
 			var typed *ValidationError
 			require.ErrorAs(t, err, &typed)
 			require.Equal(t, field+"_FILE", typed.Field)

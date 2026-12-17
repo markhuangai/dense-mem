@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/markhuangai/dense-mem/cmd/internal/migrationapp"
@@ -36,22 +37,16 @@ const DefaultStartupTimeout = 5 * time.Minute
 
 // RunMigrationControlRetirement runs the explicitly authorized destructive
 // migration without starting the application runtime or ordinary migrations.
-func RunMigrationControlRetirement(processCtx context.Context) error {
+func RunMigrationControlRetirement(processCtx context.Context) (err error) {
 	if processCtx == nil {
 		processCtx = context.Background()
 	}
-	cfg, err := config.Load()
+	cfg, log, err := prepareCommand(processCtx, "migration-control-retirement", nil)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return err
 	}
-	level, err := observability.ParseLevel(os.Getenv("LOG_LEVEL"))
-	if err != nil {
-		return fmt.Errorf("parse log level: %w", err)
-	}
-	logger, err := newRootLogger(cfg, level)
-	if err != nil {
-		return fmt.Errorf("configure root logger: %w", err)
-	}
+	defer log.protectFailure(&err)
+	logger := log.Logger
 	retirementTimeout := time.Duration(cfg.GetPostgresMigrationTimeoutSeconds()) * time.Second
 	retirementCtx, cancel := migrationapp.WithTimeout(processCtx, retirementTimeout)
 	defer cancel()
@@ -73,27 +68,20 @@ func RunMigrationControlRetirement(processCtx context.Context) error {
 // RunFromEnvironment performs the common release bootstrap and starts the
 // active server. The command owns process cancellation; this function owns
 // initialization and database cleanup.
-func RunFromEnvironment(processCtx context.Context, options RuntimeOptions) error {
+func RunFromEnvironment(processCtx context.Context, options RuntimeOptions) (err error) {
 	if processCtx == nil {
 		processCtx = context.Background()
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
 	validateStartup := options.ValidateStartup
 	if validateStartup == nil {
-		validateStartup = func(cfg *config.Config) error { return cfg.ValidateServerStartup() }
+		validateStartup = (*config.Config).ValidateServerStartup
 	}
-	if err := validateStartup(&cfg); err != nil {
-		return fmt.Errorf("validate startup config: %w", err)
-	}
-
-	level := cfg.GetLogLevel()
-	logger, err := newRootLogger(cfg, level)
+	cfg, log, err := prepareCommand(processCtx, "serve", validateStartup)
 	if err != nil {
-		return fmt.Errorf("configure root logger: %w", err)
+		return err
 	}
+	defer log.protectFailure(&err)
+	logger, level := log.Logger, cfg.GetLogLevel()
 
 	startupCtx, startupCancel := context.WithTimeout(processCtx, DefaultStartupTimeout)
 	defer startupCancel()
@@ -160,18 +148,132 @@ func logMigrationFailure(ctx context.Context, logger *observability.Logger, dire
 	logger.ErrorContext(context.WithoutCancel(ctx), "postgres migrations failed", err, attrs...)
 }
 
-func newRootLogger(cfg config.Config, level slog.Level) (*observability.Logger, error) {
-	protector, err := newRootProtector(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return observability.NewWithProtector(level, protector), nil
-}
-
 func newRootProtector(cfg config.Config) (*observability.CredentialProtector, error) {
 	secrets, err := cfg.OperationalSecrets()
 	if err != nil {
 		return nil, err
 	}
 	return observability.NewCredentialProtector(secrets...), nil
+}
+
+type commandLog struct {
+	*observability.Logger
+	protector *observability.CredentialProtector
+}
+
+func newRootLogger(cfg config.Config, level slog.Level) (*commandLog, error) {
+	protector, err := newRootProtector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &commandLog{observability.NewWithProtector(level, protector), protector}, nil
+}
+
+type commandError struct {
+	cause     error
+	message   string
+	rejection []observability.LogAttr
+}
+
+func (e *commandError) Error() string { return e.message }
+func (e *commandError) Unwrap() error { return e.cause }
+
+// The CLI reports returned errors after the command's protected logger goes out of scope.
+func (log *commandLog) protectFailure(err *error) {
+	if *err == nil || log.protector == nil {
+		return
+	}
+	text, reason := log.protector.ProtectErrorText(*err, observability.MaxOperationMetadataBytes)
+	if reason != observability.CredentialProtectionAvailable {
+		text = "command failed, error detail unavailable: " + reason.Code()
+	}
+	*err = &commandError{cause: *err, message: text}
+}
+
+func prepareCommand(ctx context.Context, command string, validate func(*config.Config) error) (config.Config, *commandLog, error) {
+	start := time.Now()
+	cfg, err := config.Load()
+	if err != nil {
+		return cfg, nil, configurationFailure(cfg, command, "load", start, err)
+	}
+	if validate != nil {
+		if err := validate(&cfg); err != nil {
+			return cfg, nil, configurationFailure(cfg, command, "validate", start, err)
+		}
+	}
+	if command == "private-memory-preflight" || command == "private-memory-migrate" {
+		if cfg.Sources == nil {
+			logger := observability.NewConsoleWithHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			return cfg, &commandLog{Logger: logger}, nil
+		}
+		protector, err := newRootProtector(cfg)
+		if err != nil {
+			return cfg, nil, configurationFailure(cfg, command, "protection", start, err)
+		}
+		return cfg, &commandLog{observability.NewConsoleWithProtector(slog.LevelWarn, protector, os.Stderr), protector}, nil
+	}
+	log, err := newRootLogger(cfg, cfg.GetLogLevel())
+	if err != nil {
+		return cfg, nil, configurationFailure(cfg, command, "protection", start, err)
+	}
+	if sources := cfg.Sources; sources != nil {
+		level := cfg.GetLogLevel().String()
+		switch cfg.GetLogLevel() {
+		case observability.LevelTrace:
+			level = "TRACE"
+		case observability.LevelFatal:
+			level = "FATAL"
+		}
+		log.InfoContext(ctx, "config.resolved",
+			observability.String("command", command), observability.Int("version", 2),
+			observability.String("log_level", level),
+			observability.String("yaml_keys", strings.Join(sources.YAML, ",")),
+			observability.String("environment_keys", strings.Join(sources.Environment, ",")),
+			observability.String("yaml_overrides", strings.Join(sources.Overrides, ",")),
+			observability.String("empty_keys", strings.Join(sources.Empty, ",")),
+			observability.String("postgres_mode", sources.PostgresMode),
+			observability.Int("verifier_max_concurrency", cfg.GetAIVerifierMaxConcurrency()),
+			observability.Int("elapsed_ms", int(time.Since(start).Milliseconds())), observability.String("outcome", "resolved"))
+	}
+	return cfg, log, nil
+}
+
+func configurationFailure(cfg config.Config, command, stage string, start time.Time, err error) error {
+	var validation *config.ValidationError
+	if !errors.As(err, &validation) {
+		return err
+	}
+	field := validation.Field
+	source, line, column := cfg.Sources.Origin(field)
+	if strings.HasPrefix(field, "AI_ASSESSOR_") {
+		field = "AI_ASSESSOR_*"
+	}
+	if validation.Line > 0 {
+		line, column = validation.Line, validation.Column
+	}
+	repair := "correct " + field + " before restarting"
+	if field == "DENSE_MEM_CONFIG_FILE" {
+		repair = validation.Message
+	}
+	if strings.Contains(validation.Message, "choose one credential source") || strings.Contains(validation.Message, "cannot be combined") {
+		repair = "clear either the direct value or the file reference in YAML or the environment"
+	}
+	message := (&config.ValidationError{Field: field, Message: validation.Message}).Error()
+	return &commandError{cause: err, message: message, rejection: []observability.LogAttr{
+		observability.String("command", command), observability.String("source", source),
+		observability.String("stage", stage), observability.String("field", field),
+		observability.Int("line", line), observability.Int("column", column),
+		observability.String("reason", message), observability.String("repair", repair),
+		observability.Int("elapsed_ms", int(time.Since(start).Milliseconds())), observability.String("outcome", "rejected"),
+	}}
+}
+
+func LogCommandFailure(ctx context.Context, err error) {
+	logger := observability.NewConsoleWithProtector(observability.LevelFatal, observability.NewCredentialProtector(), os.Stderr)
+	var failure *commandError
+	if errors.As(err, &failure) && failure.rejection != nil {
+		logger.FatalContext(ctx, "config.rejected", failure.rejection...)
+		return
+	}
+	logger.FatalContext(ctx, "server runtime failed", observability.String("error", err.Error()))
 }

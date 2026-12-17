@@ -31,7 +31,8 @@ func main() {
 	processCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serverapp.RunFromEnvironment(processCtx, demoRuntimeOptions()); err != nil {
-		log.Fatalf("demo server runtime failed: %v", err)
+		serverapp.LogCommandFailure(processCtx, err)
+		os.Exit(1)
 	}
 }
 

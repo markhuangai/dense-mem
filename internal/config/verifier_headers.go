@@ -2,13 +2,12 @@ package config
 
 import (
 	"maps"
-	"os"
 	"strings"
 )
 
-func loadAIVerifierHeaders(cfg *Config, explicitEndpoint bool) error {
+func (in inputs) loadAIVerifierHeaders(cfg *Config, explicitEndpoint bool) error {
 	const field = "AI_VERIFIER_HEADERS_FILE"
-	cfg.AIVerifierHeadersFile = os.Getenv(field)
+	cfg.AIVerifierHeadersFile = in.get(field)
 	if cfg.AIVerifierHeadersFile == "" {
 		return nil
 	}
