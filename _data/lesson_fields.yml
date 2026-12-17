@@ -535,9 +535,9 @@ eval-runner:
 eval-result:
   path: "Recall@5"
   type: "metric"
-  from: "Evaluation scoring · illustrative 4 of 5 cases"
+  from: "Evaluation scoring · one question, four of five required sources"
   to: "Dataset report"
-  use: "This example divides cases whose expected support appeared in the first five results by the total scored cases. Read it with the immutable inputs and completion record."
+  use: "The first five Evidence slots cover four distinct required canonical sources. A second partition from one source occupies a slot but adds no source credit. Average these fractions across questions."
   value: 0.8
 pages-revision:
   path: "Documentation source commit"

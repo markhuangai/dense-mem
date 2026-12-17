@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "evaluate-memory"
 area: "operations"
 order: 4
@@ -23,7 +22,7 @@ frames:
   - id: score
     title: "Compare results to the sources"
     behavior: "The report shows how often search surfaced a useful source."
-    mechanics: "Single-call and multi-turn answer policies share the initial Recall. The evaluator scores against locked answers and source mappings."
+    mechanics: "Single-call and multi-turn readers share the initial Recall by default. In a split trial, each reader searches independently. Compare reader behavior only where the complete policy-neutral first inputs match."
     story:
       - ["question", "Example question", "$question", ""]
       - ["room", "Expected source", "$room", ""]
@@ -33,5 +32,5 @@ frames:
       - ["room", "Expected source mapping", "Score retrieved support", "gate"]
       - ["result", "Dataset report", "Record score and completion", "result"]
     fields: ["eval-result", "recall-id"]
-sources: [["Public evaluation workflow", ".github/workflows/evaluation.yml#L148"], ["Evaluation guide", "tests/eval/README.md"]]
+sources: [["PR evaluation selection", ".github/workflows/production-image-e2e.yml"], ["Public evaluation workflow", ".github/workflows/evaluation.yml"], ["Source scoring", "internal/evalharness/report.go"], ["Evaluation guide", "tests/eval/README.md"]]
 ---

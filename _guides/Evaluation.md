@@ -16,9 +16,10 @@ They report retrieval quality from the initial Recall and score both answer
 policies. Any comparison with an earlier run is a separate manual review.
 It has no effect on CI or merge readiness.
 
-This guide describes [the workflow revision in #1073](https://github.com/markhuangai/dense-mem/pull/1073).
-Check the workflow on the selected branch before dispatch. Publishing this
-guide does not deploy the workflow.
+The default [shared search](https://github.com/markhuangai/dense-mem/pull/1073)
+and the optional [split trial](#independent-reader-jobs) differ in how they
+obtain the first Recall. Check the selected branch against the
+[application revision `1ec55f0`](https://github.com/markhuangai/dense-mem/blob/1ec55f01d41d3d4d869dea699cac5ee275874b5e/tests/eval/README.md#independent-reader-jobs). Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface
 
@@ -42,6 +43,8 @@ their tag updates.
 
 ## Current Evidence Evaluation
 
+By default, both readers use one initial Recall per question:
+
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
@@ -54,9 +57,8 @@ flowchart TB
 ```
 
 The published packs are HotpotQA, MuSiQue, 2WikiMultiHopQA, NQ Rear, and PopQA.
-Each contributes 1,000 locked questions. The single-call and multi-turn policies
-share the initial Recall. The multi-turn policy may make supported follow-up
-calls within its memory-call budget. Scoring uses the locked answer aliases,
+Each contributes 1,000 locked questions. The multi-turn policy may make
+supported follow-up calls within its memory-call budget. Scoring uses the locked answer aliases,
 citations and canonical source mappings.
 
 The [answer scorer at application revision `ab7d27e446de`](https://github.com/markhuangai/dense-mem/blob/ab7d27e446deabe092f323732cb4aa212a2e3ae1/internal/evalharness/report.go)
@@ -75,9 +77,10 @@ separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 
 ### Comparing reader inputs
 
-For an optional manual review, check two saved `scores.json` files against
-each dataset’s locked question list. Match each entry in `scores` by `question_id`, `condition` and `policy`.
-Expect one `single` and one `multi_turn` row per question in condition `off`.
+For a same-policy review across runs, check saved `scores.json` files against
+each dataset’s locked question list. Match each entry by dataset, `question_id`,
+`condition` and `policy`. Expect one `single` and one `multi_turn` row per
+question in condition `off`, in separate files for split trials.
 Flag every missing, extra or duplicate row before interpreting score changes.
 
 | Compare | What a match establishes |
@@ -123,7 +126,9 @@ describes this source revision. Check release and deployment status separately.
 ## Validate And Smoke-Test
 
 Use `mode=fixtures` in **Run evaluation** on the selected branch, or `evaluation=fixtures`
-in **Production image E2E** on your PR branch with a published preview. The hosted fixture
+in **Production image E2E** on your PR branch with a published preview.
+Omit `recall_trial`: synthetic split recovery checks run inside the fixture
+suite, not through a live trial dispatch. The hosted fixture
 builds and boots one synthetic seed and scores both answer policies with a
 deterministic provider. It exercises cutoff, protected log capture, and
 cleanup. See the [repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#delivery-and-acceptance)
@@ -146,11 +151,14 @@ select the branch for PR #777 and enter `test-777` to use its runner. Selecting
 
 Both branch routes require your own open, non-draft PR in this repository
 targeting `main`. The trusted publisher must have published a matching preview
-for the current head and base. Evaluation can start even if full E2E is pending
-or has failed. Merge checks remain mandatory. Review branch code before
+for the current head and base. A published image alone does not prove full
+E2E passed. Follow the [change gate](#change-gate-and-artifacts) before live
+PR measurement. Review branch code before
 dispatching a job that uses provider credentials.
 
 The PR workflow defaults to ordinary full E2E with `evaluation=none`.
+The following selections and artifact names describe the default shared
+search, with `recall_trial` omitted.
 Both live routes select all five datasets by default. Select at least one.
 `seed_version` defaults to `latest`. Use a dated suffix to reproduce a specific
 published seed. The five tags move individually. During publication, use the
@@ -193,6 +201,109 @@ scorer and coverage. When those differ, the image alone cannot explain a
 change in scores. See the [operator guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#run-an-evaluation)
 for diagnosis and manual review.
 
+## Independent Reader Jobs
+
+Use this mode only for a separately authorized live measurement. **Do not
+run live for [#1078](https://github.com/markhuangai/dense-mem/issues/1078#issuecomment-7793995233)**.
+That change tests the machinery through the replacement checks below. It
+does not establish a measured reference.
+
+| Input in **Production image E2E** | Split example |
+| --- | --- |
+| Branch and `pr_number` | Your validated, open, non-draft PR targeting `main` in this repository |
+| `evaluation` and `recall_trial` | `live` and `split`. No other nonempty trial value is accepted. |
+| Dataset checkboxes and `answer_workers` | All five checked, six workers per job |
+| `seed_version` | One verified dated suffix shared by all five, e.g. `20261217T022244000Z-v2.9.6` (format only, not a published-seed claim). Not `latest`. |
+
+Both initiating and triggering actors must have admin rights. Verify the
+trusted publisher, PR head, base and image digest on a fresh first attempt.
+A rerun cannot start more model work. The trial uses ordinary retrieval, `answers` only,
+no Topic maintenance or replay, `dense-mem-testing` and 1,536-dimensional
+`text-embedding-3-small`. There is no arbitrary strategy or prompt input.
+
+Each dataset gets a `single` job and a `multi_turn` job. Each job runs its own
+initial searches for the same 1,000 locked IDs, in isolated storage. At most
+three jobs run concurrently (20 divided by six, rounded down). One failed
+job does not cancel the others. Each job has a non-resetting 330-minute
+model deadline from job start and 360 minutes total, including preservation
+and cleanup. Recovery can preserve verified same-attempt checkpoints, not
+restart work or turn an interrupted job into a success.
+
+Inspect `scores.json` and `cleanup.json` in each
+`evaluation-<dataset>-off-<policy>` artifact against `comparison.json` in
+`evaluation-comparison`. Check the file hashes and the repository, PR,
+head/base, image, seed, registry, strategy, reader, run and attempt.
+`split_version: 1` requires ten distinct verified jobs and all their locked
+answers for `split_complete: true`. A duplicated job cannot replace a missing
+one, even at 10,000 rows. Failed capture, cleanup or transfer also prevents
+the normal success comment. Report verified partial counts against the full
+denominator. Even a complete split trial has `full_public_campaign: false`.
+
+### Read the measurements
+
+- **Retrieval.** At 1, 5 and 10 returned Evidence slots, Recall is the fraction
+  of distinct required canonical sources found. Hit means any and All means
+  every required source. For two required sources A and B, two partitions of
+  A in the first five slots give Recall@5 = ½, Hit@5 = 1 and All@5 = 0.
+  Complete supporting text requires all mapped partitions of a source.
+  Never count later Trace or search calls as part of the returned ten.
+- **Answers.** Read normalized exact match (EM), token F1, valid quotes,
+  cited-source coverage and EM with valid quotes for every required source.
+  Quotes must occur in text actually delivered for the cited Evidence.
+  Citation credit follows mapped occurrences, not just canonical retrieval.
+  Report single-call results first, multi-turn separately, with failures
+  and denominators.
+- **Reader parity.** Pair by dataset and question ID. To isolate the reader,
+  require equal, complete first-call digests of the same policy-neutral
+  version. These cover the question, tool, arguments, results, topics,
+  conflicts, budget and errors, excluding policy, volatile IDs and elapsed
+  time. Neither legacy hash above substitutes. Show matches, mismatches,
+  unavailable pairs and wins/losses/ties. Zero matches means no reader-only
+  estimate, not an incomplete matrix.
+- **Source movement.** Compare numeric membership in the candidate union
+  and the returned ten. The scorer assigns ordinals to distinct required
+  sources after shutdown, outside retrieval and reader input. Require matching
+  versions, registry, corpus, canonical and mapping hashes and source order.
+  Without compatible ordinals, recovered or displaced sources are unavailable.
+- **Latency.** Read successful nearest-rank p50/p95/p99 for initial search,
+  returned Recall and time to answer. Keep time to failure, timeouts, calls,
+  retries and available token counts separate. Within one clock and call,
+  SQL from 0–70 ms and provider HTTP from 20–100 ms give 20 ms SQL only,
+  50 ms concurrent and 30 ms provider only: 100 ms total, not 150 ms.
+  Separate embedding, assessment, reranking and reader HTTP, local admission
+  waits, backoff, measured application stages and unattributed time. Client
+  SQL spans do not measure all transaction setup. Leave unsampled work and
+  transport residuals unattributed. Never subtract clocks across processes
+  or interpret elapsed time as CPU, provider processing time or cost.
+
+### Review a saved comparison
+
+Freeze the candidate, settings and reference before seeing scores. Prefer the latest
+compatible human-accepted result on the base lineage, then a compatible
+saved baseline. Otherwise [run 49841352412](https://github.com/markhuangai/dense-mem/actions/runs/49841352412)
+is descriptive only: shared searches, 9,997 of 10,000 answers. Do not rerun
+a control or substitute the six-axis baseline.
+
+Save verified numeric receipts in ignored storage within two days. Record
+run and job links, dates, source and runner revisions, image and seed digests,
+dataset locks and mappings, settings, providers, prompt and scoring versions,
+workers and artifact hashes. Reject corrupt inputs. If rows expire, use only
+compatible saved aggregates. Mark missing paired evidence, old timing splits
+and incompatible deltas **unavailable** with a reason. Keep current values.
+
+Use `tests/eval/scripts/trial-comparison.mjs` offline with the saved
+`comparison.json` files and independently recorded SHA-256 hashes. Preserve
+both sets of job artifacts for question-level comparisons. Review the new
+Markdown file under ignored `tmp/evaluation-reports/` by dataset and check
+the equal-weight single-turn means for HotpotQA, 2WikiMultiHopQA and MuSiQue
+and for all five datasets. Show current and reference values,
+accuracy changes in percentage points, timing changes in milliseconds and
+percent, paired counts and digest drift. Historical differences do not prove
+causation. The authorized PR owner adds the section separately from the
+workflow comment. Check the head and body, stop on concurrent edits, preserve
+other text and verify readback. Keep protected logs, text, vectors, credentials
+and private records out of artifacts and PRs. Leave disposition to a human.
+
 ## Change Gate And Artifacts
 
 Quality, ranking, placement, semantic assessment or review, embeddings, search
@@ -205,7 +316,27 @@ For changes covered by that policy, use **Production image E2E** after full vali
 synthetic smoke test checks the evaluation machinery. Only the live report
 provides measurements for the PR image.
 
+For #1078 the [maintainer waiver](https://github.com/markhuangai/dense-mem/issues/1078#issuecomment-7793995233)
+replaces only live measurement:
+
+1. Run **Development E2E** from trusted `main` with the exact pushed
+   `source_ref`, `postgres_shards=6` and `scenarios=space_aware_recall`.
+   Use `all` if the selection cannot be verified. Require authorization,
+   build, selected jobs, aggregate and run-owned cleanup within 90 minutes,
+   before opening the PR and after each fix push.
+2. Under review-first CI, require current-head reviews, resolved findings,
+   focused regressions, **CodeQL** and **CodeQL analysis** before an admin
+   applies `deploy-test-image` to the approved own PR. The request is consumed.
+3. Verify actual **Repository CI** and full **Production image E2E** success.
+   Run **Production image E2E** separately with `pr_number` and
+   `evaluation=fixtures`, omitting the trial. Verify the same head, preview
+   digest, run attempts and cleanup, including both Docker fixture suites
+   and the `TestScoreCheckpoint` recovery step. Skipped jobs are not passes.
+   Stop there. No live measurements, automatic merge or deployment.
+   A new head requires new proof.
+
 Keep generated seeds, downloaded corpora, databases, and protected captures in
 ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/tests/eval/baseline.json)
-only after a complete, verified campaign across all five datasets. The current
+only after a newer verified shared-search campaign across all five datasets
+with `full_public_campaign=true`, never from a split trial. The current
 baseline describes the recorded source revisions and limitations.

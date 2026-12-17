@@ -8,7 +8,7 @@ figure: "Run a public QA evaluation"
 caption: "The aggregate includes every selected dataset and the scores it produced."
 guide: "/Evaluation/#change-gate-and-artifacts"
 question: "Inspect this step"
-details: ["A complete run has 2,000 answers per dataset and passes restore, capture, and cleanup checks."]
+details: ["Verify 1,000 locked answers per reader and dataset plus restore, capture, cleanup and transfer. A split trial requires all ten distinct jobs, not just a matching total."]
 ---
 
-Read each dataset artifact and the aggregate. Use job logs to diagnose missing scores. Replace the overall baseline after a complete verified run across all five datasets.
+Read each job artifact and the aggregate. Use protected job logs to diagnose missing scores. Only a newer verified shared-search result with `full_public_campaign=true` can replace the overall baseline. Split results remain separate.
