@@ -19,7 +19,7 @@ It has no effect on CI or merge readiness.
 The default [shared search](https://github.com/markhuangai/dense-mem/pull/1073)
 and the optional [split trial](#independent-reader-jobs) differ in how they
 obtain the first Recall. Check the selected branch against the
-[application revision `1ec55f0`](https://github.com/markhuangai/dense-mem/blob/1ec55f01d41d3d4d869dea699cac5ee275874b5e/tests/eval/README.md#independent-reader-jobs). Publishing this guide does not deploy the workflow.
+[application revision `77897ba`](https://github.com/markhuangai/dense-mem/blob/77897bafd7835dfde4763eee9f2423aac0ba67c8/tests/eval/README.md#independent-reader-jobs). Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface
 
@@ -152,8 +152,9 @@ select the branch for PR #777 and enter `test-777` to use its runner. Selecting
 Both branch routes require your own open, non-draft PR in this repository
 targeting `main`. The trusted publisher must have published a matching preview
 for the current head and base. A published image alone does not prove full
-E2E passed. Follow the [change gate](#change-gate-and-artifacts) before live
-PR measurement. Review branch code before
+E2E passed. The shared route may admit a published preview before full E2E
+succeeds; the split route requires that success. Follow the
+[change gate](#change-gate-and-artifacts) and review branch code before
 dispatching a job that uses provider credentials.
 
 The PR workflow defaults to ordinary full E2E with `evaluation=none`.
@@ -215,8 +216,10 @@ does not establish a measured reference.
 | Dataset checkboxes and `answer_workers` | All five checked, six workers per job |
 | `seed_version` | One verified dated suffix shared by all five, e.g. `20261217T022244000Z-v2.9.6` (format only, not a published-seed claim). Not `latest`. |
 
-Both initiating and triggering actors must have admin rights. Verify the
-trusted publisher, PR head, base and image digest on a fresh first attempt.
+Both initiating and triggering actors must have admin rights. Split
+authorization requires a fresh first attempt and trusted evidence that full
+production E2E passed for the same preview, PR head and base. Each job
+rechecks the owning PR before starting the preview with provider credentials.
 A rerun cannot start more model work. The trial uses ordinary retrieval, `answers` only,
 no Topic maintenance or replay, `dense-mem-testing` and 1,536-dimensional
 `text-embedding-3-small`. There is no arbitrary strategy or prompt input.
@@ -317,17 +320,14 @@ synthetic smoke test checks the evaluation machinery. Only the live report
 provides measurements for the PR image.
 
 For #1078 the [maintainer waiver](https://github.com/markhuangai/dense-mem/issues/1078#issuecomment-7793995233)
-replaces only live measurement:
+excludes live measurement. The maintainer also approved skipping the
+standalone pre-PR Development E2E run for [application PR #1085](https://github.com/markhuangai/dense-mem/pull/1085).
+The full CI and fixtures requirements still apply:
 
-1. Run **Development E2E** from trusted `main` with the exact pushed
-   `source_ref`, `postgres_shards=6` and `scenarios=space_aware_recall`.
-   Use `all` if the selection cannot be verified. Require authorization,
-   build, selected jobs, aggregate and run-owned cleanup within 90 minutes,
-   before opening the PR and after each fix push.
-2. Under review-first CI, require current-head reviews, resolved findings,
+1. Under review-first CI, require current-head reviews, resolved findings,
    focused regressions, **CodeQL** and **CodeQL analysis** before an admin
    applies `deploy-test-image` to the approved own PR. The request is consumed.
-3. Verify actual **Repository CI** and full **Production image E2E** success.
+2. Verify actual **Repository CI** and full **Production image E2E** success.
    Run **Production image E2E** separately with `pr_number` and
    `evaluation=fixtures`, omitting the trial. Verify the same head, preview
    digest, run attempts and cleanup, including both Docker fixture suites

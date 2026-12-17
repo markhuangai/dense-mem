@@ -327,22 +327,45 @@ When the file supplies any headers, the structured client refuses all redirects.
 
 ## Typed Decision Providers
 
-These startup settings are independent; enabled decision providers never inherit credentials:
+Decisions are optional. **Administration → Service settings → Model decisions** applies to every team on the server. The project-memory client cannot select a provider. For a project-only trial, use a separate instance with synthetic Evidence. Save the other five preferences off before configuring the provider and leave **Recall reranking** on. Select **Review changes**, then **Save config**.
+
+Enabled providers require independent credentials. Supply one key privately or mount a file readable by the server. The following example assumes a mounted file.
+
+```dotenv
+AI_DECISION_PROVIDER=openai
+AI_DECISION_API_URL=https://api.openai.com/v1
+AI_DECISION_MODEL=gpt-6-luna
+AI_DECISION_API_KEY_FILE=/run/secrets/decision_api_key
+AI_DECISION_MAX_INPUT_TOKENS=32000
+AI_DECISION_MAX_QUESTION_INPUT_TOKENS=32000
+AI_DECISION_LONG_CONTEXT_ENABLED=false
+```
+
+To switch providers, replace the first three values and supply the corresponding key. The server appends the endpoint path to the base URL.
+
+| Provider | Base URL | Model and limits |
+| --- | --- | --- |
+| `openai` | `https://api.openai.com/v1` | `gpt-6-luna`. Start at 32,000 tokens for both limits. A model's advertised input capacity does not establish the Decisions endpoint limit. |
+| `typesafe` | `https://api.typesafe.ai/v1` | Pin `jev-1.16.0` or retain `jev-1.14.0`. [Aliases can move](https://docs.typesafe.ai/models). The body limit is 32 MiB. |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-decision-2` or `gemini-decision-1`. The [262,144-token ceiling](https://aistudio.google.com/docs/decisions-api#limits) covers input and all questions together. Keep long context off. |
+
+Review [Google's data-use terms](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) before enabling a provider for private data. Free-tier content may be used to improve products. Use an approved account and check representative labeled batches before changing models. Gemini Decision 2 uses spread-aware score confidence. Confidence and probability have different meanings, and routing thresholds stay unchanged.
+
 
 | Variable | Default or requirement |
 | --- | --- |
-| `AI_DECISION_PROVIDER` | `disabled`; supported enabled values are `openai` and `typesafe`. |
+| `AI_DECISION_PROVIDER` | Defaults to `disabled`. Choose `openai`, `typesafe` or `gemini` to enable. |
 | `AI_DECISION_API_URL`, `AI_DECISION_MODEL` | Required when enabled. |
 | `AI_DECISION_API_KEY` or `AI_DECISION_API_KEY_FILE` | Independent direct credential or [mounted file](#mounted-provider-credentials), required when enabled. The file is not opened when disabled. |
 | `AI_DECISION_MAX_INPUT_TOKENS` | Explicit positive per-request limit when enabled. |
-| `AI_DECISION_MAX_QUESTION_INPUT_TOKENS` | Explicit positive limit; OpenAI defaults it to the configured input limit. Cannot exceed request limit. |
+| `AI_DECISION_MAX_QUESTION_INPUT_TOKENS` | Positive and at most the request limit. Required for TypeSafe. If omitted for OpenAI or Gemini, it follows the effective request limit. |
 | `AI_DECISION_TIMEOUT_SECONDS` | `10`; maximum 86400. |
 | `AI_DECISION_MAX_CONCURRENCY` | `4`; maximum 128. |
 | `AI_DECISION_LONG_CONTEXT_ENABLED` | `false`; TypeSafe only. |
 
 TypeSafe configuration is capped at 64000 request / 32000 question tokens by default, or 262000 for both with explicit long-context opt-in. These are configured request ceilings, not measurements of provider capability or latency.
 
-**Settings → Decisions** stores six independent preferences and optional input budget overrides.
+**Model decisions** stores six independent preferences and optional input budget overrides.
 
 | Capability | Key |
 | --- | --- |
@@ -352,11 +375,18 @@ TypeSafe configuration is capped at 64000 request / 32000 question tokens by def
 
 Missing preferences default true after successful settings load. Effective enablement requires a configured Decision provider. Explicit false persists. On refresh failure the last valid snapshot is marked stale. Required work fails when no valid snapshot is available.
 
-Set `DECISION_MAX_INPUT_TOKENS` for a request and `DECISION_MAX_QUESTION_INPUT_TOKENS` for its shared state plus one question. Each override must be a positive integer, and the question limit cannot exceed the request limit. Clearing an override restores its startup `AI_DECISION_*` value. New operations use the saved settings within five seconds.
+Set `DECISION_MAX_INPUT_TOKENS` for a request and `DECISION_MAX_QUESTION_INPUT_TOKENS` for its shared state plus one question. Each override must be a positive integer, and the question limit cannot exceed the request limit. Clearing an override restores the startup value or its inheritance rule. New operations use the saved settings within five seconds.
 
-The portal displays the effective limits and any saved value that exceeds the active provider's ceiling. Correct or clear an invalid override before starting Decision work. OpenAI's model input capacity does not establish its Decisions endpoint limit. Requests are bounded to 64 MiB, and operator diagnostics explicitly report when the 16 MiB capture limit prevents retaining a payload.
+Recall sends the query, relevant filters, time or bridge context and up to 50 authorized candidates per space for scoring. Remember sends submitted content and authorized candidates for the enabled checks. Batches keep related questions together, with at most 400 questions and 64 MiB per request, subject to lower provider limits. Local token counts are estimates. Oversized groups fail without truncating Evidence.
 
-These runtime settings describe [application revision `f786f02390fb`](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/adr/0022-authoritative-decision-api-and-runtime-token-budgets.md). Check the application revision in your deployment before using them.
+### Verify Decision processing
+
+1. Restart with the updated environment. Recreate the server container when using Compose. In **Model decisions** or authenticated private `GET /control/api/config/decisions`, verify provider, model, limits and effective preferences. Clear incompatible saved overrides before dispatch. A stale snapshot means the last settings refresh failed.
+2. Call `recall_memory` with a query that matches at least two authorized items. In the same operation, look for a successful `decision.exchange.completed` and `decision.policy.completed` with action `apply_relevance_scores`. Equal scores preserve the original order.
+3. If Recall reports `decision_reranking_unavailable`, it kept the original ranking. Check the matching task and exchange reason codes. A malformed reply can trigger one complete regeneration. A required Remember failure stores no partial Evidence. On older builds an unknown `cache_write_tokens_details` field requires a decoder update. Raising token limits cannot correct that error.
+4. For an isolated reproduction at DEBUG, read protected console logs for `decision.exchange.payload` by operation, task, batch, attempt and direction. Payload chunks stay out of the portal log sink. Capture above 16 MiB is explicitly unavailable. Protect these logs as Evidence. To roll back, restore the previous startup settings or set `AI_DECISION_PROVIDER=disabled`, restart and recheck saved preferences.
+
+These instructions describe the [application source for Decision support](https://github.com/markhuangai/dense-mem/blob/d6c3d3b362ac1b36323733d2264eba6b12d92d84/adr/architecture.md#decision-providers). Check the revision in your deployed image before using these settings.
 
 ## Recall Search Modes
 
