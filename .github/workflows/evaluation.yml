@@ -79,6 +79,7 @@ env:
 
 jobs:
   registry:
+    if: github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -89,6 +90,25 @@ jobs:
       answer_workers: ${{ steps.registry.outputs.answer_workers }}
       seed_images: ${{ steps.seeds.outputs.images }}
     steps:
+      - &trusted-policy
+        name: Checkout dispatch policy
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: .ci-policy
+          sparse-checkout: .github/scripts
+      - &evaluation-admin
+        name: Verify evaluation administrators
+        id: authorization
+        uses: actions/github-script@v9
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) !== 1) throw new Error("A fresh dispatch is required");
+            const { requireDispatchAdmins } = require('./.ci-policy/.github/scripts/dispatch-admin.cjs');
+            await requireDispatchAdmins(github, context, process.env.TRIGGERING_ACTOR, core);
       - &checkout-source
         uses: actions/checkout@v7
         with:
@@ -128,12 +148,14 @@ jobs:
 
   capture-benchmarks:
     name: Compare credential protection benchmarks
-    if: inputs.mode == 'fixtures' && inputs.benchmark_base != ''
+    if: github.run_attempt == 1 && inputs.mode == 'fixtures' && inputs.benchmark_base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
     steps:
+      - *trusted-policy
+      - *evaluation-admin
       - *checkout-source
       - uses: actions/checkout@v7
         with:
@@ -192,6 +214,7 @@ jobs:
           (( candidate_bytes < base_bytes ))
 
   datasets:
+    if: github.run_attempt == 1
     name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off {1}', matrix.dataset, matrix.reader_policy || '') }}
     needs: registry
     runs-on: ubuntu-latest
@@ -216,6 +239,8 @@ jobs:
       DENSE_MEM_EVAL_MODEL: ${{ inputs.model || vars.DENSE_MEM_EVAL_MODEL || secrets.eval-model }}
       DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: ${{ inputs.context_window_tokens || vars.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || secrets.eval-context-window }}
     steps:
+      - *trusted-policy
+      - *evaluation-admin
       - name: Freeze model deadline
         run: |
           minutes=330
@@ -268,16 +293,16 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.recall_trial == 'split' && github.token || '' }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs
-        if: failure()
+        if: failure() && steps.authorization.outcome == 'success'
         run: node tests/eval/scripts/workflow.mjs diagnostics
       - name: Recover committed scores after interruption
-        if: always()
+        if: always() && steps.authorization.outcome == 'success'
         run: node tests/eval/scripts/workflow.mjs recover
       - name: Remove this job's runtime
-        if: always()
+        if: always() && steps.authorization.outcome == 'success'
         run: node tests/eval/scripts/workflow.mjs cleanup
       - name: Retain numeric report and reproducibility manifest
-        if: always()
+        if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: evaluation-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}
@@ -288,13 +313,15 @@ jobs:
   aggregate:
     name: Aggregate selected dataset outcomes
     needs: [registry, datasets]
-    if: always() && needs.registry.result == 'success'
+    if: always() && github.run_attempt == 1 && needs.registry.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       complete_report: ${{ steps.aggregate.outputs.complete_report }}
       comparison_artifact_id: ${{ steps.comparison.outputs.artifact-id }}
     steps:
+      - *trusted-policy
+      - *evaluation-admin
       - *checkout-source
       - *setup-node
       - name: Download available numeric reports
@@ -319,7 +346,7 @@ jobs:
         run: node tests/eval/scripts/workflow.mjs aggregate
       - name: Retain scores including missing datasets
         id: comparison
-        if: always()
+        if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: evaluation-comparison

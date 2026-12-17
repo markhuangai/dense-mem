@@ -2,13 +2,7 @@
 
 const imagePolicy = require("./image-release-policy.cjs");
 
-async function requireDispatchAdmins(github, context, triggeringActor) {
-  for (const username of new Set([context.actor, triggeringActor])) {
-    if (!username) throw new Error("Missing dispatch actor");
-    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
-    if (data.permission !== "admin") throw new Error("Dispatch requires initiating and triggering repository admins");
-  }
-}
+const { requireDispatchAdmins } = require("./dispatch-admin.cjs");
 
 function imageReference(image, repository) {
   let reference = image;

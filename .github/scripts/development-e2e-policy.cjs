@@ -1,5 +1,6 @@
 "use strict";
 
+const { requireAdmins } = require("./dispatch-admin.cjs");
 const { GitHubApi } = require("./pr-image-cleanup.cjs");
 
 const WORKFLOW_PATH = ".github/workflows/development-e2e.yml";
@@ -21,19 +22,12 @@ function runTag(runId, runAttempt) {
   return tag;
 }
 
-async function requireAdministrators(api, repository, actors) {
-  if (actors.some((actor) => typeof actor !== "string" || !actor)) {
-    throw new Error("development dispatch requires authenticated initiating and rerunning actors");
-  }
-  for (const actor of new Set(actors)) {
-    const permission = await api.request(`/repos/${repository}/collaborators/${encodeURIComponent(actor)}/permission`);
-    if (permission.permission !== "admin") throw new Error("development dispatch requires repository-admin permission");
-  }
-}
-
 async function authorizeDevelopmentExecution({ api, repository, ref, actor, triggeringActor, runAttempt }) {
   if (ref !== "refs/heads/main") throw new Error("dispatch the trusted development workflow from main");
-  await requireAdministrators(api, repository, [actor, triggeringActor]);
+  const [owner, repo] = repository.split("/");
+  await requireAdmins({ initiator: actor, trigger: triggeringActor },
+    username => api.request(`/repos/${repository}/collaborators/${encodeURIComponent(username)}/permission`),
+    { repo: { owner, repo }, actor, ref, runAttempt, runId: process.env.GITHUB_RUN_ID, eventName: "workflow_dispatch" });
   if (String(runAttempt) !== "1") throw new Error("start a fresh development dispatch; job reruns cannot reuse cleaned images or cached authorization");
 }
 
@@ -132,6 +126,6 @@ function assertDevelopmentResults({ authorize, build, scenarios, postgres, hasSc
 
 module.exports = {
   WORKFLOW_PATH, SHA_PATTERN, RUN_TAG_PATTERN, imageName, runTag,
-  requireAdministrators, authorizeDevelopmentExecution, authorizeDevelopmentJob, resolveDevelopmentRequest, selectDevelopmentTests,
+  authorizeDevelopmentExecution, authorizeDevelopmentJob, resolveDevelopmentRequest, selectDevelopmentTests,
   assertDevelopmentImage, assertTrustedDevelopmentRun, assertDevelopmentResults,
 };

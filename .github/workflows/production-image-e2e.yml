@@ -182,6 +182,25 @@ jobs:
       DENSE_MEM_CI_REPOSITORY: ${{ github.repository }}
       DENSE_MEM_CI_RELEASE_VALIDATION: ${{ github.event_name == 'workflow_run' && inputs.candidate != '' }}
     steps:
+      - &manual-policy
+        name: Checkout manual production policy
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: .ci-policy
+          sparse-checkout: .github/scripts
+      - &manual-admin
+        name: Verify manual production administrators
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@v9
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            const { requireDispatchAdmins } = require('./.ci-policy/.github/scripts/dispatch-admin.cjs');
+            await requireDispatchAdmins(github, context, process.env.TRIGGERING_ACTOR, core);
       - &checkout-source
         name: Checkout exact pull request source
         uses: actions/checkout@v7
@@ -233,6 +252,8 @@ jobs:
       - name: Set PostgreSQL execution deadline
         shell: bash
         run: printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
+      - *manual-policy
+      - *manual-admin
       - *checkout-source
       - *setup-node
       - *setup-rootless-docker
@@ -259,6 +280,7 @@ jobs:
       matrix: ${{ fromJSON(needs.authorize.outputs.scenario_matrix) }}
     uses: ./.github/workflows/production-e2e-scenario.yml
     with:
+      manual_production: ${{ github.event_name == 'workflow_dispatch' }}
       candidate: ${{ needs.authorize.outputs.candidate }}
       image: ${{ needs.authorize.outputs.image }}
       source_repository: ${{ needs.authorize.outputs.source_repository }}

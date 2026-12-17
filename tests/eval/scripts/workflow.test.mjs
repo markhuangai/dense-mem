@@ -470,7 +470,12 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.match(deadline, /minutes=330/);
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
   const recovery = runStep(datasets, "node tests/eval/scripts/workflow.mjs recover");
-  assert.equal(recovery.if, "always()");
+  assert.equal(recovery.if, "always() && steps.authorization.outcome == 'success'");
+  for (const job of [datasets, results]) {
+    for (const step of job.steps.filter(step => /always\(\)|failure\(\)/.test(step.if))) {
+      assert.match(step.if, /steps.authorization.outcome == 'success'/);
+    }
+  }
   assert.ok(datasets.steps.indexOf(recovery) < datasets.steps.findIndex((step) => step.name === "Remove this job's runtime"));
   assert.ok(datasets.steps.indexOf(recovery) < datasets.steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@")));
   assert.equal(runStep(datasets, "node --test tests/eval/scripts/workflow_docker.test.mjs").if, "inputs.mode == 'fixtures'");

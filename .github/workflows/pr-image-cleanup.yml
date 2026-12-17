@@ -65,6 +65,19 @@ jobs:
           ref: main
           sparse-checkout: .github/scripts
 
+      - name: Require admin for destructive manual cleanup
+        if: env.MANUAL_REQUEST == 'true'
+        uses: actions/github-script@v9
+        env:
+          DOWNSTREAM_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { checkActors } = require('./.github/scripts/dispatch-admin.cjs');
+            const actors = { initiator: run?.actor?.login, downstream: process.env.DOWNSTREAM_ACTOR };
+            if (run?.run_attempt !== 1 || run?.triggering_actor != null) actors.trigger = run?.triggering_actor?.login;
+            await checkActors(github, context, actors, core);
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -118,34 +131,6 @@ jobs:
             exit 1
           fi
           printf 'pr_number=%s\n' "${pr_number}" >> "${GITHUB_OUTPUT}"
-
-      - name: Require admin for destructive manual cleanup
-        if: env.MANUAL_REQUEST == 'true'
-        uses: actions/github-script@v9
-        env:
-          DOWNSTREAM_ACTOR: ${{ github.triggering_actor }}
-        with:
-          script: |
-            const run = context.payload.workflow_run;
-            const originalActor = run?.actor?.login;
-            const upstreamTriggeringActor = run?.triggering_actor?.login;
-            const downstreamTriggeringActor = process.env.DOWNSTREAM_ACTOR;
-            if (!originalActor || (Number(run.run_attempt || 1) > 1 && !upstreamTriggeringActor) || !downstreamTriggeringActor) {
-              core.setFailed("manual cleanup request has no authenticated actor");
-              return;
-            }
-            const actors = [...new Set([originalActor, upstreamTriggeringActor, downstreamTriggeringActor].filter(Boolean))];
-            for (const actor of actors) {
-              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                username: actor,
-              });
-              if (data.permission !== "admin") {
-                core.setFailed(`destructive manual cleanup requires repository-admin permission for ${actor}`);
-                return;
-              }
-            }
 
       - name: Clean closed pull request images
         shell: bash
