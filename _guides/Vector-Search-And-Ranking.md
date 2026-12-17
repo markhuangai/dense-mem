@@ -25,7 +25,7 @@ Lower distance means closer embedding-space similarity. It is not a calibrated p
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
-  Text["Full-text rank list<br/>Weight 1"] --> RRF["Reciprocal rank fusion<br/>k = 60"]
+  Text["Strict text 1<br/>Relaxed text ⅛ or 1"] --> RRF["Reciprocal rank fusion<br/>k = 60"]
   Vector["Vector rank list<br/>Weight 1"] --> RRF
   RRF --> Canonical["Canonical hydration and eligibility"]
   Organization["Current organization candidates"] --> Canonical
@@ -34,15 +34,21 @@ flowchart TB
   Optional --> Results["Ordered per-space Evidence"]
 ```
 
-For lexical/vector branch ranks starting at 1:
+The [pinned application source](https://github.com/markhuangai/dense-mem/blob/8886088a1f0b8af1078ffb09a8418fba8e2f5b4e/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
+
+Ranks start at 1 and keep their original positions, including after known Evidence is excluded.
 
 ```text
-score(id) = sum(1 / (60 + branch_rank))
+score(id) = sum(channel_weight / (60 + branch_rank))
 ```
+
+Strict text and vector hits each have weight 1. A relaxed text hit has weight ⅛ when the same space has at least one vector hit with a nonempty Evidence ID outside the known-ID list. Otherwise it gets weight 1. A vector in another space cannot reduce its vote. This rule also applies when Recall recomputes scores after expansion.
+
+For example, a relaxed hit at rank 60 in both channels earns 1.125/120, below a vector-only hit at rank 1 with 1/61. A text-only name can also lose a place in the returned results. The weight changes the score without deleting that candidate.
 
 With `RECALL_EXPANSION_ENABLED=true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
 
-| Candidate | Lexical rank | Vector rank | RRF score |
+| Candidate | Strict lexical rank | Vector rank | RRF score |
 | --- | ---: | ---: | ---: |
 | A | 1 | 4 | 0.032018 |
 | B | 3 | 2 | 0.032002 |
