@@ -143,7 +143,7 @@ jobs:
           node --test tests/uat/pr_image_cleanup_registry.test.mjs
           node --test tests/eval/scripts/seed_publication_registry.test.mjs
 
-      - name: Run evaluation policy checks
+      - name: Test manual workflow policy offline
         run: bash scripts/test-evaluation.sh --policy-only
 
   go-tests:
