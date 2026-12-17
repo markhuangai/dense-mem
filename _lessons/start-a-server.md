@@ -1,5 +1,5 @@
 ---
-source_revision: 11650f609c49af74b040e41aebadd1d8b38323d6
+source_revision: becbaf1d67032f685bb1a63ad6829dffa48cbc1e
 slug: "start-a-server"
 area: "operations"
 order: 1

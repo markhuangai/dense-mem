@@ -22,7 +22,7 @@ flowchart LR
 
 ### YAML Startup Configuration
 
-Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
+Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
 
 ```yaml
 version: 2
@@ -196,7 +196,7 @@ postgres:
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `11650f609c49`](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go#L872-L885).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `becbaf1d6703`](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/config/config.go#L872-L885).
 
 Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
@@ -269,7 +269,7 @@ Keep assessment on a separately configured supported provider: explicitly set bo
 
 For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
 
-This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go) at source revision `11650f609c49`; it does not establish deployed availability or live Azure validation.
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/config/config.go) at source revision `becbaf1d6703`; it does not establish deployed availability or live Azure validation.
 
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
@@ -289,7 +289,7 @@ ai:
 
 Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. Source at application revision `11650f609c49`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go#L299-L306).
+Check your deployment revision for this option before using it. Source at application revision `becbaf1d6703`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/embedding/openai_provider.go#L299-L306).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
@@ -354,7 +354,7 @@ Start the stack using the quickstart, then complete [Create A Credential And Con
 | Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `ai.embedding.dimensions`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
 | Provider connection refused or timeout | Check the container-visible URL includes `/v1`, host alias resolution, Ollama's listening address, and private firewall reachability. A successful request from the host's loopback does not establish container access. Use the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}) to distinguish transport failures from model/schema rejection. |
 
-See [configuration loading](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/provider/structured/openai.go) at application revision `11650f609c49`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
+See [configuration loading](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/provider/structured/openai.go) at application revision `becbaf1d6703`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
 
 ## Search Index Construction
 
@@ -399,7 +399,7 @@ ai:
 
 The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
 
-When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
 ## Typed Decision Providers
 
@@ -462,7 +462,7 @@ Recall sends the query, relevant filters, time or bridge context and up to 50 au
 
 ### Microsoft Foundry Decisions
 
-Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/11650f609c49af74b040e41aebadd1d8b38323d6/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
+Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/becbaf1d67032f685bb1a63ad6829dffa48cbc1e/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
 
 ```yaml
 ai:
