@@ -177,9 +177,12 @@ local dispatch after rollout. Only future qualifying releases trigger refresh.
 
 ## Run an evaluation
 
-Both live entry points score one image with the current answer instructions.
+Start or retry a run only on explicit user request through **Run evaluation**.
+CI and E2E never launch evaluations. A live run scores one image with the
+current answer instructions.
 By default, each selected question gets one initial Recall shared by the
-single-turn and multi-turn policies. Questions with identical text keep their distinct IDs.
+single-turn and multi-turn policies. Questions with identical text keep their
+distinct IDs.
 The report includes retrieval metrics from those calls. There is no separate
 retrieval sweep or second prompt. Each dispatch requires initiating and
 triggering repository admins and a fresh Actions run.
@@ -191,17 +194,13 @@ The workflow and runner use the selected commit. Both dispatch actors must
 have effective repository admin permission. The PR must be your own open,
 non-draft PR from this repository targeting `main`.
 
-Both PR entry points require the trusted preview publisher to have finished
+PR branch runs require the trusted preview publisher to have finished
 publishing the image for that head and current base. The workflow pins the
 digest from its receipt. A supplied digest must match. For the default shared
 route, full production E2E may still be pending or failed; split mode instead
 requires a successful full E2E result for the same verified preview. Evaluation
 does not change CI status or waive merge requirements. Review the selected
 workflow and runner before dispatching a job with provider credentials.
-
-For automatic PR reporting, use **Production image E2E** on the same branch
-with `pr_number` and `evaluation=live`. The default `evaluation=none` runs
-ordinary production E2E. Both workflows support a separate `fixtures` mode.
 
 To use the runner on `main`, select `main` in **Run evaluation** and enter a
 Dense-Mem image tag such as `test-777` (resolved to
@@ -214,8 +213,8 @@ runs one job with Topic maintenance disabled. `seed_version` defaults to
 `latest`. Use a UTC timestamp/release suffix to select a dated seed available
 for each selected dataset.
 
-Set `answer_workers` to an integer from 4 to 10. The default is 4. Both manual
-workflows limit parallel dataset jobs to `floor(20 / answer_workers)`.
+Set `answer_workers` to an integer from 4 to 10. The default is 4. The workflow
+limits parallel dataset jobs to `floor(20 / answer_workers)`.
 Ten answer workers allow up to two jobs and 20 answer requests at once.
 
 ```bash
@@ -245,9 +244,7 @@ state requires a deliberate seed rebuild. Older logical dataset images also
 require a rebuild. Reports record seed pull, PostgreSQL startup, and Dense-Mem
 migration and readiness times separately.
 
-Both live routes accept the same dataset checkboxes, `seed_version`, and
-`answer_workers`. For a separate dry run, select `mode=fixtures` on `main`
-or `evaluation=fixtures` on the PR branch.
+For a separate dry run, select `mode=fixtures` on `main` or your PR branch.
 
 The `fixtures` mode prepares three synthetic documents through a deterministic
 provider, including a document that succeeds after two HTTP 524 responses.
@@ -407,15 +404,13 @@ Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Download the numeric artifacts within
 two days. `evaluation-<dataset>-off` contains the scores and cleanup receipt.
 Despite its historical name, `evaluation-comparison` contains only this run’s
-aggregate. A verified live **Production image E2E** run covering all five datasets also posts the
-full table and links to the run and numeric results in one PR comment.
+aggregate.
 
 If a job fails, inspect the first failed step for that run, attempt and
 dataset. Check authorization, seed verification, scoring, protected capture,
 cleanup and artifact transfer. A failed download makes all unverified counts
 unavailable. After a successful download, verified partial results stay
-visible against the full selected denominator. A failed dataset job or
-download prevents a success comment. Keep protected logs and vectors private.
+visible against the full selected denominator. Keep protected logs and vectors private.
 
 ### Optional manual comparison
 
@@ -431,13 +426,17 @@ campaign with `full_public_campaign=true`. Preserve historical evidence.
 
 ### Independent reader jobs
 
-On an authorized, fully validated own-PR image, **Production image E2E** accepts
-`recall_trial=split` only with `evaluation=live`, all five datasets, a dated seed
-version and six answer workers. It runs ten independently identified jobs:
-one single-turn and one multi-turn reader per dataset. Each job starts its own
+In **Run evaluation**, select the current branch of your own open PR, set
+`image=test-<PR>`, `mode=live` and `recall_trial=split`, and select all five
+datasets, a dated seed version and six answer workers. The preview's full
+Production image E2E must have passed for the same head and trusted base.
+The evaluation runs ten independently identified jobs: one single-turn and one
+multi-turn reader per dataset. Each job starts its own
 Recall for every locked question. It stops model work after 330 minutes, leaving
 the rest of its six-hour job for recovery and cleanup. These limits are per job,
 not a promise about campaign duration. A rerun must not resume model work.
+Read the report in the Actions summary and numeric artifacts, not a PR comment.
+Evaluation is never launched by CI or E2E and is not a PR readiness gate.
 
 The default route still shares the first search and is the only one that can
 qualify for `full_public_campaign`. In split mode, a complete result requires

@@ -179,3 +179,14 @@ func TestDecisionSettingsRejectNonBooleanAndUnknownValues(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalidAppConfig)
 	}
 }
+
+func TestDecisionMicrosoftOverrides(t *testing.T) {
+	opts := DecisionSettingsOptions{Provider: domain.DecisionProviderStatus{Configured: true, Provider: "microsoft", MaxInputTokens: 64000, MaxQuestionInputTokens: 32000}}
+	for _, limit := range []string{"32769", "32768", ""} {
+		s, err := decisionSettingsFromEntries(map[string]domain.AppConfigEntry{domain.AppConfigDecisionMaxQuestionInputTokens: {Value: limit}}, opts)
+		require.NoError(t, err)
+		require.Equal(t, limit == "32769", s.Items[7].ValidationError != "")
+		require.Empty(t, s.Items[6].ValidationError)
+		require.Equal(t, limit == "32769", s.Effective.ConfigurationError != "")
+	}
+}

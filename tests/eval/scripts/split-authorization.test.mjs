@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
@@ -16,7 +19,7 @@ const pull = { number: 42, state: "open", draft: false, user: { login: "owner" }
   base: { ref: "main", sha: base, repo: { full_name: repository } },
   head: { ref: "feature", sha: head, repo: { full_name: repository } } };
 
-test("split requires the trusted publisher's successful full E2E for this preview, including a same-image validation retry", async () => {
+test("split requires the trusted publisher's successful full E2E for this preview, including a same-image validation retry", async t => {
   const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, eventName: "workflow_dispatch",
     ref: "refs/heads/feature", sha: head, runAttempt: 1, actor: "owner", serverUrl: "https://github.com" };
   const target = `https://github.com/${repository}/actions/runs/100`;
@@ -37,17 +40,27 @@ test("split requires the trusted publisher's successful full E2E for this previe
   const aggregate = { ...success(route + production.jobs.report.name),
     steps: [{ name: production.jobs.report.steps.find(step => step.id === "membership").name, conclusion: "success" }] };
   const reporter = success(controller.jobs["report-e2e"].name);
-  const run = ({ statuses = [preview, e2e], validation = published, jobs = [publisher, authorize, aggregate, reporter] } = {}) =>
-    dispatch.authorizeDispatch({ context, triggeringActor: "owner", mode: "live", prNumber: 42, recallTrial: "split",
-      github: { paginate: (method, args) => method(args), rest: {
-        pulls: { get: () => ({ data: pull }) },
-        issues: { listComments: () => [{ user: bot, body: imagePolicy.formatPreviewReceipt(receipt, target) }] },
-        repos: { getCollaboratorPermissionLevel: () => ({ data: { permission: "admin" } }),
-          listCommitStatusesForRef: ({ ref }) => { assert.equal(ref, head); return statuses; } },
-        actions: { getWorkflowRunAttempt: () => ({ data: published }), getWorkflowRun: () => ({ data: validation }),
-          listJobsForWorkflowRunAttempt: ({ attempt_number }) => jobs.filter(job => job.run_attempt === attempt_number) },
-      } } });
-  assert.equal((await run()).image, image);
+  const manual = await readWorkflow("run-evaluation.yml");
+  const request = manual.jobs.authorize.steps.find(step => step.id === "request");
+  const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", request.with.script);
+  const run = async ({ statuses = [preview, e2e], validation = published, jobs = [publisher, authorize, aggregate, reporter], trial = "split" } = {}) => {
+    const github = { paginate: (method, args) => method(args), rest: {
+      pulls: { get: () => ({ data: pull }) },
+      issues: { listComments: () => [{ user: bot, body: imagePolicy.formatPreviewReceipt(receipt, target) }] },
+      repos: { getCollaboratorPermissionLevel: () => ({ data: { permission: "admin" } }),
+        listCommitStatusesForRef: ({ ref }) => { assert.equal(ref, head); return statuses; } },
+      actions: { getWorkflowRunAttempt: () => ({ data: published }), getWorkflowRun: () => ({ data: validation }),
+        listJobsForWorkflowRunAttempt: ({ attempt_number }) => jobs.filter(job => job.run_attempt === attempt_number) },
+    } };
+    const outputs = {};
+    await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, file => {
+      assert.equal(file, "./.github/scripts/evaluation-dispatch.cjs");
+      return dispatch;
+    }, { env: { TRIGGERING_ACTOR: "owner", INPUT_MODE: "live", INPUT_IMAGE: "test-42", INPUT_RECALL_TRIAL: trial } });
+    return outputs;
+  };
+  const accepted = await run();
+  assert.deepEqual(accepted, { pr_number: "42", benchmark_base: base, source_revision: head, image });
   const retry = { ...published, run_attempt: 2 };
   const retried = [publisher, authorize, { ...aggregate, run_attempt: 2 }, { ...reporter, run_attempt: 2 }];
   assert.equal((await run({ validation: retry, jobs: retried })).image, image);
@@ -60,6 +73,74 @@ test("split requires the trusted publisher's successful full E2E for this previe
     { jobs: [publisher, authorize, { ...aggregate, conclusion: "skipped" }, reporter] },
     { validation: retry, jobs: [...retried, { ...publisher, run_attempt: 2 }] },
   ]) await assert.rejects(run(change), /full production-image E2E|publish job/);
+
+  await t.test("standalone inspection preserves the trusted split pin through the matrix", async t => {
+    const step = runStep(manual.jobs.authorize, "docker pull");
+    assert.equal(request.env.INPUT_RECALL_TRIAL, "${{ inputs.recall_trial }}");
+    assert.deepEqual(step.env, {
+      INPUT_RECALL_TRIAL: "${{ inputs.recall_trial }}",
+      PR_NUMBER: "${{ steps.request.outputs.pr_number }}",
+      REQUESTED_IMAGE: "${{ steps.request.outputs.image }}",
+    });
+    assert.equal(manual.jobs.authorize.outputs.image, "${{ steps.image.outputs.image }}");
+    assert.equal(manual.jobs.evaluation.with.image, "${{ needs.authorize.outputs.image }}");
+    assert.equal(manual.jobs.evaluation.with.recall_trial, "${{ inputs.recall_trial }}");
+    const registry = (await readWorkflow("evaluation.yml")).jobs.registry;
+    assert.equal(registry.steps.find(step => step.id === "registry").env.EVAL_IMAGE, "${{ inputs.image }}");
+
+    const policy = /^node --input-type=module <<'NODE'\n([\s\S]*?)^NODE$/m.exec(step.run)?.[1];
+    assert.ok(policy, "The workflow's inspection policy must be executable without Docker");
+    const dir = mkdtempSync(join(tmpdir(), "split-dispatch-image-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const env = { RUNNER_TEMP: dir, GITHUB_REPOSITORY: repository, GITHUB_SHA: context.sha,
+      GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") };
+    const canonical = `ghcr.io/${repository}-preview@${image.split("@")[1]}`;
+    const release = `ghcr.io/${repository}@${image.split("@")[1]}`;
+    const inspected = { Os: "linux", Architecture: "amd64", RepoDigests: [canonical], Config: { Labels: {
+      "org.opencontainers.image.variant": "production", "org.opencontainers.image.source": `https://github.com/${repository}`,
+      "org.opencontainers.image.revision": head,
+    } } };
+    const resolve = (pin, { trial = "split", metadata = inspected } = {}) => {
+      writeFileSync(join(dir, "evaluation-image.json"), JSON.stringify([metadata]));
+      writeFileSync(env.GITHUB_OUTPUT, "");
+      const result = spawnSync(process.execPath, ["--input-type=module"], {
+        input: policy, encoding: "utf8", cwd: new URL("../../../", import.meta.url),
+        env: { ...env, INPUT_RECALL_TRIAL: trial, PR_NUMBER: pin.pr_number, REQUESTED_IMAGE: pin.image },
+      });
+      assert.ifError(result.error);
+      return { ...result, output: readFileSync(env.GITHUB_OUTPUT, "utf8") };
+    };
+    const split = resolve(accepted);
+    assert.equal(split.status, 0, split.stderr);
+    assert.equal(split.output, `image=${image}\n`);
+    const shared = resolve(await run({ trial: "", statuses: [preview] }), { trial: "" });
+    assert.equal(shared.status, 0, shared.stderr);
+    assert.equal(shared.output, `image=${canonical}\n`);
+    for (const [pin, options, failure] of [
+      [{ ...accepted, pr_number: "43" }, {}, /Split preview receipt differs/],
+      [{ ...accepted, image: release }, { metadata: { ...inspected, RepoDigests: [release] } }, /Split preview receipt differs/],
+      [accepted, { metadata: { ...inspected, RepoDigests: [canonical.replace(/a{64}$/, "d".repeat(64))] } }, /digest/],
+      [accepted, { metadata: { ...inspected, Config: { Labels: { ...inspected.Config.Labels,
+        "org.opencontainers.image.revision": base } } } }, /Preview revision differs/],
+    ]) {
+      const result = resolve(pin, options);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.output, "");
+      assert.match(result.stderr, failure);
+    }
+
+    const { datasets } = JSON.parse(readFileSync(new URL("../datasets.json", import.meta.url)));
+    writeFileSync(env.GITHUB_OUTPUT, "");
+    await main("matrix", { ...env, GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_RUN_ID: "43",
+      GITHUB_RUN_ATTEMPT: "1", GITHUB_EVENT_NAME: context.eventName, GITHUB_REF: context.ref, GITHUB_WORKFLOW_SHA: context.sha,
+      GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/run-evaluation.yml@${context.ref}`,
+      EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split", EVAL_ANSWER_WORKERS: "6",
+      EVAL_SOURCE_REPOSITORY: repository, EVAL_PR_NUMBER: accepted.pr_number, EVAL_BASE_REVISION: accepted.benchmark_base,
+      EVAL_SOURCE_REVISION: accepted.source_revision, EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6",
+      EVAL_IMAGE: split.output.trim().slice("image=".length) });
+    const matrix = /^matrix=(.*)$/m.exec(readFileSync(env.GITHUB_OUTPUT, "utf8"))?.[1];
+    assert.deepEqual(JSON.parse(matrix).include, splitManifest(datasets).cells);
+  });
 });
 
 test("split cell authorization precedes credential handoff and rejects a changed PR before scoring", async t => {
@@ -81,7 +162,7 @@ test("split cell authorization precedes credential handoff and rejects a changed
   const env = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_RUN_ID: "43", GITHUB_RUN_ATTEMPT: "1",
     GITHUB_ACTOR: "owner", GITHUB_TOKEN: "synthetic", GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dispatch",
     GITHUB_REF: "refs/heads/feature", GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head,
-    GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/production-image-e2e.yml@refs/heads/feature`,
+    GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/run-evaluation.yml@refs/heads/feature`,
     EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split", EVAL_SOURCE_REPOSITORY: repository,
     EVAL_PR_NUMBER: "42", EVAL_IMAGE: image, EVAL_SOURCE_REVISION: head, EVAL_BASE_REVISION: base,
     EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6", EVAL_ANSWER_WORKERS: "6", EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single",

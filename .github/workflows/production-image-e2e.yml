@@ -29,65 +29,12 @@ on:
         required: true
       CLOUDFLARE_ACCOUNT_ID:
         required: false
-      DENSE_MEM_EVAL_MODEL:
-        required: false
-      DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS:
-        required: false
-      DENSE_MEM_EVAL_VERIFIER_URL:
-        required: false
-      DENSE_MEM_EVAL_EMBED_URL:
-        required: false
-      DENSE_MEM_EVAL_API_KEY:
-        required: false
-      DENSE_MEM_EVAL_EMBED_API_KEY:
-        required: false
-      DENSE_MEM_EVAL_TEAM_API_KEY:
-        required: false
-      DENSE_MEM_EVAL_DATABASE_PASSWORD:
-        required: false
   workflow_dispatch:
     inputs:
       pr_number:
         description: Own same-repository PR with a successful trusted preview receipt
         required: true
         type: number
-      evaluation:
-        description: Full E2E (none), synthetic fixtures, or one live evaluation of this PR image
-        type: choice
-        default: none
-        options: [none, fixtures, live]
-      recall_trial:
-        description: Optional split (live only, all datasets, six workers and a dated seed); leave blank for shared searches
-        type: string
-        default: ''
-      seed_version:
-        description: Public evaluation seed suffix (latest or UTCtimestamp-release)
-        type: string
-        default: latest
-      answer_workers:
-        description: Concurrent answer workers per dataset (4–10)
-        type: string
-        default: '4'
-      run_hotpotqa:
-        description: HotpotQA
-        type: boolean
-        default: true
-      run_musique:
-        description: MuSiQue
-        type: boolean
-        default: true
-      run_2wikimultihopqa:
-        description: 2WikiMultiHopQA
-        type: boolean
-        default: true
-      run_nq_rear:
-        description: NQ Rear
-        type: boolean
-        default: true
-      run_popqa:
-        description: PopQA
-        type: boolean
-        default: true
 
 permissions:
   actions: read
@@ -132,8 +79,6 @@ jobs:
           INPUT_REPOSITORY: ${{ inputs.source_repository }}
           INPUT_REVISION: ${{ inputs.source_revision }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          INPUT_EVALUATION: ${{ inputs.evaluation }}
-          INPUT_RECALL_TRIAL: ${{ inputs.recall_trial }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
@@ -146,10 +91,6 @@ jobs:
               let image = process.env.INPUT_IMAGE;
               let sourceRepository = process.env.INPUT_REPOSITORY;
               let sourceRevision = process.env.INPUT_REVISION;
-              const trial = process.env.INPUT_RECALL_TRIAL || "";
-              if (trial && (trial !== "split" || context.eventName !== "workflow_dispatch" || process.env.INPUT_EVALUATION !== "live")) {
-                throw new Error("Only the own-PR live dispatch accepts recall_trial=split");
-              }
               if (process.env.INPUT_CANDIDATE && context.eventName !== 'workflow_run') throw new Error('candidate artifacts require the automatic release caller');
 
               if (context.eventName === "workflow_run") {
@@ -164,7 +105,7 @@ jobs:
                 const { authorizeDispatch } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
                 const request = await authorizeDispatch({
                   github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
-                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: process.env.INPUT_EVALUATION || "none", recallTrial: trial,
+                  prNumber: Number(process.env.INPUT_PR_NUMBER), mode: "none",
                 });
                 const { pull } = request;
                 core.setOutput("migration_base_ref", pull.base.sha);
@@ -223,7 +164,7 @@ jobs:
   ci-trial:
     name: Candidate repository CI
     needs: authorize
-    if: github.event_name == 'workflow_dispatch' && (inputs.evaluation == '' || inputs.evaluation == 'none')
+    if: github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
     uses: ./.github/workflows/ci-shared.yml
@@ -235,7 +176,6 @@ jobs:
   prechecks:
     name: Rootless controller precheck
     needs: authorize
-    if: inputs.evaluation == '' || inputs.evaluation == 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -280,7 +220,6 @@ jobs:
   database-prechecks:
     name: PostgreSQL precheck shard ${{ matrix.shard }}
     needs: authorize
-    if: inputs.evaluation == '' || inputs.evaluation == 'none'
     strategy:
       fail-fast: false
       max-parallel: 7
@@ -331,40 +270,9 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
-  evaluation:
-    name: Public RAG evaluation
-    needs: authorize
-    if: github.event_name == 'workflow_dispatch' && inputs.evaluation != '' && inputs.evaluation != 'none'
-    uses: ./.github/workflows/evaluation.yml
-    with:
-      image: ${{ needs.authorize.outputs.image }}
-      source_repository: ${{ needs.authorize.outputs.source_repository }}
-      source_revision: ${{ needs.authorize.outputs.source_revision }}
-      mode: ${{ inputs.evaluation }}
-      recall_trial: ${{ inputs.recall_trial }}
-      pr_number: ${{ format('{0}', inputs.pr_number) }}
-      seed_version: ${{ inputs.seed_version || 'latest' }}
-      answer_workers: ${{ inputs.answer_workers }}
-      benchmark_base: ${{ needs.authorize.outputs.migration_base_ref }}
-      dataset_selection: >-
-        {"hotpotqa":${{ inputs.run_hotpotqa }},"musique":${{ inputs.run_musique }},
-        "2wikimultihopqa":${{ inputs.run_2wikimultihopqa }},"nq_rear":${{ inputs.run_nq_rear }},
-        "popqa":${{ inputs.run_popqa }}}
-      model: dense-mem-testing
-      context_window_tokens: '500000'
-    secrets:
-      eval-model: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_MODEL || '' }}
-      eval-context-window: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || '' }}
-      eval-verifier-url: ${{ inputs.evaluation == 'live' && (vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL) || '' }}
-      eval-embedding-url: ${{ inputs.evaluation == 'live' && 'https://api.openai.com/v1' || '' }}
-      eval-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_API_KEY || '' }}
-      eval-embedding-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_EMBED_API_KEY || '' }}
-      eval-team-api-key: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_TEAM_API_KEY || '' }}
-      eval-database-password: ${{ inputs.evaluation == 'live' && secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD || '' }}
-
   report:
     name: Aggregate production E2E results
-    needs: [authorize, prechecks, database-prechecks, scenarios, ci-trial, evaluation]
+    needs: [authorize, prechecks, database-prechecks, scenarios, ci-trial]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -380,8 +288,6 @@ jobs:
           SCENARIO_RESULT: ${{ needs.scenarios.result }}
           CI_TRIAL_RESULT: ${{ needs.ci-trial.result }}
           EVENT_NAME: ${{ github.event_name }}
-          EVALUATION_MODE: ${{ inputs.evaluation }}
-          EVALUATION_RESULT: ${{ needs.evaluation.result }}
           IMAGE: ${{ needs.authorize.outputs.image }}
           SOURCE_REVISION: ${{ needs.authorize.outputs.source_revision }}
         run: |
@@ -395,19 +301,11 @@ jobs:
             echo "| Phase | Result |"
             echo "| --- | --- |"
             echo "| Authorization | ${AUTH_RESULT} |"
-            if [[ -n "${EVALUATION_MODE}" && "${EVALUATION_MODE}" != none ]]; then
-              echo "| Public RAG evaluation | ${EVALUATION_RESULT} |"
-            else
-              echo "| Rootless controller precheck | ${PRECHECK_RESULT} |"
-              echo "| PostgreSQL precheck shards | ${DATABASE_PRECHECK_RESULT} |"
-              echo "| Scenario matrix | ${SCENARIO_RESULT} |"
-              echo "| Candidate repository CI (manual trials) | ${CI_TRIAL_RESULT} |"
-            fi
+            echo "| Rootless controller precheck | ${PRECHECK_RESULT} |"
+            echo "| PostgreSQL precheck shards | ${DATABASE_PRECHECK_RESULT} |"
+            echo "| Scenario matrix | ${SCENARIO_RESULT} |"
+            echo "| Candidate repository CI (manual trials) | ${CI_TRIAL_RESULT} |"
           } >> "${GITHUB_STEP_SUMMARY}"
-          if [[ "${EVALUATION_MODE}" != "" && "${EVALUATION_MODE}" != none ]]; then
-            [[ "${AUTH_RESULT}" == success && "${EVALUATION_RESULT}" == success ]]
-            exit
-          fi
           for result in "${AUTH_RESULT}" "${PRECHECK_RESULT}" "${DATABASE_PRECHECK_RESULT}" "${SCENARIO_RESULT}"; do
             [[ "${result}" == "success" ]] || exit 1
           done
@@ -416,7 +314,6 @@ jobs:
           fi
 
       - name: Checkout trusted aggregate policy
-        if: inputs.evaluation == '' || inputs.evaluation == 'none'
         uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -424,7 +321,6 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Require exact successful scenario and database membership
         id: membership
-        if: inputs.evaluation == '' || inputs.evaluation == 'none'
         uses: actions/github-script@v9
         env:
           SCENARIO_MATRIX: ${{ needs.authorize.outputs.scenario_matrix }}
@@ -438,91 +334,3 @@ jobs:
               minimumAttempt: process.env.CANDIDATE ? Number(JSON.parse(process.env.CANDIDATE).run_attempt) : 1, log,
             }) });
             core.setOutput('candidate', process.env.CANDIDATE || '');
-
-  evaluation-comment:
-    name: Publish completed public evaluation to PR
-    needs: [authorize, evaluation]
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.evaluation == 'live' &&
-      inputs.run_hotpotqa && inputs.run_musique && inputs.run_2wikimultihopqa && inputs.run_nq_rear && inputs.run_popqa &&
-      needs.authorize.result == 'success' && needs.evaluation.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      pull-requests: write
-    concurrency:
-      group: public-evaluation-comment-${{ github.run_id }}
-      cancel-in-progress: false
-    steps:
-      - name: Publish and verify summary comment
-        uses: actions/github-script@v9
-        env:
-          INPUT_PR: ${{ inputs.pr_number }}
-          EVAL_SOURCE: ${{ needs.authorize.outputs.source_revision }}
-          EVAL_BASE: ${{ needs.authorize.outputs.migration_base_ref }}
-          EVAL_RECALL_TRIAL: ${{ inputs.recall_trial }}
-          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
-          EVAL_IMAGE: ${{ needs.authorize.outputs.image }}
-          EVAL_REPORT: ${{ needs.evaluation.outputs.complete_report }}
-          EVAL_ARTIFACT_ID: ${{ needs.evaluation.outputs.comparison_artifact_id }}
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const revision = process.env.EVAL_SOURCE;
-            const number = Number(process.env.INPUT_PR);
-            const artifactId = Number(process.env.EVAL_ARTIFACT_ID);
-            const raw = process.env.EVAL_REPORT;
-            if (context.eventName !== "workflow_dispatch" || Number(context.runAttempt) !== 1 || revision !== context.sha ||
-                !Number.isSafeInteger(number) || number < 1 || !Number.isSafeInteger(artifactId) || artifactId < 1 ||
-                !raw || Buffer.byteLength(raw) > 48_000) {
-              throw new Error("Missing or invalid completed evaluation receipt");
-            }
-            const receipt = JSON.parse(raw);
-            if (receipt?.run_id !== String(context.runId) || receipt.source !== revision || receipt.image !== process.env.EVAL_IMAGE ||
-                receipt.datasets !== 5 || receipt.answers !== 10_000 || typeof receipt.markdown !== "string" || !receipt.markdown.trim()) {
-              throw new Error("Evaluation receipt differs from the authorized full run");
-            }
-            if (process.env.EVAL_RECALL_TRIAL) {
-              const expected = ["hotpotqa", "musique", "2wikimultihopqa", "nq_rear", "popqa"]
-                .flatMap(dataset => ["single", "multi_turn"].map(policy => `${context.runId}-${dataset}-off-${policy}`));
-              if (process.env.EVAL_RECALL_TRIAL !== "split" || receipt.recall_trial !== "split" || receipt.split_version !== 1 ||
-                  receipt.split_complete !== true || receipt.full_public_campaign !== false || receipt.run_attempt !== 1 ||
-                  receipt.pr_number !== String(number) || receipt.base_revision !== process.env.EVAL_BASE ||
-                  receipt.seed_version !== process.env.EVAL_SEED_VERSION || receipt.answer_workers !== 6 ||
-                  !Array.isArray(receipt.cells) || receipt.cells.length !== expected.length ||
-                  !expected.every(id => receipt.cells.filter(cell => cell.run_id === id && cell.completed === 1000 &&
-                    /^[a-f0-9]{64}$/.test(cell.scores_sha256) && /^[a-f0-9]{64}$/.test(cell.cleanup_sha256)).length === 1)) {
-                throw new Error("Missing or inconsistent split evaluation cells");
-              }
-            } else if (receipt.recall_trial || receipt.cells || receipt.split_complete) {
-              throw new Error("Unexpected split receipt for shared evaluation");
-            }
-            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, { owner, repo, run_id: context.runId, per_page: 100 });
-            if (!artifacts.some((artifact) => artifact.id === artifactId && artifact.name === "evaluation-comparison" && !artifact.expired)) {
-              throw new Error("Completed evaluation results artifact is unavailable");
-            }
-            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-            const marker = `<!-- dense-mem-evaluation-v1:${context.runId} -->`;
-            const bot = "github-actions[bot]";
-            const body = `${marker}\n## Public RAG evaluation\n\n${receipt.markdown}\n[Actions run](${runUrl}) · [Numeric results](${runUrl}/artifacts/${artifactId})\n`;
-            if (Buffer.byteLength(body) > 60_000) throw new Error("Evaluation comment exceeds its size limit");
-            const target = { owner, repo, issue_number: number };
-            const matches = (await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 }))
-              .filter((item) => item.user?.login === bot && item.body?.startsWith(`${marker}\n`));
-            if (matches.length > 1) throw new Error("Multiple comments claim this evaluation run");
-            const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-            if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.user.login !== context.actor ||
-                (process.env.EVAL_RECALL_TRIAL && pull.base.sha !== process.env.EVAL_BASE) ||
-                pull.head.repo?.full_name !== `${owner}/${repo}` || context.ref !== `refs/heads/${pull.head.ref}` || pull.head.sha !== revision) {
-              throw new Error("The evaluation pull request is no longer the authorized head");
-            }
-            let id = matches[0]?.id;
-            if (!id) {
-              ({ data: { id } } = await github.rest.issues.createComment({ ...target, body }));
-            } else if (matches[0].body !== body) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: id, body });
-            }
-            const { data: posted } = await github.rest.issues.getComment({ owner, repo, comment_id: id });
-            if (posted.body !== body || posted.user?.login !== bot) throw new Error("Evaluation comment readback failed");
-            core.notice(posted.html_url);

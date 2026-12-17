@@ -457,8 +457,8 @@ function requireSplitRequest(env, registry, mode) {
   if (env.EVAL_RECALL_TRIAL !== "split" || env.EVAL_MODE !== "live" || env.EVAL_PHASE !== "answers" ||
       env.EVAL_ANSWER_WORKERS !== "6" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
       env.EVAL_SOURCE_REPOSITORY !== repository || env.GITHUB_REPOSITORY !== repository ||
-      !env.GITHUB_REF?.startsWith("refs/heads/") ||
-      env.GITHUB_WORKFLOW_REF !== `${repository}/.github/workflows/production-image-e2e.yml@${env.GITHUB_REF}` ||
+      !env.GITHUB_REF?.startsWith("refs/heads/") || env.GITHUB_REF === "refs/heads/main" ||
+      env.GITHUB_WORKFLOW_REF !== `${repository}/.github/workflows/run-evaluation.yml@${env.GITHUB_REF}` ||
       !/^[0-9a-f]{40}$/.test(env.EVAL_SOURCE_REVISION) || env.GITHUB_SHA !== env.EVAL_SOURCE_REVISION ||
       env.GITHUB_WORKFLOW_SHA !== env.EVAL_SOURCE_REVISION || !/^[0-9a-f]{40}$/.test(env.EVAL_BASE_REVISION) ||
       !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER) ||

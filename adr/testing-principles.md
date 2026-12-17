@@ -55,13 +55,15 @@ need no new production scenario.
 
 ## Evaluation and release evidence
 
-Changes that may affect retrieval, ranking, placement, semantic verification
-or review, embeddings, search documents, migration placement or performance
-require the applicable remote live evaluation on the validated final PR image.
+Evaluation measures quality independently of PR readiness. Live runs use
+provider capacity and can incur charges. Start or retry a live or fixture run
+only on explicit user request through the standalone manual workflow.
+CI, production-image E2E and release validation never launch evaluations.
+PRs need neither an evaluation nor a waiver. Claims about preserved quality
+still require measured evidence.
+
 Run campaigns and benchmarks only on GitHub-hosted runners. Preserve source
-identities, limitations and unavailable measurements. Only an explicit
-maintainer-approved waiver with replacement verification recorded in the
-linked issue before implementation can change that issue's requirement.
+identities, limitations and unavailable measurements.
 
 Tie results to the tested source, selections and image. A registered case can
 still be skipped. A focused pass leaves the full final-head gates in place.

@@ -83,7 +83,7 @@ func TestDecisionGeminiModelCalibration(t *testing.T) {
 	questions := req.Groups[0].Questions
 	questions[2].Levels = []modelprovider.DecisionLevel{{Label: "Low"}, {Label: "Medium"}, {Label: "High"}}
 	body := strings.Split(geminiAnswers, `"relevance":`)[0] + `"relevance":{"type":"score","score":1.8,"confidence":0.67,"probabilities":{"0":0.02,"1":0.16,"2":0.82},"legend":{"0":"Low","1":"Medium","2":"High"}}}}`
-	result, _, usage, err := decodeResponse("gemini", "gemini-decision-2", []byte(body), questions)
+	result, _, usage, err := (codec{predicateConfidence: true, stringInput: true, envelope: decodeGeminiEnvelope}).decodeResponse("gemini-decision-2", []byte(body), questions)
 	require.NoError(t, err)
 	require.Nil(t, usage)
 	require.Equal(t, 1.8, *result.Answers["relevance"].Score)
@@ -93,7 +93,7 @@ func TestDecisionGeminiModelCalibration(t *testing.T) {
 		strings.NewReplacer("0.004", "0.01", "0.996", "0.99").Replace(body),
 		strings.Replace(body, "0.67", "0.82", 1),
 	} {
-		_, _, _, err = decodeResponse("gemini", "gemini-decision-1", []byte(change), questions)
+		_, _, _, err = (codec{predicateConfidence: true, stringInput: true, envelope: decodeGeminiEnvelope}).decodeResponse("gemini-decision-1", []byte(change), questions)
 		require.Error(t, err)
 	}
 	for _, change := range []string{
@@ -101,7 +101,7 @@ func TestDecisionGeminiModelCalibration(t *testing.T) {
 		strings.NewReplacer("0.004", "1", "0.996", "1").Replace(body),
 		strings.NewReplacer("0.95", "0.5", "0.05", "0.5").Replace(body),
 	} {
-		_, _, _, err = decodeResponse("gemini", "gemini-decision-2", []byte(change), questions)
+		_, _, _, err = (codec{predicateConfidence: true, stringInput: true, envelope: decodeGeminiEnvelope}).decodeResponse("gemini-decision-2", []byte(change), questions)
 		require.NoError(t, err)
 	}
 }

@@ -63,8 +63,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
     throw new Error("Select a branch for manual dispatch");
   }
   const standalone = prNumber === undefined;
-  if (recallTrial && (recallTrial !== "split" || standalone || mode !== "live")) {
-    throw new Error("Only the own-PR live dispatch accepts recall_trial=split");
+  if (recallTrial && (recallTrial !== "split" || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
+    throw new Error("Only a manual live evaluation on your own PR branch accepts recall_trial=split");
   }
   if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
     throw new Error("invalid evaluation mode");
