@@ -85,7 +85,7 @@ func TestDockerComposePostgresTuning(t *testing.T) {
 		"-c", "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}",
 		"-c", "shared_preload_libraries=${POSTGRES_SHARED_PRELOAD_LIBRARIES:-pg_stat_statements}",
 	}
-	for _, name := range []string{"docker-compose.base.yml", "docker-compose.expert.yml", "docker-compose.demo.yml"} {
+	for _, name := range []string{"docker-compose.base.yml", "docker-compose.expert.yml", "docker-compose.demo.yml", "docker-compose.config-v2.yml"} {
 		t.Run(name, func(t *testing.T) {
 			postgres := requireComposeService(t, readComposeExample(t, name), "postgres")
 			var command []string

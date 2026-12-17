@@ -13,12 +13,13 @@ export function proveComposeStopGrace() {
     HOME: process.env.HOME,
     ...(process.env.DOCKER_CONFIG ? { DOCKER_CONFIG: process.env.DOCKER_CONFIG } : {}),
     DOCKER_HOST: `unix://${daemonSocket}`,
+    DENSE_MEM_IMAGE: "dense-mem:fixture",
     POSTGRES_PASSWORD: "compose-grace-fixture",
     CONTROL_PORTAL_TOKEN: "compose-grace-fixture",
     AI_API_KEY: "compose-grace-fixture",
     AI_VERIFIER_MODEL: "compose-grace-fixture",
   };
-  for (const [variant, target] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+  for (const [variant, target] of [["config-v2", "server"], ["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
     const args = ["compose", "--env-file", "/dev/null", "--project-name", "densemem-grace", "--profile", "*",
       "-f", join(root, "examples", `docker-compose.${variant}.yml`)];
     const render = (input) => {

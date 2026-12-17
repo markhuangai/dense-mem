@@ -13,23 +13,23 @@ import (
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
 
-func loadExports(cfg *Config) error {
+func (in inputs) loadExports(cfg *Config) error {
 	for _, option := range []struct {
 		name   string
 		target *bool
 	}{
 		{"OTLP_ENABLED", &cfg.OTLPEnabled}, {"AUDIT_EXPORT_ENABLED", &cfg.AuditExportEnabled}, {"DIAGNOSTIC_BUNDLE_ENABLED", &cfg.DiagnosticBundleEnabled},
 	} {
-		value, err := parseBoolOrDefault(option.name, false)
+		value, err := in.parseBoolOrDefault(option.name, false)
 		if err != nil {
 			return err
 		}
 		*option.target = value
 	}
-	cfg.OTLPTraceEndpoint = strings.TrimSpace(os.Getenv("OTLP_TRACE_ENDPOINT"))
-	cfg.OTLPMetricEndpoint = strings.TrimSpace(os.Getenv("OTLP_METRIC_ENDPOINT"))
-	cfg.OTLPTraceHeadersFile = os.Getenv("OTLP_TRACE_HEADERS_FILE")
-	cfg.OTLPMetricHeadersFile = os.Getenv("OTLP_METRIC_HEADERS_FILE")
+	cfg.OTLPTraceEndpoint = strings.TrimSpace(in.get("OTLP_TRACE_ENDPOINT"))
+	cfg.OTLPMetricEndpoint = strings.TrimSpace(in.get("OTLP_METRIC_ENDPOINT"))
+	cfg.OTLPTraceHeadersFile = in.get("OTLP_TRACE_HEADERS_FILE")
+	cfg.OTLPMetricHeadersFile = in.get("OTLP_METRIC_HEADERS_FILE")
 	if err := cfg.ValidateExports(); err != nil {
 		return err
 	}

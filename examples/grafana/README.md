@@ -6,19 +6,56 @@ view; team and credential usage has its own private view.
 
 ## Start Grafana
 
-From the repository root, configure the existing application and telemetry
-environment values. Generate a high-entropy Grafana admin password, then start
-the three compose files together:
+From the matching source checkout, copy the monitoring files into the
+[private deployment directory](../README.md#yaml-startup-configuration).
+The commands include the optional exporter files without starting exporters.
+Use a fresh monitoring directory. Grant container users read access only to
+the shipped, non-secret scrape configurations, provisioning and dashboards.
+Keep the deployment directory, `config.yaml` and credential files private.
 
 ```bash
-export TELEMETRY_SCRAPE_TOKEN="$(openssl rand -hex 32)"
-export GRAFANA_ADMIN_PASSWORD="$(openssl rand -hex 32)"
-docker compose \
-  -f examples/docker-compose.base.yml \
-  -f examples/docker-compose.telemetry.yml \
-  -f examples/docker-compose.grafana.yml \
-  up -d
+(
+  set -e
+  dest=../dense-mem-local
+  test -f "$dest/compose.yaml"
+  cp examples/docker-compose.telemetry.yml examples/docker-compose.grafana.yml \
+    examples/docker-compose.telemetry-exporters.yml \
+    examples/docker-compose.telemetry-redis-exporter.yml "$dest/"
+  install -m 644 examples/prometheus.yml examples/prometheus.exporters.yml \
+    examples/prometheus.exporters.redis.yml "$dest/"
+  mkdir "$dest/grafana"
+  cp -R examples/grafana/provisioning examples/grafana/dashboards "$dest/grafana/"
+  chmod -R a+rX "$dest/grafana"
+)
 ```
+
+After the copy succeeds, return to the private directory and restore the
+quickstart Compose inputs. Configure [telemetry](../README.md#telemetry-and-grafana)
+in `config.yaml`. Supply the matching scrape token to the Prometheus Compose
+secret and a separate strong Grafana administrator password through your
+deployment secret manager. The overlay expects `TELEMETRY_SCRAPE_TOKEN` and
+`GRAFANA_ADMIN_PASSWORD` for those services.
+
+Keep every active server override in the Bash array below, in deployment
+order. This example includes a mounted provider key. Remove the
+`-f provider-secret.yaml` pair if unused. Include any proxy or database
+overrides and append the optional exporter files when enabled. Reuse the
+complete list for subsequent edits and rollbacks.
+
+```bash
+compose_files=(-f compose.yaml -f provider-secret.yaml
+  -f docker-compose.telemetry.yml -f docker-compose.grafana.yml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --wait
+```
+
+When rotating or rolling back `telemetry.scrape_token`, update the Prometheus
+Compose secret to the same value and restore the server’s file access.
+Use the same Compose files, including any exporter overlays, and replace
+`up -d --wait` above with `up -d --force-recreate --wait server prometheus`.
+After startup or a token change, check [Prometheus targets](http://127.0.0.1:9090/targets)
+for a fresh successful scrape of `server:8090` under `dense-mem`. Server
+readiness alone cannot confirm that Prometheus can authenticate.
 
 Open Grafana at `http://127.0.0.1:3000` and sign in with the configured
 `GRAFANA_ADMIN_USER` (default `admin`) and `GRAFANA_ADMIN_PASSWORD`. Anonymous
@@ -49,7 +86,7 @@ gauges use the selected rolling window; event charts use their plotted range.
 Rows group related operator questions on every dashboard. Panel descriptions
 name each first-party card or series for parity checks.
 Dashboard definitions live in `generate_dashboards.mjs`; regenerate the checked
-in Grafana JSON after editing those definitions:
+in Grafana JSON from the source checkout after editing those definitions:
 
 ```bash
 node examples/grafana/generate_dashboards.mjs
@@ -154,15 +191,16 @@ control the host. These panels remain no-data until their exporter is present.
 For the example Compose stack, create a dedicated PostgreSQL user with
 `pg_monitor` and database connect rights, then set
 `POSTGRES_EXPORTER_USER` and `POSTGRES_EXPORTER_PASSWORD` in the operator
-environment. Add `examples/docker-compose.telemetry-exporters.yml` after the
-telemetry overlay. It mounts `examples/prometheus.exporters.yml` and starts
+environment. In the private directory, add
+`-f docker-compose.telemetry-exporters.yml` after the
+telemetry overlay. It mounts `prometheus.exporters.yml` and starts
 private PostgreSQL and host exporters without published ports. The node
 exporter reads the host root filesystem through a read-only mount and joins the
-host PID namespace; use it only on a host you intend to monitor. For the expert
-stack with Redis and `REDIS_PASSWORD`, add
-`examples/docker-compose.telemetry-redis-exporter.yml` after the exporter
+host PID namespace; use it only on a host you intend to monitor. If your stack includes
+a `redis` service on the private network, supply `REDIS_PASSWORD` and add
+`-f docker-compose.telemetry-redis-exporter.yml` after the exporter
 overlay. Its password also enters through a Compose secret, and it switches
-Prometheus to `examples/prometheus.exporters.redis.yml` so Redis is scraped
+Prometheus to `prometheus.exporters.redis.yml` so Redis is scraped
 only when the service exists. The pinned exporter tags
 and documented password-file options were checked against their published
 images and upstream documentation.

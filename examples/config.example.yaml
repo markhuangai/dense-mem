@@ -1,0 +1,15 @@
+version: 2
+logging:
+  level: info
+# Uncomment both credential fields in your private copy and fill them in.
+# control:
+#   portal_token: ""
+ai:
+  embedding:
+    # api_key: ""
+    api_url: https://api.openai.com/v1
+    model: text-embedding-3-large
+    dimensions: 3072
+  verifier:
+    model: gpt-4.1-mini
+    max_concurrency: 3
