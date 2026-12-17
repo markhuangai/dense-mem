@@ -35,13 +35,20 @@ docker compose run --rm --no-deps --entrypoint sh server -ec 'test -r /etc/dense
 
 For other UID mappings, grant equivalent read access and verify it with the
 last command. After editing, reapply permissions and recreate the server.
-For telemetry deployments, keep the active overlays and follow the
+Use the same ordered list of Compose files for validation, startup, key
+rotation and rollback. In Bash, start with the list below and add one
+`-f filename` pair for every active override. Omit `-f provider-secret.yaml`
+if you use only the base file. Include any proxy, database, monitoring and
+exporter files in their original order. Restore the list in each new shell.
+Omitting a file can remove a credential mount when Compose recreates the
+server. For telemetry deployments, follow the
 [monitoring steps](grafana/README.md#start-grafana) for scrape token changes
 and rollbacks.
 
 ```bash
-docker compose config --quiet
-docker compose up -d --no-deps --force-recreate --wait server
+compose_files=(-f compose.yaml -f provider-secret.yaml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --no-deps --force-recreate --wait server
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
@@ -50,7 +57,7 @@ database target, endpoint and credential pairs, embedding model and dimensions.
 At INFO, `config.resolved` reports the database connection mode and verifier
 concurrency. For startup failures, inspect `config.rejected` on stderr.
 To roll back a configuration edit, restore the previous private YAML on the
-same compatible image and repeat the steps above. Keep the database volume.
+same compatible image, restore its matching override list and repeat the steps above. Keep the database volume.
 
 ## Provider and local-model setup
 
@@ -99,15 +106,17 @@ secrets:
 ```
 
 ```bash
-docker compose -f compose.yaml -f provider-secret.yaml config --quiet
-docker compose -f compose.yaml -f provider-secret.yaml up -d --wait
+# Include any other active overrides in deployment order.
+compose_files=(-f compose.yaml -f provider-secret.yaml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --wait
 ```
 
 After rotating a file, reapply its permissions and recreate the container to
 refresh the mount. Keep the same Compose files for later commands.
 
 ```bash
-docker compose -f compose.yaml -f provider-secret.yaml up -d --force-recreate --no-deps --wait server
+docker compose "${compose_files[@]}" up -d --force-recreate --no-deps --wait server
 ```
 
 For Ollama on the Docker host, use the OpenAI-compatible endpoint

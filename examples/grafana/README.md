@@ -36,9 +36,17 @@ secret and a separate strong Grafana administrator password through your
 deployment secret manager. The overlay expects `TELEMETRY_SCRAPE_TOKEN` and
 `GRAFANA_ADMIN_PASSWORD` for those services.
 
+Keep every active server override in the Bash array below, in deployment
+order. This example includes a mounted provider key. Remove the
+`-f provider-secret.yaml` pair if unused. Include any proxy or database
+overrides and append the optional exporter files when enabled. Reuse the
+complete list for subsequent edits and rollbacks.
+
 ```bash
-docker compose -f compose.yaml -f docker-compose.telemetry.yml \
-  -f docker-compose.grafana.yml up -d --wait
+compose_files=(-f compose.yaml -f provider-secret.yaml
+  -f docker-compose.telemetry.yml -f docker-compose.grafana.yml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --wait
 ```
 
 When rotating or rolling back `telemetry.scrape_token`, update the Prometheus
