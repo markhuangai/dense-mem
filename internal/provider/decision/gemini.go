@@ -15,7 +15,7 @@ import (
 )
 
 var geminiQuestionKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-var errGeminiBlocked = errors.New("Gemini blocked decision input")
+var errGeminiBlocked = errors.New("decision input blocked by Gemini")
 
 func validateGeminiQuestion(question modelprovider.DecisionQuestion) error {
 	if !geminiQuestionKey.MatchString(question.Name) {
@@ -181,7 +181,7 @@ func validateGeminiConfidence(model string, answers map[string]modelprovider.Dec
 		case modelprovider.DecisionPredicate:
 			p := *answer.Probability
 			if model == "gemini-decision-1" && (p < 0.01 || p > 0.99) {
-				return fmt.Errorf("Gemini Decision 1 probability outside [0.01,0.99] for %q", name)
+				return fmt.Errorf("probability for Gemini Decision 1 outside [0.01,0.99] for %q", name)
 			}
 			expected = math.Max(p, 1-p)
 		case modelprovider.DecisionChoice:
