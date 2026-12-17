@@ -6,10 +6,13 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
 for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
-  for (const mode of ["inline", "file", "missing", "conflict"]) {
+  for (const mode of ["inline", "file", "missing", "conflict", "managed_identity"]) {
     test(`${variant} deployment renders ${mode} provider credential sources`, () => {
       const env = {
         PATH: process.env.PATH,
+        AI_DECISION_PROVIDER: "microsoft", AI_DECISION_MODEL: "fixture-deployment",
+        AI_DECISION_AUTH_MODE: mode === "managed_identity" ? mode : "api_key",
+        AI_DECISION_API_URL: mode === "managed_identity" ? "https://test.services.ai.azure.com/providers/microsoft/v1" : "https://gateway.example.com:8443/foundry/v1",
         POSTGRES_PASSWORD: "synthetic-database", CONTROL_PORTAL_TOKEN: "synthetic-control", AI_VERIFIER_MODEL: "fixture",
       };
       for (const field of ["AI_API_KEY", "AI_VERIFIER_API_KEY", "AI_DECISION_API_KEY"]) {
@@ -19,6 +22,7 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
       const result = spawnSync("docker", ["compose", "--env-file", "/dev/null", "-f", `examples/docker-compose.${variant}.yml`, "config", "--format", "json"], { env, encoding: "utf8" });
       assert.equal(result.status, 0, "Compose must defer credential source validation to the application");
       const configured = JSON.parse(result.stdout).services[service].environment;
+      for (const field of ["AI_DECISION_AUTH_MODE", "AI_DECISION_PROVIDER", "AI_DECISION_API_URL"]) assert.equal(configured[field], env[field]);
       for (const field of ["AI_API_KEY", "AI_VERIFIER_API_KEY", "AI_DECISION_API_KEY"]) {
         assert.equal(configured[field], env[field]);
         assert.equal(configured[`${field}_FILE`], env[`${field}_FILE`]);
@@ -65,6 +69,7 @@ for (const variant of ["base", "config-v2"]) {
 
 for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
   for (const [provider, url, model] of [
+    ["microsoft", "https://test.services.ai.azure.com/providers/microsoft/v1", "deployment-one"],
     ["openai", "https://api.openai.com/v1", "gpt-6-luna"],
     ["typesafe", "https://api.typesafe.ai/v1", "jev-1.16.0"],
     ["gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-decision-2"],
@@ -90,6 +95,13 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
       const configured = render();
       for (const [key, value] of Object.entries(expected)) assert.equal(configured[key], value, key);
       assert.notEqual(configured.AI_DECISION_API_KEY, configured.AI_API_KEY);
+      env.AI_DECISION_API_URL = `https://gateway.example.com:9443/path/${provider}`;
+      for (const file of [false, true]) {
+        env.AI_DECISION_API_KEY = file ? "" : expected.AI_DECISION_API_KEY;
+        env.AI_DECISION_API_KEY_FILE = file ? "/run/secrets/proxy" : "";
+        const gateway = render();
+        for (const field of ["AI_DECISION_API_URL", "AI_DECISION_API_KEY", "AI_DECISION_API_KEY_FILE"]) assert.equal(gateway[field], env[field]);
+      }
       env.AI_DECISION_PROVIDER = "";
       assert.equal(render().AI_DECISION_PROVIDER, "disabled");
     });

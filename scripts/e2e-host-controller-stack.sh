@@ -510,7 +510,7 @@ NODE
 }
 
 start_stack_helpers() {
-  local project="$1" source_dir="$2" helpers="$3"
+  local project="$1" source_dir="$2" helpers="$3" scenario="$4"
   if has_helper "$helpers" oauth || has_helper "$helpers" oauth_compatibility; then
     local provider
     provider="$(ci_compose ps -q oauth-provider-mock)"
@@ -545,7 +545,19 @@ start_stack_helpers() {
     docker cp "${source_dir}/tests/uat/synchronous_write/provider-fixture.mjs" "${provider}:/e2e/synchronous_write/provider-fixture.mjs" >/dev/null
     docker exec "$provider" mkdir -p /e2e/decision_providers >/dev/null
     docker cp "${source_dir}/tests/uat/decision_providers/protocol.mjs" "${provider}:/e2e/decision_providers/protocol.mjs" >/dev/null
-    docker exec -d "$provider" node /e2e/synchronous_write/provider-fixture.mjs >/dev/null
+    if [[ "$scenario" == "decision_providers" ]]; then
+      require_command openssl
+      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=synchronous-write-provider \
+        -addext 'subjectAltName=DNS:synchronous-write-provider' \
+        -keyout "${DENSE_MEM_CI_PRIVATE_DIR}/decision.key" -out "${DENSE_MEM_CI_HELPER_DIR}/decision.pem" >/dev/null 2>&1 || fail "decision TLS certificate generation failed"
+      chmod 600 "${DENSE_MEM_CI_PRIVATE_DIR}/decision.key"
+      docker cp "${DENSE_MEM_CI_PRIVATE_DIR}/decision.key" "${provider}:/e2e/decision.key" >/dev/null
+      docker cp "${DENSE_MEM_CI_HELPER_DIR}/decision.pem" "${provider}:/e2e/decision.pem" >/dev/null
+      docker exec "$provider" chmod 644 /e2e/decision.pem >/dev/null
+      docker exec -d -e DECISION_TLS=1 "$provider" node /e2e/synchronous_write/provider-fixture.mjs >/dev/null
+    else
+      docker exec -d "$provider" node /e2e/synchronous_write/provider-fixture.mjs >/dev/null
+    fi
   fi
 }
 
@@ -844,7 +856,7 @@ start_stack() (
   fi
 
   if [[ "$scenario" != "ontology_upgrade" ]]; then
-    start_stack_helpers "$project" "$source_dir" "$helpers"
+    start_stack_helpers "$project" "$source_dir" "$helpers" "$scenario"
   fi
   write_runtime_compose "$runtime_compose_path" "$project" "$compose_image" "$scenario"
 

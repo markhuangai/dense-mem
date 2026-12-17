@@ -43,7 +43,7 @@ func TestYAMLMappingParity(t *testing.T) {
 		"ai.embedding": {"api_url": "https://example.org/v1", "api_key": "private-marker-embedding", "model": "embedding", "dimensions": 1536, "omit_dimensions": true, "timeout_seconds": 31, "max_concurrency": 3, "max_batch_items": 2},
 		"ai.verifier":  {"api_url": "https://example.org/verifier", "api_key": "private-marker-verifier", "headers_file": headers, "model": "verifier", "disable_temperature": true, "timeout_seconds": 35, "max_concurrency": 2, "max_input_tokens": 128000, "max_output_tokens": 16384, "max_candidate_context_tokens": 8192, "tokenizer": DefaultAIVerifierTokenizer},
 		"ai.remember":  {"model": "remember"},
-		"ai.decision":  {"provider": "openai", "api_url": "https://example.org/decision", "api_key": "private-marker-decision", "model": "decision", "max_input_tokens": 32000, "max_question_input_tokens": 31000, "timeout_seconds": 15, "max_concurrency": 2, "long_context_enabled": false},
+		"ai.decision":  {"provider": "openai", "auth_mode": "api_key", "api_url": "https://example.org/decision", "api_key": "private-marker-decision", "model": "decision", "max_input_tokens": 32000, "max_question_input_tokens": 31000, "timeout_seconds": 15, "max_concurrency": 2, "long_context_enabled": false},
 		"session":      {"ingest_enabled": true},
 		"recall":       {"expansion_enabled": true, "disable_query_embedding": true},
 		"memory":       {"auto_write_confidence_threshold": 0.6},
@@ -134,8 +134,33 @@ func TestYAMLMappingParity(t *testing.T) {
 	compare()
 	groups["postgres"] = map[string]any{"dsn": dsn}
 	compare()
-	require.Len(t, seen, 78)
+	require.Len(t, seen, 79)
 	require.Len(t, yamlFields, len(seen))
+}
+
+func TestYAMLDecisionManagedIdentity(t *testing.T) {
+	clearEnv()
+	t.Cleanup(clearEnv)
+	setRequiredEnv()
+	decisionEnvironment(t)
+	t.Setenv("AI_DECISION_AUTH_MODE", "api_key")
+	t.Setenv("AI_DECISION_API_KEY_FILE", "/missing")
+	const settings = `ai:
+  decision:
+    provider: microsoft
+    auth_mode: managed_identity
+    api_url: https://example.services.ai.azure.com/providers/microsoft/v1
+    model: alias
+    max_input_tokens: 32000
+    max_question_input_tokens: 32000`
+	selectYAML(t, settings)
+	_, err := Load()
+	require.ErrorContains(t, err, "must be empty for managed identity")
+	selectYAML(t, settings+"\n    api_key_file: \"\"")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, DecisionManagedIdentity, cfg.Decision.AuthMode)
+	require.True(t, cfg.Decision.Configured())
 }
 
 func TestYAMLStrictDocument(t *testing.T) {

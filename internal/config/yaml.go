@@ -70,6 +70,7 @@ var yamlFields = map[string]yamlField{
 	"ai.verifier.max_candidate_context_tokens": {"AI_VERIFIER_MAX_CANDIDATE_CONTEXT_TOKENS", "integer"},
 	"ai.verifier.tokenizer":                    {"AI_VERIFIER_TOKENIZER", "string"},
 	"ai.remember.model":                        {"AI_REMEMBER_MODEL", "string"},
+	"ai.decision.auth_mode":                    {"AI_DECISION_AUTH_MODE", "string"},
 	"ai.decision.provider":                     {"AI_DECISION_PROVIDER", "string"},
 	"ai.decision.api_url":                      {"AI_DECISION_API_URL", "string"},
 	"ai.decision.api_key":                      {"AI_DECISION_API_KEY", "string"},

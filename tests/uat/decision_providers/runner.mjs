@@ -103,10 +103,12 @@ try {
   await verifyTopicRouting(userURL, controlURL, "openai");
   await verifyChild("typesafe", "TypeSafe", "65000");
   await verifyChild("gemini", "Gemini", "262145");
+  await verifyChild("microsoft", "Microsoft", "32769");
   const exchanges = (await fixture()).exchanges;
   assert(exchanges.some((item) => item.vendor === "openai"));
   assert(exchanges.some((item) => item.vendor === "typesafe"));
   assert(exchanges.some((item) => item.vendor === "gemini"));
+  assert(exchanges.some((item) => item.vendor === "microsoft"));
   await until(async () => {
     for (const event of ["decision.task.completed", "decision.answer.validated", "decision.policy.completed", "decision.validation.regenerate"]) {
       const response = await fetch(`${controlURL}/control/api/logs?limit=1&event=${encodeURIComponent(event)}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -120,7 +122,7 @@ try {
     const response = await getJSON(`${controlURL}/control/api/logs?limit=1&event=${encodeURIComponent(event)}`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.data.length, 0, "successful admitted request bodies must stay out of portal operation logs");
   }
-  process.stdout.write(`${JSON.stringify({ status: "ok", providers: ["openai", "typesafe", "gemini"], protocol_exchanges: exchanges.length, live_quality: "pending_access" })}\n`);
+  process.stdout.write(`${JSON.stringify({ status: "ok", providers: ["openai", "typesafe", "gemini", "microsoft"], protocol_exchanges: exchanges.length, live_quality: "pending_access" })}\n`);
 } finally {
   await fixture("normal");
 }
@@ -146,6 +148,13 @@ async function verifyChild(vendor, label, overLimit) {
 }
 
 async function verifyChildOperations(childID, childName, vendor, label, overLimit) {
+  if (vendor === "microsoft") {
+    const fixtureID = docker(["compose", "-p", project, "-f", compose, "ps", "-q", "synchronous-write-provider"]).trim();
+    assert(/^[a-f0-9]{64}$/.test(fixtureID));
+    const cert = spawnSync("docker", ["cp", `${fixtureID}:/e2e/decision.pem`, "-"]);
+    assert.equal(cert.status, 0);
+    assert.equal(spawnSync("docker", ["cp", "-", `${childID}:/tmp/`], { input: cert.stdout }).status, 0);
+  }
   docker(["start",childID]);
   await until(async () => {
     const response = await fetch(`http://${childName}:8080/ready`);
@@ -158,7 +167,7 @@ async function verifyChildOperations(childID, childName, vendor, label, overLimi
   assert.equal(active.effective.preferences.security_review, false, "saved off survives provider change and process startup");
   assert(active.effective.configuration_error.includes(label));
   assert(active.items.some((item) => item.validation_error));
-  const invalidPatch = await fetch(`${childControl}/control/api/config/decisions`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ key: "DECISION_MAX_INPUT_TOKENS", value: overLimit }] }) });
+  const invalidPatch = await fetch(`${childControl}/control/api/config/decisions`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ key: vendor === "microsoft" ? "DECISION_MAX_QUESTION_INPUT_TOKENS" : "DECISION_MAX_INPUT_TOKENS", value: overLimit }] }) });
   assert.equal(invalidPatch.status, 422);
   const restored = await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
   assert(!restored.effective.configuration_error);
@@ -169,6 +178,16 @@ async function verifyChildOperations(childID, childName, vendor, label, overLimi
   const stored = await remember(childUser, label);
   assert.equal(stored.result.processing_state, "completed");
   verifyExchangeLogs(since, vendor, label, childID);
+  if (vendor === "microsoft") {
+    for (const [mode, count] of [["wrong-model", 2], ["422", 1]]) {
+      const offset = (await fixture(mode)).exchanges.length;
+      const failed = (await remember(childUser, `Foundry-${mode}`)).result;
+      assert.equal(failed.processing_state, "failed");
+      assert(failed.evidence.every(item => item.disposition === "not_stored"));
+      assert.equal((await fixture()).exchanges.slice(offset).filter(item => item.vendor === vendor && item.mode === mode).length, count);
+    }
+    await fixture("normal");
+  }
   if (vendor === "gemini") {
     await fixture("refusal");
     const before = (await fixture()).exchanges.length;
@@ -188,13 +207,14 @@ async function verifyChildOperations(childID, childName, vendor, label, overLimi
   assert.equal(invalidLogs.status, 0);
   const invalidText = `${invalidLogs.stdout}\n${invalidLogs.stderr}`;
   assert(invalidText.includes("decision.configuration.invalid") && invalidText.includes("exceeds_provider_ceiling"));
-  assert(!invalidText.includes("dense-mem-e2e-decision-key") && !invalidText.includes("fixture-google-decision"));
+  assert(!invalidText.includes("dense-mem-e2e-decision-key") && !invalidText.includes("fixture-google-decision") && !invalidText.includes("fixture-foundry-decision"));
+  if (vendor === "microsoft") assert(structuredLogRecords(invalidText).some(row => row.status === 422 && row.reason_code === "provider_request"));
   await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
   if (vendor === "gemini") {
     const changed = await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "64000" }]);
     assert.equal(changed.effective.provider.max_question_input_tokens, 64000);
     await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }]);
-  } else {
+  } else if (vendor === "typesafe") {
     const beforeBudget = (await fixture()).exchanges.length;
     const oversized = await callTool(childUser, apiKey, "remember", {
       target_space: "team_shared", idempotency_key: `decision-${randomUUID()}`,
@@ -225,7 +245,12 @@ function createDecisionInstance(childName, vendor) {
   assert.equal(source.Config.Labels["io.dense-mem.ci.scenario"], "decision_providers");
   const environment = new Map(source.Config.Env.map((entry) => { const index = entry.indexOf("="); return [entry.slice(0,index),entry.slice(index+1)]; }));
   environment.set("AI_DECISION_PROVIDER", vendor);
-  if (vendor === "gemini") {
+  if (vendor === "microsoft") {
+    environment.set("AI_DECISION_MODEL", "decision-deployment");
+    environment.set("AI_DECISION_API_URL", "https://synchronous-write-provider:8788/foundry/v1");
+    environment.set("AI_DECISION_API_KEY", "fixture-foundry-decision");
+    environment.set("SSL_CERT_FILE", "/tmp/decision.pem");
+  } else if (vendor === "gemini") {
     environment.set("AI_DECISION_MODEL", "gemini-decision-2");
     environment.set("AI_DECISION_API_URL", `${fixtureURL}/v1beta`);
     environment.set("AI_DECISION_API_KEY", "fixture-google-decision");
@@ -420,8 +445,14 @@ async function verifyReranking(base, vendor, adminBase) {
     if (frontier === "evidence") assert.equal(ranked.results.length, 1);
     const scoring = (await fixture()).exchanges.slice(start);
     assert(scoring.some((item) => item.vendor === vendor && item.names.some((name) => name.startsWith("evidence_")) && item.types.includes("score")), `${vendor} ${frontier} must reach the score endpoint`);
-    await fixture("malformed");
+    const fault = vendor === "microsoft" ? "bad-distribution" : "malformed";
+    const offsetFault = (await fixture(fault)).exchanges.length;
     const malformed = await rpc(base, "recall_memory", args);
+    if (vendor === "microsoft") {
+      const attempts = (await fixture()).exchanges.slice(offsetFault).filter(item => item.vendor === vendor && item.mode === fault && item.types.includes("score"));
+      assert(attempts.length >= 2);
+      assert.deepEqual(attempts[0].names, attempts[1].names);
+    }
     assert.deepEqual(ids(malformed), ids(original));
     assert(malformed.degradations.some(item => item.code === "decision_reranking_unavailable"));
     const controller = new AbortController();
@@ -519,7 +550,7 @@ function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = fal
   const logs = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   assert.equal(logs.status, 0, "decision console log collection must succeed");
   const output = `${logs.stdout}\n${logs.stderr}`;
-  for (const secret of ["dense-mem-e2e-decision-key", "fixture-google-decision", apiKey, token]) {
+  for (const secret of ["dense-mem-e2e-decision-key", "fixture-google-decision", "fixture-foundry-decision", apiKey, token]) {
     assert(!output.includes(secret), "credential reached console");
   }
   const records = structuredLogRecords(output).filter(row => row.provider === vendor && row.msg?.startsWith("decision."));
@@ -542,7 +573,7 @@ function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = fal
     const body = direction => reconstructDiagnosticBody(task.filter(row => row.msg === "decision.exchange.payload" &&
       row.batch === exchange.batch && row.attempt === exchange.attempt && row.direction === direction));
     const request = body("request");
-    const state = vendor === "typesafe" ? request.state : JSON.parse(request.input);
+    const state = vendor === "typesafe" || vendor === "microsoft" ? request.state : JSON.parse(request.input);
     assert.equal(state.evidence_0.submitted_content, `${prefix} ${suffix} uses PostgreSQL.`);
     assert.equal(request.model, start.configured_model);
     const response = body("response");
@@ -551,6 +582,11 @@ function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = fal
       const details = response.usage.input_tokens_details;
       assert.equal(details.cache_write_tokens, 10);
       assert.equal(details.cache_write_tokens_details.ttl_30m_tokens, malformed ? 9 : 10);
+    }
+    if (vendor === "microsoft") {
+      assert.equal(exchange.resolved_model, "Microsoft-Decision-1.1");
+      assert.equal(exchange.usage.output_tokens, 3);
+      assert.equal(exchange.auth_mode, "api_key");
     }
     if (vendor === "gemini") {
       assert.equal(response.answers.security_0_0.noul, 0.001);

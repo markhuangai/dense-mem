@@ -173,14 +173,12 @@
   compatible cutover marker and switch normal authority to PostgreSQL V2.
 - #95 requires a compatible cutover marker and removes Neo4j/runtime-v1 paths
   without changing supported V2 behavior.
-- PRs that may affect retrieval quality, ranking, placement accuracy,
-  semantic verifier/reviewer behavior, embeddings, search documents, migration
-  placement, or performance must include remote live evaluation results for the
-  applicable final-head PR image, following [Run an evaluation](tests/eval/README.md#run-an-evaluation),
-  unless the linked issue records an explicit maintainer-approved waiver and
-  replacement verification before implementation. Use `production-image-e2e.yml`
-  on the validated current own-PR branch with `pr_number` and `evaluation=live`
-  after successful full production-image E2E.
+- Start or retry an evaluation only when the user explicitly requests that
+  run. Use the standalone [Run evaluation](tests/eval/README.md#run-an-evaluation)
+  workflow (`run-evaluation.yml`) manually. Never trigger evaluation as part
+  of CI, E2E or PR delivery, including after checks pass. Approving a plan or
+  PR does not authorize evaluation. PR readiness requires neither evaluation
+  results nor a waiver.
 - Evaluation campaigns and benchmarks execute only on
   GitHub-hosted runners. Missing runner capability blocks execution; no local
   fallback is supported. Selective synthetic code/unit checks remain local.
@@ -255,7 +253,7 @@
   security or isolation failure, durable-state defect, compatibility break,
   material availability or cost impact, or operator signal that drives a wrong
   action. Treat explicit maintainer-approved linked-issue non-goals,
-  later-ticket ownership, transitions, and evaluation waivers as governing scope
+  later-ticket ownership and transitions as governing scope
   unless they conflict with an accepted merge-base ADR; report that conflict
   once. Do not report speculative hardening, unsupported or future behavior,
   waived or deferred work, style preferences, or telemetry differences without

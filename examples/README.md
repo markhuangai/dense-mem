@@ -58,7 +58,13 @@ width. Equal widths do not guarantee compatible vectors. Preserve the embedding
 contract on existing indexes. Set `ai.remember.model` to override
 `ai.verifier.model` for Remember and session ingestion.
 
-Decisions are disabled by default. Configure [ai.decision](https://markhuang.ai/docs/dense-mem/guides/configuration#typed-decision-providers) for OpenAI, TypeSafe Jev or Gemini. Review
+Decisions are disabled by default. Configure [ai.decision](https://markhuang.ai/docs/dense-mem/guides/configuration#typed-decision-providers)
+for OpenAI, TypeSafe Jev, Gemini or Microsoft-Decision-1.1. Set
+`ai.decision.api_url` to the direct base or an approved compatible HTTPS
+gateway and supply its key. Microsoft requires HTTPS and the deployment name.
+For direct Foundry access from Azure, set `ai.decision.auth_mode` to
+`managed_identity` and clear both `api_key` and `api_key_file` to use the
+host’s system-assigned identity. Review
 **Administration → Service settings → Model decisions** first. Task preferences
 apply to every team, default on and survive provider changes. Use synthetic
 data on an isolated server for a Recall-only trial. Recreate the server after

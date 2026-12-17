@@ -21,6 +21,7 @@ type DecisionConfigService interface {
 }
 
 type DecisionSettingsOptions struct {
+	AuthMode                     string
 	Provider                     domain.DecisionProviderStatus
 	QuestionInputInheritsRequest bool
 	Logger                       observability.LogProvider
@@ -50,7 +51,7 @@ func (s *AppConfigServiceImpl) GetDecisionSettings(ctx context.Context) (*domain
 	settings.Effective.LastVerifiedAt = cache.verifiedAt
 	if settings.Effective.ConfigurationError != "" {
 		provider := settings.Effective.Provider
-		s.decisionLog(ctx, slog.LevelError, "decision.configuration.invalid", observability.String("provider", provider.Provider), observability.String("configured_model", provider.Model), observability.LogAttr{Key: "max_input_tokens", Value: provider.MaxInputTokens}, observability.LogAttr{Key: "max_question_input_tokens", Value: provider.MaxQuestionInputTokens}, observability.String("reason_code", decisionBudgetReason(provider)), observability.String("settings_revision", settings.Effective.Revision), observability.String("error", settings.Effective.ConfigurationError))
+		s.decisionLog(ctx, slog.LevelError, "decision.configuration.invalid", observability.String("auth_mode", s.decisionOptions.AuthMode), observability.String("provider", provider.Provider), observability.String("configured_model", provider.Model), observability.LogAttr{Key: "max_input_tokens", Value: provider.MaxInputTokens}, observability.LogAttr{Key: "max_question_input_tokens", Value: provider.MaxQuestionInputTokens}, observability.String("reason_code", decisionBudgetReason(provider)), observability.String("settings_revision", settings.Effective.Revision), observability.String("error", settings.Effective.ConfigurationError))
 	}
 	if cache.refreshErr != nil {
 		s.decisionLog(ctx, slog.LevelWarn, "decision.settings.stale", observability.LogAttr{Key: "settings_revision", Value: cache.updateTime}, observability.LogAttr{Key: "action", Value: "retain_last_valid_snapshot"}, observability.LogAttr{Key: "error", Value: cache.refreshErr.Error()}, observability.LogAttr{Key: "last_verified_at", Value: cache.verifiedAt})
