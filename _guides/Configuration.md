@@ -31,7 +31,7 @@ ai:
     max_concurrency: 3
 ```
 
-This excerpt limits the verifier to three concurrent calls. Include `version: 2` once per document. Merge the examples below into the corresponding sections of your file. Omit optional fields for defaults. Explicit zero and `false` count as supplied values. Empty strings follow the field's default, inheritance or required-value rules.
+This excerpt limits the verifier to three concurrent calls. Include `version: 2` once per document. Merge the examples below into the corresponding sections of your file. Omitted fields retain any value supplied by the deployment before defaults apply. Explicit zero and `false` count as supplied values. Empty strings follow the field's default, inheritance or required-value rules.
 
 Use one regular file up to 64 KiB, including any comments. Relative paths resolve from the process working directory. Use exact nested keys and an integer version of 2. Quote strings resembling numbers, dates or booleans. Use decimal integers for counts and the PostgreSQL port, a finite decimal for the confidence threshold, and `true` or `false` for switches. Unknown or duplicate keys, dotted key names, lists, nulls, anchors, aliases, merge keys and explicit tags fail validation. There is no variable substitution or hot reload.
 
@@ -126,11 +126,12 @@ See the default HTTP clients for [embedding](https://github.com/markhuangai/dens
 
 ### Mounted Provider Credentials
 
-Use one credential per active role. For example, omit the embedding `api_key` and add this field in `config.yaml`.
+Use one credential per active role. When switching to a mounted key, explicitly clear the direct key in `config.yaml` as shown below. Omitting it can leave an inherited key active. Startup rejects two active credential sources.
 
 ```yaml
 ai:
   embedding:
+    api_key: ""
     api_key_file: /run/secrets/model_api_key
 ```
 
