@@ -7,7 +7,7 @@
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request, publishes `test-<PR>` previews to `ghcr.io/markhuangai/dense-mem-preview`, and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
 | Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
-| Run evaluation | Use `run-evaluation.yml` on `main` for an image tag or digest, or on your PR branch with `image=test-<PR>` for its published preview. Use `production-image-e2e.yml` with `evaluation=live` for a PR comment. | Both call [the same evaluation](../../tests/eval/README.md#run-an-evaluation) once for the selected image. Actions reports the results. Both require repository admins. PR evaluation requires verified publication and can start before E2E finishes. Any historical comparison is manual and outside CI. |
+| Run evaluation | On explicit request, manually dispatch [Run evaluation](../../tests/eval/README.md#run-an-evaluation) (`run-evaluation.yml`) on `main` for an image tag or digest, or on your PR branch with `image=test-<PR>` for its published preview. | Repository admins can run live or fixture evaluations independently of CI and E2E. Results appear in Actions. |
 | Refresh evaluation seeds | `refresh-evaluation-seeds.yml` follows stable image promotion and GitHub Release creation on main. | The [seed publisher](../../tests/eval/README.md#stable-seed-refresh) shares a queue with stable image promotion and GitHub Release creation. Migrations run outside the queue. |
 | Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
 | Publish documentation | Merge a checked documentation PR to `docs-source`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
@@ -52,7 +52,8 @@ The scenario registry starts the historically longest independent cases first.
 Its scenarios, settings, isolation and cleanup are preserved. Both standalone
 portal suites run on desktop and mobile Chromium alongside real Compose cases.
 The Go job runs evaluation packages through normal package discovery. The
-repository and browser job runs the evaluation policy tests with `--policy-only`.
+repository and browser job runs offline policy tests with `--policy-only`.
+Neither starts a live or fixture evaluation.
 
 All five Python matrix jobs run the full package suite. The `python_client`
 scenario also runs it on Ubuntu Noble. The [Python test guide](../../packages/python/README.md)
@@ -86,7 +87,7 @@ For documented behavior changes, link the non-draft site PR and feature PR to
 each other. Cite the application revision the site explains and distinguish
 implemented behavior from release or deployment availability. A documentation
 change by itself can ship in a single site PR. The feature PR retains the
-applicable product review, CI, E2E, and evaluation gates.
+applicable product review, CI and E2E gates.
 
 Use the `docs-source` contributor README and **Documentation site** check in
 `docs-check.yml`. It validates the structured source and runs `tests/contracts.py`

@@ -229,8 +229,9 @@ Require real policy and PostgreSQL regressions for preview isolation, consent,
 unchanged-count drift, replay, RLS, ownership, leases, checkpoints and handoff.
 A two-installation production-entry scenario verifies portal selection and
 review, credential continuity, SSO restrictions, rebuild consent, interruption
-and recovery, and later privacy handling. Retain hosted CI, production-image
-and live evaluation gates.
+and recovery, and later privacy handling. Retain hosted CI and production-image
+E2E gates. Follow the [manual evaluation policy](testing-principles.md#evaluation-and-release-evidence)
+for separate quality measurements.
 
 ## Decision providers
 
