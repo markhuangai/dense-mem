@@ -34,7 +34,7 @@ flowchart TB
   Optional --> Results["Ordered per-space Evidence"]
 ```
 
-The [pinned application source](https://github.com/markhuangai/dense-mem/blob/16cc711c8e3804ceb52b3c0e5e6c35c74a0125fd/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
+The [pinned application source](https://github.com/markhuangai/dense-mem/blob/fcaa342444cd55d354269ab76a3c6b4adedcaddc/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
 
 Ranks start at 1 and keep their original positions, including after known Evidence is excluded.
 
@@ -46,7 +46,7 @@ Strict text and vector hits each have weight 1. A relaxed text hit has weight â…
 
 For example, a relaxed hit at rank 60 in both channels earns 1.125/120, below a vector-only hit at rank 1 with 1/61. A text-only name can also lose a place in the returned results. The weight changes the score without deleting that candidate.
 
-With `RECALL_EXPANSION_ENABLED=true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
+With `recall.expansion_enabled` set to `true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
 
 | Candidate | Strict lexical rank | Vector rank | RRF score |
 | --- | ---: | ---: | ---: |

@@ -7,8 +7,8 @@ workflows: ["deploy"]
 
 # Public HTTPS And Redis
 
-The base deployment binds locally. Use the expert deployment when the main
-listener needs public HTTPS or when replicas need distributed coordination.
+The YAML quickstart binds locally. Add a TLS ingress for public access and
+configure shared Redis coordination before starting a second server.
 
 Exact setting names/defaults are in [Configuration]({{ '/Configuration/' | relative_url }}).
 
@@ -34,25 +34,23 @@ and Docker administration remain private.
 
 ## HTTPS
 
-Use a pinned release's expert Compose example. Configure the domain/contact
-values required by its ingress implementation, then enable its TLS profile.
-The bundled Traefik profile uses an explicit Compose file-provider config that
-routes to `http://server:8080`; it does not mount or require the Docker socket.
-An external ingress may be used instead and remains responsible for its own
-discovery and exposure policy.
+Put a TLS ingress in front of the main listener. For example, a Traefik
+file provider on the same private Compose network can route to
+`http://server:8080` without access to the Docker socket. Configure the
+public domain and certificate renewal at the ingress.
 
 Protected requests may carry an MCP or user-portal API-key bearer credential,
 an opaque user-portal API-key session cookie, or a user-portal SSO session
 cookie. Do not expose plain HTTP outside loopback/private networks.
 
-The expert Traefik route matches the configured host and forwards the original
+An ingress route matches the configured host and forwards the original
 request path to the Dense-Mem listener on port `8080`; it must not strip or
 rewrite `/ui` or `/ui/api`. The portal cookies are host-only. API-key session
 cookies are scoped to `/ui` and SSO session cookies to `/`, so a custom domain
 works without a cookie `Domain` override. Set the
 runtime `SSO_COOKIE_SECURE` setting to `true` for the HTTPS custom-domain
 deployment. The setting is PostgreSQL-backed and changed through the private
-control portal; it is not an authoritative Compose environment variable.
+control portal.
 
 Public edge controls include:
 
@@ -108,9 +106,9 @@ Retain the application body limit and allow bounded responses and request deadli
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TD
   Count{"Dense-Mem server processes"} -->|one| Optional["Redis optional"]
-  Optional --> Local["No REDIS_ADDR<br/>intentional in-process coordination"]
-  Optional --> Distributed["REDIS_ADDR<br/>distributed coordination"]
-  Count -->|"two or more"| Required["Redis required and<br/>DISTRIBUTED_COORDINATION_REQUIRED=true"]
+  Optional --> Local["No redis.addr<br/>intentional in-process coordination"]
+  Optional --> Distributed["redis.addr<br/>distributed coordination"]
+  Count -->|"two or more"| Required["Redis required and<br/>coordination.distributed_required set to true"]
   Required --> Health{"Redis healthy?"}
   Health -- No --> NotReady["Fail readiness/drain"]
   Health -- Yes --> Distributed
@@ -140,14 +138,14 @@ Redis never owns:
 
 Compose Redis healthchecks authenticate with `REDISCLI_AUTH` so the password is
 not placed in the `redis-cli` argument list. Keep the healthcheck and server
-credentials in the same secret environment or secret-manager scope.
+credentials in the same secret-manager scope.
 
 PostgreSQL remains the authoritative workflow and knowledge ledger. Redis loss does not remove
 memory.
 
 ## Single Instance
 
-Leaving `REDIS_ADDR` empty is a valid intentional mode for one server process.
+Leaving `redis.addr` empty is a valid intentional mode for one server process.
 `GET /health` returns `200` with `"degraded": true` and the reason
 `in-memory backend: no cross-instance rate limiting or session cleanup`.
 That is the expected report for an intentional single-process deployment.
@@ -156,6 +154,15 @@ Do not add a second process until all coordination contracts use a shared
 backend.
 
 ## Replicas
+
+Configure each replica in `config.yaml`. Use the same private Redis endpoint, credentials and TLS policy across the deployment.
+
+```yaml
+redis:
+  addr: redis:6379
+coordination:
+  distributed_required: true
+```
 
 All replicas use:
 

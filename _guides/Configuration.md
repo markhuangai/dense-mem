@@ -7,25 +7,81 @@ workflows: ["deploy","storage"]
 
 # Configuration
 
-Startup environment variables configure connections, providers, listeners, and hard bounds. PostgreSQL-backed runtime settings configure supported operator policy. This page owns setting names and defaults; procedures belong to [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).
+Use a private `config.yaml` for startup settings. Change runtime policy through the control portal. The [Quick Start]({{ '/Quick-Start/' | relative_url }}) builds a matching image and starts the stack.
 
 ## Sources And Precedence
 
 ```mermaid
-%%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart LR
-  Environment["Deployment environment"] --> Startup["Validated startup configuration<br/>Restart to change"]
-  Database[("PostgreSQL app_config")] --> Runtime["Validated runtime snapshot"]
-  Control["Private control settings"] --> Database
-  Startup --> Effective["Effective operation configuration"]
-  Runtime --> Effective
+  File[Private config.yaml] --> Validate[Validate at startup]
+  Validate -->|invalid| Stop[Stop with a configuration error]
+  Validate -->|valid| Server[Dense-Mem server]
+  Control[Control portal] --> DB[PostgreSQL runtime settings]
+  DB --> Server
 ```
 
-Compose forwards a selected set of environment variables. Use a deployment override for additional startup variables. Runtime keys are not automatically environment overrides. Examples can explicitly choose values different from application defaults.
+### YAML Startup Configuration
+
+Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
+
+```yaml
+version: 2
+ai:
+  verifier:
+    max_concurrency: 3
+```
+
+This excerpt limits the verifier to three concurrent calls. Include `version: 2` once per document. Merge the examples below into the corresponding sections of your file. Omitted fields retain any value supplied by the deployment before defaults apply. Explicit zero and `false` count as supplied values. Empty strings follow the field's default, inheritance or required-value rules.
+
+Use one regular file up to 64 KiB, including any comments. Relative paths resolve from the process working directory. Use exact nested keys and an integer version of 2. Quote strings resembling numbers, dates or booleans. Use decimal integers for counts and the PostgreSQL port, a finite decimal for the confidence threshold, and `true` or `false` for switches. Unknown or duplicate keys, dotted key names, lists, nulls, anchors, aliases, merge keys and explicit tags fail validation. There is no variable substitution or hot reload.
+
+#### YAML field reference
+
+Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrency` is the `max_concurrency` field under `ai` → `verifier`. Use the section tables below for requirements and defaults.
+
+| Group | Supported fields |
+| --- | --- |
+| `logging` | `level` |
+| `app` | `timezone`, `user_portal_base_path` |
+| `control` | `http_addr`, `portal_token` |
+| `postgres` | `dsn`, `dsn_file`, `host`, `port`, `user`, `password`, `db`, `sslmode`, `max_open_conns`, `max_idle_conns`, `advisory_lock_concurrency`, `conn_max_lifetime_seconds`, `migration_timeout_seconds`, `slow_query_threshold_ms` |
+| `redis` | `addr`, `password`, `db`, `tls_enabled` |
+| `coordination` | `distributed_required` |
+| `http` | `max_body_bytes`, `auth_verify_max_concurrency`, `rate_limit_per_minute` |
+| `sse` | `heartbeat_seconds`, `max_duration_seconds`, `max_concurrent_streams` |
+| `ai.embedding` | `api_url`, `api_key`, `api_key_file`, `model`, `dimensions`, `omit_dimensions`, `timeout_seconds`, `max_concurrency`, `max_batch_items` |
+| `ai.verifier` | `api_url`, `api_key`, `api_key_file`, `headers_file`, `model`, `disable_temperature`, `timeout_seconds`, `max_concurrency`, `max_input_tokens`, `max_output_tokens`, `max_candidate_context_tokens`, `tokenizer` |
+| `ai.remember` | `model` |
+| `ai.decision` | `provider`, `auth_mode`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` |
+| `session` | `ingest_enabled` |
+| `recall` | `expansion_enabled`, `disable_query_embedding` |
+| `memory` | `auto_write_confidence_threshold` |
+| `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` |
+| `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
+| `exports` | `audit_enabled`, `diagnostic_bundle_enabled` |
+
+Keep image pins, published ports, proxy configuration, database provisioning and PostgreSQL tuning in the deployment manifest. PostgreSQL owns runtime policy including the public URL, general timezone and Decision overrides.
+
+#### Private credentials
+
+Literal API keys, passwords and the control portal token are supported in private YAML. Restrict writes to trusted operators and grant the non-root service user read access. Keep secrets outside version control and the Docker build context. Never print a private file or rendered manifest. Each resolved credential, including the encoded DSN, must fit within 8192 bytes. Header settings still reference files.
+
+1. Back up the working configuration privately. Verify the writable database target, embedding identity and dimensions before editing. Check each provider endpoint with its credential.
+2. Reapply file permissions after replacement. Validate and recreate the server with the complete Compose file list below. For a scrape token change or rollback, update the Prometheus secret too, recreate both services and check that Prometheus can scrape the server.
+3. Check `/ready` and the effective models. At INFO, `config.resolved` reports the database mode and verifier concurrency. For failures, read `config.rejected` on stderr for a field or location and repair. These records precede the database log sink.
+4. To undo a configuration edit, restore the previous file on the same compatible image and repeat the restart and readiness checks. Leave the database volume in place.
+
+Keep all active overrides in the same order for every command. This Bash example includes a mounted key. Remove the `-f provider-secret.yaml` pair if unused. Include any proxy, database, telemetry and exporter files in deployment order. Restore the matching list after a rollback or in a new shell. Omitting a file can remove a credential mount.
+
+```bash
+compose_files=(-f compose.yaml -f provider-secret.yaml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --no-deps --force-recreate --wait server
+```
 
 ### Model Provider Outbound Proxy
 
-Ordinary direct deployments need no change. When model-provider requests must use an outbound proxy, add this explicit `docker-compose.proxy.yml` beside your release-matched `docker-compose.yml`:
+Ordinary direct deployments need no change. When model-provider requests must use an outbound proxy, add this explicit `docker-compose.proxy.yml` beside your release-matched `compose.yaml`:
 
 ```yaml
 services:
@@ -35,16 +91,18 @@ services:
       NO_PROXY: localhost,127.0.0.1,::1,postgres,redis
 ```
 
-This uses `server` for base and expert Compose. For the demo manifest, replace `server` with `demo` in both the override and the command below. Replace the reserved proxy hostname with your approved, container-reachable proxy. Adding an extra variable only to the shell or Compose interpolation `.env` does not ensure the shipped manifest forwards it into the application container; the override explicitly supplies it. Docker-level proxy defaults may also exist independently.
+Replace the proxy hostname with an approved, container-reachable proxy. This Compose override configures outbound networking for the container. Docker-level proxy defaults may also apply.
 
-Keep `AI_API_URL`, `AI_VERIFIER_API_URL`, and, when enabled, `AI_DECISION_API_URL` pointed at their **provider endpoints**, not at the proxy. Go selects `HTTPS_PROXY` for an `https://` destination and `HTTP_PROXY` for an `http://` destination; the example's `http://` proxy URL can tunnel HTTPS using CONNECT. Add `HTTP_PROXY` under the same `environment` mapping if HTTP provider URLs must also use the proxy.
+Keep `ai.embedding.api_url`, `ai.verifier.api_url`, and, when enabled, `ai.decision.api_url` pointed at their **provider endpoints**, not at the proxy. Go selects `HTTPS_PROXY` for an `https://` destination and `HTTP_PROXY` for an `http://` destination; the example's `http://` proxy URL can tunnel HTTPS using CONNECT. Add `HTTP_PROXY` under the same `environment` mapping if HTTP provider URLs must also use the proxy.
 
 `NO_PROXY` lists direct destinations. Preserve deployment-specific exceptions and add a directly reachable provider hostname such as `models.example.com` only when that provider must bypass the proxy. Go also bypasses `localhost` and loopback IP destinations automatically. These defaults are process-wide for Go HTTP clients using the default transport; they do not provide per-model proxy isolation or configure other runtimes.
 
-Recreate the affected application service after changing its environment, using the same deployment inputs and override files as usual:
+Recreate the affected application service after changing its proxy configuration, using the same deployment inputs and override files as usual:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d --force-recreate server
+# Include any other active overrides in deployment order.
+compose_files=(-f compose.yaml -f docker-compose.proxy.yml)
+docker compose "${compose_files[@]}" up -d --force-recreate server
 ```
 
 ```mermaid
@@ -64,79 +122,101 @@ Verify two explicit provider destinations with your network operator, without re
 
 A proxy refusal must remain a provider failure; it must not be treated as a successful direct route. Keep normal TLS verification enabled. Proxy routing does not replace certificate trust; install your approved CA in the container's trust store when the proxy inspects TLS.
 
-This recipe describes application revision `ecb645f65f46`: [base](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml), [expert](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml), and [demo](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.demo.yml) manifests; the default HTTP clients in [embedding](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Both application Dockerfiles select that Go version. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
+See the default HTTP clients for [embedding](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Check the Go version in the Dockerfile for your build. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
 
 ## Required Startup Settings
 
 | Setting | Requirement |
 | --- | --- |
-| `POSTGRES_DSN`, `POSTGRES_DSN_FILE`, or PostgreSQL components | Writable single-primary database. |
-| `AI_API_URL`, `AI_API_KEY` or `AI_API_KEY_FILE` | Embedding endpoint and direct or mounted-file credential. |
-| `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Explicit model and positive compatible dimensions. |
-| `AI_VERIFIER_MODEL` | Explicit assessment model. |
-| `CONTROL_PORTAL_TOKEN` | Control access in the bundled setup. |
-
-Use the environment example from the same release as your image. The
-[application source example at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/.env.example) shows the updated settings. Keep credentials private.
+| `postgres.dsn`, `postgres.dsn_file`, or PostgreSQL components | Writable single-primary database. |
+| `ai.embedding.api_url`, `ai.embedding.api_key` or `ai.embedding.api_key_file` | Embedding endpoint and direct or mounted-file credential. |
+| `ai.embedding.model`, `ai.embedding.dimensions` | Explicit model and positive compatible dimensions. |
+| `ai.verifier.model` | Explicit assessment model. |
+| `control.portal_token` | Control access in the bundled setup. |
 
 ### Mounted Provider Credentials
 
-`AI_API_KEY_FILE`, `AI_VERIFIER_API_KEY_FILE`, and `AI_DECISION_API_KEY_FILE` are alternatives to their corresponding direct variables. Each process reads each applicable file once at startup; direct-only configurations retain their existing behavior. The [implementation at revision `fe8852dd`](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/internal/config/credential_file.go) establishes source support, not availability in an older release or deployed image. Use an image containing that revision and matching Compose files before choosing file-only credentials.
+Use one credential per active role. When switching to a mounted key, explicitly clear the direct key in `config.yaml` as shown below. Omitting it can leave an inherited key active. Startup rejects two active credential sources.
 
-1. Follow the [worked Compose secret override at that revision](https://github.com/markhuangai/dense-mem/blob/fe8852dd718b69aa8838ef271032ff73133c76cf/examples/README.md#provider-and-local-model-setup). Supply your own host credential file, mount it as the named secret, and set the corresponding `_FILE` variable to its container path. The example targets `server` in base/expert; use `demo` for demo. Grant the non-root `densemem` user read access through the host file's ownership and permissions; file-backed Compose secrets use bind mounts.
-2. Leave the corresponding direct variable empty. Store one nonempty credential of at most 8192 bytes, optionally followed by one LF or CRLF. Surrounding whitespace, embedded line breaks, NUL, and other HTTP-invalid control bytes are rejected. Mounted/projected symlinks must resolve to a readable regular file.
-3. Render the override using the example's `config --quiet` command, then start the service. After rotating the host file, follow that example's service-scoped recreation command with the same environment, image pin, and Compose files: `server` for base/expert, `demo` for demo. Atomic replacement can leave an existing single-file bind mount referencing the old inode; starting a new process inside that container may still read the old credential until the application service is recreated and remounts the source.
+```yaml
+ai:
+  embedding:
+    api_key: ""
+    api_key_file: /run/secrets/model_api_key
+```
 
-Both sources set, unavailable/nonregular files, and malformed contents fail startup without fallback. Errors identify the variable and corrective action: choose one source, mount a readable regular file, or correct the single credential line. They omit the raw credential and file path. Role-specific requirements and inheritance are listed below; a disabled Decision provider ignores `AI_DECISION_API_KEY_FILE`.
+Save this override alongside `compose.yaml` as `provider-secret.yaml`.
+
+```yaml
+services:
+  server:
+    secrets:
+      - model_api_key
+secrets:
+  model_api_key:
+    file: ./private/model-api-key
+```
+
+Store one nonempty credential of at most 8192 bytes with an optional final LF or CRLF. Surrounding whitespace, embedded line breaks and NUL are rejected. Grant the non-root service user read access. Use separate files for an explicit verifier endpoint and enabled Decisions. A disabled Decision provider ignores its file.
+
+```bash
+# Include any other active overrides in deployment order.
+compose_files=(-f compose.yaml -f provider-secret.yaml)
+docker compose "${compose_files[@]}" config --quiet
+docker compose "${compose_files[@]}" up -d --force-recreate --no-deps --wait server
+```
+
+Repeat after rotating a credential. Recreating the container refreshes a single-file mount after atomic replacement. Conflicting credentials, unavailable files and malformed contents stop startup.
 
 ## Listeners
 
-| Variable | Default | Meaning |
+Keep the main listener at port 8080 for the image health check. Set the control listener in `config.yaml` and publish ports through Compose. Keep control access private.
+
+| Setting | Default | Meaning |
 | --- | --- | --- |
-| `HTTP_ADDR` | `:8080` | Main listener. |
-| `CONTROL_HTTP_ADDR` | `:8090` | Separate control listener. |
+| `control.http_addr` | `:8090` | Separate control listener. |
 | `DENSE_MEM_PORT` | `8080` in Compose | Published main port. |
-| `CONTROL_PORTAL_BIND` | `127.0.0.1` in expert Compose | Published control address; base Compose fixes loopback. |
 | `CONTROL_PORTAL_PORT` | `8090` in Compose | Published control port. |
 
 ## PostgreSQL And pgvector
 
-| Variable | Application default | Meaning |
+| Setting | Application default | Meaning |
 | --- | --- | --- |
-| `POSTGRES_DSN` | Empty | Full DSN; mutually exclusive with `POSTGRES_DSN_FILE`. |
-| `POSTGRES_DSN_FILE` | Empty | Read the full DSN from this application-visible file at startup. |
-| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Required for component configuration | Connection components. |
-| `POSTGRES_PORT` | `5432` | Database connection port. Expert Compose uses it as the PostgreSQL host port on loopback. |
-| `POSTGRES_SSLMODE` | `disable` | Driver TLS mode; configure for deployment. |
-| `POSTGRES_MAX_OPEN_CONNS` | `25` | Per-process pool bound. |
-| `POSTGRES_MAX_IDLE_CONNS` | `10` | Idle pool target. |
-| `POSTGRES_CONN_MAX_LIFETIME_SECONDS` | `1800` | Connection lifetime. |
-| `POSTGRES_MIGRATION_TIMEOUT_SECONDS` | `0` | No overall migration deadline; positive values are limited to 86400 seconds. Shutdown still cancels. |
-| `POSTGRES_SLOW_QUERY_THRESHOLD_MS` | `200` | Positive slow-query threshold. Each slower statement logs a console WARN `slow postgres query` with its `sql_fingerprint`; the operation log persists one `slow_postgres_query_summary` per fingerprint per 60-second window ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). |
+| `postgres.dsn` | Empty | Full DSN; mutually exclusive with `postgres.dsn_file`. |
+| `postgres.dsn_file` | Empty | Read the full DSN from this application-visible file at startup. |
+| `postgres.host`, `postgres.user`, `postgres.password`, `postgres.db` | Required for component configuration | Connection components. |
+| `postgres.port` | `5432` | Database connection port. Use the port reachable from the server container. |
+| `postgres.sslmode` | `disable` | Driver TLS mode; configure for deployment. |
+| `postgres.max_open_conns` | `25` | Per-process pool bound. |
+| `postgres.max_idle_conns` | `10` | Idle pool target. |
+| `postgres.conn_max_lifetime_seconds` | `1800` | Connection lifetime. |
+| `postgres.migration_timeout_seconds` | `0` | No overall migration deadline; positive values are limited to 86400 seconds. Shutdown still cancels. |
+| `postgres.slow_query_threshold_ms` | `200` | Positive slow-query threshold. Each slower statement logs a console WARN `slow postgres query` with its `sql_fingerprint`; the operation log persists one `slow_postgres_query_summary` per fingerprint per 60-second window ([Telemetry]({{ '/Telemetry/#postgresql-load-diagnostics' | relative_url }})). |
 
-Configure `POSTGRES_DSN` or the connection components with the provider's direct writable-primary endpoint, or a session-pooling endpoint that retains the same PostgreSQL backend for the full client connection. Transaction and statement pooling cannot supply these session semantics. PgBouncer's [pool-mode definition](https://github.com/pgbouncer/pgbouncer/blob/b7b67a18a6efdff8c9be81ec25cfce8c4d1ace48/doc/config.md#pool_mode) explains when each mode releases the backend; this requirement is not certification of every session-pooling deployment.
+Configure `postgres.dsn` or the connection components with the provider's direct writable-primary endpoint, or a session-pooling endpoint that retains the same PostgreSQL backend for the full client connection. Transaction and statement pooling cannot supply these session semantics. PgBouncer's [pool-mode definition](https://github.com/pgbouncer/pgbouncer/blob/b7b67a18a6efdff8c9be81ec25cfce8c4d1ace48/doc/config.md#pool_mode) explains when each mode releases the backend; this requirement is not certification of every session-pooling deployment.
 
-Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/knowledge/postgres/remember_attempt_lock.go) holds a session advisory lock on a dedicated `sql.Conn` across transactions; [migrations](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/storage/postgres/migrator.go) and [search bootstrap](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/search/postgres/bootstrap.go) also use session locks. A separate direct migration connection alone does not make a transaction-pooled runtime safe, and successful startup does not prove backend affinity. External transaction multiplexing differs from Go's connection pool: the `POSTGRES_MAX_*` settings above do not restore backend affinity through an intermediary. These requirements describe application source `ecb645f65f46`; verify the deployed revision.
+Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/knowledge/postgres/remember_attempt_lock.go) holds a session advisory lock on a dedicated `sql.Conn` across transactions; [migrations](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/storage/postgres/migrator.go) and [search bootstrap](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/search/postgres/bootstrap.go) also use session locks. A separate direct migration connection alone does not make a transaction-pooled runtime safe, and successful startup does not prove backend affinity. External transaction multiplexing differs from Go's connection pool: the PostgreSQL pool settings above do not restore backend affinity through an intermediary. These requirements describe application source `ecb645f65f46`; verify the deployed revision.
 
-Base Compose keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
+The quickstart keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
 
 Use this example for a direct connection to an external writable PostgreSQL primary requiring TLS.
 
-```dotenv
-POSTGRES_DSN=postgres://example_user:example_password@db.example.com:5432/densemem?sslmode=verify-full&sslrootcert=/etc/dense-mem/certs/provider-ca.pem
+```yaml
+postgres:
+  dsn: "postgres://example_user:example_password@db.example.com:5432/densemem?sslmode=verify-full&sslrootcert=/etc/dense-mem/certs/provider-ca.pem"
 ```
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `POSTGRES_DSN` takes precedence. `POSTGRES_SSLMODE` applies when Dense-Mem builds the URI from component variables. See [configuration loading at revision `ecb645f65f46`](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go#L459-L468).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `82d5f65c3799`](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go#L872-L885).
 
-Supply the DSN to the application process and mount the CA bundle at its readable `sslrootcert` path. Bundled Compose services set `POSTGRES_HOST: postgres` and `POSTGRES_SSLMODE: disable`. They do not forward `POSTGRES_DSN` from the host-side `.env`. See [base Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L63-L68) and [expert Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.expert.yml#L118-L123).
+Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
 ### Compose Server Tuning
 
-The example Compose files pass these PostgreSQL server settings to the `postgres` service. The defaults suit a small host; the starting values in `examples/.env.example` suit a dedicated host with about 8 GB of RAM. A changed value applies only after the `postgres` container is recreated.
+The example Compose files pass these PostgreSQL server settings to the `postgres` service. The defaults suit a small host; the proposed production values below suit a dedicated host with about 8 GB of RAM. A changed value applies only after the `postgres` container is recreated.
 
-| Variable | Server setting | Compose default | Production starting value |
+| Setting | Server setting | Compose default | Production starting value |
 | --- | --- | --- | --- |
 | `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `256MB` | `2GB` |
 | `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `1GB` | `6GB` |
@@ -145,22 +225,26 @@ The example Compose files pass these PostgreSQL server settings to the `postgres
 | `POSTGRES_SHARED_PRELOAD_LIBRARIES` | `shared_preload_libraries` | `pg_stat_statements` | `pg_stat_statements` |
 | `POSTGRES_SHM_SIZE` | Container `/dev/shm` size | `256mb` | `1gb` |
 
-Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. These settings arrive with release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+Preloading `pg_stat_statements` does not create the extension; the [Operations Runbook]({{ '/Operations-Runbook/#postgresql-statement-statistics' | relative_url }}) covers that step. PostgreSQL tuning was introduced in release v2.9.2; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
-Startup requires a writable primary and rejects unsupported replica/distributed topology, including separate `POSTGRES_READ_DSN` configuration. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
+Startup requires a writable primary and rejects unsupported replica/distributed topology, including a separate read DSN. Migration phase/count updates and liveness heartbeats follow the [migration observation contract]({{ '/Telemetry/#migration-observations' | relative_url }}). The image healthcheck has a 30-minute start period; extend startup/rollout grace for longer migrations. Budget connections across all replicas.
 
-`POSTGRES_DSN_FILE` loads once at startup. Choose at most one nonempty setting from `POSTGRES_DSN` and `POSTGRES_DSN_FILE`. Setting both fails configuration. When neither is set, Dense-Mem builds the DSN from components as before. Direct DSN behavior stays unchanged. An explicit caller-supplied `LoadWithPostgresDSN` override takes precedence over both environment settings.
+`postgres.dsn_file` loads once at startup. Choose at most one nonempty setting from `postgres.dsn` and `postgres.dsn_file`. Setting both fails configuration. When neither is set, Dense-Mem builds the DSN from components as before.
 
-The file must contain one nonempty pgx connection-string line, at most 8,192 bytes plus an optional trailing LF or CRLF. Dense-Mem removes that one line terminator and preserves other bytes, including significant spaces in keyword values. NUL and embedded line breaks are invalid. An unreadable, empty, oversized, or invalid selected file stops startup without falling back to components. File errors name `POSTGRES_DSN_FILE` with a bounded reason.
+The file must contain one nonempty pgx connection-string line, at most 8,192 bytes plus an optional trailing LF or CRLF. Dense-Mem removes that one line terminator and preserves other bytes, including significant spaces in keyword values. NUL and embedded line breaks are invalid. An unreadable, empty, oversized, or invalid selected file stops startup without falling back to components. File errors identify the connection file setting and give a bounded reason.
 
-This Compose fragment grants only the server access to a local secret file. It assumes you have configured the server's other required environment, image tag or digest, network, CA mounts, and a reachable external writable PostgreSQL primary. Store the full connection string in `./secrets/postgres-dsn`, outside the manifest and process environment.
+For a mounted DSN, set the server-visible path in `config.yaml`.
+
+```yaml
+postgres:
+  dsn_file: /run/secrets/postgres_dsn
+```
+
+Grant the server read access using this Compose override. Supply a private file for the external writable primary and mount any required CA certificates.
 
 ```yaml
 services:
   server:
-    image: ${DENSE_MEM_IMAGE:?Set a production image with POSTGRES_DSN_FILE support}
-    environment:
-      POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
     secrets:
       - postgres_dsn
 secrets:
@@ -168,56 +252,58 @@ secrets:
     file: ./secrets/postgres-dsn
 ```
 
-The bundled base and expert Compose stacks configure their own PostgreSQL service and require component variables. Adding `POSTGRES_DSN_FILE` to their host-side `.env` does not forward it or grant the server a secret mount. Use an operator-managed server configuration for this fragment. Check that your deployed image includes the [implementing source](https://github.com/markhuangai/dense-mem/blob/5fae4b5c569f4002ada4521ba6fc126f5b4d2574/internal/config/config.go).
-
 ## Embedding Provider And Contract
 
-| Variable | Application default | Meaning |
+| Setting | Application default | Meaning |
 | --- | --- | --- |
-| `AI_API_URL` | Required | OpenAI-compatible embedding endpoint. |
-| `AI_API_KEY` or `AI_API_KEY_FILE` | Required | Direct credential or [mounted credential file](#mounted-provider-credentials). |
-| `AI_API_EMBEDDING_MODEL`, `AI_API_EMBEDDING_DIMENSIONS` | Required | Model and response dimensions. |
-| `AI_API_EMBEDDING_OMIT_DIMENSIONS` | `false` | When `true`, omit the optional `dimensions` request field; configured response dimensions remain required. Unset or `false` sends the configured positive integer. |
-| `AI_API_EMBEDDING_TIMEOUT_SECONDS` | `30` | Provider ceiling within operation deadline. |
-| `AI_API_EMBEDDING_MAX_CONCURRENCY` | `8` | Process-wide provider concurrency. |
-| `AI_API_EMBEDDING_MAX_BATCH_ITEMS` | `256` | Texts per upstream HTTP request. |
+| `ai.embedding.api_url` | Required | OpenAI-compatible embedding endpoint. |
+| `ai.embedding.api_key` or `ai.embedding.api_key_file` | Required | Direct credential or [mounted credential file](#mounted-provider-credentials). |
+| `ai.embedding.model`, `ai.embedding.dimensions` | Required | Model and response dimensions. |
+| `ai.embedding.omit_dimensions` | `false` | When `true`, omit the optional `dimensions` request field; configured response dimensions remain required. Unset or `false` sends the configured positive integer. |
+| `ai.embedding.timeout_seconds` | `30` | Provider ceiling within operation deadline. |
+| `ai.embedding.max_concurrency` | `8` | Process-wide provider concurrency. |
+| `ai.embedding.max_batch_items` | `256` | Texts per upstream HTTP request. |
 
-**Azure OpenAI v1 embeddings (fresh installation).** Provision a `text-embedding-3-small` deployment in Azure first. In your private deployment `.env`, replace these obvious placeholders with your resource, its deployment name, and its securely supplied static resource API key:
+**Azure OpenAI v1 embeddings (fresh installation).** Provision a `text-embedding-3-small` deployment in Azure first. Edit the embedding section of `config.yaml`. Supply the resource, deployment name and static resource API key privately.
 
-```dotenv
-AI_API_URL=https://YOUR-RESOURCE.openai.azure.com/openai/v1
-AI_API_KEY=REPLACE_WITH_YOUR_AZURE_RESOURCE_API_KEY
-AI_API_EMBEDDING_MODEL=YOUR_EMBEDDING_DEPLOYMENT_NAME
-AI_API_EMBEDDING_DIMENSIONS=1536
+```yaml
+ai:
+  embedding:
+    api_url: https://YOUR-RESOURCE.openai.azure.com/openai/v1
+    api_key: ""  # Fill in privately
+    model: YOUR_EMBEDDING_DEPLOYMENT_NAME
+    dimensions: 1536
 ```
 
 The deployment name may differ from `text-embedding-3-small`. Dense-Mem appends `/embeddings` and sends `Authorization: Bearer`, the deployment name as `model`, an `input` array, and `dimensions`. Use the v1 base above, without `/embeddings`, `/deployments/...`, or a dated `api-version` query. Microsoft's [v1 API lifecycle](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) and [embeddings REST reference](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings) document this API-key path; explicit dimensions require `text-embedding-3` or later models. This example does not provide Entra token refresh.
 
-Keep assessment on a separately configured supported provider: explicitly set both `AI_VERIFIER_API_URL` and `AI_VERIFIER_API_KEY`, plus its `AI_VERIFIER_MODEL`, rather than inheriting the Azure embedding URL/key. Retain any `AI_REMEMBER_MODEL` for that assessment provider and independent Decision settings; see [Assessor](#assessor) and [Typed Decision Providers](#typed-decision-providers). This recipe covers embeddings only: Azure's [structured-output restrictions](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs) exclude bounds such as `maxItems` used by current assessment schemas.
+Keep assessment on a separately configured supported provider: explicitly set both `ai.verifier.api_url` and `ai.verifier.api_key`, plus its `ai.verifier.model`, rather than inheriting the Azure embedding URL/key. Retain any `ai.remember.model` for that assessment provider and independent Decision settings; see [Assessor](#assessor) and [Typed Decision Providers](#typed-decision-providers). This recipe covers embeddings only: Azure's [structured-output restrictions](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs) exclude bounds such as `maxItems` used by current assessment schemas.
 
 For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
 
-This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go) at source revision `ecb645f65f46`; it does not establish deployed availability or live Azure validation.
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go) at source revision `82d5f65c3799`; it does not establish deployed availability or live Azure validation.
 
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
 Changing the configured model or dimensions is not an online vector migration. Startup checks the persisted contract. See [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}).
 
-For a fixed-width endpoint that rejects the optional `dimensions` field, set `AI_API_EMBEDDING_OMIT_DIMENSIONS=true` only after checking the provider model's documented native width. Keep `AI_API_EMBEDDING_DIMENSIONS` equal to that width. This illustrative example assumes an endpoint serving `nomic-embed-text` at 768 dimensions. Replace the URL, key, model, and width with your provider's values and documented native width:
+For a fixed-width endpoint that rejects the optional `dimensions` field, set `ai.embedding.omit_dimensions` to `true` only after checking the provider model's documented native width. Keep `ai.embedding.dimensions` equal to that width. This illustrative example assumes an endpoint serving `nomic-embed-text` at 768 dimensions. Replace the URL, key, model, and width with your provider's values and documented native width:
 
-```dotenv
-AI_API_URL=https://embeddings.example.com/v1
-AI_API_KEY=replace-with-provider-key
-AI_API_EMBEDDING_MODEL=nomic-embed-text
-AI_API_EMBEDDING_DIMENSIONS=768
-AI_API_EMBEDDING_OMIT_DIMENSIONS=true
+```yaml
+ai:
+  embedding:
+    api_url: https://embeddings.example.com/v1
+    api_key: ""  # Fill in privately
+    model: nomic-embed-text
+    dimensions: 768
+    omit_dimensions: true
 ```
 
-Use image and base, expert, or demo Compose files that include this setting, then recreate the Dense-Mem server container to apply the startup environment. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
+Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. Source at application revision `2f1820bd5558`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/config/config.go#L512-L515), [request serialization](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/embedding/openai_provider.go#L177-L187), [response validation](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/internal/embedding/openai_provider.go#L299-L306), and [base Compose forwarding](https://github.com/markhuangai/dense-mem/blob/2f1820bd5558a16a692d6576251f53af7b97b718/examples/docker-compose.base.yml#L81-L82).
+Check your deployment revision for this option before using it. Source at application revision `82d5f65c3799`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go#L299-L306).
 
-For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed. See the [base Compose server](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml#L56).
+For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
 ```yaml
 services:
@@ -237,7 +323,7 @@ Trust applies to Go clients using that server process's roots and is not limited
 
 ## Local Ollama For A First Memory
 
-Use this with the fresh [base Compose quickstart]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}), Docker Compose, and [Ollama installed on the Docker host](https://docs.ollama.com/quickstart). Allow enough host memory for both an embedding model and a chat model. The chat endpoint must support OpenAI-compatible `/chat/completions` with `response_format` of type `json_schema` and strict structured output; plain text or JSON mode alone is insufficient. See Ollama's [OpenAI compatibility](https://docs.ollama.com/openai) and [structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
+Use this with the fresh [YAML quickstart]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}), Docker Compose, and [Ollama installed on the Docker host](https://docs.ollama.com/quickstart). Allow enough host memory for both an embedding model and a chat model. The chat endpoint must support OpenAI-compatible `/chat/completions` with `response_format` of type `json_schema` and strict structured output; plain text or JSON mode alone is insufficient. See Ollama's [OpenAI compatibility](https://docs.ollama.com/openai) and [structured outputs](https://docs.ollama.com/capabilities/structured-outputs).
 
 Install the two model roles on that host. These are example selections, not a current Dense-Mem quality recommendation:
 
@@ -246,24 +332,24 @@ ollama pull nomic-embed-text
 ollama pull llama3.2
 ```
 
-Replace the corresponding entries in the quickstart's private `.env` with:
+Replace the corresponding entries in the quickstart's private `config.yaml` with:
 
-```dotenv
-AI_API_URL=http://host.docker.internal:11434/v1
-AI_API_KEY=ollama
-AI_API_EMBEDDING_MODEL=nomic-embed-text
-AI_API_EMBEDDING_DIMENSIONS=768
-AI_VERIFIER_API_URL=
-AI_VERIFIER_API_KEY=
-AI_VERIFIER_MODEL=llama3.2
-AI_REMEMBER_MODEL=
+```yaml
+ai:
+  embedding:
+    api_url: http://host.docker.internal:11434/v1
+    api_key: ollama
+    model: nomic-embed-text
+    dimensions: 768
+  verifier:
+    model: llama3.2
 ```
 
-`AI_VERIFIER_MODEL` must be the exact installed chat-model tag; change it if you pulled another model. [`nomic-embed-text`](https://ollama.com/library/nomic-embed-text) uses 768 dimensions in this example. Dense-Mem requires a nonempty compatibility key; local Ollama ignores the example `ollama` value. It is not access control for the Ollama listener.
+`ai.verifier.model` must be the exact installed chat-model tag; change it if you pulled another model. [`nomic-embed-text`](https://ollama.com/library/nomic-embed-text) uses 768 dimensions in this example. Dense-Mem requires a nonempty compatibility key; local Ollama ignores the example `ollama` value. It is not access control for the Ollama listener.
 
-Empty verifier URL and key reuse the embedding endpoint and key, so both roles use the same Ollama instance. Empty `AI_REMEMBER_MODEL` uses the verifier model for Remember. Remove previous remote-provider overrides for these entries from `.env`, exported shell variables, and Compose overrides; exported variables can take precedence over `.env`. Keep the quickstart's database password, control token, and image pin.
+Omit the verifier URL and key to reuse the embedding endpoint and credential. Omit `ai.remember.model` to use the verifier model for Remember. Keep the database password, control token and image pin.
 
-The URL is from inside the server container: `localhost` there means the container itself. Docker Desktop provides `host.docker.internal`. The base Compose file also supplies `host-gateway` for native Linux, but that alias alone cannot reach Ollama bound only to host loopback. On native Linux, configure Ollama's `OLLAMA_HOST` to a specific private Docker bridge host address reachable from the server network, and use that address in `AI_API_URL` if the alias resolves elsewhere. Restrict access to that private network with the host firewall. Keep the listener private; do not bind it to all network interfaces. See [Ollama's bind-address guidance](https://docs.ollama.com/faq#how-do-i-configure-ollama-server).
+The URL is from inside the server container: `localhost` there means the container itself. Docker Desktop provides `host.docker.internal`. The quickstart Compose file also supplies `host-gateway` for native Linux, but that alias alone cannot reach Ollama bound only to host loopback. On native Linux, configure Ollama's `OLLAMA_HOST` to a specific private Docker bridge host address reachable from the server network, and use that address in `ai.embedding.api_url` if the alias resolves elsewhere. Restrict access to that private network with the host firewall. Keep the listener private; do not bind it to all network interfaces. See [Ollama's bind-address guidance](https://docs.ollama.com/faq#how-do-i-configure-ollama-server).
 
 ```mermaid
 flowchart LR
@@ -277,10 +363,10 @@ Start the stack using the quickstart, then complete [Create A Credential And Con
 
 | Symptom | Bounded check and correction |
 | --- | --- |
-| Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `AI_API_EMBEDDING_DIMENSIONS`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
+| Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `ai.embedding.dimensions`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
 | Provider connection refused or timeout | Check the container-visible URL includes `/v1`, host alias resolution, Ollama's listening address, and private firewall reachability. A successful request from the host's loopback does not establish container access. Use the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}) to distinguish transport failures from model/schema rejection. |
 
-This setup describes [base Compose](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/examples/docker-compose.base.yml), [configuration loading](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go) at application revision `ecb645f65f46`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
+See [configuration loading](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/provider/structured/openai.go) at application revision `82d5f65c3799`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
 
 ## Search Index Construction
 
@@ -290,31 +376,33 @@ Physical limits and strategies are owned by [ANN, HNSW, And Halfvec]({{ '/ANN-HN
 
 ## Assessor
 
-| Variable | Application default | Meaning |
+| Setting | Application default | Meaning |
 | --- | --- | --- |
-| `AI_VERIFIER_API_URL` | Embedding base URL when unset | An explicitly set URL requires an explicitly supplied verifier credential, even when its text equals `AI_API_URL`. |
-| `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE` | Embedding key only when verifier URL and both verifier credential sources are unset | Direct assessment credential or [mounted file](#mounted-provider-credentials). Either source can override the key while inheriting the embedding URL. |
-| `AI_VERIFIER_HEADERS_FILE` | Unset | Server-visible JSON file of additional structured-chat gateway headers, read once at startup. |
-| `AI_VERIFIER_MODEL` | Required | Assessment model. |
-| `AI_REMEMBER_MODEL` | Verifier model | Optional Remember/session model override. |
-| `AI_VERIFIER_DISABLE_TEMPERATURE` | `false` | Omit the temperature argument. |
-| `AI_VERIFIER_TIMEOUT_SECONDS` | `60` | Provider timeout within remaining operation/phase budget. |
-| `AI_VERIFIER_MAX_CONCURRENCY` | `5` | Process-wide provider gate. |
-| `AI_VERIFIER_MAX_INPUT_TOKENS` | `200000` | Complete assessment request/history bound. |
-| `AI_VERIFIER_MAX_OUTPUT_TOKENS` | `65536` | Response acceptance bound. |
-| `AI_VERIFIER_MAX_CANDIDATE_CONTEXT_TOKENS` | `50000` | Candidate-context bound. |
-| `AI_VERIFIER_TOKENIZER` | `o200k_base` | Accounting tokenizer. |
+| `ai.verifier.api_url` | Embedding base URL when unset | An explicitly set URL requires an explicitly supplied verifier credential, even when its text equals `ai.embedding.api_url`. |
+| `ai.verifier.api_key` or `ai.verifier.api_key_file` | Embedding key only when verifier URL and both verifier credential sources are unset | Direct assessment credential or [mounted file](#mounted-provider-credentials). Either source can override the key while inheriting the embedding URL. |
+| `ai.verifier.headers_file` | Unset | Server-visible JSON file of additional structured-chat gateway headers, read once at startup. |
+| `ai.verifier.model` | Required | Assessment model. |
+| `ai.remember.model` | Verifier model | Optional Remember/session model override. |
+| `ai.verifier.disable_temperature` | `false` | Omit the temperature argument. |
+| `ai.verifier.timeout_seconds` | `60` | Provider timeout within remaining operation/phase budget. |
+| `ai.verifier.max_concurrency` | `5` | Process-wide provider gate. |
+| `ai.verifier.max_input_tokens` | `200000` | Complete assessment request/history bound. |
+| `ai.verifier.max_output_tokens` | `65536` | Response acceptance bound. |
+| `ai.verifier.max_candidate_context_tokens` | `50000` | Candidate-context bound. |
+| `ai.verifier.tokenizer` | `o200k_base` | Accounting tokenizer. |
 
 Set limits that the configured model supports. Bounds include schema, instructions, context, and regeneration history. Processing order and complete-response retries are defined in [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
 
-For a gateway that needs additional credentials, set `AI_VERIFIER_API_URL` explicitly and supply the verifier key through `AI_VERIFIER_API_KEY` or `AI_VERIFIER_API_KEY_FILE`. The client uses that key for bearer authorization. Mount a separate private JSON file for the gateway headers and set `AI_VERIFIER_HEADERS_FILE` to its path **inside the server container**. Only structured `/chat/completions` requests use these headers, including Remember/session model overrides. Embeddings and typed Decisions use separate clients.
+For a gateway that needs additional credentials, set `ai.verifier.api_url` explicitly and supply the verifier key through `ai.verifier.api_key` or `ai.verifier.api_key_file`. The client uses that key for bearer authorization. Mount a separate private JSON file for the gateway headers and set `ai.verifier.headers_file` to its path **inside the server container**. Only structured `/chat/completions` requests use these headers, including Remember/session model overrides. Embeddings and typed Decisions use separate clients.
 
 For example, select the headers your gateway actually requires; the values below are credential placeholders:
 
-```dotenv
-AI_VERIFIER_API_URL=https://gateway.example/v1
-AI_VERIFIER_API_KEY=REPLACE_WITH_PROVIDER_KEY
-AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers
+```yaml
+ai:
+  verifier:
+    api_url: https://gateway.example/v1
+    api_key: ""  # Fill in privately
+    headers_file: /run/secrets/verifier_headers
 ```
 
 ```json
@@ -323,7 +411,7 @@ AI_VERIFIER_HEADERS_FILE=/run/secrets/verifier_headers
 
 The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
 
-When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/c7c3463b2b965c78d65068d956f7a525c6b5451f/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
 ## Typed Decision Providers
 
@@ -331,14 +419,17 @@ Decisions are optional. **Administration → Service settings → Model decision
 
 API-key mode requires an independent credential. Supply one key privately or mount a file readable by the server. The following example assumes a mounted file.
 
-```dotenv
-AI_DECISION_PROVIDER=openai
-AI_DECISION_API_URL=https://api.openai.com/v1
-AI_DECISION_MODEL=gpt-6-luna
-AI_DECISION_API_KEY_FILE=/run/secrets/decision_api_key
-AI_DECISION_MAX_INPUT_TOKENS=32000
-AI_DECISION_MAX_QUESTION_INPUT_TOKENS=32000
-AI_DECISION_LONG_CONTEXT_ENABLED=false
+```yaml
+ai:
+  decision:
+    provider: openai
+    api_url: https://api.openai.com/v1
+    model: gpt-6-luna
+    api_key: ""
+    api_key_file: /run/secrets/decision_api_key
+    max_input_tokens: 32000
+    max_question_input_tokens: 32000
+    long_context_enabled: false
 ```
 
 To switch providers, replace the first three values and supply the corresponding key. The server appends the endpoint path to the base URL.
@@ -353,17 +444,17 @@ To switch providers, replace the first three values and supply the corresponding
 Review [Google's data-use terms](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) before enabling a provider for private data. Free-tier content may be used to improve products. Use an approved account and check representative labeled batches before changing models. Gemini Decision 2 uses spread-aware score confidence. Confidence and probability have different meanings, and routing thresholds stay unchanged.
 
 
-| Variable | Default or requirement |
+| Setting | Default or requirement |
 | --- | --- |
-| `AI_DECISION_PROVIDER` | Defaults to `disabled`. Choose `openai`, `typesafe`, `gemini` or `microsoft` to enable. |
-| `AI_DECISION_AUTH_MODE` | Omitted or empty selects `api_key`. Only direct Microsoft Foundry supports `managed_identity`. |
-| `AI_DECISION_API_URL`, `AI_DECISION_MODEL` | Required when enabled. |
-| `AI_DECISION_API_KEY` or `AI_DECISION_API_KEY_FILE` | Independent direct credential or [mounted file](#mounted-provider-credentials), required in API-key mode. The file is not opened when disabled. |
-| `AI_DECISION_MAX_INPUT_TOKENS` | Explicit positive per-request limit when enabled. |
-| `AI_DECISION_MAX_QUESTION_INPUT_TOKENS` | Positive and at most the request limit. Required for TypeSafe and Microsoft. If omitted for OpenAI or Gemini, it follows the effective request limit. |
-| `AI_DECISION_TIMEOUT_SECONDS` | `10`; maximum 86400. |
-| `AI_DECISION_MAX_CONCURRENCY` | `4`; maximum 128. |
-| `AI_DECISION_LONG_CONTEXT_ENABLED` | `false`; TypeSafe only. |
+| `ai.decision.provider` | Defaults to `disabled`. Choose `openai`, `typesafe`, `gemini` or `microsoft` to enable. |
+| `ai.decision.auth_mode` | Omitted or empty selects `api_key`. Only direct Microsoft Foundry supports `managed_identity`. |
+| `ai.decision.api_url`, `ai.decision.model` | Required when enabled. |
+| `ai.decision.api_key` or `ai.decision.api_key_file` | Independent direct credential or [mounted file](#mounted-provider-credentials), required in API-key mode. The file is not opened when disabled. |
+| `ai.decision.max_input_tokens` | Explicit positive per-request limit when enabled. |
+| `ai.decision.max_question_input_tokens` | Positive and at most the request limit. Required for TypeSafe and Microsoft. If omitted for OpenAI or Gemini, it follows the effective request limit. |
+| `ai.decision.timeout_seconds` | `10`; maximum 86400. |
+| `ai.decision.max_concurrency` | `4`; maximum 128. |
+| `ai.decision.long_context_enabled` | `false`; TypeSafe only. |
 
 TypeSafe configuration is capped at 64000 request / 32000 question tokens by default, or 262000 for both with explicit long-context opt-in. These are configured request ceilings, not measurements of provider capability or latency.
 
@@ -383,27 +474,29 @@ Recall sends the query, relevant filters, time or bridge context and up to 50 au
 
 ### Microsoft Foundry Decisions
 
-Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/8ba7fa7348858c45eaf780360ecca5a8692010cf/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
+Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
 
-```dotenv
-AI_DECISION_PROVIDER=microsoft
-AI_DECISION_API_URL=https://<resource>.services.ai.azure.com/providers/microsoft/v1
-AI_DECISION_MODEL=<your-deployment-name>
-AI_DECISION_AUTH_MODE=api_key
-AI_DECISION_API_KEY=
-AI_DECISION_API_KEY_FILE=/run/secrets/foundry-key
-AI_DECISION_MAX_INPUT_TOKENS=32000
-AI_DECISION_MAX_QUESTION_INPUT_TOKENS=32000
-AI_DECISION_LONG_CONTEXT_ENABLED=false
+```yaml
+ai:
+  decision:
+    provider: microsoft
+    api_url: https://<resource>.services.ai.azure.com/providers/microsoft/v1
+    model: <your-deployment-name>
+    auth_mode: api_key
+    api_key: ""
+    api_key_file: /run/secrets/foundry-key
+    max_input_tokens: 32000
+    max_question_input_tokens: 32000
+    long_context_enabled: false
 ```
 
 Mount the key file read-only using [mounted provider credentials](#mounted-provider-credentials). Send text and JSON only. The deployment alias may differ from the required returned model ID `microsoft-decision-1.1`. A mismatched model or invalid distribution fails validation.
 
-For Azure-hosted servers enable the host’s system-assigned identity, grant [Cognitive Services User or equivalent inference access](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/configure-entra-id) on the resource and allow access to the host identity service. Keep the direct HTTPS base above on port 443, set `AI_DECISION_AUTH_MODE=managed_identity` and clear **both** key variables. The SDK obtains and refreshes tokens automatically. An authentication phase failure happens before inference. For an HTTP 401 or 403 check permissions on the target resource.
+For Azure-hosted servers enable the host’s system-assigned identity, grant [Cognitive Services User or equivalent inference access](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/configure-entra-id) on the resource and allow access to the host identity service. Keep the direct HTTPS base above on port 443, set `ai.decision.auth_mode` to `managed_identity` and set both `api_key` and `api_key_file` to `""`. The SDK obtains and refreshes tokens automatically. An authentication phase failure happens before inference. For an HTTP 401 or 403 check permissions on the target resource.
 
 ### Decision gateways
 
-In API-key mode set `AI_DECISION_API_URL` to the approved gateway base including its path prefix. Exclude the final route, embedded credentials, queries and fragments. Use HTTPS, which Microsoft requires. Supply the gateway key through `AI_DECISION_API_KEY` or its mounted file. The gateway receives that key and all submitted data. It must support the selected Decisions protocol and handle upstream credentials. A chat-only proxy cannot serve these requests.
+In API-key mode set `ai.decision.api_url` to the approved gateway base including its path prefix. Exclude the final route, embedded credentials, queries and fragments. Use HTTPS, which Microsoft requires. Supply the gateway key through `ai.decision.api_key` or its mounted file. The gateway receives that key and all submitted data. It must support the selected Decisions protocol and handle upstream credentials. A chat-only proxy cannot serve these requests.
 
 | Provider | Example base | Appended route | Gateway key header |
 | --- | --- | --- | --- |
@@ -418,19 +511,19 @@ For a [network forward proxy](#model-provider-outbound-proxy), keep the intended
 
 ### Verify Decision processing
 
-1. Restart with the updated environment. Recreate the server container when using Compose. In **Model decisions** or authenticated private `GET /control/api/config/decisions`, verify provider, model, limits and effective preferences. Clear incompatible saved overrides before dispatch. A stale snapshot means the last settings refresh failed.
+1. Restart with the updated YAML file. Recreate the server container when using Compose. In **Model decisions** or authenticated private `GET /control/api/config/decisions`, verify provider, model, limits and effective preferences. Clear incompatible saved overrides before dispatch. A stale snapshot means the last settings refresh failed.
 2. Call `recall_memory` with a query that matches at least two authorized items. In the same operation, look for a successful `decision.exchange.completed` and `decision.policy.completed` with action `apply_relevance_scores`. Equal scores preserve the original order.
 3. If Recall reports `decision_reranking_unavailable`, it kept the original ranking. Check the matching task and exchange reason codes. A malformed reply can trigger one complete regeneration. A required Remember failure stores no partial Evidence. On older builds an unknown `cache_write_tokens_details` field requires a decoder update. Raising token limits cannot correct that error.
-4. For an isolated reproduction at DEBUG, read protected console logs for `decision.exchange.payload` by operation, task, batch, attempt and direction. Payload chunks stay out of the portal log sink. Capture above 16 MiB is explicitly unavailable. Protect these logs as Evidence. To roll back, restore the previous startup settings or set `AI_DECISION_PROVIDER=disabled`, restart and recheck saved preferences.
+4. For an isolated reproduction at DEBUG, read protected console logs for `decision.exchange.payload` by operation, task, batch, attempt and direction. Payload chunks stay out of the portal log sink. Capture above 16 MiB is explicitly unavailable. Protect these logs as Evidence. To roll back, restore the previous startup settings or set `ai.decision.provider` to `disabled`, restart and recheck saved preferences.
 
 These instructions describe the [application source for Decision support](https://github.com/markhuangai/dense-mem/blob/d6c3d3b362ac1b36323733d2264eba6b12d92d84/adr/architecture.md#decision-providers). Check the revision in your deployed image before using these settings.
 
 ## Recall Search Modes
 
-| Startup variable | Default | Effect |
+| YAML field | Default | Effect |
 | --- | --- | --- |
-| `RECALL_EXPANSION_ENABLED` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
-| `RECALL_DISABLE_QUERY_EMBEDDING` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
+| `recall.expansion_enabled` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
+| `recall.disable_query_embedding` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
 
 See [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}).
 
@@ -450,26 +543,26 @@ These are runtime `app_config` keys edited in the control portal:
 | `TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY` | `1`; range 1–8. |
 | `TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON` | Empty list; at most 128 unique team overrides, each concurrency 1–8. |
 | `TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS` | Empty until configured; 1–1000000000, and must leave room for output. |
-| `APP_TIMEZONE` | General runtime timezone, set under **Settings → General**; `Local` until changed. The startup `APP_TIMEZONE` variable is validated but does not set this key. |
+| `APP_TIMEZONE` | General runtime timezone, set under **Settings → General**; `Local` until changed. The startup `app.timezone` field is validated but does not set this key. |
 
 Configure the model's full request context, including response headroom. Topic-vector backfill uses the active embedding contract and batches up to 256 Topics; the configured embedding provider still controls its upstream request size. Manager Save makes no embedding or Decision call. The Topic storage upgrade migrates all eight supported `ONTOLOGY_MAINTENANCE_*` settings to the corresponding `TOPIC_MAINTENANCE_*` keys. See [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) and [Operations Runbook]({{ '/Operations-Runbook/#topic-maintenance' | relative_url }}).
 
 ## Redis, Rate Limits, And Streams
 
-| Variable | Default |
+| Setting | Default |
 | --- | --- |
-| `REDIS_ADDR`, `REDIS_PASSWORD` | Empty. |
-| `REDIS_DB` | `0`. |
-| `REDIS_TLS_ENABLED`, `DISTRIBUTED_COORDINATION_REQUIRED` | `false`. |
-| `HTTP_MAX_BODY_BYTES` | `1048576`. |
-| `AUTH_VERIFY_MAX_CONCURRENCY` | `8`. |
-| `RATE_LIMIT_PER_MINUTE` | `100`. |
-| `SSE_HEARTBEAT_SECONDS`, `SSE_MAX_DURATION_SECONDS` | `30`, `300`. |
-| `SSE_MAX_CONCURRENT_STREAMS` | `10`. |
+| `redis.addr`, `redis.password` | Empty. |
+| `redis.db` | `0`. |
+| `redis.tls_enabled`, `coordination.distributed_required` | `false`. |
+| `http.max_body_bytes` | `1048576`. |
+| `http.auth_verify_max_concurrency` | `8`. |
+| `http.rate_limit_per_minute` | `100`. |
+| `sse.heartbeat_seconds`, `sse.max_duration_seconds` | `30`, `300`. |
+| `sse.max_concurrent_streams` | `10`. |
 
-During an authenticated MCP POST event stream, a quiet tool call sends an SSE comment (`:` followed by a blank line) at the positive `SSE_HEARTBEAT_SECONDS` interval, even without a progress token. The comment keeps the connection active without reporting a processing stage or acknowledging success. Read the single terminal result or error for the outcome.
+During an authenticated MCP POST event stream, a quiet tool call sends an SSE comment (`:` followed by a blank line) at the positive `sse.heartbeat_seconds` interval, even without a progress token. The comment keeps the connection active without reporting a processing stage or acknowledging success. Read the single terminal result or error for the outcome.
 
-Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `SSE_MAX_DURATION_SECONDS` and proxy overall request limits still apply.
+Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `sse.max_duration_seconds` and proxy overall request limits still apply.
 
 Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/config/config.go#L490-L491), [production composition](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/cmd/internal/serverapp/transport_composition.go#L94-L105), [POST transport](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/sse/lifecycle.go#L156-L179) at application revision `f2e5e26a9992`.
 
@@ -479,7 +572,7 @@ Multiple instances require shared coordination. Redis failure cannot silently sw
 
 | Runtime key | Default |
 | --- | --- |
-| `PUBLIC_BASE_URL` | Empty runtime key; shared public base for SSO and MCP. For an opt-in portal mount, use the same path as `USER_PORTAL_BASE_PATH`; see [path-prefix setup]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
+| `PUBLIC_BASE_URL` | Empty runtime key; shared public base for SSO and MCP. For an opt-in portal mount, use the same path as `app.user_portal_base_path`; see [path-prefix setup]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). |
 | `SCIM_PUBLIC_BASE_URL`, `CONTROL_PUBLIC_BASE_URL` | Empty runtime keys; dedicated ingress bases. |
 | `SSO_ENTITLEMENT_CACHE_TTL_SECONDS` | `300`. |
 | `SSO_SESSION_TTL_SECONDS` | `28800`. |
@@ -507,7 +600,7 @@ Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback
 | No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
 | No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
 
-Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. With `USER_PORTAL_BASE_PATH` unconfigured (empty or `/`), the portal loads assets at the origin’s `/ui/`; ingress must serve or rewrite those assets. To mount the portal under the same prefix, set `USER_PORTAL_BASE_PATH` and recreate the server; see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
+Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. With `app.user_portal_base_path` unconfigured (empty or `/`), the portal loads assets at the origin’s `/ui/`; ingress must serve or rewrite those assets. To mount the portal under the same prefix, set `app.user_portal_base_path` and recreate the server; see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
 ### Base Path Upgrade Check
 
@@ -534,7 +627,7 @@ The migration is forward-only. Before admitting new writes, a rollback requires 
 
 ## Private Session Ingestion
 
-`SESSION_INGEST_ENABLED` is a startup boolean, default `false`. Restart after changes. Intake reuses configured extraction/assessment, tokenizer, provider-concurrency, and embedding owners. Missing required capabilities make the tool unavailable. Disablement stops new intake while preserving compatible durable history.
+`session.ingest_enabled` is a startup boolean, default `false`. Restart after changes. Intake reuses configured extraction/assessment, tokenizer, provider-concurrency, and embedding owners. Missing required capabilities make the tool unavailable. Disablement stops new intake while preserving compatible durable history.
 
 ## Recall Feedback
 
@@ -547,13 +640,13 @@ Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative
 
 ## Telemetry And Logging
 
-| Startup variable | Default |
+| YAML field | Default |
 | --- | --- |
-| `LOG_LEVEL` | `trace`; accepts trace/debug/info/warn/warning/error/fatal. |
-| `TELEMETRY_ENABLED` | `false`. |
-| `TELEMETRY_PROMETHEUS_URL`, `TELEMETRY_PROMETHEUS_JOB` | Empty. |
-| `TELEMETRY_QUERY_TIMEOUT_SECONDS` | `5`. |
-| `TELEMETRY_SCRAPE_TOKEN` | Required when telemetry is enabled. |
+| `logging.level` | `trace`; accepts trace/debug/info/warn/warning/error/fatal. |
+| `telemetry.enabled` | `false`. |
+| `telemetry.prometheus_url`, `telemetry.prometheus_job` | Empty. |
+| `telemetry.query_timeout_seconds` | `5`. |
+| `telemetry.scrape_token` | Required when telemetry is enabled. |
 
 `fatal` records severity without exiting. Edit these runtime settings under **Settings → Operation Logs**.
 
@@ -568,11 +661,11 @@ Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELE
 
 ## Enterprise Exports
 
-| Startup variable | Default or requirement |
+| YAML field | Default or requirement |
 | --- | --- |
-| `OTLP_ENABLED` | `false`; requires telemetry and at least one endpoint. |
-| `OTLP_TRACE_ENDPOINT`, `OTLP_METRIC_ENDPOINT` | Empty; full independent HTTP(S) destination URLs. |
-| `OTLP_TRACE_HEADERS_FILE`, `OTLP_METRIC_HEADERS_FILE` | Empty; explicitly mounted JSON header files. |
-| `AUDIT_EXPORT_ENABLED`, `DIAGNOSTIC_BUNDLE_ENABLED` | `false`; gate private administrative downloads. |
+| `otlp.enabled` | `false`; requires telemetry and at least one endpoint. |
+| `otlp.trace_endpoint`, `otlp.metric_endpoint` | Empty; full independent HTTP(S) destination URLs. |
+| `otlp.trace_headers_file`, `otlp.metric_headers_file` | Empty; explicitly mounted JSON header files. |
+| `exports.audit_enabled`, `exports.diagnostic_bundle_enabled` | `false`; gate private administrative downloads. |
 
 Destination URLs reject credentials, queries, and fragments. Header files allow at most 16 valid headers within 8192 bytes. Values participate in operational credential protection and are not exposed in config serialization. Export bounds and content contracts belong to [Telemetry]({{ '/Telemetry/#enterprise-exports' | relative_url }}).
