@@ -241,7 +241,10 @@ response within bounds. Never splice answers or accept a partial semantic
 result. Transport failure, refusal or exhausted retries remain explicit.
 
 Use the [typed Decision port](../internal/modelprovider/decision.go) for
-OpenAI Decisions and TypeSafe Jev. Keep model identity, distributions,
+OpenAI Decisions, TypeSafe Jev and Google Gemini Decisions. Each supports
+typed predicates, choices and scores over supplied text. Validate each
+provider's own envelope before applying common policy. Preserve a requested
+model separately when a provider omits the resolved identity. Keep model identity, distributions,
 vendor confidence, usage, settings revision, policy, input hash and routing
 reason distinct. Confidence cannot replace a probability threshold. The
 following rules apply when the corresponding task is enabled.
@@ -275,7 +278,10 @@ Size the full request on each attempt, including schema, instructions, context,
 retry history and response headroom. Bound the request and shared state plus
 each question. Keep groups intact, with at most 400 questions and 64 MiB per
 wire request. TypeSafe limits are 64,000 input tokens per request and 32,000
-per question, or 262,000 each with explicit long-context opt-in. A model's
+per question, or 262,000 each with explicit long-context opt-in. Enforce
+TypeSafe's 32 MiB body limit. Gemini Decision 1 and 2 share a 262,144-token
+limit across input and all questions. For OpenAI and Gemini an omitted
+question limit follows the effective request limit. A model's
 advertised window alone cannot establish an endpoint's limit. Reject an
 oversized group explicitly without truncating Evidence.
 

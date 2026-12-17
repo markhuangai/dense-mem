@@ -13,10 +13,7 @@ const project = required("DENSE_MEM_E2E_COMPOSE_PROJECT");
 const compose = required("DENSE_MEM_E2E_COMPOSE_FILE");
 const fixtureURL = "http://synchronous-write-provider:8787";
 const prefix = `Decision (${randomUUID().slice(0, 8)})`;
-let childID = "";
-const childName = `${project.slice(0, 35)}-decision-jev-${randomUUID().slice(0, 8)}`;
 const typeSafeQuestionBudget = 2048;
-let completed = false;
 
 try {
   const initial = await control(controlURL);
@@ -24,6 +21,7 @@ try {
   assert.deepEqual(initial.effective.effective, { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true, topic_assignment: true, community_placement: true });
   assert(initial.items.every((item) => item.source === "default"));
   assert(!JSON.stringify(initial).includes("dense-mem-e2e-decision-key"));
+  const normalSince = new Date().toISOString();
   const beforeNormal = (await getJSON(`${fixtureURL}/health`)).chat_requests.length;
   const stored = await remember(userURL, "Normal");
   assert.equal(stored.result.processing_state, "completed");
@@ -31,19 +29,7 @@ try {
   const normalPartitions = normalCalls.filter((call) => call.schema_name === "dense_mem_semantic_partition_response");
   assert(normalPartitions.length > 0 && normalPartitions.every((call) => !call.generated_fields.includes("evidence_security_results")),
     "a clear Decision verdict must omit security fields from partitioning");
-  const consoleLogs = spawnSync("docker", ["compose", "-p", project, "-f", compose, "logs", "--no-color", "server"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  assert.equal(consoleLogs.status, 0, "decision console log collection must succeed");
-  const consoleText = `${consoleLogs.stdout}\n${consoleLogs.stderr}`;
-  assert(!consoleText.includes("dense-mem-e2e-decision-key"), "console payloads must protect the configured provider credential");
-  const consoleRecords = consoleText.split("\n").flatMap((line) => {
-    const start = line.indexOf("{");
-    if (start < 0) return [];
-    try { return [JSON.parse(line.slice(start))]; } catch { return []; }
-  });
-  assert(consoleRecords.some((record) => record.msg === "decision.question.prepared" && record.level === "DEBUG"), "admitted questions must reach console DEBUG logs");
-  for (const direction of ["request", "response"]) {
-    assert(consoleRecords.some((record) => record.msg === "decision.exchange.payload" && record.level === "DEBUG" && record.direction === direction && record.payload_chunk?.state === "captured"), `decision ${direction} payloads must reach console DEBUG logs`);
-  }
+  verifyExchangeLogs(normalSince, "openai", "Normal");
   const generated = normalCalls.findLast((call) => call.schema_name === "dense_mem_evidence_assessment_response").generated_fields;
   assert(!generated.includes("evidence_security_results"));
   assert(!generated.includes("evidence_equivalence_results"));
@@ -100,9 +86,11 @@ try {
     const calls = after.chat_requests.slice(before.chat_requests.length);
     assert(calls.length > 0 && calls.every((entry) => entry.schema_name === "dense_mem_semantic_partition_response" && entry.generated_fields.includes("evidence_security_results")));
   }
-  for (const mode of ["malformed", "refusal", "401", "429", "529"]) {
+  for (const mode of ["malformed", "bad-cache", "refusal", "401", "429", "529"]) {
     await fixture(mode);
+    const since = new Date().toISOString();
     const failed = (await remember(userURL, `Failure${mode}`)).result;
+    if (mode === "bad-cache") verifyExchangeLogs(since, "openai", "Failurebad-cache", "", true);
     assert.equal(failed.processing_state, "failed", `required decision ${mode} must fail`);
     assert((await fixture()).exchanges.some((item) => item.mode === mode), `required decision ${mode} must reach the provider`);
     assert(failed.evidence.every((item) => item.disposition === "not_stored"));
@@ -113,68 +101,12 @@ try {
   await verifyReranking(userURL, "openai", controlURL);
   await verifyDecisionSpaceTies();
   await verifyTopicRouting(userURL, controlURL, "openai");
-  await control(controlURL, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "false" }]);
-  const saved = await control(controlURL);
-  assert.equal(saved.effective.preferences.security_review, false);
-  assert.equal(saved.effective.effective.deduplication, true);
-  await control(controlURL, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "922000" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "922000" }]);
-  childID = createTypeSafeInstance();
-  assert(/^[a-f0-9]{64}$/.test(childID), "test container identity is required");
-  docker(["start",childID]);
-  await until(async () => {
-    const response = await fetch(`http://${childName}:8080/ready`);
-    assert(response.ok, `TypeSafe instance readiness HTTP ${response.status}`);
-    return true;
-  });
-  const typesafeControl = `http://${childName}:8090`;
-  const typesafe = await control(typesafeControl);
-  assert.equal(typesafe.effective.provider.provider, "typesafe");
-  assert.equal(typesafe.effective.preferences.security_review, false, "saved off survives provider change and process startup");
-  assert(typesafe.effective.configuration_error.includes("TypeSafe"));
-  assert(typesafe.items.some((item) => item.validation_error));
-  const invalidPatch = await fetch(`${typesafeControl}/control/api/config/decisions`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ key: "DECISION_MAX_INPUT_TOKENS", value: "65000" }] }) });
-  assert.equal(invalidPatch.status, 422);
-  const restored = await control(typesafeControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
-  assert(!restored.effective.configuration_error);
-  assert(restored.items.filter((item) => item.key.startsWith("DECISION_MAX_")).every((item) => item.source === "default"));
-  await control(typesafeControl, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "true" }]);
-  const typesafeUser = `http://${childName}:8080`;
-  const jev = await remember(typesafeUser, "TypeSafe");
-  assert.equal(jev.result.processing_state, "completed");
-  await control(controlURL, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "922000" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "922000" }]);
-  await until(async () => Boolean((await control(typesafeControl)).effective.configuration_error));
-  const beforeInvalid = (await fixture()).exchanges.length;
-  const rejectedConfiguration = await callTool(typesafeUser, apiKey, "remember", { target_space: "team_shared", idempotency_key: `decision-${randomUUID()}`, evidence: [{ content: `${prefix} Invalid provider budget.`, source_type: "manual" }] });
-  assert(rejectedConfiguration.isError || rejectedConfiguration.receipt.processing_state === "failed");
-  assert.equal((await fixture()).exchanges.length, beforeInvalid, "invalid provider budgets must fail before HTTP dispatch");
-  const invalidLogs = spawnSync("docker", ["logs", childID], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-  assert.equal(invalidLogs.status, 0);
-  const invalidText = `${invalidLogs.stdout}\n${invalidLogs.stderr}`;
-  assert(invalidText.includes("decision.configuration.invalid") && invalidText.includes("exceeds_provider_ceiling"));
-  assert(!invalidText.includes("dense-mem-e2e-decision-key"));
-  await control(typesafeControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
-  const beforeBudget = (await fixture()).exchanges.length;
-  const oversized = await callTool(typesafeUser, apiKey, "remember", {
-    target_space: "team_shared", idempotency_key: `decision-${randomUUID()}`,
-    evidence: [{ content: "These notes list one two three four five six seven eight nine ten. ".repeat(220), source_type: "manual" }],
-  });
-  assert.equal(oversized.isError, true);
-  const budget = oversized.receipt.errors[0];
-  assert.equal(budget.code, "input_budget_exceeded");
-  assert.equal(budget.reason_code, "decision_input_budget_exceeded");
-  assert.equal(budget.next_action, "resubmit_remember");
-  assert.equal(budget.details.client_controlled, true);
-  assert.equal(budget.details.unit, "tokens");
-  assert.equal(budget.details.limit, typeSafeQuestionBudget);
-  assert(budget.details.observed > budget.details.limit);
-  assert.equal((await fixture()).exchanges.length, beforeBudget, "preflight rejects the request before Decision API dispatch");
-  assert(oversized.receipt.evidence.every((item) => item.disposition === "not_stored"));
-  await rpc(typesafeUser, "recall_memory", { query: `${prefix} TypeSafe`, limit: 2 });
-  await verifyReranking(typesafeUser, "typesafe", typesafeControl);
-  await verifyTopicRouting(typesafeUser, typesafeControl, "typesafe");
+  await verifyChild("typesafe", "TypeSafe", "65000");
+  await verifyChild("gemini", "Gemini", "262145");
   const exchanges = (await fixture()).exchanges;
   assert(exchanges.some((item) => item.vendor === "openai"));
   assert(exchanges.some((item) => item.vendor === "typesafe"));
+  assert(exchanges.some((item) => item.vendor === "gemini"));
   await until(async () => {
     for (const event of ["decision.task.completed", "decision.answer.validated", "decision.policy.completed", "decision.validation.regenerate"]) {
       const response = await fetch(`${controlURL}/control/api/logs?limit=1&event=${encodeURIComponent(event)}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -188,38 +120,127 @@ try {
     const response = await getJSON(`${controlURL}/control/api/logs?limit=1&event=${encodeURIComponent(event)}`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.data.length, 0, "successful admitted request bodies must stay out of portal operation logs");
   }
-  process.stdout.write(`${JSON.stringify({ status: "ok", providers: ["openai", "typesafe"], protocol_exchanges: exchanges.length, live_quality: "pending_access" })}\n`);
-  completed = true;
+  process.stdout.write(`${JSON.stringify({ status: "ok", providers: ["openai", "typesafe", "gemini"], protocol_exchanges: exchanges.length, live_quality: "pending_access" })}\n`);
 } finally {
-  try { await fixture("normal"); } finally {
-  if (childID) {
+  await fixture("normal");
+}
+
+async function verifyChild(vendor, label, overLimit) {
+  await control(controlURL, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "false" }]);
+  const saved = await control(controlURL);
+  assert.equal(saved.effective.preferences.security_review, false);
+  assert.equal(saved.effective.effective.deduplication, true);
+  await control(controlURL, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "922000" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "922000" }]);
+  const childName = `${project.slice(0, 35)}-decision-${vendor}-${randomUUID().slice(0, 8)}`;
+  const childID = createDecisionInstance(childName, vendor);
+  assert(/^[a-f0-9]{64}$/.test(childID), "test container identity is required");
+  try {
+    await verifyChildOperations(childID, childName, vendor, label, overLimit);
+  } finally {
     const owned = JSON.parse(docker(["inspect", childID]))[0];
     assert.equal(owned.Name, `/${childName}`);
     assert.equal(owned.Config.Labels["com.docker.compose.project"], project);
     assert.equal(owned.Config.Labels["io.dense-mem.ci.scenario"], "decision_providers");
-    if (!completed) process.stderr.write(docker(["logs", "--tail", "120", childID]));
     docker(["rm", "--force", childID]);
-  }
   }
 }
 
-function createTypeSafeInstance() {
+async function verifyChildOperations(childID, childName, vendor, label, overLimit) {
+  docker(["start",childID]);
+  await until(async () => {
+    const response = await fetch(`http://${childName}:8080/ready`);
+    assert(response.ok, `${label} instance readiness HTTP ${response.status}`);
+    return true;
+  });
+  const childControl = `http://${childName}:8090`;
+  const active = await control(childControl);
+  assert.equal(active.effective.provider.provider, vendor);
+  assert.equal(active.effective.preferences.security_review, false, "saved off survives provider change and process startup");
+  assert(active.effective.configuration_error.includes(label));
+  assert(active.items.some((item) => item.validation_error));
+  const invalidPatch = await fetch(`${childControl}/control/api/config/decisions`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: [{ key: "DECISION_MAX_INPUT_TOKENS", value: overLimit }] }) });
+  assert.equal(invalidPatch.status, 422);
+  const restored = await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
+  assert(!restored.effective.configuration_error);
+  assert(restored.items.filter((item) => item.key.startsWith("DECISION_MAX_")).every((item) => item.source === "default"));
+  await control(childControl, [{ key: "DECISION_SECURITY_REVIEW_ENABLED", value: "true" }]);
+  const childUser = `http://${childName}:8080`;
+  const since = new Date().toISOString();
+  const stored = await remember(childUser, label);
+  assert.equal(stored.result.processing_state, "completed");
+  verifyExchangeLogs(since, vendor, label, childID);
+  if (vendor === "gemini") {
+    await fixture("refusal");
+    const before = (await fixture()).exchanges.length;
+    const blocked = (await remember(childUser, "Blocked")).result;
+    assert.equal(blocked.processing_state, "failed");
+    assert(blocked.evidence.every(item => item.disposition === "not_stored"));
+    assert.equal((await fixture()).exchanges.slice(before).filter(item => item.vendor === vendor && item.mode === "refusal").length, 1);
+    await fixture("normal");
+  }
+  await control(controlURL, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "922000" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "922000" }]);
+  await until(async () => Boolean((await control(childControl)).effective.configuration_error));
+  const beforeInvalid = (await fixture()).exchanges.length;
+  const rejectedConfiguration = await callTool(childUser, apiKey, "remember", { target_space: "team_shared", idempotency_key: `decision-${randomUUID()}`, evidence: [{ content: `${prefix} Invalid provider budget.`, source_type: "manual" }] });
+  assert(rejectedConfiguration.isError || rejectedConfiguration.receipt.processing_state === "failed");
+  assert.equal((await fixture()).exchanges.length, beforeInvalid, "invalid provider budgets must fail before HTTP dispatch");
+  const invalidLogs = spawnSync("docker", ["logs", childID], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(invalidLogs.status, 0);
+  const invalidText = `${invalidLogs.stdout}\n${invalidLogs.stderr}`;
+  assert(invalidText.includes("decision.configuration.invalid") && invalidText.includes("exceeds_provider_ceiling"));
+  assert(!invalidText.includes("dense-mem-e2e-decision-key") && !invalidText.includes("fixture-google-decision"));
+  await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "" }]);
+  if (vendor === "gemini") {
+    const changed = await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "64000" }]);
+    assert.equal(changed.effective.provider.max_question_input_tokens, 64000);
+    await control(childControl, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "" }]);
+  } else {
+    const beforeBudget = (await fixture()).exchanges.length;
+    const oversized = await callTool(childUser, apiKey, "remember", {
+      target_space: "team_shared", idempotency_key: `decision-${randomUUID()}`,
+      evidence: [{ content: "These notes list one two three four five six seven eight nine ten. ".repeat(220), source_type: "manual" }],
+    });
+    assert.equal(oversized.isError, true);
+    const budget = oversized.receipt.errors[0];
+    assert.equal(budget.code, "input_budget_exceeded");
+    assert.equal(budget.reason_code, "decision_input_budget_exceeded");
+    assert.equal(budget.next_action, "resubmit_remember");
+    assert.equal(budget.details.client_controlled, true);
+    assert.equal(budget.details.unit, "tokens");
+    assert.equal(budget.details.limit, typeSafeQuestionBudget);
+    assert(budget.details.observed > budget.details.limit);
+    assert.equal((await fixture()).exchanges.length, beforeBudget, "preflight rejects the request before Decision API dispatch");
+    assert(oversized.receipt.evidence.every((item) => item.disposition === "not_stored"));
+  }
+  await rpc(childUser, "recall_memory", { query: `${prefix} ${label}`, limit: 2 });
+  await verifyReranking(childUser, vendor, childControl);
+  await verifyTopicRouting(childUser, childControl, vendor);
+}
+
+function createDecisionInstance(childName, vendor) {
   const sourceID = docker(["compose", "-p", project, "-f", compose, "ps", "-q", "server"]).trim();
   assert(/^[a-f0-9]{64}$/.test(sourceID), "source production server identity is required");
   const source = JSON.parse(docker(["inspect", sourceID]))[0];
   assert.equal(source.Config.Labels["com.docker.compose.project"], project);
   assert.equal(source.Config.Labels["io.dense-mem.ci.scenario"], "decision_providers");
   const environment = new Map(source.Config.Env.map((entry) => { const index = entry.indexOf("="); return [entry.slice(0,index),entry.slice(index+1)]; }));
-  environment.set("AI_DECISION_PROVIDER", "typesafe");
-  environment.set("AI_DECISION_MODEL", "jev-1.14.0");
-  environment.set("AI_DECISION_MAX_QUESTION_INPUT_TOKENS", String(typeSafeQuestionBudget));
+  environment.set("AI_DECISION_PROVIDER", vendor);
+  if (vendor === "gemini") {
+    environment.set("AI_DECISION_MODEL", "gemini-decision-2");
+    environment.set("AI_DECISION_API_URL", `${fixtureURL}/v1beta`);
+    environment.set("AI_DECISION_API_KEY", "fixture-google-decision");
+    environment.delete("AI_DECISION_MAX_QUESTION_INPUT_TOKENS");
+  } else {
+    environment.set("AI_DECISION_MODEL", "jev-1.16.0");
+    environment.set("AI_DECISION_MAX_QUESTION_INPUT_TOKENS", String(typeSafeQuestionBudget));
+  }
   assert(environment.get("POSTGRES_HOST") || environment.get("POSTGRES_DSN"), "private database configuration is required");
   assert(environment.get("CONTROL_PORTAL_TOKEN"), "private control configuration is required");
   assert(environment.get("AI_API_EMBEDDING_MODEL") && environment.get("AI_API_EMBEDDING_DIMENSIONS"), "embedding configuration is required");
   const network = required("DENSE_MEM_E2E_NETWORK");
   assert(Object.hasOwn(source.NetworkSettings.Networks, network), "source server must use the disposable scenario network");
   const labels = Object.entries(source.Config.Labels).filter(([key]) => key.startsWith("io.dense-mem.ci."));
-  labels.push(["com.docker.compose.project", project], ["com.docker.compose.service", "decision-typesafe"], ["com.docker.compose.oneoff", "True"]);
+  labels.push(["com.docker.compose.project", project], ["com.docker.compose.service", `decision-${vendor}`], ["com.docker.compose.oneoff", "True"]);
   return docker(["create", "--name", childName, "--network", network, ...labels.flatMap(([key,value]) => ["--label",`${key}=${value}`]), ...Array.from(environment,([key,value]) => ["--env",`${key}=${value}`]).flat(), source.Image, ...(source.Config.Cmd || [])]).trim();
 }
 
@@ -489,5 +510,62 @@ async function verifyDecisionSpaceTies() {
       assert.deepEqual((await read(outsider)).results, []);
       assert.deepEqual((await read(owner, { known_evidence_ids: [ids[1]] })).results.map(hit => hit.evidence_id), [ids[0]]);
     }
+  }
+}
+
+function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = false) {
+  const args = childID ? ["logs", "--since", since, childID]
+    : ["compose", "-p", project, "-f", compose, "logs", "--no-color", "--since", since, "server"];
+  const logs = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(logs.status, 0, "decision console log collection must succeed");
+  const output = `${logs.stdout}\n${logs.stderr}`;
+  for (const secret of ["dense-mem-e2e-decision-key", "fixture-google-decision", apiKey, token]) {
+    assert(!output.includes(secret), "credential reached console");
+  }
+  const records = structuredLogRecords(output).filter(row => row.provider === vendor && row.msg?.startsWith("decision."));
+  const start = records.find(row => row.msg === "decision.task.started" && row.workload === "remember_assessment");
+  assert(start?.operation_id && start.correlation_id && start.team_id && start.profile_id && start.settings_revision);
+  const rows = records.filter(row => row.operation_id === start.operation_id && row.correlation_id === start.correlation_id &&
+    row.team_id === start.team_id && row.profile_id === start.profile_id);
+  const end = rows.findIndex(row => row.msg === "decision.task.completed");
+  assert(end > 0);
+  const task = rows.slice(0, end + 1);
+  assert(task.some(row => row.msg === "decision.question.prepared" && row.level === "DEBUG"));
+  const exchanges = task.filter(row => row.msg === "decision.exchange.completed");
+  assert.equal(exchanges.length, malformed ? 2 : 1);
+  for (const [index, exchange] of exchanges.entries()) {
+    assert.equal(exchange.attempt, index + 1);
+    assert.equal(exchange.status, 200);
+    assert.equal(exchange.settings_revision, start.settings_revision);
+    assert.equal(exchange.resolved_model_available, vendor !== "gemini");
+    assert(exchange.diagnostics.http_ms >= 0 && exchange.diagnostics.queue_ms >= 0 && exchange.total_ms >= 0);
+    const body = direction => reconstructDiagnosticBody(task.filter(row => row.msg === "decision.exchange.payload" &&
+      row.batch === exchange.batch && row.attempt === exchange.attempt && row.direction === direction));
+    const request = body("request");
+    const state = vendor === "typesafe" ? request.state : JSON.parse(request.input);
+    assert.equal(state.evidence_0.submitted_content, `${prefix} ${suffix} uses PostgreSQL.`);
+    assert.equal(request.model, start.configured_model);
+    const response = body("response");
+    assert.equal(Object.keys(response.answers).length, Object.keys(request.questions).length);
+    if (vendor === "openai") {
+      const details = response.usage.input_tokens_details;
+      assert.equal(details.cache_write_tokens, 10);
+      assert.equal(details.cache_write_tokens_details.ttl_30m_tokens, malformed ? 9 : 10);
+    }
+    if (vendor === "gemini") {
+      assert.equal(response.answers.security_0_0.noul, 0.001);
+      assert.equal(response.answers.security_0_0.confidence, 0.999);
+      assert.equal(exchange.usage.output_tokens, 0);
+    }
+  }
+  if (malformed) {
+    assert(task.some(row => row.msg === "decision.validation.discrepancy" && row.error.includes("cache_write_tokens_details")));
+    assert(task.some(row => row.msg === "decision.validation.regenerate" && row.level === "WARN"));
+    assert.equal(task.at(-1).reason_code, "malformed_response");
+    assert.equal(task.at(-1).level, "ERROR");
+  } else {
+    assert.equal(task.at(-1).action, "return_complete_answers");
+    assert(rows.some(row => row.msg === "decision.policy.completed" && row.workload === "security_review" &&
+      row.input_hash && row.policy_revision && row.action === "pass" && row.reason_code === "all_hazards_below_probability_gate"));
   }
 }

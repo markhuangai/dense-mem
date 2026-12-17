@@ -32,7 +32,17 @@ index or assume equal widths imply compatible vectors.
 Use `AI_REMEMBER_MODEL` to override `AI_VERIFIER_MODEL` for Remember and session
 ingestion.
 The [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)
-page owns setting meanings and bounds, including optional typed decisions.
+page owns setting meanings and bounds, including [typed decisions](https://markhuang.ai/docs/dense-mem/guides/configuration#typed-decision-providers).
+
+Decisions are disabled by default. Set the independent `AI_DECISION_*` values
+in the [template](.env.example) for OpenAI, TypeSafe Jev or Gemini. Review
+**Administration → Service settings → Model decisions** first. Task preferences
+apply to every team, default on and survive provider changes. Use synthetic
+data on an isolated server for a Recall-only trial. Recreate the server after
+changing its environment and verify the effective model and token budgets.
+A successful Recall can still report `decision_reranking_unavailable` when the
+provider failed. Confirm `decision.policy.completed` with `apply_relevance_scores`
+in the corresponding operator logs.
 
 For mounted credentials, use the matching `AI_API_KEY_FILE`,
 `AI_VERIFIER_API_KEY_FILE`, or `AI_DECISION_API_KEY_FILE` instead of its direct

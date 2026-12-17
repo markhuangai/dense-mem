@@ -22,6 +22,11 @@ func TestDecisionAnswersValidateCompleteTypedCoverage(t *testing.T) {
 	if err := ValidateDecisionAnswers(questions, valid()); err != nil {
 		t.Fatal(err)
 	}
+	withConfidence := valid()
+	withConfidence["safe"] = DecisionAnswer{Type: DecisionPredicate, Probability: value(0.004), Confidence: value(0.996)}
+	if err := ValidateDecisionAnswers(questions, withConfidence); err != nil {
+		t.Fatal(err)
+	}
 	for name, edit := range map[string]func(map[string]DecisionAnswer){
 		"missing":            func(a map[string]DecisionAnswer) { delete(a, "safe") },
 		"unknown":            func(a map[string]DecisionAnswer) { a["extra"] = a["safe"] },
@@ -33,12 +38,13 @@ func TestDecisionAnswersValidateCompleteTypedCoverage(t *testing.T) {
 		"out of range": func(a map[string]DecisionAnswer) {
 			a["safe"] = DecisionAnswer{Type: DecisionPredicate, Probability: value(1.01)}
 		},
-		"missing option":       func(a map[string]DecisionAnswer) { delete(a["position"].Probabilities, "b") },
-		"foreign option":       func(a map[string]DecisionAnswer) { a["position"].Probabilities["foreign"] = 0 },
-		"invalid sum":          func(a map[string]DecisionAnswer) { a["position"].Probabilities["a"] = 0.8 },
-		"wrong winner":         func(a map[string]DecisionAnswer) { v := a["position"]; v.Choice = "b"; a["position"] = v },
-		"wrong weighted score": func(a map[string]DecisionAnswer) { v := a["relevance"]; v.Score = value(0.2); a["relevance"] = v },
-		"unexpected field":     func(a map[string]DecisionAnswer) { v := a["safe"]; v.Score = value(0.5); a["safe"] = v },
+		"invalid predicate confidence": func(a map[string]DecisionAnswer) { v := a["safe"]; v.Confidence = value(math.Inf(1)); a["safe"] = v },
+		"missing option":               func(a map[string]DecisionAnswer) { delete(a["position"].Probabilities, "b") },
+		"foreign option":               func(a map[string]DecisionAnswer) { a["position"].Probabilities["foreign"] = 0 },
+		"invalid sum":                  func(a map[string]DecisionAnswer) { a["position"].Probabilities["a"] = 0.8 },
+		"wrong winner":                 func(a map[string]DecisionAnswer) { v := a["position"]; v.Choice = "b"; a["position"] = v },
+		"wrong weighted score":         func(a map[string]DecisionAnswer) { v := a["relevance"]; v.Score = value(0.2); a["relevance"] = v },
+		"unexpected field":             func(a map[string]DecisionAnswer) { v := a["safe"]; v.Score = value(0.5); a["safe"] = v },
 	} {
 		t.Run(name, func(t *testing.T) {
 			answers := valid()

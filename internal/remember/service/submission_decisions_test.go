@@ -240,7 +240,8 @@ func TestDecisionAdversarialPolicyCohortPreservesCompleteMeaningAndRoutesUncerta
 							require.Contains(t, q.Instructions, "temporal qualifiers")
 							require.Contains(t, q.Instructions, "polarity")
 						}
-						answers[q.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &p}
+						confidence := max(p, 1-p)
+						answers[q.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &p, Confidence: &confidence}
 					}
 				}
 				return modelprovider.DecisionResult{Answers: answers}, nil

@@ -58,7 +58,7 @@ func (input countedTextPackingInput) MarshalJSON() ([]byte, error) {
 }
 
 func TestPackingRejectsOversizedGroupBeforePreparingLaterGroups(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		for _, limit := range []string{"request", "question"} {
 			for _, oversized := range []int{0, 1} {
 				t.Run(fmt.Sprintf("%s/%s/group_%d", vendor, limit, oversized), func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestPackingRejectsOversizedGroupBeforePreparingLaterGroups(t *testing.T) {
 }
 
 func TestPackingSingleGroupRetainsExactVendorWire(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		t.Run(vendor, func(t *testing.T) {
 			var logs bytes.Buffer
 			provider := fixtureProvider(t, vendor, "http://fixture.invalid", &logs)
@@ -141,7 +141,7 @@ func TestPackingSingleGroupRetainsExactVendorWire(t *testing.T) {
 }
 
 func TestCancellationDuringPackingDoesNotDispatch(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		t.Run(vendor, func(t *testing.T) {
 			var calls atomic.Int32
 			var logs bytes.Buffer
@@ -163,7 +163,7 @@ func TestCancellationDuringPackingDoesNotDispatch(t *testing.T) {
 }
 
 func TestPackingPreservesGroupsAndExactSerializedLimits(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		for _, bound := range []string{"request", "question"} {
 			t.Run(vendor+"/"+bound, func(t *testing.T) {
 				var logs bytes.Buffer
@@ -251,7 +251,7 @@ func TestPackingPreservesGroupsAndExactSerializedLimits(t *testing.T) {
 }
 
 func TestPackingFourHundredGroupsMatchesVendorWireAndTokenCounts(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		for _, encoding := range []string{"o200k_base", "cl100k_base", "p50k_base", "p50k_edit", "r50k_base"} {
 			t.Run(vendor+"/"+encoding, func(t *testing.T) {
 				var logs bytes.Buffer
@@ -291,7 +291,7 @@ func TestPackingFourHundredGroupsMatchesVendorWireAndTokenCounts(t *testing.T) {
 }
 
 func TestPackingFourHundredGroupsPreencodesOnceAcrossBatches(t *testing.T) {
-	for _, vendor := range []string{"openai", "typesafe"} {
+	for _, vendor := range []string{"openai", "typesafe", "gemini"} {
 		t.Run(vendor, func(t *testing.T) {
 			var logs bytes.Buffer
 			var encodings atomic.Int32
@@ -694,6 +694,10 @@ func singleQuestionBodies(t *testing.T, vendor string, body []byte) [][]byte {
 func fixtureProvider(t *testing.T, vendor, endpoint string, logs *bytes.Buffer) *Provider {
 	t.Helper()
 	cfg := config.DecisionProviderConfig{Provider: vendor, APIURL: endpoint + "/v1", APIKey: "private-decision-fixture-key", Model: "configured-model", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000, TimeoutSeconds: 10, MaxConcurrency: 1}
+	if vendor == "gemini" {
+		cfg.Model = "gemini-decision-2"
+		cfg.APIURL = endpoint + "/v1beta"
+	}
 	logger := observability.NewWithHandler(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	provider, err := New(cfg, "cl100k_base", nil, logger, observability.NewCredentialProtector(cfg.APIKey), nil)
 	if err != nil {
@@ -980,6 +984,7 @@ func TestInvalidDecisionQuestionsDoNotDispatch(t *testing.T) {
 
 func TestTypeSafeMalformedResponsesRegenerateWithoutPartialAnswers(t *testing.T) {
 	for name, invalid := range map[string]string{
+		"predicate confidence": strings.Replace(typeSafeAnswers, `"noul":0.001`, `"noul":0.001,"confidence":0.999`, 1),
 		"unknown answer":       strings.Replace(typeSafeAnswers, `"safe":`, `"foreign":`, 1),
 		"invalid answer shape": strings.Replace(typeSafeAnswers, `"type":"noul","noul":0.001`, `"type":"noul","noul":0.001,"choice":null`, 1),
 		"duplicate answer":     strings.Replace(typeSafeAnswers, `"safe":`, `"safe":{},"safe":`, 1),
@@ -1029,4 +1034,59 @@ func TestMCPStageTimingDecisionRegeneration(t *testing.T) {
 	}{{"provider_wait", "success", 2}, {"provider_attempt", "error", 1}, {"provider_attempt", "success", 1}} {
 		require.Contains(t, w.Body.String(), fmt.Sprintf("densemem_mcp_stage_duration_seconds_count{outcome=%q,stage=%q,tool=%q} %d\n", sample.outcome, sample.stage, "recall_memory", sample.n))
 	}
+}
+
+func TestDecisionJevPinnedProtocols(t *testing.T) {
+	for _, model := range []string{"jev-1.14.0", "jev-1.16.0"} {
+		t.Run(model, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer private-decision-fixture-key" || r.Header.Get("TypeSafe-Danger-Zone-Long-Context") != "" {
+					t.Error("incorrect System One endpoint, credentials or long-context opt-in")
+				}
+				var body struct {
+					Model     string                       `json:"model"`
+					State     map[string]map[string]string `json:"state"`
+					Questions map[string]struct {
+						Type     string          `json:"type"`
+						Criteria json.RawMessage `json:"criteria"`
+					} `json:"questions"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != model || body.State["evidence-1"]["text"] != "Admitted exact evidence" ||
+					body.Questions["safe"].Type != "noul" || body.Questions["position"].Type != "choice" ||
+					string(body.Questions["relevance"].Criteria) != `["unrelated: No bearing on the query.","direct: Directly answers the query."]` {
+					t.Error("incorrect Jev request contract")
+				}
+				_, _ = io.WriteString(w, strings.Replace(typeSafeAnswers, "jev-1.14.0", model, 1))
+			}))
+			defer server.Close()
+			p := fixtureProvider(t, "typesafe", server.URL, new(bytes.Buffer))
+			p.config.Model = model
+			result, err := p.Decide(t.Context(), fixtureRequest())
+			require.NoError(t, err)
+			require.Len(t, result.Answers, 3)
+			require.Len(t, result.Receipts, 1)
+			require.Equal(t, model, result.Receipts[0].Model)
+			require.Equal(t, 100, result.Receipts[0].Usage.InputTokens)
+		})
+	}
+}
+
+func TestDecisionJevWireLimit(t *testing.T) {
+	p := fixtureProvider(t, "typesafe", "http://fixture.invalid", new(bytes.Buffer))
+	p.config.Model = "jev-1.16.0"
+	p.config.LongContextEnabled = true
+	p.config.MaxInputTokens, p.config.MaxQuestionInputTokens = 262000, 262000
+	require.NoError(t, p.config.Validate())
+	group := fixtureRequest().Groups[0]
+	question, err := encodePreparedQuestion("typesafe", group.ID, group.Questions[0])
+	require.NoError(t, err)
+	// Test the byte gate before token counting, since a 128-byte token cannot fit 32 MiB into 262,000 tokens.
+	wire := bytes.Repeat([]byte(strings.Repeat(" ", 128)+"a"), (32<<20)/129+1)
+	copy(wire, `"evidence-1":"`)
+	wire[len(wire)-1] = '"'
+	prepared := preparedDecisionGroup{id: group.ID, wire: wire, questions: []preparedDecisionQuestion{question}}
+	result, err := p.encodePreparedBatch(t.Context(), []preparedDecisionGroup{prepared})
+	require.ErrorContains(t, err, "decision batch exceeds body or question limit")
+	require.Empty(t, result.body)
+	require.NotErrorIs(t, err, modelprovider.ErrDecisionInputBudgetExceeded)
 }
