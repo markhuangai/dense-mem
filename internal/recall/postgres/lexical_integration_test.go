@@ -263,8 +263,11 @@ func testScopedLexicalOverlap(t *testing.T) {
 		}
 		control, measured := run(false), run(true)
 		require.Empty(t, control.timing)
-		require.Empty(t, control.result.Degradations)
-		require.Empty(t, measured.result.Degradations)
+		// Both arms omit topic maintenance configuration, so optional discovery is unavailable.
+		require.Equal(t, []recall.RecallDegradationResult{{
+			Frontier: "topics", Optional: true, Code: "topic_unavailable", Message: "Related topics are unavailable.",
+		}}, control.result.Degradations)
+		require.Equal(t, control.result.Degradations, measured.result.Degradations)
 		require.Equal(t, control.result.SearchStates, measured.result.SearchStates)
 		require.Equal(t, control.result.RankingMethod, measured.result.RankingMethod)
 		// Results include the ordered Evidence IDs and public ranks. The protected
