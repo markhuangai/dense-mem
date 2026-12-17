@@ -131,8 +131,8 @@ func AIVerifierMaxConcurrency(cfg ConfigProvider) int {
 }
 
 // Config holds all configuration for the application.
-// All fields are populated from environment variables with sensible defaults.
 type Config struct {
+	Sources                         *SourceReport `json:"-"`
 	UserPortalBasePath              string
 	Decision                        DecisionProviderConfig
 	SessionIngestEnabled            bool
@@ -311,8 +311,9 @@ func (c *Config) GetAppTimezone() string {
 
 // ValidationError represents a configuration validation failure.
 type ValidationError struct {
-	Field   string
-	Message string
+	Line, Column int
+	Field        string
+	Message      string
 }
 
 func (e *ValidationError) Error() string {
@@ -383,18 +384,16 @@ func (c *Config) ValidateServerStartup() error {
 	return nil
 }
 
-// getEnvOrDefault returns the value of the environment variable or the default.
-func getEnvOrDefault(key, defaultValue string) string {
-	value := os.Getenv(key)
+func (in inputs) valueOrDefault(key, defaultValue string) string {
+	value := in.get(key)
 	if value == "" {
 		return defaultValue
 	}
 	return value
 }
 
-// parseIntOrDefault parses an environment variable as int or returns the default.
-func parseIntOrDefault(key string, defaultValue int) (int, error) {
-	value := os.Getenv(key)
+func (in inputs) parseIntOrDefault(key string, defaultValue int) (int, error) {
+	value := in.get(key)
 	if value == "" {
 		return defaultValue, nil
 	}
@@ -402,14 +401,14 @@ func parseIntOrDefault(key string, defaultValue int) (int, error) {
 	if err != nil {
 		return 0, &ValidationError{
 			Field:   key,
-			Message: fmt.Sprintf("invalid integer value: %s", value),
+			Message: "invalid integer value",
 		}
 	}
 	return parsed, nil
 }
 
-func parseFloatOrDefault(key string, defaultValue float64) (float64, error) {
-	value := os.Getenv(key)
+func (in inputs) parseFloatOrDefault(key string, defaultValue float64) (float64, error) {
+	value := in.get(key)
 	if value == "" {
 		return defaultValue, nil
 	}
@@ -417,14 +416,14 @@ func parseFloatOrDefault(key string, defaultValue float64) (float64, error) {
 	if err != nil {
 		return 0, &ValidationError{
 			Field:   key,
-			Message: fmt.Sprintf("invalid float value: %s", value),
+			Message: "invalid float value",
 		}
 	}
 	return parsed, nil
 }
 
-func parseBoolOrDefault(key string, defaultValue bool) (bool, error) {
-	value := os.Getenv(key)
+func (in inputs) parseBoolOrDefault(key string, defaultValue bool) (bool, error) {
+	value := in.get(key)
 	if value == "" {
 		return defaultValue, nil
 	}
@@ -432,21 +431,21 @@ func parseBoolOrDefault(key string, defaultValue bool) (bool, error) {
 	if err != nil {
 		return false, &ValidationError{
 			Field:   key,
-			Message: fmt.Sprintf("invalid boolean value: %s", value),
+			Message: "invalid boolean value",
 		}
 	}
 	return parsed, nil
 }
 
-type intEnvSpec struct {
+type intSpec struct {
 	key          string
 	defaultValue int
 	apply        func(*Config, int)
 }
 
-func applyIntEnvSpecs(cfg *Config, specs []intEnvSpec) error {
+func (in inputs) applyIntSpecs(cfg *Config, specs []intSpec) error {
 	for _, spec := range specs {
-		value, err := parseIntOrDefault(spec.key, spec.defaultValue)
+		value, err := in.parseIntOrDefault(spec.key, spec.defaultValue)
 		if err != nil {
 			return err
 		}
@@ -455,21 +454,21 @@ func applyIntEnvSpecs(cfg *Config, specs []intEnvSpec) error {
 	return nil
 }
 
-// Load reads configuration from environment variables and returns a Config.
+// Load resolves startup settings, giving explicitly selected YAML precedence over the environment.
 // Returns a typed ValidationError for any validation failures.
 func Load() (Config, error) {
 	return loadWithPostgresDSN("")
 }
 
-// LoadWithPostgresDSN validates the normal environment configuration while
+// LoadWithPostgresDSN validates the normal startup configuration while
 // using a PostgreSQL DSN already resolved by an operator entry point.
 func LoadWithPostgresDSN(postgresDSN string) (Config, error) {
 	return loadWithPostgresDSN(strings.TrimSpace(postgresDSN))
 }
 
-func loadWithPostgresDSN(postgresDSN string) (Config, error) {
+func (in inputs) load(postgresDSN string) (Config, error) {
 	cfg := Config{}
-	cfg.UserPortalBasePath = os.Getenv("USER_PORTAL_BASE_PATH")
+	cfg.UserPortalBasePath = in.get("USER_PORTAL_BASE_PATH")
 	if cfg.UserPortalBasePath == "/" {
 		cfg.UserPortalBasePath = ""
 	}
@@ -477,33 +476,33 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 		return cfg, err
 	}
 	var err error
-	if err := rejectObsoleteAssessorConfig(); err != nil {
+	if err := in.rejectObsoleteAssessorConfig(); err != nil {
 		return cfg, err
 	}
-	cfg.LogLevel, err = observability.ParseLevel(os.Getenv("LOG_LEVEL"))
+	cfg.LogLevel, err = observability.ParseLevel(in.get("LOG_LEVEL"))
 	if err != nil {
-		return cfg, fmt.Errorf("parse log level: %w", err)
+		return cfg, &ValidationError{Field: "LOG_LEVEL", Message: "parse log level: use trace, debug, info, warn, error or fatal"}
 	}
 
 	// String fields with defaults
 	cfg.PostgresDSN = postgresDSN
 	if cfg.PostgresDSN == "" {
-		cfg.PostgresDSN, err = loadPostgresDSN()
+		cfg.PostgresDSN, err = in.loadPostgresDSN()
 		if err != nil {
 			return cfg, err
 		}
 	}
-	if strings.TrimSpace(os.Getenv("POSTGRES_READ_DSN")) != "" {
+	if strings.TrimSpace(in.get("POSTGRES_READ_DSN")) != "" {
 		return cfg, &ValidationError{
 			Field:   "POSTGRES_READ_DSN",
 			Message: "replica reads are not supported in this release",
 		}
 	}
-	cfg.RedisAddr = os.Getenv("REDIS_ADDR")
-	cfg.RedisPassword = os.Getenv("REDIS_PASSWORD")
+	cfg.RedisAddr = in.get("REDIS_ADDR")
+	cfg.RedisPassword = in.get("REDIS_PASSWORD")
 
 	// Integer fields with defaults.
-	if err := applyIntEnvSpecs(&cfg, []intEnvSpec{
+	if err := in.applyIntSpecs(&cfg, []intSpec{
 		{"REDIS_DB", 0, func(c *Config, value int) { c.RedisDB = value }},
 		{"POSTGRES_MAX_OPEN_CONNS", 25, func(c *Config, value int) { c.PostgresMaxOpenConns = value }},
 		{"POSTGRES_ADVISORY_LOCK_CONCURRENCY", 0, func(c *Config, value int) { c.PostgresAdvisoryLockConcurrency = value }},
@@ -524,46 +523,46 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	}); err != nil {
 		return cfg, err
 	}
-	cfg.AIEmbeddingOmitDimensions, err = parseBoolOrDefault("AI_API_EMBEDDING_OMIT_DIMENSIONS", false)
+	cfg.AIEmbeddingOmitDimensions, err = in.parseBoolOrDefault("AI_API_EMBEDDING_OMIT_DIMENSIONS", false)
 	if err != nil {
 		return cfg, &ValidationError{Field: "AI_API_EMBEDDING_OMIT_DIMENSIONS", Message: "must be a boolean"}
 	}
-	cfg.RedisTLSEnabled, err = parseBoolOrDefault("REDIS_TLS_ENABLED", false)
+	cfg.RedisTLSEnabled, err = in.parseBoolOrDefault("REDIS_TLS_ENABLED", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.DistributedCoordinationRequired, err = parseBoolOrDefault("DISTRIBUTED_COORDINATION_REQUIRED", false)
+	cfg.DistributedCoordinationRequired, err = in.parseBoolOrDefault("DISTRIBUTED_COORDINATION_REQUIRED", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.SessionIngestEnabled, err = parseBoolOrDefault("SESSION_INGEST_ENABLED", false)
+	cfg.SessionIngestEnabled, err = in.parseBoolOrDefault("SESSION_INGEST_ENABLED", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.RecallExpansionEnabled, err = parseBoolOrDefault("RECALL_EXPANSION_ENABLED", false)
+	cfg.RecallExpansionEnabled, err = in.parseBoolOrDefault("RECALL_EXPANSION_ENABLED", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.RecallEvaluationProfile, err = loadEvaluationProfile(os.Getenv("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
+	cfg.RecallEvaluationProfile, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
+	if err != nil {
+		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
+	}
+	cfg.RecallDisableQueryEmbedding, err = in.parseBoolOrDefault("RECALL_DISABLE_QUERY_EMBEDDING", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.RecallDisableQueryEmbedding, err = parseBoolOrDefault("RECALL_DISABLE_QUERY_EMBEDDING", false)
-	if err != nil {
-		return cfg, err
-	}
-	cfg.DangerouslySkipAISecurityCheck, err = parseBoolOrDefault("DANGEROUSLY_SKIP_AI_SECURITY_CHECK", false)
+	cfg.DangerouslySkipAISecurityCheck, err = in.parseBoolOrDefault("DANGEROUSLY_SKIP_AI_SECURITY_CHECK", false)
 	if err != nil {
 		return cfg, err
 	}
 
 	// AI embedding configuration
-	cfg.AIAPIURL = os.Getenv("AI_API_URL")
-	cfg.AIAPIKey, err = loadCredentialFile("AI_API_KEY", os.Getenv("AI_API_KEY"))
+	cfg.AIAPIURL = in.get("AI_API_URL")
+	cfg.AIAPIKey, err = in.loadCredentialFile("AI_API_KEY", in.get("AI_API_KEY"))
 	if err != nil {
 		return cfg, err
 	}
-	cfg.AIEmbeddingModel = os.Getenv("AI_API_EMBEDDING_MODEL")
+	cfg.AIEmbeddingModel = in.get("AI_API_EMBEDDING_MODEL")
 
 	if cfg.AIEmbeddingDimensions > 0 {
 		cfg.EmbeddingDimensions = cfg.AIEmbeddingDimensions
@@ -572,12 +571,12 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	}
 
 	// Knowledge-pipeline knobs (AC-X3)
-	verifierAPIURLSet := strings.TrimSpace(os.Getenv("AI_VERIFIER_API_URL")) != ""
-	cfg.AIVerifierAPIURL = os.Getenv("AI_VERIFIER_API_URL")
+	verifierAPIURLSet := strings.TrimSpace(in.get("AI_VERIFIER_API_URL")) != ""
+	cfg.AIVerifierAPIURL = in.get("AI_VERIFIER_API_URL")
 	if cfg.AIVerifierAPIURL == "" {
 		cfg.AIVerifierAPIURL = cfg.AIAPIURL
 	}
-	cfg.AIVerifierAPIKey, err = loadCredentialFile("AI_VERIFIER_API_KEY", os.Getenv("AI_VERIFIER_API_KEY"))
+	cfg.AIVerifierAPIKey, err = in.loadCredentialFile("AI_VERIFIER_API_KEY", in.get("AI_VERIFIER_API_KEY"))
 	if err != nil {
 		return cfg, err
 	}
@@ -585,17 +584,17 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	if cfg.AIVerifierAPIKey == "" && !verifierAPIURLSet {
 		cfg.AIVerifierAPIKey = cfg.AIAPIKey
 	}
-	if err := loadAIVerifierHeaders(&cfg, verifierAPIURLSet); err != nil {
+	if err := in.loadAIVerifierHeaders(&cfg, verifierAPIURLSet); err != nil {
 		return cfg, err
 	}
-	cfg.AIVerifierModel = os.Getenv("AI_VERIFIER_MODEL")
-	cfg.AIRememberModel = os.Getenv("AI_REMEMBER_MODEL")
-	cfg.AIVerifierDisableTemperature, err = parseBoolOrDefault("AI_VERIFIER_DISABLE_TEMPERATURE", false)
+	cfg.AIVerifierModel = in.get("AI_VERIFIER_MODEL")
+	cfg.AIRememberModel = in.get("AI_REMEMBER_MODEL")
+	cfg.AIVerifierDisableTemperature, err = in.parseBoolOrDefault("AI_VERIFIER_DISABLE_TEMPERATURE", false)
 	if err != nil {
 		return cfg, err
 	}
 
-	if err := applyIntEnvSpecs(&cfg, []intEnvSpec{
+	if err := in.applyIntSpecs(&cfg, []intSpec{
 		{"AI_VERIFIER_TIMEOUT_SECONDS", 60, func(c *Config, value int) { c.AIVerifierTimeoutSeconds = value }},
 		{"AI_VERIFIER_MAX_CONCURRENCY", DefaultAIVerifierMaxConcurrency, func(c *Config, value int) { c.AIVerifierMaxConcurrency = value }},
 		{"AI_VERIFIER_MAX_INPUT_TOKENS", DefaultAIVerifierMaxInputTokens, func(c *Config, value int) { c.AIVerifierMaxInputTokens = value }},
@@ -604,36 +603,36 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	}); err != nil {
 		return cfg, err
 	}
-	cfg.AIVerifierTokenizer = strings.TrimSpace(getEnvOrDefault("AI_VERIFIER_TOKENIZER", DefaultAIVerifierTokenizer))
-	cfg.Decision, err = loadDecisionProviderConfig()
+	cfg.AIVerifierTokenizer = strings.TrimSpace(in.valueOrDefault("AI_VERIFIER_TOKENIZER", DefaultAIVerifierTokenizer))
+	cfg.Decision, err = in.loadDecisionProviderConfig()
 	if err != nil {
 		return cfg, err
 	}
 
-	cfg.MemoryAutoWriteConfidenceThreshold, err = parseFloatOrDefault("MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", DefaultMemoryAutoWriteConfidenceThreshold)
+	cfg.MemoryAutoWriteConfidenceThreshold, err = in.parseFloatOrDefault("MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", DefaultMemoryAutoWriteConfidenceThreshold)
 	if err != nil {
 		return cfg, err
 	}
 	cfg.memoryAutoWriteConfidenceThresholdSet = true
-	cfg.AppTimezone = getEnvOrDefault("APP_TIMEZONE", "Local")
-	cfg.ControlHTTPAddr = getEnvOrDefault("CONTROL_HTTP_ADDR", ":8090")
-	cfg.ControlPortalToken = os.Getenv("CONTROL_PORTAL_TOKEN")
-	if transport := strings.ToLower(strings.TrimSpace(os.Getenv("MCP_TRANSPORT"))); transport != "" && transport != "sdk" {
+	cfg.AppTimezone = in.valueOrDefault("APP_TIMEZONE", "Local")
+	cfg.ControlHTTPAddr = in.valueOrDefault("CONTROL_HTTP_ADDR", ":8090")
+	cfg.ControlPortalToken = in.get("CONTROL_PORTAL_TOKEN")
+	if transport := strings.ToLower(strings.TrimSpace(in.get("MCP_TRANSPORT"))); transport != "" && transport != "sdk" {
 		return cfg, &ValidationError{Field: "MCP_TRANSPORT", Message: "must be unset or sdk; the official SDK is the only supported MCP transport"}
 	}
-	cfg.TelemetryEnabled, err = parseBoolOrDefault("TELEMETRY_ENABLED", false)
+	cfg.TelemetryEnabled, err = in.parseBoolOrDefault("TELEMETRY_ENABLED", false)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.TelemetryPrometheusURL = os.Getenv("TELEMETRY_PROMETHEUS_URL")
-	cfg.TelemetryPrometheusJob = strings.TrimSpace(os.Getenv("TELEMETRY_PROMETHEUS_JOB"))
-	if err := applyIntEnvSpecs(&cfg, []intEnvSpec{
+	cfg.TelemetryPrometheusURL = in.get("TELEMETRY_PROMETHEUS_URL")
+	cfg.TelemetryPrometheusJob = strings.TrimSpace(in.get("TELEMETRY_PROMETHEUS_JOB"))
+	if err := in.applyIntSpecs(&cfg, []intSpec{
 		{"TELEMETRY_QUERY_TIMEOUT_SECONDS", 5, func(c *Config, value int) { c.TelemetryQueryTimeoutSeconds = value }},
 	}); err != nil {
 		return cfg, err
 	}
-	cfg.TelemetryScrapeToken = os.Getenv("TELEMETRY_SCRAPE_TOKEN")
-	if err := loadExports(&cfg); err != nil {
+	cfg.TelemetryScrapeToken = in.get("TELEMETRY_SCRAPE_TOKEN")
+	if err := in.loadExports(&cfg); err != nil {
 		return cfg, err
 	}
 	// Validation
@@ -687,11 +686,11 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 		if field.value <= 0 {
 			return cfg, &ValidationError{
 				Field:   field.name,
-				Message: fmt.Sprintf("must be greater than 0, got %d", field.value),
+				Message: "must be greater than 0",
 			}
 		}
 	}
-	if cfg.PostgresAdvisoryLockConcurrency != 0 || os.Getenv("POSTGRES_ADVISORY_LOCK_CONCURRENCY") != "" {
+	if cfg.PostgresAdvisoryLockConcurrency != 0 || in.get("POSTGRES_ADVISORY_LOCK_CONCURRENCY") != "" {
 		if cfg.PostgresAdvisoryLockConcurrency < 1 || cfg.PostgresAdvisoryLockConcurrency >= cfg.PostgresMaxOpenConns {
 			return cfg, &ValidationError{Field: "POSTGRES_ADVISORY_LOCK_CONCURRENCY", Message: "must be positive and leave at least one PostgreSQL query connection"}
 		}
@@ -705,7 +704,7 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	if cfg.AIVerifierMaxCandidateContextTokens > cfg.AIVerifierMaxInputTokens {
 		return cfg, &ValidationError{
 			Field:   "AI_VERIFIER_MAX_CANDIDATE_CONTEXT_TOKENS",
-			Message: fmt.Sprintf("must be less than or equal to AI_VERIFIER_MAX_INPUT_TOKENS, got %d > %d", cfg.AIVerifierMaxCandidateContextTokens, cfg.AIVerifierMaxInputTokens),
+			Message: "must be less than or equal to AI_VERIFIER_MAX_INPUT_TOKENS",
 		}
 	}
 
@@ -721,32 +720,32 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	if !supportedAIVerifierTokenizer(cfg.AIVerifierTokenizer) {
 		return cfg, &ValidationError{
 			Field:   "AI_VERIFIER_TOKENIZER",
-			Message: fmt.Sprintf("unsupported tokenizer %q", cfg.AIVerifierTokenizer),
+			Message: "unsupported tokenizer",
 		}
 	}
 	if _, err := time.LoadLocation(cfg.GetAppTimezone()); err != nil {
 		return cfg, &ValidationError{
 			Field:   "APP_TIMEZONE",
-			Message: fmt.Sprintf("invalid timezone: %s", cfg.GetAppTimezone()),
+			Message: "invalid timezone",
 		}
 	}
 
 	if cfg.PostgresMaxIdleConns > cfg.PostgresMaxOpenConns {
 		return cfg, &ValidationError{
 			Field:   "POSTGRES_MAX_IDLE_CONNS",
-			Message: fmt.Sprintf("must be less than or equal to POSTGRES_MAX_OPEN_CONNS, got %d > %d", cfg.PostgresMaxIdleConns, cfg.PostgresMaxOpenConns),
+			Message: "must be less than or equal to POSTGRES_MAX_OPEN_CONNS",
 		}
 	}
 	if cfg.PostgresMigrationTimeoutSeconds < 0 || cfg.PostgresMigrationTimeoutSeconds > MaxPostgresMigrationTimeoutSeconds {
 		return cfg, &ValidationError{
 			Field:   "POSTGRES_MIGRATION_TIMEOUT_SECONDS",
-			Message: fmt.Sprintf("must be between 0 (no deadline) and %d, got %d", MaxPostgresMigrationTimeoutSeconds, cfg.PostgresMigrationTimeoutSeconds),
+			Message: fmt.Sprintf("must be between 0 (no deadline) and %d", MaxPostgresMigrationTimeoutSeconds),
 		}
 	}
 	if cfg.PostgresSlowQueryThresholdMS <= 0 {
 		return cfg, &ValidationError{
 			Field:   "POSTGRES_SLOW_QUERY_THRESHOLD_MS",
-			Message: fmt.Sprintf("must be positive, got %d", cfg.PostgresSlowQueryThresholdMS),
+			Message: "must be positive",
 		}
 	}
 	maxSlowQueryMS := int64(time.Duration(1<<63-1) / time.Millisecond)
@@ -813,8 +812,8 @@ func loadWithPostgresDSN(postgresDSN string) (Config, error) {
 	return cfg, nil
 }
 
-func loadPostgresDSN() (string, error) {
-	dsn, path := os.Getenv("POSTGRES_DSN"), os.Getenv("POSTGRES_DSN_FILE")
+func (in inputs) loadPostgresDSN() (string, error) {
+	dsn, path := in.get("POSTGRES_DSN"), in.get("POSTGRES_DSN_FILE")
 	if dsn != "" && path != "" {
 		return "", &ValidationError{Field: "POSTGRES_DSN_FILE", Message: "cannot be combined with POSTGRES_DSN"}
 	}
@@ -822,7 +821,7 @@ func loadPostgresDSN() (string, error) {
 		if dsn != "" {
 			return dsn, nil
 		}
-		return buildPostgresDSNFromComponents()
+		return in.buildPostgresDSNFromComponents()
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -849,11 +848,11 @@ func loadPostgresDSN() (string, error) {
 	return dsn, nil
 }
 
-func buildPostgresDSNFromComponents() (string, error) {
-	host := strings.TrimSpace(os.Getenv("POSTGRES_HOST"))
-	user := os.Getenv("POSTGRES_USER")
-	password := os.Getenv("POSTGRES_PASSWORD")
-	database := os.Getenv("POSTGRES_DB")
+func (in inputs) buildPostgresDSNFromComponents() (string, error) {
+	host := strings.TrimSpace(in.get("POSTGRES_HOST"))
+	user := in.get("POSTGRES_USER")
+	password := in.get("POSTGRES_PASSWORD")
+	database := in.get("POSTGRES_DB")
 	if host == "" && user == "" && password == "" && database == "" {
 		return "", nil
 	}
@@ -871,7 +870,7 @@ func buildPostgresDSNFromComponents() (string, error) {
 			return "", &ValidationError{Field: item.field, Message: "required when POSTGRES_DSN is not set"}
 		}
 	}
-	port := strings.TrimSpace(os.Getenv("POSTGRES_PORT"))
+	port := strings.TrimSpace(in.get("POSTGRES_PORT"))
 	if port == "" {
 		port = "5432"
 	}
@@ -881,12 +880,12 @@ func buildPostgresDSNFromComponents() (string, error) {
 		User:     url.UserPassword(user, password),
 		Host:     net.JoinHostPort(host, port),
 		Path:     "/" + strings.TrimPrefix(database, "/"),
-		RawQuery: url.Values{"sslmode": []string{getEnvOrDefault("POSTGRES_SSLMODE", "disable")}}.Encode(),
+		RawQuery: url.Values{"sslmode": []string{in.valueOrDefault("POSTGRES_SSLMODE", "disable")}}.Encode(),
 	}
 	return dsnURL.String(), nil
 }
 
-func rejectObsoleteAssessorConfig() *ValidationError {
+func (in inputs) rejectObsoleteAssessorConfig() *ValidationError {
 	for _, raw := range os.Environ() {
 		name, value, found := strings.Cut(raw, "=")
 		if found && strings.HasPrefix(name, "AI_ASSESSOR_") && strings.TrimSpace(value) != "" {
@@ -897,7 +896,7 @@ func rejectObsoleteAssessorConfig() *ValidationError {
 		}
 	}
 	for _, name := range obsoleteAssessorEnvVars {
-		if strings.TrimSpace(os.Getenv(name)) != "" {
+		if strings.TrimSpace(in.get(name)) != "" {
 			return &ValidationError{
 				Field:   name,
 				Message: "byte budgets are unsupported; use the corresponding AI_VERIFIER_*_TOKENS setting",

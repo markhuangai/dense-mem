@@ -17,7 +17,7 @@ func decisionEnvironment(t *testing.T) {
 
 func TestDecisionConfigurationDefaultsAndExplicitCredentials(t *testing.T) {
 	decisionEnvironment(t)
-	cfg, err := loadDecisionProviderConfig()
+	cfg, err := inputs(nil).loadDecisionProviderConfig()
 	if err != nil || cfg.Configured() {
 		t.Fatalf("unconfigured decision provider: %+v, %v", cfg, err)
 	}
@@ -27,16 +27,16 @@ func TestDecisionConfigurationDefaultsAndExplicitCredentials(t *testing.T) {
 	t.Setenv("AI_DECISION_API_URL", "https://api.openai.com/v1")
 	t.Setenv("AI_DECISION_MODEL", "gpt-6-luna")
 	t.Setenv("AI_DECISION_MAX_INPUT_TOKENS", "32000")
-	if _, err := loadDecisionProviderConfig(); err == nil || !strings.Contains(err.Error(), "AI_DECISION_API_KEY") {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil || !strings.Contains(err.Error(), "AI_DECISION_API_KEY") {
 		t.Fatalf("decision key must not inherit another credential: %v", err)
 	}
 	t.Setenv("AI_DECISION_API_KEY", "decision-test-credential")
-	cfg, err = loadDecisionProviderConfig()
+	cfg, err = inputs(nil).loadDecisionProviderConfig()
 	if err != nil || !cfg.Configured() || cfg.TimeoutSeconds != 10 || cfg.MaxConcurrency != 4 || cfg.MaxQuestionInputTokens != 32000 || !cfg.QuestionInputInheritsRequest {
 		t.Fatalf("configured provider defaults: %+v, %v", cfg, err)
 	}
 	t.Setenv("AI_DECISION_MAX_QUESTION_INPUT_TOKENS", "32000")
-	explicit, err := loadDecisionProviderConfig()
+	explicit, err := inputs(nil).loadDecisionProviderConfig()
 	if err != nil || explicit.QuestionInputInheritsRequest || explicit.MaxQuestionInputTokens != 32000 {
 		t.Fatalf("explicit equal question limit must not inherit: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestDecisionConfigurationRejectsInvalidOrUnboundedRequests(t *testing.T) {
 				t.Setenv(key, value)
 			}
 			t.Setenv(tc.key, tc.value)
-			if _, err := loadDecisionProviderConfig(); err == nil {
+			if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 				t.Fatal("invalid decision configuration was accepted")
 			}
 		})
@@ -77,20 +77,20 @@ func TestTypeSafeDecisionConfigurationContextOptIn(t *testing.T) {
 	for key, value := range map[string]string{"AI_DECISION_PROVIDER": "typesafe", "AI_DECISION_API_URL": "https://api.typesafe.ai/v1", "AI_DECISION_API_KEY": "fixture", "AI_DECISION_MODEL": "jev-1.14.0", "AI_DECISION_MAX_INPUT_TOKENS": "64000", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS": "32000"} {
 		t.Setenv(key, value)
 	}
-	if _, err := loadDecisionProviderConfig(); err != nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AI_DECISION_MAX_INPUT_TOKENS", "262000")
 	t.Setenv("AI_DECISION_MAX_QUESTION_INPUT_TOKENS", "262000")
-	if _, err := loadDecisionProviderConfig(); err == nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 		t.Fatal("long context was enabled without explicit opt-in")
 	}
 	t.Setenv("AI_DECISION_LONG_CONTEXT_ENABLED", "true")
-	if _, err := loadDecisionProviderConfig(); err != nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AI_DECISION_MAX_INPUT_TOKENS", "262001")
-	if _, err := loadDecisionProviderConfig(); err == nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 		t.Fatal("request exceeded the long-context bound")
 	}
 }
@@ -128,13 +128,13 @@ func TestUnsetDecisionProviderIgnoresResidualConnectionSettings(t *testing.T) {
 	}
 	for _, selection := range []string{"", "disabled"} {
 		t.Setenv("AI_DECISION_PROVIDER", selection)
-		cfg, err := loadDecisionProviderConfig()
+		cfg, err := inputs(nil).loadDecisionProviderConfig()
 		if err != nil || cfg.Configured() || cfg.Provider != "disabled" {
 			t.Fatalf("disabled selection must retain existing behavior: %v", err)
 		}
 	}
 	t.Setenv("AI_DECISION_PROVIDER", "openai")
-	if _, err := loadDecisionProviderConfig(); err == nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 		t.Fatal("enabled provider did not validate its limits")
 	}
 }
@@ -146,13 +146,13 @@ func TestDecisionGeminiConfiguration(t *testing.T) {
 	t.Setenv("AI_DECISION_MODEL", "gemini-decision-2")
 	t.Setenv("AI_DECISION_MAX_INPUT_TOKENS", "262144")
 	t.Setenv("AI_VERIFIER_API_KEY", "verifier-only")
-	if _, err := loadDecisionProviderConfig(); err == nil {
+	if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 		t.Fatal("missing independent Gemini credential")
 	}
 	t.Setenv("AI_DECISION_API_KEY", "fixture")
 	for _, model := range []string{"gemini-decision-1", "gemini-decision-2"} {
 		t.Setenv("AI_DECISION_MODEL", model)
-		cfg, err := loadDecisionProviderConfig()
+		cfg, err := inputs(nil).loadDecisionProviderConfig()
 		if err != nil || !cfg.Configured() || !cfg.QuestionInputInheritsRequest || cfg.MaxQuestionInputTokens != 262144 {
 			t.Fatalf("Gemini inherited limit: %v", err)
 		}
@@ -160,7 +160,7 @@ func TestDecisionGeminiConfiguration(t *testing.T) {
 	for key, value := range map[string]string{"AI_DECISION_MODEL": "gemini-chat", "AI_DECISION_MAX_INPUT_TOKENS": "262145", "AI_DECISION_LONG_CONTEXT_ENABLED": "true", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS": "262145", "AI_DECISION_API_URL": "https://example.org/v1beta?key=fixture"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, value)
-			if _, err := loadDecisionProviderConfig(); err == nil {
+			if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil {
 				t.Fatal("accepted invalid Gemini setting")
 			}
 		})
@@ -173,14 +173,14 @@ func TestDecisionMicrosoftConfig(t *testing.T) {
 	for key, value := range map[string]string{"PROVIDER": "microsoft", "API_URL": base, "MODEL": "alias", "AUTH_MODE": "managed_identity", "MAX_INPUT_TOKENS": "64000", "MAX_QUESTION_INPUT_TOKENS": "32768"} {
 		t.Setenv("AI_DECISION_"+key, value)
 	}
-	c, err := loadDecisionProviderConfig()
+	c, err := inputs(nil).loadDecisionProviderConfig()
 	if err != nil || !c.Configured() || c.QuestionInputInheritsRequest {
 		t.Fatalf("managed identity: %v", err)
 	}
 	for key, value := range map[string]string{"PROVIDER": "openai", "API_KEY": "synthetic-key", "API_KEY_FILE": "/not-a-key", "AUTH_MODE": "automatic", "MAX_QUESTION_INPUT_TOKENS": "32769", "LONG_CONTEXT_ENABLED": "true"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv("AI_DECISION_"+key, value)
-			if _, err := loadDecisionProviderConfig(); err == nil || key == "API_KEY_FILE" && !strings.Contains(err.Error(), "managed identity") {
+			if _, err := inputs(nil).loadDecisionProviderConfig(); err == nil || key == "API_KEY_FILE" && !strings.Contains(err.Error(), "managed identity") {
 				t.Fatalf("wrong validation: %v", err)
 			}
 		})
@@ -194,7 +194,7 @@ func TestDecisionMicrosoftConfig(t *testing.T) {
 	t.Setenv("AI_DECISION_PROVIDER", "disabled")
 	t.Setenv("AI_DECISION_API_KEY_FILE", "/missing")
 	t.Setenv("AI_DECISION_AUTH_MODE", "unknown")
-	if disabled, err := loadDecisionProviderConfig(); err != nil || disabled.Configured() {
+	if disabled, err := inputs(nil).loadDecisionProviderConfig(); err != nil || disabled.Configured() {
 		t.Fatal("disabled mode read credentials")
 	}
 }

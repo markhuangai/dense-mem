@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -37,13 +36,13 @@ func (c DecisionProviderConfig) Configured() bool {
 	return c.Validate() == nil
 }
 
-func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
+func (in inputs) loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 	c := DecisionProviderConfig{
-		Provider: strings.TrimSpace(os.Getenv("AI_DECISION_PROVIDER")),
-		AuthMode: strings.TrimSpace(os.Getenv("AI_DECISION_AUTH_MODE")),
-		APIURL:   strings.TrimRight(strings.TrimSpace(os.Getenv("AI_DECISION_API_URL")), "/"),
-		APIKey:   strings.TrimSpace(os.Getenv("AI_DECISION_API_KEY")),
-		Model:    strings.TrimSpace(os.Getenv("AI_DECISION_MODEL")),
+		Provider: strings.TrimSpace(in.get("AI_DECISION_PROVIDER")),
+		AuthMode: strings.TrimSpace(in.get("AI_DECISION_AUTH_MODE")),
+		APIURL:   strings.TrimRight(strings.TrimSpace(in.get("AI_DECISION_API_URL")), "/"),
+		APIKey:   strings.TrimSpace(in.get("AI_DECISION_API_KEY")),
+		Model:    strings.TrimSpace(in.get("AI_DECISION_MODEL")),
 	}
 	if c.Provider == "" {
 		c.Provider = "disabled"
@@ -55,11 +54,11 @@ func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 	if c.AuthMode == "" {
 		c.AuthMode = DecisionAPIKey
 	}
-	if c.AuthMode == DecisionManagedIdentity && os.Getenv("AI_DECISION_API_KEY_FILE") != "" {
+	if c.AuthMode == DecisionManagedIdentity && in.get("AI_DECISION_API_KEY_FILE") != "" {
 		return c, &ValidationError{Field: "AI_DECISION_API_KEY_FILE", Message: "must be empty for managed identity"}
 	}
 	if c.AuthMode == DecisionAPIKey {
-		c.APIKey, err = loadCredentialFile("AI_DECISION_API_KEY", c.APIKey)
+		c.APIKey, err = in.loadCredentialFile("AI_DECISION_API_KEY", c.APIKey)
 		if err != nil {
 			return c, err
 		}
@@ -74,16 +73,16 @@ func loadDecisionProviderConfig() (DecisionProviderConfig, error) {
 		{"AI_DECISION_TIMEOUT_SECONDS", 10, &c.TimeoutSeconds},
 		{"AI_DECISION_MAX_CONCURRENCY", 4, &c.MaxConcurrency},
 	} {
-		*field.target, err = parseIntOrDefault(field.name, field.fallback)
+		*field.target, err = in.parseIntOrDefault(field.name, field.fallback)
 		if err != nil {
 			return c, err
 		}
 	}
-	if (c.Provider == "openai" || c.Provider == "gemini") && strings.TrimSpace(os.Getenv("AI_DECISION_MAX_QUESTION_INPUT_TOKENS")) == "" {
+	if (c.Provider == "openai" || c.Provider == "gemini") && strings.TrimSpace(in.get("AI_DECISION_MAX_QUESTION_INPUT_TOKENS")) == "" {
 		c.MaxQuestionInputTokens = c.MaxInputTokens
 		c.QuestionInputInheritsRequest = true
 	}
-	c.LongContextEnabled, err = parseBoolOrDefault("AI_DECISION_LONG_CONTEXT_ENABLED", false)
+	c.LongContextEnabled, err = in.parseBoolOrDefault("AI_DECISION_LONG_CONTEXT_ENABLED", false)
 	if err != nil {
 		return c, err
 	}

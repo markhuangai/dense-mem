@@ -64,48 +64,44 @@ PostgreSQL 与 pgvector 是唯一持久权威。Redis 只负责协调：单节�
 
 ## 快速开始
 
-先安装 Docker 与 Compose。以下全新部署示例将镜像和配置文件固定到同一正式版本：
+全新安装需要 Docker Compose 和 OpenSSL。请在当前版本的干净源码目录中构建配套镜像，
+然后在新的部署目录中创建私有配置文件。每次安装都应使用独立的新目录。
 
 ```bash
-mkdir dense-mem-local
-cd dense-mem-local
-export DENSE_MEM_VERSION=v2.8.0
-export DENSE_MEM_IMAGE="ghcr.io/markhuangai/dense-mem:${DENSE_MEM_VERSION}"
-
-curl -fsSLo docker-compose.yml \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/docker-compose.base.yml"
-curl -fsSLo .env.example \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/.env.example"
-cp .env.example .env
-${EDITOR:-vi} .env
+export DENSE_MEM_IMAGE="dense-mem:$(git rev-parse --short HEAD)"
+docker build --target production -t "$DENSE_MEM_IMAGE" .
+umask 077
+mkdir -m 700 ../dense-mem-local || exit 1
+cp examples/docker-compose.config-v2.yml ../dense-mem-local/compose.yaml
+cp examples/config.example.yaml ../dense-mem-local/config.yaml
+cd ../dense-mem-local
+openssl rand -hex 32 > postgres.password
+${EDITOR:-vi} config.yaml
 ```
 
-在 `.env` 中设置：
+按 `config.yaml` 中的嵌套结构填写随机生成的高强度 `control.portal_token` 和模型服务的
+`ai.embedding.api_key`。检查 `ai.verifier.model`，同时确认嵌入服务地址、模型和向量维度。
+请保留数据库密码文件，重启时继续使用同一镜像标签。
 
-| 配置项 | 用途 |
-| --- | --- |
-| `POSTGRES_PASSWORD` | 本地 PostgreSQL 的密码 |
-| `CONTROL_PORTAL_TOKEN` | 私有控制门户的访问令牌 |
-| `AI_API_KEY` | 模型 provider 的凭据 |
-| `AI_VERIFIER_MODEL` | 用于评估 Evidence 的聊天模型 |
-
-示例提供 OpenAI embedding 默认配置。使用其他 provider 时，应一起调整 endpoint、
-模型和维度；详见 [Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration)。
+容器内的非 root 用户需要读取配置文件。请先参考[权限设置](examples/README.md#yaml-startup-configuration)。
+如果读取检查失败，请先修复权限再启动。
 
 ```bash
-docker compose up -d
-docker compose ps
+export POSTGRES_PASSWORD="$(cat postgres.password)"
+docker compose config --quiet
+docker compose run --rm --no-deps --entrypoint sh server -ec 'test -r /etc/dense-mem/config.yaml'
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-启动过程先执行 migration，再进入就绪状态。后续启动仍应保留镜像版本；修改已有
-数据库前，请阅读 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)。
+服务启动时会执行数据库迁移。修改已有数据库前，请阅读
+[Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)。
 
 ## 连接 AI 客户端
 
-1. 使用 `CONTROL_PORTAL_TOKEN` 打开私有控制门户 `http://127.0.0.1:8090/`，
+1. 使用 `control.portal_token` 打开私有控制门户 `http://127.0.0.1:8090/`，
    创建团队，再创建该团队的第一个 credential。
-2. 如果使用快速入门中指定的 v2.8.0，在本机客户端填写
+2. 在本机客户端填写
    `http://127.0.0.1:8080/mcp`，并使用团队 API 密钥作为 Bearer 凭据。
 
 如果部署的版本已将公开地址合并为一个配置项，请在 **Settings → SSO runtime** 中，

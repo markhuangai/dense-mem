@@ -68,52 +68,47 @@ system design.
 
 ## Quickstart
 
-Install Docker with Compose. This fresh-install example pins the image and
-configuration files to the same published release:
+For a fresh installation, run these commands from a clean checkout of this
+revision with Docker Compose and OpenSSL. Build the matching image before
+creating private files. Use a new deployment directory for each installation.
 
 ```bash
-mkdir dense-mem-local
-cd dense-mem-local
-export DENSE_MEM_VERSION=v2.8.0
-export DENSE_MEM_IMAGE="ghcr.io/markhuangai/dense-mem:${DENSE_MEM_VERSION}"
-
-curl -fsSLo docker-compose.yml \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/docker-compose.base.yml"
-curl -fsSLo .env.example \
-  "https://raw.githubusercontent.com/markhuangai/dense-mem/${DENSE_MEM_VERSION}/examples/.env.example"
-cp .env.example .env
-${EDITOR:-vi} .env
+export DENSE_MEM_IMAGE="dense-mem:$(git rev-parse --short HEAD)"
+docker build --target production -t "$DENSE_MEM_IMAGE" .
+umask 077
+mkdir -m 700 ../dense-mem-local || exit 1
+cp examples/docker-compose.config-v2.yml ../dense-mem-local/compose.yaml
+cp examples/config.example.yaml ../dense-mem-local/config.yaml
+cd ../dense-mem-local
+openssl rand -hex 32 > postgres.password
+${EDITOR:-vi} config.yaml
 ```
 
-Set these values in `.env`:
+In `config.yaml`, add a strong random `control.portal_token` and your provider's
+`ai.embedding.api_key`. Use nested keys as shown in the file. Check
+`ai.verifier.model` and the embedding model, endpoint and dimensions together.
+Keep the database password file for Compose and reuse the image tag on restart.
 
-| Setting | Purpose |
-| --- | --- |
-| `POSTGRES_PASSWORD` | Password for the local PostgreSQL instance |
-| `CONTROL_PORTAL_TOKEN` | Private control-portal access token |
-| `AI_API_KEY` | Model-provider credential |
-| `AI_VERIFIER_MODEL` | Chat model used to assess Evidence |
-
-The example supplies OpenAI embedding defaults. For other providers, change the
-endpoint, model, and dimensions together; see
-[Configuration](https://markhuang.ai/docs/dense-mem/guides/configuration).
+The container's non-root user needs read access to the private file.
+Follow the [permissions guide](examples/README.md#yaml-startup-configuration)
+before starting. Stop if the read check fails.
 
 ```bash
-docker compose up -d
-docker compose ps
+export POSTGRES_PASSWORD="$(cat postgres.password)"
+docker compose config --quiet
+docker compose run --rm --no-deps --entrypoint sh server -ec 'test -r /etc/dense-mem/config.yaml'
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-Startup applies migrations before readiness. Keep the image pin for later
-starts; consult the
-[Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)
+Startup applies migrations. Consult the [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook)
 before changing an existing database.
 
 ## Connect your AI client
 
 1. Open the private control portal at `http://127.0.0.1:8090/` with
-   `CONTROL_PORTAL_TOKEN`. Create a team, then create its first credential.
-2. For the pinned v2.8.0 quickstart, connect a local client to
+   `control.portal_token`. Create a team, then create its first credential.
+2. Connect a local client to
    `http://127.0.0.1:8080/mcp` with the team API key as its bearer credential.
 
 On builds with the shared **Public base URL** setting, save the externally

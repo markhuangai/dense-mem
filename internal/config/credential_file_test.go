@@ -38,7 +38,7 @@ func TestCredentialFile(t *testing.T) {
 					path := filepath.Join(t.TempDir(), "private-path")
 					require.NoError(t, os.WriteFile(path, []byte(tc.content), 0600))
 					t.Setenv(field+"_FILE", path)
-					key, err := loadCredentialFile(field, tc.direct)
+					key, err := inputs(nil).loadCredentialFile(field, tc.direct)
 					if tc.valid {
 						require.NoError(t, err)
 						require.Equal(t, strings.TrimSuffix(strings.TrimSuffix(tc.content, "\n"), "\r"), key)
@@ -58,16 +58,16 @@ func TestCredentialFile(t *testing.T) {
 				})
 			}
 			t.Setenv(field+"_FILE", "")
-			key, err := loadCredentialFile(field, "")
+			key, err := inputs(nil).loadCredentialFile(field, "")
 			require.NoError(t, err)
 			require.Empty(t, key)
-			key, err = loadCredentialFile(field, " exact direct value ")
+			key, err = inputs(nil).loadCredentialFile(field, " exact direct value ")
 			require.NoError(t, err)
 			require.Equal(t, " exact direct value ", key)
 			path := filepath.Join(t.TempDir(), "missing-private")
 			for _, invalid := range []string{path, t.TempDir()} {
 				t.Setenv(field+"_FILE", invalid)
-				_, err := loadCredentialFile(field, "")
+				_, err := inputs(nil).loadCredentialFile(field, "")
 				var typed *ValidationError
 				require.ErrorAs(t, err, &typed)
 				require.Equal(t, field+"_FILE", typed.Field)
@@ -79,7 +79,7 @@ func TestCredentialFile(t *testing.T) {
 			link := filepath.Join(t.TempDir(), "projected")
 			require.NoError(t, os.Symlink(target, link))
 			t.Setenv(field+"_FILE", link)
-			key, err = loadCredentialFile(field, "")
+			key, err = inputs(nil).loadCredentialFile(field, "")
 			require.NoError(t, err)
 			require.Equal(t, "projected-key", key)
 		})

@@ -1,0 +1,74 @@
+# Requires a YAML-capable image and a private config.yaml next to this file.
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg18-trixie
+    # After changing the server tuning settings, recreate the
+    # postgres container to apply new values.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - shared_preload_libraries=${POSTGRES_SHARED_PRELOAD_LIBRARIES:-pg_stat_statements}
+    shm_size: ${POSTGRES_SHM_SIZE:-256mb}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-densemem}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the database password to Compose}
+      POSTGRES_DB: ${POSTGRES_DB:-densemem}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks:
+      - private
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"${POSTGRES_USER:-densemem}\" -d \"${POSTGRES_DB:-densemem}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  server:
+    stop_grace_period: 60s
+    image: ${DENSE_MEM_IMAGE:?Pin a YAML-capable Dense-Mem image}
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/dense-mem/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      DENSE_MEM_CONFIG_FILE: /etc/dense-mem/config.yaml
+      POSTGRES_USER: ${POSTGRES_USER:-densemem}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the database password to Compose}
+      POSTGRES_DB: ${POSTGRES_DB:-densemem}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_SSLMODE: disable
+    ports:
+      - "127.0.0.1:${DENSE_MEM_PORT:-8080}:8080"
+      - "127.0.0.1:${CONTROL_PORTAL_PORT:-8090}:8090"
+    # Lets ai.embedding.api_url reach an OpenAI-compatible provider running on the
+    # Docker host (for example Ollama at http://host.docker.internal:11434/v1).
+    # Docker Desktop defines host.docker.internal already; this mapping makes
+    # the same URL work on Linux.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - private
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+
+networks:
+  private:

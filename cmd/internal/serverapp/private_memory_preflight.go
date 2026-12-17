@@ -5,26 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
-	"os"
 	"time"
 
 	"github.com/markhuangai/dense-mem/cmd/internal/migrationapp"
-	"github.com/markhuangai/dense-mem/internal/config"
-	"github.com/markhuangai/dense-mem/internal/observability"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
-func RunPrivateMemoryPreflight(ctx context.Context, output io.Writer) error {
-	cfg, err := config.Load()
+func RunPrivateMemoryPreflight(ctx context.Context, output io.Writer) (err error) {
+	cfg, log, err := prepareCommand(ctx, "private-memory-preflight", nil)
 	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
+		return err
 	}
+	defer log.protectFailure(&err)
 	ctx, cancel := migrationapp.WithTimeout(ctx, time.Duration(cfg.GetPostgresMigrationTimeoutSeconds())*time.Second)
 	defer cancel()
-	logger := observability.NewConsoleWithHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logger := log.Logger
 	db, err := postgres.OpenWithClientAndLogger(ctx, &cfg, logger)
 	if err != nil {
 		return fmt.Errorf("open preflight database: %w", err)

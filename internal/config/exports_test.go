@@ -17,22 +17,22 @@ func TestExportConfigurationDefaultsAndDestinations(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	var cfg Config
-	require.NoError(t, loadExports(&cfg))
+	require.NoError(t, inputs(nil).loadExports(&cfg))
 	require.False(t, cfg.OTLPEnabled)
 	require.False(t, cfg.AuditExportEnabled)
 	require.False(t, cfg.DiagnosticBundleEnabled)
 	t.Setenv("OTLP_ENABLED", "true")
-	require.ErrorContains(t, loadExports(&cfg), "TELEMETRY_ENABLED")
+	require.ErrorContains(t, inputs(nil).loadExports(&cfg), "TELEMETRY_ENABLED")
 	cfg.TelemetryEnabled = true
-	require.Error(t, loadExports(&cfg))
+	require.Error(t, inputs(nil).loadExports(&cfg))
 	for _, endpoint := range []string{"file:///tmp/export", "https://user:secret@example.com/v1/traces", "https://example.com/v1/traces?token=secret", "https://example.com/#secret", "relative/path"} {
 		t.Setenv("OTLP_TRACE_ENDPOINT", endpoint)
-		err := loadExports(&cfg)
+		err := inputs(nil).loadExports(&cfg)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret")
 	}
 	t.Setenv("OTLP_TRACE_ENDPOINT", "https://example.com/v1/traces")
-	require.NoError(t, loadExports(&cfg))
+	require.NoError(t, inputs(nil).loadExports(&cfg))
 }
 
 func TestExportHeadersAreBoundedAndExcludedFromSerialization(t *testing.T) {
@@ -75,11 +75,11 @@ func TestExportConfigurationRejectsUnavailableHeadersAndMissingDestinations(t *t
 	t.Setenv("OTLP_TRACE_ENDPOINT", "https://example.com/v1/traces")
 	t.Setenv("OTLP_TRACE_HEADERS_FILE", filepath.Join(t.TempDir(), "missing.json"))
 	cfg := Config{TelemetryEnabled: true}
-	require.ErrorContains(t, loadExports(&cfg), "header file is unavailable")
+	require.ErrorContains(t, inputs(nil).loadExports(&cfg), "header file is unavailable")
 	t.Setenv("OTLP_TRACE_HEADERS_FILE", "")
 	t.Setenv("OTLP_METRIC_HEADERS_FILE", "metric-headers.json")
-	require.ErrorContains(t, loadExports(&cfg), "required when a headers file is configured")
+	require.ErrorContains(t, inputs(nil).loadExports(&cfg), "required when a headers file is configured")
 	t.Setenv("OTLP_METRIC_HEADERS_FILE", "")
 	t.Setenv("AUDIT_EXPORT_ENABLED", "invalid")
-	require.Error(t, loadExports(&cfg))
+	require.Error(t, inputs(nil).loadExports(&cfg))
 }

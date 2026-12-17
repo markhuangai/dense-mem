@@ -22,7 +22,7 @@ RLS, migrations, transactions, constraints, idempotency, vector execution, and
 concurrency require real PostgreSQL-backed proof. Provider transport fixtures
 do not replace domain-policy or database assertions. Registered production-entry
 scenarios live in [e2e-scenarios.json](e2e-scenarios.json). The `synchronous_write`
-scenario alone mounts a disposable synthetic `AI_VERIFIER_HEADERS_FILE` and
+scenario alone mounts a disposable verifier headers file and
 requires chat gateway authentication. Its `gateway_headers` case proves a
 committed Remember receipt, embedding isolation, and protected refusal diagnostics.
 
@@ -61,7 +61,7 @@ rules; do not substitute local full CI when the remote route fails.
 ### Native-width embedding transport regression
 
 The registered `synchronous_write_telemetry_disabled` production scenario also
-sets `AI_API_EMBEDDING_OMIT_DIMENSIONS=true`. Its existing provider fixture rejects
+enables native-width embeddings (`ai.embedding.omit_dimensions`). Its existing provider fixture rejects
 any received `dimensions` member and forwards successful requests to the configured
 real embedding upstream. The discovered `embedding_native_dimensions` case proves
 MCP Remember, usable Recall with a successful query embedding observed by input

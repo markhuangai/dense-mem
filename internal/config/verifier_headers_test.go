@@ -16,13 +16,13 @@ func TestVerifierHeadersAdmission(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-headers.json")
 	t.Setenv("AI_VERIFIER_HEADERS_FILE", file)
 	var cfg Config
-	require.ErrorContains(t, loadAIVerifierHeaders(&cfg, false), "AI_VERIFIER_HEADERS_FILE")
-	err := loadAIVerifierHeaders(&cfg, true)
+	require.ErrorContains(t, inputs(nil).loadAIVerifierHeaders(&cfg, false), "AI_VERIFIER_HEADERS_FILE")
+	err := inputs(nil).loadAIVerifierHeaders(&cfg, true)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), file)
 	for _, raw := range []string{`null`, `{`, `{"Helicone-Auth":"one","Helicone-Auth":"two"}`, `{"Helicone-Auth":"one","Helicone-\u0041uth":"two"}`, `{"Helicone-Auth":null}`, `{"Helicone-Auth":"secret\r\nInjected: yes"}`, `{"Helicone-Auth":"one","helicone-auth":"two"}`, `{"Bad Header":"secret"}`, strings.Repeat("a", 8193), `{"Helicone-Auth":"secret"} {}`} {
 		require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
-		err := loadAIVerifierHeaders(&cfg, true)
+		err := inputs(nil).loadAIVerifierHeaders(&cfg, true)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret")
 		require.NotContains(t, err.Error(), file)
@@ -41,21 +41,21 @@ func TestVerifierHeadersAdmission(t *testing.T) {
 		raw, err := json.Marshal(headers)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(file, raw, 0600))
-		require.Error(t, loadAIVerifierHeaders(&cfg, true))
+		require.Error(t, inputs(nil).loadAIVerifierHeaders(&cfg, true))
 	}
 	for _, name := range []string{"hOsT", "authorization", "Content-Type", "Content-Length", "Accept-Encoding", "Connection", "Transfer-Encoding", "cookie", "Cookie2", "Set-Cookie", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "WWW-Authenticate", "Keep-Alive", "TE", "Trailer", "Upgrade", "Expect", "Forwarded", "X-Forwarded-Host", "Via", "User-Agent", "X-Original-URL", "X-Rewrite-URL", "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"} {
 		t.Run(name, func(t *testing.T) {
 			raw, err := json.Marshal(map[string]string{name: "private-value"})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(file, raw, 0600))
-			err = loadAIVerifierHeaders(&cfg, true)
+			err = inputs(nil).loadAIVerifierHeaders(&cfg, true)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), name)
 			require.NotContains(t, err.Error(), "private-value")
 		})
 	}
 	require.NoError(t, os.WriteFile(file, []byte(`{"helicone-auth":"Bearer gateway-secret","ocp-apim-subscription-key":"subscription-secret"}`), 0600))
-	require.NoError(t, loadAIVerifierHeaders(&cfg, true))
+	require.NoError(t, inputs(nil).loadAIVerifierHeaders(&cfg, true))
 	require.Equal(t, map[string]string{"Helicone-Auth": "Bearer gateway-secret", "Ocp-Apim-Subscription-Key": "subscription-secret"}, cfg.AIVerifierHeaders)
 	snapshot := cfg.GetAIVerifierHeaders()
 	snapshot["Helicone-Auth"] = "changed"
@@ -66,7 +66,7 @@ func TestVerifierHeadersAdmission(t *testing.T) {
 	require.NotContains(t, string(raw), "gateway-secret")
 	t.Setenv("AI_VERIFIER_HEADERS_FILE", "")
 	cfg = Config{}
-	require.NoError(t, loadAIVerifierHeaders(&cfg, false))
+	require.NoError(t, inputs(nil).loadAIVerifierHeaders(&cfg, false))
 	require.Empty(t, cfg.AIVerifierHeaders)
 }
 
@@ -110,7 +110,7 @@ func TestVerifierHeadersRejectNullWhilePreservingExportCompatibility(t *testing.
 	for _, raw := range []string{`{"Helicone-Auth":null}`, `{"Helicone-Auth":"one","Helicone-Auth":"two"}`} {
 		require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
 		var cfg Config
-		require.Error(t, loadAIVerifierHeaders(&cfg, true))
+		require.Error(t, inputs(nil).loadAIVerifierHeaders(&cfg, true))
 		headers, err := readExportHeaders(file, "OTLP_TRACE_HEADERS_FILE")
 		require.NoError(t, err)
 		if strings.Contains(raw, "null") {
@@ -121,6 +121,6 @@ func TestVerifierHeadersRejectNullWhilePreservingExportCompatibility(t *testing.
 	}
 	require.NoError(t, os.WriteFile(file, []byte(`{"Helicone-Auth":""}`), 0600))
 	var cfg Config
-	require.NoError(t, loadAIVerifierHeaders(&cfg, true))
+	require.NoError(t, inputs(nil).loadAIVerifierHeaders(&cfg, true))
 	require.Equal(t, map[string]string{"Helicone-Auth": ""}, cfg.AIVerifierHeaders)
 }

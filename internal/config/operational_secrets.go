@@ -1,8 +1,10 @@
 package config
 
 import (
-	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 // OperationalSecrets supplies the same resolved credentials to server logging and operator diagnostics.
@@ -28,5 +30,13 @@ func (cfg Config) OperationalSecrets() ([]string, error) {
 		}
 	}
 	secrets = append(secrets, zitadelOperationalSecrets()...)
-	return append(secrets, cfg.ExportHeaderSecrets()...), nil
+	secrets = append(secrets, cfg.ExportHeaderSecrets()...)
+	if cfg.Sources != nil {
+		for _, secret := range secrets {
+			if len(secret) > observability.MaxCredentialSecretBytes {
+				return nil, &ValidationError{Field: configFileKey, Message: "limit each resolved credential and the encoded PostgreSQL DSN to 8192 bytes"}
+			}
+		}
+	}
+	return secrets, nil
 }

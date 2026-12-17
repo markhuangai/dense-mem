@@ -15,6 +15,7 @@ import (
 // clearEnv clears all config-related environment variables
 func clearEnv() {
 	envVars := []string{
+		"DENSE_MEM_CONFIG_FILE",
 		"POSTGRES_DSN",
 		"POSTGRES_DSN_FILE",
 		"POSTGRES_HOST",
@@ -721,15 +722,15 @@ func TestConfigGetterFallbacksAndParsers(t *testing.T) {
 	}
 
 	clearEnv()
-	if got, err := parseBoolOrDefault("FEATURE_FLAG", true); err != nil || !got {
+	if got, err := inputs(nil).parseBoolOrDefault("FEATURE_FLAG", true); err != nil || !got {
 		t.Fatalf("parseBoolOrDefault default = %v, %v; want true, nil", got, err)
 	}
 	t.Setenv("FEATURE_FLAG", "false")
-	if got, err := parseBoolOrDefault("FEATURE_FLAG", true); err != nil || got {
+	if got, err := inputs(nil).parseBoolOrDefault("FEATURE_FLAG", true); err != nil || got {
 		t.Fatalf("parseBoolOrDefault false = %v, %v; want false, nil", got, err)
 	}
 	t.Setenv("FEATURE_FLAG", "not-bool")
-	if _, err := parseBoolOrDefault("FEATURE_FLAG", true); err == nil {
+	if _, err := inputs(nil).parseBoolOrDefault("FEATURE_FLAG", true); err == nil {
 		t.Fatal("parseBoolOrDefault invalid value: want error")
 	}
 }

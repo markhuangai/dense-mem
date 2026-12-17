@@ -9,8 +9,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
-func loadCredentialFile(field, direct string) (string, error) {
-	path := os.Getenv(field + "_FILE")
+func (in inputs) loadCredentialFile(field, direct string) (string, error) {
+	path := in.get(field + "_FILE")
 	if path == "" {
 		return direct, nil
 	}
