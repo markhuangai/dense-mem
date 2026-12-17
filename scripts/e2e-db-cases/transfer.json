@@ -3,6 +3,13 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestTeamTransferSnapshotCheckpointRelease",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTeamTransferSnapshotCheckpointRelease$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/review_regression_integration_test.go"
+    },
+    {
       "id": "transfer/TestTeamTransferPrivacyDiscoverySharesPeerBudget",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferPrivacyDiscoverySharesPeerBudget$",

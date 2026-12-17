@@ -15,6 +15,11 @@ import (
 func (r *store) ReceiveConfirmation(ctx context.Context, pairing transfer.Pairing, incoming transfer.Job) (*transfer.Job, error) {
 	var result *transfer.Job
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		// A checkpoint release holding the job lock can also need a foreign-key lock on the pairing.
+		existing, lookupErr := jobTx(tx, incoming.ID, true)
+		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+			return lookupErr
+		}
 		if _, err := pairingTx(tx, pairing.Request.ID, true); err != nil {
 			return err
 		}
@@ -34,8 +39,7 @@ func (r *store) ReceiveConfirmation(ctx context.Context, pairing transfer.Pairin
 			!incoming.ExpiresAt.After(time.Now().UTC()) || incoming.ExpiresAt.After(time.Now().UTC().Add(transfer.GrantTTL)) {
 			return transfer.ErrDenied
 		}
-		existing, err := jobTx(tx, incoming.ID, true)
-		if err == nil {
+		if lookupErr == nil {
 			if existing.PairingID != incoming.PairingID {
 				return transfer.ErrConflict
 			}
@@ -58,9 +62,6 @@ func (r *store) ReceiveConfirmation(ctx context.Context, pairing transfer.Pairin
 			}
 			result = existing
 			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
 		}
 		job := transfer.Job{ID: incoming.ID, PairingID: pairing.Request.ID, Direction: "source", Review: incoming.Review, Actor: pairing.Actor,
 			Phase: transfer.AwaitingSource, StagingReservation: incoming.Review.Inventory.SourceStagingBytes, ExpiresAt: incoming.ExpiresAt, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}

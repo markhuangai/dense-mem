@@ -141,8 +141,13 @@ func (s *Service) runClaim(parent context.Context, job Job) {
 		job.NextAttemptAt = &next
 		s.workerLog(cleanup, job, "step_finished", nil)
 	}
-	if finishErr := s.repo.FinishAttempt(cleanup, job, &next, reason, retry); finishErr != nil && !errors.Is(finishErr, ErrLeaseLost) {
-		s.workerLog(cleanup, job, "checkpoint_release_failed", finishErr)
+	if finishErr := s.repo.FinishAttempt(cleanup, job, &next, reason, retry); finishErr != nil {
+		if !errors.Is(finishErr, ErrLeaseLost) {
+			job.NextAttemptAt = nil
+			s.workerLog(cleanup, job, "checkpoint_release_failed", finishErr)
+		}
+	} else if job.Phase == Snapshotting {
+		s.workerLog(cleanup, job, "checkpoint_released", nil)
 	}
 }
 
@@ -413,10 +418,16 @@ func (s *Service) workerLog(ctx context.Context, job Job, reason string, err err
 	case "provider_outcome_unknown":
 		action = "review_rebuild"
 	case "checkpoint_release_failed":
-		action = "reread_checkpoint"
+		action, outcome = "reread_checkpoint", "release_failed"
+	case "checkpoint_released":
+		action, outcome = "continue", "released"
 	}
 	attrs = append(attrs, observability.String("next_action", action), observability.String("outcome", outcome))
 	attrs = append(attrs, observability.String("actor_class", job.Actor.Class), observability.String("operator_identity_id", job.Actor.IdentityID.String()), observability.String("source_installation_id", job.Review.Source.ID.String()), observability.String("destination_installation_id", job.Review.Destination.ID.String()))
+	attrs = append(attrs, observability.LogAttr{Key: "claimed_progress_version", Value: job.ProgressVersion})
+	if job.LeaseUntil != nil {
+		attrs = append(attrs, observability.String("claimed_lease_until", job.LeaseUntil.Format(time.RFC3339Nano)))
+	}
 	if job.NextAttemptAt != nil {
 		attrs = append(attrs, observability.String("next_retry_at", job.NextAttemptAt.Format(time.RFC3339Nano)))
 	}
