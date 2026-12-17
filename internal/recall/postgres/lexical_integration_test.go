@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/embedding"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/recall"
@@ -16,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -60,6 +65,22 @@ func (r observedLexicalStore) ReadLexicalCandidates(ctx context.Context, in Reca
 	close(r.finished)
 	return result, err
 }
+
+// Keep the synthetic provider open while the real scoped PostgreSQL read runs.
+type timedLexicalStore struct {
+	observedLexicalStore
+	started <-chan struct{}
+}
+
+func (r timedLexicalStore) ReadLexicalCandidates(ctx context.Context, in RecallEvidenceInput, c *ActiveSearchContract, n int) (*rc.LexicalCandidates, error) {
+	select {
+	case <-r.started:
+		return r.observedLexicalStore.ReadLexicalCandidates(ctx, in, c, n)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func testScopedLexicalOverlap(t *testing.T) {
 	f := newRecallOntologyFixture(t)
 	ctx, cancel := context.WithTimeout(f.actor(0, "member"), 60*time.Second)
@@ -165,6 +186,128 @@ func testScopedLexicalOverlap(t *testing.T) {
 		require.Equal(t, unseen, run(serialSearch{store}, false, strict.ID))
 		require.NotContains(t, unseen, strict.ID)
 		require.Contains(t, unseen, peer.ID)
+	})
+	t.Run("measured_provider_sql_overlap", func(t *testing.T) {
+		type record struct {
+			Message    string                            `json:"msg"`
+			ID         string                            `json:"correlation_id"`
+			Team       string                            `json:"team_id"`
+			SQL        [][2]int64                        `json:"sql_offsets_us"`
+			Omitted    int                               `json:"omitted"`
+			SQLOmitted int                               `json:"sql_omitted"`
+			Chunk      observability.DiagnosticBodyChunk `json:"payload_chunk"`
+			Intervals  []struct {
+				Stage    string `json:"stage"`
+				Offset   int64  `json:"offset_us"`
+				Duration int64  `json:"duration_us"`
+			} `json:"intervals"`
+		}
+		type runResult struct {
+			result  *recall.RecallResult
+			ranking recall.RankingPacket
+			timing  []record
+			id      string
+		}
+		// Keep both arms on the same Search store, request, and deterministic HTTP
+		// provider path. Only the per-call timing observer is toggled.
+		run := func(measure bool) runResult {
+			started, finished := make(chan struct{}), make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				select {
+				case <-finished:
+					_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0,0]}]}`))
+				case <-r.Context().Done():
+				case <-ctx.Done():
+				}
+			}))
+			defer upstream.Close()
+			var log bytes.Buffer
+			cfg := &config.Config{AIAPIURL: upstream.URL, AIAPIKey: "synthetic-embedding-key", AIEmbeddingModel: contract.EmbeddingModel, AIEmbeddingDimensions: 3}
+			protector := observability.NewCredentialProtector(cfg.AIAPIKey)
+			logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &log)
+			provider := embedding.NewOpenAIEmbeddingProvider(cfg, observability.DiagnosticHTTPClient(upstream.Client(), logger.ContextSlog(), protector))
+			search := timedLexicalStore{observedLexicalStore{store, finished}, started}
+			service := recall.NewRecallService(recall.RecallDependencies{Search: search, Provider: provider, Logger: logger, DiagnosticProtector: protector})
+			out := runResult{id: uuid.NewString()}
+			callCtx := correlation.WithID(ctx, out.id)
+			var call *observability.MCPCall
+			if measure {
+				callCtx, call = observability.NewMCPObserver([]string{"recall_memory"}, nil, nil).Start(callCtx, "recall_memory", time.Now(), logger.ContextSlog())
+				require.NotNil(t, call)
+			}
+			result, err := service.Recall(callCtx, recall.RecallRequest{Query: input.Query, Limit: input.Limit})
+			require.NoError(t, err)
+			if call != nil {
+				call.Finish(callCtx, time.Now(), "success")
+			}
+			out.result = result
+			require.NotContains(t, log.String(), cfg.AIAPIKey)
+			var body bytes.Buffer
+			chunks := 0
+			for _, line := range bytes.Split(bytes.TrimSpace(log.Bytes()), []byte("\n")) {
+				var event record
+				require.NoError(t, json.Unmarshal(line, &event))
+				switch event.Message {
+				case "mcp_tool_timing", "eval_sql_intervals":
+					out.timing = append(out.timing, event)
+				case "recall_ranked_candidates":
+					require.Equal(t, "captured", event.Chunk.State)
+					require.Equal(t, chunks, event.Chunk.Index)
+					chunks++
+					body.WriteString(event.Chunk.Body)
+				}
+			}
+			require.NoError(t, json.Unmarshal(body.Bytes(), &out.ranking))
+			return out
+		}
+		control, measured := run(false), run(true)
+		require.Empty(t, control.timing)
+		// Both arms omit topic maintenance configuration, so optional discovery is unavailable.
+		require.Equal(t, []recall.RecallDegradationResult{{
+			Frontier: "topics", Optional: true, Code: "topic_unavailable", Message: "Related topics are unavailable.",
+		}}, control.result.Degradations)
+		require.Equal(t, control.result.Degradations, measured.result.Degradations)
+		require.Equal(t, control.result.SearchStates, measured.result.SearchStates)
+		require.Equal(t, control.result.RankingMethod, measured.result.RankingMethod)
+		// Results include the ordered Evidence IDs and public ranks. The protected
+		// packet also proves matching underlying selection and numeric scores.
+		require.Equal(t, control.result.Results, measured.result.Results)
+		require.Len(t, control.ranking.Scores, len(control.result.Results))
+		require.Len(t, control.ranking.Selected, len(control.result.Results))
+		require.Contains(t, control.ranking.Selected, strict.ID)
+		require.Contains(t, control.ranking.Selected, peer.ID)
+		require.NotEmpty(t, control.ranking.Vector)
+		for i, item := range control.result.Results {
+			require.Equal(t, control.ranking.Selected[i], item.EvidenceID)
+		}
+		require.Equal(t, control.ranking.Order, measured.ranking.Order)
+		require.Equal(t, control.ranking.Selected, measured.ranking.Selected)
+		require.Equal(t, control.ranking.Scores, measured.ranking.Scores)
+		var sql [][2]int64
+		var begin, end int64
+		require.Len(t, measured.timing, 2)
+		for _, record := range measured.timing {
+			require.Equal(t, measured.id, record.ID)
+			require.Equal(t, f.team, record.Team)
+			require.Zero(t, record.Omitted)
+			require.Zero(t, record.SQLOmitted)
+			if record.Message == "eval_sql_intervals" {
+				sql = record.SQL
+			}
+			for _, span := range record.Intervals {
+				if span.Stage == "embedding_http" {
+					begin, end = span.Offset, span.Offset+span.Duration
+				}
+			}
+		}
+		intersected := false
+		for _, span := range sql {
+			if max(begin, span[0]) < min(end, span[1]) {
+				intersected = true
+			}
+		}
+		require.True(t, intersected, "expected overlapping client SQL and HTTP intervals")
 	})
 	testOverlapBranchErrors(t, ctx, f, contract)
 	early, err := store.ReadLexicalCandidates(ctx, input, contract, 60)

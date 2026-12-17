@@ -18,6 +18,9 @@ on:
       pr_number:
         type: string
         default: ''
+      recall_trial:
+        type: string
+        default: ''
       seed_version:
         type: string
         default: latest
@@ -63,10 +66,15 @@ permissions:
   actions: read
   contents: read
   packages: read
+  pull-requests: read
 
 env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: answers
+  EVAL_RECALL_TRIAL: ${{ inputs.recall_trial }}
+  EVAL_BASE_REVISION: ${{ inputs.benchmark_base }}
+  EVAL_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+  EVAL_SEED_VERSION: ${{ inputs.seed_version }}
   EVAL_PR_NUMBER: ${{ inputs.pr_number }}
 
 jobs:
@@ -75,6 +83,8 @@ jobs:
     timeout-minutes: 25
     outputs:
       matrix: ${{ steps.registry.outputs.matrix }}
+      trial_manifest: ${{ steps.registry.outputs.trial_manifest }}
+      manifest_sha256: ${{ steps.registry.outputs.manifest_sha256 }}
       max_parallel: ${{ steps.registry.outputs.max_parallel }}
       answer_workers: ${{ steps.registry.outputs.answer_workers }}
       seed_images: ${{ steps.seeds.outputs.images }}
@@ -108,7 +118,9 @@ jobs:
         if: inputs.mode == 'live'
         env:
           EVAL_MODE: live
-          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
+          EVAL_ANSWER_WORKERS: ${{ steps.registry.outputs.answer_workers }}
+          EVAL_TRIAL_MANIFEST: ${{ steps.registry.outputs.trial_manifest }}
+          EVAL_MANIFEST_SHA256: ${{ steps.registry.outputs.manifest_sha256 }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -180,7 +192,7 @@ jobs:
           (( candidate_bytes < base_bytes ))
 
   datasets:
-    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off', matrix.dataset) }}
+    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off {1}', matrix.dataset, matrix.reader_policy || '') }}
     needs: registry
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -192,6 +204,10 @@ jobs:
       EVAL_MODE: ${{ inputs.mode }}
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
+      EVAL_READER_POLICY: ${{ matrix.reader_policy }}
+      EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
+      EVAL_MANIFEST_SHA256: ${{ needs.registry.outputs.manifest_sha256 }}
+      EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
       EVAL_IMAGE: ${{ inputs.image }}
       EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
       WORKFLOW_EMBEDDING_MODEL: 'text-embedding-3-small'
@@ -199,12 +215,6 @@ jobs:
       WORKFLOW_EMBEDDING_DIMENSIONS: '1536'
       DENSE_MEM_EVAL_MODEL: ${{ inputs.model || vars.DENSE_MEM_EVAL_MODEL || secrets.eval-model }}
       DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: ${{ inputs.context_window_tokens || vars.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || secrets.eval-context-window }}
-      DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
-      DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
-      DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
-      DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
-      DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
-      DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
     steps:
       - name: Freeze model deadline
         run: |
@@ -242,7 +252,20 @@ jobs:
       - name: Prove score recovery after worker interruption
         if: inputs.mode == 'fixtures'
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
+      - name: Authorize current split cell before releasing evaluation credentials
+        if: inputs.recall_trial == 'split'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tests/eval/scripts/workflow.mjs authorize-split
       - name: Score frozen ontology-off seed
+        env:
+          DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
+          DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
+          DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
+          DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
+          DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
+          DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
+          GITHUB_TOKEN: ${{ inputs.recall_trial == 'split' && github.token || '' }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs
         if: failure()
@@ -257,8 +280,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-${{ matrix.dataset }}-off
-          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off/public/**/*.json
+          name: evaluation-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}
+          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}/public/**/*.json
           retention-days: 2
           if-no-files-found: warn
 
@@ -279,7 +302,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: evaluation-*-off
+          pattern: ${{ inputs.recall_trial == 'split' && 'evaluation-*-off*' || 'evaluation-*-off' }}
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate
@@ -289,6 +312,8 @@ jobs:
           EVAL_IMAGE: ${{ inputs.image }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
+          EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
+          EVAL_MANIFEST_SHA256: ${{ needs.registry.outputs.manifest_sha256 }}
           EVAL_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           EVAL_DATASET_RESULT: ${{ needs.datasets.result }}
         run: node tests/eval/scripts/workflow.mjs aggregate

@@ -180,8 +180,9 @@ local dispatch after rollout. Only future qualifying releases trigger refresh.
 Start or retry a run only on explicit user request through **Run evaluation**.
 CI and E2E never launch evaluations. A live run scores one image with the
 current answer instructions.
-Each selected question gets one initial Recall shared by the single-turn and
-multi-turn policies. Questions with identical text keep their distinct IDs.
+By default, each selected question gets one initial Recall shared by the
+single-turn and multi-turn policies. Questions with identical text keep their
+distinct IDs.
 The report includes retrieval metrics from those calls. There is no separate
 retrieval sweep or second prompt. Each dispatch requires initiating and
 triggering repository admins and a fresh Actions run.
@@ -195,10 +196,11 @@ non-draft PR from this repository targeting `main`.
 
 PR branch runs require the trusted preview publisher to have finished
 publishing the image for that head and current base. The workflow pins the
-digest from its receipt. A supplied digest must match. Full production E2E
-can still be running or have failed. Evaluation does not change CI status
-or waive merge requirements. Review the selected workflow and runner before
-dispatching a job with provider credentials.
+digest from its receipt. A supplied digest must match. For the default shared
+route, full production E2E may still be pending or failed; split mode instead
+requires a successful full E2E result for the same verified preview. Evaluation
+does not change CI status or waive merge requirements. Review the selected
+workflow and runner before dispatching a job with provider credentials.
 
 To use the runner on `main`, select `main` in **Run evaluation** and enter a
 Dense-Mem image tag such as `test-777` (resolved to
@@ -421,6 +423,84 @@ and avoid attributing the result to the image alone when inputs differ.
 
 Replace [baseline.json](baseline.json) only after a newer verified complete
 campaign with `full_public_campaign=true`. Preserve historical evidence.
+
+### Independent reader jobs
+
+In **Run evaluation**, select the current branch of your own open PR, set
+`image=test-<PR>`, `mode=live` and `recall_trial=split`, and select all five
+datasets, a dated seed version and six answer workers. The preview's full
+Production image E2E must have passed for the same head and trusted base.
+The evaluation runs ten independently identified jobs: one single-turn and one
+multi-turn reader per dataset. Each job starts its own
+Recall for every locked question. It stops model work after 330 minutes, leaving
+the rest of its six-hour job for recovery and cleanup. These limits are per job,
+not a promise about campaign duration. A rerun must not resume model work.
+Read the report in the Actions summary and numeric artifacts, not a PR comment.
+Evaluation is never launched by CI or E2E and is not a PR readiness gate.
+
+The default route still shares the first search and is the only one that can
+qualify for `full_public_campaign`. In split mode, a complete result requires
+all expected identities, 1,000 distinct questions per job and owned cleanup.
+Missing or duplicate cells prevent completion regardless of aggregate totals.
+A mismatch in first-reader inputs does not make a valid run incomplete; it makes
+those questions unavailable for reader-only comparisons. Source metrics count
+canonical sources in returned Evidence slots, not extra partitions or later
+memory calls. Distinct occurrence citations remain a separate answer measure.
+
+The split report separates successful percentiles from failures, timeouts and
+retry counts. Server and runner clocks are measured independently. SQL and
+provider intervals are credited once, including their overlap. Unavailable
+columns, unsampled database work and transport residuals are not CPU or provider
+processing time. Keep protected logs private; preserve only vetted numeric
+receipts and artifact digests before the two-day retention window ends.
+
+Prepare a comparison without starting another evaluation. Supply the saved
+`evaluation-comparison` JSON files and their independently recorded SHA-256
+digests. To compare ordinal-level source membership, download the split ZIP
+artifacts named `evaluation-<dataset>-off-<reader_policy>`. Extract each into a
+matching subdirectory of its run’s artifact root, so its score file is at
+`evaluation-<dataset>-off-<reader_policy>/scores.json`. For example, use
+`evaluation-hotpotqa-off-single/scores.json` for the HotpotQA single-turn job.
+Do not mix jobs from different runs or extract multiple score files into the
+same directory.
+
+```bash
+node tests/eval/scripts/trial-comparison.mjs comparison.md \
+  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" \
+  saved "$current_artifacts" "$reference_artifacts"
+```
+
+If only the aggregate JSON files are available, omit both artifact roots.
+The comparison will report per-source changes as unavailable.
+
+```bash
+node tests/eval/scripts/trial-comparison.mjs comparison.md \
+  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" saved
+```
+
+Use `accepted` for the selected compatible human-accepted result on the base
+lineage, `saved` for a compatible saved baseline, or `historical` for a
+descriptive reference. Omit the reference arguments if none is available.
+The script writes a new file under ignored `tmp/evaluation-reports/`. It does
+not contact GitHub or select a reference by score. To include dates and job
+links, export a separate numeric Actions metadata file from read-only inspection
+of the exact run and its first attempt. Verify the run ID, runner source SHA and
+each expected reader job name against GitHub; record the digest of that file and
+supply `--current-actions "$metadata_json" "$metadata_sha256"` (and optionally
+`--reference-actions`). This file never modifies the scored artifact. Its
+structure is `{run_id, run_attempt, source_revision, created_at, jobs}`; date
+is UTC ISO 8601 and each job row contains `dataset`, `reader_policy`, decimal
+`job_id` and exact `job_name`. Use an empty jobs list when only the run is
+verified. If the metadata is absent, the PR owner adds the verified dates and
+cell links before publishing the comparison instead of guessing. Use matching ordinal receipts
+for source gains and losses; missing rows or incompatible measurement
+identities are unavailable, not zero. The authorized PR owner can apply the
+reviewed section without replacing unrelated content. Verify the PR head and
+read back the section. Split runs do not update the overall baseline.
+
+For [#1078](https://github.com/markhuangai/dense-mem/issues/1078), the maintainer
+approved synthetic validation instead of a live evaluation. This verifies
+the infrastructure, not measured production Recall or answer time.
 
 ## Delivery and acceptance
 

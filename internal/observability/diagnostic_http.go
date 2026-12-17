@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -86,7 +87,23 @@ func (t *diagnosticTransport) RoundTrip(request *http.Request) (*http.Response, 
 	started := time.Now()
 	attrs = append(attrs, slog.Time("started_at", started.UTC()))
 	response, err := t.base.RoundTrip(request)
+	measure := func(end time.Time, state string) {
+		call, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+		if call == nil || (call.tool != "recall_memory" && call.tool != "trace_memory") {
+			return
+		}
+		stage := "assessment_http"
+		if strings.HasSuffix(request.URL.Path, "/embeddings") {
+			stage = "embedding_http"
+		}
+		outcome := "success"
+		if state != "captured" || response == nil || response.StatusCode < 200 || response.StatusCode >= 300 {
+			outcome = "error"
+		}
+		call.recordExchange(stage, outcome, started, end, exchangeID)
+	}
 	if err != nil {
+		measure(time.Now(), "no_response")
 		attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		t.log(ctx, "request", body, state, attrs)
 		t.log(ctx, "response", nil, "no_response", attrs)
@@ -99,12 +116,13 @@ func (t *diagnosticTransport) RoundTrip(request *http.Request) (*http.Response, 
 		providerRequestID = values[0]
 	}
 	if response.Body == nil {
+		measure(time.Now(), "no_response")
 		attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		t.log(ctx, "request", body, state, attrs)
 		t.logResponse(ctx, providerRequestID, nil, "no_response", attrs)
 		return response, nil
 	}
-	response.Body = &diagnosticResponseBody{ReadCloser: response.Body, expected: response.ContentLength, done: func(observed []byte, responseState string) {
+	response.Body = &diagnosticResponseBody{ReadCloser: response.Body, expected: response.ContentLength, measure: measure, done: func(observed []byte, responseState string) {
 		attrs = append(attrs, slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		t.log(ctx, "request", body, state, attrs)
 		t.logResponse(ctx, providerRequestID, observed, responseState, attrs)
@@ -139,12 +157,15 @@ type diagnosticResponseBody struct {
 	mu       sync.Mutex
 	once     sync.Once
 	done     func([]byte, string)
+	measure  func(time.Time, string)
+	lastRead time.Time
 }
 
 func (b *diagnosticResponseBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.lastRead = time.Now()
 	b.observed += int64(n)
 	if remaining := modelprovider.MaxProviderDiagnosticBodyBytes + 1 - len(b.body); remaining > 0 {
 		b.body = append(b.body, p[:min(n, remaining)]...)
@@ -163,6 +184,15 @@ func (b *diagnosticResponseBody) Close() error {
 		state = "captured"
 	}
 	// EOF must reach the HTTP client before diagnostic work can consume its timeout.
-	b.once.Do(func() { b.done(b.body, state) })
+	b.once.Do(func() {
+		// Close may be deferred until after decoding; don't charge that work to HTTP.
+		if b.measure != nil {
+			if b.lastRead.IsZero() {
+				b.lastRead = time.Now()
+			}
+			b.measure(b.lastRead, state)
+		}
+		b.done(b.body, state)
+	})
 	return err
 }

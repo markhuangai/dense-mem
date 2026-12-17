@@ -11,38 +11,43 @@ import (
 )
 
 type CaseScore struct {
-	ReaderVersion       string  `json:"reader_input_version,omitempty"`
-	ReaderDigest        string  `json:"reader_input_sha256,omitempty"`
-	InitialMS           float64 `json:"initial_ms"`
-	InitialDigest       string  `json:"initial_sha256"`
-	AnswerWords         int     `json:"answer_words"`
-	FullMS              float64 `json:"full_ms"`
-	InitialEmpty        bool    `json:"initial_empty"`
-	AllSupport5         bool    `json:"all_support_at_5"`
-	Degraded            bool    `json:"degraded"`
-	QuestionID          string  `json:"question_id"`
-	Condition           string  `json:"condition"`
-	Policy              string  `json:"policy"`
-	Completed           bool    `json:"completed"`
-	Recall1             float64 `json:"recall_at_1"`
-	Recall5             float64 `json:"recall_at_5"`
-	Recall10            float64 `json:"recall_at_10"`
-	AllSupport          bool    `json:"all_support_retrieved"`
-	InitialTextCoverage float64 `json:"initial_supporting_text_coverage"`
-	FinalTextCoverage   float64 `json:"final_supporting_text_coverage"`
-	EM                  float64 `json:"exact_match"`
-	F1                  float64 `json:"f1"`
-	Citations           int     `json:"citations"`
-	ValidCitations      int     `json:"valid_citations"`
-	CitedGoldCoverage   float64 `json:"cited_gold_source_coverage"`
-	MemoryCalls         int     `json:"memory_calls"`
-	ProviderCalls       int     `json:"provider_calls"`
-	UsageUnavailable    int     `json:"usage_unavailable"`
-	UsageUnreconciled   int     `json:"usage_unreconciled"`
-	InputTokens         int     `json:"reported_input_tokens"`
-	OutputTokens        int     `json:"reported_output_tokens"`
-	TotalTokens         int     `json:"reported_total_tokens"`
-	ElapsedMS           float64 `json:"elapsed_ms"`
+	FirstReaderVersion  string            `json:"first_reader_version,omitempty"`
+	FirstReaderDigest   string            `json:"first_reader_sha256,omitempty"`
+	Membership          *SourceMembership `json:"membership,omitempty"`
+	Timing              *TrialTiming      `json:"timing,omitempty"`
+	TrialObservation    *Observation      `json:"-"`
+	ReaderVersion       string            `json:"reader_input_version,omitempty"`
+	ReaderDigest        string            `json:"reader_input_sha256,omitempty"`
+	InitialMS           float64           `json:"initial_ms"`
+	InitialDigest       string            `json:"initial_sha256"`
+	AnswerWords         int               `json:"answer_words"`
+	FullMS              float64           `json:"full_ms"`
+	InitialEmpty        bool              `json:"initial_empty"`
+	AllSupport5         bool              `json:"all_support_at_5"`
+	Degraded            bool              `json:"degraded"`
+	QuestionID          string            `json:"question_id"`
+	Condition           string            `json:"condition"`
+	Policy              string            `json:"policy"`
+	Completed           bool              `json:"completed"`
+	Recall1             float64           `json:"recall_at_1"`
+	Recall5             float64           `json:"recall_at_5"`
+	Recall10            float64           `json:"recall_at_10"`
+	AllSupport          bool              `json:"all_support_retrieved"`
+	InitialTextCoverage float64           `json:"initial_supporting_text_coverage"`
+	FinalTextCoverage   float64           `json:"final_supporting_text_coverage"`
+	EM                  float64           `json:"exact_match"`
+	F1                  float64           `json:"f1"`
+	Citations           int               `json:"citations"`
+	ValidCitations      int               `json:"valid_citations"`
+	CitedGoldCoverage   float64           `json:"cited_gold_source_coverage"`
+	MemoryCalls         int               `json:"memory_calls"`
+	ProviderCalls       int               `json:"provider_calls"`
+	UsageUnavailable    int               `json:"usage_unavailable"`
+	UsageUnreconciled   int               `json:"usage_unreconciled"`
+	InputTokens         int               `json:"reported_input_tokens"`
+	OutputTokens        int               `json:"reported_output_tokens"`
+	TotalTokens         int               `json:"reported_total_tokens"`
+	ElapsedMS           float64           `json:"elapsed_ms"`
 }
 
 type AxisSummary struct {
@@ -72,6 +77,9 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
+	TrialIdentity
+	Strategy               string `json:"retrieval_strategy,omitempty"`
+	MappingHash            string `json:"mapping_sha256,omitempty"`
 	HistoryPolicy          string `json:"history_policy,omitempty"`
 	TextFollowupPolicy     string `json:"text_followup_policy,omitempty"`
 	Phase                  string `json:"evaluation_phase"`
@@ -99,6 +107,7 @@ type Reproducibility struct {
 }
 
 type Report struct {
+	SuccessfulTimings  *SuccessfulTimings     `json:"successful_timings,omitempty"`
 	RetrievalCounters  map[string]int64       `json:"retrieval_counters,omitempty"`
 	ExpectedSearches   int                    `json:"expected_searches,omitempty"`
 	Searches           []SearchObservation    `json:"searches,omitempty"`
@@ -351,6 +360,9 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 			return CaseScore{}, nil, errors.New("host initial Recall packet changed")
 		}
 		score := first
+		if host.FirstReaderDigest != "" {
+			score.FirstReaderVersion, score.FirstReaderDigest = firstReaderVersion, host.FirstReaderDigest
+		}
 		score.ReaderVersion, score.ReaderDigest = host.ReaderVersion, host.ReaderDigest
 		score.Policy, score.Completed = host.Policy, host.Error == ""
 		score.FinalTextCoverage = coverage(host.Calls)
@@ -414,6 +426,12 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		phase = "answers"
 	}
 	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	if manifest.RecallTrial == "split" {
+		report.Identity.Version = 2
+		report.Identity.Strategy = "ordinary"
+		report.Identity.TrialIdentity = manifest.TrialIdentity
+		report.ExpectedAnswers = questionCount
+	}
 	if phase == "retrieval" {
 		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
 		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0
@@ -429,17 +447,41 @@ func FinalizeReport(report *Report) error {
 	if report.Identity.Phase == "retrieval" {
 		return finalizeSearches(report)
 	}
-	questions := report.ExpectedAnswers / 2
+	policies := []string{"single", "multi_turn"}
+	split := report.Identity.RecallTrial == "split"
+	if split {
+		identity := report.Identity
+		if identity.Version != 2 || identity.Strategy != "ordinary" || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
+			return errors.New("invalid split score identity")
+		}
+		policies = []string{identity.ReaderPolicy}
+		report.SuccessfulTimings = nil
+	} else if report.Identity.TrialIdentity != (TrialIdentity{}) || report.Identity.MappingHash != "" || report.Identity.Strategy != "" || report.SuccessfulTimings != nil {
+		return errors.New("trial fields in shared score report")
+	}
+	questions := report.ExpectedAnswers / len(policies)
 	if report.Identity.Condition != scoringCondition {
 		return errors.New("invalid scoring condition")
 	}
-	if questions <= 0 || report.ExpectedAnswers%2 != 0 {
+	if questions <= 0 || report.ExpectedAnswers%len(policies) != 0 {
 		return errors.New("invalid expected denominator")
 	}
 	report.Matrix = nil
 	report.CompletedAnswers = 0
 	seen := map[string]bool{}
+	measured := true
 	for _, score := range report.Scores {
+		if split {
+			if score.Policy != report.Identity.ReaderPolicy || score.QuestionID == "" {
+				return errors.New("split score belongs to a different cell")
+			}
+			if err := validateTrialScore(score, nil); err != nil {
+				return err
+			}
+			measured = measured && score.Membership != nil && score.Timing != nil
+		} else if score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
+			return errors.New("trial measurement in shared score")
+		}
 		if score.Condition != scoringCondition || (score.Policy != "single" && score.Policy != "multi_turn") {
 			return errors.New("invalid scored condition or policy")
 		}
@@ -453,7 +495,7 @@ func FinalizeReport(report *Report) error {
 		a, b := report.Scores[i], report.Scores[j]
 		return a.Condition+":"+a.Policy+":"+a.QuestionID < b.Condition+":"+b.Policy+":"+b.QuestionID
 	})
-	for _, policy := range []string{"single", "multi_turn"} {
+	for _, policy := range policies {
 		axis := AxisSummary{Condition: scoringCondition, Policy: policy, Expected: questions}
 		for _, score := range report.Scores {
 			if score.Policy != policy {
@@ -525,6 +567,13 @@ func FinalizeReport(report *Report) error {
 	}
 	report.Complete = report.Failure == "" && report.CaptureComplete && report.ModelVerified &&
 		report.CompletedAnswers == report.ExpectedAnswers && report.ImportedRows == report.CorpusRows
+	if split {
+		if !measured || !digestPattern.MatchString(report.Identity.MappingHash) || !digestPattern.MatchString(report.Identity.CanonicalHash) {
+			report.Complete = false
+		} else if len(report.Scores) > 0 {
+			report.SuccessfulTimings = successfulTimings(report.Scores)
+		}
+	}
 	if report.Identity.PR != "" {
 		for _, axis := range report.Matrix {
 			if axis.Degraded > 0 {

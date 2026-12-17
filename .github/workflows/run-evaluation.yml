@@ -12,6 +12,10 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
+      recall_trial:
+        description: Optional split for a fully validated own-PR live preview (all datasets, six workers and a dated seed)
+        type: string
+        default: ''
       seed_version:
         description: Public seed suffix (latest or UTCtimestamp-release)
         type: string
@@ -75,13 +79,14 @@ jobs:
         env:
           INPUT_IMAGE: ${{ inputs.image }}
           INPUT_MODE: ${{ inputs.mode }}
+          INPUT_RECALL_TRIAL: ${{ inputs.recall_trial }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
             const { authorizeDispatch } = require("./.github/scripts/evaluation-dispatch.cjs");
             const request = await authorizeDispatch({
               github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
-              image: process.env.INPUT_IMAGE, mode: process.env.INPUT_MODE,
+              image: process.env.INPUT_IMAGE, mode: process.env.INPUT_MODE, recallTrial: process.env.INPUT_RECALL_TRIAL,
             });
             if (request.pull) {
               core.setOutput("pr_number", String(request.pull.number));
@@ -101,6 +106,7 @@ jobs:
       - name: Resolve immutable production image
         id: image
         env:
+          INPUT_RECALL_TRIAL: ${{ inputs.recall_trial }}
           PR_NUMBER: ${{ steps.request.outputs.pr_number }}
           REQUESTED_IMAGE: ${{ steps.request.outputs.image }}
         run: |
@@ -110,22 +116,39 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from "node:fs";
           import { resolveEvaluationImage } from "./.github/scripts/evaluation-policy.mjs";
+          const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_RECALL_TRIAL, PR_NUMBER, REQUESTED_IMAGE } = process.env;
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
-          const resolved = resolveEvaluationImage(process.env.REQUESTED_IMAGE, process.env.GITHUB_REPOSITORY, inspected);
-          if (process.env.PR_NUMBER && resolved.revision !== process.env.GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `image=${resolved.image}\n`);
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Image: \`${resolved.image}\`\n\nImage source: \`${resolved.revision}\`\n`);
+          const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
+          if (PR_NUMBER && resolved.revision !== GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
+          let image = resolved.image;
+          if (INPUT_RECALL_TRIAL === "split") {
+            const [repo, digest] = resolved.image.split("@");
+            if (repo !== `ghcr.io/${GITHUB_REPOSITORY.toLowerCase()}-preview` ||
+                !/^[1-9][0-9]*$/.test(PR_NUMBER || "") || REQUESTED_IMAGE !== `${repo}:test-${PR_NUMBER}@${digest}`) {
+              throw new Error("Split preview receipt differs from the inspected image");
+            }
+            // The verified tag binds the immutable digest to the selected PR for the split matrix.
+            image = REQUESTED_IMAGE;
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `image=${image}\n`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Image: \`${image}\`\n\nImage source: \`${resolved.revision}\`\n`);
           NODE
 
   evaluation:
     name: Public RAG evaluation
     needs: authorize
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      pull-requests: read
     uses: ./.github/workflows/evaluation.yml
     with:
       image: ${{ needs.authorize.outputs.image }}
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
+      recall_trial: ${{ inputs.recall_trial }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
       benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}

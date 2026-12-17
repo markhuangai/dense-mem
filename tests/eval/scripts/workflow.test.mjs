@@ -1,5 +1,7 @@
 import { evaluationSummary } from "./report.mjs";
+import { renderTrialComparison } from "./trial-comparison.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,9 +9,9 @@ import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
+import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, requireCurrentSplitSource, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -202,6 +204,7 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   for (const change of [{ ref: "refs/heads/feature" }, { ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
     await assert.rejects(run(github, { ...context, ...change }, env), /matching test-|Select a branch|fresh workflow|admins/);
   }
+  await assert.rejects(run(github, context, { ...env, INPUT_RECALL_TRIAL: "split" }), /own PR branch/);
   for (const change of [{ TRIGGERING_ACTOR: "writer" }, { TRIGGERING_ACTOR: "" }, { INPUT_MODE: "none" }, { INPUT_MODE: "unknown" }, { INPUT_MODE: "replay" }]) {
     await assert.rejects(run(github, context, { ...env, ...change }), /admins|actor|mode/);
   }
@@ -253,6 +256,10 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   };
   const standalone = await standaloneRequest();
   const manual = { TRIGGERING_ACTOR: "owner", INPUT_IMAGE: "test-42", INPUT_MODE: "live" };
+  await assert.rejects(standalone(github, context, { ...manual, INPUT_RECALL_TRIAL: "split" }), /full production-image E2E/);
+  for (const change of [{ INPUT_MODE: "fixtures", INPUT_RECALL_TRIAL: "split" }, { INPUT_RECALL_TRIAL: "other" }]) {
+    await assert.rejects(standalone(github, context, { ...manual, ...change }), /Only a manual live evaluation/);
+  }
   for (const inputs of [{ end_campaign: "true" }, { evaluation_phase: "previous_prompt" }, { evaluation_phase: "retrieval" }]) {
     await assert.rejects(standalone(github, { ...context, payload: { inputs } }, manual), /retired/);
   }
@@ -417,7 +424,10 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(runStep(datasets, "workflow.mjs run").if, undefined);
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "evaluation-*-off");
+  assert.equal(download.with.pattern, "${{ inputs.recall_trial == 'split' && 'evaluation-*-off*' || 'evaluation-*-off' }}");
+  assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.reader_policy/);
+  assert.equal(datasets.env.EVAL_TRIAL_MANIFEST, "${{ needs.registry.outputs.trial_manifest }}");
+  assert.equal(runStep(results, "workflow.mjs aggregate").env.EVAL_TRIAL_MANIFEST, datasets.env.EVAL_TRIAL_MANIFEST);
   assert.equal(download.with["run-id"], undefined);
   const aggregateStep = runStep(results, "workflow.mjs aggregate");
   assert.equal(aggregateStep.env.EVAL_DOWNLOAD_OUTCOME, "${{ steps.download.outcome }}");
@@ -428,6 +438,10 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   const call = evaluation.with;
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
+  assert.equal(inputs.recall_trial.default, "");
+  assert.equal(call.recall_trial, "${{ inputs.recall_trial }}");
+  assert.equal(evaluation.permissions["pull-requests"], "read");
+  assert.equal(workflow.permissions["pull-requests"], "read");
   assert.equal(call.image, "${{ needs.authorize.outputs.image }}");
   assert.equal(call.source_revision, "${{ needs.authorize.outputs.source_revision }}");
   for (const key of ["end_campaign", "evaluation_phase", "campaign_stage", "campaign_pins"]) {
@@ -726,7 +740,7 @@ test("only the standalone manual workflow can call evaluation", async () => {
   const production = await readWorkflow("production-image-e2e.yml");
   assert.deepEqual(Object.keys(production.on.workflow_dispatch.inputs), ["pr_number"]);
   assert.doesNotMatch(JSON.stringify(production), /DENSE_MEM_EVAL_|inputs\.evaluation|evaluation-comment/);
-  for (const workflow of [production, await readWorkflow("evaluation.yml")]) {
+  for (const workflow of [production, await readWorkflow("run-evaluation.yml"), await readWorkflow("evaluation.yml")]) {
     for (const job of Object.values(workflow.jobs)) {
       assert.ok(Object.values(job.permissions ?? workflow.permissions).every(permission => permission === "read"));
     }
@@ -1001,4 +1015,324 @@ test("source metrics keep canonical fractions, pairing and full public denominat
   assert.equal(metrics().unavailable, "unsupported_format");
   assert.ok(output.some(line => line.includes("source_metric_summary") && line.includes('"missing":652')));
   assert.ok(output.every(line => !line.includes("unsafe-canary") && !line.includes("popqa:")));
+});
+
+const splitEnv = {
+  ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split",
+  EVAL_PR_NUMBER: "42", EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
+  EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6", EVAL_ANSWER_WORKERS: "6",
+  EVAL_SOURCE_REPOSITORY: repository, EVAL_SOURCE_REVISION: revision, EVAL_BASE_REVISION: "d".repeat(40),
+  GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feature",
+  GITHUB_SHA: revision, GITHUB_WORKFLOW_SHA: revision,
+  GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/run-evaluation.yml@refs/heads/feature`,
+};
+const splitPins = Object.fromEntries(registry.datasets.map(({ id }, i) =>
+  [id, { image: seedPin.replace("d".repeat(64), String(i).repeat(64)), canonical_sha256: "c".repeat(64), mapping_sha256: "1".repeat(64) }]));
+const trialWire = JSON.stringify(splitManifest(registry.datasets));
+const splitPlan = { ...campaign, pr: "42", image: splitEnv.EVAL_IMAGE, base: splitEnv.EVAL_BASE_REVISION,
+  repository, seedVersion: splitEnv.EVAL_SEED_VERSION, answerWorkers: 6, manifestHash: sha256(trialWire), pins: splitPins };
+
+test("split dispatch is closed, isolated, fresh-only and pinned to the verified own PR", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-matrix-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...splitEnv, RUNNER_TEMP: dir, GITHUB_OUTPUT: path.join(dir, "out") };
+  await main("matrix", env);
+  const output = Object.fromEntries(fs.readFileSync(env.GITHUB_OUTPUT, "utf8").trim().split("\n").map(line => line.split("=")));
+  assert.equal(output.max_parallel, "3");
+  assert.equal(output.trial_manifest, trialWire);
+  assert.equal(output.manifest_sha256, sha256(trialWire));
+  const cells = JSON.parse(output.matrix).include;
+  assert.deepEqual(cells, registry.datasets.flatMap(({ id }) => ["single", "multi_turn"].map(reader_policy =>
+    ({ dataset: id, strategy: "ordinary", reader_policy }))));
+  const paths = cells.map(({ dataset, reader_policy }) => location({ ...env, EVAL_DATASET: dataset, EVAL_READER_POLICY: reader_policy }, true));
+  assert.equal(new Set(paths.map(p => p.directory)).size, 10);
+  assert.equal(paths[1].runID, "42-hotpotqa-off-multi_turn");
+  for (const overrides of [{ EVAL_RECALL_TRIAL: "all" }, { EVAL_MODE: "fixtures" }, { EVAL_PR_NUMBER: "" },
+    { EVAL_ANSWER_WORKERS: "4" }, { EVAL_DATASET_SELECTION: '{"hotpotqa":true}' }, { EVAL_SEED_VERSION: "latest" },
+    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/production-image-e2e.yml@${env.GITHUB_REF}` },
+    { GITHUB_REF: "refs/heads/main", GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/run-evaluation.yml@refs/heads/main` },
+    { GITHUB_SHA: "e".repeat(40) }, { EVAL_IMAGE: pinnedImage }]) {
+    await assert.rejects(main("matrix", { ...env, ...overrides }));
+  }
+  const job = { ...env, EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single",
+    EVAL_TRIAL_MANIFEST: trialWire, EVAL_MANIFEST_SHA256: sha256(trialWire),
+    EVAL_PINNED_SEEDS: JSON.stringify(splitPins), EVAL_SEED_IMAGE: splitPins.hotpotqa.image };
+  for (const change of [{ EVAL_READER_POLICY: "other" }, { EVAL_TRIAL_MANIFEST: "{}" }, { EVAL_MANIFEST_SHA256: "0".repeat(64) },
+    { GITHUB_RUN_ATTEMPT: "2" }, { EVAL_SEED_IMAGE: seedPin }, { EVAL_RECALL_TRIAL: "" }, { EVAL_PINNED_SEEDS: "{}" }]) {
+    for (const operation of ["run", "recover"]) await assert.rejects(main(operation, { ...job, ...change }), /split|fresh/i);
+  }
+  const current = { ...env, GITHUB_TOKEN: "synthetic", GITHUB_ACTOR: "owner" };
+  const ownPull = { number: 42, state: "open", draft: false, user: { login: "owner" },
+    head: { ref: "feature", sha: revision, repo: { full_name: repository } },
+    base: { ref: "main", sha: env.EVAL_BASE_REVISION, repo: { full_name: repository } } };
+  let pull = ownPull;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, "Bearer synthetic");
+    if (url.endsWith("/pulls/42")) return Response.json(pull);
+    const ref = url.endsWith("/main") ? "refs/heads/main" : env.GITHUB_REF;
+    return Response.json({ ref, object: { sha: ref === env.GITHUB_REF ? revision : env.EVAL_BASE_REVISION } });
+  });
+  await requireCurrentSplitSource(current);
+  await assert.rejects(requireCurrentSplitSource({ ...current, EVAL_BASE_REVISION: "e".repeat(40) }), /stale/);
+  await assert.rejects(requireCurrentSplitSource({ ...current, EVAL_SOURCE_REVISION: "e".repeat(40) }), /stale/);
+  for (const overrides of [{ state: "closed" }, { draft: true }, { user: { login: "different-owner" } },
+    { base: { ...ownPull.base, ref: "dev" } }, { head: { ...ownPull.head, ref: "different-branch" } }]) {
+    pull = { ...ownPull, ...overrides };
+    await assert.rejects(requireCurrentSplitSource(current), /pull request is no longer authorized/);
+  }
+});
+
+test("split summary retains known missing seed pins without labeling a valid pin as failed", t => {
+  const errors = t.mock.method(console, "error", () => {});
+  t.mock.method(console, "info", () => {});
+  const report = aggregateSplit(registry, [], { ...splitPlan, pins: {
+    ...splitPins, popqa: { failure: "published_seed_missing" }, musique: { failure: "unrecognized diagnostic" },
+  } });
+  const rows = Object.fromEntries(report.datasets.map(row => [row.dataset, row]));
+  assert.equal(report.complete, false);
+  assert.equal(report.split_complete, false);
+  assert.equal(report.completed_answers, null);
+  assert.equal(rows.popqa.unavailable, "published_seed_missing");
+  assert.equal(rows.musique.unavailable, "seed pin missing");
+  assert.equal(rows.hotpotqa.unavailable, "no verified reader cell");
+  for (const [dataset, failure] of [["popqa", "published_seed_missing"], ["musique", "seed pin missing"],
+    ["hotpotqa", "missing or timed-out reader"]]) {
+    assert.deepEqual(rows[dataset].cells.map(cell => [cell.complete, cell.failure]), [[false, failure], [false, failure]]);
+  }
+  const diagnostics = errors.mock.calls.map(call => JSON.parse(call.arguments[1]));
+  const popqaDiagnostics = diagnostics.filter(event => event.dataset === "popqa");
+  assert.equal(popqaDiagnostics.length, 2);
+  assert.ok(popqaDiagnostics.every(event => event.reason === "published_seed_missing" &&
+    event.action === "Inspect the seed pinning step; do not use as a complete trial"));
+  assert.ok(!JSON.stringify(diagnostics).includes("unrecognized diagnostic"));
+  const markdown = evaluationSummary(report, { heading: "QA", source: revision, image: splitPlan.image, workers: 6 });
+  assert.ok(markdown.includes("**popqa** — published_seed_missing"));
+});
+
+function splitReport(dataset, policy) {
+  const report = frozenReport(dataset);
+  const id = dataset.id;
+  Object.assign(report.identity, { version: 2, recall_trial: "split", reader_policy: policy, run_attempt: 1,
+    run_id: `42-${id}-off-${policy}`, source_repository: repository, base_revision: splitPlan.base, pr_number: "42",
+    image: splitPlan.image, manifest_sha256: splitPlan.manifestHash, seed_version: splitPlan.seedVersion,
+    seed_image: splitPins[id].image, mapping_sha256: splitPins[id].mapping_sha256,
+    history_policy: "incremental-history-v1", text_followup_policy: "unseen-text-v1",
+    retrieval_strategy: "ordinary", model: "dense-mem-testing", answer_workers: 6 });
+  const recall = { p50_ms: 500, p95_ms: 950, p99_ms: 990 };
+  report.successful_timings = { version: "split-timing-v1", initial_search: { ...recall }, returned_recall: { ...recall },
+    time_to_answer: { p50_ms: 501, p95_ms: 951, p99_ms: 991 } };
+  report.expected_answers = report.completed_answers = dataset.questions.rows;
+  report.scores = report.scores.filter(s => s.policy === policy);
+  for (const [index, score] of report.scores.entries()) {
+    const elapsedMS = index + 1, elapsedUS = elapsedMS * 1000;
+    Object.assign(score, { reader_input_version: "memory-calls-v1", reader_input_sha256: "9".repeat(64),
+      first_reader_version: "first-reader-v1", first_reader_sha256: (policy === "single" ? "a" : "b").repeat(64),
+      initial_supporting_text_coverage: 0.5, final_supporting_text_coverage: 0.5, f1: 0.4, cited_gold_source_coverage: 0.2,
+      recall_at_5: 0.5, recall_at_10: 1, all_support_retrieved: true,
+      membership: { version: 1, gold_count: 2, ordinal_sha256: "6".repeat(64), candidate_union: [3], returned_top10: [3] },
+      memory_calls: 1, provider_calls: 1, citations: 1, valid_citations: 1, elapsed_ms: 1, full_ms: elapsedMS + 1, initial_ms: elapsedMS,
+      timing: { version: 1, reader_attempts: 1, reader_retries: 0, reader_timeouts: 0,
+        reader_http_us: 400, reader_queue_us: 50, reader_backoff_us: 0,
+        calls: [{ tool: "recall_memory", successful: true, client_us: elapsedUS, server_us: elapsedUS, statements: 1, provider_attempts: 1,
+          embedding_http_us: 15, assessment_http_us: 0, rerank_http_us: 0, fusion_us: 0, selection_us: 0, space_merge_us: 0,
+          sql_only_us: 10, provider_only_us: 10, overlap_us: 5, application_us: 0, queue_us: 0, backoff_us: 0, residual_us: elapsedUS - 25 }] } });
+  }
+  report.comparison_matrix = report.comparison_matrix.filter(axis => axis.policy === policy);
+  report.comparison_matrix[0].observed = dataset.questions.rows;
+  report.comparison_matrix[0].memory_calls = dataset.questions.rows;
+  report.comparison_matrix[0].all_support_recovery_rate = 1;
+  Object.assign(report.comparison_matrix[0].mean, { recall_at_5: 0.5, recall_at_10: 1, initial_supporting_text_coverage: 0.5,
+    final_supporting_text_coverage: 0.5 });
+  return report;
+}
+
+test("ten split jobs reconcile without reader parity; reject duplicates, score drift, failed evidence and stale ownership", async t => {
+  t.mock.method(console, "info", () => {});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-aggregate-"));
+  const prior = process.exitCode;
+  t.after(() => { process.exitCode = prior; fs.rmSync(dir, { recursive: true, force: true }); });
+  const env = { ...splitEnv, RUNNER_TEMP: dir, GITHUB_OUTPUT: path.join(dir, "out"), GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
+    EVAL_TRIAL_MANIFEST: trialWire, EVAL_MANIFEST_SHA256: splitPlan.manifestHash, EVAL_PINNED_SEEDS: JSON.stringify(splitPins) };
+  const root = path.join(dir, "evaluation-reports");
+  const reports = [];
+  for (const dataset of registry.datasets) for (const reader of ["single", "multi_turn"]) {
+    const report = splitReport(dataset, reader);
+    const folder = path.join(root, `evaluation-${dataset.id}-off-${reader}`);
+    fs.mkdirSync(folder, { recursive: true });
+    const bytes = JSON.stringify(report);
+    const cleanup = JSON.stringify({ version: 1, complete: true, run_attempt: 1, run_id: report.identity.run_id,
+      manifest_sha256: splitPlan.manifestHash, scores_sha256: sha256(bytes) });
+    fs.writeFileSync(path.join(folder, "scores.json"), bytes);
+    fs.writeFileSync(path.join(folder, "cleanup.json"), cleanup);
+    reports.push({ ...report, cleanup_sha256: sha256(cleanup), scores_sha256: sha256(bytes) });
+  }
+  await main("aggregate", env);
+  const result = () => JSON.parse(fs.readFileSync(path.join(root, "aggregate/comparison.json")));
+  const complete = result();
+  assert.ok(complete.complete && complete.split_complete && !complete.full_public_campaign);
+  assert.equal(complete.completed_answers, 10000);
+  assert.equal(complete.datasets[0].source_metrics.single.valid_quote_rate, 1);
+  // The first call took two server HTTP attempts and a backoff, but the reader never retried.
+  const serverRetried = structuredClone(reports[0]);
+  const first = serverRetried.scores[0].timing.calls[0];
+  first.provider_attempts = 2;
+  first.backoff_us = 5;
+  first.residual_us -= 5;
+  const serverSummary = aggregateSplit(registry, [serverRetried, ...reports.slice(1)], splitPlan);
+  assert.equal(serverSummary.complete, true);
+  assert.equal(serverSummary.datasets[0].source_metrics.single.server_provider_attempts, 1001);
+  assert.equal(serverSummary.datasets[0].source_metrics.single.reader_retries, 0);
+  assert.equal(serverSummary.datasets[0].source_metrics.single.timing_us.backoff, 5);
+  const serverMarkdown = renderTrialComparison({ current: { report: serverSummary, sha256: sha256(JSON.stringify(serverSummary)) } });
+  assert.match(serverMarkdown, /hotpotqa\/single \| [0-9]+ \/ [0-9]+ \/ 1001 \| 0 \/ 0 \|/);
+  assert.match(serverMarkdown, /Server retry and timeout counts are unavailable/);
+  assert.equal(complete.datasets[0].source_metrics.single.timing_us.residual, 500475000);
+  assert.deepEqual(complete.datasets[0].source_metrics.paired_em, { wins: 0, losses: 0, ties: 0, unpaired: 1000, mismatched: 1000, unavailable: 0 });
+  const receipt = fs.readFileSync(env.GITHUB_OUTPUT, "utf8").trim().slice("complete_report=".length);
+  assert.ok(Buffer.byteLength(receipt) <= 48_000);
+  assert.equal(JSON.parse(receipt).cells.length, 10);
+  assert.match(JSON.parse(receipt).markdown, /Unavailable \| Unavailable \| Unavailable \| 1,000 \| 1,000/);
+  const historical = structuredClone(complete);
+  historical.complete = historical.split_complete = false;
+  historical.completed_answers--;
+  historical.datasets[0].complete = false;
+  historical.datasets[0].completed--;
+  historical.datasets[0].matrix[0].completed--;
+  historical.datasets[0].matrix[0].failed++;
+  const comparisonEvents = [];
+  const provenance = { run_id: "42", run_attempt: 1, source_revision: revision, created_at: "2026-12-16T20:08:10Z",
+    jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa ontology off single" }] };
+  const offline = renderTrialComparison({ current: { report: complete, sha256: sha256(fs.readFileSync(path.join(root, "aggregate/comparison.json"))), artifacts: root,
+    provenance: { report: provenance, sha256: sha256(JSON.stringify(provenance)) } },
+    reference: { report: historical, sha256: sha256(JSON.stringify(historical)) }, referenceType: "historical",
+    emit: (...event) => comparisonEvents.push(event) });
+  assert.ok(Buffer.byteLength(offline) <= 48_000);
+  assert.ok(offline.includes("2026-12-16T20:08:10Z"));
+  assert.ok(offline.includes("[Job 123](https://github.com/markhuangai/dense-mem/actions/runs/42/job/123)"));
+  assert.match(offline, /hotpotqa\/single \| 1000\/1000 \| 0 \/ 0 \/ 0 \| 999\/1000 \| 1 \/ 0 \/ 0 \| Descriptive only/);
+  assert.match(offline, /hotpotqa \| Unavailable \| 1000 \| 1000 \| 0/);
+  assert.ok(comparisonEvents.some(event => event[1] === "eval_reference_unavailable" && event[2].reason === "Descriptive only"));
+  assert.ok(comparisonEvents.some(event => event[1] === "eval_comparison" && event[2].matched_cells === 0));
+  const summarize = rows => aggregateSplit(registry, rows, splitPlan);
+  assert.equal(summarize(reports.slice(1)).completed_answers, 9000);
+  const firstArtifact = path.join(root, "evaluation-hotpotqa-off-single");
+  const secondArtifact = path.join(root, "evaluation-hotpotqa-off-multi_turn");
+  const original = new Map(["scores.json", "cleanup.json"].map(name => [name, fs.readFileSync(path.join(firstArtifact, name))]));
+  fs.rmSync(path.join(root, "aggregate"), { recursive: true });
+  fs.writeFileSync(env.GITHUB_OUTPUT, "");
+  for (const name of original.keys()) fs.copyFileSync(path.join(secondArtifact, name), path.join(firstArtifact, name));
+  const child = spawnSync(process.execPath, ["tests/eval/scripts/workflow.mjs", "aggregate"], { env, encoding: "utf8" });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1);
+  assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");
+  assert.equal(result().split_complete, false);
+  const duplicate = child.stderr.split("\n").filter(line => line.startsWith("eval_cell_invalid "))
+    .map(line => JSON.parse(line.slice("eval_cell_invalid ".length))).find(event => event.reason === "duplicate reports");
+  assert.ok(duplicate, "duplicate reader evidence must emit an ERROR diagnostic on workflow stderr");
+  assert.equal(duplicate.dataset, "hotpotqa");
+  assert.equal(duplicate.reader_policy, "multi_turn");
+  assert.equal(duplicate.run_identity, "matches");
+  assert.equal(Object.hasOwn(duplicate, "expected"), false);
+  assert.equal(Object.hasOwn(duplicate, "observed"), false);
+  const outcomes = child.stdout.split("\n").filter(line => line.startsWith("eval_dataset_outcome "))
+    .map(line => JSON.parse(line.slice("eval_dataset_outcome ".length)));
+  assert.equal(outcomes.length, registry.datasets.length);
+  assert.ok(outcomes.every(event => !Object.hasOwn(event, "run_id")));
+  assert.equal(result().workflow_run_id, splitPlan.runID);
+  assert.equal(duplicate.reports, 2);
+  assert.equal(duplicate.expected_attempt, 1);
+  assert.equal(duplicate.observed_attempt, 1);
+  assert.equal(duplicate.action, "Inspect the attempt, cell result, capture and owned cleanup; do not use as a complete trial");
+  for (const [name, bytes] of original) fs.writeFileSync(path.join(firstArtifact, name), bytes);
+  for (const change of [r => { r.identity.run_attempt = 2; }, r => { r.identity.base_revision = revision; },
+    r => { r.scores[0].question_id = r.scores[1].question_id; }, r => { r.scores[0].membership.candidate_union = [1]; },
+    r => { delete r.successful_timings.time_to_answer; },
+    r => { r.scores[0].membership.returned_top10 = [1]; }, r => { delete r.scores[0].timing; }, r => { r.owned_cleanup = false; },
+    r => { r.capture_complete = false; }, r => { r.scores[0].completed = false; }, r => { r.comparison_matrix[0].mean.f1 = 0.9; }]) {
+    const damaged = structuredClone(reports[0]);
+    change(damaged);
+    assert.equal(summarize([damaged, ...reports.slice(1)]).complete, false);
+  }
+  const timingChanges = {
+    "successful call without a SQL statement": (t, c) => { c.statements = 0; },
+    "missing provider attempt count": (t, c) => { delete c.provider_attempts; },
+    "provider HTTP without a provider attempt": (t, c) => { c.provider_attempts = 0; },
+    "provider union smaller than one measured HTTP stage": (t, c) => { c.embedding_http_us++; },
+    "provider union larger than the measured HTTP sum": (t, c) => { c.embedding_http_us--; },
+    "broken server partition": (t, c) => { c.residual_us++; },
+    "client interval disagrees with initial Recall": (t, c) => { c.client_us += 2; },
+    "too many retries": t => { t.reader_retries = 2; },
+    "too many timeouts": t => { t.reader_timeouts = 2; },
+    "reader intervals exceed elapsed time": t => { t.reader_queue_us = 601; },
+  };
+  for (const [reason, change] of Object.entries(timingChanges)) {
+    const damaged = structuredClone(reports[0]), timing = damaged.scores[0].timing;
+    change(timing, timing.calls[0]);
+    const outdated = summarize([damaged, ...reports.slice(1)]);
+    assert.equal(outdated.complete, false, reason);
+    assert.equal(outdated.datasets[0].cells[0].successful_timings, undefined, reason);
+    assert.equal(outdated.datasets[0].cells[1].complete, true, reason);
+  }
+  const recovered = structuredClone(reports[1]);
+  recovered.scores = recovered.scores.slice(0, 250);
+  for (const score of recovered.scores) {
+    delete score.membership;
+    delete score.timing;
+  }
+  delete recovered.successful_timings;
+  recovered.complete = recovered.capture_complete = recovered.model_verified_before_cutoff = false;
+  recovered.failure = "scoring or preservation interrupted before the terminal report";
+  const [recoveredAxis] = recovered.comparison_matrix;
+  recovered.completed_answers = recoveredAxis.completed = recoveredAxis.observed = 250;
+  recoveredAxis.missing = 750;
+  recoveredAxis.all_support_recovery_rate = 0.25;
+  for (const key of Object.keys(recoveredAxis.mean)) recoveredAxis.mean[key] *= 0.25;
+  const interrupted = summarize([reports[0], recovered, ...reports.slice(2)]);
+  assert.equal(interrupted.split_complete, false);
+  assert.equal(interrupted.completed_answers, 9250);
+  const partial = interrupted.datasets[0];
+  assert.equal(partial.cells[0].complete, true);
+  assert.equal(partial.cells[1].complete, false);
+  assert.equal(partial.cells[1].successful_timings, undefined);
+  const partialSummary = evaluationSummary(interrupted, { heading: "QA", source: revision, image: pinnedImage, workers: 6 });
+  assert.match(partialSummary, /\| hotpotqa \| single \| Complete \| 1,000 \/ 1,000 \|/);
+  assert.match(partialSummary, /\| hotpotqa \| multi_turn \| Incomplete \| 250 \/ 1,000 \|/);
+  assert.equal(partial.source_metrics.single.all_at_10, 1);
+  assert.equal(partial.source_metrics.single.timing_us.residual, 500475000);
+  assert.equal(partial.source_metrics.multi_turn.recall_at_10, 0.25);
+  assert.equal(partial.source_metrics.multi_turn.timing_us, undefined);
+  assert.equal(partial.source_metrics.incompatible_source_ordinals, undefined);
+  assert.deepEqual(partial.source_metrics.paired_em, { wins: 0, losses: 0, ties: 0, unpaired: 1000, mismatched: 0, unavailable: 250 });
+
+  const wrongOrdinal = structuredClone(reports[0]);
+  wrongOrdinal.scores[0].membership.ordinal_sha256 = "f".repeat(64);
+  const inconsistent = summarize([wrongOrdinal, ...reports.slice(1)]);
+  assert.equal(inconsistent.split_complete, false);
+  assert.equal(inconsistent.datasets[0].source_metrics.incompatible_source_ordinals, 1);
+  assert.equal(inconsistent.datasets[0].source_metrics.multi_turn.all_at_10, 1);
+  assert.equal(inconsistent.datasets[0].source_metrics.paired_em.unavailable, 1);
+
+  const wrongSupport = structuredClone(reports[0]);
+  wrongSupport.comparison_matrix[0].all_support_recovery_rate = 0.95;
+  const unsupported = summarize([wrongSupport, ...reports.slice(1)]);
+  assert.equal(unsupported.complete, false);
+  assert.equal(unsupported.datasets[0].matrix[0].all_support_recovery_rate, undefined);
+  const wrongQuantile = structuredClone(reports[0]);
+  wrongQuantile.successful_timings.initial_search.p95_ms = 951;
+  const invalidTiming = summarize([wrongQuantile, ...reports.slice(1)]);
+  assert.equal(invalidTiming.complete, false);
+  assert.equal(invalidTiming.datasets[0].cells[0].successful_timings, undefined);
+  assert.equal(invalidTiming.datasets[0].matrix[0].all_support_recovery_rate, 1);
+  const multi = reports[1].scores;
+  multi[0].first_reader_sha256 = reports[0].scores[0].first_reader_sha256;
+  multi[1].first_reader_version = "unsupported";
+  const pairs = summarize(reports).datasets[0].source_metrics.paired_em;
+  assert.deepEqual(pairs, { wins: 0, losses: 0, ties: 1, unpaired: 999, mismatched: 998, unavailable: 1 });
+  fs.writeFileSync(env.GITHUB_OUTPUT, "");
+  fs.rmSync(path.join(root, "aggregate"), { recursive: true });
+  fs.appendFileSync(path.join(root, "evaluation-hotpotqa-off-single/scores.json"), "\n");
+  await main("aggregate", env);
+  assert.equal(process.exitCode, 1);
+  assert.equal(result().split_complete, false);
+  assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");
 });
