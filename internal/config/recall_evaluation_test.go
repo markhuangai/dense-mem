@@ -16,21 +16,23 @@ import (
 func TestEvalProfileBinding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job.json")
 	const id = "123-musique-off-le-fixed-1"
-	p, err := loadEvaluationProfile("", path, false, false)
+	p, expected, err := loadEvaluationProfile("", path, false)
+	require.Nil(t, expected)
 	require.NoError(t, err)
 	require.True(t, p.Refine() && p.Overlap() && p.Relax())
 	require.False(t, p.Expansion())
-	_, err = loadEvaluationProfile(id, path, true, false)
+	_, _, err = loadEvaluationProfile(id, path, true)
 	require.Error(t, err)
 	for _, body := range []string{`{}`, `{"run_id":"123-musique-off-le-fixed-1","profile":"l"}`, `{"run_id":"123-musique-off-le-fixed-1","profile":"le","extra":0}`, `{"run_id":"123-musique-off-le-fixed-1","profile":"le","profile":"le"}`} {
 		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
-		_, err = loadEvaluationProfile(id, path, true, false)
+		_, _, err = loadEvaluationProfile(id, path, true)
 		require.Error(t, err)
 	}
 	require.NoError(t, os.WriteFile(path, []byte(`{"run_id":"123-musique-off-le-fixed-1","profile":"le"}`), 0600))
-	_, err = loadEvaluationProfile(id, path, false, false)
+	_, _, err = loadEvaluationProfile(id, path, false)
 	require.Error(t, err)
-	p, err = loadEvaluationProfile(id, path, true, false)
+	p, expected, err = loadEvaluationProfile(id, path, true)
+	require.Equal(t, new(false), expected)
 	require.NoError(t, err)
 	require.True(t, p.Expansion() && p.Relax())
 	require.False(t, p.Overlap() || p.Refine())
@@ -42,11 +44,12 @@ func TestSplitEvaluationServerBinding(t *testing.T) {
 		run := "42-hotpotqa-off-" + policy
 		data := `{"run_id":"` + run + `","profile":"","recall_trial":"split","reader_policy":"` + policy + `","manifest_sha256":"` + strings.Repeat("a", 64) + `"}`
 		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-		profile, err := loadEvaluationProfile(run, path, false, false)
+		profile, expected, err := loadEvaluationProfile(run, path, false)
+		require.Equal(t, new(false), expected)
 		require.NoError(t, err)
 		require.Empty(t, profile)
 		require.True(t, profile.Overlap() && profile.Relax() && profile.Refine())
-		_, err = loadEvaluationProfile(run, path, true, false)
+		_, _, err = loadEvaluationProfile(run, path, true)
 		require.Error(t, err)
 		for _, bad := range []string{
 			strings.Replace(data, `"profile":""`, `"profile":"b"`, 1),
@@ -56,7 +59,7 @@ func TestSplitEvaluationServerBinding(t *testing.T) {
 			strings.Replace(data, `"profile"`, `"prompt":"input","profile"`, 1),
 		} {
 			require.NoError(t, os.WriteFile(path, []byte(bad), 0600))
-			_, err = loadEvaluationProfile(run, path, false, false)
+			_, _, err = loadEvaluationProfile(run, path, false)
 			require.Error(t, err)
 		}
 	}
@@ -79,12 +82,11 @@ func TestRecallHopServerBindingRequiresExactImmutablePreview(t *testing.T) {
 		}
 		on := policy == "single"
 		write(b)
-		_, err := loadEvaluationProfile(b.RunID, file, false, on)
+		_, expected, err := loadEvaluationProfile(b.RunID, file, false)
 		require.NoError(t, err)
-		_, err = loadEvaluationProfile(b.RunID, file, false, !on)
-		require.Error(t, err)
+		require.Equal(t, &on, expected)
 		t.Setenv("DENSE_MEM_EVAL_BINDING_SHA256", strings.Repeat("0", 64))
-		_, err = loadEvaluationProfile(b.RunID, file, false, on)
+		_, _, err = loadEvaluationProfile(b.RunID, file, false)
 		require.Error(t, err)
 		for _, change := range []func(*rc.SplitBinding){
 			func(v *rc.SplitBinding) { v.Dataset = "musique" }, func(v *rc.SplitBinding) { v.Trial = "split" }, func(v *rc.SplitBinding) { v.Strategy = "invalid" },
@@ -94,18 +96,17 @@ func TestRecallHopServerBindingRequiresExactImmutablePreview(t *testing.T) {
 			bad := b
 			change(&bad)
 			write(bad)
-			_, err := loadEvaluationProfile(b.RunID, file, false, on)
+			_, _, err := loadEvaluationProfile(b.RunID, file, false)
 			require.Error(t, err)
 		}
 	}
 }
 
 func TestRecallHopVerifierBudgetIsBoundOnlyInEvaluation(t *testing.T) {
-	const run = "42-hotpotqa-off-single"
-	require.NoError(t, checkHopEvaluationVerifierBudget(run, true, 491808, 8192, "o200k_base"))
-	require.Error(t, checkHopEvaluationVerifierBudget(run, true, 491807, 8192, "o200k_base"))
-	require.Error(t, checkHopEvaluationVerifierBudget(run, true, 491808, 8193, "o200k_base"))
-	require.Error(t, checkHopEvaluationVerifierBudget(run, true, 491808, 8192, "cl100k_base"))
-	require.NoError(t, checkHopEvaluationVerifierBudget("", true, 1234, 8193, "cl100k_base"))
-	require.NoError(t, checkHopEvaluationVerifierBudget(run, false, 1234, 8193, "cl100k_base"))
+	require.NoError(t, checkHopEvaluationVerifierBudget(new(true), 491808, 8192, "o200k_base"))
+	require.Error(t, checkHopEvaluationVerifierBudget(new(true), 491807, 8192, "o200k_base"))
+	require.Error(t, checkHopEvaluationVerifierBudget(new(true), 491808, 8193, "o200k_base"))
+	require.Error(t, checkHopEvaluationVerifierBudget(new(true), 491808, 8192, "cl100k_base"))
+	require.NoError(t, checkHopEvaluationVerifierBudget(nil, 1234, 8193, "cl100k_base"))
+	require.NoError(t, checkHopEvaluationVerifierBudget(new(false), 1234, 8193, "cl100k_base"))
 }

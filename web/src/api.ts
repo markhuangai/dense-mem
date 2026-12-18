@@ -1,9 +1,9 @@
-import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
 import type { TransferConfirmation, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview } from "./team-transfer-api-types";
 export type { TransferChoice, TransferConfirmation, TransferFinding, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview, TransferSearch } from "./team-transfer-api-types";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
-export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 import type { ControlTelemetryQuery, TelemetrySnapshot } from "./telemetry/types";
@@ -519,6 +519,24 @@ type RequestOptions = {
   signal?: AbortSignal;
 };
 
+const recallMultiHopKey = "RECALL_MULTI_HOP_ENABLED";
+
+function verifiedRecallConfig(config: RecallConfig | null | undefined, written?: boolean): RecallConfig {
+  const enabled = config?.effective?.multi_hop_enabled;
+  const item = Array.isArray(config?.items) && config.items.length === 1 ? config.items[0] : undefined;
+  // Missing and invalid both fail off. An acknowledgement of a write must instead
+  // show its canonical stored value, even when we explicitly saved false.
+  if (!config || typeof enabled !== "boolean" || typeof config.invalid_stored_value !== "boolean" ||
+      typeof config.update_time !== "string" || !item || item.key !== recallMultiHopKey ||
+      typeof item.updated_at !== "string" || item.effective_value !== String(enabled) ||
+      (item.value !== String(enabled) && !(item.value === "" && !enabled)) ||
+      (config.invalid_stored_value && enabled) ||
+      (written !== undefined && (config.invalid_stored_value || enabled !== written || item.value !== String(written)))) {
+    throw new ApiError(502, "Unverified Recall settings response");
+  }
+  return config;
+}
+
 export class ControlApi {
   private readonly token: string;
   private readonly baseUrl: string;
@@ -867,6 +885,16 @@ export class ControlApi {
 
   updateOperationLogConfig(input: OperationLogConfigInput): Promise<OperationLogConfig> {
     return this.requestEnvelope<OperationLogConfig>("/config/operation-logs", { method: "PATCH", body: input });
+  }
+
+  async getRecallConfig(): Promise<RecallConfig> {
+    return verifiedRecallConfig(await this.requestEnvelope<RecallConfig>("/config/recall"));
+  }
+
+  async updateRecallConfig(enabled: boolean): Promise<RecallConfig> {
+    const body = { items: [{ key: recallMultiHopKey, value: String(enabled) }] };
+    const result = await this.requestEnvelope<RecallConfig>("/config/recall", { method: "PATCH", body });
+    return verifiedRecallConfig(result, enabled);
   }
 
   getRecallFeedbackConfig(): Promise<RecallFeedbackConfig> {

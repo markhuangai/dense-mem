@@ -151,7 +151,7 @@ func TestRecallHopProjectionAndTargetRerank(t *testing.T) {
 			probe := &heldHopProjectionProbe{mode: mode, target: target.ID, runner: runner.ID, entered: make(chan struct{}), release: make(chan struct{})}
 			var console bytes.Buffer
 			protector := observability.NewCredentialProtector()
-			deps.Hop = recall.HopConfig{Enabled: true, Timeout: 25 * time.Second}
+			deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture, Timeout: 25 * time.Second}
 			deps.Logger = observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console)
 			deps.DiagnosticProtector = protector
 			deps.Decisions = probe

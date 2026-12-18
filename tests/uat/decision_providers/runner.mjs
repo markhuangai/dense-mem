@@ -263,7 +263,7 @@ function createDecisionInstance(childName, vendor, hop = false) {
   }
   if (hop) {
     assert(["openai","disabled"].includes(vendor));
-    for (const [key,value] of Object.entries({RECALL_MULTI_HOP_ENABLED:"true",RECALL_EXPANSION_ENABLED:"false",
+    for (const [key,value] of Object.entries({RECALL_EXPANSION_ENABLED:"false",
       AI_VERIFIER_API_URL:fixtureURL+"/v1", AI_VERIFIER_API_KEY:"dense-mem-hop-fixture-key",
       AI_REMEMBER_MODEL:"dense-mem-hop-fixture", AI_VERIFIER_TIMEOUT_SECONDS:"55", AI_DECISION_TIMEOUT_SECONDS:"50",
       AI_VERIFIER_DISABLE_TEMPERATURE:"true", LOG_LEVEL:"debug"})) environment.set(key,value);
@@ -637,7 +637,7 @@ async function verifyHopChildren() {
         await until(async () => (await fetch(base+"/ready")).ok);
         const current=await control(admin);
         assert(current.effective.provider.configured===(route==="decision") && current.effective.effective.recall_reranking===false, "wrong controlled assessment route");
-        await verifyHopProductionRoute({base,control:admin,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route,imageVersion});
+        await verifyHopProductionRoute({base,control:admin,ordinaryControl:controlURL,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route,imageVersion});
       } finally {
         const owned = JSON.parse(docker(["inspect",childID]))[0];
         assert(owned.Name==="/"+childName && owned.Config.Labels["com.docker.compose.project"]===project &&

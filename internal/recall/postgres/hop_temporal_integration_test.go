@@ -106,7 +106,7 @@ func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 			require.True(t, e == nil && !contains(present, old.ID) && contains(present, current.ID) && !contains(present, other.ID), "current positive control must exclude the retired projection")
 			for _, rerank := range []bool{false, true} {
 				probe := &temporalHopAdmissionProbe{historicalOnly: old.ID}
-				deps.Hop = recall.HopConfig{Enabled: true}
+				deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture}
 				deps.Decisions = probe
 				deps.DecisionSettings = hopPGSettings{rerank: rerank}
 				got, e := recall.NewRecallService(deps).Recall(ctx, historical)

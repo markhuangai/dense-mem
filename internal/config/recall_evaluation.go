@@ -17,8 +17,8 @@ const HopEvaluationOutputTokens = 8192
 const HopEvaluationTokenizer = "o200k_base"
 const HopEvaluationInputTokens = 500000 - HopEvaluationOutputTokens
 
-func checkHopEvaluationVerifierBudget(runID string, enabled bool, input, output int, tokenizer string) error {
-	if runID != "" && enabled && (input != HopEvaluationInputTokens || output != HopEvaluationOutputTokens || tokenizer != HopEvaluationTokenizer) {
+func checkHopEvaluationVerifierBudget(expected *bool, input, output int, tokenizer string) error {
+	if expected != nil && *expected && (input != HopEvaluationInputTokens || output != HopEvaluationOutputTokens || tokenizer != HopEvaluationTokenizer) {
 		return errors.New("hop preview verifier budget differs from the attested evaluation policy")
 	}
 	return nil
@@ -32,9 +32,9 @@ var evalPR = regexp.MustCompile(`^[1-9][0-9]*$`)
 var evalSeedVersion = regexp.MustCompile(`^[0-9]{8}T[0-9]{9}Z-v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?$`)
 var splitHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func loadEvaluationProfile(runID, path string, expansion, hopping bool) (recallcontract.EvaluationProfile, error) {
+func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.EvaluationProfile, *bool, error) {
 	if runID == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	var job struct {
 		RunID   string                           `json:"run_id"`
@@ -47,11 +47,11 @@ func loadEvaluationProfile(runID, path string, expansion, hopping bool) (recallc
 		if err != nil || expansion || !recallcontract.SplitEvaluation(split[1], split[2]) ||
 			jsonstrict.Decode(bytes.NewReader(data), &binding, 4096) != nil ||
 			binding.RunID != runID || binding.Profile != "" || binding.ReaderPolicy != split[2] || !splitHash.MatchString(binding.ManifestHash) {
-			return "", errors.New("invalid ordinary Recall split job binding")
+			return "", nil, errors.New("invalid ordinary Recall split job binding")
 		}
 		strategy, valid := recallcontract.TrialStrategy(binding.Trial, binding.ReaderPolicy)
-		if !valid || hopping != (strategy == "generation_hop") || binding.Trial == "hop" && binding.Strategy != strategy || binding.Trial == "split" && binding.Strategy != "" {
-			return "", errors.New("recall trial binding differs from enabled retrieval strategy")
+		if !valid || binding.Trial == "hop" && binding.Strategy != strategy || binding.Trial == "split" && binding.Strategy != "" {
+			return "", nil, errors.New("recall trial binding differs from its declared retrieval strategy")
 		}
 		if binding.Trial == "hop" {
 			b := binding.HopPreviewBinding
@@ -63,15 +63,17 @@ func loadEvaluationProfile(runID, path string, expansion, hopping bool) (recallc
 				!evalSeedVersion.MatchString(b.SeedVersion) || b.Image == image || b.SeedImage == seed ||
 				!splitHash.MatchString(image) || !splitHash.MatchString(seed) ||
 				!splitHash.MatchString(b.Registry) || !splitHash.MatchString(b.Mapping) || !splitHash.MatchString(b.Canonical) {
-				return "", errors.New("invalid immutable hop preview binding")
+				return "", nil, errors.New("invalid immutable hop preview binding")
 			}
 		} else if binding.HopPreviewBinding != (recallcontract.HopPreviewBinding{}) || os.Getenv("DENSE_MEM_EVAL_BINDING_SHA256") != "" {
-			return "", errors.New("unexpected hop binding on ordinary split")
+			return "", nil, errors.New("unexpected hop binding on ordinary split")
 		}
-		return "", nil
+		expected := strategy == "generation_hop"
+		return "", &expected, nil
 	}
-	if hopping || err != nil || len(match) != 3 || len(data) > 1024 || jsonstrict.Decode(bytes.NewReader(data), &job, 1024) != nil || job.RunID != runID || string(job.Profile) != match[1] || !job.Profile.Valid() || expansion != job.Profile.Expansion() {
-		return "", errors.New("invalid CI Recall profile or job binding")
+	if err != nil || len(match) != 3 || len(data) > 1024 || jsonstrict.Decode(bytes.NewReader(data), &job, 1024) != nil || job.RunID != runID || string(job.Profile) != match[1] || !job.Profile.Valid() || expansion != job.Profile.Expansion() {
+		return "", nil, errors.New("invalid CI Recall profile or job binding")
 	}
-	return job.Profile, nil
+	expected := false
+	return job.Profile, &expected, nil
 }

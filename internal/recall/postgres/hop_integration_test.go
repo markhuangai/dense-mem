@@ -238,7 +238,7 @@ func TestRecallHopRevalidatesSkippedInitialRerank(t *testing.T) {
 			ctx, stop := context.WithTimeout(verifiedHopPostgresReader(t, f), 30*time.Second)
 			defer stop()
 			provider := &heldInitialReranker{prefer: preference, fail: mode == "initial_degraded", admitted: make(chan struct{}), release: make(chan struct{})}
-			svc := recall.NewRecallService(recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true, Decisions: provider, DecisionSettings: hopPGSettings{rerank: true}, Hop: recall.HopConfig{Enabled: true}})
+			svc := recall.NewRecallService(recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true, Decisions: provider, DecisionSettings: hopPGSettings{rerank: true}, Hop: recall.HopConfig{ReadEnabled: enabledHopFixture}})
 			type response struct {
 				r   *recall.RecallResult
 				err error
@@ -350,7 +350,7 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 			protector := observability.NewCredentialProtector("fixture-protected-credential")
 			deps.Logger = observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console)
 			deps.DiagnosticProtector = protector
-			deps.Hop = recall.HopConfig{Enabled: true, Timeout: 30 * time.Second}
+			deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture, Timeout: 30 * time.Second}
 			type answer struct {
 				result *recall.RecallResult
 				err    error
@@ -487,7 +487,7 @@ func testHopDirectTopicRemovalDuringAssessment(t *testing.T) {
 	}
 	ordinary(req, removed, survivor)
 	p := &hopPGProvider{name: "North", waitRound: 1, admitted: make(chan struct{}), release: make(chan struct{})}
-	deps.Hop, deps.Decisions, deps.DecisionSettings = recall.HopConfig{Enabled: true, Timeout: 30 * time.Second}, p, hopPGSettings{}
+	deps.Hop, deps.Decisions, deps.DecisionSettings = recall.HopConfig{ReadEnabled: enabledHopFixture, Timeout: 30 * time.Second}, p, hopPGSettings{}
 	svc := recall.NewRecallService(deps)
 	type answer struct {
 		r   *recall.RecallResult
@@ -544,3 +544,6 @@ func testHopDirectTopicRemovalDuringAssessment(t *testing.T) {
 	}), "never-ranked authorized conflict context should not be blacklisted")
 	require.Equal(t, 1, p.calls)
 }
+
+// A synthetic settings reader, not a production startup flag.
+func enabledHopFixture(context.Context) (bool, error) { return true, nil }

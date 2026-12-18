@@ -1,6 +1,7 @@
 package serverapp
 
 import (
+	"context"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/config"
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
@@ -47,8 +48,8 @@ func (deps recallApplicationDependencies) recallDependencies() recall.RecallDepe
 
 // recallHopConfig shares the configured server transport and its admission gate;
 // never create a second model client or inherit the MCP caller's reader model.
-func recallHopConfig(cfg config.Config, transport modelprovider.StructuredTransport, limits assessor.SemanticAssessmentLimits, logger observability.LogProvider) recall.HopConfig {
-	return recall.HopConfig{Enabled: cfg.RecallMultiHopEnabled, Timeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
+func recallHopConfig(cfg config.Config, transport modelprovider.StructuredTransport, limits assessor.SemanticAssessmentLimits, logger observability.LogProvider, readEnabled func(context.Context) (bool, error)) recall.HopConfig {
+	return recall.HopConfig{ReadEnabled: readEnabled, EvaluationExpected: cfg.RecallEvaluationHopExpected, Timeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
 		Transport: transport, Model: aiSessionModelsForConfig(&cfg).remember, Tokenizer: limits.Tokenizer, MaxInputTokens: limits.MaxInputTokens,
 		MaxOutputTokens: limits.MaxOutputTokens, DisableTemperature: limits.ProviderTemperatureDisabled, Decision: decisionOptions(cfg, logger).Provider}
 }

@@ -83,11 +83,12 @@ A successful Recall can still report `decision_reranking_unavailable` when the
 provider failed. Confirm `decision.policy.completed` with `apply_relevance_scores`
 in the corresponding operator logs.
 
-Evidence-led follow-up searches are independently off by default. Set
-`recall.multi_hop_enabled: true` in configuration v2 or
-`RECALL_MULTI_HOP_ENABLED=true` in an environment-based deployment and
-recreate the server to opt in. One Recall may use up to two assessments and two
-targeted searches before returning Evidence. A configured Decision provider
+Evidence-led follow-up searches are off by default. In the private Control
+Portal, open **Administration → Service settings → Recall → Multi-hop Recall**.
+Review and save the change. It applies to the next Recall on every replica
+without a restart; an in-flight request keeps its starting setting. One Recall
+may use up to two assessments and two targeted searches before returning
+Evidence. A configured Decision provider
 assesses even with reranking off; otherwise the server uses its Remember model
 (with the usual verifier fallback). A broken enabled Decision route does not
 switch to generation. Turning the setting off restores ordinary retrieval and

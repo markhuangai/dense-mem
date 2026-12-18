@@ -98,7 +98,27 @@ function proveAttempts(rows,expected,route,excluded,failedEnvelope) {
     }
   }
 }
-export async function verifyHopProductionRoute({base,control,ordinaryBase,controlToken,fixtureURL,childID,route,imageVersion}) {
+// Both listeners share the scenario database. PATCH on one and read on the
+// other, so the production checks exercise committed state, not local caches.
+async function recallSetting(origin, token, value) {
+  const headers = { Authorization: "Bearer "+token };
+  const request = value === undefined ? {headers} : {method:"PATCH",headers:{...headers,"Content-Type":"application/json"},
+    body:JSON.stringify({items:[{key:"RECALL_MULTI_HOP_ENABLED",value:String(value)}]})};
+  const {data} = await get(origin+"/control/api/config/recall", {...request,redirect:"error"});
+  assert(data?.invalid_stored_value===false && typeof data.effective?.multi_hop_enabled==="boolean",
+    "invalid or unavailable Recall portal setting");
+  const effective=data.effective.multi_hop_enabled, items=data.items;
+  assert(Array.isArray(items) && items.length===1 && items[0].key==="RECALL_MULTI_HOP_ENABLED" &&
+    items[0].effective_value===String(effective) && (items[0].value===String(effective) || items[0].value==="" && !effective),
+    "unexpected persisted Recall setting");
+  return {effective, stored:items[0].value};
+}
+async function setAndVerifyRecall(writer, reader, token, value) {
+  await recallSetting(writer,token,value);
+  const readback=await recallSetting(reader,token);
+  assert(readback.effective===value && readback.stored===String(value),"separate listener did not observe committed Recall setting");
+}
+export async function verifyHopProductionRoute({base,control,ordinaryControl,ordinaryBase,controlToken,fixtureURL,childID,route,imageVersion}) {
   const admin=async(path,value)=>(await get(control+"/control/api"+path,post(value,controlToken))).data;
   const teamName="hop-"+randomUUID();
   const createTeam=async(name)=>(await admin("/teams",{name})).id;
@@ -136,11 +156,14 @@ export async function verifyHopProductionRoute({base,control,ordinaryBase,contro
   const secrets=[owner,peer,outsider,controlToken,"dense-mem-hop-fixture-key","dense-mem-e2e-decision-key"];
   const start=new Date().toISOString();
   const forCall=(correlationID)=>privateRows(childID,start,secrets).filter(r=>r.correlation_id===correlationID);
+  const original=(await recallSetting(ordinaryControl,controlToken)).effective;
   try{
+    await setAndVerifyRecall(control,ordinaryControl,controlToken,false);
     await config("normal");
     const before=(await state()).sequence;
     const ordinary=(await read(ordinaryBase,args)).result, initial=ids(ordinary);
     assert(initial.length===10 && initial.includes(parent) && !initial.includes(descendant),"ordinary full ten must omit the supporting passage");
+    await setAndVerifyRecall(ordinaryControl,control,controlToken,true);
     await read(base,{...args,limit:1});
     assert((await state()).sequence===before,"ordinary and limit-one calls must make zero assessment attempts");
     const {result,correlationID}=await read(base,args), finalIDs=ids(result);
@@ -220,5 +243,8 @@ export async function verifyHopProductionRoute({base,control,ordinaryBase,contro
     }
     console.log(JSON.stringify({case:"recall_hop",route,full_ten:true,rank_one_preserved:true,previously_absent_recovered:true,
       isolated:true,bounded_retries:true,no_cross_route_fallback:true,delayed_access_and_lineage:true,protected_console:true}));
-  }finally{await release();await config("normal");}
+  } finally {
+    try { await release(); await config("normal"); }
+    finally { await setAndVerifyRecall(control,ordinaryControl,controlToken,original); }
+  }
 }

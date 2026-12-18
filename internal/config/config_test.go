@@ -1169,18 +1169,11 @@ func TestRecallHopConfiguration(t *testing.T) {
 	clearEnv()
 	setRequiredEnv()
 	t.Setenv("RECALL_EXPANSION_ENABLED", "false")
-	t.Setenv("RECALL_MULTI_HOP_ENABLED", "")
-	cfg, err := Load()
-	if err != nil || cfg.RecallMultiHopEnabled {
-		t.Fatal("ordinary Recall must be the default", err)
-	}
-	t.Setenv("RECALL_MULTI_HOP_ENABLED", "true")
-	cfg, err = Load()
-	if err != nil || !cfg.RecallMultiHopEnabled || cfg.RecallExpansionEnabled {
-		t.Fatal("hop and peer expansion must be independent", err)
-	}
-	t.Setenv("RECALL_MULTI_HOP_ENABLED", "not-a-boolean")
-	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "RECALL_MULTI_HOP_ENABLED") {
-		t.Fatal("invalid hop setting did not reject startup")
+	for _, retired := range []string{"", "true", "false", "not-a-boolean"} {
+		t.Setenv("RECALL_MULTI_HOP_ENABLED", retired)
+		cfg, err := Load()
+		if err != nil || cfg.RecallEvaluationHopExpected != nil || cfg.RecallExpansionEnabled {
+			t.Fatal("retired environment input must not configure ordinary Recall", err)
+		}
 	}
 }

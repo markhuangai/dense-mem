@@ -137,7 +137,7 @@ type Config struct {
 	Decision                        DecisionProviderConfig
 	SessionIngestEnabled            bool
 	RecallExpansionEnabled          bool
-	RecallMultiHopEnabled           bool
+	RecallEvaluationHopExpected     *bool                            `json:"-"` // Immutable protected-run expectation; never enables Recall.
 	RecallEvaluationProfile         recallcontract.EvaluationProfile `json:"-"`
 	RecallDisableQueryEmbedding     bool
 	DangerouslySkipAISecurityCheck  bool
@@ -544,11 +544,7 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.RecallMultiHopEnabled, err = in.parseBoolOrDefault("RECALL_MULTI_HOP_ENABLED", false)
-	if err != nil {
-		return cfg, err
-	}
-	cfg.RecallEvaluationProfile, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled, cfg.RecallMultiHopEnabled)
+	cfg.RecallEvaluationProfile, cfg.RecallEvaluationHopExpected, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
 	if err != nil {
 		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
 	}
@@ -609,7 +605,7 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 		return cfg, err
 	}
 	cfg.AIVerifierTokenizer = strings.TrimSpace(in.valueOrDefault("AI_VERIFIER_TOKENIZER", DefaultAIVerifierTokenizer))
-	if err := checkHopEvaluationVerifierBudget(in.get("DENSE_MEM_EVAL_RECALL_RUN"), cfg.RecallMultiHopEnabled, cfg.AIVerifierMaxInputTokens, cfg.AIVerifierMaxOutputTokens, cfg.AIVerifierTokenizer); err != nil {
+	if err := checkHopEvaluationVerifierBudget(cfg.RecallEvaluationHopExpected, cfg.AIVerifierMaxInputTokens, cfg.AIVerifierMaxOutputTokens, cfg.AIVerifierTokenizer); err != nil {
 		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
 	}
 

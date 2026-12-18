@@ -82,7 +82,6 @@ var yamlFields = map[string]yamlField{
 	"ai.decision.max_concurrency":              {"AI_DECISION_MAX_CONCURRENCY", "integer"},
 	"ai.decision.long_context_enabled":         {"AI_DECISION_LONG_CONTEXT_ENABLED", "boolean"},
 	"session.ingest_enabled":                   {"SESSION_INGEST_ENABLED", "boolean"},
-	"recall.multi_hop_enabled":                 {"RECALL_MULTI_HOP_ENABLED", "boolean"},
 	"recall.expansion_enabled":                 {"RECALL_EXPANSION_ENABLED", "boolean"},
 	"recall.disable_query_embedding":           {"RECALL_DISABLE_QUERY_EMBEDDING", "boolean"},
 	"memory.auto_write_confidence_threshold":   {"MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", "number"},

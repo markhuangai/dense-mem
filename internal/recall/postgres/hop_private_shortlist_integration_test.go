@@ -228,7 +228,7 @@ func TestRecallHopPrivateShortlistStatementFailure(t *testing.T) {
 			var console bytes.Buffer
 			protector := observability.NewCredentialProtector()
 			deps.Search = store
-			deps.Hop = recall.HopConfig{Enabled: true, Timeout: 25 * time.Second}
+			deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture, Timeout: 25 * time.Second}
 			deps.Decisions, deps.DecisionSettings = p, hopPGSettings{rerank: true}
 			deps.Logger, deps.DiagnosticProtector = observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console), protector
 			type answer struct {

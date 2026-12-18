@@ -22,6 +22,7 @@ type PrepareConfigUpdate func(before, after map[string]domain.AppConfigEntry, ch
 type AppConfigRepository interface {
 	GetUpdateTime(context.Context) (string, error)
 	List(context.Context) (map[string]domain.AppConfigEntry, error)
+	SelectEntries(context.Context, ...string) (map[string]domain.AppConfigEntry, error)
 	UpdateValues(context.Context, map[string]string, string, time.Time, ...PrepareConfigUpdate) (bool, error)
 }
 

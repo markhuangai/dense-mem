@@ -71,7 +71,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return errors.New("command differs from the workflow manifest operation")
 	}
 	if args[0] == "bootstrap" {
-		if err := verifyRuntime(ctx, manifest); err != nil {
+		if _, err := verifyRuntime(ctx, manifest); err != nil {
 			return err
 		}
 		return bootstrapCredential(ctx, manifest)
@@ -145,7 +145,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 			return fmt.Errorf("required runner setting missing: %s", name)
 		}
 	}
-	if err := verifyRuntime(ctx, manifest); err != nil {
+	verifiedControl, err := verifyRuntime(ctx, manifest)
+	if err != nil {
+		return err
+	}
+	if err := prepareHopControl(ctx, args[0], manifest, verifiedControl); err != nil {
 		return err
 	}
 	database, err := sql.Open("pgx", os.Getenv("EVAL_DATABASE_URL"))

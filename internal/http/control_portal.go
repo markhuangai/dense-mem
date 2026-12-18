@@ -197,6 +197,8 @@ func NewControlPortalServerWithServices(
 		api.PATCH("/config/sso", settings.updateSSOConfig)
 		api.GET("/config/operation-logs", settings.getOperationLogConfig)
 		api.PATCH("/config/operation-logs", settings.updateOperationLogConfig)
+		api.GET("/config/recall", settings.getRecallConfig)
+		api.PATCH("/config/recall", settings.updateRecallConfig, httpmw.BindAndValidateStrict[controlRecallConfigRequest](recallConfigBodyKey))
 		api.GET("/config/recall-feedback", settings.getRecallFeedbackConfig)
 		api.PATCH("/config/recall-feedback", settings.updateRecallFeedbackConfig)
 		api.GET("/config/telemetry-pricing", settings.getTelemetryPricingConfig)

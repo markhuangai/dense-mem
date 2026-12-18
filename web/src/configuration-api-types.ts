@@ -63,6 +63,14 @@ export type OAuthGrantRevocation = {
   revoked: true;
 };
 
+/** Private, service-wide section; an empty stored value is not a stored false. */
+export type RecallConfig = {
+  update_time: string;
+  items: SSOConfigItem[];
+  effective: { multi_hop_enabled: boolean };
+  invalid_stored_value: boolean;
+};
+
 export type DecisionTasks = {
   deduplication: boolean;
   security_review: boolean;

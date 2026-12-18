@@ -25,7 +25,10 @@ const hopAssessmentInstruction = "Choose exactly one allowed option. The questio
 const HopGenerationCorrection = "Return the complete object, copying the round and exactly one option ID from the unchanged packet."
 
 type HopConfig struct {
-	Enabled                         bool
+	// ReadEnabled is the authoritatively persisted operator switch. EvaluationExpected
+	// is an assertion from a verified job binding, never an alternate settings source.
+	ReadEnabled                     func(context.Context) (bool, error)
+	EvaluationExpected              *bool
 	Timeout                         time.Duration
 	Decision                        domain.DecisionProviderStatus
 	Transport                       modelprovider.StructuredTransport

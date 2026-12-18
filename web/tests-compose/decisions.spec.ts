@@ -73,3 +73,45 @@ for (const width of [1440, 768, 390]) {
     await expect(page.getByRole("switch", { name: /Recall reranking/ })).toHaveAttribute("aria-checked", "true");
   });
 }
+
+test("service settings persist multi-hop Recall across a portal reload", async ({ page, request }) => {
+  const endpoint = new URL("/control/api/config/recall", controlURL).href;
+  const key = "RECALL_MULTI_HOP_ENABLED";
+  const headers = { Authorization: `Bearer ${token}` };
+  async function readEffective(expectStored?: boolean) {
+    const response = await request.get(endpoint, { headers });
+    expect(response.ok()).toBe(true);
+    const { data } = await response.json();
+    expect(typeof data.effective.multi_hop_enabled).toBe("boolean");
+    expect(data.invalid_stored_value).toBe(false);
+    expect(data.items).toHaveLength(1);
+    expect(data.items[0]).toMatchObject({ key, effective_value: String(data.effective.multi_hop_enabled) });
+    if (expectStored !== undefined) {
+      expect(data.effective.multi_hop_enabled).toBe(expectStored);
+      expect(data.items[0].value).toBe(String(expectStored));
+    }
+    return data.effective.multi_hop_enabled as boolean;
+  }
+  const before = await readEffective(); // A missing row is an effective off, never a PATCH with "".
+  try {
+    await page.goto(controlURL);
+    await page.getByLabel("Control token").fill(token);
+    await page.getByRole("button", { name: "Unlock" }).click();
+    await navigate(page, "Service settings");
+    await page.getByRole("button", { name: /^Recall\b/ }).click();
+    const toggle = page.getByRole("switch", { name: "Multi-hop Recall" });
+    await expect(toggle).toHaveAttribute("aria-checked", String(before));
+    await toggle.click();
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
+    await page.getByRole("button", { name: "Save config", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("Changes saved");
+    await readEffective(!before);
+    await page.reload(); // The selected Recall tab and control session survive reload.
+    await expect(toggle).toHaveAttribute("aria-checked", String(!before));
+    await expectPageContained(page);
+  } finally {
+    const result = await request.patch(endpoint, { headers, data: { items: [{ key, value: String(before) }] } });
+    expect(result.ok()).toBe(true);
+    await readEffective(before);
+  }
+});

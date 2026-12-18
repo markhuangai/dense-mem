@@ -370,7 +370,6 @@ export async function setup(env, options = {}) {
     serverEnv.DENSE_MEM_EVAL_RECALL_RUN = paths.runID;
     serverEnv.RECALL_EXPANSION_ENABLED = String(["legacy", "e", "le", "ler"].includes(profile));
     if (manifest.recall_trial === "hop") {
-      serverEnv.RECALL_MULTI_HOP_ENABLED = String(manifest.retrieval_strategy === "generation_hop");
       serverEnv.AI_DECISION_PROVIDER = "disabled";
       serverEnv.AI_VERIFIER_TOKENIZER = "o200k_base";
       serverEnv.DENSE_MEM_EVAL_BINDING_SHA256 = sha256(JSON.stringify(job));

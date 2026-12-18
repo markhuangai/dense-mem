@@ -168,7 +168,7 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 				cfg := config.Config{AIVerifierAPIURL: srv.URL, AIVerifierAPIKey: "fixture-bound-credential", AIVerifierModel: "fixture", AIVerifierTimeoutSeconds: 2}
 				client := observability.DiagnosticHTTPClient(srv.Client(), logger.ContextSlog(), protector)
 				tr := structured.NewOpenAIWithModel(&cfg, client, nil, "fixture")
-				s := recallService{hop: HopConfig{Enabled: true, Transport: tr, Model: "fixture", Tokenizer: "o200k_base", MaxInputTokens: 16000, MaxOutputTokens: 600}, logger: logger, diagnosticProtector: protector}
+				s := recallService{hop: HopConfig{Transport: tr, Model: "fixture", Tokenizer: "o200k_base", MaxInputTokens: 16000, MaxOutputTokens: 600}, logger: logger, diagnosticProtector: protector}
 				ctx := t.Context()
 				if mode == "oversize" {
 					s.hop.MaxInputTokens = 1

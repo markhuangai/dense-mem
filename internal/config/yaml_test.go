@@ -45,7 +45,7 @@ func TestYAMLMappingParity(t *testing.T) {
 		"ai.remember":  {"model": "remember"},
 		"ai.decision":  {"provider": "openai", "auth_mode": "api_key", "api_url": "https://example.org/decision", "api_key": "private-marker-decision", "model": "decision", "max_input_tokens": 32000, "max_question_input_tokens": 31000, "timeout_seconds": 15, "max_concurrency": 2, "long_context_enabled": false},
 		"session":      {"ingest_enabled": true},
-		"recall":       {"expansion_enabled": true, "multi_hop_enabled": true, "disable_query_embedding": true},
+		"recall":       {"expansion_enabled": true, "disable_query_embedding": true},
 		"memory":       {"auto_write_confidence_threshold": 0.6},
 		"telemetry":    {"enabled": true, "prometheus_url": "http://localhost:9090", "prometheus_job": "fixture", "query_timeout_seconds": 4, "scrape_token": "private-marker-scrape"},
 		"otlp":         {"enabled": true, "trace_endpoint": "https://example.org/traces", "metric_endpoint": "https://example.org/metrics", "trace_headers_file": headers, "metric_headers_file": headers},
@@ -118,7 +118,7 @@ func TestYAMLMappingParity(t *testing.T) {
 		t.Setenv(configFileKey, path)
 		got, err := Load()
 		require.NoError(t, err)
-		require.True(t, got.RecallMultiHopEnabled, "the YAML opt-in must actually enable multi-hop")
+		require.Nil(t, got.RecallEvaluationHopExpected)
 		require.NotNil(t, got.Sources)
 		got.Sources = nil
 		require.True(t, reflect.DeepEqual(want, got), "v1 and v2 application settings differ")
@@ -334,4 +334,12 @@ func TestYAMLMissingPostgresOrigin(t *testing.T) {
 	require.Equal(t, "yaml", source)
 	require.Equal(t, 2, line)
 	require.Positive(t, column)
+}
+
+func TestYAMLRejectsRetiredRecallHop(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		path := privateFixture(t, "version: 2\nrecall:\n  multi_hop_enabled: "+value+"\n")
+		_, err := readYAML(path, map[string]position{})
+		require.ErrorContains(t, err, "unknown setting under recall")
+	}
 }

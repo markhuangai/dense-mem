@@ -170,6 +170,9 @@ func TestSettingsControlPortalPositiveAndDurableAudit(t *testing.T) {
 	var auditCount int64
 	db.Raw("SELECT count(*) FROM audit_log WHERE operation = $1 AND entity_id = $2", "APP_CONFIG_UPDATE", "general").Scan(&auditCount)
 	require.GreaterOrEqual(t, auditCount, int64(1))
+	t.Run("recall_fresh_durable_audit", func(t *testing.T) {
+		assertRecallSettingRoundTrip(t, db, e, appService)
+	})
 }
 
 func TestSettingsControlPortalRejectsUnauthorizedAndProtectedUpdates(t *testing.T) {
@@ -189,6 +192,18 @@ func TestSettingsControlPortalRejectsUnauthorizedAndProtectedUpdates(t *testing.
 	protected := controlRequest(e, http.MethodPatch, "/control/api/config/general", "settings-token", `{"items":[{"key":"update_time","value":"forged"}]}`)
 	require.Equal(t, http.StatusUnprocessableEntity, protected.Code)
 	require.NotContains(t, protected.Body.String(), "forged")
+	t.Run("recall_auth_and_validation", func(t *testing.T) {
+		const path = "/control/api/config/recall"
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			rejected := controlRequest(e, method, path, "ordinary-team-token", recallSettingBody("true"), uniqueSecurityTestIP())
+			require.Equal(t, http.StatusUnauthorized, rejected.Code)
+		}
+		for _, bad := range []string{`{"items":[]}`, `{"items":[{"key":"update_time","value":"forged"}]}`, `{"items":[{"key":"RECALL_MULTI_HOP_ENABLED","value":false}]}`} {
+			rejected := controlRequest(e, http.MethodPatch, path, "settings-token", bad)
+			require.Equal(t, http.StatusUnprocessableEntity, rejected.Code)
+			require.NotContains(t, rejected.Body.String(), "forged")
+		}
+	})
 }
 
 func TestSecurityBanRoundTripAndDurableAudit(t *testing.T) {

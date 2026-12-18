@@ -64,6 +64,10 @@ type recallService struct {
 }
 
 func NewRecallService(deps RecallDependencies) RecallService {
+	if deps.Hop.EvaluationExpected != nil {
+		expected := *deps.Hop.EvaluationExpected
+		deps.Hop.EvaluationExpected = &expected
+	}
 	metrics := deps.Metrics
 	if metrics == nil {
 		metrics = observability.NoopDiscoverabilityMetrics()
@@ -96,20 +100,6 @@ type RecallSearchStates = recallcontract.RecallSearchStates
 
 func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned *RecallResult, failure error) {
 	var hop *hopRun
-	if s.hop.Enabled {
-		started := time.Now()
-		defer func() {
-			// Requests rejected before starting Recall retain their existing telemetry.
-			if hop == nil {
-				return
-			}
-			outcome, resultCount := "error", 0
-			if failure == nil && returned != nil {
-				outcome, resultCount = "ok", len(returned.Results)
-			}
-			observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
-		}()
-	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "validating_input"})
 	if err := validateRecallRequest(req); err != nil {
 		return nil, fmt.Errorf("%w: %v", recallcontract.ErrInvalidInput, err)
@@ -129,6 +119,26 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
 	}
+	// Freeze the operator setting once, after request and actor validation and
+	// before decision configuration, retrieval, or provider work.
+	enabled, policyDegradation, err := s.hopPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if enabled {
+		started := time.Now()
+		defer func() {
+			// Requests rejected before starting Recall retain their existing telemetry.
+			if hop == nil {
+				return
+			}
+			outcome, resultCount := "error", 0
+			if failure == nil && returned != nil {
+				outcome, resultCount = "ok", len(returned.Results)
+			}
+			observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
+		}()
+	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_policy"})
 	decisionTiming := observability.StartMCPStage(ctx, "decision_policy")
 	ctx, degradation, err := s.decisionContext(ctx)
@@ -140,7 +150,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	if err != nil {
 		return nil, err
 	}
-	if s.hop.Enabled {
+	if enabled {
 		ctx, hop = beginHop(ctx, actor, req)
 		defer func() {
 			if failure != nil || returned == nil {
@@ -186,6 +196,10 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		result.Degradation = &result.Degradations[0]
 	}
 	if err == nil && result != nil {
+		if policyDegradation != nil {
+			result.Degradations = append(result.Degradations, *policyDegradation)
+			result.Degradation = &result.Degradations[0]
+		}
 		if hop != nil {
 			result, err = s.finishHop(ctx, hop, result)
 			if err != nil {
@@ -216,7 +230,11 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 			})
 		}
 		if hop == nil {
-			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", []observability.LogAttr{observability.String("reason", "off"), observability.String("recall_id", result.RecallID), observability.Int("rounds", 0), observability.Int("lookups", 0), observability.Int("attempted_lookups", 0)})
+			offReason := "off"
+			if policyDegradation != nil {
+				offReason = policyDegradation.Code
+			}
+			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", []observability.LogAttr{observability.String("reason", offReason), observability.String("recall_id", result.RecallID), observability.Int("rounds", 0), observability.Int("lookups", 0), observability.Int("attempted_lookups", 0)})
 		}
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_result"})
 	}

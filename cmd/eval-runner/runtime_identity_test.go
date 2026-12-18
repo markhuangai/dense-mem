@@ -37,6 +37,15 @@ func TestRuntimeEndpointsMustBelongToThisJobsProductionContainers(t *testing.T) 
 	require.ErrorContains(t, validateRuntime(manifest, get, server, postgres), "images")
 	postgres = decode(manifest.SeedImage)
 	require.NoError(t, validateRuntime(manifest, get, server, postgres))
+	// Ordinary scoring neither requires the hop container launch fields nor
+	// inspects the database's data volume for the privileged control preflight.
+	network := runtimeNetwork{Labels: map[string]string{"io.dense-mem.eval.run": manifest.RunID}}
+	target, err := verifyRuntimeTargets(manifest, get, server, postgres, network, func(string) (runtimeVolume, error) {
+		t.Fatal("ordinary runtime attempted a hop-specific volume inspect")
+		return runtimeVolume{}, nil
+	})
+	require.NoError(t, err)
+	require.Nil(t, target)
 	require.ErrorContains(t, validateRuntime(manifest, get, server, decode("another-dataset-seed")), "images")
 	server.Config.Labels["io.dense-mem.eval.run"] = "another-job"
 	require.ErrorContains(t, validateRuntime(manifest, get, server, postgres), "ownership")
@@ -59,34 +68,7 @@ func TestRuntimeEndpointsMustBelongToThisJobsProductionContainers(t *testing.T) 
 
 func TestRecallHopRuntimeBindsReadOnlyScopeAndEffectiveConfiguration(t *testing.T) {
 	for _, policy := range []string{"single", "multi_turn"} {
-		dir := t.TempDir()
-		m := evalharness.Manifest{Version: 3, Dataset: "hotpotqa", PR: "81", SourceRevision: strings.Repeat("1", 40),
-			Image: "preview-image", RegistryHash: strings.Repeat("2", 64), SeedImage: "pinned-seed", Mode: "live",
-			OutputDir: filepath.Join(dir, "public"), Model: "dense-mem-testing", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536,
-			HopMappingHash: strings.Repeat("3", 64), HopCanonicalHash: strings.Repeat("4", 64),
-			TrialIdentity: evalharness.TrialIdentity{RecallTrial: "hop", ReaderPolicy: policy, ManifestHash: strings.Repeat("5", 64),
-				BaseRevision: strings.Repeat("6", 40), SeedVersion: "20261215T154439000Z-v2.9.6"}}
-		m.RunID = "42-hotpotqa-off-" + policy
-		m.Strategy, _ = rc.TrialStrategy("hop", policy)
-		b := rc.SplitBinding{RunID: m.RunID, Trial: "hop", ReaderPolicy: policy, Strategy: m.Strategy, ManifestHash: m.ManifestHash,
-			HopPreviewBinding: rc.HopPreviewBinding{Dataset: m.Dataset, PR: m.PR, Source: m.SourceRevision, Base: m.BaseRevision, Image: m.Image,
-				Registry: m.RegistryHash, SeedVersion: m.SeedVersion, SeedImage: m.SeedImage, Mapping: m.HopMappingHash, Canonical: m.HopCanonicalHash}}
-		data, err := json.Marshal(b)
-		require.NoError(t, err)
-		profile := filepath.Join(dir, "profile.json")
-		require.NoError(t, os.WriteFile(profile, data, 0600))
-		var server runtimeContainer
-		require.NoError(t, json.Unmarshal([]byte(`{"Mounts":[{"Type":"bind","Destination":"/run/dense-mem-recall.json","RW":false}]}`), &server))
-		server.Mounts[0].Source = profile
-		server.Config.Env = []string{"DENSE_MEM_EVAL_RECALL_RUN=" + m.RunID, "RECALL_EXPANSION_ENABLED=false", "LOG_LEVEL=debug", "AI_VERIFIER_MODEL=" + m.Model,
-			"AI_API_EMBEDDING_MODEL=" + m.EmbeddingModel, "AI_API_EMBEDDING_DIMENSIONS=1536", "AI_API_URL=example", "AI_VERIFIER_API_URL=example",
-			"AI_DECISION_PROVIDER=disabled", "AI_REMEMBER_MODEL=" + m.Model, fmt.Sprintf("RECALL_MULTI_HOP_ENABLED=%t", policy == "single"),
-			fmt.Sprintf("DENSE_MEM_EVAL_BINDING_SHA256=%x", sha256.Sum256(data))}
-		bound := []string{"AI_DECISION_PROVIDER", "RECALL_MULTI_HOP_ENABLED", "AI_REMEMBER_MODEL", "DENSE_MEM_EVAL_BINDING_SHA256"}
-		if policy == "single" {
-			server.Config.Env = append(server.Config.Env, "AI_VERIFIER_MAX_INPUT_TOKENS=491808", "AI_VERIFIER_MAX_OUTPUT_TOKENS=8192", "AI_VERIFIER_TOKENIZER=o200k_base", "AI_VERIFIER_DISABLE_TEMPERATURE=true")
-			bound = append(bound, "AI_VERIFIER_MAX_INPUT_TOKENS", "AI_VERIFIER_MAX_OUTPUT_TOKENS", "AI_VERIFIER_TOKENIZER", "AI_VERIFIER_DISABLE_TEMPERATURE")
-		}
+		m, server, bound := syntheticHopRuntime(t, policy)
 		setting := func(string) string { return "example" }
 		require.NoError(t, validateSplitRuntime(m, setting, server))
 		for _, k := range bound {
@@ -112,4 +94,38 @@ func TestRecallHopRuntimeBindsReadOnlyScopeAndEffectiveConfiguration(t *testing.
 		m.HopMappingHash = m.HopCanonicalHash
 		require.Error(t, validateSplitRuntime(m, setting, server))
 	}
+}
+
+// Pure Docker-inspect and immutable binding fixtures, never a live evaluation.
+func syntheticHopRuntime(t *testing.T, policy string) (evalharness.Manifest, runtimeContainer, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	m := evalharness.Manifest{Version: 3, Dataset: "hotpotqa", PR: "81", SourceRevision: strings.Repeat("1", 40),
+		Image: "preview-image", RegistryHash: strings.Repeat("2", 64), SeedImage: "pinned-seed", Mode: "live",
+		OutputDir: filepath.Join(dir, "public"), Model: "dense-mem-testing", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536,
+		HopMappingHash: strings.Repeat("3", 64), HopCanonicalHash: strings.Repeat("4", 64),
+		TrialIdentity: evalharness.TrialIdentity{RecallTrial: "hop", ReaderPolicy: policy, ManifestHash: strings.Repeat("5", 64),
+			BaseRevision: strings.Repeat("6", 40), SeedVersion: "20261215T154439000Z-v2.9.6"}}
+	m.RunID = "42-hotpotqa-off-" + policy
+	m.Strategy, _ = rc.TrialStrategy("hop", policy)
+	b := rc.SplitBinding{RunID: m.RunID, Trial: "hop", ReaderPolicy: policy, Strategy: m.Strategy, ManifestHash: m.ManifestHash,
+		HopPreviewBinding: rc.HopPreviewBinding{Dataset: m.Dataset, PR: m.PR, Source: m.SourceRevision, Base: m.BaseRevision, Image: m.Image,
+			Registry: m.RegistryHash, SeedVersion: m.SeedVersion, SeedImage: m.SeedImage, Mapping: m.HopMappingHash, Canonical: m.HopCanonicalHash}}
+	data, err := json.Marshal(b)
+	require.NoError(t, err)
+	profile := filepath.Join(dir, "profile.json")
+	require.NoError(t, os.WriteFile(profile, data, 0600))
+	var server runtimeContainer
+	require.NoError(t, json.Unmarshal([]byte(`{"Mounts":[{"Type":"bind","Destination":"/run/dense-mem-recall.json","RW":false}]}`), &server))
+	server.Mounts[0].Source = profile
+	server.Config.Env = []string{"DENSE_MEM_EVAL_RECALL_RUN=" + m.RunID, "RECALL_EXPANSION_ENABLED=false", "LOG_LEVEL=debug", "AI_VERIFIER_MODEL=" + m.Model,
+		"AI_API_EMBEDDING_MODEL=" + m.EmbeddingModel, "AI_API_EMBEDDING_DIMENSIONS=1536", "AI_API_URL=example", "AI_VERIFIER_API_URL=example",
+		"AI_DECISION_PROVIDER=disabled", "AI_REMEMBER_MODEL=" + m.Model,
+		fmt.Sprintf("DENSE_MEM_EVAL_BINDING_SHA256=%x", sha256.Sum256(data))}
+	bound := []string{"AI_DECISION_PROVIDER", "AI_REMEMBER_MODEL", "DENSE_MEM_EVAL_BINDING_SHA256"}
+	if policy == "single" {
+		server.Config.Env = append(server.Config.Env, "AI_VERIFIER_MAX_INPUT_TOKENS=491808", "AI_VERIFIER_MAX_OUTPUT_TOKENS=8192", "AI_VERIFIER_TOKENIZER=o200k_base", "AI_VERIFIER_DISABLE_TEMPERATURE=true")
+		bound = append(bound, "AI_VERIFIER_MAX_INPUT_TOKENS", "AI_VERIFIER_MAX_OUTPUT_TOKENS", "AI_VERIFIER_TOKENIZER", "AI_VERIFIER_DISABLE_TEMPERATURE")
+	}
+	return m, server, bound
 }

@@ -315,12 +315,35 @@ test("isolated server admits configured import workers while preserving other li
   assert.equal(environment.AI_VERIFIER_API_KEY, valid.DENSE_MEM_EVAL_API_KEY);
   assert.equal(environment.AI_API_KEY, valid.DENSE_MEM_EVAL_EMBED_API_KEY);
   assert.equal(environment.CONTROL_PORTAL_TOKEN, "control-canary");
+  assert(!Object.hasOwn(environment, "RECALL_MULTI_HOP_ENABLED"));
   assert.equal(environment.POSTGRES_PASSWORD, "database-canary");
   const fixture = serverEnvironment({ model: "fixture", context: 300000, importWorkers: 10, verifier: "http://fixture-provider:8787/v1", embedding: "http://fixture-provider:8787/v1" }, {});
   assert.equal(fixture.AI_VERIFIER_API_URL, "http://fixture-provider:8787/v1");
   assert.equal(fixture.AI_API_URL, "http://fixture-provider:8787/v1");
   assert.equal(fixture.AI_API_EMBEDDING_MODEL, "text-embedding-3-small");
   assert.equal(fixture.AI_API_EMBEDDING_DIMENSIONS, "1536");
+});
+
+// The hop branch in setup decorates serverEnvironment's output before it is
+// written and used by Docker. Inspect the actual launcher without allocating a
+// runtime, starting Docker, or letting the test contact the network.
+test("scoring setup launches the bound image without a startup hop override", () => {
+  const source = setup.toString();
+  assert.doesNotMatch(source, /RECALL_MULTI_HOP_ENABLED|\/config\/recall/);
+  assert.match(source, /target=\/run\/dense-mem-recall\.json,readonly/);
+  assert.match(source, /serverEnv\.DENSE_MEM_EVAL_BINDING_SHA256\s*=\s*sha256\(JSON\.stringify\(job\)\)/);
+  assert.match(source, /fs\.writeFileSync\(serverFile,\s*Object\.entries\(serverEnv\)/);
+  const calls = source.match(/docker\(\[\s*"run",[^;]+\]\s*\);/g) ?? [];
+  const server = calls.filter(call => call.includes('`${prefix}-server`'));
+  const postgres = calls.filter(call => call.includes('`${prefix}-postgres`'));
+  assert.equal(server.length, 1);
+  assert.equal(postgres.length, 1);
+  assert.doesNotMatch(server[0], /"--entrypoint"/);
+  assert.match(server[0], /"--env-file",\s*serverFile,\s*\.\.\.admissionMount,\s*env\.EVAL_IMAGE\s*\]\s*\);$/);
+  assert.doesNotMatch(postgres[0], /"--entrypoint"/);
+  assert.match(postgres[0], /bootable \? seedImage : postgresImage,\s*"postgres",\s*"-c",\s*`max_connections=\$\{databaseCapacity\(configured\.importWorkers\)\.postgres\}`\s*\]\s*\);$/);
+  assert.match(source, /configured\.importWorkers\s*=\s*preparing\s*\?[^;]+:\s*0;/);
+  assert.equal(databaseCapacity(0).postgres, 100);
 });
 
 test("import worker settings are explicit, bounded and shared with the server generation limit", () => {
