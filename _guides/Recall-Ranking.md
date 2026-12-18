@@ -98,7 +98,7 @@ intervals per Recall. Ordinary Recall retains up to 64 and 256, respectively.
 Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
 
-Each request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/5eed949bca4a9ac1199e15cba72c961cfbfe5756/internal/recall/recall.go#L118-L127), after authentication and
+Each request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/internal/recall/recall.go#L118-L127), after authentication and
 request validation. If the setting cannot be read or is invalid, ordinary
 Recall skips multi-hop, reports degradation and keeps its normal authorized
 retrieval path. Neither a query nor a client option can turn it on.

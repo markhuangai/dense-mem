@@ -355,7 +355,7 @@ Each dataset has exactly one `generation_hop` / `single` job and one
 `ordinary` / `multi_turn` job. The first makes one client Recall, which can
 run [bounded internal searches]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }}).
 The second has server hopping off and can make the ordinary client follow-up
-calls. On builds with portal-managed multi-hop, the [protected runner](https://github.com/markhuangai/dense-mem/blob/5eed949bca4a9ac1199e15cba72c961cfbfe5756/cmd/eval-runner/main.go#L148-L155) sets
+calls. On builds with portal-managed multi-hop, the [protected runner](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/cmd/eval-runner/main.go#L148-L155) sets
 the expected value in its verified disposable stack and reads it back through
 the private control API before model work. A failed read-back or a later
 mismatch fails the protected path; a manifest alone never enables multi-hop.
