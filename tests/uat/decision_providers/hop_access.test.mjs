@@ -8,13 +8,23 @@ const denial = {
   message: "The requested memory space is unavailable.", remediation: "Authenticate with read access.",
   correlation_id: "11111111-2222-4333-8444-555555555555",
 };
+const teamName = "hop-55555555-2222-4333-8444-111111111111";
+const imageVersion = "test-42";
+const serverInfoKey = "io.modelcontextprotocol/serverInfo";
+const serverInfo = {
+  name: `dense-mem-${teamName}`, title: teamName, description: `Dense-Mem MCP server for team "${teamName}".`, version: imageVersion,
+};
 const frame = (structuredContent = denial, text = JSON.stringify(structuredContent)) => ({
-  jsonrpc: "2.0", id: 1, result: { isError: true, structuredContent, content: [{ type: "text", text }] },
+  jsonrpc: "2.0", id: 1, result: {
+    isError: true, structuredContent, content: [{ type: "text", text }], resultType: "complete",
+    _meta: { [serverInfoKey]: serverInfo },
+  },
 });
+const check = (candidate) => assertWithdrawnRecall(candidate, { teamName, imageVersion });
 
-test("a withdrawn read accepts only matching public SDK tool-error copies", () => {
+test("a withdrawn read accepts matching denial copies and bound 2026-07-28 SDK metadata", () => {
   // Wire property order is not part of the contract.
-  assertWithdrawnRecall(frame(denial, JSON.stringify(Object.fromEntries(Object.entries(denial).reverse()))));
+  check(frame(denial, JSON.stringify(Object.fromEntries(Object.entries(denial).reverse()))));
 });
 
 test("a transport failure, successful degradation, or denial carrying Recall data cannot satisfy the gate", () => {
@@ -33,5 +43,28 @@ test("a transport failure, successful degradation, or denial carrying Recall dat
     frame(denial, "not JSON"),
     { result: { ...frame().result, content: [...frame().result.content, { type: "text", text: "synthetic" }] } },
   ];
-  for (const candidate of cases) assert.throws(() => assertWithdrawnRecall(candidate), { code: "ERR_ASSERTION" });
+  for (const candidate of cases) assert.throws(() => check(candidate), { code: "ERR_ASSERTION" });
+});
+
+test("only the final result marker and exact public server identity are allowed in the SDK wrapper", () => {
+  const response = frame();
+  const { _meta, isError, structuredContent, content } = response.result;
+  const withIdentity = (override) => ({ _meta: { [serverInfoKey]: { ...serverInfo, ...override } } });
+  for (const result of [
+    { isError, structuredContent, content },
+    { ...response.result, resultType: "input_required" },
+    { ...response.result, _meta: { ..._meta, recall_id: "synthetic" } },
+    { ...response.result, ...withIdentity({ evidence_id: "synthetic" }) },
+    { ...response.result, ...withIdentity({ title: "another team" }) },
+    { ...response.result, ...withIdentity({ description: "synthetic" }) },
+    { ...response.result, ...withIdentity({ version: "test-41" }) },
+  ]) {
+    assert.throws(() => check({ ...response, result }), { message: "withdrawn access returned unexpected MCP completion metadata" });
+  }
+  for (const result of [
+    { ...response.result, requestState: "synthetic" },
+    { ...response.result, content: [{ ...content[0], _meta: { evidence_id: "synthetic" } }] },
+  ]) {
+    assert.throws(() => check({ ...response, result }), { message: "withdrawn access returned unexpected tool content" });
+  }
 });

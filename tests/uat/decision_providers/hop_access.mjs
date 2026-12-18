@@ -114,7 +114,7 @@ function cleanFrame(value, excluded) {
 
 // An operational failure after tools/call starts is an SDK tool error, not
 // a JSON-RPC protocol error. Both public copies must contain only the denial.
-export function assertWithdrawnRecall(terminal) {
+export function assertWithdrawnRecall(terminal, { teamName, imageVersion }) {
   const result = terminal?.result, failure = result?.structuredContent;
   assert(terminal && !Object.hasOwn(terminal, "error") && result?.isError === true,
     "withdrawn access did not end in a Recall tool error");
@@ -126,8 +126,16 @@ export function assertWithdrawnRecall(terminal) {
     code: "unauthorized_scope", reason_code: "authorization_required", message, remediation, correlation_id,
     retryable: false, next_action: "obtain_authorization", details: { tool: "recall_memory" },
   }), "withdrawn access returned unexpected fields or data with its denial");
-  const text = result.content?.[0]?.text;
-  assert(typeof text === "string" && isDeepStrictEqual(result, {
+  // progressCall requests MCP 2026-07-28. The SDK marks final results complete
+  // and adds the server identity; verify it against the fixture, not the reply.
+  const { resultType, _meta, ...payload } = result;
+  assert(resultType === "complete" && isDeepStrictEqual(_meta, {
+    "io.modelcontextprotocol/serverInfo": {
+      name: `dense-mem-${teamName}`, title: teamName, description: `Dense-Mem MCP server for team "${teamName}".`, version: imageVersion,
+    },
+  }), "withdrawn access returned unexpected MCP completion metadata");
+  const text = payload.content?.[0]?.text;
+  assert(typeof text === "string" && isDeepStrictEqual(payload, {
     isError: true, structuredContent: failure, content: [{ type: "text", text }],
   }), "withdrawn access returned unexpected tool content");
   let copy;
@@ -138,10 +146,13 @@ export function assertWithdrawnRecall(terminal) {
 // Run last because case two deliberately retracts the chosen parent in this
 // child's own synthetic corpus. wait(2) verifies the descendant really entered
 // the next assessment before the parent changes; mere absence is not evidence.
-export async function verifyDelayedHopAccess({ base, control, controlToken, apiKey, teamID, args, parentEvidenceID, descendantEvidenceID, clue, arm, wait, release }) {
+export async function verifyDelayedHopAccess({ base, control, controlToken, apiKey, teamID, teamName, imageVersion, args, parentEvidenceID, descendantEvidenceID, clue, arm, wait, release }) {
   const user = new URL(base), admin = new URL(control);
   assert(process.env.DENSE_MEM_E2E_SCENARIO === "decision_providers" && user.protocol === "http:" && admin.protocol === "http:" && user.hostname === admin.hostname && !user.hostname.includes(".") && user.port === "8080" && admin.port === "8090", "delayed checks require the same isolated production child");
   assert([teamID, parentEvidenceID, descendantEvidenceID].every((id) => uuid.test(id)) && parentEvidenceID !== descendantEvidenceID && args.limit === 10 && typeof clue === "string" && clue.length > 0, "expected the isolated ten-result parent/descendant fixture");
+  assert(typeof teamName === "string" && teamName.startsWith("hop-") && uuid.test(teamName.slice(4)) &&
+    typeof imageVersion === "string" && imageVersion === imageVersion.trim() && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/.test(imageVersion),
+    "expected the isolated tenant name and binary image version");
   const authority = await openAuthority(control, controlToken);
   const countSnapshots = () => Number(postgresQuery(`SELECT count(*) FROM recall_feedback_events WHERE team_id='${teamID}'::uuid AND auth_method='oauth'`));
   const exclusions = [parentEvidenceID, descendantEvidenceID];
@@ -151,7 +162,7 @@ export async function verifyDelayedHopAccess({ base, control, controlToken, apiK
     const revoked = await issueReader(base, authority.issuer, apiKey);
     try {
       const receipt = await delayed({ base, args, access: revoked.access, arm, wait, release }, 1, revoked.revokeAccess);
-      assertWithdrawnRecall(receipt.terminal);
+      assertWithdrawnRecall(receipt.terminal, { teamName, imageVersion });
       cleanFrame([receipt.terminal, receipt.progress], [...exclusions, clue, revoked.access, apiKey]);
       assert(countSnapshots() === initial, "a denied Recall recorded feedback");
       revokedCorrelationID = receipt.correlationID;

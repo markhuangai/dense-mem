@@ -136,7 +136,7 @@ async function verifyChild(vendor, label, overLimit) {
   assert.equal(saved.effective.effective.deduplication, true);
   await control(controlURL, [{ key: "DECISION_MAX_INPUT_TOKENS", value: "922000" }, { key: "DECISION_MAX_QUESTION_INPUT_TOKENS", value: "922000" }]);
   const childName = `${project.slice(0, 35)}-decision-${vendor}-${randomUUID().slice(0, 8)}`;
-  const childID = createDecisionInstance(childName, vendor);
+  const { childID } = createDecisionInstance(childName, vendor);
   assert(/^[a-f0-9]{64}$/.test(childID), "test container identity is required");
   try {
     await verifyChildOperations(childID, childName, vendor, label, overLimit);
@@ -277,7 +277,9 @@ function createDecisionInstance(childName, vendor, hop = false) {
   assert(Object.hasOwn(source.NetworkSettings.Networks, network), "source server must use the disposable scenario network");
   const labels = Object.entries(source.Config.Labels).filter(([key]) => key.startsWith("io.dense-mem.ci."));
   labels.push(["com.docker.compose.project", project], ["com.docker.compose.service", `decision-${vendor}`], ["com.docker.compose.oneoff", "True"]);
-  return docker(["create", "--name", childName, "--network", network, ...labels.flatMap(([key,value]) => ["--label",`${key}=${value}`]), ...Array.from(environment,([key,value]) => ["--env",`${key}=${value}`]).flat(), source.Image, ...(source.Config.Cmd || [])]).trim();
+  const childID = docker(["create", "--name", childName, "--network", network, ...labels.flatMap(([key,value]) => ["--label",`${key}=${value}`]), ...Array.from(environment,([key,value]) => ["--env",`${key}=${value}`]).flat(), source.Image, ...(source.Config.Cmd || [])]).trim();
+  // The production Dockerfile stamps this label and the binary with the same IMAGE_VERSION.
+  return { childID, imageVersion: source.Config.Labels["org.opencontainers.image.version"] };
 }
 
 async function remember(base, suffix, fault = "") {
@@ -627,7 +629,7 @@ async function verifyHopChildren() {
   try {
     for (const [vendor,route] of [["disabled","generation"],["openai","decision"]]) {
       const childName = `${project.slice(0, 35)}-hop-${route}-${randomUUID().slice(0,8)}`;
-      const childID = createDecisionInstance(childName,vendor,true);
+      const { childID, imageVersion } = createDecisionInstance(childName,vendor,true);
       assert(/^[a-f0-9]{64}$/.test(childID), "isolated production child required");
       try {
         docker(["start",childID]);
@@ -635,7 +637,7 @@ async function verifyHopChildren() {
         await until(async () => (await fetch(base+"/ready")).ok);
         const current=await control(admin);
         assert(current.effective.provider.configured===(route==="decision") && current.effective.effective.recall_reranking===false, "wrong controlled assessment route");
-        await verifyHopProductionRoute({base,control:admin,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route});
+        await verifyHopProductionRoute({base,control:admin,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route,imageVersion});
       } finally {
         const owned = JSON.parse(docker(["inspect",childID]))[0];
         assert(owned.Name==="/"+childName && owned.Config.Labels["com.docker.compose.project"]===project &&

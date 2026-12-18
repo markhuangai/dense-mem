@@ -51,7 +51,7 @@ func loadEvaluationProfile(runID, path string, expansion, hopping bool) (recallc
 		}
 		strategy, valid := recallcontract.TrialStrategy(binding.Trial, binding.ReaderPolicy)
 		if !valid || hopping != (strategy == "generation_hop") || binding.Trial == "hop" && binding.Strategy != strategy || binding.Trial == "split" && binding.Strategy != "" {
-			return "", errors.New("Recall trial binding differs from enabled retrieval strategy")
+			return "", errors.New("recall trial binding differs from enabled retrieval strategy")
 		}
 		if binding.Trial == "hop" {
 			b := binding.HopPreviewBinding

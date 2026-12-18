@@ -98,11 +98,12 @@ function proveAttempts(rows,expected,route,excluded,failedEnvelope) {
     }
   }
 }
-export async function verifyHopProductionRoute({base,control,ordinaryBase,controlToken,fixtureURL,childID,route}) {
+export async function verifyHopProductionRoute({base,control,ordinaryBase,controlToken,fixtureURL,childID,route,imageVersion}) {
   const admin=async(path,value)=>(await get(control+"/control/api"+path,post(value,controlToken))).data;
-  const createTeam=async()=>(await admin("/teams",{name:"hop-"+randomUUID()})).id;
+  const teamName="hop-"+randomUUID();
+  const createTeam=async(name)=>(await admin("/teams",{name})).id;
   const cred=async(team)=>(await admin("/teams/"+team+"/credentials",{name:"Hop "+randomUUID(),role:"member",scopes:["read","write"]})).api_key;
-  const teamID=await createTeam(), owner=await cred(teamID), peer=await cred(teamID), outsider=await cred(await createTeam());
+  const teamID=await createTeam(teamName), owner=await cred(teamID), peer=await cred(teamID), outsider=await cred(await createTeam("hop-"+randomUUID()));
   const common={hop_fixture:randomUUID()}, other={hop_fixture:randomUUID()}, namesake={hop_fixture:randomUUID()}, prose={hop_fixture:randomUUID()};
   const seed=async(content,{key=owner,space="team_shared",metadata=common}={})=>{
     assert(content.includes(marker),"scoped embedding fixture marker required");
@@ -192,7 +193,7 @@ export async function verifyHopProductionRoute({base,control,ordinaryBase,contro
       proveAttempts(adverse,Array.from({length:count},(_,i)=>[1,i+1,mode==="invalid"?"invalid":"failed"]),route,excluded,mode);
     }
     await config("normal");
-    const after=await verifyDelayedHopAccess({base,control,controlToken,apiKey:owner,teamID,args,parentEvidenceID:parent,descendantEvidenceID:descendant,clue,
+    const after=await verifyDelayedHopAccess({base,control,controlToken,apiKey:owner,teamID,teamName,imageVersion,args,parentEvidenceID:parent,descendantEvidenceID:descendant,clue,
       arm:round=>config("delay",round),release,wait:async round=>{
         const until=Date.now()+30000;
         while(Date.now()<until){
