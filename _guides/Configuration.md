@@ -54,7 +54,7 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `ai.remember` | `model` |
 | `ai.decision` | `provider`, `auth_mode`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` |
 | `session` | `ingest_enabled` |
-| `recall` | `expansion_enabled`, `disable_query_embedding` |
+| `recall` | `expansion_enabled`, `multi_hop_enabled`, `disable_query_embedding` |
 | `memory` | `auto_write_confidence_threshold` |
 | `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` |
 | `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
@@ -523,9 +523,32 @@ These instructions describe the [application source for Decision support](https:
 | YAML field | Default | Effect |
 | --- | --- | --- |
 | `recall.expansion_enabled` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
+| `recall.multi_hop_enabled` | `false` | Allows a grounded follow-up search within the same Recall request. |
 | `recall.disable_query_embedding` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
 
-See [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}).
+### Evidence-led follow-up searches
+
+Use an image that contains the implementation. To opt in, merge this block
+into the private configuration with `version: 2`:
+
+```yaml
+recall:
+  multi_hop_enabled: true
+```
+
+For an environment-only deployment, set `RECALL_MULTI_HOP_ENABLED=true`.
+An explicit YAML value takes precedence over the environment. Restart the
+server or recreate its Compose container. Set the effective value to `false`
+and restart to restore the ordinary path; no migration is needed.
+
+A configured [Decision provider](#typed-decision-providers) with current,
+compatible settings assesses the evidence even when **Recall reranking** is off.
+Only an absent or disabled Decision provider uses the configured Remember
+model (`ai.remember.model`, falling back to `ai.verifier.model`). A stale or
+failed enabled route does not switch providers. The selected provider receives
+the admitted question and Evidence, so use an endpoint approved for that data.
+See [Recall Ranking]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }})
+for scope, limits and failure behavior.
 
 <span id="ontology-maintenance"></span>
 

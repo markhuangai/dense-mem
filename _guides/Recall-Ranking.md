@@ -47,6 +47,57 @@ A question embedding is reused across authorized branches. With `recall.disable_
 
 Evidence does not need a factual Relationship or support edge to be recalled. [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}) owns lifecycle and time semantics.
 
+## Optional Evidence-Led Multi-Hop
+
+The [startup switch]({{ '/Configuration/#evidence-led-follow-up-searches' | relative_url }})
+is off by default. When enabled, Recall can look for a missing connection
+before returning its results. If a question asks where a project's owner works,
+the first search might identify the owner. A follow-up can use that exact name
+to find a separate passage about the office. The server returns Evidence; the
+client still decides what it supports, writes the answer and makes any further
+requests. No new MCP argument or result field is needed.
+
+1. Start with the ordinary authorized ranking. Skip assessment for a limit of
+   one, no results, a topic-only request or an already degraded search. Consider
+   at most the first ten results and never send a truncated item for assessment.
+2. Offer the configured assessment route `sufficient`, `no_clue` and an ordered
+   list of exact clues from those passages. Each clue is bound to its passage,
+   round and Unicode offsets. It covers one to three adjacent letter or number
+   tokens, up to 64 code points, with a non-stop term absent from the question.
+   A provider cannot invent search text. A tied Decision maximum does not
+   supply a reliable clue.
+3. Append the verified clue to the original question. Plan a fresh search only
+   in the clue's original space, retaining the original time, metadata and
+   direct Topic filters and exclusions. Skip repeated queries or those that
+   would exceed 512 code points or 200 exclusion IDs. Exclude items already
+   seen in this request from later lookups, not from the final result.
+4. Combine rankings within each space with equal reciprocal-rank votes
+   (`1 / (60 + rank)`). Break ties by earlier lookup, original rank and then
+   stable ID. This does not change weighting inside each lookup or the normal
+   cross-space merge. It does not reserve slots for discoveries.
+
+At most two assessments and two targeted lookups share one deadline: the
+remaining request time, the configured verifier timeout or 60 seconds,
+whichever is shortest. Provider retries do not extend it. Stop when enough
+Evidence is found, no valid clue or new eligible result is available, or the
+budget is exhausted. Exhaustion does not establish sufficiency. This policy is
+separate from term and Topic expansion and from relevance reranking.
+
+Recall rechecks the current read grant, original space generation and exact
+Evidence before provider work, after waits and before returning. If a clue
+becomes ineligible, discard discoveries that depend on it. A failed optional
+assessment retains only revalidated results and reports a degradation. A lost
+required grant or required read failure produces a typed error. Final conflicts,
+topics, provenance and feedback reflect only the final selection. Clues are not
+stored as memory or feedback.
+
+Use the protected operator DEBUG console to distinguish `recall_hop_assessment`
+from `recall_hop_search` and to compare initial, intermediate and final ranks.
+The opt-in policy retains up to 512 stage intervals and 4,096 SQL timing
+intervals per Recall. Ordinary Recall retains up to 64 and 256, respectively.
+Check the omission counters before comparing timing breakdowns. Keep exact
+text and provider exchanges out of public logs and reports.
+
 ## Topics And Equivalence
 
 When enabled, current organization can add source candidates and group equivalent shared Evidence while retaining alternate IDs and truncation. Private Evidence does not enter organization.
