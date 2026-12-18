@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { forwardEmbedding } from "../embedding_upstream.mjs";
-import { handleDecisionFixture } from "../decision_providers/protocol.mjs";
+import { handleDecisionFixture, handleHopFixture } from "../decision_providers/protocol.mjs";
 import { contextualBatchRejections, securityIntakeCases } from "../security_intake_cases.mjs";
 
 const { rejectedCases, structuralRejections } = securityIntakeCases("fixture");
@@ -135,6 +135,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (await handleHopFixture(request, response, payload)) return;
   if (handleDecisionFixture(request, response, payload, fixtureTopicAssignment, fixtureCommunityParent)) return;
 
   if (request.method === "POST" && request.url === "/ontology-fixture") {
@@ -223,6 +224,18 @@ const server = createServer(async (request, response) => {
     }
     const dimensions = omitDimensions ? Number(process.env.DENSE_MEM_E2E_EMBEDDING_DIMENSIONS) : payload.dimensions;
     const inputs = Array.isArray(payload.input) ? payload.input : [payload.input || ""];
+    // Numbered synthetic Recall corpus never forwards input to an external
+    // embedding endpoint. Rank bootstrap text apart from its grounded support.
+    if (process.env.DECISION_TLS === "1" && inputs.every(input => /orchardhop/i.test(String(input)))) {
+      const data = inputs.map((input, index) => {
+        const text = String(input).toLowerCase();
+        const support = text.includes("orchardhop ledger") || text.includes("?") && text.slice(text.indexOf("?") + 1).includes("zerophine");
+        const filler = text.includes("checklist");
+        const embedding = Array.from({ length: dimensions }, (_, n) => support ? Number(n===1) : filler ? (n===0?0.95:n===2?0.31:0) : Number(n===0));
+        return { index, embedding };
+      });
+      sendJSON(response, 200, { model: payload.model, data }); return;
+    }
     if (inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
       const embedding = Array.from({ length: dimensions }, (_, index) => Number(index === 0));
       sendJSON(response, 200, { model: payload.model, data: inputs.map((_, index) => ({ index, embedding })) });

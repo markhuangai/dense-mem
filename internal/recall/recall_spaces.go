@@ -3,6 +3,7 @@ package recall
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -78,6 +79,9 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		executed = append(executed, branch)
 		branchResult, err := s.recallWithExecution(withRecallBranch(ctx, branch), req)
 		if err != nil {
+			if _, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && errors.Is(err, requestctx.ErrRecallReadRecheck) {
+				return nil, err
+			}
 			if branch.Kind == domain.MemorySpaceTeamShared || branch.Kind == "" {
 				teamErr = err
 				break

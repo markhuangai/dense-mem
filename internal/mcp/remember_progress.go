@@ -179,6 +179,10 @@ func progressMessage(stage rememberapp.ProgressStage) string {
 		return "Reading authorized Evidence"
 	case "recall_conflicts":
 		return "Reading Evidence conflicts"
+	case "recall_hop_assessment":
+		return "Assessing authorized Evidence for a follow-up search"
+	case "recall_hop_search":
+		return "Searching for additional authorized Evidence"
 	case "recall_reranking":
 		return "Ranking authorized Evidence"
 	case "recall_topics":
@@ -205,8 +209,9 @@ func (p *sdkRememberProgress) emitUpdate(ctx context.Context, update requestctx.
 		"intake_security":     "intake security provider",
 		"duplicate_embedding": "duplicate embedding provider", "embedding": "embedding provider",
 		"session_extraction": "session extraction provider", "recall_embedding": "query embedding provider",
-		"recall_reranking": "Recall ranking provider",
-		"topic_assignment": "Topic assignment provider",
+		"recall_reranking":      "Recall ranking provider",
+		"recall_hop_assessment": "Recall assessment provider",
+		"topic_assignment":      "Topic assignment provider",
 	}[update.Operation]
 	if operation != "" {
 		switch update.Stage {

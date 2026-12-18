@@ -69,40 +69,47 @@ const (
 // (ADR 0024). Any configuration that cannot be resolved safely fails closed as
 // unavailable; it never falls back to the built-in authorization server.
 func (s *SSOService) ResolveOAuthAuthority(ctx context.Context) domain.OAuthAuthority {
+	authority, _ := s.resolveOAuthAuthority(ctx)
+	return authority
+}
+
+// resolveOAuthAuthority carries private read errors to the bearer gate. The
+// public authority projection keeps its established mode and reason only.
+func (s *SSOService) resolveOAuthAuthority(ctx context.Context) (domain.OAuthAuthority, error) {
 	if s == nil {
-		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonResolverUnavailable}
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonResolverUnavailable}, nil
 	}
 	if s.repo != nil {
 		snapshot, err := s.oauthProviderSnapshot(ctx)
 		if err != nil {
 			s.debugSSOFailure("oauth authority provider snapshot failed", err)
-			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonProviderListUnavailable}
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonProviderListUnavailable}, err
 		}
 		if len(snapshot.profiles) > 0 {
 			authority := domain.OAuthAuthority{Mode: domain.OAuthAuthorityExternal}
 			if cfg, err := s.runtimeConfig(ctx); err == nil {
 				authority.BaseURL, _ = domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
 			}
-			return authority
+			return authority, nil
 		}
 		if len(snapshot.unavailableIssuers) > 0 || snapshot.invalidExternalCount > 0 {
-			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonExternalUnavailable}
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonExternalUnavailable}, nil
 		}
 	}
 	cfg, err := s.runtimeConfig(ctx)
 	if err != nil {
 		s.warnOAuthAuthorityRuntimeConfig(ctx, err)
-		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}, err
 	}
 	if cfg.PublicBaseURL == "" {
-		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityDormant, ReasonCode: OAuthAuthorityReasonPublicBaseURLMissing}
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityDormant, ReasonCode: OAuthAuthorityReasonPublicBaseURLMissing}, nil
 	}
 	base, err := domain.NormalizePublicBaseURL(cfg.PublicBaseURL)
 	if err != nil {
 		s.warnOAuthAuthorityRuntimeConfig(ctx, err)
-		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable, ReasonCode: OAuthAuthorityReasonPublicBaseURLInvalid}, nil
 	}
-	return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}
+	return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: base}, nil
 }
 
 // warnOAuthAuthorityRuntimeConfig keeps the cause of an unavailable authority,
@@ -242,6 +249,9 @@ func (s *SSOService) OAuthProtectedResourceMetadata(ctx context.Context) (OAuthP
 func (s *SSOService) oauthProviderSnapshot(ctx context.Context) (oauthProviderSnapshot, error) {
 	providers, err := s.repo.ListEnabledProviders(ctx)
 	if err != nil {
+		if interrupted := oauthReadInterruption(ctx, err); interrupted != nil {
+			return oauthProviderSnapshot{}, interrupted
+		}
 		return oauthProviderSnapshot{}, ErrOAuthProviderUnavailable
 	}
 	return validatedOAuthProviders(providers)
@@ -250,6 +260,9 @@ func (s *SSOService) oauthProviderSnapshot(ctx context.Context) (oauthProviderSn
 func (s *SSOService) oauthProvidersForIssuer(ctx context.Context, issuer string) (oauthProviderSnapshot, error) {
 	providers, err := s.repo.ListEnabledOAuthIssuer(ctx, issuer)
 	if err != nil {
+		if interrupted := oauthReadInterruption(ctx, err); interrupted != nil {
+			return oauthProviderSnapshot{}, interrupted
+		}
 		return oauthProviderSnapshot{}, ErrOAuthProviderUnavailable
 	}
 	return validatedOAuthProviders(providers)

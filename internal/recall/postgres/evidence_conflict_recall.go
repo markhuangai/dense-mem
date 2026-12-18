@@ -48,16 +48,17 @@ func LoadRecallEvidenceConflictRecords(
 		  AND position.canonical_evidence_id = ANY(?::uuid[])
 	` + spaceClause
 	args := []any{input.TeamID, pq.Array(evidenceIDs)}
+	eligibility, predicateArgs := requireEvidenceConflictPositions("candidate_position", input)
 	where += `
 		  AND NOT EXISTS (
 			  SELECT 1
 			  FROM evidence_conflict_positions AS candidate_position
 			  WHERE candidate_position.team_id = conflict.team_id
 				AND candidate_position.conflict_id = conflict.conflict_id
-				AND NOT (` + evidenceConflictPositionEligibilitySQL("candidate_position") + `)
+				AND NOT (` + eligibility + `)
 		  )
 	`
-	args = append(args, evidenceConflictPositionEligibilityArgs(input)...)
+	args = append(args, predicateArgs...)
 	if input.KnownAt == nil {
 		where += ` AND conflict.space_generation = dense_mem_active_space_generation(conflict.team_id, conflict.space_id)
 		  AND conflict.status IN ('open', 'resolved')`
@@ -154,18 +155,33 @@ func evidenceConflictCasePositionsAuthorized(
 		return false, nil
 	}
 	var authorized int
+	eligibility, predicateArgs := requireEvidenceConflictPositions("position", input)
 	query := `
 		SELECT count(*)::int
 		FROM evidence_conflict_positions AS position
 		WHERE position.team_id = ?::uuid
 		  AND position.conflict_id = ?::uuid
-		  AND ` + evidenceConflictPositionEligibilitySQL("position") + `
+		  AND ` + eligibility + `
 		`
-	args := append([]any{input.TeamID, item.ConflictID}, evidenceConflictPositionEligibilityArgs(input)...)
+	args := append([]any{input.TeamID, item.ConflictID}, predicateArgs...)
 	if err := tx.WithContext(ctx).Raw(query, args...).Row().Scan(&authorized); err != nil {
 		return false, err
 	}
 	return authorized == len(item.Positions), nil
+}
+
+// The same transaction must prove both the requested historical positions
+// and their current lifecycle/space eligibility; never return half a case.
+func requireEvidenceConflictPositions(alias string, input RecallEvidenceInput) (string, []any) {
+	clause := evidenceConflictPositionEligibilitySQL(alias)
+	args := evidenceConflictPositionEligibilityArgs(input)
+	if input.RequireCurrentConflictPositions && recallEventAt(input.ValidAt, input.KnownAt) != nil {
+		current := input
+		current.ValidAt, current.KnownAt = nil, nil
+		clause += " AND " + evidenceConflictPositionEligibilitySQL(alias)
+		args = append(args, evidenceConflictPositionEligibilityArgs(current)...)
+	}
+	return clause, args
 }
 
 func evidenceConflictPositionEligibilitySQL(positionAlias string) string {

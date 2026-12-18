@@ -424,6 +424,14 @@ and avoid attributing the result to the image alone when inputs differ.
 Replace [baseline.json](baseline.json) only after a newer verified complete
 campaign with `full_public_campaign=true`. Preserve historical evidence.
 
+### Generation-hop trial
+
+Only the **Run evaluation** manual, live own-PR route accepts `recall_trial=hop`. A fresh run requires both dispatch administrators, the current head and base, a successful trusted preview publication, full Production image E2E and Repository CI. Use the verified preview digest (`test-<PR>@sha256:<digest>`), one dated seed, all five public datasets and six answer workers. A queued cell rechecks both administrators, refs, PR and original status IDs before credentials and model work. CI and E2E never launch a trial.
+
+The version-2 matrix is closed: each dataset gets **generation_hop/single** (one client Recall) and **ordinary/multi_turn** (hopping off). Decisions and peer expansion are off; the generation route and reader use the pinned model. Each running server verifies a read-only binding to its cell, code, image and seed. Protected DEBUG packets and provider exchanges stay in the runner’s private console; the two-day numeric artifacts include only scores and their bound cleanup receipt. A missing capture, swapped strategy, skipped case or ambiguous identity is not success. This independent result uses `hop_complete`, never `full_public_campaign`.
+
+Compare the saved numeric artifacts with `tests/eval/scripts/trial-comparison.mjs`. It verifies each supplied score and cleanup hash, the ordinal mapping, and matched measurement identities before producing differences. It reports initial, per-lookup and final returned source coverage; a top-ten-only candidate lower bound is never compared as a full union. Select the reference before seeing scores. Historical differences are descriptive, and unavailable evidence does not justify another evaluation.
+
 ### Independent reader jobs
 
 In **Run evaluation**, select the current branch of your own open PR, set
@@ -494,6 +502,12 @@ The comparison will report per-source changes as unavailable.
 node tests/eval/scripts/trial-comparison.mjs comparison.md \
   "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" saved
 ```
+
+To keep verified current per-cell details when no reference is available, omit
+all reference arguments and pass `--current-artifacts "$current_artifacts"`.
+Artifact roots can be supplied independently as `--current-artifacts` and
+`--reference-artifacts`; a reference root requires its aggregate receipt.
+A verified current cell does not make a partly failed campaign complete.
 
 Use `accepted` for the selected compatible human-accepted result on the base
 lineage, `saved` for a compatible saved baseline, or `historical` for a

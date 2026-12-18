@@ -54,6 +54,12 @@ Returned Recall includes runner-side transport and decoding, on a separate
 clock. Never subtract the server's timestamps from the runner's. Reader HTTP,
 capacity waits and actual retry delays are measured on the runner.
 
+## Optional evidence-led second searches
+
+`RECALL_MULTI_HOP_ENABLED` (YAML `recall.multi_hop_enabled`) is off by default. When enabled, one Recall can assess its first ten complete items and make at most two extra searches, each grounded in an exact span from an authorized result. The host still gets one ranked list and owns the answer and any further requests. This is independent of peer expansion and optional Decision reranking. A configured Decision provider assesses sufficiency; only a disabled or absent Decision route uses the configured Remember generator. An invalid enabled route degrades without switching providers.
+
+Each targeted query preserves the original question and filters, uses a fresh lexical plan and embedding, stays in the original space, and excludes prior seen items. Lookups vote within each space before the ordinary cross-space merge. An admission and final read check drops evidence that changed while a provider was working. A lost read grant fails the request rather than returning earlier results. No new client field or stored clue is introduced. The shared optional deadline can only shorten the configured verifier timeout and is capped at 60 seconds. Protected DEBUG records distinguish initial, intermediate and final rankings; no raw passage or provider exchange belongs in a public report.
+
 ## MCP inventory contract
 
 ```json

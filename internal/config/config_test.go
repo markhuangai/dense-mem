@@ -42,6 +42,7 @@ func clearEnv() {
 		"SSE_HEARTBEAT_SECONDS",
 		"SSE_MAX_DURATION_SECONDS",
 		"SSE_MAX_CONCURRENT_STREAMS",
+		"RECALL_MULTI_HOP_ENABLED",
 		"AI_API_URL",
 		"AI_API_KEY",
 		"AI_API_KEY_FILE",
@@ -1161,5 +1162,25 @@ func TestEmbeddingOmissionDefaultsForLegacyConfigProvider(t *testing.T) {
 	cfg := &Config{AIEmbeddingOmitDimensions: true}
 	if AIEmbeddingOmitDimensions(legacyEmbeddingConfig{cfg}) || AIEmbeddingOmitDimensions(nil) {
 		t.Fatal("legacy and absent config providers must preserve explicit dimensions")
+	}
+}
+
+func TestRecallHopConfiguration(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	t.Setenv("RECALL_EXPANSION_ENABLED", "false")
+	t.Setenv("RECALL_MULTI_HOP_ENABLED", "")
+	cfg, err := Load()
+	if err != nil || cfg.RecallMultiHopEnabled {
+		t.Fatal("ordinary Recall must be the default", err)
+	}
+	t.Setenv("RECALL_MULTI_HOP_ENABLED", "true")
+	cfg, err = Load()
+	if err != nil || !cfg.RecallMultiHopEnabled || cfg.RecallExpansionEnabled {
+		t.Fatal("hop and peer expansion must be independent", err)
+	}
+	t.Setenv("RECALL_MULTI_HOP_ENABLED", "not-a-boolean")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "RECALL_MULTI_HOP_ENABLED") {
+		t.Fatal("invalid hop setting did not reject startup")
 	}
 }

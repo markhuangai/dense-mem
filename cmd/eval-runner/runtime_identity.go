@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
@@ -97,7 +100,7 @@ func validateRuntime(manifest evalharness.Manifest, setting func(string) string,
 	if server.Config.Image != manifest.Image || postgres.Config.Image != manifest.PostgresRuntimeImage() {
 		return errors.New("runtime images differ from the workflow manifest")
 	}
-	if manifest.RecallTrial == "split" {
+	if manifest.RecallTrial != "" {
 		if err := validateSplitRuntime(manifest, setting, server); err != nil {
 			return err
 		}
@@ -138,6 +141,25 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 	if m.Mode == "fixtures" {
 		want["AI_VERIFIER_API_URL"], want["AI_API_URL"] = "http://fixture-provider:8787/v1", "http://fixture-provider:8787/v1"
 	}
+	if m.RecallTrial == "hop" {
+		strategy, ok := recallcontract.TrialStrategy(m.RecallTrial, m.ReaderPolicy)
+		if !ok || m.Strategy != strategy {
+			return errors.New("invalid live hop strategy")
+		}
+		want["RECALL_MULTI_HOP_ENABLED"] = strconv.FormatBool(strategy == "generation_hop")
+		want["AI_DECISION_PROVIDER"] = "disabled"
+		want["AI_REMEMBER_MODEL"] = m.Model
+		if strategy == "generation_hop" {
+			want["AI_VERIFIER_MAX_INPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationInputTokens)
+			want["AI_VERIFIER_MAX_OUTPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationOutputTokens)
+			want["AI_VERIFIER_TOKENIZER"] = config.HopEvaluationTokenizer
+			want["AI_VERIFIER_DISABLE_TEMPERATURE"] = "true"
+		}
+	}
+	required := make(map[string]bool, len(want))
+	for key := range want {
+		required[key] = true
+	}
 	for _, pair := range server.Config.Env {
 		k, v, _ := strings.Cut(pair, "=")
 		if expected, bound := want[k]; bound {
@@ -145,25 +167,52 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 				return errors.New("split server configuration differs: " + k)
 			}
 			delete(want, k)
+		} else if required[k] {
+			return errors.New("duplicate bound server setting")
 		}
 	}
 	if len(want) != 0 {
 		return errors.New("missing split server configuration")
 	}
 	profile := filepath.Join(filepath.Dir(m.OutputDir), "profile.json")
-	expected := recallcontract.SplitBinding{RunID: m.RunID, Trial: m.RecallTrial, ReaderPolicy: m.ReaderPolicy, ManifestHash: m.ManifestHash}
+	expected := recallcontract.SplitBinding{RunID: m.RunID, Trial: m.RecallTrial, Strategy: m.Strategy, ReaderPolicy: m.ReaderPolicy, ManifestHash: m.ManifestHash}
+	if m.RecallTrial == "hop" {
+		expected.HopPreviewBinding = recallcontract.HopPreviewBinding{Dataset: m.Dataset, PR: m.PR, Source: m.SourceRevision,
+			Base: m.BaseRevision, Image: m.Image, Registry: m.RegistryHash, SeedVersion: m.SeedVersion, SeedImage: m.SeedImage,
+			Mapping: m.HopMappingHash, Canonical: m.HopCanonicalHash}
+	}
+	found := false
 	for _, mount := range server.Mounts {
 		if mount.Destination != "/run/dense-mem-recall.json" {
 			continue
 		}
-		if mount.Type != "bind" || mount.Source != profile || mount.RW {
+		if found || mount.Type != "bind" || mount.Source != profile || mount.RW {
 			return errors.New("split job binding is not the owned read-only mount")
 		}
 		data, err := os.ReadFile(profile)
 		var binding recallcontract.SplitBinding
-		if err != nil || jsonstrict.Decode(bytes.NewReader(data), &binding, 1024) != nil || binding != expected {
+		if err != nil || jsonstrict.Decode(bytes.NewReader(data), &binding, 4096) != nil || binding != expected {
 			return errors.New("split server binding differs from the job manifest")
 		}
+		if m.RecallTrial == "hop" {
+			sum := sha256.Sum256(data)
+			key := "DENSE_MEM_EVAL_BINDING_SHA256="
+			matches := 0
+			for _, env := range server.Config.Env {
+				if strings.HasPrefix(env, key) {
+					if env != key+hex.EncodeToString(sum[:]) {
+						return errors.New("hop binding digest differs from started server")
+					}
+					matches++
+				}
+			}
+			if matches != 1 {
+				return errors.New("missing or duplicate hop binding digest")
+			}
+		}
+		found = true
+	}
+	if found {
 		return nil
 	}
 	return errors.New("missing split server binding")

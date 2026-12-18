@@ -34,6 +34,7 @@ type TopicMaintenanceConfigProvider interface {
 	TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error)
 }
 type RecallDependencies struct {
+	Hop                    HopConfig
 	EvaluationProfile      recallcontract.EvaluationProfile
 	ExpansionEnabled       bool
 	DisableQueryEmbedding  bool
@@ -47,6 +48,7 @@ type RecallDependencies struct {
 	Metrics                observability.DiscoverabilityMetrics
 }
 type recallService struct {
+	hop                    HopConfig
 	profile                recallcontract.EvaluationProfile
 	expansionEnabled       bool
 	disableQueryEmbedding  bool
@@ -66,7 +68,7 @@ func NewRecallService(deps RecallDependencies) RecallService {
 	if metrics == nil {
 		metrics = observability.NoopDiscoverabilityMetrics()
 	}
-	return &recallService{profile: deps.EvaluationProfile, expansionEnabled: deps.ExpansionEnabled, disableQueryEmbedding: deps.DisableQueryEmbedding, decisions: deps.Decisions, decisionSettings: deps.DecisionSettings, logger: deps.Logger, diagnosticProtector: deps.DiagnosticProtector, search: deps.Search,
+	return &recallService{hop: deps.Hop, profile: deps.EvaluationProfile, expansionEnabled: deps.ExpansionEnabled, disableQueryEmbedding: deps.DisableQueryEmbedding, decisions: deps.Decisions, decisionSettings: deps.DecisionSettings, logger: deps.Logger, diagnosticProtector: deps.DiagnosticProtector, search: deps.Search,
 		retrieval: &Retrieval{repository: deps.Search, decisions: deps.Decisions, logger: deps.Logger, protector: deps.DiagnosticProtector}, provider: deps.Provider, topicMaintenanceConfig: deps.TopicMaintenanceConfig, metrics: metrics}
 }
 
@@ -92,7 +94,7 @@ type RecallConflictSummary = recallcontract.RecallConflictSummary
 type RecallDegradationResult = recallcontract.RecallDegradationResult
 type RecallSearchStates = recallcontract.RecallSearchStates
 
-func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallResult, error) {
+func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned *RecallResult, failure error) {
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "validating_input"})
 	if err := validateRecallRequest(req); err != nil {
 		return nil, fmt.Errorf("%w: %v", recallcontract.ErrInvalidInput, err)
@@ -123,7 +125,45 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.recallWithExecution(ctx, recallExecutionRequest{RecallRequest: req})
+	var hop *hopRun
+	if s.hop.Enabled {
+		ctx, hop = beginHop(ctx, actor, req)
+		defer func() {
+			if failure != nil || returned == nil {
+				reason, disposition := hopRequiredFailure(ctx, failure)
+				s.logTopics(ctx, slog.LevelError, "recall_hop_failed", append(hop.summary(reason), observability.String("disposition", disposition)))
+				return
+			}
+			spaces := hop.existingSpaces()
+			if hop.fresh != nil {
+				spaces = hop.fresh.spaces
+				s.logHopDiscards(ctx, hop, hop.fresh)
+			}
+			s.logHopRanking(ctx, hop, "final", hop.stop, returned, spaces, hop.fresh)
+			if hop.degradation != "" {
+				s.logTopics(ctx, slog.LevelWarn, "recall_hop_degraded", hop.summary(hop.degradation))
+			}
+			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
+		}()
+	}
+	initialCtx := ctx
+	var initialGuard *hopAdmission
+	if hop != nil {
+		if e := hop.recheckRequest(ctx); e != nil {
+			return nil, e
+		}
+		initialGuard = &hopAdmission{}
+		initialCtx = initialGuard.in(ctx, hop.recheckRequest)
+	}
+	result, err := s.recallWithExecution(initialCtx, recallExecutionRequest{RecallRequest: req})
+	if initialGuard != nil {
+		if e := initialGuard.failure(); e != nil {
+			return nil, e
+		}
+	}
+	if hop != nil {
+		hop.initialTime = time.Since(hop.start)
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -132,8 +172,19 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 		result.Degradation = &result.Degradations[0]
 	}
 	if err == nil && result != nil {
+		if hop != nil {
+			result, err = s.finishHop(ctx, hop, result)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if err = s.relatedTopics(ctx, req, result); err != nil {
 			return nil, err
+		}
+		if hop != nil {
+			if e := hop.recheckRequest(ctx); e != nil {
+				return nil, e
+			}
 		}
 		if req.MetadataFilter != nil {
 			s.logTopics(ctx, slog.LevelDebug, "recall_metadata_selected", []observability.LogAttr{
@@ -149,6 +200,9 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (*RecallR
 				observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod),
 				{Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)},
 			})
+		}
+		if hop == nil {
+			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", []observability.LogAttr{observability.String("reason", "off"), observability.String("recall_id", result.RecallID), observability.Int("rounds", 0), observability.Int("lookups", 0), observability.Int("attempted_lookups", 0)})
 		}
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_result"})
 	}
@@ -228,10 +282,24 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		}
 	} else if req.Query != "" && !s.disableQueryEmbedding {
 		embedCtx := observability.WithAIOperation(ctx, observability.AIOperationRecallEmbedding, 1)
-		vector, vectorDegradation := s.queryEmbedding(embedCtx, contract, req.Query)
+		vector, vectorDegradation, readErr := s.queryEmbeddingResult(embedCtx, contract, req.Query)
+		if readErr != nil {
+			return nil, readErr
+		}
 		queryEmbedding = vector
 		if vectorDegradation != nil {
 			degradations = append(degradations, *vectorDegradation)
+		}
+	}
+	// A targeted query contains potentially private Evidence. An admission
+	// before the embedding wait is not permission to read or capture results
+	// afterward, even when the backend failed and lexical fallback is possible.
+	if t, on := ctx.Value(hopTraceKey{}).(hopTrace); on && t.lookup > 0 {
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
+		if e := modelprovider.NotifyAdmission(ctx); e != nil {
+			return nil, e
 		}
 	}
 	early := req.prepared[branchID(branch)]
@@ -276,17 +344,27 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		result.Degradation = &result.Degradations[0]
 	}
 	applyRecallSpaceKind(result, spaceKind)
+	if trace, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok && trace.lookup == 0 {
+		trace.run.rememberInitial(branch, req, result)
+	}
 	return result, nil
 }
 
-func (s *recallService) queryEmbedding(
+func (s *recallService) queryEmbedding(ctx context.Context, contract *searchcontract.ActiveSearchContract, query string) ([]float32, *RecallDegradationResult) {
+	vector, degradation, _ := s.queryEmbeddingResult(ctx, contract, query)
+	return vector, degradation
+}
+
+func (s *recallService) queryEmbeddingResult(
 	ctx context.Context,
 	contract *searchcontract.ActiveSearchContract,
 	query string,
-) (embedding []float32, degradation *RecallDegradationResult) {
+) (embedding []float32, degradation *RecallDegradationResult, requiredErr error) {
 	timing := observability.StartMCPStage(ctx, "query_embedding")
 	defer func() {
-		if degradation != nil && ctx.Err() == nil {
+		if requiredErr != nil {
+			timing.Finish(requiredErr)
+		} else if degradation != nil && ctx.Err() == nil {
 			timing.End("degraded")
 		} else {
 			timing.Finish(ctx.Err())
@@ -322,7 +400,7 @@ func (s *recallService) queryEmbedding(
 			Optional: true,
 			Code:     string(domain.ErrorProviderUnavailable),
 			Message:  "vector recall is unavailable; full-text evidence recall was used",
-		}
+		}, nil
 	}
 	if got := s.provider.Dimensions(); got != 0 && got != contract.EmbeddingDimensions {
 		return nil, &RecallDegradationResult{
@@ -330,7 +408,7 @@ func (s *recallService) queryEmbedding(
 			Optional: true,
 			Code:     string(domain.ErrorProviderMalformed),
 			Message:  "vector recall provider dimensions do not match the active search contract",
-		}
+		}, nil
 	}
 	if got := strings.TrimSpace(s.provider.ModelName()); got != "" && got != contract.EmbeddingModel {
 		return nil, &RecallDegradationResult{
@@ -338,16 +416,24 @@ func (s *recallService) queryEmbedding(
 			Optional: true,
 			Code:     string(domain.ErrorProviderMalformed),
 			Message:  "vector recall provider model does not match the active search contract",
-		}
+		}, nil
 	}
 	vector, model, err := s.provider.Embed(ctx, query)
+	if t, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && t.lookup > 0 {
+		if errors.Is(err, requestctx.ErrRecallReadRecheck) || errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch) || errors.Is(err, errMissingHopScope) || errors.Is(err, context.Canceled) {
+			return nil, nil, err
+		}
+		if e := ctx.Err(); e != nil {
+			return nil, nil, e
+		}
+	}
 	if err != nil {
 		return nil, &RecallDegradationResult{
 			Frontier: "evidence",
 			Optional: true,
 			Code:     string(domain.ErrorProviderUnavailable),
 			Message:  "vector recall provider failed; full-text evidence recall was used",
-		}
+		}, nil
 	}
 	if model != "" && model != contract.EmbeddingModel {
 		return nil, &RecallDegradationResult{
@@ -355,7 +441,7 @@ func (s *recallService) queryEmbedding(
 			Optional: true,
 			Code:     string(domain.ErrorProviderMalformed),
 			Message:  "vector recall provider returned the wrong model",
-		}
+		}, nil
 	}
 	if err := validateRecallEmbedding(vector, contract.EmbeddingDimensions); err != nil {
 		return nil, &RecallDegradationResult{
@@ -363,9 +449,9 @@ func (s *recallService) queryEmbedding(
 			Optional: true,
 			Code:     string(domain.ErrorProviderMalformed),
 			Message:  "vector recall provider returned an invalid embedding",
-		}
+		}, nil
 	}
-	return vector, nil
+	return vector, nil, nil
 }
 
 func normalizeRecallRequest(req RecallRequest) RecallRequest {
@@ -442,17 +528,7 @@ func recallResultFromRepository(
 		degradations = append(degradations, recalled.Degradations...)
 		results = make([]RecallResultItem, 0, len(recalled.Results))
 		for _, item := range recalled.Results {
-			results = append(results, RecallResultItem{
-				ContextTruncated:      item.ContextTruncated,
-				EvidenceID:            item.EvidenceID,
-				EquivalentEvidenceIDs: append([]string{}, item.EquivalentEvidenceIDs...),
-				EquivalentsTruncated:  item.EquivalentsTruncated,
-				Rank:                  item.Rank,
-				Context:               item.Context,
-				Source:                item.Source,
-				SourceType:            item.SourceType,
-				CreatedAt:             recallCreatedAt(item.CreatedAt),
-			})
+			results = append(results, recallResultItem(item))
 		}
 		conflicts = append(conflicts, recallEvidenceConflictSummaries(recalled.EvidenceConflicts)...)
 	}
@@ -474,6 +550,15 @@ func recallResultFromRepository(
 		result.Degradation = &result.Degradations[0]
 	}
 	return result
+}
+
+func recallResultItem(item recallcontract.RecallEvidenceHit) RecallResultItem {
+	return RecallResultItem{
+		ContextTruncated: item.ContextTruncated, EvidenceID: item.EvidenceID,
+		EquivalentEvidenceIDs: append([]string{}, item.EquivalentEvidenceIDs...),
+		EquivalentsTruncated:  item.EquivalentsTruncated, Rank: item.Rank, Context: item.Context,
+		Source: item.Source, SourceType: item.SourceType, CreatedAt: recallCreatedAt(item.CreatedAt),
+	}
 }
 
 func recallCreatedAt(value time.Time) *time.Time {

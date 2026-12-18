@@ -87,11 +87,12 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Answer workers per dataset: ${number(workers)}`,
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
-    ...(report.recall_trial === "split" ? singleReaderLines(report.datasets) : []),
+    ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
-  const split = report.recall_trial === "split";
+  const hop = report.recall_trial === "hop";
+  const split = ["split", "hop"].includes(report.recall_trial);
   const failures = [];
   for (const row of report.datasets) {
     for (const policy of policies) {
@@ -135,7 +136,16 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       }).join(" / ");
       lines.push(`| ${label(row.dataset)} | ${policy} | ${quantiles("initial_search")} | ${quantiles("returned_recall")} | ${quantiles("time_to_answer")} | ${number(stats?.server_provider_attempts)} | ${number(stats?.reader_retries)} / ${number(stats?.reader_timeouts)} | ${seconds(stats?.total_time_to_failure_ms)} |`);
     }
-    lines.push("", "Successful percentiles exclude failed attempts. Client and server elapsed times are measured separately. Server retry and timeout counts are unavailable; observed server backoff time is reported in the numeric receipt.");
+    lines.push("", `Successful percentiles exclude failed attempts. Client and server elapsed times are measured separately. ${hop ? "Aggregate server" : "Server"} retry and timeout counts are unavailable; observed server backoff time is reported in the numeric receipt.`);
+    if (hop) {
+      lines.push("", "| Dataset | Assessment attempts / retries / timeouts | Verified count / timeout rows |",
+        "| --- | --- | --- |");
+      for (const row of report.datasets) {
+        const stats = row.source_metrics?.single?.assessment;
+        lines.push(`| ${label(row.dataset)} | ${number(stats?.attempts)} / ${number(stats?.retries)} / ${number(stats?.timeouts)} | ${number(stats?.observed)} / ${number(stats?.timeout_observed)} |`);
+      }
+      lines.push("", "Only protected assessment receipts are counted here. These are not reader counts or all-server retries. A missing count is not zero.");
+    }
   }
   lines.push("", "### Initial canonical sources", "",
     "Hit counts questions with any labeled source. Recall averages the fraction of distinct labeled sources found. All requires every label, even when passages are alternatives. Each uses all expected questions and the first k Evidence slots. Multiple fragments of one source count once.",

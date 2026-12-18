@@ -22,14 +22,34 @@ func WithAdmissionCallback(ctx context.Context, callback AdmissionCallback) cont
 	return context.WithValue(ctx, admissionCallbackContextKey{}, callback)
 }
 
-// NotifyAdmission invokes the callback attached to ctx, if any.
-func NotifyAdmission(ctx context.Context) error {
+type admissionPayloadProtectionKey struct{}
+
+// WithAdmissionPayloadProtection marks evidence-bearing provider work whose
+// plaintext diagnostics must not be recorded unless transport dispatch occurs.
+func WithAdmissionPayloadProtection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, admissionPayloadProtectionKey{}, true)
+}
+
+// AdmissionPayloadProtection reports whether pre-dispatch bodies are private.
+func AdmissionPayloadProtection(ctx context.Context) bool {
+	enabled, _ := ctx.Value(admissionPayloadProtectionKey{}).(bool)
+	return enabled
+}
+
+// AdmissionCallbackFromContext lets a nested guard retain the original
+// callback and invoke it with the transport attempt's context.
+func AdmissionCallbackFromContext(ctx context.Context) AdmissionCallback {
 	if ctx == nil {
 		return nil
 	}
 	callback, _ := ctx.Value(admissionCallbackContextKey{}).(AdmissionCallback)
-	if callback == nil {
-		return nil
+	return callback
+}
+
+// NotifyAdmission invokes the callback attached to ctx, if any.
+func NotifyAdmission(ctx context.Context) error {
+	if callback := AdmissionCallbackFromContext(ctx); callback != nil {
+		return callback(ctx)
 	}
-	return callback(ctx)
+	return nil
 }

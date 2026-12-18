@@ -112,9 +112,11 @@ type RecallEvidenceInput struct {
 	Limit               int
 	ValidAt             *time.Time
 	KnownAt             *time.Time
-	KnownEvidenceIDs    []string
-	SpaceID             string
-	SpaceKind           string
+	// Final opted-in Recall requires present eligibility of every historical conflict position.
+	RequireCurrentConflictPositions bool `json:"-"`
+	KnownEvidenceIDs                []string
+	SpaceID                         string
+	SpaceKind                       string
 }
 
 type RecallEvidenceResult struct {

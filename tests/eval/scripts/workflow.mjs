@@ -54,6 +54,32 @@ function runCommand(file, args, { input, forwardOutput, ...options } = {}) {
   });
 }
 
+// A hop packet and provider exchange may contain private text after credential protection.
+function runnerOptions(paths, env) {
+  if (env.EVAL_RECALL_TRIAL !== "hop") return { options: { stdio: "inherit", env }, close() {} };
+  const dir = fs.lstatSync(paths.directory);
+  if (!dir.isDirectory() || (dir.mode & 0o077) || dir.uid !== process.getuid() ||
+      fs.realpathSync(paths.directory) !== path.join(fs.realpathSync(env.RUNNER_TEMP), `dense-mem-eval-${paths.runID}`)) {
+    throw new Error("Runner private console directory is not owned");
+  }
+  const target = path.join(paths.directory, "protected-console.log");
+  const fd = fs.openSync(target, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
+  const stat = fs.fstatSync(fd);
+  if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.uid !== process.getuid() || stat.nlink !== 1) {
+    fs.closeSync(fd);
+    throw new Error("Runner private console is not protected");
+  }
+  return { options: { stdio: ["ignore", fd, fd], env: { ...env, EVAL_PRIVATE_CONSOLE: target } }, close: () => fs.closeSync(fd) };
+}
+
+function verifyRunnerOperation(operation, paths, env) {
+  const sink = runnerOptions(paths, env);
+  try {
+    const child = spawnSync(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], { ...sink.options, timeout: 60_000 });
+    if (child.status !== 0) throw new Error(operation === "validate" ? "Source validation failed before runtime allocation" : "Runner recovery failed; verify the protected receipt");
+  } finally { sink.close(); }
+}
+
 async function dockerAsync(args, options) {
   const output = await runCommand("docker", args, options);
   return output.stdout.trim();
@@ -90,7 +116,7 @@ export function location(env, scoring = false) {
   if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
   const reader = env.EVAL_READER_POLICY || "";
   if ((reader || env.EVAL_RECALL_TRIAL) && (!scoring || pass || seedBuildID || env.EVAL_PHASE !== "answers" ||
-      env.EVAL_RECALL_TRIAL !== "split" || !["single", "multi_turn"].includes(reader))) throw new Error("Invalid split reader identity");
+      !["split", "hop"].includes(env.EVAL_RECALL_TRIAL) || !["single", "multi_turn"].includes(reader))) throw new Error("Invalid split reader identity");
   const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}${reader ? "-" + reader : ""}`;
   const directory = path.join(seedBuildID ? env.EVAL_LOCAL_SEED_ROOT : env.RUNNER_TEMP, `dense-mem-eval-${runID}`);
   return { dataset, condition, runID, directory, seedBuildID, stateFile: path.join(directory, "runtime.json"), manifestFile: path.join(directory, "manifest.json"),
@@ -216,11 +242,14 @@ export async function setup(env, options = {}) {
   }
   if (env.EVAL_RECALL_TRIAL) {
     if (!fixture) requireSplitRequest(env, registry, "run");
-    const expected = JSON.stringify(splitManifest(registry.datasets));
+    const expected = JSON.stringify(splitManifest(registry.datasets, env.EVAL_RECALL_TRIAL));
     if (env.EVAL_TRIAL_MANIFEST !== expected || env.EVAL_MANIFEST_SHA256 !== sha256(expected)) {
       throw new Error("Dataset split manifest mismatch");
     }
-    Object.assign(manifest, { version: 2, recall_trial: "split", reader_policy: env.EVAL_READER_POLICY,
+    Object.assign(manifest, { version: env.EVAL_RECALL_TRIAL === "hop" ? 3 : 2, recall_trial: env.EVAL_RECALL_TRIAL, reader_policy: env.EVAL_READER_POLICY,
+      ...(env.EVAL_RECALL_TRIAL === "hop" ? { retrieval_strategy: env.EVAL_TRIAL_STRATEGY,
+        hop_mapping_sha256: JSON.parse(env.EVAL_PINNED_SEEDS)[paths.dataset].mapping_sha256,
+        hop_canonical_sha256: JSON.parse(env.EVAL_PINNED_SEEDS)[paths.dataset].canonical_sha256 } : {}),
       base_revision: env.EVAL_BASE_REVISION, source_repository: env.EVAL_SOURCE_REPOSITORY,
       seed_version: env.EVAL_SEED_VERSION, run_attempt: Number(env.GITHUB_RUN_ATTEMPT), manifest_sha256: env.EVAL_MANIFEST_SHA256 });
   }
@@ -282,8 +311,11 @@ export async function setup(env, options = {}) {
       await downloadSources(registry, dataset, dataDir, signal);
     }
     save(paths.manifestFile, manifest);
-    const validation = spawnSync(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { stdio: "inherit", env: privateEnvironment(state, env) });
-    if (validation.status !== 0) throw new Error("Source validation failed before runtime allocation");
+    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("validate", paths, privateEnvironment(state, env));
+    else {
+      const validation = spawnSync(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { stdio: "inherit", env: privateEnvironment(state, env) });
+      if (validation.status !== 0) throw new Error("Source validation failed before runtime allocation");
+    }
   }
   signal?.throwIfAborted();
   if (checkpoint) ownedResource(JSON.parse(docker(["volume", "inspect", state.volume]))[0], paths.runID);
@@ -327,12 +359,22 @@ export async function setup(env, options = {}) {
   if (manifest.recall_trial || (profile && profile !== "default")) {
     const binding = path.join(paths.directory, "profile.json");
     const job = manifest.recall_trial
-      ? { run_id: paths.runID, profile: "", recall_trial: "split", reader_policy: manifest.reader_policy, manifest_sha256: manifest.manifest_sha256 }
+      ? { run_id: paths.runID, profile: "", recall_trial: manifest.recall_trial, reader_policy: manifest.reader_policy, ...(manifest.recall_trial === "hop" ? {
+          strategy: manifest.retrieval_strategy, dataset: manifest.dataset, pr_number: manifest.pr_number,
+          source_revision: manifest.source_revision, base_revision: manifest.base_revision, image: manifest.image,
+          registry_sha256: manifest.registry_sha256, seed_version: manifest.seed_version, seed_image: manifest.seed_image,
+          mapping_sha256: manifest.hop_mapping_sha256, canonical_sha256: manifest.hop_canonical_sha256 } : {}), manifest_sha256: manifest.manifest_sha256 }
       : { run_id: paths.runID, profile };
     fs.writeFileSync(binding, JSON.stringify(job), { flag: "wx", mode: 0o444 });
     admissionMount.push("--mount", `type=bind,source=${binding},target=/run/dense-mem-recall.json,readonly`);
     serverEnv.DENSE_MEM_EVAL_RECALL_RUN = paths.runID;
     serverEnv.RECALL_EXPANSION_ENABLED = String(["legacy", "e", "le", "ler"].includes(profile));
+    if (manifest.recall_trial === "hop") {
+      serverEnv.RECALL_MULTI_HOP_ENABLED = String(manifest.retrieval_strategy === "generation_hop");
+      serverEnv.AI_DECISION_PROVIDER = "disabled";
+      serverEnv.AI_VERIFIER_TOKENIZER = "o200k_base";
+      serverEnv.DENSE_MEM_EVAL_BINDING_SHA256 = sha256(JSON.stringify(job));
+    }
   }
   if (skipAISecurityReview) {
     serverEnv.DANGEROUSLY_SKIP_AI_SECURITY_CHECK = "true";
@@ -445,17 +487,18 @@ export async function diagnostics(env, { scoring = false } = {}) {
   }
   for (const file of files) {
     const environment = { ...privateEnvironment(state, env), EVAL_SERVER_LOG_FILE: file };
-    await runCommand(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { env: environment, forwardOutput: true });
+    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("validate", paths, environment);
+    else await runCommand(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { env: environment, forwardOutput: true });
   }
   return files.length !== 0;
 }
 
 function requireSplitRequest(env, registry, mode) {
   const datasets = evaluationDatasets(registry, env.EVAL_DATASET_SELECTION);
-  const manifest = splitManifest(datasets);
+  const manifest = splitManifest(datasets, env.EVAL_RECALL_TRIAL);
   const expected = JSON.stringify(manifest);
   const repository = "markhuangai/dense-mem";
-  if (env.EVAL_RECALL_TRIAL !== "split" || env.EVAL_MODE !== "live" || env.EVAL_PHASE !== "answers" ||
+  if (!["split", "hop"].includes(env.EVAL_RECALL_TRIAL) || env.EVAL_MODE !== "live" || env.EVAL_PHASE !== "answers" ||
       env.EVAL_ANSWER_WORKERS !== "6" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
       env.EVAL_SOURCE_REPOSITORY !== repository || env.GITHUB_REPOSITORY !== repository ||
       !env.GITHUB_REF?.startsWith("refs/heads/") || env.GITHUB_REF === "refs/heads/main" ||
@@ -475,11 +518,15 @@ function requireSplitRequest(env, registry, mode) {
     throw new Error("Dataset split manifest mismatch");
   }
   if (["matrix", "pin-seeds", "aggregate"].includes(mode)) {
-    if (env.EVAL_READER_POLICY || env.EVAL_DATASET) throw new Error("Unexpected split cell selector");
-  } else if (!manifest.cells.some(cell => cell.dataset === env.EVAL_DATASET && cell.reader_policy === env.EVAL_READER_POLICY)) {
+    if (env.EVAL_READER_POLICY || env.EVAL_DATASET || env.EVAL_TRIAL_STRATEGY) throw new Error("Unexpected split cell selector");
+  } else if (!manifest.cells.some(cell => cell.dataset === env.EVAL_DATASET && cell.reader_policy === env.EVAL_READER_POLICY &&
+      (env.EVAL_RECALL_TRIAL === "hop" ? cell.strategy === env.EVAL_TRIAL_STRATEGY : !env.EVAL_TRIAL_STRATEGY))) {
     throw new Error("Dataset reader not in the split manifest");
   }
   if (["authorize-split", "run", "recover"].includes(mode)) {
+    if (env.EVAL_RECALL_TRIAL === "hop" && !/^[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*$/.test(env.EVAL_HOP_GATE || "")) {
+      throw new Error("Dataset hop eligibility receipts missing");
+    }
     const pins = JSON.parse(env.EVAL_PINNED_SEEDS || "{}");
     if (!pins || Object.keys(pins).length !== datasets.length || !datasets.every(({ id }) => {
       const pin = pins[id];
@@ -503,6 +550,28 @@ export async function requireCurrentSplitSource(env) {
     });
     return response.ok ? response.json() : null;
   };
+  if (env.EVAL_RECALL_TRIAL === "hop") {
+    const actors = new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR]);
+    for (const actor of actors) {
+      if (!actor || actor !== actor.trim() ||
+          (await get(`collaborators/${encodeURIComponent(actor)}/permission`))?.permission !== "admin") {
+        throw new Error("Runner hop dispatch administrator permission lost or unavailable");
+      }
+    }
+  }
+  if (env.EVAL_RECALL_TRIAL === "hop") {
+    const latest = await get(`commits/${env.EVAL_SOURCE_REVISION}/status?per_page=100`);
+    const expected = env.EVAL_HOP_GATE?.split(":") ?? [];
+    const contexts = ["PR test image policy", "Production image E2E", "Repository CI"];
+    if (latest?.sha !== env.EVAL_SOURCE_REVISION || !Array.isArray(latest.statuses) || expected.length !== 3 ||
+        !contexts.every((name,i) => {
+          const matches = latest.statuses.filter(row => row.context === name);
+          // Combined-status entries need not include creator. Immutable status IDs were individually
+          // verified against the publisher, bot, full E2E and CI at initial admission.
+          return matches.length === 1 && /^[1-9][0-9]*$/.test(expected[i]) && matches[0].state === "success" &&
+            String(matches[0].id) === expected[i];
+        })) throw new Error("Runner hop validation receipts changed or are unavailable");
+  }
   for (const [ref, revision] of [[env.GITHUB_REF, env.EVAL_SOURCE_REVISION], ["refs/heads/main", env.EVAL_BASE_REVISION]]) {
     const name = ref.slice("refs/".length).split("/").map(encodeURIComponent).join("/");
     const current = await get(`git/ref/${name}`);
@@ -528,7 +597,7 @@ export async function main(mode, env = process.env, signal) {
   const registryPath = live ? "tests/eval/datasets.json" : "tests/eval/fixtures/datasets.json";
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   const trial = env.EVAL_RECALL_TRIAL ? requireSplitRequest(env, read(registryPath), mode) : null;
-  if (!trial && (env.EVAL_READER_POLICY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256)) {
+  if (!trial && (env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256)) {
     throw new Error("Unexpected split identity on a shared evaluation");
   }
   if (mode === "authorize-split") {
@@ -599,7 +668,8 @@ export async function main(mode, env = process.env, signal) {
     const paths = location(env, true);
     if (!fs.existsSync(path.join(paths.directory, "score-checkpoint", "verified-seed.json")) ||
         fs.existsSync(path.join(paths.directory, "public", "scores.json"))) return;
-    await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
+    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
+    else await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
     return;
   }
   if (mode === "aggregate") {
@@ -653,7 +723,7 @@ export async function main(mode, env = process.env, signal) {
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
     const summarize = trial ? aggregateSplit : aggregate;
     const report = summarize({ ...registry, datasets }, reports, {
-      repository: env.EVAL_SOURCE_REPOSITORY, base: env.EVAL_BASE_REVISION, seedVersion: env.EVAL_SEED_VERSION, manifestHash: env.EVAL_MANIFEST_SHA256,
+      trial: trial?.recall_trial, repository: env.EVAL_SOURCE_REPOSITORY, base: env.EVAL_BASE_REVISION, seedVersion: env.EVAL_SEED_VERSION, manifestHash: env.EVAL_MANIFEST_SHA256,
       runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
@@ -666,8 +736,9 @@ export async function main(mode, env = process.env, signal) {
     }
     report.full_public_campaign = !trial && live && datasets.length === registry.datasets.length;
     if (trial) {
-      report.split_complete = report.complete;
-      for (const row of report.datasets) {
+      if (trial.recall_trial === "hop") report.hop_complete = report.complete;
+      else report.split_complete = report.complete;
+      for (const row of trial.recall_trial === "split" ? report.datasets : []) {
         const cell = row.cells.find(c => c.reader_policy === "single" && c.complete);
         if (!cell) continue;
         const source = reports.find(r => r.identity === cell.identity);
@@ -685,8 +756,8 @@ export async function main(mode, env = process.env, signal) {
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {
       process.exitCode = 1;
-    } else if (report.full_public_campaign || report.split_complete) {
-      const splitReceipt = trial ? { recall_trial: "split", split_version: 1, split_complete: true, full_public_campaign: false,
+    } else if (report.full_public_campaign || report.split_complete || report.hop_complete) {
+      const splitReceipt = trial ? { recall_trial: trial.recall_trial, ...(trial.recall_trial === "hop" ? { hop_version: 1, hop_complete: true } : { split_version: 1, split_complete: true }), full_public_campaign: false,
         run_attempt: report.run_attempt, pr_number: report.pr_number, base_revision: report.base_revision,
         seed_version: report.seed_version, answer_workers: workers,
         cells: report.datasets.flatMap(row => row.cells.map(cell => ({ run_id: cell.identity.run_id, completed: cell.completed,
@@ -715,7 +786,8 @@ async function finishPass(mode, env) {
   const output = path.join(paths.directory, "public");
   if (mode === "recover") {
     if (fs.existsSync(path.join(paths.directory, "score-checkpoint/verified-seed.json")) && !fs.existsSync(path.join(output, "scores.json"))) {
-      await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
+      if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
+    else await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
     }
     return;
   }
@@ -786,7 +858,9 @@ export async function prepareFixtureSeed(env, signal) {
 
 export async function runBinary(operation, { paths, state }, env = process.env, signal) {
   signal?.throwIfAborted();
-  const child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], { stdio: "inherit", env: privateEnvironment(state, env) });
+  const sink = runnerOptions(paths, privateEnvironment(state, env));
+  let child;
+  try { child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], sink.options); } finally { sink.close(); }
   let shutdown;
   const stop = (childSignal, cause) => {
     if (shutdown) return;
@@ -818,7 +892,7 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
       const result = path.join(paths.directory, "public", "scores.json");
       if (operation === "run" && fs.existsSync(result)) {
         const { identity, capture_failure } = read(result);
-        if (identity?.run_id === paths.runID && capture_failure) {
+        if (env.EVAL_RECALL_TRIAL !== "hop" && identity?.run_id === paths.runID && capture_failure) {
           process.stderr.write(`${JSON.stringify({ level: "ERROR", event: "eval_capture_failed", run_id: paths.runID,
             dataset: paths.dataset, capture_failure })}\n`);
         }
@@ -846,7 +920,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const mode = process.argv[2];
   const run = mode === "run" ? withScoringSignals((signal) => main(mode, process.env, signal)) : main(mode);
   run.catch((error) => {
-    const message = /^(Missing required Actions setting:|Invalid Actions setting:|Public (?:source|seed)|Runner |Immutable |Dataset |Source validation|Production instance)/.test(error.message) ? error.message : "Evaluation workflow operation failed; inspect protected run logs.";
+    const message = process.env.EVAL_RECALL_TRIAL === "hop" ? "Hop evaluation operation failed; inspect the verified numeric receipts." : /^(Missing required Actions setting:|Invalid Actions setting:|Public (?:source|seed)|Runner |Immutable |Dataset |Source validation|Production instance)/.test(error.message) ? error.message : "Evaluation workflow operation failed; inspect protected run logs.";
     process.stderr.write(`${message}\n`); process.exitCode = 1;
   });
 }

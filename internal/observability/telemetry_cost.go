@@ -13,6 +13,7 @@ const (
 
 	AIOperationRecallEmbedding         = "recall_embedding"
 	AIOperationRecallReranking         = "recall_reranking"
+	AIOperationRecallAssessment        = "recall_evidence_assessment"
 	AIOperationSearchDocumentEmbedding = "search_document_embedding"
 
 	AIOperationLegacyOrganization  = "ontology_organization"

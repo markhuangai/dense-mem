@@ -6,10 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
@@ -22,7 +22,7 @@ const (
 )
 
 type oauthJWKSCache struct {
-	mu                     sync.Mutex
+	slot                   *semaphore.Weighted
 	set                    jose.JSONWebKeySet
 	sourceFingerprint      string
 	expiresAt              time.Time
@@ -58,7 +58,7 @@ func (validator *OAuthProtectedResourceValidator) cacheForProfile(name string) *
 	defer validator.cachesMu.Unlock()
 	cache := validator.caches[name]
 	if cache == nil {
-		cache = &oauthJWKSCache{}
+		cache = &oauthJWKSCache{slot: semaphore.NewWeighted(1)}
 		validator.caches[name] = cache
 	}
 	return cache
@@ -76,9 +76,29 @@ func (validator *OAuthProtectedResourceValidator) retainCompatibleJWKS(previous 
 	}
 }
 
+type oauthJWKSWaitKey struct{}
+
+// WithCancellableOAuthJWKSWait lets a live read recheck abandon its own wait
+// without canceling the shared key refresh or changing ordinary admission.
+func WithCancellableOAuthJWKSWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oauthJWKSWaitKey{}, true)
+}
+
 func (validator *OAuthProtectedResourceValidator) loadOAuthJWKS(ctx context.Context, profile domain.OAuthProtectedResourceProfile, cache *oauthJWKSCache, force bool) (jose.JSONWebKeySet, bool, error) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	shared := context.WithoutCancel(ctx)
+	wait := shared
+	if cancellable, _ := ctx.Value(oauthJWKSWaitKey{}).(bool); cancellable {
+		wait = ctx
+	}
+	if err := cache.slot.Acquire(wait, 1); err != nil {
+		return jose.JSONWebKeySet{}, false, err
+	}
+	callerOwnsSlot := true
+	defer func() {
+		if callerOwnsSlot {
+			cache.slot.Release(1)
+		}
+	}()
 
 	now := validator.now().UTC()
 	fingerprint := oauthJWKSSourceFingerprint(profile)
@@ -99,28 +119,52 @@ func (validator *OAuthProtectedResourceValidator) loadOAuthJWKS(ctx context.Cont
 	cache.lastAttemptAt = now
 	cache.lastAttemptFingerprint = fingerprint
 	cache.lastAttemptForced = force
-	cache.lastAttemptError = nil
-	providerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oauthProviderTimeout)
-	defer cancel()
-
-	uri := profile.ProtectedResource.JWKSURI
+	providerCtx, cancel := context.WithTimeout(shared, oauthProviderTimeout)
+	var set jose.JSONWebKeySet
 	var err error
-	if profile.ProtectedResource.JWKSSource == "discovery" {
-		uri, err = validator.discoverOAuthJWKSURI(providerCtx, profile)
-		if err != nil {
-			cache.lastAttemptError = err
-			return jose.JSONWebKeySet{}, sourceMatches, err
+	refresh := func() {
+		defer cancel()
+		uri := profile.ProtectedResource.JWKSURI
+		if profile.ProtectedResource.JWKSSource == "discovery" {
+			uri, err = validator.discoverOAuthJWKSURI(providerCtx, profile)
+		}
+		if err == nil {
+			set, err = validator.fetchOAuthJWKS(providerCtx, uri)
+		}
+		cache.lastAttemptError = err
+		if err == nil {
+			cache.set = set
+			cache.sourceFingerprint = fingerprint
+			cache.expiresAt = now.Add(oauthJWKSCacheTTL)
 		}
 	}
-	set, err := validator.fetchOAuthJWKS(providerCtx, uri)
+	if wait.Done() == nil {
+		refresh()
+	} else {
+		// The refresh owns the only slot until publication. Queued callers
+		// can leave without spawning workers or reading pre-rotation keys.
+		done := make(chan struct{})
+		callerOwnsSlot = false
+		go func() {
+			defer cache.slot.Release(1)
+			defer close(done)
+			refresh()
+		}()
+		select {
+		case <-done:
+		case <-wait.Done():
+			// Do not recast a completed provider failure as a caller timeout.
+			select {
+			case <-done:
+			default:
+				return jose.JSONWebKeySet{}, false, wait.Err()
+			}
+		}
+	}
 	if err != nil {
-		cache.lastAttemptError = err
 		return jose.JSONWebKeySet{}, sourceMatches, err
 	}
-	cache.set = set
-	cache.sourceFingerprint = fingerprint
-	cache.expiresAt = now.Add(oauthJWKSCacheTTL)
-	return cache.set, false, nil
+	return set, false, nil
 }
 
 func oauthJWKSSourceFingerprint(profile domain.OAuthProtectedResourceProfile) string {

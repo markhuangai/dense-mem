@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"sort"
 	"strings"
 	"unicode"
 )
 
 type CaseScore struct {
+	Hop                 *HopMeasurement   `json:"hop,omitempty"`
+	TrialOutcome        *TrialOutcome     `json:"trial_outcome,omitempty"`
 	WeightReplay        *WeightReplay     `json:"weight_replay,omitempty"`
 	FirstReaderVersion  string            `json:"first_reader_version,omitempty"`
 	FirstReaderDigest   string            `json:"first_reader_sha256,omitempty"`
@@ -427,9 +430,12 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		phase = "answers"
 	}
 	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
-	if manifest.RecallTrial == "split" {
+	if manifest.RecallTrial != "" {
 		report.Identity.Version = 2
-		report.Identity.Strategy = "ordinary"
+		if manifest.RecallTrial == "hop" {
+			report.Identity.Version = 3
+		}
+		report.Identity.Strategy, _ = recallcontract.TrialStrategy(manifest.RecallTrial, manifest.ReaderPolicy)
 		report.Identity.TrialIdentity = manifest.TrialIdentity
 		report.ExpectedAnswers = questionCount
 	}
@@ -449,10 +455,11 @@ func FinalizeReport(report *Report) error {
 		return finalizeSearches(report)
 	}
 	policies := []string{"single", "multi_turn"}
-	split := report.Identity.RecallTrial == "split"
+	split := report.Identity.RecallTrial != ""
 	if split {
 		identity := report.Identity
-		if identity.Version != 2 || identity.Strategy != "ordinary" || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
+		strategy, valid := recallcontract.TrialStrategy(identity.RecallTrial, identity.ReaderPolicy)
+		if !valid || identity.RecallTrial == "split" && identity.Version != 2 || identity.RecallTrial == "hop" && identity.Version != 3 || identity.Strategy != strategy || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
 			return errors.New("invalid split score identity")
 		}
 		policies = []string{identity.ReaderPolicy}
@@ -479,8 +486,15 @@ func FinalizeReport(report *Report) error {
 			if err := validateTrialScore(score, nil); err != nil {
 				return err
 			}
+			if report.Identity.RecallTrial == "hop" {
+				if err := validateHopScore(score, report.Identity.Strategy); err != nil {
+					return err
+				}
+			} else if score.Hop != nil || score.TrialOutcome != nil {
+				return errors.New("hop measurements in split report")
+			}
 			measured = measured && score.Membership != nil && score.Timing != nil
-		} else if score.WeightReplay != nil || score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
+		} else if score.Hop != nil || score.TrialOutcome != nil || score.WeightReplay != nil || score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
 			return errors.New("trial measurement in shared score")
 		}
 		if score.Condition != scoringCondition || (score.Policy != "single" && score.Policy != "multi_turn") {
@@ -574,11 +588,24 @@ func FinalizeReport(report *Report) error {
 		} else if len(report.Scores) > 0 {
 			report.SuccessfulTimings = successfulTimings(report.Scores)
 		}
+		if report.Identity.RecallTrial == "hop" && report.SuccessfulTimings == nil {
+			for _, s := range report.Scores {
+				if s.Timing != nil {
+					report.SuccessfulTimings = successfulTimings(report.Scores)
+					break
+				}
+			}
+		}
 	}
-	if report.Identity.PR != "" {
-		for _, axis := range report.Matrix {
-			if axis.Degraded > 0 {
+	if report.Identity.RecallTrial == "hop" && report.CaptureFailure != nil {
+		report.Complete = false
+	}
+	if report.Identity.PR != "" || report.Identity.RecallTrial == "hop" {
+		for _, score := range report.Scores {
+			if score.hasDegradedInitialHopSearch() ||
+				score.Degraded && (report.Identity.Strategy != "generation_hop" || !score.hasAttestedOptionalHopDegradation()) {
 				report.Complete = false
+				break
 			}
 		}
 	}

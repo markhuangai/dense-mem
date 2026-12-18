@@ -199,6 +199,13 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 				ctx = context.WithValue(ctx, principalContextKey{}, principal)
 				ctx = requestctx.WithActor(ctx, actorContext)
 				ctx = requestctx.WithAuthenticationVerified(ctx)
+				ctx = withRecallReadRefresh(ctx, "oauth", func(live context.Context) (*domain.AuthenticatedActor, error) {
+					actor, err := opts.OAuthBearerAuthenticator.AuthenticateOAuthBearer(accessservice.WithCancellableOAuthJWKSWait(live), rawKey)
+					if err != nil {
+						return nil, recallRefreshError(live, err, oauthAuthError(err))
+					}
+					return actor, nil
+				})
 				req := c.Request().Clone(ctx)
 				req.Header.Del("Authorization")
 				c.SetRequest(req)
@@ -266,7 +273,8 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 			}
 
 			// Verify the raw key against the stored Argon2id hash
-			verified, verifyErr := verifier.Verify(ctx, rawKey, key.KeyHash)
+			verifiedHash := key.KeyHash
+			verified, verifyErr := verifier.Verify(ctx, rawKey, verifiedHash)
 			if verifyErr != nil {
 				return httperr.New(httperr.SERVICE_UNAVAILABLE, "authentication service unavailable")
 			}
@@ -310,6 +318,7 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 			}
 			ctx = requestctx.WithActor(ctx, actorContext)
 			ctx = requestctx.WithAuthenticationVerified(ctx)
+			ctx = withRecallReadRefresh(ctx, "api_key", credentialReadRefresh(repo, opts.SSOEntitlementValidator, prefix, verifiedHash))
 			ctx = context.WithValue(ctx, principalContextKey{}, principal)
 
 			// Remove the Authorization header to prevent downstream access to raw key
@@ -383,6 +392,16 @@ func authenticateBuiltinOAuthBearer(c *echo.Context, next echo.HandlerFunc, auth
 	ctx = context.WithValue(ctx, principalContextKey{}, principal)
 	ctx = requestctx.WithActor(ctx, actorContext)
 	ctx = requestctx.WithAuthenticationVerified(ctx)
+	ctx = withRecallReadRefresh(ctx, "oauth", func(live context.Context) (*domain.AuthenticatedActor, error) {
+		fresh, id, err := authenticator.AuthenticateBuiltinOAuthBearer(live, rawKey, target)
+		if err != nil {
+			return nil, recallRefreshError(live, err, oauthAuthError(err))
+		}
+		if grantID == uuid.Nil || id != grantID {
+			return nil, requestctx.ErrRecallReadDenied
+		}
+		return fresh, nil
+	})
 	req := c.Request().Clone(ctx)
 	req.Header.Del("Authorization")
 	c.SetRequest(req)
@@ -462,11 +481,15 @@ func authenticateSSOSession(c *echo.Context, authenticator SSOSessionAuthenticat
 	}
 	ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), secrets...)
 	c.SetRequest(c.Request().WithContext(ctx))
-	actor, err := authenticator.AuthenticateSession(c.Request().Context(), cookie.Value, csrfToken, requireCSRF)
-	if err != nil {
-		return ssoAuthError(err)
+	session := cookie.Value
+	refresh := func(live context.Context) (*domain.AuthenticatedActor, error) {
+		actor, err := authenticator.AuthenticateSession(live, session, csrfToken, requireCSRF)
+		if err != nil {
+			return nil, recallRefreshError(live, err, ssoAuthError(err))
+		}
+		return actor, nil
 	}
-	return setSessionPrincipal(c, actor, "sso_session", cookie.Value, csrfToken)
+	return setSessionPrincipal(c, refresh, "sso_session", session, csrfToken)
 }
 
 func authenticateUserPortalSession(c *echo.Context, authenticator UserPortalSessionAuthenticator, entitlementValidator SSOEntitlementValidator, names ...string) error {
@@ -486,27 +509,28 @@ func authenticateUserPortalSession(c *echo.Context, authenticator UserPortalSess
 	}
 	ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), secrets...)
 	c.SetRequest(c.Request().WithContext(ctx))
-	actor, err := authenticator.AuthenticateSession(c.Request().Context(), cookie.Value, csrfToken, requireCSRF)
-	if err != nil {
-		return userPortalSessionAuthError(err)
-	}
-	if actor == nil || actor.Credential == nil {
-		return httperr.New(httperr.AUTH_INVALID, "invalid user portal session")
-	}
-	if entitlementValidator != nil {
-		validated, err := entitlementValidator.ValidateCredential(c.Request().Context(), actor.Credential)
+	session := cookie.Value
+	refresh := func(live context.Context) (*domain.AuthenticatedActor, error) {
+		actor, err := authenticator.AuthenticateSession(live, session, csrfToken, requireCSRF)
 		if err != nil {
-			return ssoAuthError(err)
+			return nil, recallRefreshError(live, err, userPortalSessionAuthError(err))
 		}
-		if validated == nil {
-			return httperr.New(httperr.FORBIDDEN, "sso access denied")
+		if actor == nil || actor.Credential == nil {
+			return nil, httperr.New(httperr.AUTH_INVALID, "invalid user portal session")
 		}
-		actor = domain.AuthenticatedActorFromCredential(validated)
+		if entitlementValidator == nil {
+			return actor, nil
+		}
+		return validateRecallCredential(live, entitlementValidator, actor.Credential)
 	}
-	return setSessionPrincipal(c, actor, "credential_session", cookie.Value, csrfToken)
+	return setSessionPrincipal(c, refresh, "credential_session", session, csrfToken)
 }
 
-func setSessionPrincipal(c *echo.Context, actor *domain.AuthenticatedActor, authMethod string, secrets ...string) error {
+func setSessionPrincipal(c *echo.Context, refresh refreshAuthenticatedActor, authMethod string, secrets ...string) error {
+	actor, err := refresh(c.Request().Context())
+	if err != nil {
+		return err
+	}
 	principal, actorContext, err := principalAndActorContext(actor, authMethod, "")
 	if err != nil {
 		return err
@@ -515,6 +539,7 @@ func setSessionPrincipal(c *echo.Context, actor *domain.AuthenticatedActor, auth
 	ctx = context.WithValue(ctx, principalContextKey{}, principal)
 	ctx = requestctx.WithActor(ctx, actorContext)
 	ctx = requestctx.WithAuthenticationVerified(ctx)
+	ctx = withRecallReadRefresh(ctx, authMethod, refresh)
 	c.SetRequest(c.Request().WithContext(ctx))
 	return nil
 }

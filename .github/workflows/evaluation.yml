@@ -21,6 +21,9 @@ on:
       recall_trial:
         type: string
         default: ''
+      hop_gate:
+        type: string
+        default: ''
       seed_version:
         type: string
         default: latest
@@ -214,6 +217,12 @@ jobs:
           (( candidate_bytes < base_bytes ))
 
   datasets:
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      pull-requests: read
+      statuses: read
     if: github.run_attempt == 1
     name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off {1}', matrix.dataset, matrix.reader_policy || '') }}
     needs: registry
@@ -228,6 +237,8 @@ jobs:
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
       EVAL_READER_POLICY: ${{ matrix.reader_policy }}
+      EVAL_HOP_GATE: ${{ inputs.hop_gate }}
+      EVAL_TRIAL_STRATEGY: ${{ inputs.recall_trial == 'hop' && matrix.strategy || '' }}
       EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
       EVAL_MANIFEST_SHA256: ${{ needs.registry.outputs.manifest_sha256 }}
       EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
@@ -278,7 +289,7 @@ jobs:
         if: inputs.mode == 'fixtures'
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
       - name: Authorize current split cell before releasing evaluation credentials
-        if: inputs.recall_trial == 'split'
+        if: inputs.recall_trial == 'split' || inputs.recall_trial == 'hop'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node tests/eval/scripts/workflow.mjs authorize-split
@@ -290,7 +301,7 @@ jobs:
           DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
           DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
-          GITHUB_TOKEN: ${{ inputs.recall_trial == 'split' && github.token || '' }}
+          GITHUB_TOKEN: ${{ (inputs.recall_trial == 'split' || inputs.recall_trial == 'hop') && github.token || '' }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs
         if: failure() && steps.authorization.outcome == 'success'
@@ -306,7 +317,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: evaluation-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}
-          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}/public/**/*.json
+          # The hop route never uploads console, recovery data or arbitrary JSON.
+          path: |
+            ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}/public/${{ inputs.recall_trial == 'hop' && 'scores.json' || '**/*.json' }}
+            ${{ inputs.recall_trial == 'hop' && format('{0}/dense-mem-eval-{1}-{2}-off-{3}/public/cleanup.json', runner.temp, github.run_id, matrix.dataset, matrix.reader_policy) || '' }}
           retention-days: 2
           if-no-files-found: warn
 
@@ -329,7 +343,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ inputs.recall_trial == 'split' && 'evaluation-*-off*' || 'evaluation-*-off' }}
+          pattern: ${{ (inputs.recall_trial == 'split' || inputs.recall_trial == 'hop') && 'evaluation-*-off*' || 'evaluation-*-off' }}
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate

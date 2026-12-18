@@ -108,9 +108,11 @@ const readers = ["single", "multi_turn"];
 const isHash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const fraction = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
-export function splitManifest(datasets) {
-  return { version: 1, recall_trial: "split", cells: datasets.flatMap(({ id }) =>
-    readers.map(reader_policy => ({ dataset: id, strategy: "ordinary", reader_policy }))) };
+export function splitManifest(datasets, trial = "split") {
+  if (!["split", "hop"].includes(trial)) throw new Error("Unknown independent Recall trial");
+  if (new Set(datasets.map(row => row.id)).size !== datasets.length) throw new Error("Duplicate trial dataset");
+  return { version: trial === "hop" ? 2 : 1, recall_trial: trial, cells: datasets.flatMap(({ id }) =>
+    readers.map(reader_policy => ({ dataset: id, strategy: trial === "hop" && reader_policy === "single" ? "generation_hop" : "ordinary", reader_policy }))) };
 }
 
 export function validSourceMembership(value) {
@@ -129,18 +131,28 @@ const serverStages = [...serverIntervals, "embedding_http", "assessment_http", "
 const readerStages = ["reader_http", "reader_queue", "reader_backoff"];
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
-function trialMetrics(observed, eligible, expected) {
+function trialMetrics(observed, eligible, expected, cellIdentity) {
   if (!observed.length) return {};
   const valid = observed.reduce((sum, row) => sum + row.valid_citations, 0);
   const citations = observed.reduce((sum, row) => sum + row.citations, 0);
-  const failed = observed.filter(row => !row.completed);
+  const hopping = cellIdentity?.recall_trial === "hop";
+  const measured = observed.filter(row => validSplitTiming(row, cellIdentity));
+  const failed = (hopping ? measured : observed).filter(row => !row.completed);
   const metrics = {
-    em_with_all_gold_quotes: eligible.filter(row => row.exact_match === 1 && row.cited_gold_source_coverage === 1).length / expected,
+    em_with_all_gold_quotes: eligible.filter(row => row.trial_outcome ? row.trial_outcome.exact_match_with_all_valid_quotes === true :
+      row.exact_match === 1 && row.cited_gold_source_coverage === 1).length / expected,
     valid_quote_rate: citations > 0 ? valid / citations : null,
     total_time_to_failure_ms: failed.length ? failed.reduce((sum, row) => sum + row.full_ms, 0) : null,
   };
-  if (!observed.every(row => validSplitTiming(row))) return metrics;
-  const timings = observed.map(row => row.timing);
+  if (!measured.length || (!hopping && measured.length !== observed.length)) return metrics;
+  if (hopping) {
+    metrics.timed_observations = measured.length;
+    if (cellIdentity.retrieval_strategy === "generation_hop") {
+      const proven = observed.filter(row => validHopScore(row, "generation_hop"));
+      metrics.assessment = assessmentTotals(proven);
+    }
+  }
+  const timings = measured.map(row => row.timing);
   const calls = timings.flatMap(timing => timing.calls);
   const totals = (rows, keys) => Object.fromEntries(keys.map(key => [key, rows.reduce((sum, row) => sum + row[key + "_us"], 0)]));
   metrics.server_provider_attempts = calls.reduce((sum, call) => sum + call.provider_attempts, 0);
@@ -150,7 +162,8 @@ function trialMetrics(observed, eligible, expected) {
   return metrics;
 }
 
-function sourceMetrics(dataset, report, pass = "", split = false) {
+function sourceMetrics(dataset, report, pass = "", trialCells = null) {
+  const split = trialCells !== null;
   const expected = dataset.questions.rows;
   const { workflow_run_id: run, scoring_policy: scorer } = report.identity;
   const scope = {
@@ -228,7 +241,7 @@ function sourceMetrics(dataset, report, pass = "", split = false) {
       result[axis] = counts;
       continue;
     }
-    const metrics = split ? { ...counts, ...trialMetrics(observed, eligible, expected) } : { ...counts };
+    const metrics = split ? { ...counts, ...trialMetrics(observed, eligible, expected, trialCells.get(axis)) } : { ...counts };
     for (const k of [1, 5, 10]) {
       const values = credited.map(row => row[`recall_at_${k}`]);
       const hits = values.filter(v => v > 0).length;
@@ -385,13 +398,18 @@ export function aggregateRetrieval(datasets, reports, { runID, source, image, re
   return { evaluation_phase: "retrieval", complete: passes.length > 0 && failures.length === 0, full_public_campaign: false, passes, failures };
 }
 
-// Mirror the bounds and elapsed-time reconciliation in evalharness.TrialTiming.Validate.
-function validSplitCallTiming(call, index, initialMS) {
+// Mirror the MCP SQL interval caps and evalharness.TrialTiming.Validate.
+const maxSQLStatements = 256;
+const maxHopSQLStatements = 4096;
+
+function validSplitCallTiming(call, index, initialMS, generationHop) {
+  const statementLimit = generationHop && index === 0 && call?.tool === "recall_memory" ?
+    maxHopSQLStatements : maxSQLStatements;
   if ((call?.tool !== "recall_memory" && (index === 0 || call?.tool !== "trace_memory")) ||
       typeof call.successful !== "boolean" || !count(call.client_us) || !count(call.server_us) ||
       call.server_us > 6 * 60 * 60 * 1_000_000 ||
       (index === 0 && Math.abs(call.client_us - initialMS * 1000) > 1) ||
-      !count(call.statements) || call.statements > 256 || (call.successful && call.statements === 0) ||
+      !count(call.statements) || call.statements > statementLimit || (call.successful && call.statements === 0) ||
       !count(call.provider_attempts) || call.provider_attempts > 64 ||
       !serverStages.every(key => count(call[key + "_us"]) && call[key + "_us"] <= call.server_us) ||
       serverIntervals.reduce((sum, key) => sum + call[key + "_us"], 0) !== call.server_us) return false;
@@ -402,9 +420,17 @@ function validSplitCallTiming(call, index, initialMS) {
     (call.provider_attempts > 0 || http === 0) && (call.statements > 0 || call.sql_only_us + call.overlap_us === 0);
 }
 
-function validSplitTiming(row) {
+function validSplitTiming(row, cellIdentity) {
   const t = row.timing;
+  // Only the already admitted matrix cell can widen this bound, never a row's hop fields.
+  const generationHop = cellIdentity?.version === 3 && cellIdentity.recall_trial === "hop" &&
+    cellIdentity.evaluation_phase === "answers" && cellIdentity.condition === "off" && !cellIdentity.retrieval_pass &&
+    cellIdentity.retrieval_strategy === "generation_hop" && cellIdentity.reader_policy === "single" &&
+    row.policy === "single" && row.memory_calls === 1;
   const elapsedUS = Math.trunc(row.elapsed_ms * 1000);
+  const hopping = cellIdentity?.recall_trial === "hop";
+  if (hopping && (!validHopOutcome(row) || !Number.isFinite(row.full_ms) || row.full_ms < 0 ||
+      (cellIdentity.retrieval_strategy === "generation_hop" && !generationHop))) return false;
   return t?.version === 1 && Number.isFinite(row.elapsed_ms) && row.elapsed_ms >= 0 && count(elapsedUS) &&
     Number.isFinite(row.initial_ms) && row.initial_ms >= 0 &&
     count(t.reader_attempts) && t.reader_attempts === row.provider_calls &&
@@ -413,7 +439,7 @@ function validSplitTiming(row) {
     readerStages.every(stage => count(t[stage + "_us"])) &&
     readerStages.reduce((sum, stage) => sum + t[stage + "_us"], 0) <= elapsedUS &&
     Array.isArray(t.calls) && t.calls.length === row.memory_calls && t.calls.length > 0 && t.calls.length <= 8 &&
-    t.calls.every((call, i) => validSplitCallTiming(call, i, row.initial_ms));
+    t.calls.every((call, i) => validSplitCallTiming(call, i, row.initial_ms, generationHop));
 }
 
 export function validWeightReplay(row) {
@@ -445,9 +471,143 @@ export function validWeightReplay(row) {
   return true;
 }
 
-function validSplitScore(row) {
-  if (!validWeightReplay(row) || !validSourceMembership(row.membership) || row.reader_input_version !== "memory-calls-v1" ||
-      !isHash(row.reader_input_sha256) || row.degraded || !validSplitTiming(row) ||
+const hopStops = new Set(["limit_one", "empty", "topic_only", "initial_degraded", "sufficient", "no_clue",
+  "no_progress", "repeat_query", "exclusion_limit", "query_limit", "exhausted", "deadline",
+  "assessment_unavailable", "stale_evidence", "search_degraded"]);
+const onlyKeys = (o, keys) => o && !Array.isArray(o) && typeof o === "object" && Object.keys(o).every(k => keys.includes(k));
+const sameWords = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+function bitCount(words) {
+  let total = 0;
+  for (let bits of words) while (bits) { bits &= bits - 1; total++; }
+  return total;
+}
+
+// Validate only the numeric/closed projection, never echoing provider text or IDs.
+function validHopOutcome(row) {
+  const o = row.trial_outcome;
+  if (!onlyKeys(o, ["version", "hit_at_1", "hit_at_5", "hit_at_10", "all_at_1", "exact_match_with_all_valid_quotes", "reader_timed_out", "failure"]) ||
+      o.version !== 1 || typeof o.reader_timed_out !== "boolean" || row.weight_replay !== undefined ||
+      ![1, 5, 10].every(k => o[`hit_at_${k}`] === (row[`recall_at_${k}`] > 0)) ||
+      o.all_at_1 !== (row.recall_at_1 === 1) || row.all_support_at_5 !== (row.recall_at_5 === 1) ||
+      o.exact_match_with_all_valid_quotes !== Boolean(row.completed && row.exact_match === 1 && row.cited_gold_source_coverage === 1) ||
+      (o.exact_match_with_all_valid_quotes && (row.exact_match !== 1 || row.cited_gold_source_coverage !== 1 || !row.valid_citations)) ||
+      (row.completed ? o.failure !== undefined : !["initial_recall", "reader_error"].includes(o.failure)) ||
+      (row.timing && o.reader_timed_out !== (row.timing.reader_timeouts > 0))) return false;
+  return true;
+}
+
+const optionalDegradationStops = new Set(["deadline", "assessment_unavailable", "search_degraded"]);
+const incompleteStops = new Map([["stale_parent", "stale_evidence"], ["deadline", "deadline"],
+  ["search_unavailable", "search_degraded"]]);
+
+function validAssessmentCount(value, rounds, attempted) {
+  return value === null || (onlyKeys(value, ["attempts", "retries", "timeouts"]) &&
+    count(value.attempts) && value.attempts >= attempted && value.attempts <= rounds * 3 &&
+    count(value.retries) && value.retries <= rounds * 2 && value.retries <= value.attempts &&
+    value.attempts - value.retries >= attempted && value.attempts - value.retries <= rounds &&
+    (value.attempts === 0 || value.attempts > value.retries) &&
+    (value.timeouts === null || (count(value.timeouts) && value.timeouts <= value.attempts)));
+}
+
+function assessmentTotals(rows) {
+  const values = rows.map(row => row.hop.assessment).filter(value => value !== null);
+  const timed = values.filter(value => value.timeouts !== null);
+  const sum = (items, key) => items.length ? items.reduce((n, item) => n + item[key], 0) : null;
+  return {observed: values.length, timeout_observed: timed.length,
+    attempts: sum(values, "attempts"), retries: sum(values, "retries"), timeouts: sum(timed, "timeouts")};
+}
+
+export function validHopScore(row, strategy) {
+  if (!validHopOutcome(row)) return false;
+  const h = row.hop;
+  if (Array.isArray(row.timing?.calls) &&
+      row.timing.calls.some(call => call?.rerank_http_us !== 0 || (strategy === "ordinary" && call.assessment_http_us !== 0))) return false;
+  if (strategy === "ordinary") return row.policy === "multi_turn" && h === undefined;
+  if (strategy !== "generation_hop" || row.policy !== "single" || row.memory_calls !== 1 || !validSourceMembership(row.membership) ||
+      !onlyKeys(h, ["version", "initial_search_us", "stop_reason", "rounds", "lookups", "attempted_lookups", "incomplete_lookup", "assessment", "optional_degradation", "stages",
+        "recovered_top10", "displaced_top10", "candidate_union_verified", "first_rank_changed"]) ||
+      h.version !== 1 || typeof h.first_rank_changed !== "boolean" || !hopStops.has(h.stop_reason) || typeof h.candidate_union_verified !== "boolean" ||
+      typeof row.degraded !== "boolean" || typeof h.optional_degradation !== "boolean" ||
+      h.optional_degradation !== row.degraded || h.optional_degradation !== optionalDegradationStops.has(h.stop_reason) ||
+      (h.optional_degradation && (h.assessment === null || row.trial_outcome.failure === "initial_recall" ||
+        row.timing?.calls?.length !== 1 || row.timing.calls[0].successful !== true)) ||
+      !count(h.initial_search_us) || !count(row.timing?.calls?.[0]?.server_us) || h.initial_search_us > row.timing.calls[0].server_us ||
+      !count(h.rounds) || h.rounds > 2 || !count(h.lookups) || !count(h.attempted_lookups) ||
+      h.lookups > h.attempted_lookups || h.attempted_lookups > h.rounds || h.attempted_lookups - h.lookups > 1 ||
+      (h.stop_reason === "exhausted" && (h.rounds !== 2 || h.attempted_lookups !== 2 || h.lookups !== 2)) ||
+      (h.stop_reason === "no_progress" && (!h.lookups || h.rounds !== h.lookups || h.attempted_lookups !== h.lookups)) ||
+      (h.lookups === h.attempted_lookups ? h.incomplete_lookup !== undefined :
+        !incompleteStops.has(h.incomplete_lookup) || incompleteStops.get(h.incomplete_lookup) !== h.stop_reason) ||
+      !validAssessmentCount(h.assessment, h.rounds, h.attempted_lookups) ||
+      !Array.isArray(h.stages) || h.stages.length !== h.lookups + 1) return false;
+  const m = row.membership;
+  if (!h.stages.every((stage, index) => {
+    if (!onlyKeys(stage, ["lookup", "recall", "text_coverage", "membership", "candidate_union_verified"]) || stage.lookup !== index ||
+        typeof stage.candidate_union_verified !== "boolean" ||
+        !fraction(stage.text_coverage) || !validSourceMembership(stage.membership) ||
+        (!stage.candidate_union_verified && !sameWords(stage.membership.candidate_union, stage.membership.returned_top10)) ||
+        stage.membership.ordinal_sha256 !== m.ordinal_sha256 || stage.membership.gold_count !== m.gold_count ||
+        !Array.isArray(stage.recall) || stage.recall.length !== 3) return false;
+    return stage.recall.every((r, i) => fraction(r) && (!i || r >= stage.recall[i-1]) &&
+      Math.round(r*m.gold_count)/m.gold_count === r && Math.round(r*m.gold_count) <= [1,5,10][i]) &&
+      bitCount(stage.membership.returned_top10)/m.gold_count === stage.recall[2];
+  })) return false;
+  const initial = h.stages[0].membership.returned_top10, final = m.returned_top10;
+  return sameWords(h.recovered_top10, final.map((v,i) => (v & ~initial[i]) >>> 0)) &&
+    sameWords(h.displaced_top10, initial.map((v,i) => (v & ~final[i]) >>> 0)) &&
+    (h.candidate_union_verified || sameWords(m.candidate_union, final));
+}
+
+export function summarizeHop(scores) {
+  if (!scores.length || !scores.every(row => row.completed && validHopScore(row, "generation_hop"))) return undefined;
+  const out = { version: 1, measured: scores.length, initial_partial: 0, partial_to_complete: 0,
+    initial_complete: 0, initially_complete_lost: 0, first_rank_changed: 0, top10_recovered: 0, top10_displaced: 0,
+    verified_candidate_union: 0, rounds: [0,0,0], lookups: [0,0,0], attempted_lookups: [0,0,0],
+    incomplete_lookups: {}, assessment: assessmentTotals(scores), optional_degradations: 0, stops: {},
+    stages: Array.from({length:4}, () => ({observed:0, verified_candidate_unions:0, recall_sum:[0,0,0], text_sum:0})) };
+  for (const row of scores) {
+    const h = row.hop, initially = h.stages[0].recall[2], final = row.recall_at_10;
+    if (!fraction(final)) return undefined;
+    if (initially > 0 && initially < 1) { out.initial_partial++; if (final === 1) out.partial_to_complete++; }
+    if (initially === 1) { out.initial_complete++; if (final < 1) out.initially_complete_lost++; }
+    out.top10_recovered += bitCount(h.recovered_top10);
+    out.top10_displaced += bitCount(h.displaced_top10);
+    out.first_rank_changed += Number(h.first_rank_changed);
+    out.verified_candidate_union += Number(h.candidate_union_verified);
+    out.optional_degradations += Number(h.optional_degradation);
+    out.lookups[h.lookups]++; out.attempted_lookups[h.attempted_lookups]++; out.rounds[h.rounds]++;
+    if (h.incomplete_lookup) out.incomplete_lookups[h.incomplete_lookup] = (out.incomplete_lookups[h.incomplete_lookup] ?? 0) + 1;
+    out.stops[h.stop_reason] = (out.stops[h.stop_reason] ?? 0) + 1;
+    for (const stage of [...h.stages, {lookup:3, recall:[row.recall_at_1, row.recall_at_5, final],
+      text_coverage:row.initial_supporting_text_coverage, candidate_union_verified:h.candidate_union_verified}]) {
+      const bucket = out.stages[stage.lookup];
+      if (!fraction(stage.text_coverage) || !stage.recall.every(fraction)) return undefined;
+      bucket.observed++;
+      bucket.verified_candidate_unions += Number(stage.candidate_union_verified);
+      stage.recall.forEach((v,i) => {bucket.recall_sum[i] += v;});
+      bucket.text_sum += stage.text_coverage;
+    }
+  }
+  return out;
+}
+
+function onlyAttestedOptionalDegradation(row, cellIdentity) {
+  return cellIdentity?.recall_trial === "hop" && cellIdentity.retrieval_strategy === "generation_hop" &&
+    row.hop?.optional_degradation === true && validHopScore(row, "generation_hop");
+}
+
+function hasInitialProjectionDegradation(row, cellIdentity) {
+  return cellIdentity?.recall_trial === "hop" && cellIdentity.retrieval_strategy === "generation_hop" &&
+    row.hop?.stop_reason === "initial_degraded";
+}
+
+function validSplitScore(row, cellIdentity) {
+  const specific = cellIdentity.recall_trial === "hop" ? validHopScore(row, cellIdentity.retrieval_strategy) :
+    row.hop === undefined && row.trial_outcome === undefined && validWeightReplay(row);
+  if (!specific || !validSourceMembership(row.membership) || row.reader_input_version !== "memory-calls-v1" ||
+      !isHash(row.reader_input_sha256) || hasInitialProjectionDegradation(row, cellIdentity) ||
+      (row.degraded && !onlyAttestedOptionalDegradation(row, cellIdentity)) ||
+      !validSplitTiming(row, cellIdentity) ||
       !row.timing.calls[0].successful ||
       !count(row.citations) || !count(row.valid_citations) || row.valid_citations > row.citations ||
       ![row.f1, row.cited_gold_source_coverage, row.initial_supporting_text_coverage, row.final_supporting_text_coverage].every(fraction)) return false;
@@ -459,14 +619,33 @@ function validSplitScore(row) {
     row.all_support_retrieved === (hits === row.membership.gold_count);
 }
 
-function validSplitSummary(timing, scores) {
-  if (timing?.version !== "split-timing-v1" || !scores.every(validSplitTiming)) return false;
-  const recalled = scores.filter(row => row.timing.calls[0].successful && !row.degraded);
+function validSplitSummary(timing, scores, cellIdentity) {
+  const hopping = cellIdentity.recall_trial === "hop";
+  const timed = row => validSplitTiming(row, cellIdentity);
+  if (timing?.version !== (hopping ? "hop-timing-v1" : "split-timing-v1") || (!hopping && !scores.every(timed))) return false;
+  // An interrupted job can still attest a strict subset of measured durations. Never turn it into a complete cell.
+  if (hopping) scores = scores.filter(timed);
+  if (hopping && !scores.length) return false;
+  const recalled = scores.filter(row => row.timing.calls[0].successful &&
+    !hasInitialProjectionDegradation(row, cellIdentity) &&
+    (!row.degraded || onlyAttestedOptionalDegradation(row, cellIdentity)));
+  const generationHop = hopping && cellIdentity.retrieval_strategy === "generation_hop";
   const values = {
-    initial_search: recalled.map(row => row.timing.calls[0].server_us / 1000),
+    // A complete elapsed call can be attested even when its stopped-server rank
+    // capture wasn't preserved. Never guess the initial search time from that call.
+    initial_search: generationHop ?
+      recalled.filter(row => validHopScore(row, "generation_hop")).map(row => row.hop.initial_search_us / 1000) :
+      recalled.map(row => row.timing.calls[0].server_us / 1000),
     returned_recall: recalled.map(row => row.initial_ms),
     time_to_answer: scores.filter(row => row.completed).map(row => row.full_ms),
   };
+  if (hopping) {
+    const failed = scores.filter(row => !row.completed);
+    values.time_to_failure = failed.map(row => row.full_ms);
+    if ((timing.failed_answers ?? 0) !== failed.length ||
+        (timing.timed_out_answers ?? 0) !== failed.filter(row => row.trial_outcome?.reader_timed_out).length ||
+        (timing.reader_timeouts ?? 0) !== scores.reduce((n, row) => n + row.timing.reader_timeouts, 0)) return false;
+  }
   return Object.entries(values).every(([name, times]) => {
     const group = timing[name];
     if (times.length === 0) return group === undefined;
@@ -485,10 +664,10 @@ function validSplitAxisMetrics(axis, scores) {
       fraction(axis.mean?.[key]) && Math.abs(axis.mean[key] - scores.reduce((sum, row) => sum + row[key], 0) / axis.expected) < 1e-10);
 }
 
-function validSplitAxis(axis, scores) {
+function validSplitAxis(axis, scores, cellIdentity) {
   return axis.failed === 0 && axis.missing === 0 && axis.observed === axis.expected &&
     axis.completed === axis.expected && scores.length === axis.expected &&
-    scores.every(row => row.completed && validSplitScore(row)) && validSplitAxisMetrics(axis, scores);
+    scores.every(row => row.completed && validSplitScore(row, cellIdentity)) && validSplitAxisMetrics(axis, scores);
 }
 
 const splitSeedFailures = [
@@ -528,7 +707,9 @@ function splitCell(dataset, policy, reports, plan) {
   if (matches.length > 1) return invalid("duplicate reports");
   const report = matches[0], identity = report.identity;
   if (report.transfer_mismatch) return invalid("artifact directory or cleanup digest mismatch");
-  if (identity.version !== 2 || identity.recall_trial !== "split" || identity.run_id !== run ||
+  const trial = plan.trial ?? "split";
+  const strategy = trial === "hop" && policy === "single" ? "generation_hop" : "ordinary";
+  if (identity.version !== (trial === "hop" ? 3 : 2) || identity.recall_trial !== trial || identity.run_id !== run ||
       identity.run_attempt !== 1 || identity.workflow_run_id !== plan.runID ||
       identity.pr_number !== plan.pr || identity.source_revision !== plan.source ||
       identity.source_repository !== plan.repository || identity.base_revision !== plan.base ||
@@ -537,7 +718,7 @@ function splitCell(dataset, policy, reports, plan) {
       !pin?.image || identity.seed_image !== pin.image || !isHash(pin.mapping_sha256) || !isHash(pin.canonical_sha256) ||
       identity.mapping_sha256 !== pin.mapping_sha256 || identity.canonical_sha256 !== pin.canonical_sha256 ||
       identity.condition !== "off" || identity.evaluation_phase !== "answers" || identity.retrieval_pass ||
-      identity.retrieval_strategy !== "ordinary" || identity.answer_workers !== 6 ||
+      identity.retrieval_strategy !== strategy || identity.answer_workers !== 6 ||
       identity.model !== "dense-mem-testing" || identity.context_window_tokens !== 500000 ||
       identity.embedding_model !== "text-embedding-3-small" || identity.embedding_dimensions !== 1536 ||
       identity.scoring_policy !== "public-rag-em-f1-canonical-sources-v2" || !isHash(identity.prompt_sha256) ||
@@ -553,18 +734,19 @@ function splitCell(dataset, policy, reports, plan) {
       axis.completed !== report.completed_answers || axis.completed !== report.scores.filter(row => row.completed === true).length) {
     return invalid("invalid reader denominator or scores");
   }
-  const verifiedSummary = validSplitSummary(report.successful_timings, report.scores);
+  const verifiedSummary = validSplitSummary(report.successful_timings, report.scores, identity);
   const cell = { reader_policy: policy, identity, expected, completed: axis.completed,
     timings_ms: report.timings_ms, successful_timings: verifiedSummary ? report.successful_timings : undefined,
+    ...(trial === "hop" && verifiedSummary ? {timed_observations:report.scores.filter(row => validSplitTiming(row, identity)).length} : {}),
     server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
     scores_sha256: report.scores_sha256, cleanup_sha256: report.cleanup_sha256 };
   if (report.complete !== true || report.failure || report.capture_complete !== true || report.capture_failure ||
       report.model_verified_before_cutoff !== true || report.restored_rows !== corpus.rows ||
       report.owned_cleanup !== true || !isHash(report.scores_sha256) || !isHash(report.cleanup_sha256) ||
-      !verifiedSummary || !validSplitAxis(axis, report.scores)) {
+      !verifiedSummary || !validSplitAxis(axis, report.scores, identity)) {
     return invalid("incomplete scores, evidence, capture or cleanup", cell);
   }
-  return { ...cell, complete: true };
+  return { ...cell, ...(strategy === "generation_hop" ? { hop_summary: summarizeHop(report.scores) } : {}), complete: true };
 }
 
 export function aggregateSplit(registry, reports, plan) {
@@ -574,7 +756,8 @@ export function aggregateSplit(registry, reports, plan) {
     const admitted = cells.filter(cell => cell.identity).map(cell => reports.find(report => report.identity === cell.identity));
     const identity = admitted[0]?.identity;
     for (const report of admitted) prompts.add(report.identity.prompt_sha256);
-    const source_metrics = identity ? sourceMetrics(dataset, { identity, scores: admitted.flatMap(r => r.scores) }, "", true) : {};
+    const trialCells = new Map(admitted.map(report => [report.identity.reader_policy, report.identity]));
+    const source_metrics = identity ? sourceMetrics(dataset, { identity, scores: admitted.flatMap(r => r.scores) }, "", trialCells) : {};
     const complete = cells.every(cell => cell.complete) && !source_metrics.incompatible_source_ordinals && readers.every(reader =>
       source_metrics[reader]?.available === dataset.questions.rows && source_metrics[reader].failed === 0);
     const row = { dataset: dataset.id, expected: dataset.questions.rows * 2,
@@ -591,7 +774,8 @@ export function aggregateSplit(registry, reports, plan) {
       completed: row.completed, complete: row.complete }));
     return row;
   });
-  const expected = splitManifest(registry.datasets);
+  const trial = plan.trial ?? "split";
+  const expected = splitManifest(registry.datasets, trial);
   const publicIDs = ["hotpotqa", "musique", "2wikimultihopqa", "nq_rear", "popqa"];
   const complete = registry.datasets.length === publicIDs.length &&
     publicIDs.every(id => registry.datasets.some(dataset => dataset.id === id && dataset.questions.rows === 1000)) &&
@@ -600,7 +784,7 @@ export function aggregateSplit(registry, reports, plan) {
   return { workflow_run_id: plan.runID, run_attempt: 1, source_revision: plan.source, source_repository: plan.repository,
     base_revision: plan.base, pr_number: plan.pr, image: plan.image, answer_workers: plan.answerWorkers,
     registry_sha256: plan.registryHash, manifest_sha256: plan.manifestHash, seed_version: plan.seedVersion,
-    recall_trial: "split", split_version: 1, full_public_campaign: false, split_complete: complete, complete,
+    recall_trial: trial, ...(trial === "hop" ? { hop_version: 1, hop_complete: complete } : { split_version: 1, split_complete: complete }), full_public_campaign: false, complete,
     condition: "off", expected_answers: datasets.reduce((sum, row) => sum + row.expected, 0),
     completed_answers: datasets.some(row => row.completed !== null) ? datasets.reduce((sum, row) => sum + (row.completed ?? 0), 0) : null,
     datasets, failure: complete ? "" : "split manifest, settings or reader evidence incomplete" };

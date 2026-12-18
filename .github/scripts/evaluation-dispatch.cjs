@@ -92,13 +92,39 @@ async function validatedSplitJobs({ github, repository, statuses, receipt, publi
   return jobs;
 }
 
+// Retain the exact three trusted head statuses so queued cells cannot inherit a re-published image or a withdrawn gate.
+async function verifiedHopGate({ github, context, statuses, pull, published, jobs }) {
+  const names = ["PR test image policy", "Production image E2E", "Repository CI"];
+  const gates = names.map(name => statuses.filter(r => r.context === name).sort((a,b) => b.id-a.id)[0]);
+  if (gates.some(g => !Number.isSafeInteger(g?.id) || g.id < 1 || g.creator?.login !== "github-actions[bot]" || g.state !== "success"))
+    throw new Error("Hop requires current successful trusted publication, E2E and Repository CI");
+  const target = context.serverUrl + "/" + context.repo.owner + "/" + context.repo.repo + "/actions/runs/";
+  const ci = gates[2], id = ci.target_url?.startsWith(target) ? ci.target_url.slice(target.length) : "";
+  if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new Error("Hop Repository CI target is invalid");
+  const samePublisher = Number(id) === published.id;
+  let attempts = jobs;
+  if (!samePublisher) {
+    const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id:Number(id)});
+    if (run.id !== Number(id) || run.head_sha !== pull.head.sha || run.path !== ".github/workflows/ci-pr.yml" ||
+        !["pull_request", "pull_request_target"].includes(run.event) || run.status !== "completed" || run.conclusion !== "success" ||
+        !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error("Hop Repository CI run is not trusted for this head");
+    const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
+    attempts = await jobsAcrossAttempts(attempt => splitAttemptJobs(github, context.repo, run, attempt), run.run_attempt);
+  }
+  const aggregate = samePublisher ? "Validate approved PR / CI / Aggregate repository CI" : "CI / Aggregate repository CI";
+  const match = attempts.filter(job => job.name === aggregate);
+  if (match.length !== 1 || match[0].conclusion !== "success" || match[0].status !== "completed")
+    throw new Error("Hop Repository CI aggregate is missing or unsuccessful");
+  return gates.map(g=>g.id).join(":");
+}
+
 async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber, recallTrial = "" }) {
   if (context.eventName !== "workflow_dispatch" || !context.ref.startsWith("refs/heads/")) {
     throw new Error("Select a branch for manual dispatch");
   }
   const standalone = prNumber === undefined;
-  if (recallTrial && (recallTrial !== "split" || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
-    throw new Error("Only a manual live evaluation on your own PR branch accepts recall_trial=split");
+  if (recallTrial && (!["split", "hop"].includes(recallTrial) || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
+    throw new Error("Only a manual live evaluation on your own PR branch accepts an independent Recall trial");
   }
   if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
     throw new Error("invalid evaluation mode");
@@ -145,7 +171,7 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       published.display_title !== `PR test image: PR #${prNumber}`) {
     throw new Error("the trusted preview workflow receipt is invalid");
   }
-  const jobs = recallTrial === "split"
+  const jobs = recallTrial
     ? await validatedSplitJobs({ github, repository: context.repo, statuses, receipt: receipt.status, published })
     : await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
@@ -157,7 +183,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       (standalone && image.includes("@") && image !== preview.image)) {
     throw new Error("The preview differs from the requested digest or trusted base");
   }
-  return { pull, image: preview.image };
+  const hopGate = recallTrial === "hop" ? await verifiedHopGate({ github, context, statuses, pull, published, jobs }) : "";
+  return { pull, image: preview.image, ...(hopGate ? { hopGate } : {}) };
 }
 
 module.exports = { authorizeDispatch, imageReference, requireDispatchAdmins };

@@ -1,4 +1,6 @@
 version: 2
+recall:
+  multi_hop_enabled: false
 logging:
   level: info
 # Uncomment both credential fields in your private copy and fill them in.

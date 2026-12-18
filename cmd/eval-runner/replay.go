@@ -21,14 +21,18 @@ import (
 const maxReplayPacket = 16 << 20
 
 type replayInitial struct {
-	Correlation string `json:"correlation_id"`
-	Question    string `json:"question_id"`
-	Condition   string
-	Call        struct {
+	Correlation         string `json:"correlation_id"`
+	Question            string `json:"question_id"`
+	Condition           string
+	NeutralReaderDigest string `json:"-"`
+	ReaderDigest        string `json:"-"`
+	Call                struct {
 		Error, Tool string
 		Result      struct {
-			ID      string `json:"recall_id"`
-			Results []struct {
+			ID           string                `json:"recall_id"`
+			SearchStates rc.RecallSearchStates `json:"search_states"`
+			Degradations []hopMCPDegradation   `json:"degradations"`
+			Results      []struct {
 				ID          string `json:"evidence_id"`
 				Context     string
 				Equivalents []string `json:"equivalent_evidence_ids"`
@@ -51,6 +55,7 @@ type replayRequest struct {
 	Decisions                       map[string][]string
 	Summaries                       map[string]rankingSummary
 	Spaces                          map[string]replayPacket
+	Hop                             *hopRequest
 }
 type replayItem struct {
 	Source, ID, Digest string
@@ -79,13 +84,17 @@ type retrievalReplay struct {
 	requests             map[string]*replayRequest
 	correlations         map[string]string
 	captures             map[string]bool
+	hopOperations        map[string]string
 	failures, successful int
 }
 
 func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question) *retrievalReplay {
 	r := &retrievalReplay{manifest: m, questions: map[string]evalharness.Question{}, expected: map[string]bool{}, initial: map[string]replayInitial{}, requests: map[string]*replayRequest{}, correlations: map[string]string{}, captures: map[string]bool{}}
-	if m.RecallTrial == "split" {
+	if m.RecallTrial != "" {
 		r.initialCalls = map[string]bool{}
+	}
+	if m.RecallTrial == "hop" {
+		r.hopOperations = map[string]string{}
 	}
 	if len(questions) > 1000 {
 		return r
@@ -103,8 +112,24 @@ func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question
 
 func (r *retrievalReplay) Initial(data json.RawMessage) error {
 	var in replayInitial
-	if len(data) > maxReplayPacket || json.Unmarshal(data, &in) != nil || !r.expected[in.Question] || in.Condition != "off" || in.Call.Tool != "recall_memory" || in.Call.Error != "" || in.Call.Result.ID == "" || in.Call.Result.Results == nil || len(in.Call.Result.Results) > 10 {
+	hop := r.manifest.RecallTrial == "hop"
+	if len(data) > maxReplayPacket || json.Unmarshal(data, &in) != nil || !r.expected[in.Question] || in.Condition != "off" || in.Call.Tool != "recall_memory" ||
+		(!hop || in.Call.Error == "") && (in.Call.Error != "" || in.Call.Result.ID == "" || in.Call.Result.Results == nil || len(in.Call.Result.Results) > 10) {
 		return errors.New("invalid_initial_recall")
+	}
+	if hop {
+		var full struct{ Call evalharness.MemoryCall }
+		question := r.questions[in.Question].Query
+		if jsonstrict.RejectDuplicateFields(data) != nil || json.Unmarshal(data, &full) != nil ||
+			full.Call.Arguments["query"] != question || full.Call.Arguments["limit"] != float64(10) ||
+			full.Call.Arguments["topic_limit"] != float64(3) || len(full.Call.Arguments) != 3 {
+			return errors.New("invalid_hop_initial_call")
+		}
+		var err error
+		in.NeutralReaderDigest, in.ReaderDigest, err = evalharness.TrialReaderDigests(question, r.manifest.ReaderPolicy, full.Call)
+		if err != nil {
+			return errors.New("invalid_hop_first_reader_input")
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -112,11 +137,11 @@ func (r *retrievalReplay) Initial(data json.RawMessage) error {
 		return errors.New("duplicate_initial_question")
 	}
 	for _, other := range r.initial {
-		if other.Call.Result.ID == in.Call.Result.ID {
+		if in.Call.Result.ID != "" && other.Call.Result.ID == in.Call.Result.ID {
 			return errors.New("duplicate_initial_recall")
 		}
 	}
-	if r.initialCalls != nil {
+	if r.initialCalls != nil && (!hop || in.Call.Error == "" || in.Correlation != "") {
 		if in.Correlation == "" || r.initialCalls[in.Correlation] {
 			return errors.New("invalid_initial_correlation")
 		}
@@ -126,21 +151,26 @@ func (r *retrievalReplay) Initial(data json.RawMessage) error {
 	return nil
 }
 
+type replayLogIdentity struct {
+	Correlation     string   `json:"correlation_id"`
+	Team            string   `json:"team_id"`
+	Owner           string   `json:"profile_id"`
+	Credential      string   `json:"credential_id"`
+	Space           string   `json:"space_id"`
+	Capture         string   `json:"diagnostic_capture_id"`
+	Recall          string   `json:"recall_id"`
+	Selected        []string `json:"evidence_ids"`
+	Strict          *int
+	Generation      int64
+	Index           string `json:"index_id"`
+	IndexGeneration int    `json:"index_generation"`
+	Operation       string `json:"hop_operation"`
+	Round           *int   `json:"hop_round"`
+	Lookup          *int   `json:"hop_lookup"`
+}
+
 func (r *retrievalReplay) observe(event string, line, body []byte) error {
-	var h struct {
-		Correlation     string   `json:"correlation_id"`
-		Team            string   `json:"team_id"`
-		Owner           string   `json:"profile_id"`
-		Credential      string   `json:"credential_id"`
-		Space           string   `json:"space_id"`
-		Capture         string   `json:"diagnostic_capture_id"`
-		Recall          string   `json:"recall_id"`
-		Selected        []string `json:"evidence_ids"`
-		Strict          *int
-		Generation      int64
-		Index           string `json:"index_id"`
-		IndexGeneration int    `json:"index_generation"`
-	}
+	var h replayLogIdentity
 	if json.Unmarshal(line, &h) != nil || h.Correlation == "" || h.Team == "" || h.Owner == "" || h.Credential == "" {
 		return errors.New("missing_request_scope")
 	}
@@ -158,6 +188,20 @@ func (r *retrievalReplay) observe(event string, line, body []byte) error {
 	}
 	if req.Team != h.Team || req.Owner != h.Owner || req.Credential != h.Credential {
 		return errors.New("mixed_request_scope")
+	}
+	if r.manifest.RecallTrial == "hop" {
+		if jsonstrict.RejectDuplicateFields(line) != nil {
+			return errors.New("duplicate_hop_log_field")
+		}
+		if event == "recall_hop_assessment" || event == "recall_hop_assessment_attempt" {
+			return r.observeHopAttempt(req, event, line, body)
+		}
+		if event == "recall_hop_finished" || event != "recall_selected" && r.manifest.Strategy == "generation_hop" {
+			return r.observeHop(req, h, event, line, body)
+		}
+		if event != "recall_selected" && (strings.HasPrefix(event, "recall_hop_") || h.Operation != "") {
+			return errors.New("unexpected_hop_on_ordinary_cell")
+		}
 	}
 	switch event {
 	case "recall_decision_order":
@@ -350,7 +394,7 @@ func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, c
 	if r.seed == nil || scope != r.seed.Scope || !maps.Equal(canonical, r.seed.Canonical) {
 		return errors.New("unverified_replay_seed")
 	}
-	if m.RecallTrial == "split" {
+	if m.RecallTrial != "" {
 		return r.finishTrial(ctx, report, emit)
 	}
 	if report.RetrievalCounters == nil {

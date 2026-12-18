@@ -63,6 +63,9 @@ type TrialIdentity struct {
 
 type Manifest struct {
 	TrialIdentity
+	HopMappingHash       string             `json:"hop_mapping_sha256,omitempty"`
+	HopCanonicalHash     string             `json:"hop_canonical_sha256,omitempty"`
+	Strategy             string             `json:"retrieval_strategy,omitempty"`
 	Phase                string             `json:"evaluation_phase,omitempty"`
 	Pass                 string             `json:"retrieval_pass,omitempty"`
 	PR                   string             `json:"pr_number,omitempty"`

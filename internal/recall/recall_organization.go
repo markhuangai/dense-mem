@@ -152,13 +152,23 @@ func (s *recallService) relatedTopics(ctx context.Context, req RecallRequest, re
 	if s.topicMaintenanceConfig == nil {
 		err = ErrTopicUnavailable
 	} else {
-		config, configErr := s.topicMaintenanceConfig.TopicMaintenanceRuntimeConfig(ctx)
+		var enabled bool
+		var configErr error
+		if t, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok && t.run.settingsFrozen {
+			enabled = t.run.organization
+			if t.run.organizationDegraded {
+				configErr = ErrTopicUnavailable
+			}
+		} else {
+			config, e := s.topicMaintenanceConfig.TopicMaintenanceRuntimeConfig(ctx)
+			enabled, configErr = config.Enabled, e
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if configErr != nil {
 			err = configErr
-		} else if !config.Enabled {
+		} else if !enabled {
 			if req.TopicIDs != nil {
 				err = ErrTopicUnavailable
 			} else {
@@ -215,8 +225,12 @@ func (s *recallService) logTopics(ctx context.Context, level slog.Level, event s
 	}
 	if contextual, ok := s.logger.(observability.ContextLogProvider); ok {
 		contextual.LogContext(ctx, level, event, attrs...)
+	} else if level >= slog.LevelError {
+		s.logger.Error(event, nil, attrs...)
 	} else if level >= slog.LevelWarn {
 		s.logger.Warn(event, attrs...)
+	} else if level >= slog.LevelInfo {
+		s.logger.Info(event, attrs...)
 	} else {
 		s.logger.Debug(event, attrs...)
 	}

@@ -210,6 +210,9 @@ func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := modelprovider.NotifyAdmission(ctx); err != nil {
+		return nil, "", err
+	}
 	attemptStart := time.Now()
 	resp, err := p.httpClient.Do(req)
 	defer func() {

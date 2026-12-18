@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -169,6 +170,51 @@ func TestEvidenceOnlyUnitDecisionAdmissionAndRedirectNeverLeakCredentials(t *tes
 			require.ErrorIs(t, err, context.Canceled)
 			require.Equal(t, 1, sourceCalls)
 			require.NotContains(t, logs.String(), p.config.APIKey)
+		})
+	}
+}
+
+func TestRecallHopDecisionRerankDiagnosticsRequireDispatch(t *testing.T) {
+	const privateEvidence = "synthetic private rerank evidence sentinel"
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "rejected", err: errors.New(privateEvidence)},
+		{name: "admitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			var exchanges decisionExchangeRecorder
+			calls := 0
+			p := fixtureProvider(t, "openai", "http://fixture.invalid", &logs)
+			p.client.Transport = decisionRoundTripper(func(*http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(openAIAnswers)),
+				}, nil
+			})
+			req := fixtureRequest()
+			req.Workload = observability.AIOperationRecallReranking
+			req.Groups[0].Input = map[string]string{"text": privateEvidence}
+			ctx := modelprovider.WithAdmissionPayloadProtection(t.Context())
+			ctx = modelprovider.WithExchangeRecorder(ctx, &exchanges)
+			ctx = modelprovider.WithAdmissionCallback(ctx, func(context.Context) error { return tc.err })
+			_, err := p.Decide(ctx, req)
+			require.Len(t, exchanges, 1)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err)
+				require.Zero(t, calls)
+				require.Equal(t, "not_admitted", exchanges[0].CaptureReason)
+				require.True(t, len(exchanges[0].RequestBody) == 0 && len(exchanges[0].ResponseBody) == 0, "a rejected exchange recorded a body")
+				require.False(t, strings.Contains(logs.String(), privateEvidence) || strings.Contains(logs.String(), "decision.exchange.payload"), "a rejected exchange emitted protected content")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, calls)
+			require.True(t, bytes.Contains(exchanges[0].RequestBody, []byte(privateEvidence)), "an admitted exchange lost its diagnostic body")
 		})
 	}
 }

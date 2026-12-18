@@ -40,7 +40,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			return report, err
 		}
 		if client.Capture.Replay == nil || native.RuntimeLogs == nil || native.StopRuntime == nil {
-			return report, errors.New("split evaluation requires protected runtime capture and shutdown")
+			return report, errors.New("independent evaluation requires protected runtime capture and shutdown")
 		}
 	}
 	if manifest.Condition != scoringCondition {
@@ -133,11 +133,19 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.CaptureComplete = false
 			report.Failure = "log capture incomplete"
 		}
-		if manifest.RecallTrial == "split" && runErr == nil && report.CaptureComplete {
+		if manifest.RecallTrial != "" && runErr == nil && report.CaptureComplete {
 			if err := checkpoint.saveTrial(report.Scores, questions); err != nil {
 				runErr = err
 				report.CaptureComplete = false
-				report.Failure = "split measurement checkpoint incomplete"
+				report.Failure = "independent measurement checkpoint incomplete"
+			}
+		} else if manifest.RecallTrial == "hop" && checkpoint != nil {
+			if replay, ok := client.Capture.Replay.(interface{ PreserveTimings(context.Context, Report) }); ok {
+				replay.PreserveTimings(preserve, report)
+				if err := checkpoint.savePartialTiming(report.Scores, questions); err != nil {
+					runErr = errors.Join(runErr, err)
+					report.Failure = "partial timing checkpoint incomplete"
+				}
 			}
 		}
 		report.Timings["scoring_capture_flush"] = elapsedMS(flushStarted)
@@ -181,7 +189,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 					"check", failure.Check, "protection", failure.Protection, "source", failure.Source, "exchange_id", failure.ExchangeID))
 			}
 			logger.LogAttrs(context.WithoutCancel(ctx), level, "eval_dataset_outcome", fields...)
-			if manifest.RecallTrial == "split" && !report.Complete {
+			if manifest.RecallTrial != "" && !report.Complete {
 				logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "eval_cell_invalid", append(fields,
 					slog.String("expected_run_id", manifest.DatasetRunID()), slog.String("observed_run_id", report.Identity.RunID),
 					slog.String("action", "inspect protected initial, timing and capture receipts; do not compare an incomplete cell"))...)
@@ -203,7 +211,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		return report, err
 	}
 	report.Identity.CanonicalHash = initial.CanonicalHash
-	if manifest.RecallTrial == "split" {
+	if manifest.RecallTrial != "" {
 		report.Identity.MappingHash = seed.MappingHash
 		if !manifest.matchesTrialSeed(report.Identity) {
 			return report, errors.New("split evaluation seed differs from pinned image or mappings")
@@ -336,8 +344,11 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
 					observation.Hosts = append(observation.Hosts, host)
 					score, edge, err = scorer(host)
-					if err == nil && manifest.RecallTrial == "split" {
+					if err == nil && manifest.RecallTrial != "" {
 						score.TrialObservation = timingObservation(question.ID, host)
+						if manifest.RecallTrial == "hop" {
+							score.TrialOutcome = makeTrialOutcome(score, initial, host)
+						}
 					}
 				}
 				if err != nil {

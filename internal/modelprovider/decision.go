@@ -96,6 +96,8 @@ type DecisionUsage struct {
 }
 
 type DecisionReceipt struct {
+	// ExchangeID only joins protected in-process diagnostics; it is not a public receipt field.
+	ExchangeID           string           `json:"-"`
 	Provider             string           `json:"provider"`
 	RequestedModel       string           `json:"requested_model"`
 	Model                string           `json:"model"`

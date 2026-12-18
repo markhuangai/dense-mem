@@ -324,6 +324,7 @@ func RunActiveServer(
 		RememberModel:               sessionModels.remember,
 		RecallEvaluationProfile:     cfg.RecallEvaluationProfile,
 		RecallExpansionEnabled:      cfg.RecallExpansionEnabled,
+		RecallHop:                   recallHopConfig(cfg, assessorProvider, assessmentLimits, logger),
 		RecallDisableQueryEmbedding: cfg.RecallDisableQueryEmbedding,
 		GeneratorTransport:          assessorProvider,
 		EmbeddingProvider:           openaiProvider,

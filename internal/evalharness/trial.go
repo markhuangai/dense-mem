@@ -136,9 +136,14 @@ func validateTrialScore(score CaseScore, q *Question) error {
 		!digestPattern.MatchString(score.InitialDigest) || score.Completed && (score.ReaderVersion != readerVersion || !digestPattern.MatchString(score.ReaderDigest)) {
 		return errors.New("invalid first reader receipt")
 	}
-	if score.Membership == nil && score.Timing == nil {
-		// A preserved score can predate the stopped server's measurements.
-		return nil
+	if score.Membership == nil {
+		if score.Timing == nil {
+			// A preserved score can predate the stopped server's measurements.
+			return nil
+		}
+		if score.TrialOutcome != nil && score.Hop == nil && score.WeightReplay == nil {
+			return score.Timing.Validate(score)
+		}
 	}
 	if score.Membership == nil || score.Timing == nil {
 		return errors.New("incomplete score measurements")

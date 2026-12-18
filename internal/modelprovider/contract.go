@@ -16,7 +16,10 @@ type StructuredRequest struct {
 	Model      string
 	Messages   []Message
 	SchemaName string
-	Schema     map[string]any
+	// RequireCompleteChoice accepts only one successfully completed assistant
+	// choice, never a refusal, unfinished response, or tool invocation.
+	RequireCompleteChoice bool
+	Schema                map[string]any
 	// A nil temperature omits the field from the provider envelope.
 	Temperature *float64
 	// The generation coordinator enforces these limits outside the HTTP envelope.

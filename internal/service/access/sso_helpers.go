@@ -253,6 +253,9 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
+		if stopped := accesscontract.SSORenewalRecheckInterruption(req.Context(), err); stopped != nil {
+			return nil, stopped
+		}
 		return nil, &accesscontract.SSOLookupError{Reason: "groups_read_failed"}
 	}
 	if len(data) > 1<<20 {
@@ -328,8 +331,17 @@ func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provi
 		return "", ErrSSOGroupRefreshUnavailable
 	}
 	ctx = observability.WithAuthenticationSecrets(ctx, secret)
-	oidcProvider, err := oidc.NewProvider(ctx, provider.IssuerURL)
+	discoveryClient, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	observed, discoveryStopped := accesscontract.ObserveSSORenewalHTTP(ctx, discoveryClient)
+	discoveryCtx := ctx
+	if observed != discoveryClient {
+		discoveryCtx = context.WithValue(ctx, oauth2.HTTPClient, observed)
+	}
+	oidcProvider, err := oidc.NewProvider(discoveryCtx, provider.IssuerURL)
 	if err != nil {
+		if stopped := discoveryStopped(); stopped != nil {
+			return "", stopped
+		}
 		return "", &accesscontract.SSOLookupError{Reason: "service_authentication_failed"}
 	}
 	conf := clientcredentials.Config{
@@ -342,9 +354,13 @@ func (r *HTTPSSOGroupResolver) clientCredentialsToken(ctx context.Context, provi
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+	observed, tokenStopped := accesscontract.ObserveSSORenewalHTTP(ctx, httpClient)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, observed)
 	token, err := conf.Token(ctx)
 	if err != nil {
+		if stopped := tokenStopped(); stopped != nil {
+			return "", stopped
+		}
 		return "", &accesscontract.SSOLookupError{Reason: "service_authentication_failed"}
 	}
 	if token == nil || token.AccessToken == "" {

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
 const (
@@ -206,6 +208,9 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	}
 
 	diagnostics.FailurePhase = "request"
+	if request.SchemaName == observability.AIOperationRecallAssessment {
+		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_request", Attempt: observability.ExchangeScopeFromContext(ctx).Attempt, Total: modelprovider.StructuredResponseLimit})
+	}
 	httpStarted := time.Now()
 	httpResp, err := v.httpClient.Do(httpReq)
 	if err != nil {
@@ -241,7 +246,11 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	}
 	if len(rawResponse) > openAIVerifierMaxResponseBytes {
 		recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "response_too_large", started, nil)
-		return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: fmt.Sprintf("provider response exceeds %d byte transport limit", openAIVerifierMaxResponseBytes), FailureClass: ProviderFailureClassProtocol}
+		class := ProviderFailureClassProtocol
+		if request.SchemaName == observability.AIOperationRecallAssessment {
+			class = "response_too_large"
+		}
+		return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: fmt.Sprintf("provider response exceeds %d byte transport limit", openAIVerifierMaxResponseBytes), FailureClass: class}
 	}
 	recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "captured", started, nil)
 
@@ -287,18 +296,30 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	}
 	present := openAIVerifierUsageSupportsPricing(reported)
 	v.recordVerifierProviderUsage(ctx, model, reported)
-	if len(apiResp.Choices) == 0 {
-		if !present {
-			v.recordVerifierMissingUsage(ctx, model)
+	content := ""
+	if request.RequireCompleteChoice {
+		content, err = CompletedOpenAIChoice(httpResp.StatusCode, rawResponse)
+		if err != nil {
+			if !present {
+				v.recordVerifierMissingUsage(ctx, model)
+			}
+			latencyOutcome = "provider_error"
+			return result, err
 		}
-		latencyOutcome = "provider_error"
-		return result, &ProviderError{
-			Provider:     openAIVerifierProvider,
-			Message:      "provider response contained no choices",
-			FailureClass: ProviderFailureClassProtocol,
+	} else {
+		if len(apiResp.Choices) == 0 {
+			if !present {
+				v.recordVerifierMissingUsage(ctx, model)
+			}
+			latencyOutcome = "provider_error"
+			return result, &ProviderError{
+				Provider:     openAIVerifierProvider,
+				Message:      "provider response contained no choices",
+				FailureClass: ProviderFailureClassProtocol,
+			}
 		}
+		content = apiResp.Choices[0].Message.Content
 	}
-	content := apiResp.Choices[0].Message.Content
 	if strings.TrimSpace(content) == "" {
 		if !present {
 			v.recordVerifierMissingUsage(ctx, model)
@@ -316,6 +337,53 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	latencyOutcome = "ok"
 	result.Content = content
 	return result, nil
+}
+
+// CompletedOpenAIChoice validates the OpenAI-compatible nonstreaming envelope
+// used by opt-in hop assessment. Replay uses the same terminal check; the
+// capability must still validate the returned content against its own schema.
+func CompletedOpenAIChoice(statusCode int, body []byte) (string, error) {
+	fail := func(class, message string) (string, error) {
+		return "", &ProviderError{Provider: openAIVerifierProvider, Message: message, FailureClass: class, StatusCode: statusCode}
+	}
+	if statusCode != http.StatusOK {
+		return fail(ProviderFailureClassProtocol, "assessment response did not have HTTP status 200")
+	}
+	if len(body) > openAIVerifierMaxResponseBytes {
+		return fail("response_too_large", "assessment response exceeds transport limit")
+	}
+	var envelope struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Role         string            `json:"role"`
+				Content      string            `json:"content"`
+				Refusal      string            `json:"refusal"`
+				ToolCalls    []json.RawMessage `json:"tool_calls"`
+				FunctionCall json.RawMessage   `json:"function_call"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error json.RawMessage `json:"error"`
+	}
+	if jsonstrict.RejectDuplicateFields(body) != nil || json.Unmarshal(body, &envelope) != nil || nonNullWireField(envelope.Error) || len(envelope.Choices) != 1 {
+		return fail(ProviderFailureClassProtocol, "assessment response must contain exactly one unambiguous choice")
+	}
+	c := envelope.Choices[0]
+	switch {
+	case c.Message.Refusal != "" || c.FinishReason == "content_filter":
+		return fail("refusal", "provider declined the structured task")
+	case c.FinishReason == "length":
+		return fail("output_budget", "provider exhausted its output budget before completing the structured task")
+	case c.FinishReason != "stop" || c.Message.Role != "assistant" || len(c.Message.ToolCalls) != 0 ||
+		nonNullWireField(c.Message.FunctionCall) || strings.TrimSpace(c.Message.Content) == "":
+		return fail(ProviderFailureClassProtocol, "assessment response did not contain one completed assistant answer")
+	default:
+		return c.Message.Content, nil
+	}
+}
+
+func nonNullWireField(field json.RawMessage) bool {
+	return len(field) != 0 && !bytes.Equal(bytes.TrimSpace(field), []byte("null"))
 }
 
 func recordOpenAIExchange(ctx context.Context, component, model string, requestBody, responseBody []byte, responseContentType string, statusCode int, outcome string, started time.Time, transportErr error) {

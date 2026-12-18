@@ -1,3 +1,4 @@
+import { verifyHopProductionRoute } from "./hop.mjs";
 import { structuredLogRecords, reconstructDiagnosticBody } from "../topic_assessment_diagnostics.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -104,6 +105,7 @@ try {
   await verifyChild("typesafe", "TypeSafe", "65000");
   await verifyChild("gemini", "Gemini", "262145");
   await verifyChild("microsoft", "Microsoft", "32769");
+  await verifyHopChildren();
   const exchanges = (await fixture()).exchanges;
   assert(exchanges.some((item) => item.vendor === "openai"));
   assert(exchanges.some((item) => item.vendor === "typesafe"));
@@ -237,7 +239,7 @@ async function verifyChildOperations(childID, childName, vendor, label, overLimi
   await verifyTopicRouting(childUser, childControl, vendor);
 }
 
-function createDecisionInstance(childName, vendor) {
+function createDecisionInstance(childName, vendor, hop = false) {
   const sourceID = docker(["compose", "-p", project, "-f", compose, "ps", "-q", "server"]).trim();
   assert(/^[a-f0-9]{64}$/.test(sourceID), "source production server identity is required");
   const source = JSON.parse(docker(["inspect", sourceID]))[0];
@@ -255,9 +257,18 @@ function createDecisionInstance(childName, vendor) {
     environment.set("AI_DECISION_API_URL", `${fixtureURL}/v1beta`);
     environment.set("AI_DECISION_API_KEY", "fixture-google-decision");
     environment.delete("AI_DECISION_MAX_QUESTION_INPUT_TOKENS");
-  } else {
+  } else if (vendor === "typesafe") {
     environment.set("AI_DECISION_MODEL", "jev-1.16.0");
     environment.set("AI_DECISION_MAX_QUESTION_INPUT_TOKENS", String(typeSafeQuestionBudget));
+  }
+  if (hop) {
+    assert(["openai","disabled"].includes(vendor));
+    for (const [key,value] of Object.entries({RECALL_MULTI_HOP_ENABLED:"true",RECALL_EXPANSION_ENABLED:"false",
+      AI_VERIFIER_API_URL:fixtureURL+"/v1", AI_VERIFIER_API_KEY:"dense-mem-hop-fixture-key",
+      AI_REMEMBER_MODEL:"dense-mem-hop-fixture", AI_VERIFIER_TIMEOUT_SECONDS:"55", AI_DECISION_TIMEOUT_SECONDS:"50",
+      AI_VERIFIER_DISABLE_TEMPERATURE:"true", LOG_LEVEL:"debug"})) environment.set(key,value);
+    assert.equal(environment.get("AI_API_URL"),fixtureURL+"/v1");
+    if (vendor==="openai") assert.equal(environment.get("AI_DECISION_API_URL"),fixtureURL+"/v1");
   }
   assert(environment.get("POSTGRES_HOST") || environment.get("POSTGRES_DSN"), "private database configuration is required");
   assert(environment.get("CONTROL_PORTAL_TOKEN"), "private control configuration is required");
@@ -603,5 +614,36 @@ function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = fal
     assert.equal(task.at(-1).action, "return_complete_answers");
     assert(rows.some(row => row.msg === "decision.policy.completed" && row.workload === "security_review" &&
       row.input_hash && row.policy_revision && row.action === "pass" && row.reason_code === "all_hazards_below_probability_gate"));
+  }
+}
+
+// Keep disabled and configured Decisions on distinct instances of the exact
+// production image. All requests, including synthetic Embeddings, stay local.
+async function verifyHopChildren() {
+  const settings = await control(controlURL);
+  const preference = settings.items.find(item => item.key === "DECISION_RECALL_RERANKING_ENABLED");
+  assert(preference, "the ordinary ranking preference must exist");
+  await control(controlURL, [{key: preference.key, value: "false"}]);
+  try {
+    for (const [vendor,route] of [["disabled","generation"],["openai","decision"]]) {
+      const childName = `${project.slice(0, 35)}-hop-${route}-${randomUUID().slice(0,8)}`;
+      const childID = createDecisionInstance(childName,vendor,true);
+      assert(/^[a-f0-9]{64}$/.test(childID), "isolated production child required");
+      try {
+        docker(["start",childID]);
+        const base=`http://${childName}:8080`, admin=`http://${childName}:8090`;
+        await until(async () => (await fetch(base+"/ready")).ok);
+        const current=await control(admin);
+        assert(current.effective.provider.configured===(route==="decision") && current.effective.effective.recall_reranking===false, "wrong controlled assessment route");
+        await verifyHopProductionRoute({base,control:admin,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route});
+      } finally {
+        const owned = JSON.parse(docker(["inspect",childID]))[0];
+        assert(owned.Name==="/"+childName && owned.Config.Labels["com.docker.compose.project"]===project &&
+          owned.Config.Labels["io.dense-mem.ci.scenario"]==="decision_providers", "refusing to remove an unowned child");
+        docker(["rm","--force",childID]);
+      }
+    }
+  } finally {
+    await control(controlURL,[{key:preference.key,value:preference.source==="default"?"":String(settings.effective.preferences.recall_reranking)}]);
   }
 }

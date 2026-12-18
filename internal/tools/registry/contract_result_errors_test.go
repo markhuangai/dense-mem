@@ -17,6 +17,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	tracecontract "github.com/markhuangai/dense-mem/internal/trace/contract"
 )
 
@@ -35,6 +36,7 @@ func TestActionableErrorDataMapsSupportedFailuresToRecoveryGuidance(t *testing.T
 		{name: "cancelled", tool: ToolRemember, err: context.Canceled, code: string(domain.ErrorConflict), reasonCode: "request_cancelled", nextAction: actionStop},
 		{name: "deadline read", tool: ToolRecallMemory, err: context.DeadlineExceeded, code: string(domain.ErrorProviderUnavailable), reasonCode: "request_timeout", nextAction: actionRetrySameRequest, retryable: true},
 		{name: "unavailable", tool: ToolRecallMemory, err: ErrToolUnavailable, code: string(domain.ErrorDegraded), reasonCode: "tool_unavailable", nextAction: actionContactOperator},
+		{name: "lost Recall authorization", tool: ToolRecallMemory, err: requestctx.ErrRecallReadDenied, code: string(domain.ErrorUnauthorizedScope), reasonCode: "authorization_required", nextAction: actionAuthorization},
 		{name: "authorization", tool: ToolRemember, err: rememberapp.ErrRememberAuthContext, code: string(domain.ErrorUnauthorizedScope), reasonCode: "authenticated_context_required", nextAction: actionAuthorization},
 		{name: "reference", tool: ToolTraceMemory, err: tracecontract.ErrEvidenceNotFound, code: string(domain.ErrorInvalidInput), reasonCode: "reference_not_found", nextAction: actionRefreshState},
 		{name: "invalid trace id", tool: ToolTraceMemory, err: tracecontract.ErrEvidenceIDInvalid, code: string(domain.ErrorInvalidInput), reasonCode: "invalid_request", nextAction: actionCorrectInput},

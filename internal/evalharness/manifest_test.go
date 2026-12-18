@@ -1,6 +1,7 @@
 package evalharness
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -292,4 +293,58 @@ func TestReadManifestHostedSeedRefresh(t *testing.T) {
 	require.NoError(t, writeJSON(file, m))
 	_, err := ReadManifest(file)
 	require.Error(t, err)
+}
+
+func TestRecallHopManifestAndRegistryBinding(t *testing.T) {
+	for _, policy := range []string{"single", "multi_turn"} {
+		m := splitFixture(t, policy)
+		m.Version = 3
+		m.RecallTrial = "hop"
+		m.Strategy = "ordinary"
+		if policy == "single" {
+			m.Strategy = "generation_hop"
+		}
+		m.Mode = "live"
+		m.Model = "dense-mem-testing"
+		m.ContextWindowTokens = 500000
+		m.Image = "ghcr.io/markhuangai/dense-mem-preview:test-" + m.PR + "@sha256:" + strings.Repeat("a", 64)
+		m.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("b", 64)
+		m.HopCanonicalHash = strings.Repeat("1", 64)
+		m.HopMappingHash = strings.Repeat("2", 64)
+		registry, err := ReadRegistry("../../tests/eval/datasets.json")
+		require.NoError(t, err)
+		var cells []string
+		pins := map[string]map[string]string{}
+		for _, d := range registry.Datasets {
+			pins[d.ID] = map[string]string{"image": m.SeedImage, "mapping_sha256": m.HopMappingHash, "canonical_sha256": m.HopCanonicalHash}
+			cells = append(cells, `{"dataset":"`+d.ID+`","strategy":"generation_hop","reader_policy":"single"}`, `{"dataset":"`+d.ID+`","strategy":"ordinary","reader_policy":"multi_turn"}`)
+		}
+		matrix := `{"version":2,"recall_trial":"hop","cells":[` + strings.Join(cells, ",") + `]}`
+		p, err := json.Marshal(pins)
+		require.NoError(t, err)
+		m.ManifestHash = bytesHash([]byte(matrix))
+		for k, v := range map[string]string{"GITHUB_SHA": m.SourceRevision, "GITHUB_WORKFLOW_SHA": m.SourceRevision, "GITHUB_REPOSITORY": m.SourceRepository,
+			"EVAL_TRIAL_MANIFEST": matrix, "EVAL_MANIFEST_SHA256": m.ManifestHash, "EVAL_PINNED_SEEDS": string(p), "EVAL_RECALL_TRIAL": "hop", "EVAL_TRIAL_STRATEGY": m.Strategy,
+			"EVAL_IMAGE": m.Image, "EVAL_SEED_IMAGE": m.SeedImage, "EVAL_MODE": "live"} {
+			t.Setenv(k, v)
+		}
+		path := filepath.Join(t.TempDir(), "manifest.json")
+		require.NoError(t, writeJSON(path, m))
+		actual, err := ReadManifest(path)
+		require.NoError(t, err)
+		require.NoError(t, actual.VerifyTrialMatrix(registry))
+		badRegistry := registry
+		badRegistry.Datasets = append([]Dataset(nil), registry.Datasets...)
+		badRegistry.Datasets[1] = badRegistry.Datasets[0]
+		require.Error(t, actual.VerifyTrialMatrix(badRegistry))
+		for _, change := range []func(*Manifest){func(v *Manifest) { v.RecallTrial = "split" }, func(v *Manifest) { v.Strategy = "swapped" }, func(v *Manifest) { v.ReaderPolicy = "other" },
+			func(v *Manifest) { v.HopCanonicalHash = v.HopMappingHash }, func(v *Manifest) { v.HopMappingHash = "" }, func(v *Manifest) { v.Image = v.SeedImage }, func(v *Manifest) { v.Mode = "fixtures" },
+			func(v *Manifest) { v.Version = 2 }, func(v *Manifest) { v.BaseRevision = strings.Repeat("e", 40) }} {
+			bad := m
+			change(&bad)
+			require.NoError(t, writeJSON(path, bad))
+			_, err := ReadManifest(path)
+			require.Error(t, err)
+		}
+	}
 }

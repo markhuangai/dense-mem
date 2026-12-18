@@ -1,0 +1,164 @@
+// Production-entry fixtures only. The authority, caller, corpus, database and
+// delayed provider all belong to the disposable decision_providers deployment.
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
+import { postgresQuery } from "../synchronous_write/cases/remember.mjs";
+import { progressCall } from "../synchronous_write/cases/progress.mjs";
+import { callTool } from "./rpc.mjs";
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const publicFixture = "https://recall-hop.example.test";
+const redirectURI = "http://127.0.0.1:47613/callback";
+const random = () => randomBytes(32).toString("base64url");
+const json = (data) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+const form = (data) => ({ method: "POST", body: new URLSearchParams(data) });
+
+async function at(base, path, expected, init = {}) {
+  // Never dereference an issuer, redirect_uri, Location or URL from a response.
+  const response = await fetch(new URL(path, base), { ...init, redirect: "manual", signal: AbortSignal.timeout(10000) });
+  assert(response.status === expected, `local OAuth ${init.method ?? "GET"} expected ${expected}, got ${response.status}`);
+  return response;
+}
+
+async function openAuthority(control, controlToken) {
+  const headers = { Authorization: `Bearer ${controlToken}`, "Content-Type": "application/json" };
+  const status = async () => (await (await at(control, "/control/api/oauth/status", 200, { headers })).json()).data;
+  const setBase = (value) => at(control, "/control/api/config/sso", 200, { method: "PATCH", headers, body: JSON.stringify({ items: [{ key: "PUBLIC_BASE_URL", value }] }) });
+  const prior = await status();
+  if (prior.authority_mode === "builtin" && prior.public_base_url && !prior.reason_code) {
+    return { issuer: prior.public_base_url, restore: async () => {} };
+  }
+  assert(prior.authority_mode === "dormant" && !prior.public_base_url && prior.reason_code === "public_base_url_missing", "refusing to change an existing authority");
+  await setBase(publicFixture);
+  try {
+    const active = await status();
+    assert(active.authority_mode === "builtin" && active.public_base_url === publicFixture, "fixture authority was not activated");
+    return { issuer: publicFixture, restore: async () => {
+      await setBase("");
+      const final = await status();
+      assert(final.authority_mode === prior.authority_mode && final.reason_code === prior.reason_code && !final.public_base_url, "did not restore the original authority configuration");
+    } };
+  } catch (err) { await setBase(""); throw err; }
+}
+
+// Mint only through production public PKCE, browser-bound consent and token
+// exchange. No credential is manufactured in SQL or exposed in a receipt.
+async function issueReader(base, issuer, apiKey) {
+  const registered = await at(base, "/oauth/register", 201, json({ client_name: `Hop fixture ${randomUUID()}`,
+    redirect_uris: [redirectURI], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }));
+  const { client_id: clientID } = await registered.json();
+  assert(typeof clientID === "string" && clientID.startsWith("dmc_"), "fixture client registration failed");
+  const resource = `${issuer.replace(/\/$/, "")}/mcp`, verifier = random(), state = random();
+  const params = new URLSearchParams({ response_type: "code", client_id: clientID, redirect_uri: redirectURI, resource, state,
+    code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") });
+  const start = await at(base, `/oauth/authorize?${params}`, 302, { headers: { Accept: "text/html" } });
+  const location = new URL(start.headers.get("location"), base);
+  const requestID = location.searchParams.get("request");
+  assert(location.pathname === "/ui/oauth/authorize" && /^[a-zA-Z0-9_-]{20,256}$/.test(requestID ?? ""), "missing valid consent request");
+  const cookie = start.headers.getSetCookie().find((value) => value.startsWith("dense_mem_oauth_browser="))?.split(";")[0];
+  assert(cookie, "missing browser binding");
+  const path = `/oauth/requests/${encodeURIComponent(requestID)}`, headers = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+  const view = (await (await at(base, path, 200, { headers })).json()).data;
+  assert(view?.client?.client_id === clientID && view.resource === resource && view.csrf_token, "consent did not bind the registered client and resource");
+  const consent = json({ method: "team_key", team_key: apiKey });
+  const granted = (await (await at(base, `${path}/approve`, 200, { ...consent, headers: { ...consent.headers, ...headers, "X-Dense-Mem-OAuth-CSRF": view.csrf_token } })).json()).data;
+  const redirect = new URL(granted.redirect_url);
+  const code = redirect.searchParams.get("code");
+  assert(redirect.origin + redirect.pathname === redirectURI && redirect.searchParams.get("state") === state && redirect.searchParams.get("iss") === issuer && code, "OAuth consent return was not bound to the approved client");
+  const issued = await (await at(base, "/oauth/token", 200, form({ grant_type: "authorization_code", code, code_verifier: verifier,
+    client_id: clientID, redirect_uri: redirectURI, resource }))).json();
+  assert(issued.token_type === "Bearer" && issued.scope?.split(" ").includes("read") && /^dmoa_[\w-]{43}$/.test(issued.access_token) && /^dmor_[\w-]{43}$/.test(issued.refresh_token), "OAuth fixture did not receive its read grant");
+  const revoke = async (raw, hint) => { await at(base, "/oauth/revoke", 200, form({ token: raw, token_type_hint: hint, client_id: clientID })); };
+  return { access: issued.access_token, revokeAccess: () => revoke(issued.access_token, "access_token"), cleanup: () => revoke(issued.refresh_token, "refresh_token") };
+}
+
+async function assertNoProviderTransaction(base) {
+  // Distinguish this child's pool from the other fixture server and from the
+  // observer. A missing/misaddressed pool must not pass as zero transactions.
+  const addresses = (await lookup(new URL(base).hostname, { all: true })).map(({ address }) => address);
+  assert(addresses.length && addresses.every((address) => isIP(address)), "cannot identify the held child's database connections");
+  const ips = addresses.map((address) => `'${address}'::inet`).join(",");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const counts = postgresQuery(`SELECT count(*)||'|'||count(*) FILTER (WHERE s.xact_start IS NOT NULL)||'|'||count(*) FILTER (WHERE r.rolsuper OR r.rolbypassrls) FROM pg_stat_activity s JOIN pg_roles r ON r.rolname=s.usename WHERE s.datname=current_database() AND s.client_addr IN (${ips}) AND s.pid<>pg_backend_pid()`);
+    const [connections, open, privileged] = counts.split("|").map(Number);
+    if (connections > 0 && open === 0 && privileged === 0) return;
+    await sleep(50);
+  }
+  assert.fail("the held child's real, non-bypass PostgreSQL pool was absent or had an open transaction");
+}
+
+async function delayed({base, args, access, arm, wait, release}, round, whileHeld) {
+  let exchange;
+  await arm(round);
+  try {
+    exchange = progressCall({ base, apiKey: access, name: "recall_memory", args, token: JSON.stringify(randomUUID()), signal: AbortSignal.timeout(65000) });
+    // Bound the barrier and distinguish early completion from a real provider
+    // wait. Attach a rejection handler immediately, including on cleanup.
+    await Promise.race([wait(round), exchange.then(() => { throw new Error("Recall completed before its provider was held"); })]);
+    await assertNoProviderTransaction(base);
+    await whileHeld();
+  } finally {
+    try { await release(); } finally { if (exchange) await exchange; }
+  }
+  return exchange;
+}
+
+function cleanFrame(value, excluded) {
+  const wire = JSON.stringify(value);
+  assert(excluded.every((item) => !wire.includes(item)), "stale or credential material appeared in a public Recall frame");
+}
+
+// Run last because case two deliberately retracts the chosen parent in this
+// child's own synthetic corpus. wait(2) verifies the descendant really entered
+// the next assessment before the parent changes; mere absence is not evidence.
+export async function verifyDelayedHopAccess({ base, control, controlToken, apiKey, teamID, args, parentEvidenceID, descendantEvidenceID, clue, arm, wait, release }) {
+  const user = new URL(base), admin = new URL(control);
+  assert(process.env.DENSE_MEM_E2E_SCENARIO === "decision_providers" && user.protocol === "http:" && admin.protocol === "http:" && user.hostname === admin.hostname && !user.hostname.includes(".") && user.port === "8080" && admin.port === "8090", "delayed checks require the same isolated production child");
+  assert([teamID, parentEvidenceID, descendantEvidenceID].every((id) => uuid.test(id)) && parentEvidenceID !== descendantEvidenceID && args.limit === 10 && typeof clue === "string" && clue.length > 0, "expected the isolated ten-result parent/descendant fixture");
+  const authority = await openAuthority(control, controlToken);
+  const countSnapshots = () => Number(postgresQuery(`SELECT count(*) FROM recall_feedback_events WHERE team_id='${teamID}'::uuid AND auth_method='oauth'`));
+  const exclusions = [parentEvidenceID, descendantEvidenceID];
+  const initial = countSnapshots();
+  let revokedCorrelationID;
+  try {
+    const revoked = await issueReader(base, authority.issuer, apiKey);
+    try {
+      const receipt = await delayed({ base, args, access: revoked.access, arm, wait, release }, 1, revoked.revokeAccess);
+      const failure = receipt.terminal.error?.data;
+      assert(failure?.code === "unauthorized_scope" && failure.reason_code === "authorization_required" && !receipt.terminal.result, "withdrawn access must return a required authorization error, not ordinary or degraded data");
+      cleanFrame([receipt.terminal, receipt.progress], [...exclusions, clue, revoked.access, apiKey]);
+      assert(countSnapshots() === initial, "a denied Recall recorded feedback");
+      revokedCorrelationID = receipt.correlationID;
+    } finally { await revoked.cleanup(); }
+
+    const reader = await issueReader(base, authority.issuer, apiKey);
+    try {
+      const receipt = await delayed({ base, args, access: reader.access, arm, wait, release }, 2, async () => {
+        const removed = await callTool(base, apiKey, "retract_evidence", { evidence_ids: [parentEvidenceID], reason: "Disposable delayed Recall freshness fixture", idempotency_key: randomUUID() });
+        assert(!removed.isError && removed.receipt.retracted_evidence_ids?.includes(parentEvidenceID), "fixture owner could not retract its Evidence");
+      });
+      const result = receipt.terminal.result?.structuredContent;
+      assert(!receipt.terminal.error && !receipt.terminal.result?.isError && Array.isArray(result?.results) && result.results.length > 0, "retained grant must return freshly eligible Evidence");
+      cleanFrame(receipt.terminal, [...exclusions, reader.access, apiKey]);
+      cleanFrame(receipt.progress, [...exclusions, clue, reader.access, apiKey]);
+      assert(/^rec_[a-f0-9-]{36}$/.test(result.recall_id) && countSnapshots() === initial + 1, "expected one final-only feedback snapshot");
+      const column = postgresQuery(`SELECT result_refs::text FROM recall_feedback_events WHERE team_id='${teamID}'::uuid AND auth_method='oauth' AND recall_id='${result.recall_id}'`);
+      const refs = JSON.parse(column);
+      const finalIDs = result.results.map((row) => row.evidence_id);
+      // Match the public final Evidence (including its visible equivalents)
+      // and related Topics exactly, not just a subset of the stored refs.
+      const expected = new Set();
+      for (const row of result.results) {
+        for (const id of [row.evidence_id, ...(row.equivalent_evidence_ids ?? [])]) expected.add(`evidence:${id}`);
+      }
+      for (const topic of result.related_topics ?? []) expected.add(`topic:${topic.topic_id}`);
+      assert(Array.isArray(refs) && refs.length === expected.size && refs.every((ref) => expected.delete(`${ref.type}:${ref.id}`)) && expected.size === 0,
+        "feedback refs were missing, repeated, provisional, or not in this final response");
+      cleanFrame(refs, exclusions);
+      return { revokedCorrelationID, retractedCorrelationID: receipt.correlationID, finalIDs };
+    } finally { await reader.cleanup(); }
+  } finally { await authority.restore(); }
+}

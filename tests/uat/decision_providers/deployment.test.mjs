@@ -76,7 +76,7 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
   ]) {
     test(`${variant} deployment forwards independent ${provider} decision configuration`, () => {
       const expected = {
-        AI_DECISION_PROVIDER: provider,
+        RECALL_MULTI_HOP_ENABLED:"true", AI_DECISION_PROVIDER: provider,
         AI_DECISION_API_URL: url,
         AI_DECISION_API_KEY: "decision-deployment-fixture",
         AI_DECISION_MODEL: model,
@@ -103,7 +103,10 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
         for (const field of ["AI_DECISION_API_URL", "AI_DECISION_API_KEY", "AI_DECISION_API_KEY_FILE"]) assert.equal(gateway[field], env[field]);
       }
       env.AI_DECISION_PROVIDER = "";
-      assert.equal(render().AI_DECISION_PROVIDER, "disabled");
+      delete env.RECALL_MULTI_HOP_ENABLED;
+      const restored=render();
+      assert.equal(restored.AI_DECISION_PROVIDER, "disabled");
+      assert.equal(restored.RECALL_MULTI_HOP_ENABLED,"false");
     });
   }
 }
