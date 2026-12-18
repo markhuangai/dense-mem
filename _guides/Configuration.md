@@ -525,7 +525,49 @@ These instructions describe the [application source for Decision support](https:
 | `recall.expansion_enabled` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
 | `recall.disable_query_embedding` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
 
-See [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}).
+### Evidence-led follow-up searches
+
+On a build that includes this feature, sign in to the **private Control
+Portal → Administration → Service settings → Recall**. **Multi-hop Recall**
+defaults to off for all teams. Select the desired value, then **Review changes →
+Save config**. Refresh to verify the saved value. Saving changes the PostgreSQL
+setting used by every replica: the next Recall sees it without a restart, and
+a request already in progress keeps its starting value. Turning it off
+restores ordinary retrieval without changing stored Evidence.
+
+**Upgrading from an early preview:** Remove `recall.multi_hop_enabled` from
+YAML before starting this version, even if it was `false`. The configuration
+loader rejects the old field. The old `RECALL_MULTI_HOP_ENABLED` environment
+variable is ignored; use the portal to opt in again.
+
+This is not a YAML or environment setting, a team preference, or the **Model
+decisions → Recall reranking** switch. The end-user portal and MCP clients
+cannot change it. Operators can verify it at `GET /control/api/config/recall`.
+The [private control API](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/internal/http/control_portal_recall_config.go#L37-L54)
+accepts a control token or a signed-in control session. Saving sends one item
+in a PATCH; session-based writes require CSRF protection. The response’s
+`data.effective.multi_hop_enabled` is a Boolean. No saved row means off; an
+invalid saved row is flagged and safely treated as off. Review and save either
+off or on to repair it. If a read or save cannot be verified, refresh before
+trying again.
+
+**中文操作：** 在私有控制门户依次打开 **Administration → Service settings → 召回（Recall）**，
+调整 **多跳召回**，核对并保存。默认对所有团队关闭；保存后各副本的下一次召回立即采用新设置，
+无需重启，正在处理的请求不受影响。开启可能增加模型调用和搜索。如果提示保存值无效，
+可重新保存“关闭”或“开启”来修复；如果无法确认保存结果，请先刷新。
+
+**从早期预览版升级：** 启动本版本前，请从 YAML 中删除 `recall.multi_hop_enabled`，
+即使旧值为 `false`，否则配置校验会拒绝启动。旧环境变量 `RECALL_MULTI_HOP_ENABLED`
+会被忽略；需要开启时，请在控制门户中设置。
+
+A configured [Decision provider](#typed-decision-providers) with current,
+compatible settings assesses the evidence even when **Recall reranking** is off.
+Only an absent or disabled Decision provider uses the configured Remember
+model (`ai.remember.model`, falling back to `ai.verifier.model`). A stale or
+failed enabled route does not switch providers. The selected provider receives
+the admitted question and Evidence, so use an endpoint approved for that data.
+See [Recall Ranking]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }})
+for scope, limits and failure behavior.
 
 <span id="ontology-maintenance"></span>
 

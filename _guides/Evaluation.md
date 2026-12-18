@@ -12,16 +12,19 @@ production runtime and the supported MCP Recall and Trace tools. A full run
 expects 10,000 answers from 5,000 questions across two answer policies.
 
 The manual **Run evaluation** workflow scores one image with the current answer instructions.
-It reports retrieval quality from the initial Recall and scores both answer
-policies. Any comparison with an earlier run is a separate manual review.
+It reports retrieval quality from the Evidence returned by the first client
+Recall and scores both answer policies. Any comparison with an earlier run is
+a separate manual review.
 It has no effect on CI or merge readiness.
 
 Since [workflow revision `119c3f43`](https://github.com/markhuangai/dense-mem/blob/119c3f432d145255e5371839d610f165fddce30d/.github/workflows/run-evaluation.yml),
 manual evaluation is separate from PR CI and Production image E2E. The default
 [shared search](https://github.com/markhuangai/dense-mem/pull/1073) uses one
 initial Recall for both readers; the optional [split trial](#independent-reader-jobs)
-runs two independent searches. Check the selected branch against the
-[application revision `fcaa342`](https://github.com/markhuangai/dense-mem/blob/fcaa342444cd55d354269ab76a3c6b4adedcaddc/tests/eval/README.md#independent-reader-jobs).
+runs two independent searches. The optional [hop trial](#evidence-led-hop-trial)
+compares a single call with evidence-led hopping against ordinary multi-turn.
+The [ordinary split reference at `fcaa342`](https://github.com/markhuangai/dense-mem/blob/fcaa342444cd55d354269ab76a3c6b4adedcaddc/tests/eval/README.md#independent-reader-jobs)
+does not establish whether the selected branch supports `hop`.
 Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface
@@ -83,8 +86,10 @@ separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 For a same-policy review across runs, check saved `scores.json` files against
 each dataset’s locked question list. Match each entry by dataset, `question_id`,
 `condition` and `policy`. Expect one `single` and one `multi_turn` row per
-question in condition `off`, in separate files for split trials.
-Flag every missing, extra or duplicate row before interpreting score changes.
+question in condition `off`, in separate files for independent trials. For a
+hop trial, verify `identity.retrieval_strategy` once per score artifact, then
+match each row's `policy`, `condition` and `question_id` to that cell. Flag every
+missing, extra or duplicate row before interpreting score changes.
 
 | Compare | What a match establishes |
 | --- | --- |
@@ -129,8 +134,8 @@ describes this source revision. Check release and deployment status separately.
 ## Validate And Smoke-Test
 
 Use `mode=fixtures` in **Run evaluation** on `main` or your PR branch with a
-published preview. Omit `recall_trial`: synthetic split recovery checks run
-inside the fixture suite, not through a live trial dispatch. The hosted fixture
+published preview. Omit `recall_trial`: synthetic recovery checks run inside
+the fixture suite, not through a live trial dispatch. The hosted fixture
 builds and boots one synthetic seed and scores both answer policies with a
 deterministic provider. It exercises cutoff, protected log capture, and
 cleanup. See the [repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#delivery-and-acceptance)
@@ -154,7 +159,7 @@ Running from a PR branch requires your own open, non-draft PR in this repository
 targeting `main`. The trusted publisher must have published a matching preview
 for the current head and base. A published image alone does not prove full
 E2E passed. The shared route may admit a published preview before full E2E
-succeeds; the split route requires that success. Follow the
+succeeds; both independent trials require that success. Follow the
 [change gate](#change-gate-and-artifacts) and review branch code before
 dispatching a job that uses provider credentials.
 
@@ -180,7 +185,7 @@ incomplete.
 | `evaluation-<dataset>-off` | Both policies, Recall@1/5/10, all-support recovery, exact match, F1, valid citations, timing and usage. |
 | `evaluation-comparison` | Totals, immutable inputs, missing datasets and outcome for this run only. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
-| Dataset job logs | Protected wire exchanges, retry decisions, deadlines, and capture failures. |
+| Dataset job output | Progress, retry and deadline outcomes, and capture failures. For `hop`, exact exchanges stay in the private runner capture. |
 
 Numeric artifacts are retained for two days. The model deadline is 330 minutes
 per dataset. A verified pre-cutoff result can finish protected capture within
@@ -198,7 +203,8 @@ for diagnosis and manual review.
 
 ## Independent Reader Jobs
 
-Use this mode only for a separately authorized live measurement. **Do not
+An ordinary split trial keeps server hopping off for both readers. Use this
+mode only for a separately authorized live measurement. **Do not
 run live for [#1078](https://github.com/markhuangai/dense-mem/issues/1078#issuecomment-7793995233)**.
 Check the [PR validation evidence](#change-gate-and-artifacts) instead. A
 passing CI or E2E run is not a measured reference.
@@ -206,7 +212,7 @@ passing CI or E2E run is not a measured reference.
 | Input in **Run evaluation** | Split example |
 | --- | --- |
 | **Use workflow from** and `image` | Select your validated PR branch and enter `test-<PR>` for its published preview. The PR must be open, non-draft, and target `main` in this repository. |
-| `mode` and `recall_trial` | `live` and `split`. No other nonempty trial value is accepted. |
+| `mode` and `recall_trial` | `live` and `split` for ordinary split. See [the hop trial](#evidence-led-hop-trial) for the other live option. |
 | Dataset checkboxes and `answer_workers` | All five checked, six workers per job |
 | `seed_version` | One verified dated suffix shared by all five, e.g. `20261217T022244000Z-v2.9.6` (format only, not a published-seed claim). Not `latest`. |
 
@@ -326,6 +332,75 @@ section to the PR body. Check the head and body, stop on concurrent edits,
 preserve other text and verify readback. Keep protected logs, text, vectors, credentials
 and private records out of artifacts and PRs. Leave disposition to a human.
 
+## Evidence-Led Hop Trial
+
+Dispatch **Run evaluation** for `hop` only on explicit request and after full
+validation on the final preview. Use a fresh manual run from your current,
+open, non-draft same-repository PR branch. Both actors must be repository
+admins. In addition to the own-PR gate, hop requires successful trusted
+**PR test image policy**, **Production image E2E**, and **Repository CI**
+statuses. It pins the exact status IDs when admitting the run. Each queued
+job rechecks those IDs before provider credentials and again before model
+work. A replaced receipt can stop a job even if the head and base have not
+changed. Do not use a stale result as current evidence.
+
+| Input | Required selection |
+| --- | --- |
+| `mode`, `recall_trial` | `live`, `hop` |
+| **Use workflow from**, `image` | Current validated PR branch and `test-<PR>@sha256:<verified digest>` |
+| `seed_version` | One verified dated suffix for all five datasets, not `latest` |
+| Dataset checkboxes, `answer_workers` | All five checked, six workers per job |
+
+Each dataset has exactly one `generation_hop` / `single` job and one
+`ordinary` / `multi_turn` job. The first makes one client Recall, which can
+run [bounded internal searches]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }}).
+The second has server hopping off and can make the ordinary client follow-up
+calls. On builds with portal-managed multi-hop, the [protected runner](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/cmd/eval-runner/main.go#L148-L155) sets
+the expected value in its verified disposable stack and reads it back through
+the private control API before model work. A failed read-back or a later
+mismatch fails the protected path; a manifest alone never enables multi-hop.
+This does not change historical runs or authorize a new evaluation.
+
+Both keep Decision calls, peer expansion, independent reranking and
+Topic maintenance off. They use `dense-mem-testing` for the Remember model and
+reader, and `text-embedding-3-small` at 1,536 dimensions. At most three jobs run
+at once on GitHub-hosted runners. The same 330-minute model deadline and
+360-minute job limit apply. Recovery preserves verified scores without another
+model call. This trial provides no live Decision quality or latency evidence.
+
+Verify all ten unique cells and 10,000 locked answers, with each score and
+cleanup receipt tied to the expected trial, strategy, reader, source, image and
+seed. Missing, skipped, duplicate, failed or mismatched cells, or incomplete
+capture or cleanup, cannot produce `hop_complete: true`. A complete hop trial
+still has `full_public_campaign: false` and does not replace the baseline.
+
+Report single-call quality first. Compare the initial ranking and the final
+Evidence at 1, 5 and 10 slots; do not join later client calls into the returned
+ten. Start with R@5, R@10 and All@10 on HotpotQA, 2WikiMultiHopQA and MuSiQue,
+then report the five-dataset mean. Include supporting-text coverage where
+available, valid quotes, partial-to-complete gains and initially complete losses.
+Show how much ordinary multi-turn answer quality the single call recovers,
+alongside stop reasons, lookup counts, available token counts and p50/p95/p99
+for initial search, returned Recall and time to answer. Keep failed timings and
+unobserved metrics separate. Do not apply ordinary weight replay to fused hop
+results.
+
+For [#1080](https://github.com/markhuangai/dense-mem/issues/1080), freeze the
+requested dated seed `20261215T154439000Z-v2.9.6` and the ordinary
+[reference run 50186711595](https://github.com/markhuangai/dense-mem/actions/runs/50186711595)
+before viewing hop results. The requested live measurement is one ten-job run,
+with no additional single-turn control. Verify the reference run and artifact
+identities against
+[#1094's receipts](https://github.com/markhuangai/dense-mem/pull/1094#live-evaluation-results).
+Pair by dataset and question ID. Require matching, complete, versioned
+policy-neutral first-reader digests for reader-only claims. Check the
+source-ordinal mapping and registry before reporting recovered or displaced
+sources. Different strategies alone do not make underlying inputs incompatible;
+historical deltas do not prove causation. Publish current scores and mark
+unverified deltas unavailable. A missing reference does not authorize another
+run. Retain verified numeric receipts before expiry without exporting private
+console text, credentials or vectors. Leave the decision to a human.
+
 ## Change Gate And Artifacts
 
 Start or retry an evaluation only when the user explicitly requests that run.
@@ -353,5 +428,5 @@ For this PR, complete review and validation without starting another evaluation:
 Keep generated seeds, downloaded corpora, databases, and protected captures in
 ignored storage. Replace the [committed overall baseline](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/tests/eval/baseline.json)
 only after a newer verified shared-search campaign across all five datasets
-with `full_public_campaign=true`, never from a split trial. The current
-baseline describes the recorded source revisions and limitations.
+with `full_public_campaign=true`, never from an independent split or hop trial.
+The current baseline describes the recorded source revisions and limitations.

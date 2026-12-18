@@ -17,8 +17,8 @@ flowchart LR
   Inspect["Inspect source"] --> Prove["Prove behavior"]
   Prove --> Change["Edit one owner"]
   Change --> Focus["Focused checks"]
-  Focus --> Integration["Database + E2E"]
-  Integration --> Review["Current-head gates"]
+  Focus --> Review["Current-head review"]
+  Review --> Integration["Full CI and E2E"]
 ```
 
 Keep unrelated worktree/staged changes intact. Reuse existing owners rather than adding duplicate defaults, validators, or wrappers. Similar syntax is not sufficient evidence of shared policy.
@@ -53,6 +53,33 @@ scripts/e2e.sh ontology_management
 ```
 
 The [scenario registry](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
+
+### Evidence-led Recall proof
+
+For [#1080](https://github.com/markhuangai/dense-mem/issues/1080), run the
+assigned static, focused race and Node checks locally after independent audit.
+The disposable application-role PostgreSQL cases and four production-entry
+scenarios run through GitHub validation on the same pushed source and preview.
+Require exact case selection, a terminal pass for each named case and subcase,
+matching `database_batch_progress` and owned teardown. A green job or aggregate
+alone does not show that each assertion ran.
+
+Read the `decision_providers`, `space_aware_recall`, `memory_space_isolation`
+and `mcp_oauth` receipts. The positive case adds a previously absent supporting
+passage to a full result. Adverse cases use namesakes, other owners and teams,
+exclusions and filters, and a delayed provider while a grant or Evidence
+changes. Exercise real authenticated MCP and PostgreSQL, including the built-in
+OAuth grant, and check that no application transaction stays open across the
+provider wait. Verify that stale results do not appear in the response,
+progress or feedback. Keep the browser and database assertions and the ordinary
+off-path cases.
+
+Deterministic Decision and generator fixtures exercise the real validation
+and authorized retrieval paths with the same ordered choices. They are not
+live model measurements. Full Repository CI, CodeQL and Production image E2E
+remain required. A separate [hop measurement]({{ '/Evaluation/#evidence-led-hop-trial' | relative_url }})
+requires its own explicit manual request after final validation; it is not a
+CI job or merge gate.
 
 ## Behavioral Acceptance
 
@@ -95,6 +122,11 @@ Runnable examples are under `packages/python/examples/`. They require the docume
 Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release identity and trusted merged source. Never overwrite a published version. Workflow provenance and artifact checks remain publication gates; an implementation or fixture pass does not establish that a package has been published.
 
 ## Review And CI Phases
+
+Start the review loop when the PR opens. If review-gated CI applies, record
+`reviews_clean` on the current head before requesting full validation. Keep
+the same loop running through `automation_clean` after required hosted checks
+and finding dispositions are complete.
 
 | Phase | Requirement |
 | --- | --- |

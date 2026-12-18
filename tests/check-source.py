@@ -376,7 +376,7 @@ def main():
         control:evidence-conflicts control:settings control:search control:recall-feedback control:logs
         control:maintenance control:sso control:security control:config
         control-config:general control-config:sso control-config:operation-logs
-        control-config:recall-feedback control-config:telemetry-pricing control-config:decisions
+        control-config:recall control-config:recall-feedback control-config:telemetry-pricing control-config:decisions
         control-sso:providers control-sso:mappings control-sso:directory control-sso:oauth-connections
         worker:operation-log worker:slow-query-summaries worker:credential-activity worker:oauth-grant-activity
         worker:oauth-retention worker:usage-metrics worker:recall-feedback

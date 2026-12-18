@@ -352,6 +352,11 @@ This behavior is described by the [registry schema](https://github.com/markhuang
 
 Array order conveys rank. Conflicts use `kind: evidence_conflict` and exact occurrence positions. Missing, foreign, or stale selected topics share `topic_unavailable`; optional hint failures are reported as degradations. Read [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}) before interpreting absence or degraded results.
 
+When the server enables [evidence-led multi-hop]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }}),
+it can run bounded follow-up searches inside this call. The request shape,
+Evidence limit and response fields do not change. Clients receive the final
+eligible list, not intermediate rankings or a generated answer.
+
 ## trace_memory
 
 ### Request
