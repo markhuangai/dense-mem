@@ -11,8 +11,8 @@ fallback: "Recall returns the exact rule and hints at its retention topic."
 caption: "Two eligible direct members belong to the hinted topic. One of them is the E1 just returned."
 question: "What else can be in the result?"
 details: ["A current, eligible equivalence group can produce one representative and bounded alternate IDs. Recall can also attach conflict positions with exact quotes, search state, and explicit degradations. Long historical contexts and bounded alternate lists can report truncation.","Topic hints come from the returned Evidence and its visible equivalents. Recall ranks topics by overlap with these hits, then by additional eligible Evidence. It reports truncation when the topic limit cuts the list."]
-source_revision: "90cbef9e0eda4ae83d31599a042739c82df6e705"
-refs: ["internal/recall/postgres/recall_repository.go:131", "internal/recall/recall_organization.go:125", "internal/recall/postgres/recall_organization.go:239", "internal/recall/recall.go:181", "internal/recall/hop.go:23"]
+source_revision: "95a5469509bb19c945999ba000c57ad5045aab89"
+refs: ["internal/recall/postgres/recall_repository.go:131", "internal/recall/recall_organization.go:125", "internal/recall/postgres/recall_organization.go:239", "internal/recall/recall.go:195", "internal/recall/hop.go:23"]
 guide: "/Recall-Ranking/"
 sequences: ["database_read"]
 ---
