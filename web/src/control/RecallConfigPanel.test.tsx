@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlApi, type RecallConfig } from "../api";
 import { jsonResponse } from "../App.test-helpers";
@@ -41,7 +42,7 @@ describe("service-wide Recall settings", () => {
     });
     vi.stubGlobal("fetch", fetcher);
     render(<ConfigPanel api={new ControlApi()} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Recall\b/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Recall\s*Manage evidence-led follow-up searches\.$/ }));
     expect(await screen.findByText("Default: off (no saved value).")).toBeVisible();
     expect(screen.getByRole("switch", { name: "Multi-hop Recall" })).toHaveAttribute("aria-checked", "false");
     expect(writes).toHaveLength(0);
@@ -97,6 +98,52 @@ describe("service-wide Recall settings", () => {
     expect(screen.queryByRole("button", { name: "Review changes" })).not.toBeInTheDocument();
     refresh();
     expect(await screen.findByRole("switch")).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("ignores a stale StrictMode load while the replayed effect is still loading", async () => {
+    let completeOld: (response: Response) => void = () => {};
+    let completeCurrent: (response: Response) => void = () => {};
+    const fetcher = vi.fn()
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { completeOld = resolve; }))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { completeCurrent = resolve; }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<StrictMode><RecallConfigPanel api={new ControlApi()} /></StrictMode>);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    await act(async () => { completeOld(jsonResponse({ data: snapshot("true") })); });
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Recall settings");
+    expect(screen.getByRole("button", { name: "Refresh Recall settings" })).toBeDisabled();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+
+    await act(async () => { completeCurrent(jsonResponse({ data: snapshot("false") })); });
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Saved: off.")).toBeVisible();
+  });
+
+  it.each([true, false])("ignores a previous API client's save after replacement (success: %s)", async (success) => {
+    let completeOld: (response: Response) => void = () => {};
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: snapshot("false") }))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { completeOld = resolve; }))
+      .mockResolvedValueOnce(jsonResponse({ data: snapshot("false") }));
+    vi.stubGlobal("fetch", fetcher);
+    const { rerender } = render(<RecallConfigPanel api={new ControlApi("first-session")} />);
+    fireEvent.click(await screen.findByRole("switch"));
+    save();
+    expect(screen.getByRole("status")).toHaveTextContent("Saving Recall settings");
+    expect(fetcher).toHaveBeenNthCalledWith(2, path, expect.objectContaining({
+      method: "PATCH", headers: expect.objectContaining({ Authorization: "Bearer first-session" }) }));
+
+    rerender(<RecallConfigPanel api={new ControlApi("replacement-session")} />);
+    expect(await screen.findByText("Saved: off.")).toBeVisible();
+    expect(fetcher).toHaveBeenNthCalledWith(3, path, expect.objectContaining({
+      method: "GET", headers: expect.objectContaining({ Authorization: "Bearer replacement-session" }) }));
+    await act(async () => {
+      completeOld(success ? jsonResponse({ data: snapshot("true") }) : jsonResponse({ message: "Previous session failed" }, 503));
+    });
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("Changes saved", { exact: true })).not.toBeInTheDocument();
   });
 
   it("shows the Recall-specific instructions and repair action in Chinese", async () => {

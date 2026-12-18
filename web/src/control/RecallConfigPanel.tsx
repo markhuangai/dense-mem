@@ -50,8 +50,9 @@ export function RecallConfigPanel({ api }: { api: ControlApi }) {
   useUnsavedChanges(dirty);
   const canSave = !busy && config !== null && (dirty || config.invalid_stored_value || config.items[0].value === "");
 
+  const advanceRequest = useCallback(() => ++latest.current, []);
   const request = useCallback(async (write?: boolean) => {
-    const id = ++latest.current;
+    const id = advanceRequest();
     const op = write === undefined ? "load" : "save";
     setReview(false);
     setError(null);
@@ -69,12 +70,12 @@ export function RecallConfigPanel({ api }: { api: ControlApi }) {
     } finally {
       if (id === latest.current) setBusy(null);
     }
-  }, [api]);
+  }, [advanceRequest, api]);
 
   useEffect(() => {
     void request();
-    return () => { latest.current++; };
-  }, [request]);
+    return () => { advanceRequest(); }; // Invalidate pending work when this effect ends.
+  }, [advanceRequest, request]);
 
   return <section className="surface">
     <SectionHeading title={copy.title} actions={<Button variant="ghost" size="icon" type="button"
