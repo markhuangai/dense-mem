@@ -93,6 +93,36 @@ func TestOTLPPreservesProductionSuccessOutcomes(t *testing.T) {
 	require.Equal(t, map[string]float64{"ok": 1}, observed["densemem_remember_acknowledgements_total"])
 }
 
+func TestRecallHopOTLPExportsAssessmentUsageSeparately(t *testing.T) {
+	metrics := NewPrometheusMetrics()
+	for operation, input := range map[string]int64{
+		AIOperationRecallAssessment: 7,
+		AIOperationRecallReranking:  3,
+	} {
+		ctx := WithAIOperation(t.Context(), operation, 1)
+		RecordAIOperationUsage(ctx, metrics, AIOperationUsage{
+			Component: AIComponentDecision, Model: "unlisted-model", InputTokens: input, Source: AITokenSourceProvider,
+		})
+	}
+
+	families, err := (exportGatherer{source: metrics.registry}).Gather()
+	require.NoError(t, err)
+	tokens := make(map[string]float64)
+	for _, family := range families {
+		if family.GetName() != "densemem_ai_operation_tokens_total" {
+			continue
+		}
+		for _, sample := range family.GetMetric() {
+			for _, label := range sample.GetLabel() {
+				if label.GetName() == "operation" {
+					tokens[label.GetValue()] += sample.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	require.Equal(t, map[string]float64{"recall_evidence_assessment": 7, "recall_reranking": 3}, tokens)
+}
+
 func TestOTLPPreservesBoundedProducerLabelVocabularies(t *testing.T) {
 	metrics := NewPrometheusMetrics()
 	for _, outcome := range []string{"ok", "provider_error", "malformed_exhausted", "catalog_error"} {

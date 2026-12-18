@@ -179,19 +179,27 @@ var datedSeed = regexp.MustCompile(`^[0-9]{8}T[0-9]{9}Z-v[0-9]+\.[0-9]+\.[0-9]+(
 
 func (m Manifest) validateTrial() error {
 	invalid := errors.New("invalid evaluation trial identity")
+	if m.RecallTrial != "hop" && (m.HopMappingHash != "" || m.HopCanonicalHash != "") {
+		return invalid
+	}
 	if m.RecallTrial == "" {
-		if m.Version != 1 || m.TrialIdentity != (TrialIdentity{}) || os.Getenv("EVAL_RECALL_TRIAL") != "" || os.Getenv("EVAL_READER_POLICY") != "" {
+		if m.Version != 1 || m.TrialIdentity != (TrialIdentity{}) || m.Strategy != "" || os.Getenv("EVAL_TRIAL_STRATEGY") != "" || os.Getenv("EVAL_RECALL_TRIAL") != "" || os.Getenv("EVAL_READER_POLICY") != "" {
 			return invalid
 		}
 		return nil
 	}
-	if m.RecallTrial != "split" || m.Version != 2 || !recallcontract.SplitEvaluation(m.Dataset, m.ReaderPolicy) ||
+	strategy, admitted := recallcontract.TrialStrategy(m.RecallTrial, m.ReaderPolicy)
+	if !admitted || m.RecallTrial == "split" && (m.Version != 2 || m.Strategy != "") ||
+		m.RecallTrial == "hop" && (m.Version != 3 || m.Strategy != strategy) || !recallcontract.SplitEvaluation(m.Dataset, m.ReaderPolicy) ||
 		m.Operation != "run" || m.Phase != "answers" || m.Pass != "" || m.Condition != scoringCondition ||
 		m.SeedBuildID != "" || m.SourceRepository != "markhuangai/dense-mem" || !prPattern.MatchString(m.PR) ||
 		!prPattern.MatchString(m.WorkflowRunID) || m.RunAttempt != 1 || m.RunID != m.DatasetRunID() ||
 		!revisionPattern.MatchString(m.BaseRevision) || !revisionPattern.MatchString(m.SourceRevision) ||
 		!digestPattern.MatchString(m.ManifestHash) || !digestPattern.MatchString(m.RegistryHash) || !datedSeed.MatchString(m.SeedVersion) ||
 		m.ModelDeadline.Nanosecond() != 0 || m.AnswerWorkers != 6 || m.EmbeddingModel != "text-embedding-3-small" || m.EmbeddingDimensions != 1536 {
+		return invalid
+	}
+	if m.RecallTrial == "hop" && !m.matchesTrialSeed(Reproducibility{MappingHash: m.HopMappingHash, CanonicalHash: m.HopCanonicalHash}) {
 		return invalid
 	}
 	switch m.Mode {
@@ -203,7 +211,7 @@ func (m Manifest) validateTrial() error {
 		}
 	case "fixtures":
 		// Only the internal hosted Docker contract test can bind this synthetic cell.
-		if m.Dataset != "hotpotqa" || !localImagePattern.MatchString(m.SeedImage) || m.Model != "fixture" || m.ContextWindowTokens != 300000 {
+		if m.RecallTrial != "split" || m.Dataset != "hotpotqa" || !localImagePattern.MatchString(m.SeedImage) || m.Model != "fixture" || m.ContextWindowTokens != 300000 {
 			return invalid
 		}
 	default:
@@ -214,7 +222,7 @@ func (m Manifest) validateTrial() error {
 		"GITHUB_RUN_ID":             m.WorkflowRunID, "GITHUB_RUN_ATTEMPT": strconv.Itoa(m.RunAttempt),
 		"EVAL_BASE_REVISION": m.BaseRevision, "EVAL_SOURCE_REVISION": m.SourceRevision, "EVAL_IMAGE": m.Image,
 		"EVAL_SOURCE_REPOSITORY": m.SourceRepository, "EVAL_PR_NUMBER": m.PR,
-		"EVAL_RECALL_TRIAL": m.RecallTrial, "EVAL_READER_POLICY": m.ReaderPolicy, "EVAL_DATASET": m.Dataset,
+		"EVAL_RECALL_TRIAL": m.RecallTrial, "EVAL_TRIAL_STRATEGY": m.Strategy, "EVAL_READER_POLICY": m.ReaderPolicy, "EVAL_DATASET": m.Dataset,
 		"EVAL_MODE": m.Mode, "EVAL_PHASE": m.Phase, "EVAL_RETRIEVAL_PASS": "", "EVAL_MANIFEST_SHA256": m.ManifestHash,
 		"EVAL_SEED_VERSION": m.SeedVersion, "EVAL_SEED_IMAGE": m.SeedImage, "EVAL_ANSWER_WORKERS": strconv.Itoa(m.AnswerWorkers),
 	} {
@@ -240,7 +248,10 @@ func (m Manifest) VerifyTrialMatrix(registry Registry) error {
 		Version int    `json:"version"`
 		Trial   string `json:"recall_trial"`
 		Cells   []cell `json:"cells"`
-	}{Version: 1, Trial: "split"}
+	}{Version: 1, Trial: m.RecallTrial}
+	if m.RecallTrial == "hop" {
+		matrix.Version = 2
+	}
 	datasets, questions := 5, 1000
 	if m.Mode == "fixtures" {
 		datasets, questions = 1, 7
@@ -248,12 +259,18 @@ func (m Manifest) VerifyTrialMatrix(registry Registry) error {
 	if len(registry.Datasets) != datasets {
 		return errors.New("invalid split evaluation dataset count")
 	}
+	seen := map[string]bool{}
 	for _, d := range registry.Datasets {
-		if !recallcontract.SplitEvaluation(d.ID, m.ReaderPolicy) || d.Questions.Rows != questions {
+		if seen[d.ID] || !recallcontract.SplitEvaluation(d.ID, m.ReaderPolicy) || d.Questions.Rows != questions {
 			return errors.New("invalid split evaluation dataset or denominator")
 		}
+		seen[d.ID] = true
 		for _, policy := range []string{"single", "multi_turn"} {
-			matrix.Cells = append(matrix.Cells, cell{d.ID, "ordinary", policy})
+			strategy, admitted := recallcontract.TrialStrategy(m.RecallTrial, policy)
+			if !admitted {
+				return errors.New("unknown evaluation trial")
+			}
+			matrix.Cells = append(matrix.Cells, cell{d.ID, strategy, policy})
 		}
 	}
 	data, err := json.Marshal(matrix)

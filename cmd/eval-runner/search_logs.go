@@ -35,18 +35,23 @@ func (s *searchLogs) diagnostic(ctx context.Context, c *evalharness.Capture, lev
 
 type searchLogKey struct{}
 type searchLogs struct {
-	scope     evalharness.Scope
-	wires     map[string]string
-	answers   bool
-	split     bool
-	capture   *evalharness.Capture
-	calls     map[string]*callRecords
-	replay    *retrievalReplay
-	collect   bool
-	pass      string
-	counts    map[string]int64
-	requests  map[string]string
-	responses map[string][]float32
+	scope      evalharness.Scope
+	wires      map[string]string
+	answers    bool
+	split      bool
+	hop        bool
+	hopWires   map[string]hopWireAttempt
+	hopChoices map[string]hopWireReply
+	hopHTTP    map[string]map[string]hopHTTPReceipt
+	capture    *evalharness.Capture
+	calls      map[string]*callRecords
+	preserved  map[string]*callRecords
+	replay     *retrievalReplay
+	collect    bool
+	pass       string
+	counts     map[string]int64
+	requests   map[string]string
+	responses  map[string][]float32
 }
 
 func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, line string) error {

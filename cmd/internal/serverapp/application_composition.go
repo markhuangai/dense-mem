@@ -37,6 +37,7 @@ type applicationCompositionDependencies struct {
 	SessionEnabled              bool
 	RecallEvaluationProfile     recallcontract.EvaluationProfile
 	RecallExpansionEnabled      bool
+	RecallHop                   recall.HopConfig
 	RecallDisableQueryEmbedding bool
 	RememberModel               string
 	GeneratorTransport          modelprovider.StructuredTransport
@@ -87,6 +88,7 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Search:                 deps.RecallSearch,
 		EvaluationProfile:      deps.RecallEvaluationProfile,
 		ExpansionEnabled:       deps.RecallExpansionEnabled,
+		Hop:                    deps.RecallHop,
 		DisableQueryEmbedding:  deps.RecallDisableQueryEmbedding,
 		Provider:               deps.RetryEmbeddingProvider,
 		TopicMaintenanceConfig: deps.AppConfig,

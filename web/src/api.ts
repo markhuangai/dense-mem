@@ -1,9 +1,9 @@
-import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { MemoryAccess } from "./credentialPermissions";
 import type { TransferConfirmation, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview } from "./team-transfer-api-types";
 export type { TransferChoice, TransferConfirmation, TransferFinding, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview, TransferSearch } from "./team-transfer-api-types";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
-export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, SSOConfigInput } from "./configuration-api-types";
+export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 import type { ControlTelemetryQuery, TelemetrySnapshot } from "./telemetry/types";
@@ -11,6 +11,7 @@ import type { OAuthProtectedResourceConfig } from "./oauth-protected-resource-ty
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
+import { getRecallConfig as getRecallConfigRequest, updateRecallConfig as updateRecallConfigRequest } from "./recall-config-api";
 import { ApiError, collectAllPages, requestJson } from "./http";
 import {
   buildRememberAttemptDiagnosticPath, buildRememberAttemptDiagnosticsPath,
@@ -867,6 +868,14 @@ export class ControlApi {
 
   updateOperationLogConfig(input: OperationLogConfigInput): Promise<OperationLogConfig> {
     return this.requestEnvelope<OperationLogConfig>("/config/operation-logs", { method: "PATCH", body: input });
+  }
+
+  getRecallConfig(): Promise<RecallConfig> {
+    return getRecallConfigRequest(this.requestEnvelope.bind(this));
+  }
+
+  updateRecallConfig(enabled: boolean): Promise<RecallConfig> {
+    return updateRecallConfigRequest(this.requestEnvelope.bind(this), enabled);
   }
 
   getRecallFeedbackConfig(): Promise<RecallFeedbackConfig> {

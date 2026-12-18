@@ -574,10 +574,14 @@ func (s *OAuthASService) AuthenticateBuiltinOAuthBearer(ctx context.Context, raw
 	if !validOAuthOpaqueToken(raw, domain.OAuthAccessTokenPrefix) {
 		return nil, uuid.Nil, oauthReason(ErrOAuthTokenInvalid, "token_malformed")
 	}
-	authority, authorityErr := s.builtinAuthority(ctx)
+	authority, authorityErr := s.builtinBearerAuthority(ctx)
 	switch {
 	case errors.Is(authorityErr, ErrOAuthASUnavailable):
-		return nil, uuid.Nil, oauthReason(ErrOAuthProviderUnavailable, "authority_unavailable")
+		failure := ErrOAuthProviderUnavailable
+		if interrupted := oauthReadInterruption(ctx, authorityErr); interrupted != nil {
+			failure = interrupted
+		}
+		return nil, uuid.Nil, oauthReason(failure, "authority_unavailable")
 	case authorityErr != nil:
 		return nil, uuid.Nil, oauthReason(ErrOAuthTokenInvalid, "authority_inactive")
 	}
@@ -588,7 +592,7 @@ func (s *OAuthASService) AuthenticateBuiltinOAuthBearer(ctx context.Context, raw
 	token, grant, err := s.store.GetAccessTokenGrant(ctx, HashSSOToken(raw))
 	switch {
 	case err != nil:
-		return nil, uuid.Nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "store_unavailable")
+		return nil, uuid.Nil, oauthReadFailure(ctx, err, "store_unavailable")
 	case token == nil || grant == nil || token.GrantID != grant.ID:
 		grant = nil
 		return nil, uuid.Nil, oauthReason(ErrOAuthTokenInvalid, "token_unknown")
@@ -607,6 +611,22 @@ func (s *OAuthASService) AuthenticateBuiltinOAuthBearer(ctx context.Context, raw
 		return nil, uuid.Nil, err
 	}
 	return actor, grant.ID, nil
+}
+
+// Preserve interruption only when the I/O itself returned the context cause.
+// An unrelated error racing cancellation still identifies an unavailable provider.
+func oauthReadInterruption(ctx context.Context, cause error) error {
+	if interrupted := ctx.Err(); interrupted != nil && errors.Is(cause, interrupted) {
+		return fmt.Errorf("%w: %w", ErrOAuthProviderUnavailable, interrupted)
+	}
+	return nil
+}
+
+func oauthReadFailure(ctx context.Context, cause error, reason string) error {
+	if interrupted := oauthReadInterruption(ctx, cause); interrupted != nil {
+		return oauthReason(interrupted, reason)
+	}
+	return oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, cause), reason)
 }
 
 // liveGrantActor revalidates the grant's backing authentication source and
@@ -704,7 +724,7 @@ func (s *OAuthASService) liveTeamKeyActor(ctx context.Context, grant *domain.OAu
 	}
 	credential, err := s.credentials.GetActiveByID(ctx, *grant.Subject.CredentialID)
 	if err != nil {
-		return nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "store_unavailable")
+		return nil, oauthReadFailure(ctx, err, "store_unavailable")
 	}
 	now := s.now()
 	switch {
@@ -731,7 +751,7 @@ func (s *OAuthASService) liveTeamKeyActor(ctx context.Context, grant *domain.OAu
 		case err == nil && validated == nil, errors.Is(err, ErrSSOProviderDisabled):
 			return nil, oauthReason(ErrOAuthAccessDenied, "sso_entitlement_lost")
 		case err != nil:
-			return nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "sso_unavailable")
+			return nil, oauthReadFailure(ctx, err, "sso_unavailable")
 		}
 		credential = validated
 	}
@@ -748,7 +768,7 @@ func (s *OAuthASService) liveSSOActor(ctx context.Context, grant *domain.OAuthGr
 	identity, err := s.ssoStore.GetIdentity(ctx, subject.IdentityID)
 	switch {
 	case err != nil:
-		return nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "store_unavailable")
+		return nil, oauthReadFailure(ctx, err, "store_unavailable")
 	case identity == nil || identity.ID != subject.IdentityID || identity.ProviderID != *subject.SSOProviderID:
 		return nil, oauthReason(ErrOAuthTokenInvalid, "underlying_auth_revoked")
 	case !identity.Active:
@@ -756,7 +776,7 @@ func (s *OAuthASService) liveSSOActor(ctx context.Context, grant *domain.OAuthGr
 	}
 	memberships, err := s.ssoStore.ListTeamMembershipsForIdentity(ctx, identity.ID)
 	if err != nil {
-		return nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "store_unavailable")
+		return nil, oauthReadFailure(ctx, err, "store_unavailable")
 	}
 	var selected *domain.SSOTeamMembership
 	for _, item := range memberships {
@@ -783,7 +803,7 @@ func (s *OAuthASService) liveSSOActor(ctx context.Context, grant *domain.OAuthGr
 	case err == nil && validated == nil, errors.Is(err, ErrSSOProviderDisabled):
 		return nil, oauthReason(ErrOAuthAccessDenied, "sso_entitlement_lost")
 	case err != nil:
-		return nil, oauthReason(fmt.Errorf("%w: %v", ErrOAuthProviderUnavailable, err), "sso_unavailable")
+		return nil, oauthReadFailure(ctx, err, "sso_unavailable")
 	}
 	return &domain.AuthenticatedActor{
 		Team: selected.Team,

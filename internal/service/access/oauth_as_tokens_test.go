@@ -1,10 +1,13 @@
 package access
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +28,97 @@ func requireProtocolError(t *testing.T, err error, code, reason string) *OAuthPr
 	require.Equal(t, code, protocolErr.Code)
 	require.Equal(t, reason, protocolErr.ReasonCode)
 	return protocolErr
+}
+
+type heldOAuthAuthorityProviderList struct {
+	SSOStore
+	read func(context.Context) ([]*domain.SSOProvider, error)
+}
+
+func (r heldOAuthAuthorityProviderList) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
+	return r.read(ctx)
+}
+
+func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOAuthTestFixture(t)
+		tokens := f.connect(f.aliasResource("team-a"), f.keyA)
+		ctx := t.Context()
+		target := aliasTarget("team-a")
+		actor, grant, err := f.service.AuthenticateBuiltinOAuthBearer(ctx, tokens.AccessToken, target)
+		require.NoError(t, err)
+		require.Equal(t, f.teamA, actor.Team.ID)
+		require.NotEqual(t, uuid.Nil, grant)
+
+		// Exercise the actual SSO authority lookup inside reauthentication, with
+		// a deterministic dependency held until the child context ends.
+		original := f.sso.repo
+		held := func(cancelInstead bool, read func(context.Context) ([]*domain.SSOProvider, error)) error {
+			var live context.Context
+			var cancel context.CancelFunc
+			if cancelInstead {
+				live, cancel = context.WithCancel(ctx)
+			} else {
+				live, cancel = context.WithTimeout(ctx, time.Second)
+			}
+			defer cancel()
+			defer func() { f.sso.repo = original }()
+			reads := 0
+			f.sso.repo = heldOAuthAuthorityProviderList{SSOStore: original, read: func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
+				reads++
+				require.NoError(t, ioCtx.Err(), "authority I/O must actually start")
+				if cancelInstead {
+					cancel()
+				}
+				<-ioCtx.Done()
+				return read(ioCtx)
+			}}
+			result, grantID, err := f.service.AuthenticateBuiltinOAuthBearer(live, tokens.AccessToken, target)
+			require.Nil(t, result)
+			require.Equal(t, uuid.Nil, grantID)
+			require.Equal(t, 1, reads)
+			require.NoError(t, ctx.Err())
+			return err
+		}
+		ioInterrupted := func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
+			return nil, fmt.Errorf("held provider read: %w", ioCtx.Err())
+		}
+		for _, interrupted := range []error{context.DeadlineExceeded, context.Canceled} {
+			err := held(interrupted == context.Canceled, ioInterrupted)
+			require.ErrorIs(t, err, interrupted)
+			require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
+			require.Equal(t, "authority_unavailable", OAuthErrorReasonCode(err))
+			require.NotErrorIs(t, err, ErrOAuthTokenInvalid)
+		}
+		err = held(false, func(context.Context) ([]*domain.SSOProvider, error) {
+			return nil, errors.New("independent provider registry failure")
+		})
+		require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, "authority_unavailable", OAuthErrorReasonCode(err))
+
+		err = held(false, func(context.Context) ([]*domain.SSOProvider, error) {
+			return []*domain.SSOProvider{{Name: "Invalid external OAuth authority", Enabled: true,
+				ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true}}}, nil
+		})
+		require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
+		require.NotErrorIs(t, err, context.DeadlineExceeded, "an opaque unavailable mode is not a context cause")
+		require.Equal(t, "authority_unavailable", OAuthErrorReasonCode(err))
+
+		// When the still-live outer request rechecks, an actual withdrawal must
+		// be classified as revocation, including when it races the child deadline.
+		require.NoError(t, f.service.RevokeToken(ctx, tokens.AccessToken, "access_token", f.clientID, "127.0.0.1"))
+		err = held(false, func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
+			return original.ListEnabledProviders(ioCtx)
+		})
+		require.ErrorIs(t, err, ErrOAuthTokenInvalid)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, "grant_revoked", OAuthErrorReasonCode(err))
+		_, _, err = f.service.AuthenticateBuiltinOAuthBearer(ctx, tokens.AccessToken, target)
+		require.ErrorIs(t, err, ErrOAuthTokenInvalid)
+		require.Equal(t, "grant_revoked", OAuthErrorReasonCode(err))
+		f.requireNoSecretsLogged()
+	})
 }
 
 func TestBuiltinOAuthConnectionsAreIndependentAndResourceBound(t *testing.T) {

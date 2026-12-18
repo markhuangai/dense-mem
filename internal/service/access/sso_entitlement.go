@@ -3,12 +3,12 @@ package access
 import (
 	"context"
 	"errors"
-	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
@@ -21,6 +21,22 @@ type ssoEntitlementFailureDecision struct {
 
 func (e *ssoEntitlementFailureDecision) Error() string { return e.Reason }
 func (e *ssoEntitlementFailureDecision) Unwrap() error { return ErrSSOEntitlementRefreshStale }
+
+// WithRecallSSORecheck marks only a live recheck of an already authenticated
+// Recall request. Normal sign-in, bearer admission and token issuance retain
+// their existing stale/unavailable SSO classifications.
+func WithRecallSSORecheck(ctx context.Context) context.Context {
+	return accesscontract.WithSSORenewalRecheck(ctx)
+}
+
+func ssoRenewalInterruption(ctx context.Context, cause error) error {
+	if errors.Is(cause, accesscontract.ErrSSOEntitlementSuperseded) ||
+		errors.Is(cause, ErrSSOAccessDenied) || errors.Is(cause, ErrSSOProviderDisabled) {
+		return nil
+	}
+	return accesscontract.SSORenewalRecheckInterruption(ctx, cause)
+}
+
 func ssoVerificationUnavailable(err error) bool {
 	var decision *ssoEntitlementFailureDecision
 	return errors.As(err, &decision) && decision.Outcome == "unavailable"
@@ -194,11 +210,20 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 		}
 		check, err := s.repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: subject.Subject, AuthorityRevision: provider.AuthorityRevision, StartedAt: now})
 		if err != nil {
+			if stopped := ssoRenewalInterruption(ctx, err); stopped != nil {
+				return nil, stopped
+			}
 			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", "entitlement_check_unavailable")
 		}
 		providerCtx, cancel := s.providerContext(ctx, runtime)
 		groups, lookupErr := s.resolveGroups(providerCtx, runtime, *provider, subject.Subject, "")
+		stopped := ssoRenewalInterruption(providerCtx, lookupErr)
 		cancel()
+		if stopped != nil {
+			// No verdict was made. In particular, do not persist a provider
+			// outage based on the optional Recall deadline.
+			return nil, stopped
+		}
 		mappingCount := 0
 		var effectiveScopes []string
 		status, reason := "active", "verified"
@@ -237,6 +262,13 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 				reason = "superseded"
 			}
 			s.logEntitlementCheck(ctx, *provider, *cache, reason)
+			// A matching cache-write interruption is not a new verdict, but
+			// it must not hide a prior outage or loss of this team's read.
+			if status == "active" && hasCredentialScope(effectiveScopes, CredentialScopeRead) {
+				if stopped := ssoRenewalInterruption(ctx, err); stopped != nil {
+					return nil, stopped
+				}
+			}
 			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", reason)
 		}
 		s.logEntitlementCheck(ctx, *provider, *cache, reason, observability.String("cache_result", "miss"), observability.String("previous_cache_status", previousStatus), observability.Int("mapping_count", mappingCount), observability.String("selected_team_id", subject.TeamID.String()), observability.LogAttr{Key: "effective_scopes", Value: effectiveScopes})

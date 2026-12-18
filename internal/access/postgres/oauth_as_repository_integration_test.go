@@ -460,6 +460,10 @@ func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
 	retireKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-retire-key")
 	controlKey := createLedgerProfile(t, adminDB, rls, teamID, "oauth-control-key")
 	otherKey := createLedgerProfile(t, adminDB, rls, otherTeamID, "oauth-other-team-key")
+	t.Run("recall_rechecks_original_access_token", func(t *testing.T) {
+		credential := createLedgerProfile(t, adminDB, rls, teamID, "recall-original-token")
+		checkRecallReadOAuthWithdrawal(t, adminDB, appDB, rls, teamID, credential, clientID, repo)
+	})
 	rotateGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, rotateKey))
 	revokeGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, revokeKey))
 	retireGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, retireKey))

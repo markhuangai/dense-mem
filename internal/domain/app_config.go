@@ -31,6 +31,8 @@ const (
 	MaxOperationLogMaxMiB               = 1048576
 	AppConfigPrivateMemoryRetentionDays = "PRIVATE_MEMORY_RETENTION_DAYS"
 
+	AppConfigRecallMultiHopEnabled = "RECALL_MULTI_HOP_ENABLED"
+
 	AppConfigRecallFeedbackEnabled       = "RECALL_FEEDBACK_ENABLED"
 	AppConfigRecallFeedbackRetentionDays = "RECALL_FEEDBACK_RETENTION_DAYS"
 
@@ -54,13 +56,15 @@ type GeneralConfigSettings struct {
 	Effective  GeneralRuntimeConfig `json:"effective"`
 }
 
-// GeneralConfigItem is one control-panel editable general config entry.
-type GeneralConfigItem struct {
+// AppConfigItem is a non-secret control-panel setting and its effective value.
+type AppConfigItem struct {
 	Key            string    `json:"key"`
 	Value          string    `json:"value"`
 	EffectiveValue string    `json:"effective_value"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
+
+type GeneralConfigItem = AppConfigItem
 
 // GeneralRuntimeConfig is the effective shared runtime config.
 type GeneralRuntimeConfig struct {
@@ -132,6 +136,18 @@ type PrivateMemoryConfigItem struct {
 
 type PrivateMemoryRuntimeConfig struct {
 	RetentionDays int `json:"retention_days"`
+}
+
+// RecallConfigSettings is the private control panel's current, repairable snapshot.
+// A missing or invalid stored value is presented as an empty string, never as raw data.
+type RecallConfigSettings struct {
+	UpdateTime         string              `json:"update_time"`
+	Items              []AppConfigItem     `json:"items"`
+	Effective          RecallRuntimeConfig `json:"effective"`
+	InvalidStoredValue bool                `json:"invalid_stored_value"`
+}
+type RecallRuntimeConfig struct {
+	MultiHopEnabled bool `json:"multi_hop_enabled"`
 }
 
 // RecallFeedbackConfigSettings is the editable runtime configuration for

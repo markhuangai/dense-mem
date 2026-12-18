@@ -3,6 +3,46 @@
   "capability": "recall",
   "cases": [
     {
+      "id": "recall/TestRecallHopAuthorizationAndFreshness",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallHopAuthorizationAndFreshness$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/hop_integration_test.go",
+      "required_subtests": ["recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment", "direct_topic_membership_removed_during_assessment"]
+    },
+    {
+      "id": "recall/TestRecallHopRevalidatesSkippedInitialRerank",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallHopRevalidatesSkippedInitialRerank$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/hop_integration_test.go",
+      "required_subtests": ["limit_one", "initial_degraded", "historical_conflict"]
+    },
+    {
+      "id": "recall/TestRecallHopRequiresPresentTemporalProjection",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallHopRequiresPresentTemporalProjection$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/hop_temporal_integration_test.go",
+      "required_subtests": ["valid_at_only", "valid_and_known_at"]
+    },
+    {
+      "id": "recall/TestRecallHopProjectionAndTargetRerank",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallHopProjectionAndTargetRerank$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/hop_projection_integration_test.go",
+      "required_subtests": ["pending_target", "failed_target", "retained_projection_changed", "stale_target_rerank", "revoked_target_rerank"]
+    },
+    {
+      "id": "recall/TestRecallHopPrivateShortlistStatementFailure",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallHopPrivateShortlistStatementFailure$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/hop_private_shortlist_integration_test.go",
+      "required_subtests": ["optional_private_keeps_shared", "private_only_is_required", "shared_target_is_required", "live_grant_is_required"]
+    },
+    {
       "id": "repository/TestRecallPG18AccessPaths",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallPG18AccessPaths$",

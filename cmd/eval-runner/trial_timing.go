@@ -73,7 +73,18 @@ func timingCorrelation(id string) string {
 
 func (s *searchLogs) unavailableTiming(ctx context.Context, c *evalharness.Capture, id, reason string) error {
 	if s.split {
-		return s.invalidTiming(id, "", reason)
+		err := s.invalidTiming(id, "", reason)
+		if !s.hop {
+			return err
+		}
+		// Bad evidence affects its own authenticated group, not other rows.
+		if id != "" && (s.calls[id] != nil || len(s.calls) < maxTimingCalls) {
+			if s.calls == nil {
+				s.calls = map[string]*callRecords{}
+			}
+			s.calls[id] = &callRecords{unavailable: true}
+		}
+		return nil
 	}
 	// Shared runs can still score answers, but a later matching record cannot repair a rejected group.
 	if id != "" && (s.calls[id] != nil || len(s.calls) < maxTimingCalls) {
@@ -98,12 +109,16 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 		return nil
 	}
 	id := timingCorrelation(r.Correlation)
+	maxIntervals, maxSQL := 64, observability.MaxSQLIntervals
+	if s.hop && s.replay != nil && s.replay.manifest.Strategy == "generation_hop" && r.Tool == "recall_memory" {
+		maxIntervals, maxSQL = observability.MaxRecallHopIntervals, observability.MaxRecallHopSQLIntervals
+	}
 	if r.Version != 1 || r.Clock != "server_monotonic" || id == "" || jsonstrict.RejectDuplicateFields(line) != nil ||
-		r.Statements < 0 || r.Statements > observability.MaxSQLIntervals || len(r.SQL) > observability.MaxSQLIntervals || len(r.Intervals) > 64 {
+		r.Statements < 0 || r.Statements > maxSQL || len(r.SQL) > maxSQL || len(r.Intervals) > maxIntervals {
 		return s.unavailableTiming(ctx, c, id, "invalid_timing_identity_or_bounds")
 	}
 	if s.split && (r.Team == "" || r.Profile == "" || r.Credential == "" || r.Team != s.scope.TeamID || r.Credential != s.scope.CredentialID || s.scope.OwnerID != "" && r.Profile != s.scope.OwnerID) {
-		return s.invalidTiming(r.Correlation, "", "mixed_timing_scope")
+		return s.unavailableTiming(ctx, c, r.Correlation, "mixed_timing_scope")
 	}
 	if s.calls == nil {
 		s.calls = map[string]*callRecords{}
@@ -137,6 +152,7 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 }
 
 func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) error {
+	var emitErr error
 	for id, pair := range s.calls {
 		if pair.unavailable {
 			continue
@@ -148,6 +164,12 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 			}
 			continue
 		}
+		if s.hop && pair.mcp != nil && pair.mcp.Tool == "recall_memory" {
+			if s.hopHTTP == nil {
+				s.hopHTTP = map[string]map[string]hopHTTPReceipt{}
+			}
+			s.hopHTTP[id] = assessmentHTTPReceipts(pair.mcp.Intervals)
+		}
 		pair.measured = &result
 		pair.sql = nil
 		pair.mcp = nil
@@ -156,21 +178,38 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 			evalharness.CallTiming
 			ClientUS *int64 `json:"client_us"`
 		}{CallTiming: result}
-		if err := c.EmitContext(ctx, "eval_call_timing", map[string]any{"correlation_id": id, "clock": "server_monotonic", "version": 1, "timing": server}); err != nil {
-			return err
+		if emitErr == nil {
+			emitErr = c.EmitContext(ctx, "eval_call_timing", map[string]any{"correlation_id": id, "clock": "server_monotonic", "version": 1, "timing": server})
+			if emitErr != nil && !s.hop {
+				return emitErr
+			}
 		}
 	}
 	if s.split {
 		for _, id := range s.wires {
 			if s.calls[id] != nil {
-				return s.invalidTiming(id, "", "unmatched_provider_exchange")
+				if err := s.unavailableTiming(ctx, c, id, "unmatched_provider_exchange"); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return nil
+	if s.hop {
+		s.preserved = make(map[string]*callRecords, len(s.calls))
+		for id, p := range s.calls {
+			if !p.unavailable && p.measured != nil {
+				s.preserved[id] = p
+			}
+		}
+	}
+	return emitErr
 }
 
 func (s *searchLogs) scoreTiming(o evalharness.Observation) (evalharness.TrialTiming, error) {
+	return s.joinScoreTiming(o, s.calls, true)
+}
+
+func (s *searchLogs) joinScoreTiming(o evalharness.Observation, records map[string]*callRecords, consume bool) (evalharness.TrialTiming, error) {
 	var t evalharness.TrialTiming
 	if len(o.Hosts) != 1 || len(o.Hosts[0].Calls) == 0 || o.Hosts[0].Calls[0].CorrelationID != o.Initial.CorrelationID {
 		return t, s.invalidTiming("", o.QuestionID, "initial_correlation_unavailable")
@@ -183,20 +222,78 @@ func (s *searchLogs) scoreTiming(o evalharness.Observation) (evalharness.TrialTi
 	}
 	for index, call := range host.Calls {
 		id := call.CorrelationID
-		pair := s.calls[id]
+		pair := records[id]
 		if pair == nil || pair.measured == nil || pair.measured.Tool != call.Tool {
-			return t, s.invalidTiming(id, o.QuestionID, "missing_or_reused_call")
+			if consume {
+				return t, s.invalidTiming(id, o.QuestionID, "missing_or_reused_call")
+			}
+			return t, errors.New("no_independently_verified_call_timing")
 		}
 		row := *pair.measured
 		row.ClientUS = int64(call.ElapsedMS * 1000)
 		row.Successful = row.Successful && call.Error == ""
 		t.Calls = append(t.Calls, row)
-		delete(s.calls, id)
-		if c := s.capture; c != nil && c.Logger != nil {
+		if consume {
+			delete(records, id)
+		}
+		if c := s.capture; consume && c != nil && c.Logger != nil {
 			c.Logger.DebugContext(observability.WithSinkSuppressed(context.Background()), "eval_call_timing", "run_id", c.RunID, "question_id", o.QuestionID, "policy", host.Policy, "call_index", index, "tool", call.Tool, "correlation_id", id, "server_us", row.ServerUS, "client_us", row.ClientUS, "reader_http_us", t.HTTPUS, "reader_queue_us", t.QueueUS, "reader_backoff_us", t.BackoffUS, "reader_retries", t.Retries, "reader_timeouts", t.Timeouts)
 		}
 	}
 	return t, nil
+}
+
+type hopHTTPReceipt struct {
+	TimedOut, Delivered, LocalDeadline bool
+}
+
+// A provider-attempt deadline can classify transport timeout. A deadline after
+// successful HTTP needs a uniquely enclosing, locally failed hop assessment,
+// and affects only that assessment's last physical attempt. The whole Recall
+// deadline cannot attest either.
+func assessmentHTTPReceipts(spans []stageInterval) map[string]hopHTTPReceipt {
+	result := map[string]hopHTTPReceipt{}
+	contains := func(outer, inner stageInterval) bool {
+		return outer.Offset <= inner.Offset && outer.Offset+outer.Duration+1 >= inner.Offset+inner.Duration
+	}
+	for _, http := range spans {
+		if http.Stage != "assessment_http" || http.Exchange == "" {
+			continue
+		}
+		var provider, assessment stageInterval
+		providerCount, assessmentCount := 0, 0
+		for _, span := range spans {
+			if !contains(span, http) {
+				continue
+			}
+			switch span.Stage {
+			case "provider_attempt":
+				if span.Exchange == "" || span.Exchange == http.Exchange {
+					providerCount++
+					provider = span
+				}
+			case "hop_assessment":
+				assessmentCount++
+				assessment = span
+			}
+		}
+		proof := hopHTTPReceipt{
+			TimedOut:  http.Outcome == "deadline_exceeded" || providerCount == 1 && provider.Outcome == "deadline_exceeded",
+			Delivered: http.Outcome == "success" && providerCount == 1 && provider.Outcome == "success",
+		}
+		if proof.Delivered && assessmentCount == 1 && assessment.Outcome == "deadline_exceeded" && contains(assessment, provider) {
+			proof.LocalDeadline = true
+			for _, later := range spans {
+				if later.Stage == "assessment_http" && later.Exchange != http.Exchange && contains(assessment, later) &&
+					later.Offset >= http.Offset {
+					proof.LocalDeadline = false
+					break
+				}
+			}
+		}
+		result[http.Exchange] = proof
+	}
+	return result
 }
 
 type intervalKind int

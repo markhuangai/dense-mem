@@ -21,14 +21,17 @@ import (
 )
 
 type databaseCase struct {
-	ID         string `json:"id"`
-	Package    string `json:"package"`
-	Run        string `json:"run"`
-	Phase      string `json:"phase"`
-	Scenario   string `json:"scenario,omitempty"`
-	Source     string `json:"source"`
-	Capability string `json:"-"`
+	ID               string   `json:"id"`
+	Package          string   `json:"package"`
+	Run              string   `json:"run"`
+	Phase            string   `json:"phase"`
+	Scenario         string   `json:"scenario,omitempty"`
+	Source           string   `json:"source"`
+	RequiredSubtests []string `json:"required_subtests,omitempty"`
+	Capability       string   `json:"-"`
 }
+
+var subtestSuffix = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
 
 type caseFragment struct {
 	Version    int            `json:"version"`
@@ -233,6 +236,16 @@ func loadCases(root, phase, capabilityValue, scenarioValue, caseValue string) ([
 			}
 			if _, err := regexp.Compile(item.Run); err != nil {
 				return nil, fmt.Errorf("database case %s has invalid run expression: %w", item.ID, err)
+			}
+			if len(item.RequiredSubtests) > 128 {
+				return nil, fmt.Errorf("too many required subtests for %s", item.ID)
+			}
+			checked := make(map[string]bool)
+			for _, sub := range item.RequiredSubtests {
+				if checked[sub] || len(sub) > 256 || !subtestSuffix.MatchString(sub) {
+					return nil, fmt.Errorf("invalid or duplicate required subtest in %s", item.ID)
+				}
+				checked[sub] = true
 			}
 			if seen[item.ID] {
 				return nil, fmt.Errorf("duplicate database case %s", item.ID)
@@ -468,6 +481,19 @@ func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr
 		}
 		if action != "pass" {
 			return fmt.Errorf("required database case %s ended with %s", item.ID, action)
+		}
+		if len(item.RequiredSubtests) > 0 {
+			for sub, action := range result {
+				if strings.HasPrefix(sub, name+"/") && action != "pass" {
+					return fmt.Errorf("database subtest %s ended with %s", sub, action)
+				}
+			}
+		}
+		for _, suffix := range item.RequiredSubtests {
+			sub := name + "/" + suffix
+			if outcome := result[sub]; outcome != "pass" {
+				return fmt.Errorf("required database subtest %s did not pass: %s", sub, outcome)
+			}
 		}
 	}
 	return nil

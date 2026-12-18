@@ -183,7 +183,15 @@ func (h credentialRedactingHandler) Handle(ctx context.Context, record slog.Reco
 		if attr.Key == "" {
 			return true
 		}
-		protected := snapshotter.snapshot(slogValueAny(attr.Value.Resolve()), MaxOperationMetadataBytes)
+		budget := MaxOperationMetadataBytes
+		// Only the collector builds these two fixed-format fields. They are
+		// still protected in full, never written to the operations database.
+		if ctx != nil && ctx.Value(recallTimingExportKey{}) == true &&
+			((record.Message == "mcp_tool_timing" && attr.Key == "intervals") ||
+				(record.Message == "eval_sql_intervals" && attr.Key == "sql_offsets_us")) {
+			budget = maxRecallTimingFieldBytes
+		}
+		protected := snapshotter.snapshot(slogValueAny(attr.Value.Resolve()), budget)
 		if protected.UnavailableReason != CredentialProtectionAvailable {
 			if protectedContext.unavailable == CredentialProtectionAvailable {
 				protectedContext.unavailable = protected.UnavailableReason

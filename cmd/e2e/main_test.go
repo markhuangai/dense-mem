@@ -170,7 +170,7 @@ func TestRunBatchUsesIntegrationTagWithRealGoPackage(t *testing.T) {
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	contents := "//go:build integration\n\npackage fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestIntegrationFixture(t *testing.T) {}\n\nfunc TestSkippedIntegrationFixture(t *testing.T) { t.Skip(\"intentional runner fixture skip\") }\n\nfunc TestFailedIntegrationFixture(t *testing.T) { t.Fatal(\"intentional runner fixture failure\") }\n\nfunc TestSlowIntegrationFixture(t *testing.T) {\n\ttime.Sleep(10 * time.Second)\n}\n\nfunc TestRemainingBudgetIntegrationFixture(t *testing.T) {\n\ttime.Sleep(2 * time.Second)\n}\n"
+	contents := "//go:build integration\n\npackage fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n\t\"os\"\n)\n\nfunc TestIntegrationFixture(t *testing.T) { t.Run(\"visible\", func(t *testing.T) {}); t.Run(\"skipped\", func(t *testing.T) { if os.Getenv(\"E2E_FIXTURE_ONLY_SKIP\") == \"1\" {t.Skip()} }) }\n\nfunc TestSkippedIntegrationFixture(t *testing.T) { t.Skip(\"intentional runner fixture skip\") }\n\nfunc TestFailedIntegrationFixture(t *testing.T) { t.Fatal(\"intentional runner fixture failure\") }\n\nfunc TestSlowIntegrationFixture(t *testing.T) {\n\ttime.Sleep(10 * time.Second)\n}\n\nfunc TestRemainingBudgetIntegrationFixture(t *testing.T) {\n\ttime.Sleep(2 * time.Second)\n}\n"
 	if err := os.WriteFile(filepath.Join(pkgDir, "fixture_integration_test.go"), []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,23 @@ func TestRunBatchUsesIntegrationTagWithRealGoPackage(t *testing.T) {
 		Cases:   []databaseCase{{ID: "fixture/TestIntegrationFixture", Run: "^TestIntegrationFixture$"}},
 	}, 10*time.Second); err != nil {
 		t.Fatalf("tagged runBatch() error = %v", err)
+	}
+
+	for _, expected := range []struct {
+		name string
+		pass bool
+	}{{"visible", true}, {"skipped", false}, {"missing", false}} {
+		if expected.name == "skipped" {
+			t.Setenv("E2E_FIXTURE_ONLY_SKIP", "1")
+		} else {
+			t.Setenv("E2E_FIXTURE_ONLY_SKIP", "")
+		}
+		err := runBatch(root, packageBatch{Package: "./fixture", Cases: []databaseCase{{
+			ID: "fixture/TestIntegrationFixture", Run: "^TestIntegrationFixture$", RequiredSubtests: []string{expected.name},
+		}}}, 10*time.Second)
+		if (err == nil) != expected.pass {
+			t.Errorf("subtest %s: %v", expected.name, err)
+		}
 	}
 
 	if err := runBatch(root, packageBatch{
@@ -640,4 +657,44 @@ func TestE2ERunnerMainListModesUseRegisteredInventory(t *testing.T) {
 	flag.CommandLine = flag.NewFlagSet("e2e-test-capabilities", flag.ContinueOnError)
 	os.Args = []string{"e2e", "-root", root, "-phase", "scenario", "-list-capabilities"}
 	main()
+}
+
+func TestRecallHopHostedPrecheckInventory(t *testing.T) {
+	root, err := repositoryRoot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"recall/TestRecallHopAuthorizationAndFreshness", "repository/TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam", "repository/TestRecallMetadataEquivalenceAndKnownEvidence", "recall/TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership", "repository/TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt", "repository/TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible", "repository/TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace", "repository/TestCanonicalCredentialScopesRespectMembershipGrants", "repository/TestOAuthASLifecycleRevocationUnderForcedRLS"}
+	rows, err := loadCases(root, "precheck", "", "", strings.Join(ids, ","))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(ids) {
+		t.Fatalf("got %d unique precheck cases, want %d", len(rows), len(ids))
+	}
+	required := map[string][]string{
+		ids[0]: {"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment", "direct_topic_membership_removed_during_assessment"},
+		ids[7]: {"recall_live_read_scope_and_generation"}, ids[8]: {"recall_rechecks_original_access_token"},
+	}
+	seen := map[string]bool{}
+	for _, c := range rows {
+		if seen[c.ID] || c.Phase != "precheck" {
+			t.Fatalf("unexpected registered case %s", c.ID)
+		}
+		seen[c.ID] = true
+		subs := map[string]bool{}
+		for _, sub := range c.RequiredSubtests {
+			subs[sub] = true
+		}
+		for _, sub := range required[c.ID] {
+			if !subs[sub] {
+				t.Fatalf("missing required terminal coverage for %s/%s", c.ID, sub)
+			}
+		}
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Fatalf("missing precheck: %s", id)
+		}
+	}
 }

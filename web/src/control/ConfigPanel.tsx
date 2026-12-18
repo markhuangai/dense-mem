@@ -12,12 +12,13 @@ import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAut
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
 import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
+import { RecallConfigPanel, recallSettingsCopy } from "./RecallConfigPanel";
 import { TopicTeamConcurrencyField } from "./TopicTeamConcurrencyField";
 import type { TopicMaintenanceStatus } from "../api";
 
 import { useUnsavedChanges, useViewTransition } from "../ui/navigation";
 
-export type ConfigTab = "general" | "sso" | "operation-logs" | "recall-feedback" | "telemetry-pricing" | "decisions";
+export type ConfigTab = "general" | "sso" | "operation-logs" | "recall" | "recall-feedback" | "telemetry-pricing" | "decisions";
 
 const CONFIG_LABELS: Record<string, string> = {
   APP_TIMEZONE: "Timezone",
@@ -119,6 +120,7 @@ const sections = [
   { id: "operation-logs", label: "Log retention", info: "Set how long to keep logs and when to pause database logging.", icon: ListFilter, Panel: OperationLogConfigPanel },
   { id: "decisions", label: "Model decisions", info: "Choose model-assisted tasks and token limits.", icon: Network, Panel: DecisionConfigPanel },
   { id: "telemetry-pricing", label: "Model pricing", info: "Estimate verifier and embedding costs per million tokens.", icon: Settings, Panel: TelemetryPricingConfigPanel },
+  { id: "recall", get label() { return recallSettingsCopy().section; }, get info() { return recallSettingsCopy().summary; }, icon: Search, Panel: RecallConfigPanel },
   { id: "recall-feedback", label: "Feedback collection & retention", info: "Collect feedback and set the lifetime of investigations.", icon: MessageSquare, Panel: RecallFeedbackConfigPanel },
   { id: "sso", label: "Sign-in & endpoints", info: "Manage SSO, public URLs, OAuth callbacks and session duration.", icon: Settings, Panel: SSOConfigPanel },
   { id: "general", label: "Service time", info: "Set the timezone used for service activity.", icon: Clock, Panel: GeneralConfigPanel },

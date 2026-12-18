@@ -77,7 +77,8 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 	if input.ExpansionEnabled {
 		candidateLimit = recallOverfetchLimit(requestedInput.Limit)
 	}
-	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled) {
+	_, hop := ctx.Value(hopTraceKey{}).(hopTrace)
+	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled || hop) {
 		err = snapshots.WithEvidenceSnapshot(ctx, input.TeamID, func(repository recallcontract.SearchRepository) error {
 			scoped := *r
 			scoped.repository = repository
@@ -120,7 +121,18 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	fusion.Finish(nil, len(candidates))
 	packet := r.rankingPacket(ctx, input, contract, candidateLimit, candidates)
 	var bridges map[string]recallcontract.EvidenceBridge
+	var ordinary map[string]bool
+	trace, hop := ctx.Value(hopTraceKey{}).(hopTrace)
+	if hop {
+		trace.run.rememberLineage(input.SpaceID, trace.lookup, nil)
+	}
 	if input.ExpansionEnabled && len(candidates) > 0 {
+		if hop {
+			ordinary = map[string]bool{}
+			for _, c := range candidates {
+				ordinary[c.ID] = true
+			}
+		}
 		candidates, bridges, err = r.expandWithPacket(ctx, input, contract, batch, candidates, packet)
 		if err != nil {
 			return nil, err
@@ -158,12 +170,17 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	candidates, promoted := localOrder(candidates, batch, hydrated, input)
 	results, conflictSources, organizationCode := selectRecallEvidence(candidates, hydrated, input)
+	if hop && ordinary != nil {
+		l, e := captureHopLineage(ctx, r.repository, input, contract, ordinary, bridges, results, hydrated.Hits)
+		if e != nil {
+			selection.Finish(e, 0)
+			return nil, e
+		}
+		trace.run.rememberLineage(input.SpaceID, trace.lookup, l)
+	}
 	selection.Finish(nil, len(results))
 	r.logRanking(ctx, input, batch, packet, hydrated, candidates, results, promoted)
-	searchState := batch.SearchState
-	for _, hit := range results {
-		searchState = domain.CombineSearchProjectionStates(searchState, hit.SearchState)
-	}
+	searchState := foldRecallProjection(batch.SearchState, results)
 	if organizationCode == "" {
 		organizationCode = batch.OrganizationDegradation
 	}
@@ -182,6 +199,13 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 		TeamID: input.TeamID, SearchState: searchState, Results: results, Degradations: organizationDegradation("evidence", organizationCode),
 		EvidenceConflicts: conflicts.Evidence,
 	}, nil
+}
+
+func foldRecallProjection(state string, hits []recallcontract.RecallEvidenceHit) string {
+	for _, hit := range hits {
+		state = domain.CombineSearchProjectionStates(state, hit.SearchState)
+	}
+	return state
 }
 
 type recallCandidate struct {
@@ -344,6 +368,7 @@ func (r *Retrieval) rankingPacket(ctx context.Context, input recallcontract.Reca
 	branch, _ := recallBranchFromContext(ctx)
 	_, decision := recallDecisions(ctx)
 	p := &RankingPacket{Capture: uuid.NewString(), Space: input.SpaceID, Generation: branch.Generation, Expected: map[string]int64{}, Limit: input.Limit, CandidateLimit: limit, Query: input.Query, Plan: input.TextPlan, Known: input.KnownEvidenceIDs, SkipRefinement: input.SkipRefinement, LengthFirst: input.LengthFirst, Filtered: len(input.TopicIDs) > 0 || len(input.MetadataFilter) > 0 || input.ValidAt != nil || input.KnownAt != nil, Decision: decision && r.decisions != nil, ExpansionEnabled: input.ExpansionEnabled, OrganizationEnabled: input.OrganizationEnabled, TextRun: input.Query != "", VectorRun: len(input.QueryEmbedding) > 0, OrganizationRun: input.OrganizationEnabled || input.Query == "" && input.TopicIDs != nil, Fused: slices.Clone(fused), Hydrated: map[string]string{}}
+	p.HopOperation, _, p.HopRound, p.HopLookup = hopAttribution(ctx)
 	for _, b := range recallBranches(actor) {
 		p.Expected[branchID(b)] = b.Generation
 	}
@@ -385,13 +410,31 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		p.Selected[i] = h.EvidenceID
 		p.Scores = append(p.Scores, h.Score)
 	}
-	logger.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "relaxed_weight", p.RelaxedWeight, "weight_reason", p.WeightReason, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
+	if t, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok {
+		p.SearchState = closedHopSearchState(foldRecallProjection(batch.SearchState, results))
+		if t.run.pools[p.Space] == nil {
+			t.run.pools[p.Space] = map[int]hopPool{}
+		}
+		t.run.pools[p.Space][t.lookup] = hopPool{p.Hydrated, p.IndexID, p.IndexGeneration}
+		logger = logger.With(appendHopAttrs(ctx)...)
+	}
+	summary := logger
+	if p.HopOperation != "" {
+		// "vector" is a retention-sensitive key, even for a scalar. Use
+		// explicit count-only names for the protected replay summary.
+		summary = summary.With("text_hit_count", len(p.Text), "vector_hit_count", len(p.Vector))
+	}
+	summary.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "relaxed_weight", p.RelaxedWeight, "weight_reason", p.WeightReason, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
 	body, err := json.Marshal(p)
 	if err != nil {
 		logger.WarnContext(ctx, "diagnostic_body_unavailable", "reason_code", "diagnostic_encoding_failed")
 		return
 	}
-	observability.LogDiagnosticBody(ctx, logger, r.protector, "recall_ranked_candidates", body, modelprovider.MaxProviderDiagnosticBodyBytes, slog.String("team_id", input.TeamID), slog.String("space_id", p.Space), slog.String("diagnostic_capture_id", p.Capture))
+	attrs := []slog.Attr{slog.String("space_id", p.Space), slog.String("diagnostic_capture_id", p.Capture)}
+	if p.HopOperation == "" {
+		attrs = append(attrs, slog.String("team_id", input.TeamID))
+	}
+	observability.LogDiagnosticBody(ctx, logger, r.protector, "recall_ranked_candidates", body, modelprovider.MaxProviderDiagnosticBodyBytes, attrs...)
 }
 
 func (r *Retrieval) finishObservedDecision(ctx context.Context, input recallcontract.RecallEvidenceInput, result *recallcontract.RecallEvidenceResult) (*recallcontract.RecallEvidenceResult, error) {

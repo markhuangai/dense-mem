@@ -54,7 +54,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 	started := time.Now()
 	result = HostResult{Policy: policy, Citations: []Citation{}, Calls: []MemoryCall{}, Attempts: []ProviderAttempt{}}
 	defer func() { result.ElapsedMS = float64(time.Since(started)) / float64(time.Millisecond) }()
-	if policy != "single" && policy != "multi_turn" || manifest.RecallTrial != "" && (manifest.RecallTrial != "split" || manifest.ReaderPolicy != policy) {
+	if policy != "single" && policy != "multi_turn" || manifest.RecallTrial != "" && (manifest.RecallTrial != "split" && manifest.RecallTrial != "hop" || manifest.ReaderPolicy != policy) {
 		result.Error = "unknown answer policy"
 		return result
 	}
@@ -71,7 +71,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 	}
 	first.CorrelationID = initial.CorrelationID
 	result.Calls = append(result.Calls, first)
-	if manifest.RecallTrial == "split" {
+	if manifest.RecallTrial != "" {
 		projection, err := readerMessage(question.Query, "", result.Calls)
 		if err != nil {
 			result.Error = "first reader projection failed"
@@ -366,6 +366,25 @@ const firstReaderVersion = "first-reader-v1"
 const readerVersion = "memory-calls-v1"
 const historyPolicy = "incremental-history-v1"
 const followupPolicy = "unseen-text-v1"
+
+// TrialReaderDigests binds the captured Recall packet to the exact first
+// reader message and its policy-neutral projection without retaining the text.
+func TrialReaderDigests(question, policy string, initial MemoryCall) (neutral, actual string, err error) {
+	if policy != "single" && policy != "multi_turn" {
+		return "", "", errors.New("invalid first reader policy")
+	}
+	calls := []MemoryCall{initial}
+	body, err := readerMessage(question, "", calls)
+	if err != nil {
+		return "", "", err
+	}
+	neutral = bytesHash(body)
+	body, err = readerMessage(question, policy, calls)
+	if err != nil {
+		return "", "", err
+	}
+	return neutral, bytesHash(body), nil
+}
 
 func readerMessage(question, policy string, calls []MemoryCall) ([]byte, error) {
 	type readerCall struct {

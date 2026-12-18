@@ -64,8 +64,27 @@ func (r *AppConfigRepositoryImpl) List(ctx context.Context) (map[string]domain.A
 	return entries, nil
 }
 
+// SelectEntries reads only the requested primary keys in a single statement
+// on the system database. Do not serve cached policy across Recall requests.
+func (r *AppConfigRepositoryImpl) SelectEntries(ctx context.Context, keys ...string) (map[string]domain.AppConfigEntry, error) {
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("at least one app config key is required")
+	}
+	var entries map[string]domain.AppConfigEntry
+	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		var err error
+		entries, err = readConfigRows(tx.Raw("SELECT key, value, updated_at FROM app_config WHERE key IN ?", keys))
+		return err
+	})
+	return entries, err
+}
+
 func listAppConfigEntries(tx *gorm.DB) (map[string]domain.AppConfigEntry, error) {
-	rows, err := tx.Raw("SELECT key, value, updated_at FROM app_config ORDER BY key ASC").Rows()
+	return readConfigRows(tx.Raw("SELECT key, value, updated_at FROM app_config ORDER BY key ASC"))
+}
+
+func readConfigRows(query *gorm.DB) (map[string]domain.AppConfigEntry, error) {
+	rows, err := query.Rows()
 	if err != nil {
 		return nil, err
 	}

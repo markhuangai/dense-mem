@@ -384,7 +384,7 @@ func TestSplitEvaluationMembershipAndCheckpoint(t *testing.T) {
 	require.NotContains(t, string(body), "source-a")
 	var measurements trialCheckpoint
 	require.NoError(t, json.Unmarshal(body, &measurements))
-	require.Error(t, measurements.join(strings.Repeat("f", 64), []CaseScore{score}, []Question{q}))
+	require.Error(t, measurements.join(strings.Repeat("f", 64), []CaseScore{score}, []Question{q}, "split", "ordinary"))
 	_, _, err = RecoverScores(m, len(items), []Question{wrongSet})
 	require.Error(t, err)
 	stale := m

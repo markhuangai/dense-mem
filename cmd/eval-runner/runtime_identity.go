@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -12,17 +14,40 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
+type runtimeEndpoint struct {
+	NetworkID, EndpointID, IPAddress string
+	Aliases                          []string
+}
+
+type runtimeNetwork struct {
+	ID, Name   string
+	Labels     map[string]string
+	Containers map[string]struct{ Name, EndpointID, IPv4Address string }
+}
+
+type runtimeVolume struct {
+	Name, Driver, Mountpoint, Scope string
+	Labels, Options                 map[string]string
+}
+
+type runtimeMount struct {
+	Type, Source, Destination, Name, Driver string
+	RW                                      bool
+}
+
 type runtimeContainer struct {
-	Mounts []struct {
-		Type, Source, Destination string
-		RW                        bool
-	}
-	Config struct {
+	ID         string
+	Path       string
+	Args       []string
+	HostConfig struct{ ExtraHosts, DNS, Links []string }
+	Mounts     []runtimeMount
+	Config     struct {
 		Env    []string
 		Image  string
 		Labels map[string]string
@@ -30,23 +55,23 @@ type runtimeContainer struct {
 	State           struct{ Running bool }
 	NetworkSettings struct {
 		Ports    map[string][]struct{ HostIP, HostPort string }
-		Networks map[string]json.RawMessage
+		Networks map[string]*runtimeEndpoint
 	}
 }
 
-func verifyRuntime(ctx context.Context, manifest evalharness.Manifest) error {
+func verifyRuntime(ctx context.Context, manifest evalharness.Manifest) (*verifiedHopControl, error) {
 	prefix := "densemem-eval-" + manifest.RunID
 	containers := make([]runtimeContainer, 2)
 	for index, kind := range []string{"server", "postgres"} {
 		body, err := exec.CommandContext(ctx, "docker", "container", "inspect", "--format", "{{json .}}", prefix+"-"+kind).Output()
 		if err != nil || json.Unmarshal(body, &containers[index]) != nil {
-			return errors.New("runner container identity cannot be verified")
+			return nil, errors.New("runner container identity cannot be verified")
 		}
 	}
-	body, err := exec.CommandContext(ctx, "docker", "network", "inspect", "--format", "{{json .Labels}}", prefix+"-network").Output()
-	var labels map[string]string
-	if err != nil || json.Unmarshal(body, &labels) != nil || labels["io.dense-mem.eval.run"] != manifest.RunID {
-		return errors.New("runner network ownership cannot be verified")
+	body, err := exec.CommandContext(ctx, "docker", "network", "inspect", "--format", "{{json .}}", prefix+"-network").Output()
+	var network runtimeNetwork
+	if err != nil || json.Unmarshal(body, &network) != nil || network.Labels["io.dense-mem.eval.run"] != manifest.RunID {
+		return nil, errors.New("runner network ownership cannot be verified")
 	}
 	if manifest.Phase == "retrieval" {
 		profile, _, _ := strings.Cut(manifest.Pass, "-")
@@ -61,10 +86,10 @@ func verifyRuntime(ctx context.Context, manifest evalharness.Manifest) error {
 		}
 		if profile == "default" {
 			if binding != "" || (expansion != "" && expansion != "false") {
-				return errors.New("shipping default overridden")
+				return nil, errors.New("shipping default overridden")
 			}
 		} else if binding != manifest.RunID || expansion != strconv.FormatBool(recallcontract.EvaluationProfile(profile).Expansion()) {
-			return errors.New("retrieval pass runtime differs from manifest")
+			return nil, errors.New("retrieval pass runtime differs from manifest")
 		}
 	}
 	fixture := manifest.RecallTrial == "split" && manifest.Mode == "fixtures"
@@ -72,17 +97,45 @@ func verifyRuntime(ctx context.Context, manifest evalharness.Manifest) error {
 		var provider runtimeContainer
 		body, err := exec.CommandContext(ctx, "docker", "container", "inspect", "--format", "{{json .}}", prefix+"-provider").Output()
 		if err != nil || json.Unmarshal(body, &provider) != nil || !provider.State.Running || provider.Config.Labels["io.dense-mem.eval.run"] != manifest.RunID || provider.NetworkSettings.Networks[prefix+"-network"] == nil || provider.Config.Image != "node:24-bookworm-slim" {
-			return errors.New("unverified owned evaluation provider")
+			return nil, errors.New("unverified owned evaluation provider")
 		}
 		if fixture {
 			ports := provider.NetworkSettings.Ports["8787/tcp"]
 			if len(ports) != 1 || ports[0].HostIP != "127.0.0.1" || ports[0].HostPort == "" ||
 				os.Getenv("DENSE_MEM_EVAL_VERIFIER_URL") != "http://127.0.0.1:"+ports[0].HostPort+"/v1" {
-				return errors.New("unverified synthetic reader endpoint")
+				return nil, errors.New("unverified synthetic reader endpoint")
 			}
 		}
 	}
-	return validateRuntime(manifest, os.Getenv, containers[0], containers[1])
+	return verifyRuntimeTargets(manifest, os.Getenv, containers[0], containers[1], network, func(name string) (runtimeVolume, error) {
+		var volume runtimeVolume
+		body, err := exec.CommandContext(ctx, "docker", "volume", "inspect", "--format", "{{json .}}", name).Output()
+		if err != nil {
+			return volume, err
+		}
+		err = json.Unmarshal(body, &volume)
+		return volume, err
+	})
+}
+
+// Nothing can use the private control token until the ordinary data-job,
+// manifest binding, endpoint, image and network checks have all succeeded.
+func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, server, postgres runtimeContainer, network runtimeNetwork,
+	inspectVolume func(string) (runtimeVolume, error)) (*verifiedHopControl, error) {
+	if network.Labels["io.dense-mem.eval.run"] != m.RunID {
+		return nil, errors.New("runner network ownership cannot be verified")
+	}
+	if err := validateRuntime(m, setting, server, postgres); err != nil {
+		return nil, err
+	}
+	if m.Operation != "run" || m.RecallTrial != "hop" {
+		return nil, nil
+	}
+	volume, err := inspectVolume("densemem-eval-" + m.RunID + "-postgres")
+	if err != nil {
+		return nil, errors.New("owned runner database volume could not be verified")
+	}
+	return bindHopControl(m, setting, server, postgres, network, volume)
 }
 
 func validateRuntime(manifest evalharness.Manifest, setting func(string) string, server, postgres runtimeContainer) error {
@@ -97,7 +150,7 @@ func validateRuntime(manifest evalharness.Manifest, setting func(string) string,
 	if server.Config.Image != manifest.Image || postgres.Config.Image != manifest.PostgresRuntimeImage() {
 		return errors.New("runtime images differ from the workflow manifest")
 	}
-	if manifest.RecallTrial == "split" {
+	if manifest.RecallTrial != "" {
 		if err := validateSplitRuntime(manifest, setting, server); err != nil {
 			return err
 		}
@@ -138,6 +191,24 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 	if m.Mode == "fixtures" {
 		want["AI_VERIFIER_API_URL"], want["AI_API_URL"] = "http://fixture-provider:8787/v1", "http://fixture-provider:8787/v1"
 	}
+	if m.RecallTrial == "hop" {
+		strategy, ok := recallcontract.TrialStrategy(m.RecallTrial, m.ReaderPolicy)
+		if !ok || m.Strategy != strategy {
+			return errors.New("invalid live hop strategy")
+		}
+		want["AI_DECISION_PROVIDER"] = "disabled"
+		want["AI_REMEMBER_MODEL"] = m.Model
+		if strategy == "generation_hop" {
+			want["AI_VERIFIER_MAX_INPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationInputTokens)
+			want["AI_VERIFIER_MAX_OUTPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationOutputTokens)
+			want["AI_VERIFIER_TOKENIZER"] = config.HopEvaluationTokenizer
+			want["AI_VERIFIER_DISABLE_TEMPERATURE"] = "true"
+		}
+	}
+	required := make(map[string]bool, len(want))
+	for key := range want {
+		required[key] = true
+	}
 	for _, pair := range server.Config.Env {
 		k, v, _ := strings.Cut(pair, "=")
 		if expected, bound := want[k]; bound {
@@ -145,25 +216,52 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 				return errors.New("split server configuration differs: " + k)
 			}
 			delete(want, k)
+		} else if required[k] {
+			return errors.New("duplicate bound server setting")
 		}
 	}
 	if len(want) != 0 {
 		return errors.New("missing split server configuration")
 	}
 	profile := filepath.Join(filepath.Dir(m.OutputDir), "profile.json")
-	expected := recallcontract.SplitBinding{RunID: m.RunID, Trial: m.RecallTrial, ReaderPolicy: m.ReaderPolicy, ManifestHash: m.ManifestHash}
+	expected := recallcontract.SplitBinding{RunID: m.RunID, Trial: m.RecallTrial, Strategy: m.Strategy, ReaderPolicy: m.ReaderPolicy, ManifestHash: m.ManifestHash}
+	if m.RecallTrial == "hop" {
+		expected.HopPreviewBinding = recallcontract.HopPreviewBinding{Dataset: m.Dataset, PR: m.PR, Source: m.SourceRevision,
+			Base: m.BaseRevision, Image: m.Image, Registry: m.RegistryHash, SeedVersion: m.SeedVersion, SeedImage: m.SeedImage,
+			Mapping: m.HopMappingHash, Canonical: m.HopCanonicalHash}
+	}
+	found := false
 	for _, mount := range server.Mounts {
 		if mount.Destination != "/run/dense-mem-recall.json" {
 			continue
 		}
-		if mount.Type != "bind" || mount.Source != profile || mount.RW {
+		if found || mount.Type != "bind" || mount.Source != profile || mount.RW {
 			return errors.New("split job binding is not the owned read-only mount")
 		}
 		data, err := os.ReadFile(profile)
 		var binding recallcontract.SplitBinding
-		if err != nil || jsonstrict.Decode(bytes.NewReader(data), &binding, 1024) != nil || binding != expected {
+		if err != nil || jsonstrict.Decode(bytes.NewReader(data), &binding, 4096) != nil || binding != expected {
 			return errors.New("split server binding differs from the job manifest")
 		}
+		if m.RecallTrial == "hop" {
+			sum := sha256.Sum256(data)
+			key := "DENSE_MEM_EVAL_BINDING_SHA256="
+			matches := 0
+			for _, env := range server.Config.Env {
+				if strings.HasPrefix(env, key) {
+					if env != key+hex.EncodeToString(sum[:]) {
+						return errors.New("hop binding digest differs from started server")
+					}
+					matches++
+				}
+			}
+			if matches != 1 {
+				return errors.New("missing or duplicate hop binding digest")
+			}
+		}
+		found = true
+	}
+	if found {
 		return nil
 	}
 	return errors.New("missing split server binding")

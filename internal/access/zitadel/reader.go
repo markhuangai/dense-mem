@@ -64,18 +64,26 @@ func (r *reader) ResolveGroups(ctx context.Context, provider domain.SSOProvider,
 	if err != nil {
 		return nil, err
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
+	discoveryClient, discoveryStopped := contract.ObserveSSORenewalHTTP(ctx, client)
+	discoveryCtx := context.WithValue(ctx, oauth2.HTTPClient, discoveryClient)
 	discoveryStarted := time.Now()
-	upstream, err := oidc.NewProvider(ctx, credential.Issuer)
+	upstream, err := oidc.NewProvider(discoveryCtx, credential.Issuer)
 	logIdentityExchange(ctx, r.logger, "oidc_discovery", discoveryStarted, err)
 	if err != nil {
+		if stopped := discoveryStopped(); stopped != nil {
+			return nil, stopped
+		}
 		return nil, failure("discovery_unavailable")
 	}
 	conf := clientcredentials.Config{ClientID: credential.ClientID, ClientSecret: credential.ClientSecret, TokenURL: upstream.Endpoint().TokenURL, AuthStyle: oauth2.AuthStyleInHeader, Scopes: []string{"openid", "urn:zitadel:iam:org:project:id:zitadel:aud"}}
+	tokenClient, tokenStopped := contract.ObserveSSORenewalHTTP(ctx, client)
 	tokenStarted := time.Now()
-	token, err := conf.Token(ctx)
+	token, err := conf.Token(context.WithValue(ctx, oauth2.HTTPClient, tokenClient))
 	logIdentityExchange(ctx, r.logger, "client_credentials", tokenStarted, err)
 	if err != nil {
+		if stopped := tokenStopped(); stopped != nil {
+			return nil, stopped
+		}
 		return nil, serviceTokenFailure(err)
 	}
 	if token == nil || token.AccessToken == "" {
@@ -205,7 +213,8 @@ func call[Req, Res any](ctx context.Context, logger observability.LogProvider, c
 	if log, ok := logger.(observability.ContextLogProvider); ok {
 		log.TraceContext(ctx, "sso_lookup_step", observability.String("operation", method), observability.String("step", "request_started"))
 	}
-	c := connect.NewClient[Req, Res](client, base+method, connect.WithProtoJSON(), connect.WithReadMaxBytes(maximumBody), connect.WithSendMaxBytes(maximumBody))
+	observed, transportStopped := contract.ObserveSSORenewalHTTP(ctx, client)
+	c := connect.NewClient[Req, Res](observed, base+method, connect.WithProtoJSON(), connect.WithReadMaxBytes(maximumBody), connect.WithSendMaxBytes(maximumBody))
 	request := connect.NewRequest(msg)
 	request.Header().Set("Authorization", "Bearer "+token)
 	started := time.Now()
@@ -237,6 +246,9 @@ func call[Req, Res any](ctx context.Context, logger observability.LogProvider, c
 	}
 
 	if err != nil {
+		if stopped := transportStopped(); stopped != nil && !connect.IsWireError(err) {
+			return nil, stopped
+		}
 		switch connect.CodeOf(err) {
 		case connect.CodeDeadlineExceeded:
 			return nil, failure("lookup_timeout")

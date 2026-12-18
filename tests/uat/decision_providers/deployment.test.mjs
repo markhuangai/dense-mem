@@ -86,13 +86,14 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
         AI_DECISION_MAX_CONCURRENCY: "4",
         AI_DECISION_LONG_CONTEXT_ENABLED: "false",
       };
-      const env = { ...process.env, POSTGRES_PASSWORD: "database-deployment-fixture", CONTROL_PORTAL_TOKEN: "control-deployment-fixture", AI_API_KEY: "generative-deployment-fixture", AI_VERIFIER_MODEL: "gpt-4o-mini", ...expected };
+      const env = { ...process.env, RECALL_MULTI_HOP_ENABLED: "true", POSTGRES_PASSWORD: "database-deployment-fixture", CONTROL_PORTAL_TOKEN: "control-deployment-fixture", AI_API_KEY: "generative-deployment-fixture", AI_VERIFIER_MODEL: "gpt-4o-mini", ...expected };
       const render = () => {
         const result = spawnSync("docker", ["compose", "-f", `examples/docker-compose.${variant}.yml`, "config", "--format", "json"], { env, encoding: "utf8" });
         assert.equal(result.status, 0, "deployment configuration must render");
         return JSON.parse(result.stdout).services[service].environment;
       };
       const configured = render();
+      assert(!Object.hasOwn(configured, "RECALL_MULTI_HOP_ENABLED"), "retired flag must not be forwarded");
       for (const [key, value] of Object.entries(expected)) assert.equal(configured[key], value, key);
       assert.notEqual(configured.AI_DECISION_API_KEY, configured.AI_API_KEY);
       env.AI_DECISION_API_URL = `https://gateway.example.com:9443/path/${provider}`;
@@ -103,7 +104,10 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"], ["de
         for (const field of ["AI_DECISION_API_URL", "AI_DECISION_API_KEY", "AI_DECISION_API_KEY_FILE"]) assert.equal(gateway[field], env[field]);
       }
       env.AI_DECISION_PROVIDER = "";
-      assert.equal(render().AI_DECISION_PROVIDER, "disabled");
+      delete env.RECALL_MULTI_HOP_ENABLED;
+      const restored=render();
+      assert.equal(restored.AI_DECISION_PROVIDER, "disabled");
+      assert(!Object.hasOwn(restored, "RECALL_MULTI_HOP_ENABLED"));
     });
   }
 }

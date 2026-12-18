@@ -42,6 +42,7 @@ func clearEnv() {
 		"SSE_HEARTBEAT_SECONDS",
 		"SSE_MAX_DURATION_SECONDS",
 		"SSE_MAX_CONCURRENT_STREAMS",
+		"RECALL_MULTI_HOP_ENABLED",
 		"AI_API_URL",
 		"AI_API_KEY",
 		"AI_API_KEY_FILE",
@@ -1161,5 +1162,18 @@ func TestEmbeddingOmissionDefaultsForLegacyConfigProvider(t *testing.T) {
 	cfg := &Config{AIEmbeddingOmitDimensions: true}
 	if AIEmbeddingOmitDimensions(legacyEmbeddingConfig{cfg}) || AIEmbeddingOmitDimensions(nil) {
 		t.Fatal("legacy and absent config providers must preserve explicit dimensions")
+	}
+}
+
+func TestRecallHopConfiguration(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	t.Setenv("RECALL_EXPANSION_ENABLED", "false")
+	for _, retired := range []string{"", "true", "false", "not-a-boolean"} {
+		t.Setenv("RECALL_MULTI_HOP_ENABLED", retired)
+		cfg, err := Load()
+		if err != nil || cfg.RecallEvaluationHopExpected != nil || cfg.RecallExpansionEnabled {
+			t.Fatal("retired environment input must not configure ordinary Recall", err)
+		}
 	}
 }

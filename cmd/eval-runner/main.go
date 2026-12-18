@@ -56,6 +56,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
+	if manifest.RecallTrial == "hop" {
+		if err := checkPrivateConsole(manifest.OutputDir, os.Getenv("EVAL_PRIVATE_CONSOLE"), os.Stdout, os.Stderr); err != nil {
+			return err
+		}
+	}
 	if args[0] == "recover" {
 		root := filepath.Join(os.Getenv("RUNNER_TEMP"), "dense-mem-eval-"+manifest.RunID)
 		if manifest.Operation != "run" || !filepath.IsAbs(root) || filepath.Clean(args[1]) != filepath.Join(root, "manifest.json") ||
@@ -66,7 +71,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return errors.New("command differs from the workflow manifest operation")
 	}
 	if args[0] == "bootstrap" {
-		if err := verifyRuntime(ctx, manifest); err != nil {
+		if _, err := verifyRuntime(ctx, manifest); err != nil {
 			return err
 		}
 		return bootstrapCredential(ctx, manifest)
@@ -140,7 +145,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 			return fmt.Errorf("required runner setting missing: %s", name)
 		}
 	}
-	if err := verifyRuntime(ctx, manifest); err != nil {
+	verifiedControl, err := verifyRuntime(ctx, manifest)
+	if err != nil {
+		return err
+	}
+	if err := prepareHopControl(ctx, args[0], manifest, verifiedControl); err != nil {
 		return err
 	}
 	database, err := sql.Open("pgx", os.Getenv("EVAL_DATABASE_URL"))
@@ -157,14 +166,14 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
 	var replay *retrievalReplay
-	if manifest.Operation == "run" && (manifest.Phase == "retrieval" || manifest.RecallTrial == "split") {
+	if manifest.Operation == "run" && (manifest.Phase == "retrieval" || manifest.RecallTrial != "") {
 		replay = newRetrievalReplay(manifest, questions)
 		replay.facts = facts
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
-	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial == "split", capture: capture}
-	if replay != nil && manifest.RecallTrial == "split" {
+	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial != "", hop: manifest.RecallTrial == "hop", capture: capture}
+	if replay != nil && manifest.RecallTrial != "" {
 		replay.trialLogs = logs
 	}
 	native.RuntimeLogs = func(ctx context.Context) error {

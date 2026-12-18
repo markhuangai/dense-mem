@@ -62,9 +62,13 @@ func (t *TrialTiming) Validate(score CaseScore) error {
 		return errors.New("split reader timing unavailable or inconsistent")
 	}
 	for i, c := range t.Calls {
+		maxSQL := observability.MaxSQLIntervals
+		if score.TrialOutcome != nil && score.TrialOutcome.Version == 1 && score.Policy == "single" && i == 0 && c.Tool == "recall_memory" {
+			maxSQL = observability.MaxRecallHopSQLIntervals
+		}
 		if c.Tool != "recall_memory" && (i == 0 || c.Tool != "trace_memory") || c.ClientUS < 0 || c.ServerUS < 0 || c.ServerUS > (6*time.Hour).Microseconds() ||
 			i == 0 && math.Abs(float64(c.ClientUS)-score.InitialMS*1000) > 1 ||
-			c.Statements < 0 || c.Statements > observability.MaxSQLIntervals || c.ProviderAttempts < 0 || c.ProviderAttempts > 64 ||
+			c.Statements < 0 || c.Statements > maxSQL || c.ProviderAttempts < 0 || c.ProviderAttempts > 64 ||
 			c.Successful && c.Statements == 0 {
 			return errors.New("invalid split call identity or incomplete measurement")
 		}
@@ -86,10 +90,14 @@ func (t *TrialTiming) Validate(score CaseScore) error {
 }
 
 type SuccessfulTimings struct {
-	Version        string            `json:"version"`
-	InitialSearch  *LatencyQuantiles `json:"initial_search,omitempty"`
-	ReturnedRecall *LatencyQuantiles `json:"returned_recall,omitempty"`
-	TimeToAnswer   *LatencyQuantiles `json:"time_to_answer,omitempty"`
+	Version         string            `json:"version"`
+	InitialSearch   *LatencyQuantiles `json:"initial_search,omitempty"`
+	ReturnedRecall  *LatencyQuantiles `json:"returned_recall,omitempty"`
+	TimeToAnswer    *LatencyQuantiles `json:"time_to_answer,omitempty"`
+	TimeToFailure   *LatencyQuantiles `json:"time_to_failure,omitempty"`
+	FailedAnswers   int               `json:"failed_answers,omitempty"`
+	TimedOutAnswers int               `json:"timed_out_answers,omitempty"`
+	ReaderTimeouts  int               `json:"reader_timeouts,omitempty"`
 }
 type LatencyQuantiles struct {
 	P50 float64 `json:"p50_ms"`
@@ -106,20 +114,45 @@ func nearestRankTimes(values []float64) *LatencyQuantiles {
 	return &LatencyQuantiles{P50: quantile(50), P95: quantile(95), P99: quantile(99)}
 }
 
+// A non-current required search can have no public degradation code.
+// Keep its measured timing and true answer outcome, but not as a healthy
+// returned-Recall sample.
+func (s CaseScore) hasDegradedInitialHopSearch() bool {
+	return s.Hop != nil && s.Hop.StopReason == "initial_degraded"
+}
+
 func successfulTimings(scores []CaseScore) *SuccessfulTimings {
-	var search, returned, answer []float64
+	var search, returned, answer, failed []float64
+	version := "split-timing-v1"
+	var timedOutAnswers, readerTimeouts int
 	for _, s := range scores {
 		if s.Timing.Validate(s) != nil {
 			continue
 		}
 		first := s.Timing.Calls[0]
-		if first.Successful && !s.Degraded {
-			search = append(search, float64(first.ServerUS)/1000)
+		initialSearchUS := first.ServerUS
+		if s.Hop != nil {
+			initialSearchUS = s.Hop.InitialSearchUS
+		}
+		if first.Successful && !s.hasDegradedInitialHopSearch() && (!s.Degraded || s.hasAttestedOptionalHopDegradation()) {
+			if s.TrialOutcome == nil || s.Policy == "multi_turn" || s.Hop != nil {
+				search = append(search, float64(initialSearchUS)/1000)
+			}
 			returned = append(returned, s.InitialMS)
 		}
 		if s.Completed {
 			answer = append(answer, s.FullMS)
 		}
+		if s.TrialOutcome != nil {
+			version = "hop-timing-v1"
+			readerTimeouts += s.Timing.Timeouts
+			if !s.Completed {
+				failed = append(failed, s.FullMS)
+				if s.TrialOutcome.ReaderTimedOut {
+					timedOutAnswers++
+				}
+			}
+		}
 	}
-	return &SuccessfulTimings{Version: "split-timing-v1", InitialSearch: nearestRankTimes(search), ReturnedRecall: nearestRankTimes(returned), TimeToAnswer: nearestRankTimes(answer)}
+	return &SuccessfulTimings{Version: version, InitialSearch: nearestRankTimes(search), ReturnedRecall: nearestRankTimes(returned), TimeToAnswer: nearestRankTimes(answer), TimeToFailure: nearestRankTimes(failed), FailedAnswers: len(failed), TimedOutAnswers: timedOutAnswers, ReaderTimeouts: readerTimeouts}
 }

@@ -759,6 +759,22 @@ func (r *appConfigRepoStub) GetUpdateTime(context.Context) (string, error) {
 	return entry.Value, nil
 }
 
+func (r *appConfigRepoStub) SelectEntries(ctx context.Context, keys ...string) (map[string]domain.AppConfigEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	result := make(map[string]domain.AppConfigEntry, len(keys))
+	for _, key := range keys {
+		if entry, ok := r.entries[key]; ok {
+			result[key] = entry
+		}
+	}
+	return result, nil
+}
+
 func (r *appConfigRepoStub) List(context.Context) (map[string]domain.AppConfigEntry, error) {
 	r.listCalls++
 	if r.listErr != nil {

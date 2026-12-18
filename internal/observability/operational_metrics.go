@@ -20,6 +20,7 @@ var aiOperationLabels = []string{
 
 	AIOperationRecallEmbedding,
 	AIOperationRecallReranking,
+	AIOperationRecallAssessment,
 	AIOperationSearchDocumentEmbedding,
 
 	AIOperationLegacyOrganization,

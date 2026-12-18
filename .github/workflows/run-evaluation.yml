@@ -13,7 +13,7 @@ on:
         default: live
         options: [live, fixtures]
       recall_trial:
-        description: Optional split for a fully validated own-PR live preview (all datasets, six workers and a dated seed)
+        description: Optional split or hop for a fully validated own-PR live preview (all datasets, six workers and a dated seed)
         type: string
         default: ''
       seed_version:
@@ -66,6 +66,7 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       pr_number: ${{ steps.request.outputs.pr_number }}
       benchmark_base: ${{ steps.request.outputs.benchmark_base }}
+      hop_gate: ${{ steps.request.outputs.hop_gate }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +93,7 @@ jobs:
               core.setOutput("pr_number", String(request.pull.number));
               core.setOutput("benchmark_base", request.pull.base.sha);
             }
+            if (request.hopGate) core.setOutput("hop_gate", request.hopGate);
             core.setOutput("source_revision", context.sha);
             core.setOutput("image", request.image);
       - uses: actions/setup-node@v7
@@ -121,7 +123,7 @@ jobs:
           const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
           if (PR_NUMBER && resolved.revision !== GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
           let image = resolved.image;
-          if (INPUT_RECALL_TRIAL === "split") {
+          if (INPUT_RECALL_TRIAL === "split" || INPUT_RECALL_TRIAL === "hop") {
             const [repo, digest] = resolved.image.split("@");
             if (repo !== `ghcr.io/${GITHUB_REPOSITORY.toLowerCase()}-preview` ||
                 !/^[1-9][0-9]*$/.test(PR_NUMBER || "") || REQUESTED_IMAGE !== `${repo}:test-${PR_NUMBER}@${digest}`) {
@@ -142,6 +144,7 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
+      statuses: read
     uses: ./.github/workflows/evaluation.yml
     with:
       image: ${{ needs.authorize.outputs.image }}
@@ -149,6 +152,7 @@ jobs:
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
       recall_trial: ${{ inputs.recall_trial }}
+      hop_gate: ${{ needs.authorize.outputs.hop_gate }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
       benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}

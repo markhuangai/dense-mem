@@ -111,6 +111,17 @@ test("split requires the trusted publisher's successful full E2E for this previe
     { validation: retry, jobs: [...retried, { ...publisher, run_attempt: 2 }] },
   ]) await assert.rejects(run(change), /full production-image E2E|publish job/);
 
+  await t.test("hop uses exactly the same trusted publisher and full E2E, never a fixture route", async () => {
+    const ci = { ...e2e, id: 4, context: "Repository CI" };
+    const full = {statuses:[preview,e2e,ci], jobs:[publisher,authorize,aggregate,reporter,success(prefix+"CI / Aggregate repository CI")]};
+    const hop = await run({ trial: "hop", ...full });
+    assert.equal(hop.image, (await run({trial:"split"})).image);
+    assert.equal(hop.hop_gate, [preview.id,e2e.id,ci.id].join(":"));
+    await assert.rejects(run({trial:"hop"}), /Repository CI/);
+    await assert.rejects(run({ trial: "hop", statuses: [preview] }), /full production-image E2E/);
+    await assert.rejects(run({ trial: "hop", jobs: [publisher, authorize, reporter] }), /full production-image E2E/);
+  });
+
   await t.test("standalone inspection preserves the trusted split pin through the matrix", async t => {
     const step = runStep(manual.jobs.authorize, "docker pull");
     assert.equal(request.env.INPUT_RECALL_TRIAL, "${{ inputs.recall_trial }}");
@@ -184,7 +195,7 @@ test("split cell authorization precedes credential handoff and rejects a changed
   const job = (await readWorkflow("evaluation.yml")).jobs.datasets;
   const gate = runStep(job, "workflow.mjs authorize-split");
   const score = runStep(job, "workflow.mjs run");
-  assert.equal(gate.if, "inputs.recall_trial == 'split'");
+  assert.equal(gate.if, "inputs.recall_trial == 'split' || inputs.recall_trial == 'hop'");
   assert.equal(job.steps.indexOf(gate) + 1, job.steps.indexOf(score));
   for (const suffix of ["API_KEY", "EMBED_API_KEY", "TEAM_API_KEY", "DATABASE_PASSWORD", "VERIFIER_URL", "EMBED_URL"]) {
     const key = "DENSE_MEM_EVAL_" + suffix;

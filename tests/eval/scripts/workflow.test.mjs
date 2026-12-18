@@ -315,12 +315,35 @@ test("isolated server admits configured import workers while preserving other li
   assert.equal(environment.AI_VERIFIER_API_KEY, valid.DENSE_MEM_EVAL_API_KEY);
   assert.equal(environment.AI_API_KEY, valid.DENSE_MEM_EVAL_EMBED_API_KEY);
   assert.equal(environment.CONTROL_PORTAL_TOKEN, "control-canary");
+  assert(!Object.hasOwn(environment, "RECALL_MULTI_HOP_ENABLED"));
   assert.equal(environment.POSTGRES_PASSWORD, "database-canary");
   const fixture = serverEnvironment({ model: "fixture", context: 300000, importWorkers: 10, verifier: "http://fixture-provider:8787/v1", embedding: "http://fixture-provider:8787/v1" }, {});
   assert.equal(fixture.AI_VERIFIER_API_URL, "http://fixture-provider:8787/v1");
   assert.equal(fixture.AI_API_URL, "http://fixture-provider:8787/v1");
   assert.equal(fixture.AI_API_EMBEDDING_MODEL, "text-embedding-3-small");
   assert.equal(fixture.AI_API_EMBEDDING_DIMENSIONS, "1536");
+});
+
+// The hop branch in setup decorates serverEnvironment's output before it is
+// written and used by Docker. Inspect the actual launcher without allocating a
+// runtime, starting Docker, or letting the test contact the network.
+test("scoring setup launches the bound image without a startup hop override", () => {
+  const source = setup.toString();
+  assert.doesNotMatch(source, /RECALL_MULTI_HOP_ENABLED|\/config\/recall/);
+  assert.match(source, /target=\/run\/dense-mem-recall\.json,readonly/);
+  assert.match(source, /serverEnv\.DENSE_MEM_EVAL_BINDING_SHA256\s*=\s*sha256\(JSON\.stringify\(job\)\)/);
+  assert.match(source, /fs\.writeFileSync\(serverFile,\s*Object\.entries\(serverEnv\)/);
+  const calls = source.match(/docker\(\[\s*"run",[^;]+\]\s*\);/g) ?? [];
+  const server = calls.filter(call => call.includes('`${prefix}-server`'));
+  const postgres = calls.filter(call => call.includes('`${prefix}-postgres`'));
+  assert.equal(server.length, 1);
+  assert.equal(postgres.length, 1);
+  assert.doesNotMatch(server[0], /"--entrypoint"/);
+  assert.match(server[0], /"--env-file",\s*serverFile,\s*\.\.\.admissionMount,\s*env\.EVAL_IMAGE\s*\]\s*\);$/);
+  assert.doesNotMatch(postgres[0], /"--entrypoint"/);
+  assert.match(postgres[0], /bootable \? seedImage : postgresImage,\s*"postgres",\s*"-c",\s*`max_connections=\$\{databaseCapacity\(configured\.importWorkers\)\.postgres\}`\s*\]\s*\);$/);
+  assert.match(source, /configured\.importWorkers\s*=\s*preparing\s*\?[^;]+:\s*0;/);
+  assert.equal(databaseCapacity(0).postgres, 100);
 });
 
 test("import worker settings are explicit, bounded and shared with the server generation limit", () => {
@@ -424,7 +447,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(runStep(datasets, "workflow.mjs run").if, undefined);
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "${{ inputs.recall_trial == 'split' && 'evaluation-*-off*' || 'evaluation-*-off' }}");
+  assert.equal(download.with.pattern, "${{ (inputs.recall_trial == 'split' || inputs.recall_trial == 'hop') && 'evaluation-*-off*' || 'evaluation-*-off' }}");
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.reader_policy/);
   assert.equal(datasets.env.EVAL_TRIAL_MANIFEST, "${{ needs.registry.outputs.trial_manifest }}");
   assert.equal(runStep(results, "workflow.mjs aggregate").env.EVAL_TRIAL_MANIFEST, datasets.env.EVAL_TRIAL_MANIFEST);
@@ -1350,4 +1373,216 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   assert.equal(process.exitCode, 1);
   assert.equal(result().split_complete, false);
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");
+});
+
+test("hop binds a fresh ten-cell matrix and never admits a swapped strategy or reused fixture", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hop-matrix-"));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const env = {...splitEnv, EVAL_RECALL_TRIAL:"hop", RUNNER_TEMP:dir, GITHUB_OUTPUT:path.join(dir,"out")};
+  await main("matrix", env);
+  const wire = JSON.stringify(splitManifest(registry.datasets, "hop"));
+  assert.match(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), /"strategy":"generation_hop"/);
+  const manifest = JSON.parse(wire);
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.cells.length, 10);
+  for (const row of manifest.cells) assert.equal(row.strategy, row.reader_policy === "single" ? "generation_hop" : "ordinary");
+  const job = {...env, EVAL_HOP_GATE:"1:2:3", EVAL_READER_POLICY:"single", EVAL_TRIAL_STRATEGY:"generation_hop", EVAL_DATASET:"hotpotqa",
+    EVAL_TRIAL_MANIFEST:wire, EVAL_MANIFEST_SHA256:sha256(wire), EVAL_PINNED_SEEDS:JSON.stringify(splitPins), EVAL_SEED_IMAGE:splitPins.hotpotqa.image};
+  for(const overrides of [{EVAL_TRIAL_STRATEGY:"ordinary"}, {EVAL_READER_POLICY:"multi_turn"}, {EVAL_MODE:"fixtures"},
+    {EVAL_RECALL_TRIAL:"split"}, {EVAL_PINNED_SEEDS:"{}"}, {EVAL_MANIFEST_SHA256:sha256(trialWire)}, {EVAL_SEED_VERSION:"latest"}])
+    await assert.rejects(main("authorize-split", {...job,...overrides}));
+  assert.throws(() => splitManifest([registry.datasets[0], registry.datasets[0]], "hop"), /Duplicate/);
+  let permissions = [];
+  t.mock.method(globalThis,"fetch",async url => {
+    assert.ok(url.includes("/collaborators/"));
+    permissions.push(url);
+    return Response.json({permission:url.includes("/owner/")?"admin":"read"});
+  });
+  await assert.rejects(main("authorize-split",{...job, GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"}),/administrator permission/);
+  assert.equal(permissions.length, 2);
+  let ids=[1,2,3];
+  t.mock.method(globalThis,"fetch",async url => {
+    if (url.includes("/collaborators/")) return Response.json({permission:"admin"});
+    if (url.includes("/status?")) return Response.json({sha:revision,statuses:["PR test image policy","Production image E2E","Repository CI"]
+      .map((context,i)=>({context,id:ids[i],state:"success"}))});
+    if (url.endsWith("/pulls/42")) return Response.json({number:42,state:"open",draft:false,user:{login:"owner"},
+      head:{ref:"feature",sha:revision,repo:{full_name:repository}}, base:{ref:"main",sha:splitEnv.EVAL_BASE_REVISION,repo:{full_name:repository}}});
+    const main = url.endsWith("/heads/main"); return Response.json({ref:main?"refs/heads/main":env.GITHUB_REF,object:{sha:main?env.EVAL_BASE_REVISION:revision}});
+  });
+  const allowed={...job,GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"};
+  await main("authorize-split",allowed);
+  ids=[4,2,3]; await assert.rejects(main("authorize-split",allowed),/validation receipts changed/);
+});
+
+const hopPlan = { ...splitPlan, trial: "hop", manifestHash: sha256(JSON.stringify(splitManifest(registry.datasets, "hop"))) };
+
+function hopReport(d, reader) {
+  const r = splitReport(d, reader), single = reader === "single";
+  Object.assign(r.identity, {recall_trial:"hop",version:3,retrieval_strategy:single?"generation_hop":"ordinary",manifest_sha256:hopPlan.manifestHash});
+  Object.assign(r, {scores_sha256:"a".repeat(64),cleanup_sha256:"b".repeat(64),owned_cleanup:true});
+  r.successful_timings.version = "hop-timing-v1";
+  if (single) r.successful_timings.initial_search = {p50_ms:0.001,p95_ms:0.001,p99_ms:0.001};
+  for (const score of r.scores) {
+    delete score.weight_replay;
+    score.all_support_at_5=false;
+    score.trial_outcome={version:1,hit_at_1:true,hit_at_5:true,hit_at_10:true,all_at_1:false,exact_match_with_all_valid_quotes:false,reader_timed_out:false};
+    if (single) score.hop={version:1,stop_reason:"sufficient",rounds:2,lookups:1,attempted_lookups:1,assessment:{attempts:3,retries:1,timeouts:0},optional_degradation:false,initial_search_us:1,
+      candidate_union_verified:true,first_rank_changed:false,recovered_top10:[2],displaced_top10:[0],
+      stages:[{lookup:0,recall:[.5,.5,.5],text_coverage:0,candidate_union_verified:true,membership:{...score.membership,returned_top10:[1]}},
+        {lookup:1,recall:[.5,.5,1],text_coverage:.5,candidate_union_verified:true,membership:score.membership}]};
+  }
+  return r;
+}
+
+
+test("hop requires exactly ten independently verified receipts and measures ordinary initial versus final, not fused weight replay", t => {
+  t.mock.method(console,"info",()=>{}); t.mock.method(console,"error",()=>{});
+  const reports = registry.datasets.flatMap(dataset => ["single", "multi_turn"].map(reader => hopReport(dataset, reader)));
+  const run = (rows=reports) => aggregateSplit(registry,rows,hopPlan);
+  const good=run(); assert.equal(good.hop_complete,true); assert.equal(good.full_public_campaign,false); assert.equal(good.split_complete,undefined);
+  assert.equal(good.datasets[0].cells[0].hop_summary.partial_to_complete,1000);
+  assert.deepEqual(good.datasets[0].cells[0].hop_summary.assessment,
+    {observed:1000,timeout_observed:1000,attempts:3000,retries:1000,timeouts:0});
+  assert.equal(good.datasets[0].source_metrics.paired_em.mismatched,1000);
+  const first=reports[0], score=first.scores[0], previous=score.hop;
+  for (const broken of [{...previous,stages:[]},{...previous,recovered_top10:[0]},{...previous,initial_search_us:2000},
+    {...previous,stop_reason:"unexpected-private-text"}, {...previous,stop_reason:"exhausted"}, {...previous,stop_reason:"no_progress"},
+    {...previous,attempted_lookups:2}, {...previous,assessment:{attempts:7,retries:1,timeouts:0}},
+    {...previous,assessment:{attempts:3,retries:1,timeouts:4}},
+    {...previous,stop_reason:"exhausted",attempted_lookups:2,lookups:2,stages:[...previous.stages,{...previous.stages[1],lookup:2}],
+      assessment:{attempts:0,retries:0,timeouts:0}},
+    {...previous,stop_reason:"exhausted",attempted_lookups:2,lookups:2,stages:[...previous.stages,{...previous.stages[1],lookup:2}],
+      assessment:{attempts:2,retries:1,timeouts:0}}]) { score.hop=broken; assert.equal(run().hop_complete,false); }
+  score.hop={...previous,attempted_lookups:2,stop_reason:"deadline",incomplete_lookup:"deadline",optional_degradation:true,
+    assessment:{attempts:3,retries:1,timeouts:null}};
+  assert.equal(run().hop_complete,false); // retained Recall's optional marker is serialized as degraded
+  score.degraded = true;
+  const attestedOptional = score.hop;
+  score.hop = {...attestedOptional,assessment:null};
+  assert.equal(run().hop_complete,false);
+  score.hop = attestedOptional;
+  const partial=run();
+  assert.equal(partial.hop_complete,true);
+  assert.equal(partial.datasets[0].cells[0].hop_summary.incomplete_lookups.deadline,1);
+  assert.equal(partial.datasets[0].cells[0].hop_summary.assessment.timeout_observed,999);
+  assert.equal(partial.datasets[0].cells[0].hop_summary.optional_degradations,1);
+  assert.equal(partial.datasets[0].source_metrics.single.degraded,1);
+  score.hop=previous; assert.equal(run().hop_complete,false);
+  score.degraded=false;
+  // The real initial 'pending' state can have no degradation code.
+  // Even with valid observation/timing and an answer it is not an eligible cell.
+  score.hop={...previous,stop_reason:"initial_degraded",rounds:0,lookups:0,attempted_lookups:0,
+    assessment:{attempts:0,retries:0,timeouts:0},stages:[previous.stages[0]]};
+  assert.equal(run().hop_complete,false);
+  score.hop=previous; score.weight_replay={version:1}; assert.equal(run().hop_complete,false); delete score.weight_replay;
+  assert.equal(run([reports[0],...reports.slice(0,9)]).hop_complete,false);
+  assert.equal(run(reports.slice(1)).hop_complete,false);
+  first.identity.retrieval_strategy="ordinary"; assert.equal(run().hop_complete,false);
+});
+
+test("only the bound initial generation-hop Recall can exceed the ordinary SQL statement cap", t => {
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "error", () => {});
+  const dataset = registry.datasets[0];
+  const scoped = { ...registry, datasets: [dataset] };
+  const generation = hopReport(dataset, "single");
+  const control = hopReport(dataset, "multi_turn");
+  const split = splitReport(dataset, "single");
+  Object.assign(split, { scores_sha256: "a".repeat(64), cleanup_sha256: "b".repeat(64) });
+
+  for (const n of [256, 257, 4096, 4097]) {
+    for (const report of [generation, control, split]) report.scores[0].timing.calls[0].statements = n;
+    // Both hop cells share the same phase and matrix hash, but not the same SQL allowance.
+    const current = aggregateSplit(scoped, [generation, control], hopPlan).datasets[0];
+    assert.equal(current.cells[0].complete, n <= 4096, `generation-hop initial: ${n}`);
+    assert.equal(current.cells[1].complete, n <= 256, `ordinary hop control initial: ${n}`);
+    if (n <= 4096) {
+      assert.equal(current.cells[0].timed_observations, 1000);
+      assert.equal(current.cells[0].successful_timings.initial_search.p99_ms, 0.001);
+      assert.equal(current.source_metrics.single.timing_us.sql_only, 10_000);
+    }
+    const baseline = aggregateSplit(scoped, [split], splitPlan).datasets[0].cells[0];
+    assert.equal(baseline.complete, n <= 256, `ordinary legacy split initial: ${n}`);
+  }
+
+  const initial = control.scores[0].timing.calls[0];
+  initial.statements = 256;
+  const followup = { ...initial };
+  control.scores[0].timing.calls.push(followup);
+  control.scores[0].memory_calls++;
+  control.comparison_matrix[0].memory_calls++;
+  for (const tool of ["recall_memory", "trace_memory"]) for (const n of [256, 257, 4096, 4097]) {
+    Object.assign(followup, { tool, statements: n });
+    const later = aggregateSplit(scoped, [control], hopPlan).datasets[0].cells[1];
+    assert.equal(later.complete, n <= 256, `${tool} follow-up: ${n}`);
+  }
+
+  generation.scores[0].timing.calls[0] = { ...generation.scores[0].timing.calls[0], tool: "trace_memory", statements: 257 };
+  assert.equal(aggregateSplit(scoped, [generation], hopPlan).datasets[0].cells[0].complete, false);
+  generation.scores[0].timing.calls[0].tool = "recall_memory";
+  generation.identity.evaluation_phase = "retrieval";
+  const forged = aggregateSplit(scoped, [generation], hopPlan).datasets[0].cells[0];
+  assert.equal(forged.complete, false);
+  assert.equal(forged.identity, undefined);
+});
+
+test("a protected timing-only hop receipt keeps measured failures but cannot complete a reader cell", t => {
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "error", () => {});
+  const dataset = { ...registry.datasets[0], questions: { ...registry.datasets[0].questions, rows: 4 } };
+  const r = hopReport(dataset, "single");
+  for (const row of r.scores) {
+    delete row.hop;
+    delete row.membership;
+  }
+  const [answered, initialFailed, readerFailed, untimed] = r.scores;
+  for (const row of [initialFailed, readerFailed, untimed]) {
+    row.completed = false;
+    row.trial_outcome.failure = "reader_error";
+  }
+  Object.assign(initialFailed, { provider_calls: 0, recall_at_1: 0, recall_at_5: 0, recall_at_10: 0,
+    all_support_at_5: false, all_support_retrieved: false });
+  Object.assign(initialFailed.timing, { reader_attempts: 0, reader_http_us: 0, reader_queue_us: 0 });
+  Object.assign(initialFailed.trial_outcome, { failure: "initial_recall", hit_at_1: false, hit_at_5: false, hit_at_10: false });
+  Object.assign(initialFailed.timing.calls[0], { successful: false, statements: 257 });
+  readerFailed.timing.reader_timeouts = 1;
+  readerFailed.trial_outcome.reader_timed_out = true;
+  delete untimed.timing;
+  untimed.full_ms = 100;
+  Object.assign(r, { complete: false, completed_answers: 1, capture_complete: false });
+  Object.assign(r.comparison_matrix[0], { completed: 1, failed: 3 });
+  r.successful_timings = { version: "hop-timing-v1",
+    returned_recall: {p50_ms: answered.initial_ms, p95_ms: readerFailed.initial_ms, p99_ms: readerFailed.initial_ms},
+    time_to_answer: {p50_ms: 2, p95_ms: 2, p99_ms: 2},
+    time_to_failure: {p50_ms: 3, p95_ms: 4, p99_ms: 4},
+    failed_answers: 2, timed_out_answers: 1, reader_timeouts: 1 };
+  const project = () => aggregateSplit({ ...registry, datasets: [dataset] }, [r], hopPlan).datasets[0];
+  const row = project();
+  assert.equal(row.cells[0].complete, false);
+  assert.equal(row.cells[0].timed_observations, 3);
+  assert.equal(row.cells[0].successful_timings.initial_search, undefined);
+  assert.equal(row.cells[0].successful_timings.time_to_failure.p95_ms, 4);
+  assert.equal(row.cells[0].hop_summary, undefined);
+  assert.equal(row.source_metrics.single.timed_observations, 3);
+  assert.equal(row.source_metrics.single.total_time_to_failure_ms, 7);
+  r.successful_timings.initial_search = {p50_ms: 1, p95_ms: 1, p99_ms: 1};
+  assert.equal(project().cells[0].successful_timings, undefined);
+});
+
+test("hop child streams from the real launcher cannot reach the public console; failure yields only a bounded reason", t => {
+  if (process.platform === "win32") {t.skip("hosted evaluation uses Linux file descriptors");return;}
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"hop-console-"));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const runID="42-hotpotqa-off-single", directory=path.join(root,"dense-mem-eval-"+runID);
+  fs.mkdirSync(directory,{mode:0o700});
+  const probe=path.join(root,"probe"), sentinel="private-packet-"+process.pid, encoded=Buffer.from(sentinel).toString("base64");
+  fs.writeFileSync(probe,'#!/bin/sh\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED"\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED" >&2\nexit 17\n',{mode:0o700});
+  const moduleURL=new URL("./workflow.mjs",import.meta.url).href;
+  const script=`import {runBinary} from ${JSON.stringify(moduleURL)}; const directory=process.env.TEST_DIR; try { await runBinary("run", {paths:{runID:${JSON.stringify(runID)},dataset:"hotpotqa",directory,manifestFile:directory+"/manifest.json"},state:{environment:{}}}); } catch (e) { console.error(e.message);process.exitCode=17; }`;
+  const proc=spawnSync(process.execPath,["--input-type=module","--eval",script],{encoding:"utf8",env:{...process.env,RUNNER_TEMP:root,
+    EVAL_RECALL_TRIAL:"hop",EVAL_RUNNER_BINARY:probe,EVAL_MODEL_DEADLINE_EPOCH:String(Math.floor(Date.now()/1000)+120),TEST_PACKET:sentinel,TEST_ENCODED:encoded,TEST_DIR:directory}});
+  assert.equal(proc.status,17); assert.match(proc.stderr,/inspect protected logs/);
+  for(const v of [sentinel,encoded]) {assert.ok(![proc.stdout,proc.stderr].some(x=>x.includes(v)));assert.ok(fs.readFileSync(path.join(directory,"protected-console.log"),"utf8").includes(v));}
+  assert.equal(fs.statSync(path.join(directory,"protected-console.log")).mode & 0o777,0o600);
+  assert.ok(!fs.existsSync(path.join(directory,"public")));
 });

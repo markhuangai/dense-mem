@@ -10,7 +10,11 @@ import (
 
 const maxMCPIntervals = 64
 const MaxSQLIntervals = 256
-const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge related_topics feedback_snapshot lock_wait replay_lookup partition duplicate_preparation assessment embedding topic_preparation commit failure_record session_staging extraction checkpoint page_read trace_read retraction feedback_write feedback_batch provider_wait provider_attempt backoff provider_admission rerank_http"
+
+// Bounded opt-in collectors account for two extra searches and up to three exchanges per round.
+const MaxRecallHopIntervals = 512
+const MaxRecallHopSQLIntervals = 4096
+const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge related_topics feedback_snapshot lock_wait replay_lookup partition duplicate_preparation assessment embedding topic_preparation commit failure_record session_staging extraction checkpoint page_read trace_read retraction feedback_write feedback_batch provider_wait provider_attempt backoff provider_admission rerank_http assessment_http hop_assessment hop_search"
 const mcpOutcomes = "success cancelled rpc_error tool_error missing_result"
 
 type MCPObserver struct {
@@ -26,6 +30,11 @@ func NewMCPObserver(tools []string, metrics DiscoverabilityMetrics, exports *OTL
 
 type mcpTimingKey struct{}
 
+// Only Finish supplies this identity, for its bounded numeric, sink-suppressed rows.
+type recallTimingExportKey struct{}
+
+const maxRecallTimingFieldBytes = 256 << 10
+
 // MCPCall collects completed intervals shared by concurrent branches of one dispatch.
 type MCPCall struct {
 	observer   *MCPObserver
@@ -39,6 +48,7 @@ type MCPCall struct {
 	intervals  []mcpInterval
 	omitted    int
 	closed     bool
+	recallHop  bool
 }
 
 type mcpInterval struct {
@@ -90,7 +100,16 @@ func RecordMCPStage(ctx context.Context, name string, start time.Time, err error
 	if c == nil || exportAllowed(name, mcpStages) == "other" {
 		return
 	}
-	if (name == "rerank_http" || name == "provider_admission") && c.tool != "recall_memory" {
+	if (name == "rerank_http" || name == "assessment_http" || name == "provider_admission") && c.tool != "recall_memory" {
+		return
+	}
+	if name == "assessment_http" {
+		end := time.Now()
+		outcome := string(readOutcome(err))
+		if m := c.observer.metrics; m != nil {
+			m.operational.mcpStageDuration.WithLabelValues(c.tool, name, outcome).Observe(end.Sub(start).Seconds())
+		}
+		c.recordExchange(name, outcome, start, end, ExchangeScopeFromContext(ctx).ExchangeID)
 		return
 	}
 	MCPStage{call: c, name: name, start: start}.Finish(err)
@@ -114,8 +133,17 @@ func (s MCPStage) End(outcome string) {
 	s.call.record(s.name, outcome, s.start, end)
 }
 
-// RecordSQLInterval uses the GORM client's elapsed time, not PostgreSQL execution time.
-// Begin/commit bypass Trace; no statement text, parameters or row values are collected.
+// EnableRecallHopTiming admits the larger bounded collector only for opt-in Recall.
+func EnableRecallHopTiming(ctx context.Context) {
+	c, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	if c != nil && c.tool == "recall_memory" {
+		c.mu.Lock()
+		c.recallHop = true
+		c.mu.Unlock()
+	}
+}
+
+// RecordSQLInterval captures GORM elapsed time, never statements, parameters or rows.
 func RecordSQLInterval(ctx context.Context, begin, end time.Time) {
 	if ctx == nil {
 		return
@@ -129,7 +157,11 @@ func RecordSQLInterval(ctx context.Context, begin, end time.Time) {
 	if c.closed {
 		return
 	}
-	if len(c.statements) >= MaxSQLIntervals || begin.Before(c.start) || end.Before(begin) {
+	limit := MaxSQLIntervals
+	if c.recallHop {
+		limit = MaxRecallHopSQLIntervals
+	}
+	if len(c.statements) >= limit || begin.Before(c.start) || end.Before(begin) {
 		c.sqlOmitted++
 		return
 	}
@@ -149,7 +181,11 @@ func (c *MCPCall) recordExchange(name, outcome string, start, end time.Time, exc
 	if c.closed {
 		return
 	}
-	if len(c.intervals) == maxMCPIntervals {
+	limit := maxMCPIntervals
+	if c.recallHop {
+		limit = MaxRecallHopIntervals
+	}
+	if len(c.intervals) >= limit {
 		c.omitted++
 		return
 	}
@@ -176,6 +212,9 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 	}
 	traceID := c.observer.exports.exportCall(c.tool, outcome, c.start, end, intervals, omitted)
 	if c.logger != nil && c.logger.Enabled(ctx, slog.LevelDebug) {
+		if c.recallHop {
+			ctx = context.WithValue(ctx, recallTimingExportKey{}, true)
+		}
 		details := make([]map[string]any, 0, len(intervals))
 		for _, v := range intervals {
 			detail := map[string]any{"stage": v.Stage, "outcome": v.Outcome, "offset_us": v.Offset, "duration_us": v.Duration}

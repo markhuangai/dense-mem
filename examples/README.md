@@ -83,6 +83,17 @@ A successful Recall can still report `decision_reranking_unavailable` when the
 provider failed. Confirm `decision.policy.completed` with `apply_relevance_scores`
 in the corresponding operator logs.
 
+Evidence-led follow-up searches are off by default. In the private Control
+Portal, open **Administration → Service settings → Recall → Multi-hop Recall**.
+Review and save the change. It applies to the next Recall on every replica
+without a restart; an in-flight request keeps its starting setting. One Recall
+may use up to two assessments and two targeted searches before returning
+Evidence. A configured Decision provider
+assesses even with reranking off; otherwise the server uses its Remember model
+(with the usual verifier fallback). A broken enabled Decision route does not
+switch to generation. Turning the setting off restores ordinary retrieval and
+does not change stored data.
+
 For mounted credentials, set `ai.embedding.api_key_file`,
 `ai.verifier.api_key_file` or `ai.decision.api_key_file` and omit that role's
 `api_key`. Each file holds one nonempty credential, up to 8192 bytes, with an

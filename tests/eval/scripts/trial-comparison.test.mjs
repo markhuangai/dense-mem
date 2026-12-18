@@ -4,27 +4,29 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readTrialReceipt, renderTrialComparison } from "./trial-comparison.mjs";
+import { parseTrialComparisonArgs, readTrialReceipt, renderTrialComparison } from "./trial-comparison.mjs";
+import { summarizeHop } from "../../../.github/scripts/evaluation-policy.mjs";
 
 const h = (c = "a") => c.repeat(64);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const scan = lines => lines.split("\n").filter(line => line.startsWith("| hotpotqa/single | "));
 const names = ["hotpotqa", "2wikimultihopqa", "musique", "nq_rear", "popqa"];
 
-function receipt(run, { model = "synthetic", value = 0.75, split = true, artifactDir, mask = 1 } = {}) {
+function receipt(run, { model = "synthetic", value = 0.75, split = true, hop = false, artifactDir, mask = 1 } = {}) {
   const source = (run === "1" ? "a" : "b").repeat(40);
   const image = `ghcr.io/markhuangai/dense-mem-preview@sha256:${h(run === "1" ? "a" : "b")}`;
   const rows = names.map(dataset => {
     const matrix = [], cells = [], source_metrics = {};
     for (const policy of ["single", "multi_turn"]) {
-      const identity = { version: split ? 2 : 1, workflow_run_id: run, source_revision: source, image, dataset,
+      const generation = hop && policy === "single";
+      const identity = { version: hop ? 3 : split ? 2 : 1, workflow_run_id: run, source_revision: source, image, dataset,
         registry_sha256: h(), canonical_sha256: h("b"), mapping_sha256: h("c"),
         seed_image: `ghcr.io/markhuangai/dense-mem-eval-seeds@sha256:${h("d")}`,
         scoring_policy: "public-rag-em-f1-canonical-sources-v2", prompt_sha256: h("e"),
         model, embedding_model: "text-embedding-3-small", embedding_dimensions: 1536,
         context_window_tokens: 16384, answer_workers: 6, history_policy: "default",
-        text_followup_policy: "default", retrieval_strategy: "ordinary", seed_version: "20261216T230000000Z-v2.9.6",
-        recall_trial: split ? "split" : undefined, reader_policy: split ? policy : undefined,
+        text_followup_policy: "default", retrieval_strategy: generation ? "generation_hop" : "ordinary", seed_version: "20261216T230000000Z-v2.9.6",
+        recall_trial: hop ? "hop" : split ? "split" : undefined, reader_policy: split ? policy : undefined,
         run_id: `${run}-${dataset}-off-${policy}`, manifest_sha256: h("f"), run_attempt: 1 };
       matrix.push({ policy, expected: 1000, completed: 1000, failed: 0, missing: 0, provider_calls: 2,
         usage_unavailable: policy === "single" ? 1 : 2, usage_unreconciled: 0,
@@ -35,7 +37,7 @@ function receipt(run, { model = "synthetic", value = 0.75, split = true, artifac
         server_usage: { embedding: { attempts: 2, available: 0, unavailable: 1, partial: 1,
           reported_input_tokens: 5, reported_total_tokens: 5, reported_output_tokens: 0,
           reported_input_attempts: 1, reported_total_attempts: 1 } },
-        successful_timings: { version: "split-timing-v1",
+        successful_timings: { version: hop ? "hop-timing-v1" : "split-timing-v1",
           time_to_answer: { p50_ms: run === "1" ? 100 : 120, p95_ms: 150, p99_ms: 175 } } };
       if (artifactDir) {
         const artifact = path.join(artifactDir, `evaluation-${dataset}-off-${policy}`, "scores.json");
@@ -43,9 +45,26 @@ function receipt(run, { model = "synthetic", value = 0.75, split = true, artifac
         const scores = Array.from({ length: 1000 }, (_, i) => ({ policy, question_id: `${dataset}:${i}`, completed: true,
           exact_match: i === 0 && run === "2" ? 1 : 0, initial_sha256: h(i === 0 && run === "2" ? "d" : "a"),
           membership: i === 0 ? { version: 1, ordinal_sha256: h("a"), gold_count: 2, candidate_union: [mask], returned_top10: [mask] } : undefined }));
+        if (hop) for (const row of scores) {
+          row.membership ??= {version: 1, ordinal_sha256: h("a"), gold_count: 2, candidate_union: [0], returned_top10: [0]};
+          const v = row.membership.returned_top10[0] ? 0.5 : 0;
+          Object.assign(row, {degraded: false, memory_calls: 1, recall_at_1: v, recall_at_5: v, recall_at_10: v,
+            initial_supporting_text_coverage: 0, all_support_at_5: false, cited_gold_source_coverage: 0,
+            timing: {reader_timeouts: 0, calls: [{server_us: 1000, rerank_http_us: 0, assessment_http_us: 0}]},
+            trial_outcome: {version: 1, hit_at_1: v > 0, hit_at_5: v > 0, hit_at_10: v > 0,
+              all_at_1: false, exact_match_with_all_valid_quotes: false, reader_timed_out: false}});
+          if (generation) row.hop = {version: 1, initial_search_us: 1, stop_reason: "sufficient", rounds: 1, lookups: 0, attempted_lookups: 0,
+            assessment: {attempts: 1, retries: 0, timeouts: 0}, optional_degradation: false, first_rank_changed: false, candidate_union_verified: true, recovered_top10: [0], displaced_top10: [0],
+            stages: [{lookup: 0, recall: [v,v,v], text_coverage: 0, candidate_union_verified: true, membership: row.membership}]};
+        }
+        if (generation) cell.hop_summary = summarizeHop(scores);
         const payload = JSON.stringify({ identity, expected_answers: 1000, completed_answers: 1000, scores });
         writeFileSync(artifact, payload);
         cell.scores_sha256 = sha(payload);
+        const cleaned = JSON.stringify({version:1, complete:true, run_attempt:1, run_id:identity.run_id,
+          manifest_sha256:identity.manifest_sha256, scores_sha256:cell.scores_sha256});
+        writeFileSync(path.join(path.dirname(artifact), "cleanup.json"), cleaned);
+        cell.cleanup_sha256 = sha(cleaned);
       }
       cells.push(cell);
       source_metrics[policy] = { valid_quote_rate: 0.9, reader_retries: 2, reader_timeouts: 1, timing_us: { sql_only: 2000, overlap: 5000 } };
@@ -54,8 +73,9 @@ function receipt(run, { model = "synthetic", value = 0.75, split = true, artifac
     return { dataset, identity: cells[0].identity, expected: 2000, completed: 2000, complete: true, owned_cleanup: true, matrix, cells, source_metrics };
   });
   const report = { workflow_run_id: run, run_attempt: 1, source_revision: source, image,
-    created_at: "2026-12-16T20:08:10Z", recall_trial: split ? "split" : undefined, split_version: split ? 1 : undefined,
-    expected_answers: 10000, completed_answers: 10000, complete: true, split_complete: split,
+    created_at: "2026-12-16T20:08:10Z", recall_trial: hop ? "hop" : split ? "split" : undefined,
+    ...(hop ? { hop_version: 1, hop_complete: true } : { split_version: split ? 1 : undefined, split_complete: split }),
+    expected_answers: 10000, completed_answers: 10000, complete: true,
     full_public_campaign: !split, datasets: rows };
   const hosted = { run_id: run, run_attempt: 1, source_revision: source, created_at: "2026-12-16T20:08:10Z",
     jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa ontology off single" }] };
@@ -142,4 +162,67 @@ test("primary single-turn R@5 precedes historical details and older replay stays
   assert.ok(markdown.indexOf("| Three multi-hop datasets | recall_at_5 |") > 0);
   assert.ok(markdown.indexOf("recall_at_5") < markdown.indexOf("recall_at_10"));
   assert.match(markdown, /Same-packet replay[\s\S]+hotpotqa unavailable/);
+});
+
+test("a verified hop intervention can use an accepted ordinary reference; only equal timing definitions get deltas", () => {
+  const current = receipt("2"), previous = receipt("1", { value: 0.5 });
+  Object.assign(current.report, { recall_trial: "hop", hop_version: 1, hop_complete: true });
+  delete current.report.split_complete;
+  delete current.report.split_version;
+  for (const row of current.report.datasets) for (const cell of row.cells) {
+    Object.assign(cell.identity, { version: 3, recall_trial: "hop", retrieval_strategy: cell.reader_policy === "single" ? "generation_hop" : "ordinary" });
+    cell.successful_timings.version = "hop-timing-v1";
+    cell.successful_timings.initial_search = {p50_ms: 20};
+  }
+  for (const row of previous.report.datasets) for (const cell of row.cells) cell.successful_timings.initial_search = {p50_ms: 50};
+  const render = () => renderTrialComparison({ current, reference: previous, referenceType: "accepted" });
+  assert.match(render(), /generation_hop\/single versus ordinary\/single/);
+  assert.ok(scan(render()).some(line => line.includes("recall_at_10 | 75.00% | 50.00% | 25.00 pp")));
+  assert.ok(scan(render()).some(line => line.includes("initial_search.p50_ms | 20.0 ms | 50.0 ms | Unavailable")));
+  assert.ok(scan(render()).some(line => line.includes("time_to_answer.p50_ms | 120.0 ms | 100.0 ms | 20.0 ms")));
+  previous.report.datasets[0].cells[0].identity.mapping_sha256 = h("d");
+  assert.ok(scan(render()).some(line => line.includes("recall_at_10 | 75.00% | 50.00% | Unavailable")));
+});
+
+test("an owned cleanup pair is verified from saved bytes before publishing a paired result", t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "cleanup-comparison-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const current = receipt("2", {artifactDir:dir});
+  writeFileSync(path.join(dir, "evaluation-hotpotqa-off-single", "cleanup.json"), "{}");
+  assert.throws(() => renderTrialComparison({current}), /identity mismatch/);
+});
+
+test("identical gold ordinals do not make pre-hydration and rechecked candidate unions comparable", t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "union-semantics-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const current = receipt("2", { hop: true, artifactDir: path.join(dir, "current"), mask: 2 });
+  const previous = receipt("1", { artifactDir: path.join(dir, "previous"), mask: 1 });
+  const markdown = renderTrialComparison({ current, reference: previous, referenceType: "accepted" });
+  assert.match(markdown, /pre-hydration union and a hop rechecked eligible union are not comparable/);
+  assert.ok(scan(markdown).some(line => line.includes("| 1000 | 1 / 0 / 999 | 1 / 1000 | 1 | Unavailable | 1 / 1 |")));
+  // The independent ordinary multi-turn control uses the same channel union as the saved ordinary control.
+  assert.ok(markdown.split("\n").some(line => line.startsWith("| hotpotqa/multi_turn | 1000 |") &&
+    line.includes("| 1 | 1 / 1 | 1 / 1 |")));
+});
+
+test("current hop evidence remains visible when history or an unrelated cell is unavailable", t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "current-only-hop-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const args = parseTrialComparisonArgs(["comparison.md","aggregate.json",h(),"--current-artifacts",dir]);
+  assert.equal(args.currentArtifacts,dir);
+  assert.equal(args.referenceArtifacts,undefined);
+  assert.throws(() => parseTrialComparisonArgs(["comparison.md","aggregate.json",h(),"--reference-artifacts",dir]),
+    /Reference evidence requires a reference receipt/);
+  const current = receipt("2", {hop:true,artifactDir:dir});
+  assert.ok(renderTrialComparison({current}).includes("sufficient:1000"));
+  const broken = current.report.datasets.find(row => row.dataset === "hotpotqa");
+  broken.complete = broken.owned_cleanup = current.report.complete = current.report.hop_complete = false;
+  broken.cells = broken.cells.filter(cell => cell.reader_policy === "single");
+  broken.matrix = broken.matrix.filter(axis => axis.policy === "single");
+  current.report.completed_answers = 9000;
+  current.sha256 = sha(JSON.stringify(current.report));
+  rmSync(path.join(dir,"evaluation-hotpotqa-off-multi_turn"),{recursive:true});
+  const partial = renderTrialComparison({current});
+  assert.ok(partial.split("\n").some(line => line.startsWith("| hotpotqa |") && line.includes("sufficient:1000")));
+  assert.ok(scan(partial).some(line => line.includes("recall_at_10 | 75.00% | Unavailable | Unavailable")));
 });

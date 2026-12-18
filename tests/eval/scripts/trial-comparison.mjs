@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { validSourceMembership } from "../../../.github/scripts/evaluation-policy.mjs";
+import { validSourceMembership, validHopScore, summarizeHop } from "../../../.github/scripts/evaluation-policy.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { summarizeWeightReplay } from "./weight_replay.mjs";
 import { reportedTokens, replayLines } from "./report.mjs";
@@ -13,7 +13,7 @@ const hash = /^[0-9a-f]{64}$/;
 const rev = /^[0-9a-f]{40}$/;
 const runNumber = /^[1-9][0-9]{0,19}$/;
 const digestImage = /^ghcr\.io\/markhuangai\/[A-Za-z0-9_.:/-]+@sha256:[0-9a-f]{64}$/;
-const maxBytes = 16 * 1024 * 1024;
+const maxBytes = 64 * 1024 * 1024; // bounded numeric cell, including at most three ranking projections per question
 const none = "Unavailable";
 const scoreKeys = ["recall_at_1", "recall_at_5", "recall_at_10", "hit_at_1", "hit_at_5", "hit_at_10",
   "all_at_1", "all_at_5", "all_at_10", "initial_supporting_text_coverage", "final_supporting_text_coverage",
@@ -24,7 +24,7 @@ const timingKeys = ["initial_search", "returned_recall", "time_to_answer"];
 const percentiles = ["p50_ms", "p95_ms", "p99_ms"];
 const identityKeys = ["registry_sha256", "canonical_sha256", "mapping_sha256", "seed_image", "scoring_policy", "prompt_sha256",
   "model", "embedding_model", "embedding_dimensions", "context_window_tokens", "answer_workers", "history_policy",
-  "text_followup_policy", "retrieval_strategy"];
+  "text_followup_policy", "seed_version", "retrieval_strategy"];
 const isObject = v => v && typeof v === "object" && !Array.isArray(v);
 const count = v => Number.isSafeInteger(v) && v >= 0;
 const duration = v => Number.isFinite(v) && v >= 0;
@@ -61,6 +61,23 @@ export function readTrialReceipt(filename, expected) {
   }
 }
 
+// The membership bitset format is shared, but the measured set is not. Derive
+// the semantics from the authenticated scorer/trial identity and verified hop
+// projection; arbitrary per-row labels cannot grant comparability.
+function candidateUnionSemantics(identity, row) {
+  if (identity.scoring_policy !== "public-rag-em-f1-canonical-sources-v2") return null;
+  const split = identity.version === 2 && identity.recall_trial === "split";
+  const hop = identity.version === 3 && identity.recall_trial === "hop";
+  if (identity.retrieval_strategy === "ordinary" && (split || (hop && identity.reader_policy === "multi_turn"))) {
+    return "ordinary-prehydration-channel-union-v1";
+  }
+  if (hop && identity.retrieval_strategy === "generation_hop" && identity.reader_policy === "single" &&
+      row.hop?.version === 1 && row.hop.candidate_union_verified === true) {
+    return "hop-rechecked-authorized-candidate-union-v1";
+  }
+  return null;
+}
+
 function projectCaseScores(report, identity, axis, dataset, policy) {
   const content = report?.scores;
   requireValid(isObject(report?.identity) && report.identity.run_id === identity.run_id &&
@@ -68,6 +85,7 @@ function projectCaseScores(report, identity, axis, dataset, policy) {
     identityKeys.every(key => report.identity[key] === identity[key]) &&
     report.identity.source_revision === identity.source_revision &&
     report.identity.image === identity.image && report.identity.manifest_sha256 === identity.manifest_sha256 &&
+    ["recall_trial","version","source_repository","base_revision","pr_number"].every(key => report.identity[key] === identity[key]) &&
     String(report.identity.workflow_run_id) === String(identity.workflow_run_id) &&
     report.identity.run_attempt === identity.run_attempt &&
     report.expected_answers === axis.expected && report.completed_answers === axis.completed &&
@@ -79,8 +97,10 @@ function projectCaseScores(report, identity, axis, dataset, policy) {
       row.policy === policy && !rows.has(row.question_id) && typeof row.completed === "boolean" &&
       (!row.completed || [0, 1].includes(row.exact_match)) &&
       (!row.initial_sha256 || hash.test(row.initial_sha256)), "Invalid or duplicate saved question score");
+    if (identity.recall_trial === "hop" && row.completed) requireValid(validHopScore(row, identity.retrieval_strategy), "Invalid hop question measurements");
     if (row.completed) completed++;
     rows.set(row.question_id, { completed: row.completed, exact: row.exact_match, initial: row.initial_sha256,
+      unionSemantics: candidateUnionSemantics(identity, row),
       membership: projectMembership(row.membership) });
   }
   requireValid(completed === axis.completed && rows.size - completed === axis.failed && axis.expected - rows.size === axis.missing,
@@ -97,7 +117,7 @@ function projectMembership(value) {
 function pairedComparison(current, previous, mode) {
   if (!current?.cases || !previous?.cases || comparisonLevel(current, previous, mode) !== "Matched aggregate scope") return null;
   const result = { wins: 0, losses: 0, ties: 0, initialCompared: 0, initialChanged: 0, completedPairs: 0,
-    membershipPairs: 0, unionRecovered: 0, unionDisplaced: 0, topRecovered: 0, topDisplaced: 0 };
+    membershipPairs: 0, unionPairs: 0, previousPartial: 0, partialToComplete: 0, previousComplete: 0, completeLost: 0, unionRecovered: 0, unionDisplaced: 0, topRecovered: 0, topDisplaced: 0 };
   for (const [id, a] of current.cases) {
     const b = previous.cases.get(id);
     if (!a.completed || !b?.completed) continue;
@@ -108,17 +128,23 @@ function pairedComparison(current, previous, mode) {
       if (a.initial !== b.initial) result.initialChanged++;
     }
     const x = a.membership, y = b.membership;
-    if (!x || !y || x.ordinal_sha256 !== y.ordinal_sha256 || x.gold_count !== y.gold_count) continue;
+    if (!x || !y || x.version !== y.version || x.ordinal_sha256 !== y.ordinal_sha256 || x.gold_count !== y.gold_count) continue;
     result.membershipPairs++;
+    const union = a.unionSemantics !== null && a.unionSemantics === b.unionSemantics;
+    if (union) result.unionPairs++;
+    let currentHits = 0, previousHits = 0;
     for (let bit = 0; bit < x.gold_count; bit++) {
       const word = bit >>> 5, mask = 1 << (bit & 31);
       const u = Boolean(x.candidate_union[word] & mask), v = Boolean(y.candidate_union[word] & mask);
       const r = Boolean(x.returned_top10[word] & mask), s = Boolean(y.returned_top10[word] & mask);
-      if (u && !v) result.unionRecovered++;
-      if (v && !u) result.unionDisplaced++;
+      if (union && u && !v) result.unionRecovered++;
+      if (union && v && !u) result.unionDisplaced++;
+      currentHits += Number(r); previousHits += Number(s);
       if (r && !s) result.topRecovered++;
       if (s && !r) result.topDisplaced++;
     }
+    if (previousHits > 0 && previousHits < y.gold_count) { result.previousPartial++; if (currentHits === x.gold_count) result.partialToComplete++; }
+    if (previousHits === y.gold_count) {result.previousComplete++; if (currentHits < x.gold_count) result.completeLost++;}
   }
   return result;
 }
@@ -195,7 +221,13 @@ function projectReceipt(input, role) {
   const hosted = projectHostedProvenance(input.provenance, report, run);
   const seen = new Set();
   const rows = new Map();
-  const splitVerified = report.recall_trial === "split" && report.split_version === 1 && report.split_complete === true &&
+  const isHop = report.recall_trial === "hop";
+  const supported = isHop ? report.hop_version === 1 && report.split_complete === undefined :
+    report.recall_trial === "split" && report.split_version === 1 && report.hop_complete === undefined;
+  const versioned = supported && (isHop ? report.hop_complete === true : report.split_complete === true);
+  if (run === "50186711595") requireValid(sha256 === "4671792424c4dde602af72dd59c1ffc5ff13756e824934b71c41161b8e53fa9a" &&
+    report.source_revision === "fcaa342444cd55d354269ab76a3c6b4adedcaddc", "Locked accepted ordinary reference differs");
+  const splitVerified = versioned &&
     report.complete === true && report.full_public_campaign === false && report.run_attempt === 1 &&
     report.datasets.length === datasets.length && report.expected_answers === 10000 && report.completed_answers === report.expected_answers &&
     report.datasets.every(row => row?.complete === true && row.owned_cleanup === true && row.expected === 2000 && row.completed === 2000 &&
@@ -236,7 +268,7 @@ function projectReceipt(input, role) {
         }
       }
       const times = {};
-      for (const group of timingKeys) for (const quantile of percentiles) {
+      for (const group of [...timingKeys, "time_to_failure"]) for (const quantile of percentiles) {
         const value = timing?.[group]?.[quantile];
         if (value !== undefined && value !== null) {
           requireValid(duration(value), "Timing outside its numeric range");
@@ -245,34 +277,53 @@ function projectReceipt(input, role) {
       }
       const axisIdentity = Object.fromEntries(identityKeys.map(k => [k, identity[k]]));
       const stages = Object.fromEntries(stageKeys.map(k => [k, duration(metrics?.timing_us?.[k]) ? metrics.timing_us[k] / 1000 : undefined]));
-      const activity = { degraded: metrics?.degraded, retries: metrics?.reader_retries, timeouts: metrics?.reader_timeouts,
+      const activity = { timedObservations:cell?.timed_observations,
+        failedAnswers:timing?.version==="hop-timing-v1" ? (timing.failed_answers ?? 0) : undefined,
+        timedOutAnswers:timing?.version==="hop-timing-v1" ? (timing.timed_out_answers ?? 0) : undefined,
+        degraded: metrics?.degraded, retries: metrics?.reader_retries, timeouts: metrics?.reader_timeouts,
         elapsedFailure: duration(metrics?.total_time_to_failure_ms) ? metrics.total_time_to_failure_ms : undefined,
         calls: axis.memory_calls, readerAttempts: axis.provider_calls, serverAttempts: metrics?.server_provider_attempts, readerUsage: reportedTokens(axis),
         serverUsage: reportedServerTokens(cell?.server_usage) };
-      const verified = splitVerified && row.complete === true && row.owned_cleanup === true &&
+      const individuallyVerified = supported && report.full_public_campaign === false && report.run_attempt === 1 &&
         cell?.complete === true && cell.owned_cleanup === true && !cell.failure &&
-        cell.completed === axis.completed && cell.expected === axis.expected &&
+        cell.completed === axis.completed && cell.expected === axis.expected && cell.expected === 1000 &&
+        row.cells.filter(item => item?.reader_policy === p).length === 1 &&
         axis.failed === 0 && axis.missing === 0 && hash.test(cell.scores_sha256 || "") && hash.test(cell.cleanup_sha256 || "") &&
-        identity.version === 2 && identity.run_attempt === 1 && identity.recall_trial === "split" && identity.reader_policy === p;
+        identity.version === (isHop ? 3 : 2) && identity.run_attempt === 1 && identity.recall_trial === report.recall_trial &&
+        identity.retrieval_strategy === (isHop && p === "single" ? "generation_hop" : "ordinary") && identity.reader_policy === p;
+      const verified = splitVerified && row.complete === true && row.owned_cleanup === true && individuallyVerified;
       const meta = { seedVersion: show(identity.seed_version ?? report.seed_version), jobID: hosted.jobs.get(key) ?? "",
         scoresHash: show(cell?.scores_sha256), cleanupHash: show(cell?.cleanup_sha256) };
       const rawPairs = row.source_metrics?.paired_em;
       const pairs = [rawPairs?.wins, rawPairs?.losses, rawPairs?.ties, rawPairs?.unpaired].every(count) &&
         rawPairs.wins + rawPairs.losses + rawPairs.ties + rawPairs.unpaired === axis.expected ?
         [rawPairs.wins, rawPairs.losses, rawPairs.ties, rawPairs.unpaired] : null;
-      const artifact = verified && input.artifacts ?
+      // Current rendition may preserve an individually proven cell even when
+      // a sibling failed. Paired comparisons still require complete campaigns.
+      const artifact = (verified || (role === "current" && individuallyVerified)) && input.artifacts ?
         readTrialReceipt(path.join(input.artifacts, `evaluation-${row.dataset}-off-${p}`, "scores.json"), cell.scores_sha256).report : null;
+      if (artifact) {
+        const cleanup = readTrialReceipt(path.join(input.artifacts, `evaluation-${row.dataset}-off-${p}`, "cleanup.json"), cell.cleanup_sha256).report;
+        requireValid(cleanup.version === 1 && cleanup.complete === true && cleanup.run_attempt === 1 &&
+          cleanup.run_id === identity.run_id && cleanup.manifest_sha256 === identity.manifest_sha256 &&
+          cleanup.scores_sha256 === cell.scores_sha256, "Saved cleanup differs from its attested score artifact");
+      }
       const cases = artifact ? projectCaseScores(artifact, identity, axis, row.dataset, p) : null;
+      let hop;
+      if (isHop && p === "single" && artifact) {
+        hop = summarizeHop(artifact.scores);
+        requireValid(hop && isDeepStrictEqual(hop, cell.hop_summary), "Inconsistent hop summary");
+      }
       let replay;
       if (artifact && (cell.weight_replay !== undefined || artifact.scores.some(score => score.weight_replay !== undefined))) {
-        requireValid(p === "single", "Unexpected weight comparison");
+        requireValid(!isHop && p === "single", "Unexpected weight comparison");
         replay = summarizeWeightReplay(artifact.scores);
         requireValid(isDeepStrictEqual(replay, cell.weight_replay), "Inconsistent weight comparison");
       }
-      rows.set(key, { replay, axis, identity: axisIdentity, numeric, times, pairs, cases, stages, activity, verified, meta,
+      rows.set(key, { hop, isHop, replay, axis, identity: axisIdentity, numeric, times, pairs, cases, stages, activity, verified, meta,
         parity: rawPairs,
         timingVersion: show(timing?.version ?? identity.timing_version, 60),
-        split: identity.recall_trial === "split" || report.recall_trial === "split" });
+        split: ["split", "hop"].includes(identity.recall_trial) || ["split", "hop"].includes(report.recall_trial) });
     }
   }
   return { rows, run, source: report.source_revision, image: report.image, sha256, role,
@@ -283,11 +334,17 @@ function comparisonLevel(current, previous, mode) {
   if (!current || !previous) return "No paired reference";
   if (mode === "historical" || !current.split || !previous.split) return "Descriptive only";
   if (!current.verified || !previous.verified) return "Incomplete or unverified split evidence";
-  const diverged = identityKeys.filter(k => current.identity[k] === undefined || previous.identity[k] === undefined ||
+  // Retrieval strategy is the named intervention, not an exclusion criterion. All other settings must match.
+  const intervention = current.isHop && !previous.isHop && current.axis.policy === "single" &&
+    previous.axis.policy === "single" && current.identity.retrieval_strategy === "generation_hop" &&
+    previous.identity.retrieval_strategy === "ordinary";
+  const diverged = identityKeys.filter(key => !(intervention && key === "retrieval_strategy")).filter(k => current.identity[k] === undefined || previous.identity[k] === undefined ||
     current.identity[k] === "" || previous.identity[k] === "" || current.identity[k] !== previous.identity[k]);
   if (current.axis.expected !== previous.axis.expected) diverged.push("expected");
   return diverged.length ? `Incompatible: ${diverged.join(", ")}` : "Matched aggregate scope";
 }
+
+const fmtCount = value => count(value) ? value : none;
 
 function pretty(value, format) {
   if (value === undefined) return none;
@@ -313,7 +370,8 @@ export function renderTrialComparison({ current, reference = null, referenceType
   const next = projectReceipt(current, "current");
   requireValid(next !== null, "A current locked receipt is required");
   const prev = projectReceipt(reference, referenceType);
-  const lines = ["## Split Recall evaluation", "", lineFor(next, "Current"), lineFor(prev, `Reference (${referenceType})`), "",
+  const hop = [...next.rows.values()].some(row => row.isHop);
+  const lines = [hop ? "## Hop Recall evaluation" : "## Split Recall evaluation", "", lineFor(next, "Current"), lineFor(prev, `Reference (${referenceType})`), "",
     "Single-turn is primary. Historical shared-search values are descriptive; aggregate differences do not establish causation. Missing or incompatible values stay unavailable.", "",
   ];
   lines.push("", "| Equal-weight single-turn mean | Metric | Current | Reference | Difference |", "| --- | --- | ---: | ---: | ---: |");
@@ -327,10 +385,47 @@ export function renderTrialComparison({ current, reference = null, referenceType
       lines.push(`| ${title} | ${metric} | ${triple(mean(next), mean(prev), compatible, "percent")} |`);
     }
   }
-  lines.push(...replayLines(datasets.map(d => [d, next.rows.get(`${d}/single`)?.replay])),
+  if (hop) {
+    lines.push("", "The intervention is generation_hop/single versus ordinary/single. Multi-turn remains ordinary in both runs. Decision adapters are tested synthetically, not used in the live measurements.",
+      "", "| Dataset | Partial → all / initially partial | Complete lost / initially complete | First item changed | Top ten recovered / displaced sources | Attempted / completed lookup histograms (0/1/2) | Attested optional degradations | Stops (count) |",
+      "| --- | ---: | ---: | ---: | ---: | --- | ---: | --- |");
+    for (const d of datasets) {
+      const a = next.rows.get(`${d}/single`)?.hop;
+      lines.push(a ? `| ${d} | ${a.partial_to_complete} / ${a.initial_partial} | ${a.initially_complete_lost} / ${a.initial_complete} | ${a.first_rank_changed} | ${a.top10_recovered} / ${a.top10_displaced} | ${a.attempted_lookups.join("/")} / ${a.lookups.join("/")} | ${fmtCount(a.optional_degradations)} | ${Object.entries(a.stops).map(([k,n]) => k+":"+n).join(", ")} |` : `| ${d} | ${none} | ${none} | ${none} | ${none} | ${none} | ${none} | ${none} |`);
+    }
+    lines.push("", "Assessment counts are totals over rows with verified receipts; timeout coverage can be smaller. These counts exclude reader calls and other server work.",
+      "", "| Dataset | Assessment attempts / retries / timeouts | Verified count / timeout rows |", "| --- | --- | --- |");
+    for (const d of datasets) {
+      const a = next.rows.get(`${d}/single`)?.hop?.assessment;
+      lines.push(`| ${d} | ${fmtCount(a?.attempts)} / ${fmtCount(a?.retries)} / ${fmtCount(a?.timeouts)} | ${fmtCount(a?.observed)} / ${fmtCount(a?.timeout_observed)} |`);
+    }
+    lines.push("", "Ranking stages show measured questions and verified candidate unions, then R@1 / R@5 / R@10 / complete-text coverage. Each lookup uses only questions reaching it; the final column is the actual returned ten.",
+      "", "| Dataset | Initial | After lookup 1 | After lookup 2 | Final returned |", "| --- | --- | --- | --- | --- |");
+    for (const d of datasets) {
+      const stages = next.rows.get(`${d}/single`)?.hop?.stages;
+      const entries = Array.from({length:4},(_,i) => {
+        const b=stages?.[i];
+        return !b?.observed ? none : `${b.observed} (${b.verified_candidate_unions} unions): ${[...b.recall_sum,b.text_sum].map(x => pretty(x/b.observed,"percent")).join(" / ")}`;
+      });
+      lines.push(`| ${d} | ${entries.join(" | ")} |`);
+    }
+    lines.push("", "Single-request quality versus ordinary multi-turn (same trial, independent retrieval; not a reader-only or causal estimate). Costs are observed work, not prices.",
+      "", "| Dataset | Single / multi EM | Single share of multi EM | Single / multi F1 | Single / multi p95 time to answer | Single / multi reader attempts |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |");
+    for (const d of datasets) {
+      const s = next.rows.get(`${d}/single`), m = next.rows.get(`${d}/multi_turn`);
+      const pct = v => pretty(v, "percent");
+      const ratio = s?.verified && m?.verified && fraction(s.numeric.exact_match) && m.numeric.exact_match > 0 ? pct(s.numeric.exact_match/m.numeric.exact_match) : none;
+      lines.push(`| ${d} | ${pct(s?.numeric.exact_match)} / ${pct(m?.numeric.exact_match)} | ${ratio} | ${pct(s?.numeric.f1)} / ${pct(m?.numeric.f1)} | ${pretty(s?.times["time_to_answer.p95_ms"],"ms")} / ${pretty(m?.times["time_to_answer.p95_ms"],"ms")} | ${s?.activity.readerAttempts ?? none} / ${m?.activity.readerAttempts ?? none} |`);
+    }
+    lines.push("", "Failure timing: measured rows / failed answers / failed answers with one or more reader timeouts. Missing timestamps are not zero.",
+      ...datasets.flatMap(d=>readers.map(p=>{const a=next.rows.get(`${d}/${p}`)?.activity;
+          return `- ${d}/${p}: ${count(a?.timedObservations) ? a.timedObservations : none} / ${count(a?.failedAnswers) ? a.failedAnswers : none} / ${count(a?.timedOutAnswers) ? a.timedOutAnswers : none}`;})));
+    lines.push("", "Initial search is measured before the first hop assessment. Its definition differs from historical single-turn full server Recall; that timing delta is unavailable. Returned Recall and time to answer retain their client clock definitions.", "");
+  }
+  lines.push(...(hop ? [] : replayLines(datasets.map(d => [d, next.rows.get(`${d}/single`)?.replay]))),
     "| Dataset / reader | Current completed / expected | Current failed / missing / degraded | Reference completed / expected | Reference failed / missing / degraded | Reference status |",
     "| --- | ---: | ---: | ---: | ---: | --- |");
-  const fmtCount = v => count(v) ? v : none;
   const failures = row => row ? [row.axis.failed, row.axis.missing, row.activity.degraded].map(fmtCount).join(" / ") : none;
   const answers = row => row ? `${row.axis.completed}/${row.axis.expected}` : none;
   let matchedCells = 0;
@@ -352,7 +447,10 @@ export function renderTrialComparison({ current, reference = null, referenceType
       const hashes = [id.registry_sha256, id.canonical_sha256, id.mapping_sha256].map(value => show(value)).join(" / ");
       const settings = [show(id.model), show(id.embedding_model), fmtCount(id.embedding_dimensions), fmtCount(id.context_window_tokens), fmtCount(id.answer_workers)].join(" / ");
       const job = runNumber.test(row.meta.jobID) ? `[Job ${row.meta.jobID}](https://github.com/markhuangai/dense-mem/actions/runs/${receipt.run}/job/${row.meta.jobID})` : none;
-      lines.push(`| ${receipt.role} | ${key} | ${row.meta.seedVersion} / ${show(id.seed_image)} | ${hashes} | ${show(id.scoring_policy)} / ${show(id.prompt_sha256)} | ${settings} | ${job} | ${row.meta.scoresHash} / ${row.meta.cleanupHash} |`);
+      const sibling = hop && row.axis.policy === "multi_turn" ? receipt.rows.get(key.replace(/multi_turn$/, "single")) : null;
+      const same = sibling && identityKeys.filter(k=>k!=="retrieval_strategy").every(k=>sibling.identity[k]===id[k]);
+      lines.push(same ? `| ${receipt.role} | ${key} | Same as single | Same as single | Same as single | Same as single | ${job} | ${row.meta.scoresHash} / ${row.meta.cleanupHash} |` :
+        `| ${receipt.role} | ${key} | ${row.meta.seedVersion} / ${show(id.seed_image)} | ${hashes} | ${show(id.scoring_policy)} / ${show(id.prompt_sha256)} | ${settings} | ${job} | ${row.meta.scoresHash} / ${row.meta.cleanupHash} |`);
     }
   }
   lines.push("", "| Dataset / reader | Metric | Current | Reference | Difference |", "| --- | --- | ---: | ---: | ---: |");
@@ -362,14 +460,15 @@ export function renderTrialComparison({ current, reference = null, referenceType
     for (const metric of scoreKeys) {
       lines.push(`| ${key} | ${metric} | ${triple(x?.numeric[metric], y?.numeric[metric], matched, "percent")} |`);
     }
-    for (const group of timingKeys) for (const quantile of percentiles) {
+    for (const group of (hop && (x?.times["time_to_failure.p50_ms"] !== undefined || y?.times["time_to_failure.p50_ms"] !== undefined) ? [...timingKeys, "time_to_failure"] : timingKeys)) for (const quantile of percentiles) {
       const k = `${group}.${quantile}`;
-      const comparableTiming = matched && x.timingVersion !== none && x.timingVersion === y.timingVersion;
+      const comparableTiming = matched && x.timingVersion !== none && (x.timingVersion === y.timingVersion || (x.timingVersion === "hop-timing-v1" && y.timingVersion === "split-timing-v1" &&
+        (group !== "initial_search" || x.identity.retrieval_strategy === "ordinary")));
       lines.push(`| ${key} | ${k} | ${triple(x?.times[k], y?.times[k], comparableTiming, "ms")} |`);
     }
   }
   lines.push("", "### Current work and measured decomposition", "",
-    "Stage totals are sums of verified per-process intervals in ms, not per-answer latency. Concurrent and residual time are explicit; missing values are not zero. Server retry and timeout counts are unavailable; server backoff time is measured separately from reader waits.", "",
+    `Stage totals are sums of verified per-process intervals in ms, not per-answer latency. Concurrent and residual time are explicit; missing values are not zero. ${hop ? "Aggregate server" : "Server"} retry and timeout counts are unavailable; server backoff time is measured separately from reader waits.`, "",
     "| Dataset / reader | Calls: MCP / reader HTTP / server provider attempts | Reader retries / timeouts | Total time to failure | Reader tokens: in / out / total | Server tokens: in / out / total | SQL-only / provider-only / concurrent / application / residual (ms) | Queue / backoff / embedding / assessment / rerank (ms) | Fusion / selection / merge / reader HTTP / reader queue / reader backoff (ms) |",
     "| --- | --- | --- | ---: | --- | --- | --- | --- | --- |");
   for (const dataset of datasets) for (const policy of readers) {
@@ -390,7 +489,16 @@ export function renderTrialComparison({ current, reference = null, referenceType
   for (const dataset of datasets) for (const policy of readers) {
     const key = `${dataset}/${policy}`, pair = pairedComparison(next.rows.get(key), prev?.rows.get(key), referenceType);
     const membership = pair?.membershipPairs;
-    lines.push(`| ${key} | ${pair?.completedPairs ?? none} | ${pair?.completedPairs ? `${pair.wins} / ${pair.losses} / ${pair.ties}` : none} | ${pair?.initialCompared ? `${pair.initialChanged} / ${pair.initialCompared}` : none} | ${membership ?? none} | ${membership ? `${pair.unionRecovered} / ${pair.unionDisplaced}` : none} | ${membership ? `${pair.topRecovered} / ${pair.topDisplaced}` : none} |`);
+    lines.push(`| ${key} | ${pair?.completedPairs ?? none} | ${pair?.completedPairs ? `${pair.wins} / ${pair.losses} / ${pair.ties}` : none} | ${pair?.initialCompared ? `${pair.initialChanged} / ${pair.initialCompared}` : none} | ${membership ?? none} | ${pair?.unionPairs ? `${pair.unionRecovered} / ${pair.unionDisplaced}${pair.unionPairs !== membership ? " ("+pair.unionPairs+"/"+membership+" proven pairs)" : ""}` : none} | ${membership ? `${pair.topRecovered} / ${pair.topDisplaced}` : none} |`);
+  }
+  if (hop) {
+    lines.push("", "Candidate-union changes require two verified unions with identical capture semantics. An ordinary pre-hydration union and a hop rechecked eligible union are not comparable. This does not invalidate returned-ten differences.",
+      "", "| Single-turn dataset | Previous partial → complete / previous partial | Previous complete lost / previous complete |",
+      "| --- | ---: | ---: |");
+    for (const d of datasets) {
+      const key=d+"/single", r=pairedComparison(next.rows.get(key),prev?.rows.get(key),referenceType);
+      lines.push(`| ${d} | ${r?.membershipPairs ? r.partialToComplete+" / "+r.previousPartial : none} | ${r?.membershipPairs ? r.completeLost+" / "+r.previousComplete : none} |`);
+    }
   }
   lines.push("", "Human decision: pending. This report does not authorize merge, deployment, evaluation retries, or baseline promotion.");
   const markdown = lines.join("\n") + "\n";
@@ -399,23 +507,38 @@ export function renderTrialComparison({ current, reference = null, referenceType
   return markdown;
 }
 
-function main(args) {
+export function parseTrialComparisonArgs(args) {
   const positional = [], options = {};
+  const widths = new Map([["--current-actions", 2], ["--reference-actions", 2],
+    ["--current-artifacts", 1], ["--reference-artifacts", 1]]);
   for (let i = 0; i < args.length; i++) {
     const part = args[i];
     if (!part.startsWith("--")) {
       positional.push(part);
       continue;
     }
-    requireValid(["--current-actions", "--reference-actions"].includes(part) && !options[part] && i + 2 < args.length,
-      "Invalid or duplicate Actions metadata option");
-    options[part] = args.slice(i + 1, i + 3);
-    i += 2;
+    const width = widths.get(part);
+    requireValid(width && !options[part] && i + width < args.length &&
+      args.slice(i + 1, i + 1 + width).every(value => value && !value.startsWith("--")),
+      "Invalid or duplicate evidence input option");
+    options[part] = args.slice(i + 1, i + 1 + width);
+    i += width;
   }
   requireValid([3, 6, 8].includes(positional.length),
-    "Usage: node tests/eval/scripts/trial-comparison.mjs OUTPUT_NAME CURRENT_JSON CURRENT_SHA256 [REFERENCE_JSON REFERENCE_SHA256 accepted|saved|historical [CURRENT_ARTIFACTS_DIR REFERENCE_ARTIFACTS_DIR]] [--current-actions JSON SHA256] [--reference-actions JSON SHA256]");
-  const [filename, currentPath, currentHash, referencePath, referenceHash, referenceType, currentArtifacts, referenceArtifacts] = positional;
-  requireValid(referencePath || !options["--reference-actions"], "Reference Actions metadata requires a reference receipt");
+    "Usage: node tests/eval/scripts/trial-comparison.mjs OUTPUT_NAME CURRENT_JSON CURRENT_SHA256 [REFERENCE_JSON REFERENCE_SHA256 accepted|saved|historical [CURRENT_ARTIFACTS_DIR REFERENCE_ARTIFACTS_DIR]] [--current-artifacts DIR] [--reference-artifacts DIR] [--current-actions JSON SHA256] [--reference-actions JSON SHA256]");
+  const [filename, currentPath, currentHash, referencePath, referenceHash, referenceType, legacyCurrent, legacyReference] = positional;
+  requireValid(referencePath || (!options["--reference-actions"] && !options["--reference-artifacts"]),
+    "Reference evidence requires a reference receipt");
+  requireValid(!(legacyCurrent && options["--current-artifacts"]) && !(legacyReference && options["--reference-artifacts"]),
+    "Duplicate artifact directory");
+  return {filename, currentPath, currentHash, referencePath, referenceHash, referenceType, options,
+    currentArtifacts: options["--current-artifacts"]?.[0] ?? legacyCurrent,
+    referenceArtifacts: options["--reference-artifacts"]?.[0] ?? legacyReference};
+}
+
+function main(args) {
+  const {filename, currentPath, currentHash, referencePath, referenceHash, referenceType, options,
+    currentArtifacts, referenceArtifacts} = parseTrialComparisonArgs(args);
   const hosted = name => options[name] ? readTrialReceipt(...options[name]) : null;
   requireValid(/^[A-Za-z0-9_-]{1,64}\.md$/.test(filename), "Use a plain .md filename; output is written under ignored tmp/evaluation-reports");
   const output = renderTrialComparison({

@@ -17,6 +17,10 @@ import (
 func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit func(string, any) error) error {
 	n := len(r.expected)
 	id := report.Identity
+	hop := r.manifest.RecallTrial == "hop"
+	if hop && id.Strategy != r.manifest.Strategy {
+		return errors.New("swapped_hop_measurement_strategy")
+	}
 	if n == 0 || n != len(r.initial) || n != len(r.requests) || n != len(report.Scores) || r.trialLogs == nil ||
 		id.TrialIdentity != r.manifest.TrialIdentity || id.RunID != r.manifest.RunID || id.MappingHash == "" || id.CanonicalHash == "" {
 		return errors.New("incomplete_split_capture")
@@ -34,16 +38,15 @@ func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit
 			return errors.New("invalid_split_score")
 		}
 		seen[score.QuestionID] = true
-		row, err := r.row(r.seed.Scope, r.seed.Canonical, score)
-		if err != nil {
-			return err
+		in := r.initial[score.QuestionID]
+		if hop && in.Call.Error != "" {
+			return errors.New("unscored_failed_initial_recall")
 		}
-		if row.Correlation != score.TrialObservation.Initial.CorrelationID {
-			return errors.New("mismatched_split_call")
+		if in.Correlation != score.TrialObservation.Initial.CorrelationID {
+			return errors.New("mismatched_independent_call")
 		}
-		score.Membership, err = r.membership(score, row)
-		if err != nil {
-			return err
+		if hop && (in.NeutralReaderDigest != score.FirstReaderDigest || score.ReaderDigest != "" && in.ReaderDigest != score.ReaderDigest) {
+			return errors.New("hop_first_reader_input_does_not_match_returned_recall")
 		}
 		timing, err := r.trialLogs.scoreTiming(*score.TrialObservation)
 		if err != nil {
@@ -52,10 +55,46 @@ func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit
 		if err = timing.Validate(score); err != nil {
 			return err
 		}
+		req := r.requests[in.Correlation]
+		if hop && id.Strategy == "generation_hop" {
+			scope := r.seed.Scope
+			if req == nil || r.correlations[in.Call.Result.ID] != in.Correlation ||
+				req.Team != scope.TeamID || req.Credential != scope.CredentialID || req.Owner != scope.OwnerID {
+				return errors.New("missing_or_stale_hop_request")
+			}
+			score.Hop, score.Membership, err = r.measureHop(r.questions[score.QuestionID], score, req, timing)
+			if err != nil {
+				return err
+			}
+			if err := emit("hop_ranking_verified", map[string]any{"question_id": score.QuestionID, "policy": score.Policy, "measurement": score.Hop}); err != nil {
+				return err
+			}
+			score.Timing, score.TrialObservation = &timing, nil
+			measured[i] = score
+			continue
+		}
+		if hop {
+			if req == nil || req.Hop == nil || req.Hop.stop == nil || req.Hop.stop.Reason != "off" || req.Hop.stop.Recall != in.Call.Result.ID {
+				return errors.New("ordinary_control_without_hop_off_receipt")
+			}
+			for _, call := range timing.Calls {
+				if call.Assessment != 0 || call.Rerank != 0 {
+					return errors.New("unexpected_provider_work_in_ordinary_control")
+				}
+			}
+		}
+		row, err := r.row(r.seed.Scope, r.seed.Canonical, score)
+		if err != nil {
+			return err
+		}
+		score.Membership, err = r.membership(score, row)
+		if err != nil {
+			return err
+		}
 		if err := r.emitSplitRanking(score.QuestionID, row, emit); err != nil {
 			return err
 		}
-		if score.Policy == "single" {
+		if !hop && score.Policy == "single" {
 			query := strings.TrimSpace(r.questions[score.QuestionID].Query)
 			if groups[query] == 0 {
 				groups[query] = len(groups) + 1
@@ -75,16 +114,60 @@ func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit
 	if len(r.trialLogs.calls) != 0 {
 		return errors.New("unmatched_split_call")
 	}
-	if id.ReaderPolicy == "single" {
+	if len(r.trialLogs.hopWires) != 0 || len(r.trialLogs.hopChoices) != 0 {
+		return errors.New("unmatched_hop_assessment_wire")
+	}
+	if !hop && id.ReaderPolicy == "single" {
 		if err := emit("retrieval_weight_coverage", map[string]any{"dataset": r.manifest.Dataset, "matched": matched, "excluded": n - matched}); err != nil {
 			return err
 		}
 	}
-	if err := emit("split_capture_verified", map[string]any{"run_id": id.RunID, "reader_policy": id.ReaderPolicy, "questions": n, "mapping_sha256": id.MappingHash}); err != nil {
+	receipt := map[string]any{"run_id": id.RunID, "reader_policy": id.ReaderPolicy, "questions": n, "mapping_sha256": id.MappingHash}
+	event := "split_capture_verified"
+	if hop {
+		event = "hop_capture_verified"
+		receipt["retrieval_strategy"] = id.Strategy
+	}
+	if err := emit(event, receipt); err != nil {
 		return err
 	}
 	copy(report.Scores, measured)
 	return nil
+}
+
+// PreserveTimings never runs a model, replays a rank, or licenses completion.
+func (r *retrievalReplay) PreserveTimings(ctx context.Context, report h.Report) {
+	if r.manifest.RecallTrial != "hop" || r.trialLogs == nil || len(r.trialLogs.preserved) == 0 {
+		return
+	}
+	claims := map[string]int{}
+	for _, s := range report.Scores {
+		if o := s.TrialObservation; o != nil && len(o.Hosts) == 1 {
+			for _, call := range o.Hosts[0].Calls {
+				claims[call.CorrelationID]++
+			}
+		}
+	}
+	for i, s := range report.Scores {
+		if ctx.Err() != nil {
+			return
+		}
+		o := s.TrialObservation
+		if s.Timing != nil || !r.expected[s.QuestionID] || s.TrialOutcome == nil || o == nil ||
+			o.QuestionID != s.QuestionID || o.Condition != "off" || len(o.Hosts) != 1 || o.Hosts[0].Policy != s.Policy ||
+			o.Initial.CorrelationID == "" || (o.Initial.Error != "") != (s.TrialOutcome.Failure == "initial_recall") {
+			continue
+		}
+		if slices.ContainsFunc(o.Hosts[0].Calls, func(call h.MemoryCall) bool { return claims[call.CorrelationID] != 1 }) {
+			continue
+		}
+		timing, err := r.trialLogs.joinScoreTiming(*o, r.trialLogs.preserved, false)
+		if err != nil || timing.Validate(s) != nil || (timing.Timeouts > 0) != s.TrialOutcome.ReaderTimedOut ||
+			s.TrialOutcome.Failure == "initial_recall" && timing.Calls[0].Successful {
+			continue
+		}
+		report.Scores[i].Timing = &timing
+	}
 }
 
 func (r *retrievalReplay) membership(score h.CaseScore, row replayRow) (*h.SourceMembership, error) {

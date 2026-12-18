@@ -3,6 +3,7 @@ package embedding
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1251,4 +1252,28 @@ func testMCPStageRetry(t *testing.T, mode string) {
 	for _, pair := range [][2]string{{"deadline_exceeded", "provider_wait"}, {"error", "provider_attempt"}, {"success", "backoff"}, {"success", "provider_attempt"}} {
 		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="`+pair[0]+`",stage="`+pair[1]+`",tool="recall_memory"} 1`+"\n")
 	}
+}
+
+func TestRecallHopEmbeddingRechecksAfterQueueAndOnRetry(t *testing.T) {
+	var reached, admissions int
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		reached++
+		return &http.Response{StatusCode: http.StatusInternalServerError, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"unavailable"}}`)), Request: r}, nil
+	})}
+	cfg := &config.Config{AIAPIURL: "https://fixture.invalid/v1", AIAPIKey: "fixture", AIEmbeddingModel: "m", AIEmbeddingDimensions: 1}
+	raw := NewOpenAIEmbeddingProvider(cfg, client)
+	provider := NewRetryEmbeddingProviderWithKeyAndOptions(raw, nil, "", RetryEmbeddingOptions{MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond})
+	denied := errors.New("live read no longer available")
+	ctx := modelprovider.WithAdmissionCallback(t.Context(), func(context.Context) error {
+		admissions++
+		if admissions > 1 {
+			return denied
+		}
+		return nil
+	})
+	_, _, err := provider.Embed(ctx, "authorized fixture")
+	require.ErrorIs(t, err, denied)
+	require.Equal(t, 2, admissions)
+	require.Equal(t, 1, reached)
 }

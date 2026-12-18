@@ -35,7 +35,10 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalCredentialScopesRespectMembershipGrants$",
       "phase": "precheck",
-      "source": "internal/access/postgres/canonical_credentials_integration_test.go"
+      "source": "internal/access/postgres/canonical_credentials_integration_test.go",
+      "required_subtests": [
+        "recall_live_read_scope_and_generation"
+      ]
     },
     {
       "id": "repository/TestCanonicalCredentialSecretMutationHydrationFailureRollsBack",
@@ -147,7 +150,10 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASLifecycleRevocationUnderForcedRLS$",
       "phase": "precheck",
-      "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
+      "source": "internal/access/postgres/oauth_as_repository_integration_test.go",
+      "required_subtests": [
+        "recall_rechecks_original_access_token"
+      ]
     },
     {
       "id": "repository/TestOAuthASOwnerFilteredGrantsIsolateOwners",

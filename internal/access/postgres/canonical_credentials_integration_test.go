@@ -373,6 +373,7 @@ func TestCanonicalCredentialScopesRespectMembershipGrants(t *testing.T) {
 	teamService := accessservice.NewTeamService(NewTeamRepository(appDB, rls), auditService, nil)
 	service := accessservice.NewCredentialService(repo, teamService, auditService, nil)
 	teamUUID, credentialID := uuid.MustParse(teamID), uuid.MustParse(profileID)
+	t.Run("recall_live_read_scope_and_generation", func(t *testing.T) { checkRecallReadCredentialFreshness(t, adminDB, rls, repo, service, teamUUID) })
 	expiredAt := time.Now().Add(-time.Hour)
 	expired, raw, err := service.CreateCredential(ctx, teamUUID, accessservice.CreateCredentialRequest{
 		Name: "expired-grant-response", Role: "member", Scopes: []string{"read", "write"}, ExpiresAt: &expiredAt,

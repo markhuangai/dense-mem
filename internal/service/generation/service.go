@@ -139,7 +139,7 @@ func (s Service[T]) Run(ctx context.Context, task Task[T]) (final Result[T], ter
 		if turn == task.ResponsesConsumed+1 && task.InitialInputLimit > 0 {
 			inputLimit = min(inputLimit, task.InitialInputLimit)
 		}
-		inputTokens, err := fitHistory(&request, task.Tokenizer, inputLimit, len(task.Request.Messages))
+		inputTokens, err := FitHistory(&request, task.Tokenizer, inputLimit, len(task.Request.Messages))
 		if err != nil {
 			return final, invalidEnvelope(task.Capability, err)
 		}
@@ -200,9 +200,7 @@ func (s Service[T]) Run(ctx context.Context, task Task[T]) (final Result[T], ter
 					value, err = task.Validate(attemptCtx, []byte(reply.Content))
 					var rejected *jsonstrict.ValidationError
 					if observed := max(attempt.OutputTokens, reply.CompletionTokens); observed > request.MaxOutputTokens && (err == nil || errors.As(err, &rejected)) {
-						err = &jsonstrict.ValidationError{Stage: "response_output_tokens", Errors: []jsonstrict.Issue{{
-							Field: "output_tokens", Code: "output_limit", Message: fmt.Sprintf("at most %d output tokens allowed; received %d", request.MaxOutputTokens, observed),
-						}}}
+						err = OutputLimitValidation(request.MaxOutputTokens, observed)
 					}
 				}
 			}
@@ -247,23 +245,35 @@ func (s Service[T]) Run(ctx context.Context, task Task[T]) (final Result[T], ter
 		}
 		s.log(attemptCtx, slog.LevelWarn, "structured_ai.repair.requested", task,
 			append(validationFields, slog.String("next_action", "request_complete_replacement"))...)
-		feedback, err := json.Marshal(correction{Errors: issues, Instruction: task.Correction})
-		if err != nil {
+		if err := AppendRepair(&request, reply.Content, attempt.OutputTokens, issues, task.Correction); err != nil {
 			return final, invalidEnvelope(task.Capability, err)
 		}
-		previous := reply.Content
-		if attempt.OutputTokens > request.MaxOutputTokens || len(previous) > modelprovider.MaxProviderDiagnosticBodyBytes {
-			previous = omittedAssistant
-		}
-		request.Messages = append(request.Messages,
-			modelprovider.Message{Role: "assistant", Content: previous},
-			modelprovider.Message{Role: "user", Content: string(feedback)},
-		)
 	}
 	panic("unreachable structured generation state")
 }
 
-func fitHistory(request *modelprovider.StructuredRequest, tokenizer string, limit, initialMessages int) (int, error) {
+// OutputLimitValidation describes the effective generated/reported output overrun used in a repair.
+func OutputLimitValidation(limit, observed int) *jsonstrict.ValidationError {
+	return &jsonstrict.ValidationError{Stage: "response_output_tokens", Errors: []jsonstrict.Issue{{
+		Field: "output_tokens", Code: "output_limit", Message: fmt.Sprintf("at most %d output tokens allowed; received %d", limit, observed),
+	}}}
+}
+
+// AppendRepair preserves the prior physical assistant content or its production budget omission.
+func AppendRepair(request *modelprovider.StructuredRequest, content string, estimatedTokens int, boundedIssues []jsonstrict.Issue, instruction string) error {
+	feedback, err := json.Marshal(correction{Errors: boundedIssues, Instruction: instruction})
+	if err != nil {
+		return err
+	}
+	if estimatedTokens > request.MaxOutputTokens || len(content) > modelprovider.MaxProviderDiagnosticBodyBytes {
+		content = omittedAssistant
+	}
+	request.Messages = append(request.Messages, modelprovider.Message{Role: "assistant", Content: content}, modelprovider.Message{Role: "user", Content: string(feedback)})
+	return nil
+}
+
+// FitHistory applies the same newest-first whole-message omissions to dispatch and protected replay.
+func FitHistory(request *modelprovider.StructuredRequest, tokenizer string, limit, initialMessages int) (int, error) {
 	tokens, err := modelprovider.CountStructuredRequestTokens(*request, tokenizer)
 	for i := len(request.Messages) - 2; err == nil && tokens > limit && i >= initialMessages; i-- {
 		item := &request.Messages[i]

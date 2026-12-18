@@ -118,6 +118,7 @@ func TestYAMLMappingParity(t *testing.T) {
 		t.Setenv(configFileKey, path)
 		got, err := Load()
 		require.NoError(t, err)
+		require.Nil(t, got.RecallEvaluationHopExpected)
 		require.NotNil(t, got.Sources)
 		got.Sources = nil
 		require.True(t, reflect.DeepEqual(want, got), "v1 and v2 application settings differ")
@@ -134,7 +135,9 @@ func TestYAMLMappingParity(t *testing.T) {
 	compare()
 	groups["postgres"] = map[string]any{"dsn": dsn}
 	compare()
-	require.Len(t, seen, 79)
+	require.Len(t, seen, 79) // Multi-hop Recall is administered only through the Control Portal.
+	require.NotContains(t, yamlFields, "recall.multi_hop_enabled")
+	require.NotContains(t, seen, "RECALL_MULTI_HOP_ENABLED")
 	require.Len(t, yamlFields, len(seen))
 }
 
@@ -333,4 +336,12 @@ func TestYAMLMissingPostgresOrigin(t *testing.T) {
 	require.Equal(t, "yaml", source)
 	require.Equal(t, 2, line)
 	require.Positive(t, column)
+}
+
+func TestYAMLRejectsRetiredRecallHop(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		path := privateFixture(t, "version: 2\nrecall:\n  multi_hop_enabled: "+value+"\n")
+		_, err := readYAML(path, map[string]position{})
+		require.ErrorContains(t, err, "unknown setting under recall")
+	}
 }

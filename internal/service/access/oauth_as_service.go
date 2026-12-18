@@ -359,7 +359,30 @@ func (s *OAuthASService) builtinAuthority(ctx context.Context) (domain.OAuthAuth
 	if s == nil || s.store == nil {
 		return domain.OAuthAuthority{}, ErrOAuthASUnavailable
 	}
-	authority := s.Authority(ctx)
+	return requireBuiltinAuthority(s.Authority(ctx))
+}
+
+// builtinBearerAuthority retains a cause only when the actual authority read
+// reported this request's interruption. An opaque unavailable status, or an
+// unrelated outage racing cancellation, keeps the ordinary 503 classification.
+func (s *OAuthASService) builtinBearerAuthority(ctx context.Context) (domain.OAuthAuthority, error) {
+	if s != nil && s.store != nil {
+		if resolver, ok := s.authority.(interface {
+			resolveOAuthAuthority(context.Context) (domain.OAuthAuthority, error)
+		}); ok {
+			authority, cause := resolver.resolveOAuthAuthority(ctx)
+			if authority.Mode == domain.OAuthAuthorityUnavailable {
+				if interrupted := ctx.Err(); interrupted != nil && errors.Is(cause, interrupted) {
+					return authority, fmt.Errorf("%w: %w", ErrOAuthASUnavailable, interrupted)
+				}
+			}
+			return requireBuiltinAuthority(authority)
+		}
+	}
+	return s.builtinAuthority(ctx)
+}
+
+func requireBuiltinAuthority(authority domain.OAuthAuthority) (domain.OAuthAuthority, error) {
 	switch authority.Mode {
 	case domain.OAuthAuthorityBuiltin:
 		if authority.BaseURL == "" {

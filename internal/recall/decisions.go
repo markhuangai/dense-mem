@@ -89,7 +89,11 @@ func (r *Retrieval) rank(ctx context.Context, frontier string, input any, groups
 		err = modelprovider.ValidateDecisionResult(request, stage.Result)
 	}
 	if err != nil {
-		logRerankDegradation(ctx, r.logger, frontier, err)
+		if _, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop {
+			logRerankDegradation(ctx, r.logger, frontier, errors.New("hop-enabled ranking did not produce an authorized result"))
+		} else {
+			logRerankDegradation(ctx, r.logger, frontier, err)
+		}
 	} else {
 		stage.Action, stage.Reason = "apply_relevance_scores", "complete_valid_score_distribution"
 	}
@@ -103,6 +107,11 @@ func rankingQuestion(name string) modelprovider.DecisionQuestion {
 func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, result *recallcontract.RecallEvidenceResult) (*recallcontract.RecallEvidenceResult, error) {
 	if result == nil {
 		return result, nil
+	}
+	if t, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && t.lookup > 0 && hopProjectionUnhealthy(result.SearchState) {
+		// The optional target already disclosed degraded search; never
+		// start another model call to disguise those observed bounds.
+		return trimDecisionEvidence(input, result), nil
 	}
 	if _, enabled := recallDecisions(ctx); enabled && r.decisions != nil && len(result.Results) > 0 {
 		groups := make([]modelprovider.DecisionGroup, 0, len(result.Results))
@@ -120,7 +129,40 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 		}
 		started := time.Now()
 		rerankTiming := observability.StartMCPStage(ctx, "rerank")
-		stage, err := r.rank(ctx, "evidence", input, groups)
+		rankCtx, hopGuard := r.guardHopRerank(ctx, input, result)
+		stage, err := r.rank(rankCtx, "evidence", input, groups)
+		if hopGuard != nil {
+			t := ctx.Value(hopTraceKey{}).(hopTrace)
+			gateErr := hopGuard.failure()
+			if gateErr == nil {
+				// Even a successful model response cannot bless a shortlist
+				// that changed during dispatch, its retries, or its response.
+				gateErr = modelprovider.NotifyAdmission(rankCtx)
+			}
+			if gateErr != nil {
+				if t.lookup == 0 && errors.Is(gateErr, errStaleHopEvidence) && !errors.Is(gateErr, requestctx.ErrRecallReadRecheck) {
+					if e := ctx.Err(); e != nil {
+						rerankTiming.Finish(e)
+						return nil, e
+					}
+					rerankTiming.End("degraded")
+					// No ranking score or stale Decision stage crosses the
+					// boundary. finishHop reselects the ordinary shortlist
+					// under its required fresh scope and eligibility read.
+					result.Degradations = append(result.Degradations, rerankDegradation("evidence", "decision_reranking_stale"))
+					t.run.rememberInitialShortlist(input.SpaceID, result.Results)
+					return trimDecisionEvidence(input, result), nil
+				}
+				if t.lookup > 0 && errors.Is(gateErr, errStaleHopEvidence) && !errors.Is(gateErr, requestctx.ErrRecallReadRecheck) {
+					// The parent guard's error, if any, remains authoritative
+					// in finishHop. Otherwise this optional slate is stale.
+					rerankTiming.Finish(gateErr)
+					return nil, errStaleHopRerank
+				}
+				rerankTiming.Finish(gateErr)
+				return nil, gateErr
+			}
+		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			rerankTiming.End("degraded")
 		} else {
@@ -151,15 +193,22 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 		result.DecisionStages = append(result.DecisionStages, stage)
 		snapshot, _ := recallDecisions(ctx)
 		observability.LogDecisionStage(ctx, r.logger, snapshot.operationID, stage)
+		if t, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok && t.lookup == 0 {
+			t.run.rememberInitialShortlist(input.SpaceID, result.Results)
+		}
 	}
+	return trimDecisionEvidence(input, result), nil
+}
+
+func trimDecisionEvidence(input recallcontract.RecallEvidenceInput, result *recallcontract.RecallEvidenceResult) *recallcontract.RecallEvidenceResult {
 	if len(result.Results) > input.Limit {
 		result.Results = result.Results[:input.Limit]
 	}
-	for index := range result.Results {
-		result.Results[index].Rank = index + 1
+	for i := range result.Results {
+		result.Results[i].Rank = i + 1
 	}
 	pruneDecisionConflicts(result)
-	return result, nil
+	return result
 }
 
 func pruneDecisionConflicts(result *recallcontract.RecallEvidenceResult) {
