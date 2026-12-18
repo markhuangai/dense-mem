@@ -135,7 +135,9 @@ func TestYAMLMappingParity(t *testing.T) {
 	compare()
 	groups["postgres"] = map[string]any{"dsn": dsn}
 	compare()
-	require.Len(t, seen, 80)
+	require.Len(t, seen, 79) // Multi-hop Recall is administered only through the Control Portal.
+	require.NotContains(t, yamlFields, "recall.multi_hop_enabled")
+	require.NotContains(t, seen, "RECALL_MULTI_HOP_ENABLED")
 	require.Len(t, yamlFields, len(seen))
 }
 
