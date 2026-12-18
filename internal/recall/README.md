@@ -9,8 +9,12 @@ the boundaries between browsing, ranked Recall and single-item Trace.
 ## Ranked reads
 
 Recall keeps strict full-text hits first and fills remaining text slots with bounded name and term pairs.
-Negated or weak queries and signed or decimal numbers stay strict. Integer qualifiers must match. The text list contributes one vote to
-reciprocal rank fusion. On ambiguous queries, local refinement can promote two stronger matches among
+Negated or weak queries and signed or decimal numbers stay strict. Integer qualifiers must match. Each space uses reciprocal rank fusion with a denominator of 60 plus the
+original one-based channel rank. Strict text and vector hits each contribute
+one vote. Relaxed text contributes ⅛ when that space has a usable Evidence
+vector after known-ID exclusion, otherwise one. Expansion retains its half
+vote and uses the same text rule when recomputing ranks. Check `relaxed_weight`
+and `weight_reason` in the protected `recall_ranking` event. On ambiguous queries, local refinement can promote two stronger matches among
 the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
 When enabled, Decisions scores the authorized shortlist before truncation. An optional failure preserves
 the local order and reports degradation. Expansion remains opt-in and favors rare eligible peers.

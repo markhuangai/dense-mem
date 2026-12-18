@@ -136,3 +136,10 @@ test("server totals preserve known partial embedding usage and label mixed cover
   const report = renderTrialComparison({ current: next });
   assert.ok(scan(report).some(line => line.includes("9 / 6 / 15 (1 of 3 fully reported, 1 partial; field attempts 2/1/2)")));
 });
+
+test("primary single-turn R@5 precedes historical details and older replay stays unavailable", () => {
+  const markdown = renderTrialComparison({ current: receipt("2") });
+  assert.ok(markdown.indexOf("| Three multi-hop datasets | recall_at_5 |") > 0);
+  assert.ok(markdown.indexOf("recall_at_5") < markdown.indexOf("recall_at_10"));
+  assert.match(markdown, /Same-packet replay[\s\S]+hotpotqa unavailable/);
+});

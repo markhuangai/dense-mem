@@ -116,7 +116,7 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 		return nil, fmt.Errorf("recall: search evidence: %w", err)
 	}
 	_, fusion := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFusion)
-	candidates := fuseRecallCandidates(batch, "evidence", input.KnownEvidenceIDs)
+	candidates := fuseRecallCandidates(batch, input)
 	fusion.Finish(nil, len(candidates))
 	packet := r.rankingPacket(ctx, input, contract, candidateLimit, candidates)
 	var bridges map[string]recallcontract.EvidenceBridge
@@ -191,9 +191,25 @@ type recallCandidate struct {
 	SearchState    string
 }
 
-func fuseRecallCandidates(batch *recallcontract.RecallCandidateBatch, kind string, knownIDs []string) []recallCandidate {
-	return fuseWithTail(batch, kind, knownIDs, 1)
+const RelaxedTextWeight = 1.0 / 8
+
+func relaxedVote(vectors []searchcontract.SearchHit, input recallcontract.RecallEvidenceInput) (float64, string) {
+	if input.FullRelaxedVote {
+		return 1, "historical_control"
+	}
+	for _, hit := range vectors {
+		if hit.SourceKind == "evidence" && hit.SourceID != "" && !slices.Contains(input.KnownEvidenceIDs, hit.SourceID) {
+			return RelaxedTextWeight, "usable_vector"
+		}
+	}
+	return 1, "no_usable_vector"
 }
+
+func fuseRecallCandidates(batch *recallcontract.RecallCandidateBatch, input recallcontract.RecallEvidenceInput) []recallCandidate {
+	weight, _ := relaxedVote(batch.VectorHits, input)
+	return fuseWithTail(batch, "evidence", input.KnownEvidenceIDs, weight)
+}
+
 func fuseWithTail(batch *recallcontract.RecallCandidateBatch, kind string, knownIDs []string, tail float64) []recallCandidate {
 	known := make(map[string]struct{}, len(knownIDs))
 	for _, id := range knownIDs {
@@ -344,6 +360,7 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 	}
 	logger := r.logger.(interface{ ContextSlog() *slog.Logger }).ContextSlog()
 	p.Strict, p.Text, p.Vector, p.Expansion, p.Organization = batch.StrictTextCount, batch.TextHits, batch.VectorHits, batch.ExpansionHits, batch.OrganizationHits
+	p.RelaxedWeight, p.WeightReason = relaxedVote(p.Vector, input)
 	p.Order = recallCandidateIDs(candidates)
 	p.Selected = make([]string, len(results))
 	p.Degraded = batch.OrganizationDegradation != ""
@@ -368,7 +385,7 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		p.Selected[i] = h.EvidenceID
 		p.Scores = append(p.Scores, h.Score)
 	}
-	logger.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
+	logger.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "relaxed_weight", p.RelaxedWeight, "weight_reason", p.WeightReason, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
 	body, err := json.Marshal(p)
 	if err != nil {
 		logger.WarnContext(ctx, "diagnostic_body_unavailable", "reason_code", "diagnostic_encoding_failed")

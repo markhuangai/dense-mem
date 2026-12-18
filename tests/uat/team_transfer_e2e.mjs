@@ -158,6 +158,9 @@ async function verify() {
     const settings = await control(bControl, bToken, "/config/general");
     assert(JSON.stringify(settings) === JSON.stringify(fixture.settings), "import changed B's host settings");
     const logs = [dockerLogs("server"), dockerLogs("server-b")];
+    for (const log of [...logs, dockerLogs("postgres"), dockerLogs("postgres-b")]) {
+      assert(!/deadlock detected|40P01|checkpoint_release_failed/i.test(log), "transfer encountered a deadlock or failed checkpoint release");
+    }
     const desktop = fixture.fixtures.chromium;
     const secrets = [aToken, bToken, "entra-mock-access-token", "entra-claims-fixture-secret", desktop.erasure.api_key, desktop.cancel.api_key, desktop.sso.sourceSession.split("=")[1],
       ...Object.values(fixture.fixtures).flatMap((data) => [data.ownerA.api_key, data.ownerB.api_key, data.retired.api_key, data.expired.api_key, data.unrelated.api_key, data.existingKey.api_key])];

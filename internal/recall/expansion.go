@@ -78,7 +78,7 @@ func (r *Retrieval) expandWithPacket(ctx context.Context, input recallcontract.R
 		return ordinary[:min(len(ordinary), recallcontract.MaxRecallCandidateCount)], nil, nil
 	}
 	batch.ExpansionHits = hits
-	ranked := fuseRecallCandidates(batch, "evidence", input.KnownEvidenceIDs)
+	ranked := fuseRecallCandidates(batch, input)
 	if packet != nil {
 		packet.Fused = slices.Clone(ranked)
 	}

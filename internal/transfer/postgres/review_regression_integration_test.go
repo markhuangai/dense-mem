@@ -3,8 +3,11 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
@@ -538,4 +541,191 @@ func TestTeamTransferPrivacyDiscoverySharesPeerBudget(t *testing.T) {
 	b.evidence(t, firstTeam, firstEvidence, true)
 	a.evidence(t, secondTeam, secondEvidence, true)
 	b.evidence(t, secondTeam, secondEvidence, true)
+}
+
+// The worker still uses the real repository. The barrier delays only its first
+// release so the test can lock the job after its snapshot batch has committed.
+type checkpointBarrier struct {
+	transfer.Repository
+	ready    chan transfer.Job
+	resume   chan struct{}
+	finished chan error
+}
+
+func (b *checkpointBarrier) FinishAttempt(ctx context.Context, claim transfer.Job, next *time.Time, reason string, retry bool) error {
+	select {
+	case b.ready <- claim:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-b.resume:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	err := b.Repository.FinishAttempt(ctx, claim, next, reason, retry)
+	b.finished <- err
+	return err
+}
+
+func TestTeamTransferSnapshotCheckpointRelease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	team, key := a.team(t, "checkpoint-race")
+	for i := range 24 {
+		a.remember(t, key, domain.MemorySpacePrivate, fmt.Sprintf("Checkpoint row %d %s", i, strings.Repeat("snapshot prefix ", 800)))
+	}
+	job := confirmTransfer(t, a, b, team)
+	pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+	require.NoError(t, err)
+	confirm := func() error {
+		got, err := a.Store.ReceiveConfirmation(ctx, *pairing, transfer.PeerJob(*job))
+		if err == nil && (got == nil || got.ID != job.ID) {
+			return errors.New("confirmation changed job identity")
+		}
+		return err
+	}
+	require.NoError(t, confirm())
+	_, err = a.Service.Pause(ctx, a.Actor, job.ID, job.Review.Version)
+	require.NoError(t, err)
+	claim, err := a.Store.Claim(ctx, "checkpoint", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	var prefix []transfer.PartDescriptor
+	var snapshot uuid.UUID
+	for range 500 {
+		require.NoError(t, a.Store.BuildSnapshotBatch(ctx, *claim))
+		require.NoError(t, a.Admin.Raw("SELECT ordinal,bytes,digest FROM team_transfer_parts WHERE job_id=? ORDER BY ordinal", job.ID).Scan(&prefix).Error)
+		if len(prefix) > 0 {
+			break
+		}
+	}
+	require.NotEmpty(t, prefix)
+	require.NoError(t, a.Admin.Raw("SELECT snapshot_id FROM team_transfer_snapshot_cursors WHERE job_id=? AND NOT complete", job.ID).Row().Scan(&snapshot))
+
+	begin := func() (*gorm.DB, int) {
+		t.Helper()
+		tx := a.Admin.WithContext(ctx).Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { tx.Rollback() })
+		var pid int
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+		return tx, pid
+	}
+	blockRow := func() (*gorm.DB, int) {
+		tx, pid := begin()
+		var id uuid.UUID
+		require.NoError(t, tx.Raw("SELECT id FROM team_transfer_jobs WHERE id=? FOR UPDATE", job.ID).Row().Scan(&id))
+		return tx, pid
+	}
+	waiter := func(blocker int, event string) int {
+		t.Helper()
+		var pid int
+		require.Eventually(t, func() bool {
+			return a.Admin.Raw(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+				AND ?=ANY(pg_blocking_pids(pid)) AND (?::text='' OR wait_event=?)`, blocker, event, event).Row().Scan(&pid) == nil
+		}, 3*time.Second, 10*time.Millisecond, "no %s waiter for backend %d", event, blocker)
+		return pid
+	}
+	for _, oldOrder := range []bool{true, false} {
+		barrier, pid := blockRow()
+		released, confirmed := make(chan error, 1), make(chan error, 1)
+		go func() { released <- a.Store.FinishAttempt(ctx, *claim, nil, "", false) }()
+		worker := waiter(pid, "")
+		if oldOrder {
+			// Recreate the former prefix of ReceiveConfirmation with the real locking helpers.
+			old, peer := begin()
+			_, err := pairingTx(old, job.PairingID, true)
+			require.NoError(t, err)
+			go func() {
+				_, err := jobTx(old, job.ID, true)
+				old.Rollback()
+				confirmed <- storageError(err)
+			}()
+			require.Equal(t, peer, waiter(worker, "advisory"))
+			require.NoError(t, barrier.Rollback().Error)
+			require.Equal(t, worker, waiter(peer, "transactionid"))
+			t.Logf("confirmation pid %d waits for job advisory lock on release pid %d, which waits for pairing key share", peer, worker)
+			releaseErr, confirmErr := <-released, <-confirmed
+			require.NotEqual(t, releaseErr == nil, confirmErr == nil)
+			require.ErrorContains(t, errors.Join(releaseErr, confirmErr), "40P01")
+			if releaseErr == nil {
+				claim, err = a.Store.Claim(ctx, "checkpoint-retry", time.Minute)
+				require.NoError(t, err)
+				require.NotNil(t, claim)
+			}
+			continue
+		}
+		go func() { confirmed <- confirm() }()
+		waiter(worker, "advisory")
+		var id uuid.UUID
+		require.NoError(t, a.Admin.Raw("SELECT id FROM team_transfer_pairings WHERE id=? FOR KEY SHARE NOWAIT", job.PairingID).Row().Scan(&id))
+		require.NoError(t, barrier.Rollback().Error)
+		require.NoError(t, <-released)
+		require.NoError(t, <-confirmed)
+	}
+
+	var logs bytes.Buffer
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &logs)
+	blocked := &checkpointBarrier{a.Store, make(chan transfer.Job), make(chan struct{}), make(chan error, 1)}
+	stop := startTransferWorker(t, transfer.NewService(blocked, nil, a.Authority, nil, logger))
+	var stale transfer.Job
+	select {
+	case stale = <-blocked.ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker did not reach checkpoint release")
+	}
+	row, _ := blockRow()
+	close(blocked.resume)
+	require.ErrorContains(t, <-blocked.finished, "55P03")
+	require.NoError(t, row.Rollback().Error)
+	stop()
+	require.Contains(t, logs.String(), "checkpoint_release_failed")
+	require.Contains(t, logs.String(), "55P03")
+	require.Contains(t, logs.String(), "reread_checkpoint")
+	early, err := a.Store.Claim(ctx, "too-early", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE team_transfer_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?", job.ID).Error
+	}))
+	resumed := &checkpointBarrier{a.Store, make(chan transfer.Job), make(chan struct{}), make(chan error, 1)}
+	stop = startTransferWorker(t, transfer.NewService(resumed, nil, a.Authority, nil, logger))
+	select {
+	case fresh := <-resumed.ready:
+		require.Greater(t, fresh.LeaseGeneration, stale.LeaseGeneration)
+		require.Greater(t, fresh.ProgressVersion, stale.ProgressVersion)
+		require.ErrorIs(t, a.Store.BuildSnapshotBatch(ctx, stale), transfer.ErrLeaseLost)
+		require.ErrorIs(t, a.Store.FinishAttempt(ctx, stale, nil, "", false), transfer.ErrLeaseLost)
+		close(resumed.resume)
+		require.NoError(t, <-resumed.finished)
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker failed to reclaim snapshot")
+	}
+	stop()
+	require.Contains(t, logs.String(), "checkpoint_released")
+	require.Contains(t, logs.String(), fmt.Sprintf(`"claimed_progress_version":%d`, stale.ProgressVersion+1))
+	require.Contains(t, logs.String(), fmt.Sprintf(`"lease_generation":%d`, stale.LeaseGeneration+1))
+	require.NotContains(t, logs.String(), "snapshot prefix")
+	var last *transfer.Job
+	require.Eventually(t, func() bool {
+		var claimErr error
+		last, claimErr = a.Store.Claim(ctx, "finish-snapshot", time.Minute)
+		return claimErr == nil && last != nil
+	}, 5*time.Second, 50*time.Millisecond)
+	for range 500 {
+		require.NoError(t, a.Store.BuildSnapshotBatch(ctx, *last))
+		current, err := a.Store.GetJob(ctx, job.ID)
+		require.NoError(t, err)
+		if current.Manifest != nil {
+			require.Equal(t, transfer.Downloading, current.Phase)
+			require.Equal(t, snapshot, current.Manifest.SnapshotID)
+			require.NoError(t, transfer.ValidateManifest(*current.Manifest, current.Review))
+			require.GreaterOrEqual(t, len(current.Manifest.Parts), len(prefix))
+			require.Equal(t, prefix, current.Manifest.Parts[:len(prefix)])
+			return
+		}
+	}
+	t.Fatal("snapshot never completed")
 }

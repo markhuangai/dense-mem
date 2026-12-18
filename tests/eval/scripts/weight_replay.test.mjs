@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { retrievalPasses } from "../../../.github/scripts/evaluation-policy.mjs";
-import { selectWeight, nominate } from "./weight_replay.mjs";
+import { selectWeight, nominate, summarizeWeightReplay } from "./weight_replay.mjs";
 
 function fixture(confirm = .545, control = .541, calibration = 400) {
   const passes = [];
@@ -128,4 +128,36 @@ test("opposing duplicate and singleton groups can exceed the uncentered second m
   assert.ok(Math.abs(se-Math.sqrt((8+8/9)*5/4)/6)<1e-12);
   repeats(a,c=>{c["weight_v1.confirm.w8.sum2"]=9e9;});
   assert.equal(selectWeight(a).outcome,"inconclusive");
+});
+
+test("split replay counts losses, groups duplicate queries and rejects malformed receipts", () => {
+  const row = {
+    question_id: "musique:1", policy: "single", completed: true,
+    recall_at_1: 0, recall_at_5: 0, recall_at_10: 0, initial_supporting_text_coverage: 0,
+    membership: { version: 1, gold_count: 4, ordinal_sha256: "a".repeat(64), candidate_union: [15], returned_top10: [0] },
+    weight_replay: { version: 1, query_group: 1, rare_name: true, arms: {
+      reduced: { recall: [0,0,0], text: 0, returned: [0] },
+      full: { recall: [.25,.5,1], text: 1, returned: [15] },
+      zero: { recall: [0,.25,.25], text: .5, returned: [1] },
+      removed: { recall: [0,0,0], text: 0, returned: [0] },
+    } },
+  };
+  const rows = [row, { ...row, question_id: "musique:2" },
+    { ...row, question_id: "musique:3", weight_replay: { version: 1, excluded: "reranking" } }];
+  const summary = summarizeWeightReplay(rows);
+  assert.equal(summary.all.groups, 1);
+  assert.equal(summary.all.standard_error, null);
+  assert.equal(summary.all.displaced, 8);
+  assert.equal(summary.rare_name.losses, 2);
+  assert.equal(summary.four_sources.removed.r5, 0);
+  assert.equal(summary.all.zero.r5, .25);
+  assert.equal(summary.excluded.reranking, 1);
+  assert.throws(() => summarizeWeightReplay([row,row]));
+  for (const corrupt of [s => delete s.weight_replay, s => s.weight_replay.gold = "label",
+    s => s.weight_replay.arms.full.returned = [16], s => s.membership.candidate_union = [1],
+    s => s.weight_replay.arms.reduced.text = 1, s => s.weight_replay.arms.zero.recall[1] = .6]) {
+    const copy = structuredClone(row);
+    corrupt(copy);
+    assert.throws(() => summarizeWeightReplay([copy]));
+  }
 });

@@ -58,6 +58,7 @@ jobs:
 
   deploy-staging:
     name: Deploy staging image
+    if: (github.actor == 'Z-M-Huang' && github.triggering_actor == 'Z-M-Huang' && github.ref == 'refs/heads/main')
     needs: authorize
     permissions:
       contents: read

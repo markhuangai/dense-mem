@@ -334,6 +334,15 @@ async function observedRecall(key, query, secrets, options) {
     for (const secret of [controlToken, key, ...secrets]) assert(!logs.stdout.includes(secret), "credential in Recall diagnostics");
     const records = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse).filter(row => row.correlation_id === call.correlationID);
     if (!records.some(row => row.msg === "recall_selected" && row.recall_id === receipt.recall_id)) continue;
+    const rankings = records.filter(row => row.msg === "recall_ranking");
+    assert(rankings.length > 0, "missing space ranking");
+    for (const summary of rankings) {
+      const chunks = records.filter(row => row.msg === "recall_ranked_candidates" && row.diagnostic_capture_id === summary.diagnostic_capture_id);
+      const packet = reconstructDiagnosticBody(chunks);
+      const usable = (packet.vector ?? []).some(hit => hit.SourceKind === "evidence" && hit.SourceID && !packet.known?.includes(hit.SourceID));
+      assert(packet.space_id === summary.space_id && packet.relaxed_weight === summary.relaxed_weight, "space ranking mismatch");
+      assert(summary.relaxed_weight === (usable ? 1/8 : 1) && summary.weight_reason === (usable ? "usable_vector" : "no_usable_vector"), "incorrect relaxed vote");
+    }
     if (!options) assert(records.some(row => row.msg === "recall_ranking" && row.text > row.strict), "expected relaxed text recovery");
     return { receipt, records };
   }
@@ -539,7 +548,7 @@ async function verifySpaceTies() {
       const spaces = new Set(chunks.map(row => row.space_id));
       assert(spaces.size === 2 && !spaces.has(undefined), "missing branch identity");
       const selected = [...spaces].flatMap(space => reconstructDiagnosticBody(chunks.filter(row => row.space_id === space)).selected);
-      assert(ids.every(id => selected.includes(id)), "both candidates must reach fusion");
+      assert(selected.length === ids.length && ids.every(id => selected.includes(id)), "both candidates must reach fusion");
       const rank = actual.indexOf(ids[target === "team_shared" ? 1 : 0]) + 1;
       console.log(JSON.stringify({ target, limit, rank, decisions: false, shortlist: [1, 1] }));
       for (const [key, expected, extra] of [[peer, [ids[1]], {}], [outsider.apiKey, [], {}], [owner, [ids[0]], { known_evidence_ids: [ids[1]] }]]) {

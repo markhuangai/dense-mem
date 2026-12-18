@@ -173,7 +173,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 		body, err := json.Marshal(score)
 		if err != nil || record.Hash != bytesHash(body) || record.Seed != hash ||
 			record.Ordinal < 0 || record.Ordinal >= len(questions) || score.QuestionID != questions[record.Ordinal].ID ||
-			name != scoreFilename(record.Ordinal, score.Policy) || score.Membership != nil || score.Timing != nil ||
+			name != scoreFilename(record.Ordinal, score.Policy) || score.Membership != nil || score.Timing != nil || score.WeightReplay != nil ||
 			manifest.RecallTrial == "split" && score.Policy != manifest.ReaderPolicy {
 			return Report{}, false, errors.New("evaluation score checkpoint is corrupt or belongs to a different run")
 		}
@@ -220,9 +220,10 @@ func writeScoreFile(filename string, value any) error {
 // The stopped-server sidecar never mutates a score that was already committed.
 // Every measurement is anchored to the same verified seed header and score.
 type trialMeasurement struct {
-	ScoreHash  string            `json:"score_sha256"`
-	Membership *SourceMembership `json:"membership"`
-	Timing     *TrialTiming      `json:"timing"`
+	WeightReplay *WeightReplay     `json:"weight_replay,omitempty"`
+	ScoreHash    string            `json:"score_sha256"`
+	Membership   *SourceMembership `json:"membership"`
+	Timing       *TrialTiming      `json:"timing"`
 }
 
 type trialCheckpoint struct {
@@ -244,8 +245,8 @@ func (c *scoreCheckpoint) saveTrial(scores []CaseScore, questions []Question) er
 		if score.Membership == nil || score.Timing == nil || t.Rows[score.QuestionID].ScoreHash != "" {
 			return errors.New("missing or duplicate split measurements")
 		}
-		m := trialMeasurement{Membership: score.Membership, Timing: score.Timing}
-		score.Membership, score.Timing = nil, nil
+		m := trialMeasurement{WeightReplay: score.WeightReplay, Membership: score.Membership, Timing: score.Timing}
+		score.Membership, score.Timing, score.WeightReplay = nil, nil, nil
 		body, err := json.Marshal(score)
 		if err != nil {
 			return err
@@ -289,7 +290,7 @@ func (t trialCheckpoint) join(seed string, scores []CaseScore, questions []Quest
 			return errors.New("split measurement checkpoint differs from committed score")
 		}
 		q := byID[score.QuestionID]
-		score.Membership, score.Timing = m.Membership, m.Timing
+		score.Membership, score.Timing, score.WeightReplay = m.Membership, m.Timing, m.WeightReplay
 		if err := validateTrialScore(score, &q); err != nil {
 			return err
 		}

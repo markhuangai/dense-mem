@@ -129,6 +129,6 @@ docker image inspect "$IMAGE_TAG" >/dev/null || fail "local image was not regist
 IMAGE_REF="$IMAGE_TAG"
 
 "$CONTROLLER" doctor >/dev/null
-PROJECT="$("$CONTROLLER" start "$run_id" "$attempt" "$phase" "$stack_scenario" "$IMAGE_REF" "$ROOT_DIR")"
+PROJECT="$(DENSE_MEM_E2E_SCENARIO="$SCENARIO" "$CONTROLLER" start "$run_id" "$attempt" "$phase" "$stack_scenario" "$IMAGE_REF" "$ROOT_DIR")"
 "$CONTROLLER" run "$run_id" "$attempt" "$phase" "$stack_scenario" "$SCENARIO" "$IMAGE_REF" "$ROOT_DIR"
 printf '%s\n' "local ${SCENARIO} e2e passed"

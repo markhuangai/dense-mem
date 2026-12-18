@@ -1528,16 +1528,14 @@ test("stable seed refresh requires trusted successful promotion and release even
   }
   for (const invalid of [jobs.slice(1), jobs.slice(0, 1), [...jobs, jobs[1]], [jobs[0], { ...jobs[1], conclusion: "failure" }],
     [jobs[0], { ...jobs[1], name: jobs[1].name.replace("v2.9.6", "v2.9.6-rc.1") }]]) assert.throws(() => releaseIdentity(run, invalid, 2));
-  const admins = ["admin", "admin"];
-  assert.deepEqual(dispatchRequest({ release_run: "51" }, admins), { run: 51 });
-  for (const permissions of [["admin", "write"], ["write", "admin"]]) assert.throws(() => dispatchRequest({ release_run: "51" }, permissions));
-  assert.throws(() => dispatchRequest({ candidate: "{}", release_run: "51" }, admins));
+  assert.deepEqual(dispatchRequest({ release_run: "51" }), { run: 51 });
+  assert.throws(() => dispatchRequest({ candidate: "{}", release_run: "51" }));
   const candidate = { dataset: "popqa", version: "20261116T150001234Z-v2.9.6", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@" + digest,
     config: digest, checkout: source, previous: null, pr: null };
   const request_id = "d".repeat(64);
-  assert.throws(() => dispatchRequest({ release_run: "51", request_id }, admins));
-  for (const id of ["", "unknown", undefined]) assert.throws(() => dispatchRequest({ candidate: JSON.stringify(candidate), request_id: id }, admins));
-  const local = changes => dispatchRequest({ candidate: JSON.stringify({ ...candidate, ...changes }), request_id }, admins);
+  assert.throws(() => dispatchRequest({ release_run: "51", request_id }));
+  for (const id of ["", "unknown", undefined]) assert.throws(() => dispatchRequest({ candidate: JSON.stringify(candidate), request_id: id }));
+  const local = changes => dispatchRequest({ candidate: JSON.stringify({ ...candidate, ...changes }), request_id });
   assert.deepEqual(local({}), { local: candidate });
   for (const invalid of [{ dataset: "bootstrap" }, { version: "latest" }, { image: digest }, { previous: "latest" }, { checkout: "main" }]) assert.throws(() => local(invalid));
   const workflow = await readWorkflow("refresh-evaluation-seeds.yml");

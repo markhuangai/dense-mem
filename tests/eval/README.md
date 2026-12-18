@@ -447,6 +447,23 @@ those questions unavailable for reader-only comparisons. Source metrics count
 canonical sources in returned Evidence slots, not extra partitions or later
 memory calls. Distinct occurrence citations remain a separate answer measure.
 
+Read the equal-weight single-reader R@5 across HotpotQA, 2WikiMultiHopQA
+and MuSiQue first. Keep NQ Rear and PopQA in the five-dataset mean.
+After shutdown the single reader replays the same authorized initial packet
+with reduced (⅛), full, zero and removed relaxed text votes. Without a usable
+vector, retained text gets full weight. Zero keeps candidates for refinement.
+Removal drops the relaxed text channel only. Live order, context and source
+score parity are required. Unsupported packets have explicit exclusions.
+
+The version 1 numeric receipt reports Recall, Hit and All at 1, 5 and 10,
+supporting text coverage and paired R@5 outcomes against full weight.
+Recovered and displaced sources use matching top-ten gold ordinals.
+Equal trimmed queries within each dataset form uncertainty groups only.
+Rare names require a planned phrase in exactly one candidate source.
+Four-source questions require four distinct gold sources. Both subsets
+can overlap. Offline replay tables require matching score artifacts.
+Historical differences cannot establish causation or nominate a weight.
+
 The split report separates successful percentiles from failures, timeouts and
 retry counts. Server and runner clocks are measured independently. SQL and
 provider intervals are credited once, including their overlap. Unavailable

@@ -38,6 +38,13 @@ and approved rebuild progress. Only complete, authenticated parts advance the
 verified prefix. Worker generations reject stale writers and recover lost
 responses through durable receipts.
 
+A repeated source confirmation takes the job advisory lock, then the existing
+job row, then the pairing. A checkpoint release can need the pairing for a
+foreign-key check while it holds the job. If release fails, the last snapshot
+batch is already durable. Check the lease generation and claimed progress in
+`transfer_worker_step` and wait for a newer claim after expiry. A scheduled
+retry alone does not prove the lease was released.
+
 Transient PostgreSQL availability, lock, deadlock and serialization failures use the same
 bounded retry and explicit resume path, including after source release. Peer
 calls checkpoint intermediate progress before quota waits, so even one request

@@ -36,6 +36,10 @@ on:
         required: false
         default: "Run "
         type: string
+      manual_production:
+        required: false
+        default: false
+        type: boolean
       development:
         required: false
         default: false
@@ -65,7 +69,7 @@ jobs:
         shell: bash
         run: printf 'SCENARIO_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
       - name: Checkout trusted development execution policy
-        if: inputs.development
+        if: inputs.development || inputs.manual_production
         uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -82,6 +86,15 @@ jobs:
           script: |
             const policy = require('./.ci-policy/.github/scripts/development-e2e-policy.cjs');
             await policy.authorizeDevelopmentJob(context, process.env);
+      - name: Verify manual production administrators
+        if: inputs.manual_production
+        uses: actions/github-script@v9
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            const { requireDispatchAdmins } = require('./.ci-policy/.github/scripts/dispatch-admin.cjs');
+            await requireDispatchAdmins(github, context, process.env.TRIGGERING_ACTOR, core);
       - name: Validate scenario input
         shell: bash
         run: |

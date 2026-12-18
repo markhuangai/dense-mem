@@ -30,6 +30,46 @@ export function reportedTokens(axis) {
   return measured === calls ? tokens : `${tokens} (${number(measured)} of ${number(calls)} calls)`;
 }
 
+export function replayLines(entries) {
+  const lines = ["", "### Same-packet replay", "",
+    "Single reader, reduced versus full. Wins, losses and ties use R@5. Recovered and displaced sources use the top ten. SE groups identical trimmed queries within each dataset.",
+    "", "| Dataset / subset | Matched / groups | R@5 reduced / full / zero / removed | Wins / losses / ties | Recovered / displaced | SE |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |"];
+  const exclusions = [];
+  for (const [dataset, value] of entries) {
+    if (!value) {
+      exclusions.push(label(dataset) + " unavailable");
+      continue;
+    }
+    for (const key of ["all", "rare_name", "four_sources"]) {
+      const row = value[key];
+      const rates = ["reduced", "full", "zero", "removed"].map(arm => fraction(row[arm]?.r5)).join(" / ");
+      lines.push(`| ${label(dataset)} / ${key} | ${number(row.n)} / ${number(row.groups)} | ${rates} | ${[row.wins, row.losses, row.ties].map(number).join(" / ")} | ${number(row.recovered)} / ${number(row.displaced)} | ${fraction(row.standard_error)} |`);
+    }
+    exclusions.push(label(dataset) + " " + (Object.entries(value.excluded).map(([k,v]) => label(k) + " " + number(v)).join(", ") || "0"));
+  }
+  return [...lines, "", "Exclusions by dataset — " + exclusions.join(" · "), ""];
+}
+
+function singleReaderLines(rows) {
+  const datasets = ["hotpotqa", "2wikimultihopqa", "musique", "nq_rear", "popqa"];
+  const lines = ["| Equal-weight single-turn mean | R@5 | R@1 | R@10 | All@10 | EM | Initial text coverage |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"];
+  for (const n of [3, 5]) {
+    const group = datasets.slice(0,n).map(d => rows.find(row => row.dataset === d));
+    const mean = key => {
+      const values = group.map(row => {
+        const axis = row?.matrix?.find(a => a.policy === "single");
+        if (!row?.cells?.some(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)) return;
+        return row.source_metrics?.single?.[key] ?? axis?.mean?.[key];
+      });
+      return values.every(Number.isFinite) ? fraction(values.reduce((a,b) => a+b,0)/n) : unavailable;
+    };
+    lines.push(`| ${n === 3 ? "HotpotQA, 2WikiMultiHopQA, MuSiQue" : "Five datasets"} | ${["recall_at_5","recall_at_1","recall_at_10","all_at_10","exact_match","initial_supporting_text_coverage"].map(mean).join(" | ")} |`);
+  }
+  return [...lines, ...replayLines(rows.map(row => [row.dataset, row.cells?.find(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)?.weight_replay]))];
+}
+
 export function evaluationSummary(report, { heading, source, image, workers }) {
   const setting = (key) => {
     const values = new Set(report.datasets.map(row => row.identity?.[key]).filter(Boolean));
@@ -47,6 +87,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Answer workers per dataset: ${number(workers)}`,
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
+    ...(report.recall_trial === "split" ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
@@ -122,5 +163,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   }
   if (report.failure) failures.unshift(`- ${label(report.failure)}`);
   if (failures.length) lines.push("", "### Incomplete results", "", ...failures.map((line) => line.replaceAll("@", "&#64;")));
-  return `${lines.join("\n")}\n`;
+  const markdown = `${lines.join("\n")}\n`;
+  if (Buffer.byteLength(markdown) > 48000) throw new Error("Summary exceeds the safe reporting limit");
+  return markdown;
 }

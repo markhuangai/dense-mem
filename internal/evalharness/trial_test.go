@@ -357,6 +357,17 @@ func TestSplitEvaluationMembershipAndCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	score.Timing = &TrialTiming{Version: 1, Calls: []CallTiming{{Tool: "recall_memory", Successful: true, Statements: 1}}}
 	score.Membership = ms
+	score.WeightReplay = &WeightReplay{Version: 1, QueryGroup: 1, Arms: map[string]WeightScore{}}
+	for _, name := range []string{"reduced", "full", "zero", "removed"} {
+		score.WeightReplay.Arms[name] = WeightScore{Recall: [3]float64{score.Recall1, score.Recall5, score.Recall10}, Text: score.InitialTextCoverage, Returned: ms.Returned}
+	}
+	var premature checkpointScore
+	require.NoError(t, json.Unmarshal(original, &premature))
+	premature.Score.WeightReplay = score.WeightReplay
+	require.NoError(t, cp.save(0, premature.Score))
+	_, _, err = RecoverScores(m, len(items), []Question{q})
+	require.ErrorContains(t, err, "score checkpoint is corrupt")
+	require.NoError(t, os.WriteFile(base, original, 0600))
 	report.Scores = []CaseScore{score}
 	report.CaptureComplete, report.ModelVerified = true, true
 	require.NoError(t, FinalizeReport(&report))
@@ -388,6 +399,7 @@ func TestSplitEvaluationMembershipAndCheckpoint(t *testing.T) {
 	require.Equal(t, 1, recovered.CompletedAnswers)
 	require.Equal(t, ms, recovered.Scores[0].Membership)
 	require.Equal(t, score.Timing, recovered.Scores[0].Timing)
+	require.Equal(t, score.WeightReplay, recovered.Scores[0].WeightReplay)
 }
 
 func TestSplitEvaluationOrdinalContractWithRealDatasetAdapters(t *testing.T) {

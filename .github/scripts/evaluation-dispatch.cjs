@@ -1,14 +1,9 @@
 "use strict";
 
+const { isDeepStrictEqual } = require("node:util");
 const imagePolicy = require("./image-release-policy.cjs");
 
-async function requireDispatchAdmins(github, context, triggeringActor) {
-  for (const username of new Set([context.actor, triggeringActor])) {
-    if (!username) throw new Error("Missing dispatch actor");
-    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
-    if (data.permission !== "admin") throw new Error("Dispatch requires initiating and triggering repository admins");
-  }
-}
+const { requireDispatchAdmins } = require("./dispatch-admin.cjs");
 
 function imageReference(image, repository) {
   let reference = image;
@@ -22,6 +17,34 @@ function imageReference(image, repository) {
   const decision = imagePolicy.validateProductionImageReference(reference, repository);
   if (!decision.valid) throw new Error(decision.reason);
   return reference;
+}
+
+async function splitAttemptJobs(github, repository, published, attempt) {
+  let total;
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+    ...repository, run_id: published.id, attempt_number: attempt, per_page: 20,
+  }, ({ data }) => {
+    if (!Number.isSafeInteger(data.total_count) || (total !== undefined && total !== data.total_count)) {
+      throw new Error(`Missing or changed split validation job count for run ${published.id} attempt ${attempt}`);
+    }
+    total = data.total_count;
+    return data;
+  });
+  if (!jobs.length || jobs.length !== total || new Set(jobs.map(job => job.id)).size !== total ||
+      jobs.some(job => !Number.isSafeInteger(job.id) || job.id < 1 || job.run_id !== published.id ||
+        job.head_sha !== published.head_sha || job.run_attempt !== attempt)) {
+    throw new Error(`Incomplete or inconsistent split validation jobs for run ${published.id} attempt ${attempt}`);
+  }
+  return jobs;
+}
+
+// A selective retry can create a new job record after the original execution has already finished.
+function copiedPublisher(original, copy) {
+  return original && original.name === copy.name && original.status === copy.status && original.conclusion === copy.conclusion &&
+    Number.isSafeInteger(original.runner_id) && original.runner_id > 0 && original.runner_id === copy.runner_id &&
+    Date.parse(original.started_at) <= Date.parse(original.completed_at) && Date.parse(original.completed_at) < Date.parse(copy.created_at) &&
+    original.started_at === copy.started_at && original.completed_at === copy.completed_at &&
+    Array.isArray(original.steps) && original.steps.length > 0 && isDeepStrictEqual(original.steps, copy.steps);
 }
 
 async function validatedSplitJobs({ github, repository, statuses, receipt, published }) {
@@ -41,9 +64,20 @@ async function validatedSplitJobs({ github, repository, statuses, receipt, publi
       validation.status !== "completed" || validation.conclusion !== "success") {
     throw new Error("Split requires completed full production-image E2E validation for this PR head");
   }
-  const { jobsThroughAttempt } = require("./prerelease-history.cjs");
-  const jobs = (await jobsThroughAttempt(github, repository, validation.id, validation.run_attempt))
-    .filter(job => job.run_attempt >= published.run_attempt);
+  const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
+  const publisherNames = imagePolicy.previewJobNames("Publish trusted preview");
+  let publisher;
+  const jobs = await jobsAcrossAttempts(async attempt => {
+    if (attempt < published.run_attempt) return [];
+    const rows = await splitAttemptJobs(github, repository, published, attempt);
+    const publishers = rows.filter(job => publisherNames.includes(job.name));
+    if (attempt === published.run_attempt) {
+      [publisher] = publishers;
+    } else if (publishers.length === 1 && copiedPublisher(publisher, publishers[0])) {
+      return rows.filter(job => job !== publishers[0]);
+    }
+    return rows;
+  }, validation.run_attempt);
   const aggregate = "Run production-image E2E / Aggregate production E2E results";
   for (const name of ["Run production-image E2E / Authorize and resolve production image", aggregate, "Report production-image E2E"]) {
     if (!imagePolicy.successfulPreviewJob(jobs, name, validation.run_attempt)) {

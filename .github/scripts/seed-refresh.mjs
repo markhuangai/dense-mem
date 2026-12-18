@@ -33,8 +33,7 @@ export function releaseIdentity(run, jobs, attempt) {
   return { tag: match[1], source: match[2], image: production + "@" + match[3], run: run.id };
 }
 
-export function dispatchRequest(inputs, permissions) {
-  if (permissions.length !== 2 || permissions.some(value => value !== "admin")) throw new Error("Both dispatch actors must be admins");
+export function dispatchRequest(inputs) {
   const { release_run, candidate, request_id } = inputs;
   if (release_run && !candidate && !request_id && /^[1-9]\d*$/.test(release_run) && Number.isSafeInteger(Number(release_run))) return { run: Number(release_run) };
   if (release_run || !candidate || !/^[0-9a-f]{64}$/.test(request_id || "")) throw new Error("Select exactly one seed publication operation");
@@ -56,9 +55,7 @@ async function request(github, context) {
     return { run: run.id, attempt: run.run_attempt };
   }
   if (context.eventName !== "workflow_dispatch") throw new Error("Unsupported seed request");
-  const permissions = await Promise.all([context.actor, process.env.GITHUB_TRIGGERING_ACTOR].map(async username =>
-    (await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username })).data.permission));
-  return dispatchRequest(context.payload.inputs, permissions);
+  return dispatchRequest(context.payload.inputs);
 }
 
 async function stableRelease(github, context, selection) {

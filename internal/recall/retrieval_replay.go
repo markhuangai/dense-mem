@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
@@ -13,8 +14,10 @@ import (
 
 // RankingPacket contains protected observations, never hydrated passages or labels.
 type RankingPacket struct {
-	Capture                                                                                          string `json:"diagnostic_capture_id"`
-	Space                                                                                            string `json:"space_id"`
+	RelaxedWeight                                                                                    float64 `json:"relaxed_weight"`
+	WeightReason                                                                                     string  `json:"weight_reason"`
+	Capture                                                                                          string  `json:"diagnostic_capture_id"`
+	Space                                                                                            string  `json:"space_id"`
 	Expected                                                                                         map[string]int64
 	Generation                                                                                       int64
 	IndexID                                                                                          string
@@ -52,7 +55,7 @@ func ReplayRanking(p RankingPacket, text map[string]string, weight float64, remo
 	batch := &rc.RecallCandidateBatch{TextHits: p.Text, StrictTextCount: p.Strict, VectorHits: p.Vector}
 	if remove {
 		batch.TextHits = p.Text[:p.Strict]
-	} else if len(p.Vector) == 0 {
+	} else if effective, _ := relaxedVote(p.Vector, rc.RecallEvidenceInput{}); effective == 1 {
 		weight = 1
 	}
 	input := rc.RecallEvidenceInput{Limit: p.Limit, TextPlan: p.Plan, SkipRefinement: p.SkipRefinement}
@@ -78,4 +81,8 @@ func ReplayRanking(p RankingPacket, text map[string]string, weight float64, remo
 		out.Scores = append(out.Scores, h.Score)
 	}
 	return out, nil
+}
+
+func ContainsRankingPhrase(content, phrase string) bool {
+	return strings.Contains(" "+strings.Join(splitTerms(strings.ToLower(content)), " ")+" ", " "+phrase+" ")
 }

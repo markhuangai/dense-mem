@@ -248,6 +248,7 @@ jobs:
 
   staging-migration-rehearsal:
     name: Rehearse migrations on staging data
+    if: github.event_name == 'workflow_run' || (github.actor == 'Z-M-Huang' && github.triggering_actor == 'Z-M-Huang' && github.ref == 'refs/heads/main')
     needs: authorize
     permissions:
       contents: read

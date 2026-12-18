@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { GitHubApi } from "../../.github/scripts/pr-image-cleanup.cjs";
+import admin from "../../.github/scripts/dispatch-admin.cjs";
 import policy from "../../.github/scripts/development-e2e-policy.cjs";
 import { readRegistry } from "../../scripts/e2e-scenario-registry.mjs";
 import { readWorkflow, workflowJob } from "./workflow_helpers.mjs";
@@ -178,4 +179,92 @@ test("development cleanup uses trusted completion events and an hourly recovery 
   assert.match(workflow, /packages: write/);
   assert.match(workflow, /bash \.github\/scripts\/install-regctl\.sh.*development-regctl\.json/);
   assert.match(workflow, /node \.github\/scripts\/development-e2e-cleanup\.cjs/);
+});
+
+test("manual execution checks effective permission for every role and bounds failures", async () => {
+  const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "owner",
+    eventName: "workflow_dispatch", ref: "refs/heads/main", runId: 42, runAttempt: 2 };
+  const events = [], lookups = [];
+  const record = line => events.push(JSON.parse(line));
+  const run = actors => admin.requireAdmins(actors, async login => {
+    lookups.push(login);
+    if (login === "offline") throw new Error("sensitive response body");
+    if (login === "malformed") return {};
+    return { permission: login === "writer" ? "write" : "admin" };
+  }, context, { info: record, error: record });
+  for (const trigger of [null, undefined, "", " ", 7]) {
+    await assert.rejects(run({ initiator: "owner", trigger }), /missing_actor/);
+    assert.equal(events.at(-1).role, "trigger");
+  }
+  assert.deepEqual(lookups, []);
+  await run({ initiator: "owner", trigger: "owner", downstream: "second" });
+  assert.deepEqual(lookups, ["owner", "second"]);
+  assert.equal(events.at(-1).outcome, "success");
+  for (const [login, reason] of [["writer", "not_admin"], ["malformed", "invalid_permission"], ["offline", "permission_unavailable"]]) {
+    for (const role of ["initiator", "trigger", "downstream"]) {
+      await assert.rejects(run({ initiator: "owner", trigger: "second", downstream: "owner", [role]: login }), new RegExp(reason));
+      const event = events.at(-1);
+      assert.equal(event.reason, reason);
+      assert.equal(event.role, role);
+      assert.equal(event.attempt, 2);
+      assert.equal(event.outcome, "failure");
+      assert.doesNotMatch(JSON.stringify(event), /sensitive response/);
+    }
+  }
+});
+
+test("manual jobs authorize from the workflow revision before using cached outputs or registry credentials", async () => {
+  for (const [file, jobs] of [
+    ["production-image-e2e", ["prechecks", "database-prechecks"]],
+    ["production-e2e-scenario", ["scenario"]],
+    ["evaluation", ["registry", "capture-benchmarks", "datasets", "aggregate"]],
+    ["refresh-evaluation-seeds", ["admit", "migrate", "publish"]],
+    ["pr-image-cleanup", ["cleanup"]],
+  ]) {
+    const workflow = await readWorkflow(file + ".yml");
+    for (const name of jobs) {
+      const job = workflowJob(workflow, name);
+      const gate = job.steps.findIndex(s => s.with?.script?.includes("dispatch-admin.cjs"));
+      assert.ok(gate > 0, file + "/" + name);
+      const step = job.steps[gate];
+      const checkout = job.steps.slice(0, gate).find(s => s.uses?.startsWith("actions/checkout@"));
+      assert.equal(checkout.with.ref, name === "cleanup" ? "main" : "${{ github.workflow_sha }}");
+      assert.equal(checkout.with["persist-credentials"], false);
+      if (checkout.with["sparse-checkout"]) assert.match(checkout.with["sparse-checkout"], /^\.github\/scripts$/);
+      assert.ok(job.steps.slice(0, gate).every(s => !s.uses || /^(actions\/checkout|actions\/github-script)@/.test(s.uses)));
+      assert.ok(job.steps.slice(0, gate).every(s => !JSON.stringify(s).includes("secrets.")));
+      if (file.includes("evaluation")) assert.match(job.if, /github.run_attempt == 1/);
+      if (file === "production-image-e2e") assert.equal(workflow.jobs.scenarios.with.manual_production, "${{ github.event_name == 'workflow_dispatch' }}");
+      if (name === "scenario") assert.equal(step.if, "inputs.manual_production");
+      if (name === "cleanup") assert.equal(step.if, "env.MANUAL_REQUEST == 'true'");
+      const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", step.with.script);
+      const calls = [];
+      const github = { rest: { repos: { getCollaboratorPermissionLevel: ({ username }) => {
+        calls.push(username);
+        return { data: { permission: username === "writer" ? "write" : "admin" } };
+      } } } };
+      const context = { repo: { owner: "markhuangai", repo: "dense-mem" }, actor: "owner", runAttempt: 1,
+        payload: { workflow_run: { actor: { login: "owner" }, run_attempt: 2, triggering_actor: { login: "second" } } } };
+      const run = (trigger, attempt = "1") => execute(github, context, { info() {}, error() {} }, path => {
+        assert.equal(path, (checkout.with.path ? "./" + checkout.with.path : ".") + "/.github/scripts/dispatch-admin.cjs");
+        return admin;
+      }, { env: { DOWNSTREAM_ACTOR: trigger, TRIGGERING_ACTOR: trigger, GITHUB_RUN_ATTEMPT: attempt } });
+      await run("owner");
+      assert.deepEqual(calls, name === "cleanup" ? ["owner", "second"] : ["owner"]);
+      await assert.rejects(run("writer"), /not_admin/);
+      await assert.rejects(run(""), /missing_actor/);
+      if (file.includes("evaluation")) await assert.rejects(run("owner", "2"), /fresh dispatch/);
+      if (name === "cleanup") {
+        delete context.payload.workflow_run.triggering_actor;
+        await assert.rejects(run("owner"), /missing_actor/);
+        context.payload.workflow_run.run_attempt = 1;
+        await run("owner");
+      }
+    }
+  }
+  for (const [file, name] of [["deploy-stage", "deploy-staging"], ["staging-migration-rehearsal", "staging-migration-rehearsal"]]) {
+    const condition = workflowJob(await readWorkflow(file + ".yml"), name).if;
+    assert.match(condition, /github.actor == 'Z-M-Huang' && github.triggering_actor == 'Z-M-Huang'/);
+    assert.equal(condition.includes("github.event_name == 'workflow_run'"), file === "staging-migration-rehearsal");
+  }
 });

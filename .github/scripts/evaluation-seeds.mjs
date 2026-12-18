@@ -1,3 +1,4 @@
+import { requireAdmins } from "./dispatch-admin.cjs";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -39,8 +40,12 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   if ((pullNumber !== undefined && (!Number.isSafeInteger(pullNumber) || pullNumber < 1)) || !/^[0-9a-f]{40}$/.test(checkoutRevision)) throw new Error("Seed source requires an exact checkout revision and a valid PR number when supplied");
   const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
-  const actor = dispatchActor ? { login: dispatchActor } : (await github.request("GET /user")).data;
-  if ((await get(`collaborators/${encodeURIComponent(actor.login)}/permission`)).permission !== "admin") throw new Error("Seed building requires a repository admin");
+  const actor = dispatchActor !== undefined ? { login: dispatchActor } : (await github.request("GET /user")).data;
+  await requireAdmins({ builder: actor?.login }, login => get(`collaborators/${encodeURIComponent(login)}/permission`), {
+    repo: { owner: "markhuangai", repo: "dense-mem" }, actor: actor?.login, ref: checkoutRevision,
+    eventName: dispatchActor === undefined ? "local_build" : "workflow_dispatch",
+    runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT || 1,
+  });
   const main = (await get("branches/main")).commit.sha;
   const released = pullNumber === undefined;
   let pull, baseRelease, releaseRevision;

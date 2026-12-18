@@ -19,6 +19,27 @@ reserved tag fails before rebuilding, including after main advances. Expired
 proof or conflicting published bytes requires visible operator reconciliation;
 neither permits replacement under the reserved tag.
 
+## Manual dispatch permissions
+
+GitHub requires write access to dispatch or rerun a workflow. A rerun uses the original actor's token privileges. Where the table requires admins, `dispatch-admin.cjs` verifies the effective repository permission of the initiator and current trigger before privileged work. A missing identity or failed lookup blocks admission. Check the `dispatch_permission` event for the failed role and reason. The selected workflow revision must itself be trusted. A check inside a branch cannot protect against changes to that branch's workflow.
+
+| Workflow | Initiator and rerun | Workflow and source constraints |
+|---|---|---|
+| `development-e2e` | Admins, fresh dispatch only | Main policy resolves a pushed branch or commit in this repository. |
+| `production-image-e2e` | Admins, including selective retries | Own open PR branch at the current head, matching preview receipt and trusted base. Automatic PR and release callers keep their provenance checks. |
+| `run-evaluation` | Admins, fresh dispatch only | Main for a production reference or own PR branch for its verified preview. Split additionally requires full validation. |
+| `refresh-evaluation-seeds` | Admins, fresh dispatch only | Main rechecks queued publication. Local builds check the signed-in admin and main or own PR. Automatic refresh follows successful stable promotion and GitHub Release creation. |
+| `pr-image-cleanup-request` | Writers can record a request. Cleanup checks upstream initiator, upstream rerunner and downstream trigger as admins. | Only successful same-repository main requests reach the main cleanup helper. Automatic cleanup keeps separate ownership checks. |
+| `deploy-stage` | Both actors must be Z-M-Huang | Main resolves a tag or preview PR head before entering staging-migration. |
+| `staging-migration-rehearsal` | Both manual actors must be Z-M-Huang | Main resolves an eligible same-repository revision before staging-migration. Automatic rehearsal uses the verified prerelease caller. |
+| `start-prerelease` | Writers, including rerunners | Dispatch from main and validate current main and tag history. |
+| `release` | Writers, including rerunners | Use main. The dispatch ref supplies the workflow. Promotion checks the latest eligible RC tag. The PyPI job requires main. |
+| `publish-image` | Writers, including rerunners | Use main for the workflow. The manual build checks out the specified existing prerelease tag. |
+| `publish-python` | Writers, including rerunners | Main verifies the release tag against merged history before publication through pypi. |
+| `fork-e2e-request` | Fork writers, including rerunners | The fork calls the upstream main workflow with an admin-approved preview, exact head and trusted harness revision. |
+
+Only the staging and PyPI paths above use deployment environments. Environment protection applies when the respective job is scheduled. At the December 2026 review, `pypi` allowed main only and `staging-migration` had no branch restriction or required reviewer. The main ruleset required one review and up-to-date Repository CI, CodeQL, CodeQL analysis and Production image E2E. Check live settings for changes and administrator bypasses. Main merge rules do not restrict which ref a writer can select for dispatch.
+
 ## Approved PR validation queues
 
 The trusted PR controller consumes an administrator's one-shot request before

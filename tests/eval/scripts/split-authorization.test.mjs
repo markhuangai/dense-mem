@@ -43,14 +43,27 @@ test("split requires the trusted publisher's successful full E2E for this previe
   const manual = await readWorkflow("run-evaluation.yml");
   const request = manual.jobs.authorize.steps.find(step => step.id === "request");
   const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", request.with.script);
-  const run = async ({ statuses = [preview, e2e], validation = published, jobs = [publisher, authorize, aggregate, reporter], trial = "split" } = {}) => {
-    const github = { paginate: (method, args) => method(args), rest: {
+  const run = async ({ statuses = [preview, e2e], validation = published, jobs = [publisher, authorize, aggregate, reporter],
+    trial = "split", pageTotal = rows => rows.length } = {}) => {
+    const github = { paginate: (method, args, map) => {
+      const rows = method(args);
+      if (!map) return rows;
+      assert.equal(args.per_page, 20);
+      const all = [];
+      for (let offset = 0; offset < rows.length; offset += args.per_page) {
+        const data = rows.slice(offset, offset + args.per_page);
+        data.total_count = pageTotal(rows, offset);
+        all.push(...map({ data }));
+      }
+      return all;
+    }, rest: {
       pulls: { get: () => ({ data: pull }) },
       issues: { listComments: () => [{ user: bot, body: imagePolicy.formatPreviewReceipt(receipt, target) }] },
       repos: { getCollaboratorPermissionLevel: () => ({ data: { permission: "admin" } }),
         listCommitStatusesForRef: ({ ref }) => { assert.equal(ref, head); return statuses; } },
       actions: { getWorkflowRunAttempt: () => ({ data: published }), getWorkflowRun: () => ({ data: validation }),
-        listJobsForWorkflowRunAttempt: ({ attempt_number }) => jobs.filter(job => job.run_attempt === attempt_number) },
+        listJobsForWorkflowRunAttempt: ({ attempt_number }) => jobs.map((job, i) =>
+          ({ id: i + 1, run_id: 100, head_sha: head, ...job })).filter(job => job.run_attempt === attempt_number) },
     } };
     const outputs = {};
     await execute(github, context, { setOutput: (key, value) => { outputs[key] = value; } }, file => {
@@ -64,6 +77,30 @@ test("split requires the trusted publisher's successful full E2E for this previe
   const retry = { ...published, run_attempt: 2 };
   const retried = [publisher, authorize, { ...aggregate, run_attempt: 2 }, { ...reporter, run_attempt: 2 }];
   assert.equal((await run({ validation: retry, jobs: retried })).image, image);
+  await t.test("paginated validation retains the original publisher only for a copied job on a selective retry", async () => {
+    const original = { ...publisher, runner_id: 19, started_at: "2026-12-17T21:16:20Z", completed_at: "2026-12-17T21:16:44Z",
+      steps: [{ name: "Validate and publish preview", conclusion: "success" }] };
+    const copy = { ...structuredClone(original), run_attempt: 2, created_at: "2026-12-17T21:44:57Z" };
+    const other = Array.from({ length: 20 }, (_, i) => ({ ...success(`Scenario ${i}`), run_attempt: 2 }));
+    const jobs = [original, authorize, ...other, ...retried.slice(2)];
+    assert.equal((await run({ validation: retry, jobs: [...jobs, copy] })).image, image);
+    for (const change of [
+      { started_at: copy.created_at, completed_at: "2026-12-17T21:46:00Z" },
+      { created_at: original.started_at }, { runner_id: null }, { runner_id: 20 },
+      { steps: [] }, { conclusion: "failure" }, { head_sha: base }, { run_id: 101 },
+    ]) {
+      await assert.rejects(run({ validation: retry, jobs: [...jobs, { ...copy, ...change }] }), /publish job|inconsistent split/);
+    }
+    await assert.rejects(run({ validation: retry, jobs: [...jobs, copy, copy] }), /publish job/);
+    await assert.rejects(run({ validation: retry, jobs: [...jobs.slice(1), copy] }), /publish job/);
+    await assert.rejects(run({ pageTotal: () => 5 }), /Incomplete/);
+    await assert.rejects(run({ validation: retry, jobs, pageTotal: (rows, offset) => rows.length + offset }), /changed split validation job count/);
+    await assert.rejects(run({ validation: retry, jobs, pageTotal: (rows, offset) => {
+      if (offset) throw new Error("HTTP 502");
+      return rows.length;
+    } }), /HTTP 502/);
+    await assert.rejects(run({ jobs: [publisher, authorize, aggregate, { ...reporter, id: 1 }] }), /inconsistent split/);
+  });
   for (const change of [
     { statuses: [preview] },
     ...[{ state: "pending" }, { state: "failure" }, { creator: null }, { target_url: target + "1" }]

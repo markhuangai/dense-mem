@@ -99,6 +99,7 @@ type RecallEvidenceInput struct {
 	PreparedContract    *searchcontract.ActiveSearchContract `json:"-"`
 	LengthFirst         bool
 	SkipRefinement      bool
+	FullRelaxedVote     bool
 	MetadataFilter      map[string]string
 	ExpansionEnabled    bool
 	TopicIDs            []string
