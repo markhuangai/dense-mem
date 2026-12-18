@@ -355,7 +355,13 @@ Each dataset has exactly one `generation_hop` / `single` job and one
 `ordinary` / `multi_turn` job. The first makes one client Recall, which can
 run [bounded internal searches]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }}).
 The second has server hopping off and can make the ordinary client follow-up
-calls. Both keep Decision calls, peer expansion, independent reranking and
+calls. On builds with portal-managed multi-hop, the [protected runner](https://github.com/markhuangai/dense-mem/blob/5eed949bca4a9ac1199e15cba72c961cfbfe5756/cmd/eval-runner/main.go#L148-L155) sets
+the expected value in its verified disposable stack and reads it back through
+the private control API before model work. A failed read-back or a later
+mismatch fails the protected path; a manifest alone never enables multi-hop.
+This does not change historical runs or authorize a new evaluation.
+
+Both keep Decision calls, peer expansion, independent reranking and
 Topic maintenance off. They use `dense-mem-testing` for the Remember model and
 reader, and `text-embedding-3-small` at 1,536 dimensions. At most three jobs run
 at once on GitHub-hosted runners. The same 330-minute model deadline and

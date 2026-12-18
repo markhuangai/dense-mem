@@ -4,8 +4,8 @@ area: "control-portal"
 order: 5
 title: "Tune the service settings"
 summary: "See what changes when an operator saves a deployment setting."
-references: [["Configuration", "/Configuration/"], ["Telemetry", "/Telemetry/"], ["Optional decisions", "/Vector-Search-And-Ranking/#optional-typed-reranking"]]
-covers: ["control:config", "control-config:general", "control-config:sso", "control-config:operation-logs", "control-config:recall-feedback", "control-config:telemetry-pricing", "control-config:decisions"]
+references: [["Configuration", "/Configuration/"], ["Multi-hop Recall", "/Configuration/#evidence-led-follow-up-searches"], ["Telemetry", "/Telemetry/"], ["Optional decisions", "/Vector-Search-And-Ranking/#optional-typed-reranking"]]
+covers: ["control:config", "control-config:general", "control-config:sso", "control-config:operation-logs", "control-config:recall", "control-config:recall-feedback", "control-config:telemetry-pricing", "control-config:decisions"]
 frames:
   - id: general
     title: "Choose how activity is displayed"
@@ -29,6 +29,16 @@ frames:
       - ["logs", "Feature settings", "Persist the retention policy", ""]
       - ["usage", "Diagnostic services", "Apply saved policy", "result"]
     fields: ["log-retention", "pricing"]
+  - id: multi-hop-recall
+    title: "Choose whether Recall may follow a clue"
+    behavior: "An operator permits extra model assessments and targeted searches for all teams."
+    mechanics: "Open Recall in Service settings, not Feedback collection or Model decisions. Multi-hop Recall defaults to off. Review and save changes; the next Recall on any replica sees the setting without a restart. An invalid entry stays off until a deliberate save repairs it."
+    story:
+      - ["operator", "Multi-hop Recall", "Review and save on or off", ""]
+      - ["search", "Next Recall", "Use the newly saved value", "result"]
+    flow:
+      - ["operator", "Private Control Portal", "Persist the service-wide switch", ""]
+      - ["search", "Authorized request", "Read once before optional provider work", "gate"]
   - id: decisions
     title: "Review the optional decisions"
     behavior: "The operator checks which extra model decisions are enabled."
@@ -40,5 +50,5 @@ frames:
       - ["decision", "Decision task policy", "Read the task switch", ""]
       - ["provider", "Recall service", "Use optional decision when configured", "gate"]
     fields: ["decision-task"]
-sources: [["Control settings sections", "web/src/control/ConfigPanel.tsx#L119"], ["Employee callback and authority", "web/src/control/ConfigPanel.tsx#L229"]]
+sources: [["Service-wide Recall switch", "web/src/control/RecallConfigPanel.tsx#L39"], ["Control settings sections", "web/src/control/ConfigPanel.tsx#L119"], ["Employee callback and authority", "web/src/control/ConfigPanel.tsx#L231"]]
 ---

@@ -54,7 +54,7 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `ai.remember` | `model` |
 | `ai.decision` | `provider`, `auth_mode`, `api_url`, `api_key`, `api_key_file`, `model`, `max_input_tokens`, `max_question_input_tokens`, `timeout_seconds`, `max_concurrency`, `long_context_enabled` |
 | `session` | `ingest_enabled` |
-| `recall` | `expansion_enabled`, `multi_hop_enabled`, `disable_query_embedding` |
+| `recall` | `expansion_enabled`, `disable_query_embedding` |
 | `memory` | `auto_write_confidence_threshold` |
 | `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` |
 | `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
@@ -523,23 +523,42 @@ These instructions describe the [application source for Decision support](https:
 | YAML field | Default | Effect |
 | --- | --- | --- |
 | `recall.expansion_enabled` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
-| `recall.multi_hop_enabled` | `false` | Allows a grounded follow-up search within the same Recall request. |
 | `recall.disable_query_embedding` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
 
 ### Evidence-led follow-up searches
 
-Use an image that contains the implementation. To opt in, merge this block
-into the private configuration with `version: 2`:
+On a build that includes this feature, sign in to the **private Control
+Portal → Administration → Service settings → Recall**. **Multi-hop Recall**
+defaults to off for all teams. Select the desired value, then **Review changes →
+Save config**. Refresh to verify the saved value. Saving changes the PostgreSQL
+setting used by every replica: the next Recall sees it without a restart, and
+a request already in progress keeps its starting value. Turning it off
+restores ordinary retrieval without changing stored Evidence.
 
-```yaml
-recall:
-  multi_hop_enabled: true
-```
+**Upgrading from an early preview:** Remove `recall.multi_hop_enabled` from
+YAML before starting this version, even if it was `false`. The configuration
+loader rejects the old field. The old `RECALL_MULTI_HOP_ENABLED` environment
+variable is ignored; use the portal to opt in again.
 
-For an environment-only deployment, set `RECALL_MULTI_HOP_ENABLED=true`.
-An explicit YAML value takes precedence over the environment. Restart the
-server or recreate its Compose container. Set the effective value to `false`
-and restart to restore the ordinary path; no migration is needed.
+This is not a YAML or environment setting, a team preference, or the **Model
+decisions → Recall reranking** switch. The end-user portal and MCP clients
+cannot change it. Operators can verify it at `GET /control/api/config/recall`.
+The [private control API](https://github.com/markhuangai/dense-mem/blob/5eed949bca4a9ac1199e15cba72c961cfbfe5756/internal/http/control_portal_recall_config.go#L37-L54)
+accepts a control token or a signed-in control session. Saving sends one item
+in a PATCH; session-based writes require CSRF protection. The response’s
+`data.effective.multi_hop_enabled` is a Boolean. No saved row means off; an
+invalid saved row is flagged and safely treated as off. Review and save either
+off or on to repair it. If a read or save cannot be verified, refresh before
+trying again.
+
+**中文操作：** 在私有控制门户依次打开 **Administration → Service settings → 召回（Recall）**，
+调整 **多跳召回**，核对并保存。默认对所有团队关闭；保存后各副本的下一次召回立即采用新设置，
+无需重启，正在处理的请求不受影响。开启可能增加模型调用和搜索。如果提示保存值无效，
+可重新保存“关闭”或“开启”来修复；如果无法确认保存结果，请先刷新。
+
+**从早期预览版升级：** 启动本版本前，请从 YAML 中删除 `recall.multi_hop_enabled`，
+即使旧值为 `false`，否则配置校验会拒绝启动。旧环境变量 `RECALL_MULTI_HOP_ENABLED`
+会被忽略；需要开启时，请在控制门户中设置。
 
 A configured [Decision provider](#typed-decision-providers) with current,
 compatible settings assesses the evidence even when **Recall reranking** is off.

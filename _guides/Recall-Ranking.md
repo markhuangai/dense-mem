@@ -49,7 +49,7 @@ Evidence does not need a factual Relationship or support edge to be recalled. [E
 
 ## Optional Evidence-Led Multi-Hop
 
-The [startup switch]({{ '/Configuration/#evidence-led-follow-up-searches' | relative_url }})
+The [private Control Portal switch]({{ '/Configuration/#evidence-led-follow-up-searches' | relative_url }})
 is off by default. When enabled, Recall can look for a missing connection
 before returning its results. If a question asks where a project's owner works,
 the first search might identify the owner. A follow-up can use that exact name
@@ -97,6 +97,15 @@ The opt-in policy retains up to 512 stage intervals and 4,096 SQL timing
 intervals per Recall. Ordinary Recall retains up to 64 and 256, respectively.
 Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
+
+Each request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/5eed949bca4a9ac1199e15cba72c961cfbfe5756/internal/recall/recall.go#L118-L127), after authentication and
+request validation. If the setting cannot be read or is invalid, ordinary
+Recall skips multi-hop, reports degradation and keeps its normal authorized
+retrieval path. Neither a query nor a client option can turn it on.
+
+**中文说明：** 多跳召回使用管理员在私有控制门户保存的设置，而不是请求参数。
+未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，
+并保留原有授权范围内的检索。
 
 ## Topics And Equivalence
 

@@ -142,6 +142,7 @@ Deleting a credential disables that credential and retires its own private space
 
 | Task | Canonical procedure |
 | --- | --- |
+| Enable or disable service-wide multi-hop Recall | [Service settings → Recall]({{ '/Configuration/#evidence-led-follow-up-searches' | relative_url }}) |
 | Configure providers, maintenance, public origins, or telemetry | [Configuration]({{ '/Configuration/' | relative_url }}) |
 | Diagnose Remember or search convergence | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}) |
 | Inspect Evidence conflicts | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}) |
