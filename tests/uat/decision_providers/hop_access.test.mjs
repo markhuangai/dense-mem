@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertWithdrawnRecall } from "./hop_access.mjs";
+import { assertWithdrawnRecall, withFeedbackCollection } from "./hop_access.mjs";
 
 const denial = {
   code: "unauthorized_scope", reason_code: "authorization_required", retryable: false,
@@ -67,4 +67,41 @@ test("only the final result marker and exact public server identity are allowed 
   ]) {
     assert.throws(() => check({ ...response, result }), { message: "withdrawn access returned unexpected tool content" });
   }
+});
+
+function feedbackFixture(raw, { ignoreEnable = false } = {}) {
+  const writes = [];
+  const settings = async value => {
+    if (value !== undefined) {
+      writes.push(value);
+      if (!(ignoreEnable && value === "true")) raw = value;
+    }
+    return { items: [{ key: "RECALL_FEEDBACK_ENABLED", value: raw }], effective: { enabled: raw === "true" } };
+  };
+  return { settings, writes, raw: () => raw };
+}
+
+test("feedback collection is active during the exercise and restores only the prior switch", async () => {
+  for (const prior of ["", "false", "true"]) {
+    const fixture = feedbackFixture(prior);
+    const result = await withFeedbackCollection(fixture.settings, () => {
+      assert.equal(fixture.raw(), "true");
+      return "exercised";
+    });
+    assert.equal(result, "exercised");
+    assert.deepEqual(fixture.writes, prior === "true" ? [] : ["true", prior]);
+    assert.equal(fixture.raw(), prior);
+  }
+});
+
+test("failed readback prevents a vacuous check; failed exercise still restores collection", async () => {
+  const ignored = feedbackFixture("false", { ignoreEnable: true });
+  await assert.rejects(withFeedbackCollection(ignored.settings, () => assert.fail("exercise entered with collection off")),
+    { message: "fixture feedback collection did not become effective" });
+  assert.deepEqual(ignored.writes, ["true", "false"]);
+  const failed = feedbackFixture("");
+  await assert.rejects(withFeedbackCollection(failed.settings, async () => { throw new Error("synthetic failed check"); }),
+    { message: "synthetic failed check" });
+  assert.deepEqual(failed.writes, ["true", ""]);
+  assert.equal(failed.raw(), "");
 });

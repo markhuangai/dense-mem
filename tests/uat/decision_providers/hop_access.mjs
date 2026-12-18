@@ -20,7 +20,7 @@ const form = (data) => ({ method: "POST", body: new URLSearchParams(data) });
 async function at(base, path, expected, init = {}) {
   // Never dereference an issuer, redirect_uri, Location or URL from a response.
   const response = await fetch(new URL(path, base), { ...init, redirect: "manual", signal: AbortSignal.timeout(10000) });
-  assert(response.status === expected, `local OAuth ${init.method ?? "GET"} expected ${expected}, got ${response.status}`);
+  assert(response.status === expected, `local fixture ${init.method ?? "GET"} expected ${expected}, got ${response.status}`);
   return response;
 }
 
@@ -143,34 +143,78 @@ export function assertWithdrawnRecall(terminal, { teamName, imageVersion }) {
   assert(isDeepStrictEqual(copy, failure), "withdrawn access returned inconsistent text and structured content");
 }
 
+// The production collection policy defaults off. Read the isolated child's
+// effective setting before either case and restore the original raw value,
+// including an unset/default value, even when setup or an assertion fails.
+export async function withFeedbackCollection(settings, exercise) {
+  const enabledKey = "RECALL_FEEDBACK_ENABLED";
+  const setting = async () => {
+    const config = await settings();
+    const raw = config?.items?.find(item => item.key === enabledKey)?.value;
+    assert(["", "false", "true"].includes(raw) && config.effective?.enabled === (raw === "true"),
+      "could not verify the fixture's effective feedback collection setting");
+    return raw;
+  };
+  const before = await setting();
+  if (before === "true") return exercise();
+  try {
+    await settings("true");
+    assert(await setting() === "true", "fixture feedback collection did not become effective");
+    return await exercise();
+  } finally {
+    await settings(before);
+    assert(await setting() === before, "fixture feedback collection setting was not restored");
+  }
+}
+
 // Run last because case two deliberately retracts the chosen parent in this
 // child's own synthetic corpus. wait(2) verifies the descendant really entered
 // the next assessment before the parent changes; mere absence is not evidence.
-export async function verifyDelayedHopAccess({ base, control, controlToken, apiKey, teamID, teamName, imageVersion, args, parentEvidenceID, descendantEvidenceID, clue, arm, wait, release }) {
+export async function verifyDelayedHopAccess(fixture) {
+  const { base, control, controlToken, teamID, teamName, imageVersion, args, parentEvidenceID, descendantEvidenceID, clue } = fixture;
   const user = new URL(base), admin = new URL(control);
   assert(process.env.DENSE_MEM_E2E_SCENARIO === "decision_providers" && user.protocol === "http:" && admin.protocol === "http:" && user.hostname === admin.hostname && !user.hostname.includes(".") && user.port === "8080" && admin.port === "8090", "delayed checks require the same isolated production child");
   assert([teamID, parentEvidenceID, descendantEvidenceID].every((id) => uuid.test(id)) && parentEvidenceID !== descendantEvidenceID && args.limit === 10 && typeof clue === "string" && clue.length > 0, "expected the isolated ten-result parent/descendant fixture");
   assert(typeof teamName === "string" && teamName.startsWith("hop-") && uuid.test(teamName.slice(4)) &&
     typeof imageVersion === "string" && imageVersion === imageVersion.trim() && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/.test(imageVersion),
     "expected the isolated tenant name and binary image version");
-  const authority = await openAuthority(control, controlToken);
-  const countSnapshots = () => Number(postgresQuery(`SELECT count(*) FROM recall_feedback_events WHERE team_id='${teamID}'::uuid AND auth_method='oauth'`));
+  const headers = { Authorization: `Bearer ${controlToken}`, "Content-Type": "application/json" };
+  const settings = async value => {
+    const update = value === undefined ? {} : { method: "PATCH", body: JSON.stringify({ items: [{ key: "RECALL_FEEDBACK_ENABLED", value }] }) };
+    return (await (await at(control, "/control/api/config/recall-feedback", 200, { headers, ...update })).json()).data;
+  };
+  return withFeedbackCollection(settings, () => exerciseDelayedReads(fixture));
+}
+
+async function exerciseDelayedReads({ base, control, controlToken, apiKey, teamID, teamName, imageVersion, args, parentEvidenceID, descendantEvidenceID, clue, arm, wait, release }) {
+  const countSnapshots = () => {
+    // Count every event for this isolated team, so an incorrect auth_method
+    // cannot hide a provisional write. The final lookup checks that it is OAuth.
+    const raw = postgresQuery(`SELECT count(*) FROM recall_feedback_events WHERE team_id='${teamID}'::uuid`);
+    assert(/^(?:0|[1-9][0-9]*)$/.test(raw) && Number.isSafeInteger(Number(raw)), "invalid feedback event count");
+    return Number(raw);
+  };
   const exclusions = [parentEvidenceID, descendantEvidenceID];
-  const initial = countSnapshots();
+  const authority = await openAuthority(control, controlToken);
   let revokedCorrelationID;
   try {
+    const initial = countSnapshots();
     const revoked = await issueReader(base, authority.issuer, apiKey);
     try {
-      const receipt = await delayed({ base, args, access: revoked.access, arm, wait, release }, 1, revoked.revokeAccess);
+      const receipt = await delayed({ base, args, access: revoked.access, arm, wait, release }, 1, async () => {
+        assert.equal(countSnapshots(), initial, "a provisional feedback event was recorded before the first decision");
+        await revoked.revokeAccess();
+      });
       assertWithdrawnRecall(receipt.terminal, { teamName, imageVersion });
       cleanFrame([receipt.terminal, receipt.progress], [...exclusions, clue, revoked.access, apiKey]);
-      assert(countSnapshots() === initial, "a denied Recall recorded feedback");
+      assert.equal(countSnapshots(), initial, "a denied Recall recorded feedback");
       revokedCorrelationID = receipt.correlationID;
     } finally { await revoked.cleanup(); }
 
     const reader = await issueReader(base, authority.issuer, apiKey);
     try {
       const receipt = await delayed({ base, args, access: reader.access, arm, wait, release }, 2, async () => {
+        assert.equal(countSnapshots(), initial, "a provisional feedback event was recorded before final selection");
         const removed = await callTool(base, apiKey, "retract_evidence", { evidence_ids: [parentEvidenceID], reason: "Disposable delayed Recall freshness fixture", idempotency_key: randomUUID() });
         assert(!removed.isError && removed.receipt.retracted_evidence_ids?.includes(parentEvidenceID), "fixture owner could not retract its Evidence");
       });
@@ -178,8 +222,15 @@ export async function verifyDelayedHopAccess({ base, control, controlToken, apiK
       assert(!receipt.terminal.error && !receipt.terminal.result?.isError && Array.isArray(result?.results) && result.results.length > 0, "retained grant must return freshly eligible Evidence");
       cleanFrame(receipt.terminal, [...exclusions, reader.access, apiKey]);
       cleanFrame(receipt.progress, [...exclusions, clue, reader.access, apiKey]);
-      assert(/^rec_[a-f0-9-]{36}$/.test(result.recall_id) && countSnapshots() === initial + 1, "expected one final-only feedback snapshot");
-      const column = postgresQuery(`SELECT result_refs::text FROM recall_feedback_events WHERE team_id='${teamID}'::uuid AND auth_method='oauth' AND recall_id='${result.recall_id}'`);
+      assert(typeof result.recall_id === "string" && result.recall_id.startsWith("rec_") && uuid.test(result.recall_id.slice(4)), "successful Recall omitted a valid Recall ID");
+      assert.equal(countSnapshots(), initial + 1, "successful Recall did not record exactly one final feedback event");
+      // The event and its one-to-one outcome are committed together. The
+      // current schema stores result_refs on the outcome, not on the event.
+      const column = postgresQuery(`SELECT outcome.result_refs::text FROM recall_feedback_events AS event
+        JOIN recall_outcomes AS outcome USING (recall_id)
+        WHERE event.team_id='${teamID}'::uuid AND event.auth_method='oauth' AND event.tool_name='recall_memory'
+          AND event.snapshot_state='captured' AND event.recall_id='${result.recall_id}'`);
+      assert(column.length > 0, "final Recall has no captured OAuth feedback outcome for this team");
       const refs = JSON.parse(column);
       const finalIDs = result.results.map((row) => row.evidence_id);
       // Match the public final Evidence (including its visible equivalents)
