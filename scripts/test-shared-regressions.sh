@@ -8,6 +8,7 @@ node --test \
   tests/uat/ci_resource_report.test.mjs \
   tests/uat/prerelease_history.test.mjs \
   tests/uat/decision_providers/deployment.test.mjs \
+  tests/uat/decision_providers/hop_access.test.mjs \
   tests/uat/development_e2e.test.mjs \
   tests/uat/e2e_host_controller.test.mjs \
   tests/uat/e2e_scenario_registry.test.mjs \

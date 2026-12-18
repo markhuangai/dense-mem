@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { postgresQuery } from "../synchronous_write/cases/remember.mjs";
 import { progressCall } from "../synchronous_write/cases/progress.mjs";
 import { callTool } from "./rpc.mjs";
@@ -111,6 +112,29 @@ function cleanFrame(value, excluded) {
   assert(excluded.every((item) => !wire.includes(item)), "stale or credential material appeared in a public Recall frame");
 }
 
+// An operational failure after tools/call starts is an SDK tool error, not
+// a JSON-RPC protocol error. Both public copies must contain only the denial.
+export function assertWithdrawnRecall(terminal) {
+  const result = terminal?.result, failure = result?.structuredContent;
+  assert(terminal && !Object.hasOwn(terminal, "error") && result?.isError === true,
+    "withdrawn access did not end in a Recall tool error");
+  assert(failure?.code === "unauthorized_scope" && failure.reason_code === "authorization_required",
+    "withdrawn access did not return the required authorization code and reason");
+  const { message, remediation, correlation_id } = failure;
+  const bounded = (s) => typeof s === "string" && s.length > 0 && s.length <= 512;
+  assert(bounded(message) && bounded(remediation) && typeof correlation_id === "string" && uuid.test(correlation_id) && isDeepStrictEqual(failure, {
+    code: "unauthorized_scope", reason_code: "authorization_required", message, remediation, correlation_id,
+    retryable: false, next_action: "obtain_authorization", details: { tool: "recall_memory" },
+  }), "withdrawn access returned unexpected fields or data with its denial");
+  const text = result.content?.[0]?.text;
+  assert(typeof text === "string" && isDeepStrictEqual(result, {
+    isError: true, structuredContent: failure, content: [{ type: "text", text }],
+  }), "withdrawn access returned unexpected tool content");
+  let copy;
+  try { copy = JSON.parse(text); } catch { assert.fail("withdrawn access returned malformed text content"); }
+  assert(isDeepStrictEqual(copy, failure), "withdrawn access returned inconsistent text and structured content");
+}
+
 // Run last because case two deliberately retracts the chosen parent in this
 // child's own synthetic corpus. wait(2) verifies the descendant really entered
 // the next assessment before the parent changes; mere absence is not evidence.
@@ -127,8 +151,7 @@ export async function verifyDelayedHopAccess({ base, control, controlToken, apiK
     const revoked = await issueReader(base, authority.issuer, apiKey);
     try {
       const receipt = await delayed({ base, args, access: revoked.access, arm, wait, release }, 1, revoked.revokeAccess);
-      const failure = receipt.terminal.error?.data;
-      assert(failure?.code === "unauthorized_scope" && failure.reason_code === "authorization_required" && !receipt.terminal.result, "withdrawn access must return a required authorization error, not ordinary or degraded data");
+      assertWithdrawnRecall(receipt.terminal);
       cleanFrame([receipt.terminal, receipt.progress], [...exclusions, clue, revoked.access, apiKey]);
       assert(countSnapshots() === initial, "a denied Recall recorded feedback");
       revokedCorrelationID = receipt.correlationID;

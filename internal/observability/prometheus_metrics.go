@@ -326,23 +326,22 @@ func (m *PrometheusMetrics) ObserveAIOperationUsage(ctx context.Context, usage A
 		m.observeAIOperationUnpriced(ctx, operation.operation, component, model, "missing_usage")
 		return
 	}
+	// Verifier and embedding provider usage is aggregated by their scoped token
+	// recorders. A Decision assessment reports usage only through this path.
+	aggregateTokens := source == AITokenSourceTokenizer ||
+		(source == AITokenSourceProvider && component == AIComponentDecision && operation.operation == AIOperationRecallAssessment)
 	base := append(identityValues(ctx), operation.operation, component, model)
 	if usage.InputTokens > 0 {
 		m.aiOperationTokens.WithLabelValues(append(base, "input", source)...).Add(float64(usage.InputTokens))
 		m.credentialUsage.addAITokens(ctx, operation.operation, component, model, "input", source, usage.InputTokens)
-		// Provider-source aggregates are emitted by the scoped token recorders.
-		if source == AITokenSourceTokenizer {
-			m.observeProviderTokens(operation.operation, component, "input", source, usage.InputTokens)
-		}
 	}
 	if usage.OutputTokens > 0 {
 		m.aiOperationTokens.WithLabelValues(append(base, "output", source)...).Add(float64(usage.OutputTokens))
 		m.credentialUsage.addAITokens(ctx, operation.operation, component, model, "output", source, usage.OutputTokens)
-		if source == AITokenSourceTokenizer {
-			m.observeProviderTokens(operation.operation, component, "output", source, usage.OutputTokens)
-		}
 	}
-	if source == AITokenSourceTokenizer {
+	if aggregateTokens {
+		m.observeProviderTokens(operation.operation, component, "input", source, usage.InputTokens)
+		m.observeProviderTokens(operation.operation, component, "output", source, usage.OutputTokens)
 		m.observeProviderTokens(operation.operation, component, "total", source, usage.InputTokens)
 		m.observeProviderTokens(operation.operation, component, "total", source, usage.OutputTokens)
 	}

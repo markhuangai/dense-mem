@@ -95,6 +95,21 @@ type RecallDegradationResult = recallcontract.RecallDegradationResult
 type RecallSearchStates = recallcontract.RecallSearchStates
 
 func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned *RecallResult, failure error) {
+	var hop *hopRun
+	if s.hop.Enabled {
+		started := time.Now()
+		defer func() {
+			// Requests rejected before starting Recall retain their existing telemetry.
+			if hop == nil {
+				return
+			}
+			outcome, resultCount := "error", 0
+			if failure == nil && returned != nil {
+				outcome, resultCount = "ok", len(returned.Results)
+			}
+			observability.RecordRecall(ctx, s.metrics, float64(time.Since(started).Microseconds())/1000, resultCount, outcome)
+		}()
+	}
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "validating_input"})
 	if err := validateRecallRequest(req); err != nil {
 		return nil, fmt.Errorf("%w: %v", recallcontract.ErrInvalidInput, err)
@@ -125,7 +140,6 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	if err != nil {
 		return nil, err
 	}
-	var hop *hopRun
 	if s.hop.Enabled {
 		ctx, hop = beginHop(ctx, actor, req)
 		defer func() {
@@ -217,7 +231,8 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
 	}
-	if !recallBranchMetricsSuppressed(ctx) {
+	// The public Recall owns request metrics for the whole hop run.
+	if _, hopping := ctx.Value(hopTraceKey{}).(hopTrace); !hopping && !recallBranchMetricsSuppressed(ctx) {
 		started := time.Now()
 		defer func() {
 			outcome := "ok"

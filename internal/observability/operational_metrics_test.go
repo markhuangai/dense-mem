@@ -75,6 +75,44 @@ func TestVerifierTokenTotalIsDerivedWhenOneSideIsZero(t *testing.T) {
 	}
 }
 
+func TestRecallHopDecisionProviderTokenAggregatesCountOnce(t *testing.T) {
+	metrics := NewPrometheusMetrics()
+	assessment := WithAIOperation(t.Context(), AIOperationRecallAssessment, 1)
+	embedding := WithAIOperation(t.Context(), AIOperationRecallEmbedding, 1)
+	reranking := WithAIOperation(t.Context(), AIOperationRecallReranking, 1)
+	record := func(ctx context.Context, component string, in, out int64) {
+		RecordAIOperationUsage(ctx, metrics, AIOperationUsage{
+			Component: component, Model: "fixture", InputTokens: in, OutputTokens: out, Source: AITokenSourceProvider,
+		})
+	}
+	record(assessment, AIComponentDecision, 11, 7)
+	// The generation and embedding transports already record their aggregates.
+	RecordVerifierTokens(assessment, metrics, "fixture", 13, 5, 18)
+	record(assessment, AIComponentVerifier, 13, 5)
+	RecordEmbeddingTokens(embedding, metrics, "fixture", 19, 19)
+	record(embedding, AIComponentEmbedding, 19, 0)
+	record(reranking, AIComponentDecision, 23, 3)
+
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	for _, row := range []struct {
+		operation, component string
+		in, out, total       float64
+	}{
+		{"recall_evidence_assessment", "decision", 11, 7, 18},
+		{"recall_evidence_assessment", "verifier", 13, 5, 18},
+		{"recall_embedding", "embedding", 19, 0, 19},
+		{"recall_reranking", "decision", 0, 0, 0},
+	} {
+		for kind, want := range map[string]float64{"input": row.in, "output": row.out, "total": row.total} {
+			got := prometheusCounterValue(t, recorder.Body.String(), "densemem_operation_provider_tokens_total",
+				fmt.Sprintf("operation=%q", row.operation), fmt.Sprintf("component=%q", row.component),
+				fmt.Sprintf("kind=%q", kind), `source="provider"`)
+			require.Equal(t, want, got, "%s/%s/%s", row.operation, row.component, kind)
+		}
+	}
+}
+
 func TestProviderUsageAggregateCardinalityDoesNotFollowModelNames(t *testing.T) {
 	metrics := NewPrometheusMetrics()
 	ctx := WithAIOperation(context.Background(), AIOperationSemanticAssessment, 1)
@@ -83,14 +121,16 @@ func TestProviderUsageAggregateCardinalityDoesNotFollowModelNames(t *testing.T) 
 	}
 	body := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(body, httptest.NewRequest("GET", "/metrics", nil))
-	var aggregateLines []string
+	const wantSeries = (9 + 1) * 4 * 3 * 3 // known operations plus unknown, components, token kinds, and sources
+	var aggregateSeries int
 	for _, line := range strings.Split(body.Body.String(), "\n") {
 		if strings.HasPrefix(line, "densemem_operation_provider_tokens_total{") {
-			aggregateLines = append(aggregateLines, line)
+			aggregateSeries++
+			require.NotContains(t, line, `model="`)
 			require.NotContains(t, line, "model-")
 		}
 	}
-	require.Len(t, aggregateLines, 324)
+	require.Equal(t, wantSeries, aggregateSeries)
 	inputTokens := prometheusCounterValue(t, body.Body.String(), "densemem_operation_provider_tokens_total",
 		`component="verifier"`, `kind="input"`, `operation="semantic_assessment"`, `source="provider"`)
 	require.Equal(t, float64(100), inputTokens)

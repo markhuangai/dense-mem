@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -226,6 +227,83 @@ func TestRecallHopSkipAndCallerBoundaries(t *testing.T) {
 	packet, stop := newHopPacket(1, "q", []RecallResultItem{{EvidenceID: id, Context: strings.Repeat("a", 65)}}, map[string]string{id: "s"}, nil, nil, nil)
 	require.Equal(t, "no_clue", stop)
 	require.Empty(t, packet.Options[2:])
+}
+
+func TestRecallHopRequestMetricsUseFinalOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		enabled, denied bool
+		limit, calls    int
+		want            observability.RecallSample
+	}{
+		{"ordinary", false, false, 10, 0, observability.RecallSample{DurationMs: 3, ResultCount: 1, Outcome: "ok"}},
+		{"enabled limit one", true, false, 1, 0, observability.RecallSample{DurationMs: 12, ResultCount: 1, Outcome: "ok"}},
+		{"enabled final success", true, false, 10, 2, observability.RecallSample{DurationMs: 22, ResultCount: 2, Outcome: "ok"}},
+		{"enabled final denial", true, true, 10, 2, observability.RecallSample{DurationMs: 22, ResultCount: 0, Outcome: "error"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const query = "where"
+				space := hopFixtureSpace(domain.MemorySpaceTeamShared)
+				actor := hopFixtureActor(space)
+				store := &hopPolicyStore{q: query,
+					base: map[string][]rc.RecallEvidenceHit{space.ID.String(): {hopFixtureHit("Harbor")}},
+					next: map[string][]rc.RecallEvidenceHit{space.ID.String(): {hopFixtureHit("Citrine")}},
+				}
+				metrics := observability.NewInMemoryDiscoverabilityMetrics()
+				finalChecked := false
+				ctx := hopFixtureContext(t.Context(), actor, func(c context.Context) (requestctx.Actor, error) {
+					if trace, ok := c.Value(hopTraceKey{}).(hopTrace); ok && trace.run.fresh != nil {
+						require.False(t, finalChecked)
+						finalChecked = true
+						require.Empty(t, metrics.RecallSamples(), "do not sample before final authorization")
+						require.Equal(t, 3*time.Millisecond, trace.run.initialTime, "initial-search clock stays separate")
+						time.Sleep(7 * time.Millisecond)
+						if tc.denied {
+							return requestctx.Actor{}, requestctx.ErrRecallReadDenied
+						}
+					}
+					return actor, nil
+				})
+				ctx = requestctx.WithProgressObserver(ctx, func(_ context.Context, update requestctx.ProgressUpdate) {
+					switch update.Stage {
+					case "recall_policy":
+						time.Sleep(2 * time.Millisecond)
+					case "recall_search":
+						if len(store.reads) == 0 {
+							time.Sleep(3 * time.Millisecond)
+						}
+					}
+				})
+				calls := 0
+				decision := hopPolicyDecision(func(c context.Context, r modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+					require.Empty(t, metrics.RecallSamples(), "initial search is not a completed Recall")
+					require.NoError(t, modelprovider.NotifyAdmission(c))
+					time.Sleep(5 * time.Millisecond)
+					calls++
+					if calls == 1 {
+						return hopFixtureChoice(r, "Harbor")
+					}
+					return hopFixtureChoice(r, "")
+				})
+				svc := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Metrics: metrics,
+					Decisions: decision, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{Enabled: tc.enabled}})
+				zero := 0
+				out, err := svc.Recall(ctx, RecallRequest{Query: query, Limit: tc.limit, TopicLimit: &zero})
+				require.Equal(t, tc.calls, calls)
+				require.Equal(t, tc.enabled, finalChecked)
+				if tc.denied {
+					require.ErrorIs(t, err, requestctx.ErrRecallReadDenied)
+					require.Nil(t, out)
+				} else {
+					require.NoError(t, err)
+					require.NotNil(t, out)
+					require.Len(t, out.Results, tc.want.ResultCount)
+				}
+				require.Equal(t, []observability.RecallSample{tc.want}, metrics.RecallSamples())
+			})
+		})
+	}
 }
 
 func TestRecallHopRejectsMissingAuthorityBeforeReadingOrLoggingInput(t *testing.T) {
