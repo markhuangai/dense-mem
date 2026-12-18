@@ -198,6 +198,8 @@ PR validation and post-merge CI use the same shared workflow. Full coverage is a
 
 Repository admins can benchmark changes to CI/E2E workflows before merge using
 `production-image-e2e.yml` on their own current PR branch with `pr_number`.
+The initiator and current trigger must both have repository-admin permission.
+Manual prechecks, database jobs and scenarios recheck the accounts on reruns.
 The manual trial requires the trusted preview receipt and runs candidate shared
 CI alongside every database shard and registered scenario. It does not replace
 the normal required PR checks. Record the exact source SHA, image digest,

@@ -173,7 +173,7 @@ nodes:
     row: 2
   - id: combine-ranks
     label: "Rank Fusion (RRF)"
-    sublabel: "1 / (60 + rank)"
+    sublabel: "weight / (60 + rank)"
     detail: "Combines lexical and vector ranks; E1 leads, E3 follows"
     role: processor
     zoneId: recall
@@ -702,7 +702,7 @@ steps:
 
   - id: combine-ranks
     title: "Combine the ranked lists"
-    narrative: "Reciprocal rank fusion sums 1 ÷ (60 + rank) from each search channel. E1 ranks first in both lists (1/61 + 1/61), while E3 enters from the vector list (1/62)."
+    narrative: "Reciprocal rank fusion sums weight ÷ (60 + rank). E1 ranks first in strict text and vector search (1/61 + 1/61), while E3 enters from the vector list (1/62)."
     mechanics: "Fusion scores measure retrieval support within the shared space; optional typed reranking can further order the authorized shortlist."
     badges: ["E1: 1/61 + 1/61", "E3: 1/62"]
     activeNodes: [find-candidates, combine-ranks]
@@ -720,7 +720,7 @@ steps:
         from: find-candidates
         to: combine-ranks
         value: "E1 (0.0328) > E3 (0.0161) > E2 (0.0159)"
-        use: "Reciprocal rank fusion sums 1 / (60 + rank) across channels inside the authorized space."
+        use: "Strict text and vector hits have weight 1. Relaxed text gets ⅛ when this space has a usable vector hit and 1 otherwise."
 
   - id: return-evidence
     title: "Return the passage and a topic hint"

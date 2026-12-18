@@ -21,7 +21,7 @@ manual evaluation is separate from PR CI and Production image E2E. The default
 [shared search](https://github.com/markhuangai/dense-mem/pull/1073) uses one
 initial Recall for both readers; the optional [split trial](#independent-reader-jobs)
 runs two independent searches. Check the selected branch against the
-[application revision `e7aed49`](https://github.com/markhuangai/dense-mem/blob/e7aed49beb3260a4d9aaabf9fe8579bb9715aab5/tests/eval/README.md#independent-reader-jobs).
+[application revision `fcaa342`](https://github.com/markhuangai/dense-mem/blob/fcaa342444cd55d354269ab76a3c6b4adedcaddc/tests/eval/README.md#independent-reader-jobs).
 Publishing this guide does not deploy the workflow.
 
 ## Image Boundary And Tool Surface
@@ -139,7 +139,7 @@ for the fixture size and covered regressions.
 ## Matched Campaign And Comparison
 
 Use a fresh manual dispatch with initiating and triggering repository admins.
-Select the branch for the image you want to measure.
+Each job rechecks both accounts before privileged work. Select the branch for the image you want to measure.
 
 | Workflow | Branch and inputs | Image |
 | --- | --- | --- |
@@ -215,7 +215,7 @@ authorization requires a fresh first attempt and trusted evidence that full
 production E2E passed for the same preview, PR head and base. Each job
 rechecks the owning PR before starting the preview with provider credentials.
 A rerun cannot start more model work. The trial uses ordinary retrieval, `answers` only,
-no Topic maintenance or replay, `dense-mem-testing` and 1,536-dimensional
+no Topic maintenance or additional search for replay, `dense-mem-testing` and 1,536-dimensional
 `text-embedding-3-small`. There is no arbitrary strategy or prompt input.
 
 Each dataset gets a `single` job and a `multi_turn` job. Each job runs its own
@@ -238,6 +238,29 @@ in the Actions summary and numeric artifacts. Even a complete split trial
 has `full_public_campaign: false`.
 
 ### Read the measurements
+
+Start with the equally weighted single-reader Recall@5 mean for HotpotQA,
+2WikiMultiHopQA and MuSiQue. Then inspect Recall@1 and @10, All@10, EM,
+supporting text coverage and latency. The five-dataset mean also includes
+NQ Rear and PopQA.
+
+After shutdown, the single reader replays each supported initial ranking
+packet with [ordinary weighting]({{ '/Vector-Search-And-Ranking/#candidate-fusion' | relative_url }}),
+full weight, zero weight and removal of relaxed text hits. Zero retains
+candidates for refinement. Without usable vectors, retained text gets full
+weight. Removal leaves independent vector votes intact. Replay makes no
+provider calls. Explicit historical control profiles retain full weight.
+
+Check the version 1 `weight_replay` receipt against the matching scores.
+The ordinary arm must reproduce the captured order, contexts and source
+scores. Read exclusions separately. Wins, losses and ties compare ordinary
+and full Recall@5. Recovered and displaced sources compare the returned ten.
+Identical trimmed questions within a dataset share an uncertainty group
+while retaining distinct IDs. The rare-name subset requires a planned name
+phrase in exactly one canonical candidate source. The four-source subset
+requires four distinct gold sources. Neither subset selects a weight.
+Keep these comparisons separate from historical differences. A live study
+requires a separate request and is outside PR validation.
 
 - **Retrieval.** At 1, 5 and 10 returned Evidence slots, Recall is the fraction
   of distinct required canonical sources found. Hit means any and All means
