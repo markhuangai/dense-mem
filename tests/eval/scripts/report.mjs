@@ -70,6 +70,15 @@ function singleReaderLines(rows) {
   return [...lines, ...replayLines(rows.map(row => [row.dataset, row.cells?.find(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)?.weight_replay]))];
 }
 
+function selectionLines(report) {
+  if (!report.scoring_method) return [];
+  return [
+    "- Scoring method: " + label(report.scoring_method),
+    "- Requested image: " + label(report.requested_image, 300),
+    "- Image revision: " + rerankSource(report.image_revision),
+  ];
+}
+
 export function evaluationSummary(report, { heading, source, image, workers }) {
   if (report.recall_trial === "rerank") return rerankSummary(report, { source, image, workers });
   const setting = (key) => {
@@ -88,6 +97,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Answer workers per dataset: ${number(workers)}`,
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
+    ...selectionLines(report),
     ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -193,6 +203,7 @@ function rerankSummary(report, { source, image, workers }) {
     "", number(report.completed_answers) + " / " + number(report.expected_answers) + " answers. " +
       (report.complete === true && report.rerank_complete === true ? "Complete." : "Incomplete; do not treat this as a complete run."),
     "", "- Source: `" + rerankSource(source) + "`", "- Preview image: `" + rerankImage(image) + "`",
+    ...selectionLines(report),
     "- Decision route requested: gpt-6-luna; reported identities counted separately below.",
     "- Answer workers per cell: " + number(workers),
     "- Five datasets, independent single (decision_hop) and multi-turn (ordinary) cells. This is not a full public campaign or a controlled reader-only performance delta.",

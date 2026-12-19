@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, resolveRerankSeeds, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
 import { promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
@@ -47,6 +47,36 @@ test("seed registry resolves image manifests and published indexes without treat
   await assert.rejects(resolveSeedImage(reference, {}), /could not be resolved/);
   status = 200; hash = "invalid";
   await assert.rejects(resolveSeedImage(reference, {}), /could not be resolved/);
+});
+
+test("rerank defaults freeze one dated batch and reject mixed, missing, ambiguous or moved aliases", async t => {
+  const version = "20261215T154439000Z-v2.9.6";
+  const rows = registry.datasets.map(({id},i) => ({name:"sha256:"+String(i).repeat(64),
+    metadata:{container:{tags:[id+"-"+version,id+"-latest"]}}}));
+  const github = { request: async () => ({data:rows}) };
+  let moved = false;
+  t.mock.method(globalThis,"fetch",async url => {
+    if (url.startsWith("https://ghcr.io/token?")) return Response.json({token:"synthetic"});
+    const tag = url.split("/").at(-1);
+    const match = rows.find(row => row.metadata.container.tags.includes(tag));
+    if (!match) return new Response(null,{status:404});
+    const digest = moved && tag.endsWith(version) ? rows.at(-1).name : match.name;
+    return new Response(null,{headers:{"docker-content-digest":digest}});
+  });
+  const resolved = await resolveRerankSeeds(github,registry,"latest",{});
+  assert.equal(resolved.version,version);
+  assert.equal(Object.keys(resolved.images).length,5);
+  assert.deepEqual(await resolveRerankSeeds({},registry,version,{}),resolved);
+  moved = true;
+  await assert.rejects(resolveRerankSeeds(github,registry,"latest",{}),/differs/);
+  moved = false;
+  const tags = rows[1].metadata.container.tags;
+  tags.push(tags[0].replace("1215","1216"));
+  await assert.rejects(resolveRerankSeeds(github,registry,"latest",{}),/unambiguous/);
+  tags.shift();
+  await assert.rejects(resolveRerankSeeds(github,registry,"latest",{}),/unambiguous/);
+  tags.shift();
+  await assert.rejects(resolveRerankSeeds(github,registry,"latest",{}),/Missing/);
 });
 
 test("seed publication protects dated tags and verifies each push and alias digest", async (t) => {

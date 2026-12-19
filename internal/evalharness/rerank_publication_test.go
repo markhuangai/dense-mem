@@ -18,8 +18,8 @@ func TestRerankPublicationContainsOnlyVerifiedNumericProjection(t *testing.T) {
 	m := Manifest{RunID: "42-hotpotqa-off-multi_turn", WorkflowRunID: "42", Dataset: "hotpotqa",
 		Mode: "live", Operation: "run", Phase: "answers", Condition: "off", SeedImage: seed, SourceRevision: source,
 		TrialIdentity: TrialIdentity{RecallTrial: "rerank", ReaderPolicy: "multi_turn", RunAttempt: 1, SeedVersion: "20261215T154439000Z-v2.9.6"},
-		RerankBinding: rerankwire.JobBinding{Version: 3, WorkflowRunID: "42", RunAttempt: 1, JobID: "77", WorkflowSHA: source,
-			HeadRef: "refs/heads/feature", PreviewStatusID: "5", ProductionE2EStatusID: "6", RepositoryCIStatusID: "7"}}
+		RerankBinding: rerankwire.JobBinding{Version: rerankwire.JobBindingVersion, WorkflowRunID: "42", RunAttempt: 1, JobID: "77", WorkflowSHA: source,
+			HeadRef: "refs/heads/feature"}}
 	pins := map[string]any{"hotpotqa": map[string]string{"image": seed, "mapping_sha256": mapping, "canonical_sha256": canonical},
 		"musique": map[string]string{}, "popqa": map[string]string{}, "nq_rear": map[string]string{}, "2wikimultihopqa": map[string]string{}}
 	encoded, err := json.Marshal(pins)

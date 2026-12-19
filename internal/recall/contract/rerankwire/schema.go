@@ -18,6 +18,7 @@ const (
 	StrategyDecisionHop    = "decision_hop"
 	StrategyOrdinary       = "ordinary"
 	MatrixVersion          = 3
+	JobBindingVersion      = 4
 	RuntimeManifestVersion = 4
 	ScoreIdentityVersion   = 4
 	ReceiptVersion         = 1
@@ -48,31 +49,25 @@ const (
 
 var revision = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// JobBinding identifies the native job and the original status records. The
+// JobBinding identifies the native GitHub Actions job. The
 // surrounding SplitBinding pins the matrix, preview, source and seeded data.
 type JobBinding struct {
-	Version               int    `json:"version"`
-	WorkflowRunID         string `json:"workflow_run_id"`
-	RunAttempt            int    `json:"run_attempt"`
-	JobID                 string `json:"job_id"`
-	WorkflowSHA           string `json:"workflow_sha"`
-	HeadRef               string `json:"head_ref"`
-	PreviewStatusID       string `json:"preview_status_id"`
-	ProductionE2EStatusID string `json:"production_e2e_status_id"`
-	RepositoryCIStatusID  string `json:"repository_ci_status_id"`
+	Version       int    `json:"version"`
+	WorkflowRunID string `json:"workflow_run_id"`
+	RunAttempt    int    `json:"run_attempt"`
+	JobID         string `json:"job_id"`
+	WorkflowSHA   string `json:"workflow_sha"`
+	HeadRef       string `json:"head_ref"`
 }
 
 // ValidFor checks shape and linkage, not the remote permissions or job proof.
 func (b JobBinding) ValidFor(workflowRunID, sourceSHA string) bool {
 	branch, branchRef := strings.CutPrefix(b.HeadRef, "refs/heads/")
-	return b.Version == MatrixVersion && b.RunAttempt == 1 &&
+	return b.Version == JobBindingVersion && b.RunAttempt == 1 &&
 		branchRef && branch != "" && branch != "main" && !strings.ContainsAny(branch, " \t\r\n\x00") &&
 		b.WorkflowRunID == workflowRunID && validID(b.WorkflowRunID) &&
 		b.WorkflowSHA == sourceSHA && revision.MatchString(b.WorkflowSHA) &&
-		validID(b.JobID) && validID(b.PreviewStatusID) &&
-		validID(b.ProductionE2EStatusID) && validID(b.RepositoryCIStatusID) &&
-		b.PreviewStatusID != b.ProductionE2EStatusID && b.PreviewStatusID != b.RepositoryCIStatusID &&
-		b.ProductionE2EStatusID != b.RepositoryCIStatusID
+		validID(b.JobID)
 }
 
 // UnmarshalJSON rejects explicitly empty or null bindings instead of letting

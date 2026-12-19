@@ -132,8 +132,7 @@ func syntheticHopRuntime(t *testing.T, policy string) (evalharness.Manifest, run
 }
 
 func syntheticNativeJob(sha string) rerankwire.JobBinding {
-	return rerankwire.JobBinding{Version: 3, WorkflowRunID: "42", RunAttempt: 1, JobID: "90", WorkflowSHA: sha, HeadRef: "refs/heads/feature",
-		PreviewStatusID: "1", ProductionE2EStatusID: "2", RepositoryCIStatusID: "3"}
+	return rerankwire.JobBinding{Version: rerankwire.JobBindingVersion, WorkflowRunID: "42", RunAttempt: 1, JobID: "90", WorkflowSHA: sha, HeadRef: "refs/heads/feature"}
 }
 
 func TestRecallHopRerankRuntimeBindsOnlyDedicatedRoleAndNativeJob(t *testing.T) {

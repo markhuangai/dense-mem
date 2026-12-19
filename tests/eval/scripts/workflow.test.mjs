@@ -200,10 +200,10 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
     ({ data: { permission: username === "writer" ? "write" : "admin" } }) } } };
   const env = { INPUT_IMAGE: "candidate", INPUT_MODE: "live", TRIGGERING_ACTOR: "trigger" };
   for (const mode of ["live", "fixtures"]) {
-    assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage, evaluation_policy: "", answer_workers: "4" });
+    assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
   }
-  for (const change of [{ ref: "refs/heads/feature" }, { ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
-    await assert.rejects(run(github, { ...context, ...change }, env), /matching test-|Select a branch|fresh workflow|admins/);
+  for (const change of [{ ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
+    await assert.rejects(run(github, { ...context, ...change }, env), /Select a branch|fresh workflow|admins/);
   }
   await assert.rejects(run(github, { ...context, payload: { inputs: { recall_trial: "split" } } }, env), /retired/);
   for (const change of [{ TRIGGERING_ACTOR: "writer" }, { TRIGGERING_ACTOR: "" }, { INPUT_MODE: "none" }, { INPUT_MODE: "unknown" }, { INPUT_MODE: "replay" }]) {
@@ -232,7 +232,7 @@ test("production authorization rejects candidate artifacts on every non-release 
   }
 });
 
-test("own-PR evaluation executes authorization against the publishing attempt after validation retries", async () => {
+test("manual production E2E still requires the trusted preview publishing attempt", async () => {
   const workflow = await readWorkflow("production-image-e2e.yml");
   const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "resolve").with.script;
   const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", script);
@@ -255,76 +255,12 @@ test("own-PR evaluation executes authorization against the publishing attempt af
     outputs = {};
     return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : file.endsWith("evaluation-dispatch.cjs") ? dispatch : imagePolicy, { env });
   };
-  const standalone = await standaloneRequest();
-  const manual = { TRIGGERING_ACTOR: "owner", INPUT_IMAGE: "test-42", INPUT_MODE: "live" };
-  await assert.rejects(standalone(github, context, manual), /full production-image E2E/);
-  for (const recall_trial of ["","split","hop","rerank","other"]) {
-    await assert.rejects(standalone(github, { ...context, payload: { inputs: { recall_trial } } }, manual), /retired/);
-  }
-  for (const inputs of [{ end_campaign: "true" }, { evaluation_phase: "previous_prompt" }, { evaluation_phase: "retrieval" }]) {
-    await assert.rejects(standalone(github, { ...context, payload: { inputs } }, manual), /retired/);
-  }
   for (const state of ["failure", "pending", "success"]) {
     statuses[1].state = state;
     await run();
     assert.equal(outputs.image, previewPinnedImage);
-    const result = await standalone(github, context, { ...manual, INPUT_MODE: "fixtures" });
-    assert.deepEqual(result, { image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha,
-      evaluation_policy: "", answer_workers: "4" });
   }
   statuses.pop();
-  assert.equal((await standalone(github, context, { ...manual, INPUT_MODE: "fixtures", INPUT_IMAGE: previewPinnedImage })).image, previewPinnedImage);
-  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: "test-43" }), /own open/);
-  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: "candidate" }), /matching test-/);
-  const wrongDigest = previewPinnedImage.replace(/a{64}$/, "b".repeat(64));
-  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: wrongDigest }), /successful full production-image E2E/);
-  // Fixtures still require the exact preview digest, without the live E2E gate.
-  await assert.rejects(standalone(github, context, { ...manual, INPUT_MODE: "fixtures", INPUT_IMAGE: wrongDigest }),
-    /preview differs from the requested digest/);
-  const bot = { login: "github-actions[bot]" };
-  const aggregateJob = "Run production-image E2E / Aggregate production E2E results";
-  const validationJobs = ["Publish trusted preview", "Run production-image E2E / Authorize and resolve production image",
-    aggregateJob, "Report production-image E2E", "Validate approved PR / CI / Aggregate repository CI"].map((name, index) => ({
-    id: index + 1, name, run_id: published.id, head_sha: revision, run_attempt: 1, status: "completed", conclusion: "success",
-    steps: name === aggregateJob ? [{ name: "Require exact successful scenario and database membership", conclusion: "success" }] : [],
-  }));
-  const validatedRun = { ...published, status: "completed", conclusion: "success" };
-  const eligibleGithub = {
-    paginate: async (method, args, map) => { const page = await method(args); return map ? map(page) : page; },
-    rest: { ...github.rest,
-      repos: { ...github.rest.repos, listCommitStatusesForRef: async () => [
-        { ...statuses[0], creator: bot }, { id: 3, creator: bot, state: "success", context: "Production image E2E", target_url: target },
-        { id: 4, creator: bot, state: "success", context: "Repository CI", target_url: target },
-      ] },
-      actions: { ...github.rest.actions,
-        getWorkflowRun: async ({ run_id }) => {
-          assert.equal(run_id, validatedRun.id);
-          return { data: validatedRun };
-        },
-        getWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
-          assert.equal(run_id, validatedRun.id);
-          assert.equal(attempt_number, validatedRun.run_attempt);
-          return { data: validatedRun };
-        },
-        listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
-          assert.equal(run_id, published.id);
-          assert.equal(attempt_number, published.run_attempt);
-          // Octokit pagination exposes the job count on the normalized array.
-          return { data: Object.assign([...validationJobs], { total_count: validationJobs.length }) };
-        },
-      },
-    },
-  };
-  const live = { ...manual, SEED_VERSION: "20261217T022244000Z-v2.9.6" };
-  assert.deepEqual(await standalone(eligibleGithub, context, live), {
-    image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha,
-    eligibility_gate: "2:3:4", evaluation_policy: "rerank", answer_workers: "6",
-  });
-  await assert.rejects(standalone(eligibleGithub, context, { ...live, INPUT_IMAGE: wrongDigest }),
-    /preview differs from the requested digest/);
-  for (const change of [{ sha: "d".repeat(40) }, { ref: "refs/heads/other" }, { actor: "another" }]) {
-    await assert.rejects(standalone(github, { ...context, ...change }, manual), /own open/);
-  }
   for (const change of [{ state: "closed" }, { draft: true }, { head: { ...pull.head, repo: { full_name: "other/fork" } } }]) {
     const original = { ...pull }; Object.assign(pull, change);
     await assert.rejects(run(), /own open/); Object.assign(pull, original);
@@ -800,7 +736,12 @@ test("aggregate renders and publishes output only for a verified complete public
   }
   process.exitCode = 0;
   fs.writeFileSync(inputs.GITHUB_STEP_SUMMARY, "");
+  inputs.EVAL_IMAGE_REVISION = "e".repeat(40);
+  inputs.EVAL_REQUESTED_IMAGE = "v2.9.7";
   await main("aggregate", inputs);
+  assert.equal(numeric().image_revision, inputs.EVAL_IMAGE_REVISION);
+  assert.equal(numeric().requested_image, "v2.9.7");
+  assert.equal(numeric().scoring_method, "shared");
   assert.equal(process.exitCode, 0);
   const receipt = JSON.parse(fs.readFileSync(inputs.GITHUB_OUTPUT, "utf8").trim().slice("complete_report=".length));
   assert.equal(receipt.source, campaign.source);
@@ -1113,7 +1054,7 @@ test("source metrics keep canonical fractions, pairing and full public denominat
 
 const splitEnv = {
   ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split",
-  EVAL_PR_NUMBER: "42", EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
+  EVAL_PR_NUMBER: "42", EVAL_IMAGE_REVISION: revision, EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
   EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6", EVAL_ANSWER_WORKERS: "6",
   EVAL_SOURCE_REPOSITORY: repository, EVAL_SOURCE_REVISION: revision, EVAL_BASE_REVISION: "d".repeat(40),
   GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feature",
@@ -1149,7 +1090,7 @@ test("rerank dispatch is closed, isolated, fresh-only and pinned to the verified
     { GITHUB_SHA: "e".repeat(40) }, { EVAL_IMAGE: pinnedImage }]) {
     await assert.rejects(main("matrix", { ...env, ...overrides }));
   }
-  const job = { ...env, EVAL_HOP_GATE: "1:2:3", EVAL_TRIAL_STRATEGY: "decision_hop", EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single",
+  const job = { ...env, EVAL_TRIAL_STRATEGY: "decision_hop", EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single",
     EVAL_TRIAL_MANIFEST: wire, EVAL_MANIFEST_SHA256: sha256(wire),
     EVAL_PINNED_SEEDS: JSON.stringify(splitPins), EVAL_SEED_IMAGE: splitPins.hotpotqa.image };
   for (const change of [{ EVAL_READER_POLICY: "other" }, { EVAL_TRIAL_MANIFEST: "{}" }, { EVAL_MANIFEST_SHA256: "0".repeat(64) },
@@ -1458,7 +1399,7 @@ test("hop binds a fresh ten-cell matrix and never admits a swapped strategy or r
   assert.equal(manifest.version, 2);
   assert.equal(manifest.cells.length, 10);
   for (const row of manifest.cells) assert.equal(row.strategy, row.reader_policy === "single" ? "generation_hop" : "ordinary");
-  const job = {...env, EVAL_HOP_GATE:"1:2:3", EVAL_READER_POLICY:"single", EVAL_TRIAL_STRATEGY:"generation_hop", EVAL_DATASET:"hotpotqa",
+  const job = {...env, EVAL_READER_POLICY:"single", EVAL_TRIAL_STRATEGY:"generation_hop", EVAL_DATASET:"hotpotqa",
     EVAL_TRIAL_MANIFEST:wire, EVAL_MANIFEST_SHA256:sha256(wire), EVAL_PINNED_SEEDS:JSON.stringify(splitPins), EVAL_SEED_IMAGE:splitPins.hotpotqa.image};
   for (const trial of ["split","hop"]) await assert.rejects(main("run", {...job,EVAL_RECALL_TRIAL:trial}), /derived policy/);
   assert.throws(() => splitManifest([registry.datasets[0], registry.datasets[0]], "hop"), /Duplicate/);
@@ -1470,18 +1411,14 @@ test("hop binds a fresh ten-cell matrix and never admits a swapped strategy or r
   });
   await assert.rejects(requireCurrentSplitSource({...job, GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"}),/administrator permission/);
   assert.equal(permissions.length, 2);
-  let ids=[1,2,3];
   t.mock.method(globalThis,"fetch",async url => {
     if (url.includes("/collaborators/")) return Response.json({permission:"admin"});
-    if (url.includes("/status?")) return Response.json({sha:revision,statuses:["PR test image policy","Production image E2E","Repository CI"]
-      .map((context,i)=>({context,id:ids[i],state:"success"}))});
     if (url.endsWith("/pulls/42")) return Response.json({number:42,state:"open",draft:false,user:{login:"owner"},
       head:{ref:"feature",sha:revision,repo:{full_name:repository}}, base:{ref:"main",sha:splitEnv.EVAL_BASE_REVISION,repo:{full_name:repository}}});
     const main = url.endsWith("/heads/main"); return Response.json({ref:main?"refs/heads/main":env.GITHUB_REF,object:{sha:main?env.EVAL_BASE_REVISION:revision}});
   });
   const allowed={...job,GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"};
   await requireCurrentSplitSource(allowed);
-  ids=[4,2,3]; await assert.rejects(requireCurrentSplitSource(allowed),/validation receipts changed/);
 });
 
 const hopPlan = { ...splitPlan, trial: "hop", manifestHash: sha256(JSON.stringify(splitManifest(registry.datasets, "hop"))) };
@@ -1683,9 +1620,8 @@ test("rerank report separates final answer, initial rank, stage coverage, custod
 });
 
 test("owned preexisting protected report reaches recovery and only its exact staged bytes can pass publication", async t => {
-  const binding = { version: 3, workflow_run_id: "42", run_attempt: 1, job_id: "66",
-    workflow_sha: revision, head_ref: "refs/heads/feature", preview_status_id: "1",
-    production_e2e_status_id: "2", repository_ci_status_id: "3" };
+  const binding = { version: 4, workflow_run_id: "42", run_attempt: 1, job_id: "66",
+    workflow_sha: revision, head_ref: "refs/heads/feature" };
   const wire = JSON.stringify(splitManifest(registry.datasets, "rerank"));
   const sanitized = JSON.stringify({ complete: false, capture_failure: { kind: "protected_capture", reason: "capture_incomplete", sequence: 6 } }) + "\n";
   const canary = "SYNTHETIC_PRIVATE_EXCHANGE";
@@ -1693,7 +1629,7 @@ test("owned preexisting protected report reaches recovery and only its exact sta
     const dir = fs.mkdtempSync(path.join(os.tmpdir(),"rerank-hosted-publish-"));
     t.after(() => fs.rmSync(dir,{force:true,recursive:true}));
     const env = { ...splitEnv, RUNNER_TEMP: dir, GITHUB_OUTPUT: path.join(dir,"outputs"), EVAL_RUNNER_BINARY: path.join(dir,"recover-probe.mjs"),
-      EVAL_RECALL_TRIAL: "rerank", EVAL_HOP_GATE: "1:2:3", EVAL_TRIAL_STRATEGY: "decision_hop", EVAL_ANSWER_WORKERS: "6",
+      EVAL_RECALL_TRIAL: "rerank", EVAL_TRIAL_STRATEGY: "decision_hop", EVAL_ANSWER_WORKERS: "6",
       EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single", EVAL_RERANK_JOB_BINDING: JSON.stringify(binding),
       EVAL_TRIAL_MANIFEST: wire, EVAL_MANIFEST_SHA256: sha256(wire), EVAL_PINNED_SEEDS: JSON.stringify(splitPins),
       EVAL_SEED_IMAGE: splitPins.hotpotqa.image, EVAL_CONTROL_TOKEN: "SYNTHETIC_CONTROL_SHOULD_NOT_FORWARD",

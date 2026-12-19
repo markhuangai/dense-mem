@@ -205,7 +205,7 @@ func TestRerankStoppedServerCollectorActualChunksAcrossCalls(t *testing.T) {
 			sha := strings.Repeat("a", 40)
 			space := uuid.NewString()
 			g := h.Scope{TeamID: s.TeamID, OwnerID: s.ProfileID, CredentialID: s.CredentialID, SpaceID: space, Generation: 1}
-			r := &retrievalReplay{seed: &h.RetrievalSeed{Scope: g, Canonical: map[string]h.CanonicalEvidence{}, RerankMetadata: map[string]h.RerankEvidenceMetadata{}}, rerank: newRerankReplay(), manifest: h.Manifest{TrialIdentity: h.TrialIdentity{RecallTrial: w.Trial, ReaderPolicy: "multi_turn"}, Strategy: w.StrategyOrdinary, WorkflowRunID: s.WorkflowRunID, Dataset: s.Dataset, SourceRevision: sha, RerankBinding: w.JobBinding{Version: 3, WorkflowRunID: s.WorkflowRunID, RunAttempt: 1, JobID: s.JobID, HeadRef: "refs/heads/news", WorkflowSHA: sha, PreviewStatusID: "12", ProductionE2EStatusID: "13", RepositoryCIStatusID: "14"}}}
+			r := &retrievalReplay{seed: &h.RetrievalSeed{Scope: g, Canonical: map[string]h.CanonicalEvidence{}, RerankMetadata: map[string]h.RerankEvidenceMetadata{}}, rerank: newRerankReplay(), manifest: h.Manifest{TrialIdentity: h.TrialIdentity{RecallTrial: w.Trial, ReaderPolicy: "multi_turn"}, Strategy: w.StrategyOrdinary, WorkflowRunID: s.WorkflowRunID, Dataset: s.Dataset, SourceRevision: sha, RerankBinding: w.JobBinding{Version: w.JobBindingVersion, WorkflowRunID: s.WorkflowRunID, RunAttempt: 1, JobID: s.JobID, HeadRef: "refs/heads/news", WorkflowSHA: sha}}}
 			r.rerank.ownedSettings = "rev"
 			var groups [][]map[string]any
 			var terminals []map[string]any

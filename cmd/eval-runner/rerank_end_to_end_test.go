@@ -1251,8 +1251,8 @@ func newRerankReplayCorpus(strategy string) (requestctx.Actor, domain.MemorySpac
 func rerankReplayManifest(t *testing.T, strategy, policy string) h.Manifest {
 	t.Helper()
 	sha := strings.Repeat("a", 40)
-	b := w.JobBinding{Version: w.MatrixVersion, WorkflowRunID: "777", RunAttempt: 1, JobID: "91", HeadRef: "refs/heads/replay-fixture",
-		WorkflowSHA: sha, PreviewStatusID: "12", ProductionE2EStatusID: "13", RepositoryCIStatusID: "14"}
+	b := w.JobBinding{Version: w.JobBindingVersion, WorkflowRunID: "777", RunAttempt: 1, JobID: "91", HeadRef: "refs/heads/replay-fixture",
+		WorkflowSHA: sha}
 	m := h.Manifest{Version: w.RuntimeManifestVersion, WorkflowRunID: b.WorkflowRunID, RerankBinding: b, Dataset: "hotpotqa",
 		Mode: "live", Operation: "run", Phase: "answers", Condition: "off", Strategy: strategy, PR: "1081",
 		SourceRevision: sha, RegistryHash: strings.Repeat("b", 64), EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536,
@@ -1297,7 +1297,7 @@ func proveRerankFixtureCheckpointRecovery(t *testing.T, m h.Manifest, q h.Questi
 	for k, v := range map[string]string{
 		"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": b.WorkflowRunID, "GITHUB_RUN_ATTEMPT": "1",
 		"GITHUB_REPOSITORY": m.SourceRepository, "GITHUB_REF": b.HeadRef, "GITHUB_SHA": m.SourceRevision, "GITHUB_WORKFLOW_SHA": m.SourceRevision,
-		"EVAL_RERANK_JOB_BINDING": string(encodeRerankFixture(t, b)), "EVAL_HOP_GATE": "12:13:14", "EVAL_PINNED_SEEDS": string(encodeRerankFixture(t, pins)),
+		"EVAL_RERANK_JOB_BINDING": string(encodeRerankFixture(t, b)), "EVAL_PINNED_SEEDS": string(encodeRerankFixture(t, pins)),
 		"EVAL_MODEL_DEADLINE_EPOCH": strconv.FormatInt(m.ModelDeadline.Unix(), 10), "EVAL_BASE_REVISION": m.BaseRevision, "EVAL_SOURCE_REVISION": m.SourceRevision,
 		"EVAL_IMAGE": m.Image, "EVAL_SOURCE_REPOSITORY": m.SourceRepository, "EVAL_PR_NUMBER": m.PR, "EVAL_RECALL_TRIAL": m.RecallTrial,
 		"EVAL_TRIAL_STRATEGY": m.Strategy, "EVAL_READER_POLICY": m.ReaderPolicy, "EVAL_DATASET": m.Dataset,

@@ -188,35 +188,34 @@ selects the runtime. There is no public `recall_trial` input.
 
 | Workflow ref and mode | Selection and behavior |
 | --- | --- |
-| `main`, live | Shared initial Recall, including when `image` is a PR preview. Choose at least one public dataset (all five by default). Omitted `seed_version` uses `latest`; prefer a verified dated suffix for reproducibility. `answer_workers` defaults to four and accepts 4–10. |
-| Own validated PR branch, live | Use `image=test-<PR>@sha256:<verified digest>` for the branch's current preview, all five datasets, and an explicitly specified dated `seed_version` shared by all five; `latest` is rejected. Six answer workers per job, also the default when omitted. Both readers rerank, but they do not share a search. |
-| Supported branch, fixtures | Shared synthetic behavior with four workers by default; no live Decision credential or live provider work. Use the branch's matching preview when selecting a PR. |
+| `main` or an owned PR branch, live | Enter a preview tag such as `test-777`, a prerelease or a release. Shared scoring runs one job per selected dataset with four answer workers by default (4–10). The matching preview below selects reranking. |
+| Own PR branch and its current preview, live | Both readers rerank independently across all five datasets. Use six answer workers per job (the default here). The default `latest` seeds must resolve to one dated batch across all five datasets. You can supply that dated version explicitly. |
+| Supported branch, fixtures | Synthetic scoring without live providers or the Decision credential. |
 
-On `main`, a reference such as `test-777` resolves to
-`ghcr.io/markhuangai/dense-mem-preview:test-777`, while release and prerelease
-tags resolve to `ghcr.io/markhuangai/dense-mem`. A full tag or digest reference
-can name either repository. A preview tag alone does not select the PR profile.
-With shared scoring, each selected dataset runs one job and the concurrency
-bound is `floor(20 / answer_workers)`; ten workers allow two jobs at once.
+The only required input is `image`. Preview tags resolve in
+`ghcr.io/markhuangai/dense-mem-preview` and release tags in
+`ghcr.io/markhuangai/dense-mem`. A full tag or digest reference can name
+either package. The workflow pins the selected digest once and reports the
+scoring method, requested image, digest, image revision and runner revision.
+Changing a tag later does not change an active run. Shared scoring uses the
+latest seed for each dataset unless you specify a dated `seed_version`.
+The concurrency limit is `floor(20 / answer_workers)`.
 
-A live PR dispatch requires a fresh first attempt on native GitHub-hosted
-runners, both initiating and triggering repository admins, and the owner's
-current open, non-draft, same-repository PR targeting `main`. Review the exact
-workflow and runner source. Bind its SHA, current head and base, and the
-trusted publisher's preview digest to the exact **PR test image policy**,
-**Repository CI** and full **Production image E2E** receipts. A supplied digest
-must match the trusted receipt. Recheck the refs, both admins, original
-receipt IDs and job ownership before releasing credentials and again before
-model work. A stale or replaced receipt, changed head or incomplete job plan
-does not authorize scoring.
+Use a fresh manual dispatch on GitHub-hosted runners. Both dispatch actors
+must be administrators. For a workflow from a PR branch, use your current open,
+non-draft PR in this repository targeting `main`. The workflow checks that
+source independently of the runtime image. Repository CI, review, preview
+status and full production E2E results do not control evaluation.
 
-For [#1081](https://github.com/markhuangai/dense-mem/issues/1081), the one
-authorized standalone campaign comes after current-head review, both CodeQL
-checks, Repository CI, full production E2E and the companion docs preview.
-Run it before the human application merge. Do not add a live control or retry.
-If submission is uncertain, reconcile the exact run before acting; do not
-submit again. This gate does not make evaluation a merge check. A CI/preview
-result alone is not permission to evaluate, release, or publish docs.
+For [#1081](https://github.com/markhuangai/dense-mem/issues/1081), verify
+the matching preview and reranking method. Each scoring job must own its
+active hosted runner even when the parent run is queued. A changed source,
+invalid binding or inconsistent seed stops reranking. Check the failed
+Actions step for `evaluation_failed` and its `stage` and `reason`. For
+`github_lookup` verify GitHub availability, for `job_ownership` inspect the
+run's active jobs, and for `configuration` or `credential_admission` check
+the private Actions settings. Reconcile ambiguous submissions before any
+new request. Never retry or dispatch automatically.
 
 This example uses the shared route on `main`, not the live PR profile:
 
@@ -282,7 +281,7 @@ excluded. Downloaded sources, databases and runtime files stay in private
 temporary directories on the build host or runner.
 
 The shared route provides one initial Recall to both answer policies. On the
-live PR route each reader starts its own Recall; both rerank eligible searches.
+reranking route each reader starts its own Recall; both rerank eligible searches.
 Only the single-call job permits server hops. Ordinary multi-turn can make
 client follow-up Recall, returned-topic calls and authorized Trace, within
 its eight-call budget including the first Recall. Gold references stay outside
@@ -438,7 +437,7 @@ keep the flag false. Preserve historical evidence.
 
 ### Decision reranking on the same shortlist
 
-The live PR profile selects a closed version-3 matrix and version-4 score
+The reranking profile selects a closed version-3 matrix and version-4 score
 identity. Each of HotpotQA, 2WikiMultiHopQA, MuSiQue, NQ Rear and PopQA gets
 exactly two independently restored jobs:
 
@@ -454,7 +453,7 @@ and matching score, cleanup and aggregate proofs, not just 10,000 rows.
 Keep incomplete and unexpectedly degraded cases visible against the full
 denominator. Missing provider proof, capture or cleanup is not a success.
 
-Only eligible live PR scoring jobs consume the dedicated Decisions secret
+Only authorized reranking jobs consume the dedicated Decisions secret
 `DENSE_MEM_EVAL_DECISION_API_KEY`; never reuse a generation or embedding
 credential. Both Decision tasks use the approved OpenAI Decisions adapter at
 `https://api.openai.com/v1`, requested `gpt-6-luna`, 32,000 input tokens per

@@ -185,7 +185,7 @@ func (m Manifest) validateTrial() error {
 	}
 	if m.RecallTrial == "rerank" {
 		var b rerankwire.JobBinding
-		if jsonstrict.Decode(strings.NewReader(os.Getenv("EVAL_RERANK_JOB_BINDING")), &b, 8192) != nil || b != m.RerankBinding || !b.ValidFor(m.WorkflowRunID, m.SourceRevision) || b.HeadRef != os.Getenv("GITHUB_REF") || os.Getenv("EVAL_HOP_GATE") != strings.Join([]string{b.PreviewStatusID, b.ProductionE2EStatusID, b.RepositoryCIStatusID}, ":") {
+		if jsonstrict.Decode(strings.NewReader(os.Getenv("EVAL_RERANK_JOB_BINDING")), &b, 8192) != nil || b != m.RerankBinding || !b.ValidFor(m.WorkflowRunID, m.SourceRevision) || b.HeadRef != os.Getenv("GITHUB_REF") {
 			return invalid
 		}
 	}

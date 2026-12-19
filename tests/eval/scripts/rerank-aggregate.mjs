@@ -47,14 +47,12 @@ const tokenKinds = ["input", "output", "cached", "cache_write"];
 const workKeys = [...workCounts, ...tokenKinds.map(kind => `${kind}_tokens`)];
 
 export function validRerankJob(binding, run, source) {
-  const fields = ["version", "workflow_run_id", "run_attempt", "job_id", "workflow_sha", "head_ref", "preview_status_id",
-    "production_e2e_status_id", "repository_ci_status_id"];
-  if (!shape(binding, fields) || binding.version !== 3 || binding.run_attempt !== 1 ||
+  const fields = ["version", "workflow_run_id", "run_attempt", "job_id", "workflow_sha", "head_ref"];
+  if (!shape(binding, fields) || binding.version !== 4 || binding.run_attempt !== 1 ||
       binding.workflow_run_id !== run || !id(run) || binding.workflow_sha !== source || !rev(source) ||
       !id(binding.job_id) || typeof binding.head_ref !== "string" || binding.head_ref.length > 1024 ||
       !/^refs\/heads\/[^\s\0]+$/.test(binding.head_ref) || binding.head_ref === "refs/heads/main") return false;
-  const statuses = [binding.preview_status_id, binding.production_e2e_status_id, binding.repository_ci_status_id];
-  return statuses.every(id) && new Set(statuses).size === statuses.length;
+  return true;
 }
 
 const emptyWork = w => workKeys.every(k => w[k] === 0);
@@ -627,7 +625,7 @@ export function aggregateRerank(registry, reports, plan) {
   const keys = datasets.flatMap(name => readers.map(reader => cellKey(name, reader)));
   const known = new Map(keys.map(key => [key, plan.jobs?.[key]]).filter(([, job]) => validRerankJob(job, plan.runID, plan.source)));
   const distinct = new Set([...known.values()].map(job => job.job_id));
-  const bindings = new Set([...known.values()].map(job => JSON.stringify([job.head_ref, job.preview_status_id, job.production_e2e_status_id, job.repository_ci_status_id])));
+  const bindings = new Set([...known.values()].map(job => job.head_ref));
   const imageBound = id(plan.pr) && typeof plan.image === "string" &&
     plan.image.startsWith(`ghcr.io/${repository}-preview:test-${plan.pr}@sha256:`) && hash(plan.image.split(":").at(-1));
   const valid = locked && plan.trial === "rerank" && plan.repository === repository && id(plan.runID) && id(plan.pr) && rev(plan.source) &&

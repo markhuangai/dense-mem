@@ -27,7 +27,7 @@ func TestRerankRejectsExplicitLegacyNullAliasesAndWrongHostedJob(t *testing.T) {
 	}
 	m := splitFixture(t, "multi_turn")
 	sha := strings.Repeat("a", 40)
-	b := w.JobBinding{Version: 3, WorkflowRunID: m.WorkflowRunID, RunAttempt: 1, JobID: "51", WorkflowSHA: sha, HeadRef: "refs/heads/news", PreviewStatusID: "1", ProductionE2EStatusID: "2", RepositoryCIStatusID: "3"}
+	b := w.JobBinding{Version: w.JobBindingVersion, WorkflowRunID: m.WorkflowRunID, RunAttempt: 1, JobID: "51", WorkflowSHA: sha, HeadRef: "refs/heads/news"}
 	m.RerankBinding = b
 	require.Error(t, m.validateTrial())
 	m.RerankBinding = w.JobBinding{}

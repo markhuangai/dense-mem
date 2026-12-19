@@ -49,15 +49,12 @@ func TestRerankJobBindingWireCompatibility(t *testing.T) {
 	current.Trial = rerankwire.Trial
 	current.Strategy = rerankwire.StrategyDecisionHop
 	current.RerankBinding = rerankwire.JobBinding{
-		Version:               rerankwire.MatrixVersion,
-		WorkflowRunID:         "1",
-		RunAttempt:            1,
-		JobID:                 "2",
-		WorkflowSHA:           "73142e30cdc66e0f48157b27fa6292e086e46895",
-		HeadRef:               "refs/heads/feat/1081-decision-reranking",
-		PreviewStatusID:       "10001",
-		ProductionE2EStatusID: "10002",
-		RepositoryCIStatusID:  "10003",
+		Version:       rerankwire.JobBindingVersion,
+		WorkflowRunID: "1",
+		RunAttempt:    1,
+		JobID:         "2",
+		WorkflowSHA:   "73142e30cdc66e0f48157b27fa6292e086e46895",
+		HeadRef:       "refs/heads/feat/1081-decision-reranking",
 	}
 	raw, err = json.Marshal(current)
 	if err != nil {

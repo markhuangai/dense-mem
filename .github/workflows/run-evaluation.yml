@@ -17,7 +17,7 @@ on:
         type: string
         default: latest
       answer_workers:
-        description: Concurrent answer workers per dataset (6 by default for live PRs, 4 elsewhere)
+        description: Concurrent answer workers per dataset (6 for reranking, 4 elsewhere)
         type: string
         default: ''
       run_hotpotqa:
@@ -52,19 +52,17 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: read
       packages: read
       pull-requests: read
-      statuses: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       image: ${{ steps.image.outputs.image }}
       pr_number: ${{ steps.request.outputs.pr_number }}
       benchmark_base: ${{ steps.request.outputs.benchmark_base }}
-      eligibility_gate: ${{ steps.request.outputs.eligibility_gate }}
-      evaluation_policy: ${{ steps.request.outputs.evaluation_policy }}
-      answer_workers: ${{ steps.request.outputs.answer_workers }}
+      image_revision: ${{ steps.image.outputs.image_revision }}
+      evaluation_policy: ${{ steps.image.outputs.evaluation_policy }}
+      answer_workers: ${{ steps.image.outputs.answer_workers }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
       - uses: actions/checkout@v7
@@ -78,8 +76,6 @@ jobs:
         env:
           INPUT_IMAGE: ${{ inputs.image }}
           INPUT_MODE: ${{ inputs.mode }}
-          INPUT_ANSWER_WORKERS: ${{ inputs.answer_workers }}
-          SEED_VERSION: ${{ inputs.seed_version }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
@@ -92,15 +88,6 @@ jobs:
               core.setOutput("pr_number", String(request.pull.number));
               core.setOutput("benchmark_base", request.pull.base.sha);
             }
-            const policy = request.evaluationPolicy || "";
-            const workers = process.env.INPUT_ANSWER_WORKERS || (policy ? "6" : "4");
-            if (!/^(?:[4-9]|10)$/.test(workers) || (policy && workers !== "6"))
-              throw new Error("A live PR comparison requires six workers; shared runs allow 4–10");
-            if (policy && (!process.env.SEED_VERSION || process.env.SEED_VERSION === "latest"))
-              throw new Error("A live PR comparison requires an explicit dated seed, not latest");
-            if (request.eligibilityGate) core.setOutput("eligibility_gate", request.eligibilityGate);
-            core.setOutput("evaluation_policy", policy);
-            core.setOutput("answer_workers", workers);
             core.setOutput("source_revision", context.sha);
             core.setOutput("image", request.image);
       - uses: actions/setup-node@v7
@@ -115,7 +102,9 @@ jobs:
       - name: Resolve immutable production image
         id: image
         env:
-          EVALUATION_POLICY: ${{ steps.request.outputs.evaluation_policy }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_ANSWER_WORKERS: ${{ inputs.answer_workers }}
+          BASE_SHA: ${{ steps.request.outputs.benchmark_base }}
           PR_NUMBER: ${{ steps.request.outputs.pr_number }}
           REQUESTED_IMAGE: ${{ steps.request.outputs.image }}
         run: |
@@ -124,23 +113,20 @@ jobs:
           docker image inspect "${REQUESTED_IMAGE}" > "${RUNNER_TEMP}/evaluation-image.json"
           node --input-type=module <<'NODE'
           import fs from "node:fs";
-          import { resolveEvaluationImage } from "./.github/scripts/evaluation-policy.mjs";
-          const { GITHUB_REPOSITORY, GITHUB_SHA, EVALUATION_POLICY, PR_NUMBER, REQUESTED_IMAGE } = process.env;
+          import { resolveEvaluationImage, resolveScoringProfile } from "./.github/scripts/evaluation-policy.mjs";
+          const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_MODE, INPUT_ANSWER_WORKERS, BASE_SHA, PR_NUMBER, REQUESTED_IMAGE } = process.env;
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
           const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
-          if (PR_NUMBER && resolved.revision !== GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
-          let image = resolved.image;
-          if (EVALUATION_POLICY === "rerank") {
-            const [repo, digest] = resolved.image.split("@");
-            if (repo !== `ghcr.io/${GITHUB_REPOSITORY.toLowerCase()}-preview` ||
-                !/^[1-9][0-9]*$/.test(PR_NUMBER || "") || REQUESTED_IMAGE !== `${repo}:test-${PR_NUMBER}@${digest}`) {
-              throw new Error("Split preview receipt differs from the inspected image");
-            }
-            // The verified tag binds the immutable digest to the selected PR for the split matrix.
-            image = REQUESTED_IMAGE;
-          }
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `image=${image}\n`);
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Image: \`${image}\`\n\nImage source: \`${resolved.revision}\`\n`);
+          const profile = resolveScoringProfile(resolved, inspected, {
+            repository: GITHUB_REPOSITORY, mode: INPUT_MODE, pr: PR_NUMBER, head: GITHUB_SHA,
+            base: BASE_SHA, requested: REQUESTED_IMAGE, workers: INPUT_ANSWER_WORKERS,
+          });
+          for (const [key, value] of Object.entries(profile)) fs.appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + value + "\n");
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+            "Scoring: " + (INPUT_MODE === "fixtures" ? "fixtures" : profile.evaluation_policy || "shared"),
+            "Requested: " + REQUESTED_IMAGE, "Image: " + profile.image, "Image source: " + resolved.revision,
+            "Runner source: " + GITHUB_SHA, "",
+          ].join("\n\n"));
           NODE
 
   evaluation:
@@ -151,7 +137,6 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-      statuses: read
     uses: ./.github/workflows/evaluation.yml
     with:
       image: ${{ needs.authorize.outputs.image }}
@@ -159,7 +144,8 @@ jobs:
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
       evaluation_policy: ${{ needs.authorize.outputs.evaluation_policy }}
-      eligibility_gate: ${{ needs.authorize.outputs.eligibility_gate }}
+      image_revision: ${{ needs.authorize.outputs.image_revision }}
+      requested_image: ${{ inputs.image }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
       benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}

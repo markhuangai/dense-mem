@@ -120,8 +120,7 @@ func TestRecallHopRerankServerOwnsScopeOnBothReaders(t *testing.T) {
 				Image: "ghcr.io/markhuangai/dense-mem-preview:test-81@sha256:" + strings.Repeat("a", 64), Registry: strings.Repeat("1", 64),
 				SeedVersion: "20261215T154439000Z-v2.9.6", SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("2", 64),
 				Mapping: strings.Repeat("3", 64), Canonical: strings.Repeat("4", 64)},
-			RerankBinding: rerankwire.JobBinding{Version: 3, WorkflowRunID: "42", RunAttempt: 1, JobID: "70", WorkflowSHA: head, HeadRef: "refs/heads/feature",
-				PreviewStatusID: "1", ProductionE2EStatusID: "2", RepositoryCIStatusID: "3"}}
+			RerankBinding: rerankwire.JobBinding{Version: rerankwire.JobBindingVersion, WorkflowRunID: "42", RunAttempt: 1, JobID: "70", WorkflowSHA: head, HeadRef: "refs/heads/feature"}}
 		b.Strategy, _ = rc.TrialStrategy(b.Trial, reader)
 		path := filepath.Join(t.TempDir(), "profile.json")
 		check := func(row rc.SplitBinding, raw func([]byte) []byte) (rerankwire.CallScope, *bool, error) {

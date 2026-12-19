@@ -19,6 +19,27 @@ export function resolveEvaluationImage(reference, repository, inspected) {
   return { image: matches[0], revision: labels["org.opencontainers.image.revision"] };
 }
 
+export function resolveScoringProfile(resolved, inspected, { repository, mode, pr, head, base, requested, workers }) {
+  const [repo, digest] = resolved.image.split("@");
+  let image = resolved.image;
+  let policy = "";
+  if (repo === imagePolicy.previewImageName(repository) && pr && mode === "live") {
+    const labels = inspected.Config.Labels;
+    const number = labels["io.dense-mem.preview.pr"];
+    const tag = requested.split("@")[0];
+    if (!/^[1-9][0-9]*$/.test(number || "") || labels["io.dense-mem.preview.head"] !== resolved.revision ||
+        (tag !== repo && tag !== repo + ":test-" + number)) throw new Error("Preview identity differs from the selected image");
+    if (number === pr && resolved.revision === head) {
+      if (labels["io.dense-mem.preview.main"] !== base) throw new Error("Preview base differs from the workflow PR");
+      policy = "rerank";
+      image = repo + ":test-" + pr + "@" + digest;
+    }
+  }
+  const count = resolveAnswerWorkers(workers || (policy ? "6" : "4"));
+  if (policy && count !== 6) throw new Error("A live PR comparison requires six workers");
+  return { image, evaluation_policy: policy, answer_workers: String(count), image_revision: resolved.revision };
+}
+
 export function requireEvaluationImportSupport(inspected, { skipAISecurityReview = false } = {}) {
   if (inspected.Config?.Labels?.["io.dense-mem.postgres-advisory-lock-concurrency"] !== "configurable") {
     throw new Error("Evaluation requires a newer production image with configurable import admission");

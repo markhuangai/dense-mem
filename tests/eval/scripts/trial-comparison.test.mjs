@@ -296,8 +296,8 @@ function v4Campaign(run, { complete = true, dir, only = false, embedding, captur
     plan.pins[d.id] = { image: `ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:${h("d")}`, mapping_sha256: h("c"), canonical_sha256: h("b") };
     for (const p of ["single", "multi_turn"]) {
       const job_id = String(200 + jobs.length);
-      const bind = { version: 3, workflow_run_id: run, run_attempt: 1, job_id, workflow_sha: plan.source,
-        head_ref: "refs/heads/feat/1081-decision-reranking", preview_status_id: "1", production_e2e_status_id: "2", repository_ci_status_id: "3" };
+      const bind = { version: 4, workflow_run_id: run, run_attempt: 1, job_id, workflow_sha: plan.source,
+        head_ref: "refs/heads/feat/1081-decision-reranking" };
       jobs.push({ dataset: d.id, reader_policy: p, job_id, job_name: `Public RAG evaluation / Evaluate ${d.id} ontology off ${p}` });
       plan.jobs[`${d.id}/${p}`] = bind;
       if (only && d.id !== "hotpotqa") continue;

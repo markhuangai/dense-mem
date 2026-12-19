@@ -11,18 +11,15 @@ import (
 func TestRerankJobBinding(t *testing.T) {
 	const src = "73142e30cdc66e0f48157b27fa6292e086e46895"
 	base := rerankwire.JobBinding{
-		Version:               rerankwire.MatrixVersion,
-		WorkflowRunID:         "50330398182",
-		RunAttempt:            1,
-		JobID:                 "155000000001",
-		WorkflowSHA:           src,
-		HeadRef:               "refs/heads/feat/1081-decision-reranking",
-		PreviewStatusID:       "10001",
-		ProductionE2EStatusID: "10002",
-		RepositoryCIStatusID:  "10003",
+		Version:       rerankwire.JobBindingVersion,
+		WorkflowRunID: "50330398182",
+		RunAttempt:    1,
+		JobID:         "155000000001",
+		WorkflowSHA:   src,
+		HeadRef:       "refs/heads/feat/1081-decision-reranking",
 	}
 	if !base.ValidFor(base.WorkflowRunID, src) {
-		t.Fatal("current native job and status identity rejected")
+		t.Fatal("current native job identity rejected")
 	}
 	if base.ValidFor("50330398183", src) || base.ValidFor(base.WorkflowRunID, "0000000000000000000000000000000000000000") {
 		t.Fatal("job binding can be attached to a different run or source")
@@ -41,8 +38,7 @@ func TestRerankJobBinding(t *testing.T) {
 		{"tag", func(b *rerankwire.JobBinding) { b.HeadRef = "refs/tags/v2.9.6" }},
 		{"main", func(b *rerankwire.JobBinding) { b.HeadRef = "refs/heads/main" }},
 		{"unknown workflow SHA", func(b *rerankwire.JobBinding) { b.WorkflowSHA = "" }},
-		{"missing status", func(b *rerankwire.JobBinding) { b.ProductionE2EStatusID = "" }},
-		{"reused status", func(b *rerankwire.JobBinding) { b.RepositoryCIStatusID = b.PreviewStatusID }},
+		{"retired status binding", func(b *rerankwire.JobBinding) { b.Version = 3 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			binding := base
@@ -62,6 +58,7 @@ func TestRerankJobBinding(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		"null", "{}",
+		strings.Replace(string(raw), "{", `{"preview_status_id":"123",`, 1),
 		strings.Replace(string(raw), `"job_id":"155000000001"`, `"job_id":null`, 1),
 		strings.Replace(string(raw), `"job_id":"155000000001"`, `"job_id":"155000000001","job_id":"155000000001"`, 1),
 		strings.Replace(string(raw), `"job_id":"155000000001"`, `"job_id":"155000000001","foreign":true`, 1),

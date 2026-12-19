@@ -21,9 +21,12 @@ on:
       evaluation_policy:
         type: string
         default: ''
-      eligibility_gate:
+      image_revision:
         type: string
-        default: ''
+        required: true
+      requested_image:
+        type: string
+        required: true
       seed_version:
         type: string
         default: latest
@@ -77,11 +80,12 @@ env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: answers
   EVAL_RECALL_TRIAL: ${{ inputs.evaluation_policy }}
-  EVAL_HOP_GATE: ${{ inputs.eligibility_gate }}
+  EVAL_REQUESTED_IMAGE: ${{ inputs.requested_image }}
+  EVAL_IMAGE_REVISION: ${{ inputs.image_revision }}
   EVAL_BASE_REVISION: ${{ inputs.benchmark_base }}
   EVAL_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
   EVAL_SEED_VERSION: ${{ inputs.seed_version }}
-  EVAL_PR_NUMBER: ${{ inputs.pr_number }}
+  EVAL_PR_NUMBER: ${{ inputs.evaluation_policy == 'rerank' && inputs.pr_number || '' }}
 
 jobs:
   registry:
@@ -95,6 +99,7 @@ jobs:
       max_parallel: ${{ steps.registry.outputs.max_parallel }}
       answer_workers: ${{ steps.registry.outputs.answer_workers }}
       seed_images: ${{ steps.seeds.outputs.images }}
+      seed_version: ${{ steps.version.outputs.dated || inputs.seed_version }}
     steps:
       - &trusted-policy
         name: Checkout dispatch policy
@@ -110,11 +115,18 @@ jobs:
         uses: actions/github-script@v9
         env:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SOURCE_PR: ${{ inputs.pr_number }}
         with:
           script: |
             if (Number(process.env.GITHUB_RUN_ATTEMPT) !== 1) throw new Error("A fresh dispatch is required");
             const { requireDispatchAdmins } = require('./.ci-policy/.github/scripts/dispatch-admin.cjs');
             await requireDispatchAdmins(github, context, process.env.TRIGGERING_ACTOR, core);
+            if (process.env.GITHUB_JOB === "datasets" && context.ref !== "refs/heads/main") {
+              const { evaluationSource } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
+              const pull = await evaluationSource(github, context);
+              if (String(pull.number) !== process.env.SOURCE_PR || pull.base.sha !== process.env.EVAL_BASE_REVISION)
+                throw new Error("Evaluation workflow source changed");
+            }
       - &checkout-source
         uses: actions/checkout@v7
         with:
@@ -126,9 +138,23 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Resolve one dated reranking seed across all datasets
+        id: version
+        if: inputs.evaluation_policy == 'rerank'
+        uses: actions/github-script@v9
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { resolveRerankSeeds } = await import(process.env.GITHUB_WORKSPACE + "/.github/scripts/evaluation-seeds.mjs");
+            const registry = require("./tests/eval/datasets.json");
+            const result = await resolveRerankSeeds(github, registry, process.env.EVAL_SEED_VERSION);
+            core.setOutput("dated", result.version);
+            core.setOutput("images", JSON.stringify(result.images));
       - id: registry
         env:
           EVAL_MODE: ${{ inputs.mode }}
+          EVAL_SEED_VERSION: ${{ steps.version.outputs.dated || inputs.seed_version }}
           EVAL_ANSWER_WORKERS: ${{ inputs.answer_workers }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
@@ -144,6 +170,8 @@ jobs:
         if: inputs.mode == 'live'
         env:
           EVAL_MODE: live
+          EVAL_SEED_VERSION: ${{ steps.version.outputs.dated || inputs.seed_version }}
+          EVAL_RESOLVED_SEEDS: ${{ steps.version.outputs.images }}
           EVAL_ANSWER_WORKERS: ${{ steps.registry.outputs.answer_workers }}
           EVAL_TRIAL_MANIFEST: ${{ steps.registry.outputs.trial_manifest }}
           EVAL_MANIFEST_SHA256: ${{ steps.registry.outputs.manifest_sha256 }}
@@ -225,7 +253,6 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-      statuses: read
     if: github.run_attempt == 1
     name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off {1}', matrix.dataset, matrix.reader_policy || '') }}
     needs: registry
@@ -237,6 +264,7 @@ jobs:
       matrix: ${{ fromJSON(needs.registry.outputs.matrix) }}
     env:
       EVAL_MODE: ${{ inputs.mode }}
+      EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
       EVAL_READER_POLICY: ${{ matrix.reader_policy }}
@@ -374,6 +402,7 @@ jobs:
           EVAL_MODE: ${{ inputs.mode }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
+          EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
           EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
