@@ -175,6 +175,27 @@ type DiagnosticBodyProof struct {
 	Exact          bool
 }
 
+// Compare the final protected chunks in order without deriving a digest
+// or making another copy of the potentially credential-bearing input.
+func exactDiagnosticBodyMatch(body []byte, chunks []DiagnosticBodyChunk) bool {
+	if len(chunks) == 0 {
+		return false
+	}
+	offset := 0
+	var different byte
+	for i, chunk := range chunks {
+		if chunk.State != "captured" || chunk.Index != i || chunk.Count != len(chunks) ||
+			chunk.OriginalBytes != len(body) || chunk.SHA256 != chunks[0].SHA256 || len(chunk.Body) > len(body)-offset {
+			return false
+		}
+		for j := 0; j < len(chunk.Body); j++ {
+			different |= body[offset+j] ^ chunk.Body[j]
+		}
+		offset += len(chunk.Body)
+	}
+	return offset == len(body) && different == 0
+}
+
 // LogDiagnosticBodyProof uses the same size limits, redaction and chunk writer
 // as ordinary protected captures. Consumers can bind a numeric receipt to
 // those exact chunks without protecting the 16 MiB body a second time.
@@ -204,10 +225,10 @@ func writeDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Dia
 				chunks = []DiagnosticBodyChunk{{Count: 1, OriginalBytes: len(body), State: "unavailable", Reason: int(why), ReasonCode: why.Code()}}
 			}
 		}
-		proof.SHA256, proof.Reason = chunks[0].SHA256, chunks[0].ReasonCode
+		proof.Reason = chunks[0].ReasonCode
 		if chunks[0].State == "captured" {
-			original := sha256.Sum256(body)
-			proof.Exact = hex.EncodeToString(original[:]) == proof.SHA256
+			proof.SHA256 = chunks[0].SHA256
+			proof.Exact = exactDiagnosticBodyMatch(body, chunks)
 			if !proof.Exact {
 				proof.Reason = "protected_replacement"
 			}
