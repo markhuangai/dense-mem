@@ -102,6 +102,9 @@ func (s CaseScore) hasAttestedOptionalHopDegradation() bool {
 }
 
 func validateHopScore(s CaseScore, strategy string) error {
+	if s.Timing != nil && s.Timing.Version != 1 {
+		return errors.New("invalid legacy timing version")
+	}
 	bad := errors.New("invalid hop score measurements")
 	o := s.TrialOutcome
 	unit := func(x float64) bool { return 0 <= x && x <= 1 }

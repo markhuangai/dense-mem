@@ -8,20 +8,23 @@ import (
 	"strings"
 
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
+	wire "github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 // RankingPacket contains protected observations, never hydrated passages or labels.
 type RankingPacket struct {
-	HopOperation                                                                                     string  `json:"hop_operation,omitempty"`
-	HopRound                                                                                         int     `json:"hop_round,omitempty"`
-	HopLookup                                                                                        int     `json:"hop_lookup,omitempty"`
-	SearchState                                                                                      string  `json:"search_state,omitempty"`
-	RelaxedWeight                                                                                    float64 `json:"relaxed_weight"`
-	WeightReason                                                                                     string  `json:"weight_reason"`
-	Capture                                                                                          string  `json:"diagnostic_capture_id"`
-	Space                                                                                            string  `json:"space_id"`
+	RerankStages                                                                                     *RerankRankingStages `json:"rerank_stages,omitempty"`
+	RerankScope                                                                                      *wire.LookupScope    `json:"rerank_scope,omitempty"`
+	HopOperation                                                                                     string               `json:"hop_operation,omitempty"`
+	HopRound                                                                                         int                  `json:"hop_round,omitempty"`
+	HopLookup                                                                                        int                  `json:"hop_lookup,omitempty"`
+	SearchState                                                                                      string               `json:"search_state,omitempty"`
+	RelaxedWeight                                                                                    float64              `json:"relaxed_weight"`
+	WeightReason                                                                                     string               `json:"weight_reason"`
+	Capture                                                                                          string               `json:"diagnostic_capture_id"`
+	Space                                                                                            string               `json:"space_id"`
 	Expected                                                                                         map[string]int64
 	Generation                                                                                       int64
 	IndexID                                                                                          string
@@ -178,4 +181,87 @@ func ReplayRanking(p RankingPacket, text map[string]string, weight float64, remo
 
 func ContainsRankingPhrase(content, phrase string) bool {
 	return strings.Contains(" "+strings.Join(splitTerms(strings.ToLower(content)), " ")+" ", " "+phrase+" ")
+}
+
+// VerifyRerankReplayFusion reconstructs the shipping fusion over the physical
+// channel responses, including a topic-only organization channel. It does not
+// assert that an omitted source ever existed or that returned IDs are globally eligible.
+func VerifyRerankReplayFusion(p RankingPacket) error {
+	if !p.Decision || p.ExpansionEnabled || len(p.Expansion) > 0 || p.Limit <= 0 || p.Limit > maxRecallResultLimit || p.CandidateLimit != recallOverfetchLimit(p.Limit) || p.Strict < 0 || p.Strict > len(p.Text) || len(p.Text) > p.CandidateLimit || len(p.Vector) > p.CandidateLimit || len(p.Organization) > p.CandidateLimit || !p.TextRun && len(p.Text) > 0 || !p.VectorRun && len(p.Vector) > 0 || !p.OrganizationRun && len(p.Organization) > 0 {
+		return errors.New("invalid_rerank_channel_bound")
+	}
+	in := rc.RecallEvidenceInput{KnownEvidenceIDs: p.Known}
+	weight, reason := relaxedVote(p.Vector, in)
+	if weight != p.RelaxedWeight || reason != p.WeightReason {
+		return errors.New("unverified_rerank_channel_vote")
+	}
+	batch := &rc.RecallCandidateBatch{TextHits: p.Text, StrictTextCount: p.Strict, VectorHits: p.Vector, OrganizationHits: p.Organization}
+	fused := fuseRecallCandidates(batch, in)
+	if !slices.Equal(fused, p.Fused) || !slices.Equal(recallCandidateIDs(fused), p.Pool) {
+		return errors.New("inexact_rerank_fusion")
+	}
+	return nil
+}
+
+// VerifyRerankReplaySelection validates the runtime's protected stage trace
+// and actual shortlist against reconstruction using independently seed-bound
+// passages. The two top-50 projections are not inferred from the final volume.
+func VerifyRerankReplaySelection(p RankingPacket, text map[string]string) error {
+	want, err := ReconstructRerankReplayStages(p, text)
+	if err != nil {
+		return err
+	}
+	if p.RerankStages == nil || !p.RerankStages.matches(want) {
+		return errRerankStages
+	}
+	return nil
+}
+
+// ReconstructRerankReplayStages builds the expected protected stage evidence
+// from the validated shipping inputs, without reading the packet's claimed
+// stage arrays. The caller must bind the channel hits, scope and generation to
+// its frozen seed. No independent ontology is available on the locked profile.
+func ReconstructRerankReplayStages(p RankingPacket, text map[string]string) (RerankRankingStages, error) {
+	var out RerankRankingStages
+	if err := VerifyRerankReplayFusion(p); err != nil {
+		return out, err
+	}
+	if p.OrganizationEnabled || len(p.Groups) > 0 || len(p.Suppressed) > 0 || p.ExpansionEnabled || p.LengthFirst || p.SkipRefinement {
+		return out, errors.New("unverified_rerank_selection_policy")
+	}
+	if len(text) != len(p.Hydrated) {
+		return out, errors.New("inexact_rerank_hydration")
+	}
+	h := &rc.EvidenceHydration{Hits: map[string]rc.RecallEvidenceHit{}}
+	omitted := []string{}
+	for _, id := range p.Pool {
+		digest, admitted := p.Hydrated[id]
+		if !admitted {
+			omitted = append(omitted, id)
+			continue
+		}
+		v, ok := text[id]
+		if !ok || hashHopText(v) != digest {
+			return out, errors.New("unverified_rerank_hydrated_content")
+		}
+		h.Hits[id] = rc.RecallEvidenceHit{EvidenceID: id, Context: v}
+	}
+	if len(h.Hits) != len(p.Hydrated) || !slices.Equal(omitted, p.Omitted) {
+		return out, errors.New("inexact_rerank_hydration")
+	}
+	batch := &rc.RecallCandidateBatch{TextHits: p.Text, StrictTextCount: p.Strict, VectorHits: p.Vector, OrganizationHits: p.Organization}
+	input := rc.RecallEvidenceInput{TextPlan: p.Plan, KnownEvidenceIDs: p.Known, Limit: maxRecallResultLimit}
+	out = rerankStagesBeforeRefinement(p.Fused, h, input)
+	refined, _ := localOrder(slices.Clone(p.Fused), batch, h, input)
+	selected, _, _ := selectRecallEvidence(refined, h, input)
+	if !slices.Equal(recallCandidateIDs(refined), p.Order) || len(selected) != len(p.Selected) || len(selected) != len(p.Scores) {
+		return RerankRankingStages{}, errors.New("inexact_rerank_shortlist")
+	}
+	for i, hit := range selected {
+		if p.Selected[i] != hit.EvidenceID || p.Scores[i] != hit.Score {
+			return RerankRankingStages{}, errors.New("inexact_rerank_shortlist")
+		}
+	}
+	out.observeRefined(refined, h, input, selected)
+	return out, nil
 }

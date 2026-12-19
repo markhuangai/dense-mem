@@ -31,6 +31,7 @@ var _ recallcontract.Repository = (*Store)(nil)
 func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidenceInput, contract *ActiveSearchContract, candidateLimit int) (*recallcontract.RecallCandidateBatch, error) {
 	var textHits, vectorHits, organizationHits []SearchHit
 	strict := 0
+	var reads recallcontract.RecallChannelReads
 	searchState := string(domain.SearchProjectionCurrent)
 	organizationCode := ""
 	err := r.withRecallTx(ctx, input.TeamID, input.OrganizationEnabled, func(tx *gorm.DB) error {
@@ -45,14 +46,18 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 		if input.Query != "" {
 			stageCtx, stage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFullText)
 			var channel *recallcontract.LexicalCandidates
-			if input.PreparedText != nil {
+			// A page fetched at another depth does not prove this lookup's
+			// shortlist, even when all its rows remain eligible.
+			if input.PreparedText != nil && input.PreparedText.ReadLimit == candidateLimit && candidateLimit > 0 {
 				channel, err = validateLexical(stageCtx, tx, input, contract)
+				reads.PreparedUsed = err == nil && channel != nil
 			}
 			if err == nil && channel == nil {
 				channel, err = lexicalCandidates(stageCtx, tx, input, contract, candidateLimit)
 			}
 			if channel != nil {
 				textHits, strict = channel.Hits, channel.Strict
+				reads.LexicalLimit = channel.ReadLimit
 			}
 			stage.Finish(err, len(textHits))
 			if err != nil {
@@ -62,6 +67,8 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 		if len(input.QueryEmbedding) > 0 {
 			stageCtx, stage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageVector)
 			vectorHits, err = searchRecallVector(stageCtx, tx, input, contract, candidateLimit)
+			// This is the logical channel limit, not an ANN scan count.
+			reads.VectorLimit = candidateLimit
 			stage.Finish(err, len(vectorHits))
 			if err != nil {
 				return err
@@ -123,6 +130,7 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 		return nil, err
 	}
 	return &recallcontract.RecallCandidateBatch{
+		ReadLimits:              &reads,
 		OrganizationDegradation: organizationCode,
 		StrictTextCount:         strict, TextHits: textHits, VectorHits: vectorHits, OrganizationHits: organizationHits, SearchState: searchState,
 	}, nil

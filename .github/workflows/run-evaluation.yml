@@ -12,18 +12,14 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
-      recall_trial:
-        description: Optional split or hop for a fully validated own-PR live preview (all datasets, six workers and a dated seed)
-        type: string
-        default: ''
       seed_version:
         description: Public seed suffix (latest or UTCtimestamp-release)
         type: string
         default: latest
       answer_workers:
-        description: Concurrent answer workers per dataset (4–10)
+        description: Concurrent answer workers per dataset (6 by default for live PRs, 4 elsewhere)
         type: string
-        default: '4'
+        default: ''
       run_hotpotqa:
         description: HotpotQA
         type: boolean
@@ -66,7 +62,9 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       pr_number: ${{ steps.request.outputs.pr_number }}
       benchmark_base: ${{ steps.request.outputs.benchmark_base }}
-      hop_gate: ${{ steps.request.outputs.hop_gate }}
+      eligibility_gate: ${{ steps.request.outputs.eligibility_gate }}
+      evaluation_policy: ${{ steps.request.outputs.evaluation_policy }}
+      answer_workers: ${{ steps.request.outputs.answer_workers }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
       - uses: actions/checkout@v7
@@ -80,20 +78,29 @@ jobs:
         env:
           INPUT_IMAGE: ${{ inputs.image }}
           INPUT_MODE: ${{ inputs.mode }}
-          INPUT_RECALL_TRIAL: ${{ inputs.recall_trial }}
+          INPUT_ANSWER_WORKERS: ${{ inputs.answer_workers }}
+          SEED_VERSION: ${{ inputs.seed_version }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
             const { authorizeDispatch } = require("./.github/scripts/evaluation-dispatch.cjs");
             const request = await authorizeDispatch({
               github, context, triggeringActor: process.env.TRIGGERING_ACTOR,
-              image: process.env.INPUT_IMAGE, mode: process.env.INPUT_MODE, recallTrial: process.env.INPUT_RECALL_TRIAL,
+              image: process.env.INPUT_IMAGE, mode: process.env.INPUT_MODE,
             });
             if (request.pull) {
               core.setOutput("pr_number", String(request.pull.number));
               core.setOutput("benchmark_base", request.pull.base.sha);
             }
-            if (request.hopGate) core.setOutput("hop_gate", request.hopGate);
+            const policy = request.evaluationPolicy || "";
+            const workers = process.env.INPUT_ANSWER_WORKERS || (policy ? "6" : "4");
+            if (!/^(?:[4-9]|10)$/.test(workers) || (policy && workers !== "6"))
+              throw new Error("A live PR comparison requires six workers; shared runs allow 4–10");
+            if (policy && (!process.env.SEED_VERSION || process.env.SEED_VERSION === "latest"))
+              throw new Error("A live PR comparison requires an explicit dated seed, not latest");
+            if (request.eligibilityGate) core.setOutput("eligibility_gate", request.eligibilityGate);
+            core.setOutput("evaluation_policy", policy);
+            core.setOutput("answer_workers", workers);
             core.setOutput("source_revision", context.sha);
             core.setOutput("image", request.image);
       - uses: actions/setup-node@v7
@@ -108,7 +115,7 @@ jobs:
       - name: Resolve immutable production image
         id: image
         env:
-          INPUT_RECALL_TRIAL: ${{ inputs.recall_trial }}
+          EVALUATION_POLICY: ${{ steps.request.outputs.evaluation_policy }}
           PR_NUMBER: ${{ steps.request.outputs.pr_number }}
           REQUESTED_IMAGE: ${{ steps.request.outputs.image }}
         run: |
@@ -118,12 +125,12 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from "node:fs";
           import { resolveEvaluationImage } from "./.github/scripts/evaluation-policy.mjs";
-          const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_RECALL_TRIAL, PR_NUMBER, REQUESTED_IMAGE } = process.env;
+          const { GITHUB_REPOSITORY, GITHUB_SHA, EVALUATION_POLICY, PR_NUMBER, REQUESTED_IMAGE } = process.env;
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
           const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
           if (PR_NUMBER && resolved.revision !== GITHUB_SHA) throw new Error("Preview revision differs from dispatch");
           let image = resolved.image;
-          if (INPUT_RECALL_TRIAL === "split" || INPUT_RECALL_TRIAL === "hop") {
+          if (EVALUATION_POLICY === "rerank") {
             const [repo, digest] = resolved.image.split("@");
             if (repo !== `ghcr.io/${GITHUB_REPOSITORY.toLowerCase()}-preview` ||
                 !/^[1-9][0-9]*$/.test(PR_NUMBER || "") || REQUESTED_IMAGE !== `${repo}:test-${PR_NUMBER}@${digest}`) {
@@ -151,12 +158,12 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
-      recall_trial: ${{ inputs.recall_trial }}
-      hop_gate: ${{ needs.authorize.outputs.hop_gate }}
+      evaluation_policy: ${{ needs.authorize.outputs.evaluation_policy }}
+      eligibility_gate: ${{ needs.authorize.outputs.eligibility_gate }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
       benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}
-      answer_workers: ${{ inputs.answer_workers }}
+      answer_workers: ${{ needs.authorize.outputs.answer_workers }}
       dataset_selection: >-
         {"hotpotqa":${{ inputs.run_hotpotqa }},"musique":${{ inputs.run_musique }},
         "2wikimultihopqa":${{ inputs.run_2wikimultihopqa }},"nq_rear":${{ inputs.run_nq_rear }},
@@ -164,6 +171,7 @@ jobs:
       model: dense-mem-testing
       context_window_tokens: '500000'
     secrets:
+      eval-decision-api-key: ${{ needs.authorize.outputs.evaluation_policy == 'rerank' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY || '' }}
       eval-model: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_MODEL || '' }}
       eval-context-window: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || '' }}
       eval-verifier-url: ${{ inputs.mode == 'live' && (vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL) || '' }}

@@ -26,11 +26,13 @@ type callIdentity struct {
 }
 
 type stageInterval struct {
-	Stage    string `json:"stage"`
-	Outcome  string `json:"outcome"`
-	Offset   int64  `json:"offset_us"`
-	Duration int64  `json:"duration_us"`
-	Exchange string `json:"exchange_id,omitempty"`
+	Stage              string                           `json:"stage"`
+	Outcome            string                           `json:"outcome"`
+	Offset             int64                            `json:"offset_us"`
+	Duration           int64                            `json:"duration_us"`
+	Exchange           string                           `json:"exchange_id,omitempty"`
+	DecisionHTTP       *observability.DecisionHTTPProof `json:"decision_http,omitempty"`
+	DecisionTaskSHA256 string                           `json:"decision_task_sha256,omitempty"`
 }
 
 type timingRecord struct {
@@ -46,11 +48,16 @@ type timingRecord struct {
 const maxTimingCalls = 8000
 
 type callRecords struct {
-	identity    callIdentity
-	mcp         *timingRecord
-	sql         [][]int64
-	measured    *evalharness.CallTiming
-	unavailable bool
+	decision       *rerankReplay
+	identity       callIdentity
+	mcp            *timingRecord
+	rerankClock    *timingRecord // exact private envelope retained for collision detection despite other local loss
+	sql            [][]int64
+	measured       *evalharness.CallTiming
+	unavailable    bool
+	sawMCP, sawSQL bool // v4 directional ownership, even when an authenticated body is unusable
+	embeddingWires map[string]*rerankEmbeddingWire
+	provenQueries  map[string]bool
 }
 
 func (s *searchLogs) invalidTiming(id, question, reason string) error {
@@ -72,9 +79,19 @@ func timingCorrelation(id string) string {
 }
 
 func (s *searchLogs) unavailableTiming(ctx context.Context, c *evalharness.Capture, id, reason string) error {
+	if s.rerank {
+		p := s.calls[id]
+		if p == nil || !s.ownsRerankTiming(id, p.identity) {
+			return s.invalidTiming(id, "", reason)
+		}
+		// A local evidence gap does not invalidate the stopped server console.
+		// The final roster join still rejects each unclaimed group.
+		p.unavailable, p.measured, p.mcp, p.sql = true, nil, nil, nil
+		return nil
+	}
 	if s.split {
 		err := s.invalidTiming(id, "", reason)
-		if !s.hop {
+		if !s.hop && !s.rerank {
 			return err
 		}
 		// Bad evidence affects its own authenticated group, not other rows.
@@ -97,6 +114,9 @@ func (s *searchLogs) unavailableTiming(ctx context.Context, c *evalharness.Captu
 }
 
 func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, event string, line []byte) error {
+	if s.rerank {
+		return s.captureRerankTiming(ctx, c, event, line)
+	}
 	var r timingRecord
 	if json.Unmarshal(line, &r) != nil {
 		return s.unavailableTiming(ctx, c, timingCorrelation(r.Correlation), "malformed_timing")
@@ -110,7 +130,7 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 	}
 	id := timingCorrelation(r.Correlation)
 	maxIntervals, maxSQL := 64, observability.MaxSQLIntervals
-	if s.hop && s.replay != nil && s.replay.manifest.Strategy == "generation_hop" && r.Tool == "recall_memory" {
+	if (s.rerank || s.hop && s.replay != nil && s.replay.manifest.Strategy == "generation_hop") && r.Tool == "recall_memory" {
 		maxIntervals, maxSQL = observability.MaxRecallHopIntervals, observability.MaxRecallHopSQLIntervals
 	}
 	if r.Version != 1 || r.Clock != "server_monotonic" || id == "" || jsonstrict.RejectDuplicateFields(line) != nil ||
@@ -129,6 +149,9 @@ func (s *searchLogs) captureTiming(ctx context.Context, c *evalharness.Capture, 
 			return s.unavailableTiming(ctx, c, r.Correlation, "timing_call_limit")
 		}
 		pair = &callRecords{identity: r.callIdentity}
+		if s.rerank && s.replay != nil {
+			pair.decision = s.replay.rerank
+		}
 		s.calls[r.Correlation] = pair
 	}
 	if pair.unavailable {
@@ -157,7 +180,11 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 		if pair.unavailable {
 			continue
 		}
+		if s.rerank {
+			pair.embeddingWires = s.rerankEmbeddingWire
+		}
 		result, err := pair.partition(s.wires, s.split)
+		pair.embeddingWires = nil
 		if err != nil {
 			if err := s.unavailableTiming(ctx, c, id, err.Error()); err != nil {
 				return err
@@ -171,6 +198,12 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 			s.hopHTTP[id] = assessmentHTTPReceipts(pair.mcp.Intervals)
 		}
 		pair.measured = &result
+		if s.rerank && len(pair.provenQueries) > 0 {
+			if s.rerankQueryProof == nil {
+				s.rerankQueryProof = map[string]map[string]bool{}
+			}
+			s.rerankQueryProof[id] = pair.provenQueries
+		}
 		pair.sql = nil
 		pair.mcp = nil
 		// This stage has only the server clock. Client elapsed is attached by scoreTiming.
@@ -180,7 +213,7 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 		}{CallTiming: result}
 		if emitErr == nil {
 			emitErr = c.EmitContext(ctx, "eval_call_timing", map[string]any{"correlation_id": id, "clock": "server_monotonic", "version": 1, "timing": server})
-			if emitErr != nil && !s.hop {
+			if emitErr != nil && !s.hop && !s.rerank {
 				return emitErr
 			}
 		}
@@ -194,7 +227,10 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 			}
 		}
 	}
-	if s.hop {
+	if s.rerank {
+		s.rerankEmbeddingWire = nil
+	}
+	if s.hop || s.rerank {
 		s.preserved = make(map[string]*callRecords, len(s.calls))
 		for id, p := range s.calls {
 			if !p.unavailable && p.measured != nil {
@@ -210,6 +246,16 @@ func (s *searchLogs) scoreTiming(o evalharness.Observation) (evalharness.TrialTi
 }
 
 func (s *searchLogs) joinScoreTiming(o evalharness.Observation, records map[string]*callRecords, consume bool) (evalharness.TrialTiming, error) {
+	if s.rerank {
+		t, gap, err := s.joinRerankTiming(o, records, consume)
+		if err != nil {
+			return evalharness.TrialTiming{}, err
+		}
+		if gap {
+			return evalharness.TrialTiming{}, errors.New("no_independently_verified_call_timing")
+		}
+		return t, nil
+	}
 	var t evalharness.TrialTiming
 	if len(o.Hosts) != 1 || len(o.Hosts[0].Calls) == 0 || o.Hosts[0].Calls[0].CorrelationID != o.Initial.CorrelationID {
 		return t, s.invalidTiming("", o.QuestionID, "initial_correlation_unavailable")
@@ -351,8 +397,19 @@ func (p *callRecords) partition(wires map[string]string, strict bool) (evalharne
 		var kind intervalKind
 		switch span.Stage {
 		case "embedding_http", "assessment_http":
+			if p.decision != nil && span.Stage == "assessment_http" {
+				if !p.decision.matchHTTP(r.Correlation, "assessment", span) {
+					return t, errDecisionProof
+				}
+				kind = assessment
+				t.ProviderAttempts++
+				break
+			}
 			if strict && (span.Exchange == "" || wires[span.Exchange] != r.Correlation) {
 				return t, errors.New("missing_provider_exchange")
+			}
+			if p.decision != nil && span.Stage == "embedding_http" && !p.matchRerankEmbedding(span, r.Intervals) {
+				return t, errors.New("unverified_rerank_embedding")
 			}
 			delete(wires, span.Exchange)
 			kind = embedding
@@ -361,8 +418,16 @@ func (p *callRecords) partition(wires map[string]string, strict bool) (evalharne
 			}
 			t.ProviderAttempts++
 		case "rerank_http":
+			if p.decision != nil && !p.decision.matchHTTP(r.Correlation, "rerank", span) {
+				return t, errDecisionProof
+			}
 			kind = reranking
 			t.ProviderAttempts++
+		case "decision_task":
+			if p.decision != nil && !p.decision.matchTaskClock(r.Correlation, span) {
+				return t, errDecisionProof
+			}
+			continue
 		case "provider_wait", "provider_admission":
 			kind = providerWait
 		case "provider_attempt":
@@ -387,7 +452,19 @@ func (p *callRecords) partition(wires map[string]string, strict bool) (evalharne
 	if strict && t.Successful && (!seen["invoke"] || !seen["encode"] || !seen["validation"] || !seen["decode"] || t.Tool == "recall_memory" && !seen["evidence_recall.fusion"] || t.Tool == "trace_memory" && !seen["trace_read"]) {
 		return t, errors.New("missing_application_interval")
 	}
-	if strict && (attempts != t.ProviderAttempts || attempts > 0 && !seen["provider_wait"]) {
+	extra := 0
+	if p.decision != nil {
+		if c := p.decision.cells[r.Correlation]; c != nil {
+			for _, rows := range c.tasks {
+				for _, x := range rows {
+					if !x.receipt.Dispatched {
+						extra++
+					}
+				}
+			}
+		}
+	}
+	if strict && (attempts < t.ProviderAttempts || attempts > t.ProviderAttempts+extra || attempts > 0 && !seen["provider_wait"]) {
 		return t, errors.New("missing_provider_interval")
 	}
 	partitionElapsed(&t, edges)

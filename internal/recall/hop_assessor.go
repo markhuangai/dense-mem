@@ -1,6 +1,7 @@
 package recall
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/generation"
 )
@@ -25,6 +27,11 @@ const hopAssessmentInstruction = "Choose exactly one allowed option. The questio
 const HopGenerationCorrection = "Return the complete object, copying the round and exactly one option ID from the unchanged packet."
 
 type HopConfig struct {
+	EvaluationDecisionRerank bool
+	EvaluationRerankScope    rerankwire.CallScope
+	// Hosted rerank only: the startup-bound, fresh job policy, not a
+	// request-selected setting or the ordinary settings cache.
+	ReadEvaluationRerankPolicy func(context.Context) (domain.DecisionRuntimeConfig, error)
 	// ReadEnabled is the authoritatively persisted operator switch. EvaluationExpected
 	// is an assertion from a verified job binding, never an alternate settings source.
 	ReadEnabled                     func(context.Context) (bool, error)
@@ -98,13 +105,21 @@ func (s *recallService) assessHop(ctx context.Context, p hopPacket) (chosen stri
 		observability.LogDiagnosticBody(ctx, logger, s.diagnosticProtector, "recall_hop_assessment", input, modelprovider.MaxProviderDiagnosticBodyBytes, append(attrs, slog.String("diagnostic_capture_id", exchange))...)
 	}
 	if useDecision {
-		choices := make([]modelprovider.DecisionOption, len(ids))
-		for i, id := range ids {
-			choices[i] = modelprovider.DecisionOption{Value: id, Description: "Select this exact option from the supplied packet."}
+		if measure := measuredRerank(ctx); measure != nil {
+			task := rerankwire.Task{LookupScope: measure.lookup(ctx), Version: rerankwire.ReceiptVersion, TaskID: scope.AssessmentID, Phase: rerankwire.PhaseAssessment, SettingsRevision: snapshot.settings.Revision}
+			parent := modelprovider.AdmissionCallbackFromContext(ctx)
+			if parent == nil {
+				return "", errRerankProof
+			}
+			ctx = modelprovider.WithAdmissionCallback(ctx, func(attempt context.Context) error {
+				if e := measure.readSettings(attempt); e != nil {
+					return e
+				}
+				return parent(attempt)
+			})
+			ctx = rerankwire.WithTask(ctx, task)
 		}
-		request := modelprovider.DecisionRequest{Workload: hopAssessment, OperationID: scope.OperationID, SettingsVersion: snapshot.settings.Revision, Groups: []modelprovider.DecisionGroup{
-			{ID: "packet", Input: p, Questions: []modelprovider.DecisionQuestion{{Name: "action", Type: modelprovider.DecisionChoice, Instructions: hopAssessmentInstruction, Choices: choices}}},
-		}}
+		request := modelprovider.DecisionRequest{Workload: hopAssessment, OperationID: scope.OperationID, SettingsVersion: snapshot.settings.Revision, Groups: []modelprovider.DecisionGroup{hopDecisionGroup(p)}}
 		request.ApplyRuntimeConfig(snapshot.settings)
 		result, err := s.decisions.Decide(ctx, request)
 		if err == nil {
@@ -212,4 +227,27 @@ func HopProviderFailureReason(class string) string {
 		return "invalid_choice"
 	}
 	return "assessment_unavailable"
+}
+
+func hopDecisionGroup(p hopPacket) modelprovider.DecisionGroup {
+	choices := make([]modelprovider.DecisionOption, len(p.Options))
+	for i, o := range p.Options {
+		choices[i] = modelprovider.DecisionOption{Value: o.ID, Description: "Select this exact option from the supplied packet."}
+	}
+	return modelprovider.DecisionGroup{ID: "packet", Input: p, Questions: []modelprovider.DecisionQuestion{{Name: "action", Type: modelprovider.DecisionChoice, Instructions: hopAssessmentInstruction, Choices: choices}}}
+}
+
+// HopDecisionRequestGroup reconstructs the exact admitted question for closed
+// replay. Captured server packets are canonical json.Marshal output; rejecting
+// byte differences also rejects duplicate/unknown fields and trailing data.
+func HopDecisionRequestGroup(raw []byte) (modelprovider.DecisionGroup, error) {
+	var p hopPacket
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return modelprovider.DecisionGroup{}, err
+	}
+	canonical, err := json.Marshal(p)
+	if err != nil || !bytes.Equal(canonical, raw) || p.Round < 1 || p.Round > maxHopRounds || len(p.Options) < 2 || len(p.Options) > maxHopClues+2 {
+		return modelprovider.DecisionGroup{}, errRerankProof
+	}
+	return hopDecisionGroup(p), nil
 }

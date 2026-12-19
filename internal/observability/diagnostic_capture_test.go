@@ -104,6 +104,91 @@ func TestProtectedDiagnosticChunksKeepBoundsAndUTF8(t *testing.T) {
 	}
 }
 
+type proofFixtureRejectsSerialization struct{ *CredentialProtector }
+
+func (proofFixtureRejectsSerialization) CheckDiagnosticChunkSerialization([]DiagnosticBodyChunk, int, ...string) CredentialProtectionUnavailableReason {
+	return CredentialProtectionFormattingFailed
+}
+
+func TestDiagnosticBodyProofDescribesFinalProtectedCapture(t *testing.T) {
+	const canary = "synthetic-proof-redaction-canary"
+	const event = "proof_fixture"
+	protector := NewCredentialProtector()
+	for _, tc := range []struct {
+		name      string
+		wire      string
+		protector DiagnosticProtector
+		limit     int
+		level     slog.Level
+		exact     bool
+		captured  bool
+		reason    string
+	}{
+		{"empty", "", nil, 0, slog.LevelDebug, true, true, ""},
+		{"escaped wire text stays exact", `{"message":"preserve \u754c"}`, protector, 1 << 20, slog.LevelDebug, true, true, ""},
+		{"protected replacement", "fixture content: " + canary, NewCredentialProtector(canary), 1 << 20, slog.LevelDebug, false, true, "protected_replacement"},
+		{"body length limit", "sample", protector, 5, slog.LevelDebug, false, false, CredentialProtectionBodyBudgetExceeded.Code()},
+		{"chunk serialization denied", "sample", proofFixtureRejectsSerialization{protector}, 1 << 20, slog.LevelDebug, false, false, CredentialProtectionFormattingFailed.Code()},
+		{"debug disabled", "sample", protector, 1 << 20, slog.LevelInfo, false, false, "debug_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var console bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&console, &slog.HandlerOptions{Level: tc.level}))
+			proof := LogDiagnosticBodyProof(t.Context(), logger, tc.protector, event, []byte(tc.wire), tc.limit)
+			require.Equal(t, tc.exact, proof.Exact)
+			require.Equal(t, tc.reason, proof.Reason)
+			if tc.level != slog.LevelDebug {
+				require.Empty(t, proof.SHA256)
+				require.Empty(t, console.String())
+				return
+			}
+			var logged struct {
+				Message string              `json:"msg"`
+				Chunk   DiagnosticBodyChunk `json:"payload_chunk"`
+			}
+			require.NoError(t, json.NewDecoder(&console).Decode(&logged))
+			require.Equal(t, event, logged.Message)
+			require.Equal(t, proof.SHA256, logged.Chunk.SHA256)
+			if tc.captured {
+				require.Len(t, proof.SHA256, 64)
+				require.Equal(t, "captured", logged.Chunk.State)
+				if tc.exact {
+					require.Equal(t, tc.wire, logged.Chunk.Body)
+				} else {
+					require.NotContains(t, logged.Chunk.Body, canary)
+					require.Contains(t, logged.Chunk.Body, CredentialProtectionRedacted)
+				}
+			} else {
+				require.Empty(t, proof.SHA256)
+				require.Equal(t, "unavailable", logged.Chunk.State)
+				require.Empty(t, logged.Chunk.Body)
+				require.Equal(t, tc.reason, logged.Chunk.ReasonCode)
+			}
+		})
+	}
+}
+
+func TestExactDiagnosticBodyMatchUsesOrderedChunksAndExactBounds(t *testing.T) {
+	body := []byte(strings.Repeat("p", 2047) + "界tail")
+	chunks := ChunkProtectedDiagnosticBody(body, 4096)
+	require.Len(t, chunks, 2)
+	require.Len(t, chunks[0].Body, 2047, "a UTF-8 rune spans the nominal boundary")
+	require.True(t, exactDiagnosticBodyMatch(body, chunks))
+	require.False(t, exactDiagnosticBodyMatch(body, nil))
+	require.False(t, exactDiagnosticBodyMatch(body, []DiagnosticBodyChunk{chunks[1], chunks[0]}))
+
+	changed := chunks[1]
+	changed.Body = "界tale"
+	require.Len(t, changed.Body, len(chunks[1].Body))
+	require.False(t, exactDiagnosticBodyMatch(body, []DiagnosticBodyChunk{chunks[0], changed}))
+
+	for _, original := range [][]byte{body[:len(body)-1], append(bytes.Clone(body), 'x')} {
+		left, right := chunks[0], chunks[1]
+		left.OriginalBytes, right.OriginalBytes = len(original), len(original)
+		require.False(t, exactDiagnosticBodyMatch(original, []DiagnosticBodyChunk{left, right}))
+	}
+}
+
 func TestCredentialProtectorProtectDiagnosticBytesPreservesBoundedCaptureStates(t *testing.T) {
 	protector := NewCredentialProtector("configured-secret")
 

@@ -71,6 +71,7 @@ type replayRow struct {
 	Elapsed       float64
 }
 type retrievalReplay struct {
+	rerank               *rerankReplay
 	initialCalls         map[string]bool
 	trialLogs            *searchLogs
 	manifest             evalharness.Manifest
@@ -93,7 +94,10 @@ func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question
 	if m.RecallTrial != "" {
 		r.initialCalls = map[string]bool{}
 	}
-	if m.RecallTrial == "hop" {
+	if m.RecallTrial == "rerank" {
+		r.rerank = newRerankReplay()
+	}
+	if m.RecallTrial == "rerank" || m.RecallTrial == "hop" {
 		r.hopOperations = map[string]string{}
 	}
 	if len(questions) > 1000 {
@@ -112,7 +116,7 @@ func newRetrievalReplay(m evalharness.Manifest, questions []evalharness.Question
 
 func (r *retrievalReplay) Initial(data json.RawMessage) error {
 	var in replayInitial
-	hop := r.manifest.RecallTrial == "hop"
+	hop := r.manifest.RecallTrial == "hop" || r.rerank != nil
 	if len(data) > maxReplayPacket || json.Unmarshal(data, &in) != nil || !r.expected[in.Question] || in.Condition != "off" || in.Call.Tool != "recall_memory" ||
 		(!hop || in.Call.Error == "") && (in.Call.Error != "" || in.Call.Result.ID == "" || in.Call.Result.Results == nil || len(in.Call.Result.Results) > 10) {
 		return errors.New("invalid_initial_recall")
@@ -170,6 +174,9 @@ type replayLogIdentity struct {
 }
 
 func (r *retrievalReplay) observe(event string, line, body []byte) error {
+	if r.rerank != nil {
+		return r.observeRerank(event, line, body)
+	}
 	var h replayLogIdentity
 	if json.Unmarshal(line, &h) != nil || h.Correlation == "" || h.Team == "" || h.Owner == "" || h.Credential == "" {
 		return errors.New("missing_request_scope")
@@ -384,11 +391,17 @@ func replayHash(value any) (string, error) {
 func (r *retrievalReplay) Finish(ctx context.Context, scope evalharness.Scope, canonical map[string]evalharness.CanonicalEvidence, report evalharness.Report, emit func(string, any) error) error {
 	m := r.manifest
 	defer func() {
+		// A global custody conflict remains fatal to fallback timing after
+		// the private replay (and its conflict bit) has been destroyed.
+		if r.rerank != nil && r.rerank.custodyFailed && r.trialLogs != nil {
+			r.trialLogs.preserved = nil
+		}
 		r.seed = nil
 		r.requests = nil
 		r.initial = nil
 		r.vectors = nil
 		r.questions = nil
+		r.rerank = nil
 		r.facts = nil
 	}()
 	if r.seed == nil || scope != r.seed.Scope || !maps.Equal(canonical, r.seed.Canonical) {

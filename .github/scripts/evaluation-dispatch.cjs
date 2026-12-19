@@ -115,7 +115,9 @@ async function verifiedHopGate({ github, context, statuses, pull, published, job
   const match = attempts.filter(job => job.name === aggregate);
   if (match.length !== 1 || match[0].conclusion !== "success" || match[0].status !== "completed")
     throw new Error("Hop Repository CI aggregate is missing or unsuccessful");
-  return gates.map(g=>g.id).join(":");
+  const ids = gates.map(g => g.id);
+  if (new Set(ids).size !== 3) throw new Error("Trusted status identities are ambiguous");
+  return ids.join(":");
 }
 
 async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber, recallTrial = "" }) {
@@ -123,9 +125,10 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
     throw new Error("Select a branch for manual dispatch");
   }
   const standalone = prNumber === undefined;
-  if (recallTrial && (!["split", "hop"].includes(recallTrial) || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
-    throw new Error("Only a manual live evaluation on your own PR branch accepts an independent Recall trial");
+  if (recallTrial !== "" || Object.hasOwn(context.payload?.inputs || {}, "recall_trial")) {
+    throw new Error("The public recall_trial selector is retired. Submit a new request without it.");
   }
+  const rerank = standalone && mode === "live" && context.ref !== "refs/heads/main";
   if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
     throw new Error("invalid evaluation mode");
   }
@@ -171,7 +174,7 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       published.display_title !== `PR test image: PR #${prNumber}`) {
     throw new Error("the trusted preview workflow receipt is invalid");
   }
-  const jobs = recallTrial
+  const jobs = rerank
     ? await validatedSplitJobs({ github, repository: context.repo, statuses, receipt: receipt.status, published })
     : await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
@@ -183,8 +186,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       (standalone && image.includes("@") && image !== preview.image)) {
     throw new Error("The preview differs from the requested digest or trusted base");
   }
-  const hopGate = recallTrial === "hop" ? await verifiedHopGate({ github, context, statuses, pull, published, jobs }) : "";
-  return { pull, image: preview.image, ...(hopGate ? { hopGate } : {}) };
+  const eligibilityGate = rerank ? await verifiedHopGate({ github, context, statuses, pull, published, jobs }) : "";
+  return { pull, image: preview.image, ...(rerank ? { evaluationPolicy: "rerank", eligibilityGate } : {}) };
 }
 
 module.exports = { authorizeDispatch, imageReference, requireDispatchAdmins };

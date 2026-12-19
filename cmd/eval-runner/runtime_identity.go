@@ -18,6 +18,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 )
 
 type runtimeEndpoint struct {
@@ -128,7 +129,7 @@ func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, s
 	if err := validateRuntime(m, setting, server, postgres); err != nil {
 		return nil, err
 	}
-	if m.Operation != "run" || m.RecallTrial != "hop" {
+	if m.Operation != "run" || (m.RecallTrial != "hop" && m.RecallTrial != rerankwire.Trial) {
 		return nil, nil
 	}
 	volume, err := inspectVolume("densemem-eval-" + m.RunID + "-postgres")
@@ -149,6 +150,9 @@ func validateRuntime(manifest evalharness.Manifest, setting func(string) string,
 	}
 	if server.Config.Image != manifest.Image || postgres.Config.Image != manifest.PostgresRuntimeImage() {
 		return errors.New("runtime images differ from the workflow manifest")
+	}
+	if manifest.RecallTrial != rerankwire.Trial && manifest.RerankBinding != (rerankwire.JobBinding{}) {
+		return errors.New("unexpected rerank runtime binding")
 	}
 	if manifest.RecallTrial != "" {
 		if err := validateSplitRuntime(manifest, setting, server); err != nil {
@@ -191,14 +195,54 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 	if m.Mode == "fixtures" {
 		want["AI_VERIFIER_API_URL"], want["AI_API_URL"] = "http://fixture-provider:8787/v1", "http://fixture-provider:8787/v1"
 	}
-	if m.RecallTrial == "hop" {
+	protected := m.RecallTrial == "hop" || m.RecallTrial == rerankwire.Trial
+	if m.RecallTrial != rerankwire.Trial && m.RerankBinding != (rerankwire.JobBinding{}) {
+		return errors.New("unexpected rerank runtime binding")
+	}
+	if protected {
 		strategy, ok := recallcontract.TrialStrategy(m.RecallTrial, m.ReaderPolicy)
 		if !ok || m.Strategy != strategy {
 			return errors.New("invalid live hop strategy")
 		}
-		want["AI_DECISION_PROVIDER"] = "disabled"
 		want["AI_REMEMBER_MODEL"] = m.Model
-		if strategy == "generation_hop" {
+		if m.RecallTrial == rerankwire.Trial {
+			if m.Mode != "live" || !m.RerankBinding.ValidFor(m.WorkflowRunID, m.SourceRevision) {
+				return errors.New("invalid rerank native job")
+			}
+			want["AI_DECISION_PROVIDER"] = rerankwire.DecisionProvider
+			want["AI_DECISION_API_URL"] = rerankwire.DecisionEndpoint
+			want["AI_DECISION_MODEL"] = rerankwire.DecisionModel
+			want["AI_DECISION_MAX_INPUT_TOKENS"] = strconv.Itoa(rerankwire.DecisionInputTokens)
+			want["AI_DECISION_MAX_QUESTION_INPUT_TOKENS"] = strconv.Itoa(rerankwire.DecisionQuestionTokens)
+			want["AI_DECISION_TIMEOUT_SECONDS"] = strconv.Itoa(rerankwire.DecisionTimeoutSeconds)
+			want["AI_DECISION_MAX_CONCURRENCY"] = strconv.Itoa(rerankwire.DecisionConcurrency)
+			var credentials int
+			for _, pair := range server.Config.Env {
+				key, value, _ := strings.Cut(pair, "=")
+				switch key {
+				case "AI_DECISION_API_KEY":
+					sum := sha256.Sum256([]byte(value))
+					if value == "" || hex.EncodeToString(sum[:]) != setting("EVAL_DECISION_KEY_SHA256") {
+						return errors.New("bound Decision credential differs from the scoring step")
+					}
+					credentials++
+				case "AI_DECISION_API_KEY_FILE", "AI_DECISION_LONG_CONTEXT_ENABLED", "AI_DECISION_AUTH_MODE":
+					return errors.New("unexpected Decision configuration override")
+				}
+				switch strings.ToUpper(key) {
+				case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+					if value != "" {
+						return errors.New("unexpected proxy on the bound Decision runtime")
+					}
+				}
+			}
+			if credentials != 1 {
+				return errors.New("missing or duplicate dedicated Decision credential")
+			}
+		} else {
+			want["AI_DECISION_PROVIDER"] = "disabled"
+		}
+		if strategy == "generation_hop" || m.RecallTrial == rerankwire.Trial {
 			want["AI_VERIFIER_MAX_INPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationInputTokens)
 			want["AI_VERIFIER_MAX_OUTPUT_TOKENS"] = strconv.Itoa(config.HopEvaluationOutputTokens)
 			want["AI_VERIFIER_TOKENIZER"] = config.HopEvaluationTokenizer
@@ -225,7 +269,8 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 	}
 	profile := filepath.Join(filepath.Dir(m.OutputDir), "profile.json")
 	expected := recallcontract.SplitBinding{RunID: m.RunID, Trial: m.RecallTrial, Strategy: m.Strategy, ReaderPolicy: m.ReaderPolicy, ManifestHash: m.ManifestHash}
-	if m.RecallTrial == "hop" {
+	if protected {
+		expected.RerankBinding = m.RerankBinding
 		expected.HopPreviewBinding = recallcontract.HopPreviewBinding{Dataset: m.Dataset, PR: m.PR, Source: m.SourceRevision,
 			Base: m.BaseRevision, Image: m.Image, Registry: m.RegistryHash, SeedVersion: m.SeedVersion, SeedImage: m.SeedImage,
 			Mapping: m.HopMappingHash, Canonical: m.HopCanonicalHash}
@@ -243,7 +288,7 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 		if err != nil || jsonstrict.Decode(bytes.NewReader(data), &binding, 4096) != nil || binding != expected {
 			return errors.New("split server binding differs from the job manifest")
 		}
-		if m.RecallTrial == "hop" {
+		if protected {
 			sum := sha256.Sum256(data)
 			key := "DENSE_MEM_EVAL_BINDING_SHA256="
 			matches := 0

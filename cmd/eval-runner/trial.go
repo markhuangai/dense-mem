@@ -15,6 +15,9 @@ import (
 // finishTrial joins the stopped server's authenticated packets directly. It
 // replays only the single reader’s own initial ranking after shutdown.
 func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit func(string, any) error) error {
+	if r.manifest.RecallTrial == "rerank" {
+		return r.finishRerank(ctx, report, emit)
+	}
 	n := len(r.expected)
 	id := report.Identity
 	hop := r.manifest.RecallTrial == "hop"
@@ -137,7 +140,8 @@ func (r *retrievalReplay) finishTrial(ctx context.Context, report h.Report, emit
 
 // PreserveTimings never runs a model, replays a rank, or licenses completion.
 func (r *retrievalReplay) PreserveTimings(ctx context.Context, report h.Report) {
-	if r.manifest.RecallTrial != "hop" || r.trialLogs == nil || len(r.trialLogs.preserved) == 0 {
+	if r.manifest.RecallTrial != "hop" && r.manifest.RecallTrial != "rerank" ||
+		r.rerank != nil && r.rerank.custodyFailed || r.trialLogs == nil || len(r.trialLogs.preserved) == 0 {
 		return
 	}
 	claims := map[string]int{}

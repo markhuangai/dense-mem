@@ -54,7 +54,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 	started := time.Now()
 	result = HostResult{Policy: policy, Citations: []Citation{}, Calls: []MemoryCall{}, Attempts: []ProviderAttempt{}}
 	defer func() { result.ElapsedMS = float64(time.Since(started)) / float64(time.Millisecond) }()
-	if policy != "single" && policy != "multi_turn" || manifest.RecallTrial != "" && (manifest.RecallTrial != "split" && manifest.RecallTrial != "hop" || manifest.ReaderPolicy != policy) {
+	if policy != "single" && policy != "multi_turn" || manifest.RecallTrial != "" && (manifest.RecallTrial != "split" && manifest.RecallTrial != "hop" && manifest.RecallTrial != "rerank" || manifest.ReaderPolicy != policy) {
 		result.Error = "unknown answer policy"
 		return result
 	}

@@ -32,6 +32,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if client == nil || client.Capture == nil || native == nil {
 		return report, errors.New("runner dependencies are required")
 	}
+	client.Capture.failureTrial = manifest.RecallTrial
 	if manifest.RecallTrial != "" || manifest.ReaderPolicy != "" {
 		if err := manifest.validateTrial(); err != nil {
 			return report, err
@@ -139,7 +140,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 				report.CaptureComplete = false
 				report.Failure = "independent measurement checkpoint incomplete"
 			}
-		} else if manifest.RecallTrial == "hop" && checkpoint != nil {
+		} else if (manifest.RecallTrial == "hop" || manifest.RecallTrial == "rerank") && checkpoint != nil {
 			if replay, ok := client.Capture.Replay.(interface{ PreserveTimings(context.Context, Report) }); ok {
 				replay.PreserveTimings(preserve, report)
 				if err := checkpoint.savePartialTiming(report.Scores, questions); err != nil {
@@ -346,7 +347,10 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					score, edge, err = scorer(host)
 					if err == nil && manifest.RecallTrial != "" {
 						score.TrialObservation = timingObservation(question.ID, host)
-						if manifest.RecallTrial == "hop" {
+						if manifest.RecallTrial == "rerank" {
+							score.TrialObservation = rerankObservation(question.ID, host)
+						}
+						if manifest.RecallTrial == "rerank" || manifest.RecallTrial == "hop" {
 							score.TrialOutcome = makeTrialOutcome(score, initial, host)
 						}
 					}

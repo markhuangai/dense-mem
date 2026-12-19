@@ -15,8 +15,10 @@ const scoreCheckpointFailure = "capture-failure.json"
 const trialCheckpointFile = "trial-measurements.json"
 
 type scoreCheckpoint struct {
-	directory string
-	hash      string
+	directory      string
+	hash           string
+	rerankStrategy string
+	failureTrial   string
 }
 
 type checkpointScore struct {
@@ -48,7 +50,11 @@ func newScoreCheckpoint(outputDirectory string, report Report) (*scoreCheckpoint
 	if err != nil {
 		return nil, err
 	}
-	return &scoreCheckpoint{directory: directory, hash: hash}, nil
+	c := &scoreCheckpoint{directory: directory, hash: hash, failureTrial: report.Identity.RecallTrial}
+	if report.Identity.RecallTrial == "rerank" {
+		c.rerankStrategy = report.Identity.Strategy
+	}
+	return c, nil
 }
 
 func (c *scoreCheckpoint) save(ordinal int, score CaseScore) error {
@@ -61,7 +67,7 @@ func (c *scoreCheckpoint) save(ordinal int, score CaseScore) error {
 }
 
 func (c *scoreCheckpoint) saveFailure(failure CaptureFailure) error {
-	return writeScoreFile(filepath.Join(c.directory, scoreCheckpointFailure), checkpointFailure{Seed: c.hash, Failure: failure})
+	return writeScoreFile(filepath.Join(c.directory, scoreCheckpointFailure), checkpointFailure{Seed: c.hash, Failure: *publicCaptureFailure(c.failureTrial, &failure)})
 }
 
 func scoreFilename(ordinal int, policy string) string {
@@ -105,13 +111,20 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 			for _, score := range report.Scores {
 				q, ok := byID[score.QuestionID]
 				if !ok || validateTrialScore(score, &q) != nil ||
-					manifest.RecallTrial == "hop" && validateHopScore(score, report.Identity.Strategy) != nil {
+					manifest.RecallTrial == "rerank" && validateRerankScoreForQuestion(score, report.Identity.Strategy, &q) != nil || manifest.RecallTrial != "rerank" && (score.Rerank != nil || score.RerankPartial != nil || score.RerankUnavailable != "" || score.Timing != nil && score.Timing.Version != 1) || manifest.RecallTrial == "hop" && validateHopScore(score, report.Identity.Strategy) != nil {
 					return Report{}, false, errors.New("terminal split measurements differ from locked questions")
 				}
 			}
-			complete, completed := report.Complete, report.CompletedAnswers
+			complete, completed, earlierFailure := report.Complete, report.CompletedAnswers, report.CaptureFailure
 			if err := FinalizeReport(&report); err != nil || complete != report.Complete || completed != report.CompletedAnswers {
 				return Report{}, false, errors.New("invalid terminal split report")
+			}
+			// A protected receipt from an older execution cannot leave an
+			// unsanitized scores file behind for later publication.
+			if report.CaptureFailure != earlierFailure {
+				if err := writeScoreFile(final, report); err != nil {
+					return Report{}, false, err
+				}
 			}
 		}
 		return report, false, nil
@@ -163,7 +176,14 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 			if receipt.Seed != hash || receipt.Failure.Reason == "" || receipt.Failure.Kind == "" {
 				return Report{}, false, errors.New("evaluation capture failure checkpoint has a different identity")
 			}
-			report.CaptureFailure = &receipt.Failure
+			safe := publicCaptureFailure(manifest.RecallTrial, &receipt.Failure)
+			if safe != &receipt.Failure {
+				receipt.Failure = *safe
+				if err := writeScoreFile(filepath.Join(dir, name), receipt); err != nil {
+					return Report{}, false, err
+				}
+			}
+			report.CaptureFailure = safe
 			continue
 		}
 		var record checkpointScore
@@ -174,10 +194,10 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 		body, err := json.Marshal(score)
 		if err != nil || record.Hash != bytesHash(body) || record.Seed != hash ||
 			record.Ordinal < 0 || record.Ordinal >= len(questions) || score.QuestionID != questions[record.Ordinal].ID ||
-			name != scoreFilename(record.Ordinal, score.Policy) || score.Membership != nil || score.Timing != nil || score.WeightReplay != nil || score.Hop != nil ||
+			name != scoreFilename(record.Ordinal, score.Policy) || score.Membership != nil || score.Timing != nil || score.WeightReplay != nil || score.Hop != nil || score.Rerank != nil || score.RerankPartial != nil || score.RerankUnavailable != "" ||
 			manifest.RecallTrial != "" && score.Policy != manifest.ReaderPolicy ||
-			manifest.RecallTrial != "hop" && score.TrialOutcome != nil ||
-			manifest.RecallTrial == "hop" && validateHopScore(score, report.Identity.Strategy) != nil {
+			manifest.RecallTrial != "hop" && manifest.RecallTrial != "rerank" && score.TrialOutcome != nil ||
+			manifest.RecallTrial == "rerank" && validateRerankScore(score, report.Identity.Strategy) != nil || manifest.RecallTrial != "rerank" && (score.Rerank != nil || score.RerankPartial != nil || score.RerankUnavailable != "" || score.Timing != nil && score.Timing.Version != 1) || manifest.RecallTrial == "hop" && validateHopScore(score, report.Identity.Strategy) != nil {
 			return Report{}, false, errors.New("evaluation score checkpoint is corrupt or belongs to a different run")
 		}
 		report.Scores = append(report.Scores, score)
@@ -223,11 +243,14 @@ func writeScoreFile(filename string, value any) error {
 // The stopped-server sidecar never mutates a score that was already committed.
 // Every measurement is anchored to the same verified seed header and score.
 type trialMeasurement struct {
-	Hop          *HopMeasurement   `json:"hop,omitempty"`
-	WeightReplay *WeightReplay     `json:"weight_replay,omitempty"`
-	ScoreHash    string            `json:"score_sha256"`
-	Membership   *SourceMembership `json:"membership"`
-	Timing       *TrialTiming      `json:"timing"`
+	Rerank            *RerankMeasurement        `json:"rerank,omitempty"`
+	RerankPartial     *RerankPartialMeasurement `json:"rerank_partial,omitempty"`
+	RerankUnavailable string                    `json:"rerank_unavailable,omitempty"`
+	Hop               *HopMeasurement           `json:"hop,omitempty"`
+	WeightReplay      *WeightReplay             `json:"weight_replay,omitempty"`
+	ScoreHash         string                    `json:"score_sha256"`
+	Membership        *SourceMembership         `json:"membership"`
+	Timing            *TrialTiming              `json:"timing"`
 }
 
 type trialCheckpoint struct {
@@ -251,11 +274,13 @@ func (c *scoreCheckpoint) saveTrial(scores []CaseScore, questions []Question) er
 		return errors.New("incomplete split score roster")
 	}
 	for _, score := range scores {
-		if score.Membership == nil || score.Timing == nil || t.Rows[score.QuestionID].ScoreHash != "" {
+		if score.Membership == nil || score.Timing == nil || score.RerankPartial != nil || score.RerankUnavailable != "" || t.Rows[score.QuestionID].ScoreHash != "" {
 			return errors.New("missing or duplicate split measurements")
 		}
-		m := trialMeasurement{Hop: score.Hop, WeightReplay: score.WeightReplay, Membership: score.Membership, Timing: score.Timing}
+		m := trialMeasurement{Rerank: score.Rerank, RerankPartial: score.RerankPartial, RerankUnavailable: score.RerankUnavailable, Hop: score.Hop, WeightReplay: score.WeightReplay, Membership: score.Membership, Timing: score.Timing}
 		score.Hop, score.Membership, score.Timing, score.WeightReplay = nil, nil, nil, nil
+		score.Rerank, score.RerankPartial = nil, nil
+		score.RerankUnavailable = ""
 		body, err := json.Marshal(score)
 		if err != nil {
 			return err
@@ -283,8 +308,8 @@ func (c *scoreCheckpoint) saveTrial(scores []CaseScore, questions []Question) er
 	return writeScoreFile(filepath.Join(c.directory, trialCheckpointFile), t)
 }
 
-// savePartialTiming seals independently measured durations without adding any
-// ranking proof or rewriting the original committed scores.
+// savePartialTiming seals independently verified timings and rerank proof
+// prefixes without rewriting or upgrading the original committed scores.
 func (c *scoreCheckpoint) savePartialTiming(scores []CaseScore, questions []Question) error {
 	t := trialCheckpoint{Rows: map[string]trialMeasurement{}, Partial: true}
 	ordinals := make(map[string]int, len(questions))
@@ -292,15 +317,23 @@ func (c *scoreCheckpoint) savePartialTiming(scores []CaseScore, questions []Ques
 		ordinals[q.ID] = i
 	}
 	for _, score := range scores {
-		if score.Timing == nil || score.TrialOutcome == nil || score.Hop != nil || score.Membership != nil || score.WeightReplay != nil {
+		if (score.Timing == nil && score.RerankUnavailable == "") || score.TrialOutcome == nil || score.Hop != nil || score.WeightReplay != nil || (score.Membership != nil) != (score.Rerank != nil) {
 			continue
 		}
 		ordinal, ok := ordinals[score.QuestionID]
-		if !ok || t.Rows[score.QuestionID].Timing != nil || score.Timing.Validate(score) != nil {
+		if !ok || t.Rows[score.QuestionID].ScoreHash != "" || score.Timing != nil && score.Timing.Validate(score) != nil {
 			return errors.New("partial timing belongs to another score")
 		}
-		timing := score.Timing
+		if c.rerankStrategy != "" {
+			if err := validateRerankScoreForQuestion(score, c.rerankStrategy, &questions[ordinal]); err != nil {
+				return err
+			}
+		}
+		measurement := trialMeasurement{Timing: score.Timing, Rerank: score.Rerank, RerankPartial: score.RerankPartial, Membership: score.Membership, RerankUnavailable: score.RerankUnavailable}
 		score.Timing = nil
+		score.Membership = nil
+		score.Rerank, score.RerankPartial = nil, nil
+		score.RerankUnavailable = ""
 		body, err := json.Marshal(score)
 		if err != nil {
 			return err
@@ -314,7 +347,8 @@ func (c *scoreCheckpoint) savePartialTiming(scores []CaseScore, questions []Ques
 			committed.Hash != bytesHash(verified) || committed.Hash != bytesHash(body) {
 			return errors.New("partial timing does not match immutable score")
 		}
-		t.Rows[score.QuestionID] = trialMeasurement{ScoreHash: committed.Hash, Timing: timing}
+		measurement.ScoreHash = committed.Hash
+		t.Rows[score.QuestionID] = measurement
 	}
 	if len(t.Rows) == 0 {
 		return nil
@@ -330,7 +364,7 @@ func (c *scoreCheckpoint) savePartialTiming(scores []CaseScore, questions []Ques
 func (t trialCheckpoint) join(seed string, scores []CaseScore, questions []Question, trial, strategy string) error {
 	hash, err := t.digest(seed)
 	if err != nil || t.Hash != hash ||
-		t.Partial && (trial != "hop" || len(t.Rows) == 0 || len(t.Rows) > len(scores)) ||
+		t.Partial && (trial != "rerank" && trial != "hop" || len(t.Rows) == 0 || len(t.Rows) > len(scores)) ||
 		!t.Partial && (len(t.Rows) != len(scores) || len(scores) != len(questions)) {
 		return errors.New("trial measurement checkpoint differs from verified cell")
 	}
@@ -345,17 +379,22 @@ func (t trialCheckpoint) join(seed string, scores []CaseScore, questions []Quest
 			continue
 		}
 		body, err := json.Marshal(score)
-		if !ok || err != nil || m.ScoreHash != bytesHash(body) || m.Timing == nil || !t.Partial && m.Membership == nil ||
-			t.Partial && (m.Hop != nil || m.Membership != nil || m.WeightReplay != nil) {
+		if !ok || err != nil || m.ScoreHash != bytesHash(body) || m.Timing == nil && !(t.Partial && trial == "rerank" && m.RerankUnavailable != "") || !t.Partial && m.Membership == nil ||
+			trial != "rerank" && (m.Rerank != nil || m.RerankPartial != nil || m.RerankUnavailable != "" || m.Timing != nil && m.Timing.Version != 1) || t.Partial && (m.Hop != nil || m.Membership != nil && trial != "rerank" || m.WeightReplay != nil) {
 			return errors.New("trial measurement checkpoint differs from committed score")
 		}
 		matched++
 		q := byID[score.QuestionID]
+		score.Rerank, score.RerankPartial, score.RerankUnavailable = m.Rerank, m.RerankPartial, m.RerankUnavailable
 		score.Hop, score.Membership, score.Timing, score.WeightReplay = m.Hop, m.Membership, m.Timing, m.WeightReplay
 		if err := validateTrialScore(score, &q); err != nil {
 			return err
 		}
-		if trial == "hop" {
+		if trial == "rerank" {
+			if e := validateRerankScoreForQuestion(score, strategy, &q); e != nil {
+				return e
+			}
+		} else if trial == "hop" {
 			if err := validateHopScore(score, strategy); err != nil {
 				return err
 			}

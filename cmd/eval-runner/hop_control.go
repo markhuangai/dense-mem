@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,20 +15,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 )
 
 const recallControlKey = "RECALL_MULTI_HOP_ENABLED"
 
 type verifiedHopControl struct {
-	origin, token string
-	expected      bool
+	origin, token    string
+	settingsRevision string
+	rerankAdmission  *verifiedRerankAdmission
+	expected         bool
 }
 
 // The ordinary runner proves its own host-side DB URL. Before allowing an
 // administrative write, also bind the *application's* DB to the same owned
-// postgres container. This branch only applies to immutable hop preview jobs.
+// postgres container. This branch only applies to immutable protected preview jobs.
 func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg runtimeContainer, network runtimeNetwork, volume runtimeVolume) (*verifiedHopControl, error) {
 	refused := errors.New("hop control target or disposable database could not be verified")
 	// Docker resolves these Path/Args when creating the actual container.
@@ -51,7 +57,19 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 			return nil, refused
 		}
 	}
-	if len(pg.Mounts) != 1 || len(app.Mounts) != 1 || app.Mounts[0].Destination != "/run/dense-mem-recall.json" {
+	var rerankAdmission *verifiedRerankAdmission
+	requiresRerank := m.RecallTrial == rerankwire.Trial
+	if requiresRerank {
+		if len(app.Mounts) != 2 {
+			return nil, refused
+		}
+		var err error
+		rerankAdmission, err = bindRerankAdmission(m, setting, app)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(pg.Mounts) != 1 || (!requiresRerank && (len(app.Mounts) != 1 || app.Mounts[0].Destination != "/run/dense-mem-recall.json")) {
 		return nil, refused
 	}
 	// The launcher's default local volume is labeled with this job. Verify
@@ -101,7 +119,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	if origin != setting("EVAL_CONTROL_URL") {
 		return nil, refused
 	}
-	return &verifiedHopControl{origin: origin, token: token, expected: m.Strategy == "generation_hop"}, nil
+	return &verifiedHopControl{rerankAdmission: rerankAdmission, origin: origin, token: token, expected: m.Strategy == "generation_hop" || m.Strategy == rerankwire.StrategyDecisionHop}, nil
 }
 
 func exactBoundSettings(env []string, want map[string]string) bool {
@@ -119,12 +137,13 @@ func exactBoundSettings(env []string, want map[string]string) bool {
 }
 
 func prepareHopControl(ctx context.Context, command string, m evalharness.Manifest, target *verifiedHopControl) error {
-	if command != "run" || m.Operation != "run" || m.RecallTrial != "hop" {
+	if command != "run" || m.Operation != "run" || (m.RecallTrial != "hop" && m.RecallTrial != rerankwire.Trial) {
 		return nil
 	}
 	if target == nil {
 		return errors.New("verified hop control target is missing")
 	}
+	target.settingsRevision = ""
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// Only direct, fixed loopback requests. Do not inherit proxy settings, follow
@@ -132,13 +151,37 @@ func prepareHopControl(ctx context.Context, command string, m evalharness.Manife
 	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 8192}
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer tr.CloseIdleConnections()
+	type action struct{ method, section, body string }
 	value := strconv.FormatBool(target.expected)
-	for _, method := range []string{http.MethodPatch, http.MethodGet} {
-		var body io.Reader
-		if method == http.MethodPatch {
-			body = strings.NewReader(`{"items":[{"key":"` + recallControlKey + `","value":"` + value + `"}]}`)
+	recall := `{"items":[{"key":"` + recallControlKey + `","value":"` + value + `"}]}`
+	actions := []action{{http.MethodPatch, "recall", recall}, {http.MethodGet, "recall", ""}}
+	if m.RecallTrial == rerankwire.Trial {
+		if target.rerankAdmission == nil || !m.RerankBinding.ValidFor(m.WorkflowRunID, m.SourceRevision) {
+			return errors.New("verified rerank job binding missing")
 		}
-		req, err := http.NewRequestWithContext(ctx, method, target.origin+"/control/api/config/recall", body)
+		type entry struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		var items []entry
+		for _, p := range rerankPreferences {
+			items = append(items, entry{p.key, strconv.FormatBool(p.enabled)})
+		}
+		payload, err := json.Marshal(map[string]any{"items": items})
+		if err != nil {
+			return errors.New("cannot encode Decision preferences")
+		}
+		// Independent GETs follow both PATCHes, so both states must coexist.
+		actions = []action{{http.MethodPatch, "decisions", string(payload)}, {http.MethodPatch, "recall", recall},
+			{http.MethodGet, "decisions", ""}, {http.MethodGet, "recall", ""}}
+	}
+	var readbackRevision string
+	for _, op := range actions {
+		var body io.Reader
+		if op.method == http.MethodPatch {
+			body = strings.NewReader(op.body)
+		}
+		req, err := http.NewRequestWithContext(ctx, op.method, target.origin+"/control/api/config/"+op.section, body)
 		if err != nil {
 			return errors.New("invalid verified hop control origin")
 		}
@@ -153,11 +196,42 @@ func prepareHopControl(ctx context.Context, command string, m evalharness.Manife
 			}
 			return errors.New("hop control request failed")
 		}
-		ok := resp.StatusCode == http.StatusOK && verifyRecallProjection(resp.Body, target.expected)
+		ok := resp.StatusCode == http.StatusOK
+		if ok {
+			const limit = 16384
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			ok = err == nil && len(raw) <= limit
+			if ok {
+				if op.section == "recall" {
+					ok = verifyRecallProjection(bytes.NewReader(raw), target.expected)
+				} else {
+					ok = verifyDecisionProjection(bytes.NewReader(raw))
+				}
+			}
+			if ok && m.RecallTrial == rerankwire.Trial && op.method == http.MethodGet {
+				var projection struct {
+					Data struct {
+						Updated string `json:"update_time"`
+					} `json:"data"`
+				}
+				ok = json.Unmarshal(raw, &projection) == nil && validRecallControlTime(projection.Data.Updated, true)
+				if op.section == "decisions" {
+					readbackRevision = projection.Data.Updated
+				} else {
+					ok = ok && readbackRevision == projection.Data.Updated
+				}
+			}
+		}
 		_ = resp.Body.Close()
 		if !ok {
-			return errors.New("hop control " + method + " did not confirm the expected committed setting")
+			return errors.New("hop control " + op.method + " did not confirm the expected committed setting: " + op.section)
 		}
+	}
+	if m.RecallTrial == rerankwire.Trial {
+		if err := target.rerankAdmission.publish(ctx, readbackRevision); err != nil {
+			return err
+		}
+		target.settingsRevision = readbackRevision
 	}
 	return nil
 }
@@ -204,4 +278,74 @@ func validRecallControlTime(v any, revision bool) bool {
 	}
 	const legacyRevisionLayout = "2006-01-02T15:04:05.000000Z"
 	return value == string(canonical) || (revision && value == timestamp.UTC().Format(legacyRevisionLayout))
+}
+
+var rerankPreferences = []struct {
+	key, field string
+	enabled    bool
+}{
+	{domain.AppConfigDecisionDeduplication, "deduplication", false},
+	{domain.AppConfigDecisionSecurity, "security_review", false},
+	{domain.AppConfigDecisionConflict, "conflict_review", false},
+	{domain.AppConfigDecisionReranking, "recall_reranking", true},
+	{domain.AppConfigDecisionTopicAssignment, "topic_assignment", false},
+	{domain.AppConfigDecisionCommunityPlacement, "community_placement", false},
+}
+
+// A missing false and a default fallback are both incompatible. Verify the
+// exact persisted settings, their effective projection and the pinned limits.
+// The caller never includes the protected response in an error.
+func verifyDecisionProjection(r io.Reader) bool {
+	var envelope map[string]any
+	if jsonstrict.Decode(r, &envelope, 16384) != nil || len(envelope) != 1 {
+		return false
+	}
+	data, _ := envelope["data"].(map[string]any)
+	eff, _ := data["effective"].(map[string]any)
+	items, _ := data["items"].([]any)
+	provider, _ := eff["provider"].(map[string]any)
+	if len(data) != 3 || !validRecallControlTime(data["update_time"], true) || len(eff) != 7 ||
+		eff["revision"] != data["update_time"] || eff["stale"] != false || !validRecallControlTime(eff["last_verified_at"], false) ||
+		len(provider) != 6 || provider["configured"] != true || provider["provider"] != rerankwire.DecisionProvider ||
+		provider["model"] != rerankwire.DecisionModel || provider["max_input_tokens"] != float64(rerankwire.DecisionInputTokens) ||
+		provider["max_question_input_tokens"] != float64(rerankwire.DecisionQuestionTokens) || provider["long_context_enabled"] != false ||
+		len(items) != len(rerankPreferences)+2 {
+		return false
+	}
+	actual := make(map[string]map[string]any, len(items))
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		k, ok := item["key"].(string)
+		if !ok || len(item) != 5 || actual[k] != nil {
+			return false
+		}
+		actual[k] = item
+	}
+	for _, p := range rerankPreferences {
+		item := actual[p.key]
+		v := strconv.FormatBool(p.enabled)
+		if item["value"] != v || item["effective_value"] != v || item["source"] != "override" || !validRecallControlTime(item["updated_at"], false) {
+			return false
+		}
+		for _, k := range []string{"effective", "preferences", "overrides"} {
+			set, _ := eff[k].(map[string]any)
+			if len(set) != len(rerankPreferences) || set[p.field] != (k == "overrides" || p.enabled) {
+				return false
+			}
+		}
+	}
+	for _, limit := range []struct {
+		key    string
+		tokens int
+	}{
+		{domain.AppConfigDecisionMaxInputTokens, rerankwire.DecisionInputTokens},
+		{domain.AppConfigDecisionMaxQuestionInputTokens, rerankwire.DecisionQuestionTokens},
+	} {
+		item := actual[limit.key]
+		v := strconv.Itoa(limit.tokens)
+		if item["effective_value"] != v || !(item["source"] == "default" && item["value"] == "" || item["source"] == "override" && item["value"] == v && validRecallControlTime(item["updated_at"], false)) {
+			return false
+		}
+	}
+	return true
 }

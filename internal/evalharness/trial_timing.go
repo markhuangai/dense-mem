@@ -56,19 +56,27 @@ type CallTiming struct {
 }
 
 func (t *TrialTiming) Validate(score CaseScore) error {
-	if t == nil || t.Version != 1 || len(t.Calls) < 1 || len(t.Calls) > 8 || len(t.Calls) != score.MemoryCalls || t.Attempts != score.ProviderCalls ||
+	if t == nil || t.Version != 1 && t.Version != 2 || len(t.Calls) < 1 || len(t.Calls) > 8 || len(t.Calls) != score.MemoryCalls || t.Attempts != score.ProviderCalls ||
 		t.Attempts < 0 || t.Retries < 0 || t.Timeouts < 0 || t.Timeouts > t.Attempts || t.Retries > t.Attempts ||
 		t.HTTPUS < 0 || t.BackoffUS < 0 || t.QueueUS < 0 || t.HTTPUS > int64(score.ElapsedMS*1000) || t.BackoffUS > int64(score.ElapsedMS*1000)-t.HTTPUS || t.QueueUS > int64(score.ElapsedMS*1000)-t.HTTPUS-t.BackoffUS {
 		return errors.New("split reader timing unavailable or inconsistent")
 	}
 	for i, c := range t.Calls {
 		maxSQL := observability.MaxSQLIntervals
+		maxPhysical := 64
+		if t.Version == 2 && c.Tool == "recall_memory" {
+			maxSQL = observability.MaxRecallHopSQLIntervals
+			maxPhysical = observability.MaxRecallHopIntervals
+		}
 		if score.TrialOutcome != nil && score.TrialOutcome.Version == 1 && score.Policy == "single" && i == 0 && c.Tool == "recall_memory" {
 			maxSQL = observability.MaxRecallHopSQLIntervals
 		}
+		if t.Version == 2 && c.Tool == "trace_memory" && (c.Rerank != 0 || c.Assessment != 0) {
+			return errors.New("unexpected Decision time in Trace")
+		}
 		if c.Tool != "recall_memory" && (i == 0 || c.Tool != "trace_memory") || c.ClientUS < 0 || c.ServerUS < 0 || c.ServerUS > (6*time.Hour).Microseconds() ||
 			i == 0 && math.Abs(float64(c.ClientUS)-score.InitialMS*1000) > 1 ||
-			c.Statements < 0 || c.Statements > maxSQL || c.ProviderAttempts < 0 || c.ProviderAttempts > 64 ||
+			c.Statements < 0 || c.Statements > maxSQL || c.ProviderAttempts < 0 || c.ProviderAttempts > maxPhysical ||
 			c.Successful && c.Statements == 0 {
 			return errors.New("invalid split call identity or incomplete measurement")
 		}
@@ -131,11 +139,14 @@ func successfulTimings(scores []CaseScore) *SuccessfulTimings {
 		}
 		first := s.Timing.Calls[0]
 		initialSearchUS := first.ServerUS
+		if s.Rerank != nil && s.Rerank.InitialSearchUS != nil {
+			initialSearchUS = *s.Rerank.InitialSearchUS
+		}
 		if s.Hop != nil {
 			initialSearchUS = s.Hop.InitialSearchUS
 		}
-		if first.Successful && !s.hasDegradedInitialHopSearch() && (!s.Degraded || s.hasAttestedOptionalHopDegradation()) {
-			if s.TrialOutcome == nil || s.Policy == "multi_turn" || s.Hop != nil {
+		if first.Successful && !s.hasDegradedInitialHopSearch() && (!s.Degraded || s.hasAttestedOptionalHopDegradation() || s.Rerank != nil && s.Rerank.OptionalFallbackOnly) {
+			if s.Rerank != nil && s.Rerank.InitialSearchUS != nil || s.Timing.Version == 1 && (s.TrialOutcome == nil || s.Policy == "multi_turn" || s.Hop != nil) {
 				search = append(search, float64(initialSearchUS)/1000)
 			}
 			returned = append(returned, s.InitialMS)
@@ -144,7 +155,11 @@ func successfulTimings(scores []CaseScore) *SuccessfulTimings {
 			answer = append(answer, s.FullMS)
 		}
 		if s.TrialOutcome != nil {
-			version = "hop-timing-v1"
+			if s.Timing.Version == 2 {
+				version = "rerank-timing-v1"
+			} else if version != "rerank-timing-v1" {
+				version = "hop-timing-v1"
+			}
 			readerTimeouts += s.Timing.Timeouts
 			if !s.Completed {
 				failed = append(failed, s.FullMS)
