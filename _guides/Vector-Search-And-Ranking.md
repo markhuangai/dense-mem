@@ -57,7 +57,9 @@ A ranks slightly ahead of B. A higher rank is not stronger source authority.
 
 ## Optional Typed Reranking
 
-When a typed decision provider and the recall task are enabled, it scores an authorized hydrated shortlist of at most 50 Evidence items per space. Stable original-order ties preserve deterministic ordering. Optional failure keeps the original ranking with an explicit degradation; cancellation remains a failure.
+When a typed Decision provider and Recall reranking are enabled, score only the eligible hydrated groups already selected in each authorized space, up to 50. In the [#1081 ranking revision]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}), a request for ten still fetches at most 60 lexical and 60 vector candidates per space, just as it does with scoring off. A higher score can promote a candidate; it cannot recover one that neither the authorized search nor subsequent selection supplied. RRF weights, filters and the cross-space tie rule do not change.
+
+Apply only a complete valid scoring response. Stable ties retain their pre-score order. On exhausted optional failure, keep the full prior authorized order and report degradation; cancellation remains a failure. To measure the ordering effect, [independently merge](https://github.com/markhuangai/dense-mem/blob/45a931bef1d249bc67e4fbfe3ad27006727aee18/internal/recall/rerank_projection.go#L44-L85) the first lookup’s complete pre-score and post-score lists through the same private/shared merge, then compare their top tens. That offline comparison neither runs a second search nor measures live latency with scoring off. Later server hops or client searches belong to separate measurements.
 
 Provider confidence, relevance scores, and generative assessment confidence have separate meanings. None can override lifecycle or visibility. [Configuration]({{ '/Configuration/#typed-decision-providers' | relative_url }}) owns provider and task settings.
 
