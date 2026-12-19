@@ -799,27 +799,6 @@ func verifyDecisionTask(rows []*certifiedExchange, task string, scope w.LookupSc
 	})
 	return ordered, out, nil
 }
-func sumDecisionWork(a *h.DecisionWork, b h.DecisionWork) {
-	a.Tasks += b.Tasks
-	a.Batches += b.Batches
-	a.Requests += b.Requests
-	a.Retries += b.Retries
-	a.NotDispatched += b.NotDispatched
-	a.Validated += b.Validated
-	a.Failed += b.Failed
-	a.Timeouts += b.Timeouts
-	a.ModelReported += b.ModelReported
-	a.ModelConfigured += b.ModelConfigured
-	a.ModelOther += b.ModelOther
-	a.InputReports += b.InputReports
-	a.OutputReports += b.OutputReports
-	a.CachedReports += b.CachedReports
-	a.CacheWriteReports += b.CacheWriteReports
-	a.InputTokens += b.InputTokens
-	a.OutputTokens += b.OutputTokens
-	a.CachedTokens += b.CachedTokens
-	a.CacheWriteTokens += b.CacheWriteTokens
-}
 func matchRerankTask(o w.OrderReceipt, p rerankPacket, rows []*certifiedExchange, filter string) (h.DecisionWork, error) {
 	var work h.DecisionWork
 	bad := func() (h.DecisionWork, error) { return work, errDecisionProof }

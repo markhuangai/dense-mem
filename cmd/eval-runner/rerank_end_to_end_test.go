@@ -55,6 +55,8 @@ type rerankFixtureStore struct {
 	rows              map[string]rc.RecallEvidenceHit
 	initial           []string
 	target, clueQuery string
+	emptyInitial      bool
+	emptyTarget       bool
 }
 
 func (f *rerankFixtureStore) GetActiveSearchContract(context.Context) (*sc.ActiveSearchContract, error) {
@@ -74,12 +76,19 @@ func (f *rerankFixtureStore) ReadEvidenceCandidates(ctx context.Context, in rc.R
 	ids := f.initial
 	switch {
 	case in.Query == replayFixtureQuestion:
+		if f.emptyInitial {
+			ids = nil
+		}
 	case f.target == "" && in.Query == replayFixtureFollowup:
 	case f.target != "" && f.clueQuery != "" && in.Query == f.clueQuery:
 		if !slices.Equal(in.KnownEvidenceIDs, f.initial) {
 			return nil, errors.New("targeted read lost its grounded exclusion")
 		}
-		ids = []string{f.target}
+		if f.emptyTarget {
+			ids = nil
+		} else {
+			ids = []string{f.target}
+		}
 	default:
 		return nil, errors.New("fixture did not admit this query")
 	}
@@ -138,6 +147,7 @@ type rerankReplayTransport struct {
 	mu                         sync.Mutex
 	store                      *rerankFixtureStore
 	strategy, winner           string
+	behavior                   string
 	refreshes                  *atomic.Int64
 	ranked, assessed, embedded int
 }
@@ -219,7 +229,9 @@ func (f *rerankReplayTransport) RoundTrip(req *http.Request) (*http.Response, er
 				return nil, errors.New("missing admitted assessment packet")
 			}
 			choice := "sufficient"
-			if packet.Round == 1 {
+			if packet.Round == 1 && f.behavior == "assessment_no_clue" {
+				choice = "no_clue"
+			} else if packet.Round == 1 {
 				choice = ""
 				for _, o := range packet.Options {
 					if o.EvidenceID == f.store.initial[0] && strings.Contains(o.Text, replayFixtureClue) {
@@ -250,6 +262,17 @@ func (f *rerankReplayTransport) RoundTrip(req *http.Request) (*http.Response, er
 		f.ranked++
 	} else {
 		f.assessed++
+	}
+	fails := task.Phase == w.PhaseRerank && (f.behavior == "initial_optional_fallback" && task.Lookup == 0 ||
+		f.behavior == "target_optional_fallback" && task.Lookup > 0) ||
+		task.Phase == w.PhaseAssessment && f.behavior == "assessment_unavailable"
+	if fails {
+		response, err := rerankFixtureResponse(req, map[string]any{"error": "synthetic service unavailable"})
+		if err != nil {
+			return nil, err
+		}
+		response.StatusCode, response.Status = http.StatusServiceUnavailable, "503 Service Unavailable"
+		return response, nil
 	}
 	return rerankFixtureResponse(req, map[string]any{"model": w.DecisionModel, "answers": answers,
 		"usage": map[string]int{"input_tokens": 71, "output_tokens": 13, "total_tokens": 84}})
@@ -293,6 +316,18 @@ func TestRerankReplayClosesDecisionHopSingleScore(t *testing.T) {
 	assertRerankReplayCell(t, w.StrategyDecisionHop, "single")
 }
 
+func TestRerankReplayClosesTypedOptionalStopsWithoutInventingSearch(t *testing.T) {
+	for _, mode := range []string{"empty_shortlist", "empty_target", "initial_optional_fallback", "target_optional_fallback", "assessment_unavailable", "assessment_no_clue"} {
+		t.Run(mode, func(t *testing.T) { assertRerankReplayCell(t, w.StrategyDecisionHop, "single", mode) })
+	}
+}
+
+func TestRerankMissingHopRankKeepsOnlyTheCertifiedLookupPrefix(t *testing.T) {
+	for _, gap := range []string{"missing_final_hop_rank", "missing_target_hop_rank"} {
+		t.Run(gap, func(t *testing.T) { assertRerankReplayCell(t, w.StrategyDecisionHop, "single", gap) })
+	}
+}
+
 func TestRerankLaterEmbeddingCaptureLossPreservesCertifiedFirstCall(t *testing.T) {
 	for _, fault := range []string{"missing_response", "truncated_response", "declared_loss", "orphan_exchange", "orphan_call", "foreign_response", "duplicate_response"} {
 		t.Run(fault, func(t *testing.T) { assertRerankReplayCell(t, w.StrategyOrdinary, "multi_turn", fault) })
@@ -332,6 +367,15 @@ func TestRerankPhysicalCensusNeedsUniqueCompletionsAndActualRecallOwnership(t *t
 
 func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...string) {
 	t.Helper()
+	assertRerankReplayCellWithProbe(t, strategy, policy, nil, faults...)
+}
+
+type rerankReceiptProbe func(*retrievalReplay, h.Question, h.MemoryCall, h.CallTiming, []byte)
+
+// The probe receives the real stopped-server records after standalone
+// transport, rank and timing capture; it must not alter the fixture state.
+func assertRerankReplayCellWithProbe(t *testing.T, strategy, policy string, probe rerankReceiptProbe, faults ...string) {
+	t.Helper()
 	require.LessOrEqual(t, len(faults), 1)
 	var fault string
 	if len(faults) != 0 {
@@ -339,6 +383,8 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	}
 	m := rerankReplayManifest(t, strategy, policy)
 	a, space, seed, store, winner, q := newRerankReplayCorpus(strategy)
+	store.emptyInitial = fault == "empty_shortlist"
+	store.emptyTarget = fault == "empty_target"
 	replay := newRetrievalReplay(m, []h.Question{q})
 	owned := fixtureOwnedRerankPolicy()
 	replay.rerank.ownedSettings = owned.cfg.Revision
@@ -351,7 +397,7 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	logs := &searchLogs{scope: seed.Scope, answers: true, split: true, rerank: true, replay: replay, capture: capture}
 	replay.trialLogs = logs
 	refreshes := &atomic.Int64{}
-	transport := &rerankReplayTransport{store: store, strategy: strategy, winner: winner, refreshes: refreshes}
+	transport := &rerankReplayTransport{store: store, strategy: strategy, winner: winner, behavior: fault, refreshes: refreshes}
 	// The protected adapter itself requires the pinned URL. The test cannot
 	// use a different endpoint to pass that check; this client's only
 	// transport handles the request locally and has no dialer or fallback.
@@ -420,8 +466,17 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	initial := down(q.Query, nil)
 	calls := []h.MemoryCall{initial}
 	if hopping {
-		require.Positive(t, transport.assessed, "the active Decision hop did not reach real admission")
-		require.True(t, rerankFixtureHas(initial, store.initial[0]) && rerankFixtureHas(initial, store.target), "grounded target did not survive to returned Recall")
+		switch fault {
+		case "empty_shortlist":
+			require.Empty(t, initial.Result["results"])
+			require.Zero(t, transport.ranked+transport.assessed)
+		case "initial_optional_fallback", "assessment_unavailable", "assessment_no_clue", "empty_target":
+			require.True(t, rerankFixtureHas(initial, store.initial[0]), "the bounded initial shortlist must survive an optional stop")
+			require.False(t, rerankFixtureHas(initial, store.target), "a stopped hop must not invent a target")
+		default:
+			require.Positive(t, transport.assessed, "the active Decision hop did not reach real admission")
+			require.True(t, rerankFixtureHas(initial, store.initial[0]) && rerankFixtureHas(initial, store.target), "grounded target did not survive to returned Recall")
+		}
 	} else {
 		require.True(t, rerankFixtureHas(initial, winner), "scored Evidence beyond the public cutoff never entered the response")
 		later := down(replayFixtureFollowup, []string{winner})
@@ -467,7 +522,8 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	source := server.Bytes()
 	var collidingExchange string
 	switch fault {
-	case "", "wrong_initial_recall_id", "wrong_later_recall_id", "lost_sdk_body":
+	case "", "wrong_initial_recall_id", "wrong_later_recall_id", "lost_sdk_body", "missing_final_hop_rank", "missing_target_hop_rank",
+		"empty_shortlist", "empty_target", "initial_optional_fallback", "target_optional_fallback", "assessment_unavailable", "assessment_no_clue":
 		// Keep the stopped server receipts intact.
 	case "missing_target_response":
 		require.True(t, hopping)
@@ -555,6 +611,13 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	require.True(t, len(replay.rerank.wire) == transport.ranked+transport.assessed, "physical proof did not close for every admitted request")
 	require.Empty(t, replay.rerank.pending)
 	require.Zero(t, replay.rerank.bytes)
+	if probe != nil {
+		reduced := s.TrialObservation.Hosts[0].Calls[0]
+		joined := logs.preserved[reduced.CorrelationID]
+		require.NotNil(t, joined)
+		require.NotNil(t, joined.measured)
+		probe(replay, q, reduced, *joined.measured, server.Bytes())
+	}
 	emit := func(name string, data any) error {
 		if name != w.SummaryEvent {
 			return fmt.Errorf("unexpected test summary event: %s", name)
@@ -562,6 +625,92 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 		return json.NewEncoder(&summary).Encode(data)
 	}
 	switch fault {
+	case "empty_shortlist", "empty_target", "initial_optional_fallback", "target_optional_fallback", "assessment_unavailable", "assessment_no_clue":
+		want := map[string]struct {
+			stop                     string
+			lookups, ranks, attempts int
+			optional, target         bool
+		}{
+			"empty_shortlist":           {"empty", 1, 0, 0, false, false},
+			"empty_target":              {"no_progress", 2, 1, 1, false, false},
+			"initial_optional_fallback": {"initial_degraded", 1, 1, 0, true, false},
+			"target_optional_fallback":  {"search_degraded", 2, 2, 1, true, true},
+			"assessment_unavailable":    {"assessment_unavailable", 1, 1, 1, true, false},
+			"assessment_no_clue":        {"no_clue", 1, 1, 1, false, false},
+		}[fault]
+		require.NoError(t, replay.finishRerank(ctx, report, emit))
+		require.NoError(t, h.FinalizeReport(&report))
+		s := report.Scores[0]
+		require.Empty(t, s.RerankUnavailable)
+		require.Nil(t, s.RerankPartial)
+		require.NotNil(t, s.Rerank)
+		require.True(t, s.Rerank.Complete)
+		require.Len(t, s.Rerank.Calls, 1)
+		call := s.Rerank.Calls[0]
+		require.Equal(t, want.stop, call.Stop)
+		require.Equal(t, want.lookups-1, call.AttemptedLookups)
+		require.Equal(t, want.target, call.TargetDecisionFallback)
+		require.Equal(t, want.optional, s.Rerank.OptionalFallbackOnly)
+		require.Len(t, call.Lookups, want.lookups)
+		require.Equal(t, want.ranks, call.Reranking.Requests)
+		require.Equal(t, want.attempts, call.Assessment.Requests)
+		require.Equal(t, call.Reranking.Requests, usage["decision_rerank"].Attempts)
+		require.Equal(t, call.Assessment.Requests, usage["decision_assessment"].Attempts)
+		switch fault {
+		case "empty_shortlist":
+			require.Equal(t, 1, call.Lookups[0].Skipped)
+			require.Zero(t, call.Reranking.Tasks+call.Assessment.Tasks)
+		case "empty_target":
+			require.Equal(t, 1, call.Lookups[1].Skipped)
+			require.Zero(t, call.Lookups[1].Reranking.Requests)
+		case "initial_optional_fallback", "target_optional_fallback":
+			last := call.Lookups[len(call.Lookups)-1]
+			require.Equal(t, 1, last.Degraded)
+			require.Equal(t, last.Before, last.After, "a real optional failure must retain the fixed shortlist order")
+			require.Equal(t, 1, last.Reranking.Failed)
+		case "assessment_unavailable":
+			require.Equal(t, 1, call.Assessment.Failed)
+			require.Zero(t, call.Assessment.ValidatedTasks)
+		case "assessment_no_clue":
+			require.Equal(t, 1, call.Assessment.ValidatedTasks)
+		}
+		return
+	case "missing_final_hop_rank", "missing_target_hop_rank":
+		require.True(t, hopping)
+		private := replay.requests[calls[0].CorrelationID]
+		require.NotNil(t, private.Hop.final)
+		require.NotNil(t, private.Hop.steps[1].rank)
+		lookups := 2
+		if fault == "missing_final_hop_rank" {
+			private.Hop.final = nil
+		} else {
+			private.Hop.steps[1].rank = nil
+			lookups = 1
+		}
+		require.ErrorContains(t, replay.finishRerank(ctx, report, emit), "unavailable_rerank_proof_for_committed_questions")
+		s := report.Scores[0]
+		require.Equal(t, "replay_conflict", s.RerankUnavailable)
+		require.Nil(t, s.Rerank)
+		require.Nil(t, s.Membership)
+		require.NotNil(t, s.Timing)
+		require.NotNil(t, s.RerankPartial)
+		require.Equal(t, "certified_lower_bound", s.RerankPartial.Scope)
+		require.Len(t, s.RerankPartial.Calls, 1)
+		prefix := s.RerankPartial.Calls[0]
+		require.Equal(t, "prefix_only", prefix.Stop)
+		require.Len(t, prefix.Lookups, lookups)
+		require.Equal(t, lookups, prefix.Reranking.ValidatedTasks)
+		require.Equal(t, lookups-1, prefix.Assessment.ValidatedTasks)
+		require.Zero(t, prefix.AbandonedReranking.Requests)
+		require.Equal(t, 2, usage["decision_rerank"].Attempts, "the independent HTTP census includes proved work outside the rank prefix")
+		require.Equal(t, 2, usage["decision_assessment"].Attempts)
+		require.Contains(t, summary.String(), `"partial_proof_questions":1`)
+		require.Contains(t, summary.String(), `"unavailable_questions":1`)
+		report.CaptureComplete = false
+		require.NoError(t, h.FinalizeReport(&report))
+		require.False(t, report.Complete)
+		proveRerankFixtureCheckpointRecovery(t, m, q, len(seed.Corpus), report)
+		return
 	case "retired_clock/clean/before", "retired_clock/clean/after":
 		require.Nil(t, capture.FirstFailure(), "unrelated local SQL damage is not a transport custody conflict")
 		require.ErrorContains(t, replay.finishRerank(ctx, report, emit), "unavailable_rerank_proof_for_committed_questions")
@@ -1162,7 +1311,12 @@ func proveRerankFixtureCheckpointRecovery(t *testing.T, m h.Manifest, q h.Questi
 		roster[i] = q
 		roster[i].ID = m.Dataset + ":" + strconv.Itoa(i)
 	}
-	directory := filepath.Join(filepath.Dir(m.OutputDir), "score-checkpoint")
+	temp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("RUNNER_TEMP", temp)
+	base := filepath.Join(temp, "dense-mem-eval-"+m.RunID)
+	m.OutputDir = filepath.Join(base, "public")
+	directory := filepath.Join(base, "score-checkpoint")
 	require.NoError(t, os.MkdirAll(directory, 0o700))
 	require.NoError(t, os.MkdirAll(m.OutputDir, 0o700))
 	checkpoint := func(name string, body []byte) {
@@ -1204,9 +1358,38 @@ func proveRerankFixtureCheckpointRecovery(t *testing.T, m h.Manifest, q h.Questi
 	legacyID := uuid.NewString()
 	legacyFailure := h.CaptureFailure{Kind: "ai_exchange_payload", Reason: "foreign_fixture_wire", Source: "server_log", Sequence: 12, ExchangeID: legacyID}
 	checkpoint("capture-failure.json", encodeRerankFixture(t, map[string]any{"verified_seed_sha256": headerHash, "failure": legacyFailure}))
-	recovered, wrote, err := h.RecoverScores(m, corpusCount, roster)
+	publicCopy := filepath.Join(base, "verified-public", "scores.json")
+	// The hosted publication entry point rejects an unrelated destination
+	// and incomplete private input without ever emitting an uploadable copy.
+	outside := m
+	outside.OutputDir = filepath.Join(temp, "public")
+	_, _, err = h.RecoverRerankForPublication(outside, corpusCount, roster)
+	require.Error(t, err)
+	terminalInput := filepath.Join(m.OutputDir, "scores.json")
+	require.NoError(t, os.WriteFile(terminalInput, []byte("{}"), 0o600))
+	_, _, err = h.RecoverRerankForPublication(m, corpusCount, roster)
+	require.ErrorContains(t, err, "different identity")
+	require.NoFileExists(t, publicCopy)
+	require.NoError(t, os.Remove(terminalInput))
+
+	recovered, wrote, err := h.RecoverRerankForPublication(m, corpusCount, roster)
 	require.NoError(t, err)
 	require.True(t, wrote)
+	publishedBytes, err := os.ReadFile(publicCopy)
+	require.NoError(t, err)
+	var published h.Report
+	require.NoError(t, json.Unmarshal(publishedBytes, &published))
+	require.False(t, published.CaptureComplete || published.Complete)
+	require.Equal(t, 1000, published.ExpectedAnswers)
+	require.Equal(t, 1, published.CompletedAnswers)
+	require.Equal(t, "protected_capture", published.CaptureFailure.Kind)
+	require.Equal(t, "capture_incomplete", published.CaptureFailure.Reason)
+	require.NotContains(t, string(publishedBytes), legacyID)
+	_, _, err = h.RecoverRerankForPublication(m, corpusCount, roster)
+	require.Error(t, err, "a prior projection must never be overwritten")
+	after, err := os.ReadFile(publicCopy)
+	require.NoError(t, err)
+	require.Equal(t, publishedBytes, after)
 	require.False(t, recovered.Complete || recovered.CaptureComplete)
 	require.NotNil(t, recovered.CaptureFailure)
 	require.Empty(t, recovered.CaptureFailure.ExchangeID)

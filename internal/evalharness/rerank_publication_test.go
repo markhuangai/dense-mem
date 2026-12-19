@@ -28,6 +28,7 @@ func TestRerankPublicationContainsOnlyVerifiedNumericProjection(t *testing.T) {
 	trustedTerminal := NewReport(m, 11, 1000)
 	trustedTerminal.Identity.MappingHash, trustedTerminal.Identity.CanonicalHash = mapping, canonical
 	trustedTerminal.ImportedRows = 11
+	trustedTerminal.Identity.SeedRelease, trustedTerminal.Identity.SeedPreparationWorkers = "v2.9.6", 6
 	trustedTerminal.NativeMeasurements = []NativeObservation{{ProviderAttempts: []NativeAttempt{{TeamID: canary, AssessmentID: canary}}}}
 	trustedTerminal.CaptureFailure = &CaptureFailure{Kind: canary, ExchangeID: canary, Reason: canary, Sequence: 4}
 	trustedTerminal.Failure = canary
@@ -38,6 +39,8 @@ func TestRerankPublicationContainsOnlyVerifiedNumericProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, safe.Complete || safe.CaptureComplete)
 	require.Equal(t, 1000, safe.ExpectedAnswers)
+	require.Equal(t, "v2.9.6", safe.Identity.SeedRelease)
+	require.Equal(t, 6, safe.Identity.SeedPreparationWorkers)
 	require.Equal(t, "capture_incomplete", safe.CaptureFailure.Reason)
 	require.Equal(t, 4, safe.CaptureFailure.Sequence)
 	require.Empty(t, safe.NativeMeasurements)
@@ -62,7 +65,40 @@ func TestRerankPublicationContainsOnlyVerifiedNumericProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 
+	foreignReader := trustedTerminal
+	foreignReader.Scores = []CaseScore{{ReaderVersion: "unrecognized-reader"}}
+	_, err = rerankPublicationProjection(m, 11, 1000, foreignReader)
+	require.ErrorIs(t, err, errRerankPublication)
+	miscount := trustedTerminal
+	miscount.CompletedAnswers = 1
+	_, err = rerankPublicationProjection(m, 11, 1000, miscount)
+	require.ErrorIs(t, err, errRerankPublication)
+
 	trustedTerminal.Identity.CanonicalHash = strings.Repeat("e", 64)
 	_, err = rerankPublicationProjection(m, 11, 1000, trustedTerminal)
 	require.ErrorIs(t, err, errRerankPublication)
+}
+
+func TestRerankPublicationRejectsInputsOutsideItsOwnedFileShape(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	require.ErrorIs(t, checkRerankPublicationInputs(root), errRerankPublication, "a public input directory must actually exist")
+	require.NoError(t, root.Mkdir("public", 0o700))
+	require.NoError(t, checkRerankPublicationInputs(root), "an unstarted checkpoint has no terminal score file")
+	require.NoError(t, root.WriteFile("public/scores.json", []byte("{}"), 0o644))
+	require.NoError(t, root.Chmod("public/scores.json", 0o644))
+	info, err := root.Lstat("public/scores.json")
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	require.ErrorIs(t, checkRerankPublicationInputs(root), errRerankPublication, "a shared terminal score is not a private input")
+	require.NoError(t, root.Chmod("public/scores.json", 0o600))
+	require.NoError(t, checkRerankPublicationInputs(root))
+	require.NoError(t, root.Mkdir(rerankPublicationDirectory, 0o700))
+	require.ErrorIs(t, checkRerankPublicationInputs(root), errRerankPublication, "a second publication must never overwrite the preceding one")
+	require.NoError(t, root.Remove(rerankPublicationDirectory))
+	require.NoError(t, root.Chmod(".", 0o755))
+	require.ErrorIs(t, checkRerankPublicationInputs(root), errRerankPublication, "the cell directory itself must be private")
 }

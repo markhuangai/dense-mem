@@ -499,3 +499,94 @@ func TestRerankInterruptionAndCancellationNeverFabricateReturnedBody(t *testing.
 		}
 	}
 }
+
+func TestRerankPhysicalReplayRejectsMissingOrInconsistentEvidence(t *testing.T) {
+	p, ctx, req, logs, _ := trialFixture(t, rerankwire.PhaseAssessment, slog.LevelDebug, decisionRoundTripper(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		return trialFixtureResponse(200, `{"model":"synthetic-observed","answers":`+trialGoodChoices+`,"usage":{"input_tokens":42,"output_tokens":8}}`), nil
+	}))
+	_, err := p.Decide(ctx, req)
+	require.NoError(t, err)
+	witness := readPhysicalRows(t, logs)
+	require.Len(t, witness.Exchanges, 1)
+	exact := witness.Exchanges[0]
+	bodies := witness.Bodies[exact.ExchangeID]
+	ok, err := ReplayDecisionExchange(exact, bodies["request"], bodies["response"])
+	require.NoError(t, err)
+	require.True(t, ok.Validated)
+
+	type proof struct {
+		r                 rerankwire.ExchangeReceipt
+		request, response []byte
+	}
+	setRequest := func(p *proof, b []byte) {
+		p.request, p.r.RequestSHA256 = b, digest(b)
+	}
+	noDispatch := func(p *proof, admitted bool, batch, attempt int, reason string) {
+		r := &p.r
+		r.Admitted, r.Dispatched, r.Batch, r.Attempt = admitted, false, batch, attempt
+		r.Outcome, r.CaptureState, r.CaptureReason, r.Reason = "not_dispatched", "unavailable", reason, reason
+		r.Status, r.ElapsedUS, r.ResolvedModel, r.ExchangeID, r.Usage, r.Groups = 0, 0, "", "", nil, nil
+		r.RequestPresent, r.ResponsePresent, r.RequestSHA256, r.ResponseSHA256 = false, false, "", ""
+		p.request, p.response = nil, nil
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*proof)
+		want   error
+	}{
+		{"missing receipt version", func(p *proof) { p.r.Version = 0 }, errTrialReceipt},
+		{"unrecognized prepack stop", func(p *proof) { noDispatch(p, false, 0, 0, "unknown") }, errTrialReceipt},
+		{"admitted but not transported", func(p *proof) { noDispatch(p, true, 1, 1, "not_dispatched") }, nil},
+		{"admission receipt cannot contain response bytes", func(p *proof) {
+			noDispatch(p, false, 1, 1, "not_admitted")
+			p.response = []byte("{}")
+		}, errTrialReceipt},
+		{"not an exact physical exchange", func(p *proof) { p.r.ExchangeID = "" }, errTrialReceipt},
+		{"unsupported capture state", func(p *proof) { p.r.CaptureState = "pending" }, errTrialReceipt},
+		{"request digest alone is not a typed request", func(p *proof) { setRequest(p, []byte("{}")) }, errTrialReceipt},
+		{"request question differs from the offered question", func(p *proof) {
+			p.r.Groups[0].QuestionName = "another_question"
+		}, errTrialReceipt},
+		{"assessment packet cannot declare a rerank evidence ID", func(p *proof) {
+			p.r.Groups[0].EvidenceID = "synthetic-evidence"
+		}, errTrialReceipt},
+		{"assessment question has no allowed decisions", func(p *proof) {
+			var packet struct {
+				Model     string                           `json:"model"`
+				Input     string                           `json:"input"`
+				Questions []modelprovider.DecisionQuestion `json:"questions"`
+			}
+			require.NoError(t, json.Unmarshal(p.request, &packet))
+			packet.Questions[0].Choices = nil
+			raw, err := json.Marshal(packet)
+			require.NoError(t, err)
+			setRequest(p, raw)
+		}, errTrialReceipt},
+		{"claimed empty response still has physical body", func(p *proof) {
+			p.r.CaptureState, p.r.CaptureReason = "no_response", "transport"
+		}, errTrialReceipt},
+		{"observed model must agree with the completed body", func(p *proof) {
+			p.r.ResolvedModel = "other-synthetic-model"
+		}, errTrialReceipt},
+		{"cancellation can't be a validated result", func(p *proof) { p.r.Reason = "canceled" }, errTrialReceipt},
+		{"response is not its own interruption clock", func(p *proof) {
+			p.r.Reason, p.r.Outcome = "canceled", "failed"
+		}, ErrEvaluationCaptureUnavailable},
+		{"successful completion cannot bind an HTTP error", func(p *proof) { p.r.Status = 503 }, errTrialReceipt},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inspect := proof{r: exact, request: bodies["request"], response: bodies["response"]}
+			inspect.r.Groups = append([]rerankwire.GroupRef(nil), exact.Groups...)
+			test.change(&inspect)
+			result, err := ReplayDecisionExchange(inspect.r, inspect.request, inspect.response)
+			if test.want == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, test.want)
+			}
+			require.False(t, result.Validated)
+			require.Empty(t, result.Answers)
+		})
+	}
+}

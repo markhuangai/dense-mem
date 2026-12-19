@@ -13,7 +13,7 @@ import (
 
 // ErrEvaluationCaptureUnavailable means a real attempt is not complete proof
 // of its submitted/returned content. Never infer a score or price from it.
-var ErrEvaluationCaptureUnavailable = errors.New("Decision exchange has incomplete protected capture")
+var ErrEvaluationCaptureUnavailable = errors.New("decision exchange has incomplete protected capture")
 
 // EvaluationExchange is for private after-shutdown replay. Inputs/Questions
 // must still match the authorized shortlist or the offered assessment packet;
@@ -33,7 +33,7 @@ type EvaluationUsageObservation struct {
 	InputTokens, OutputTokens, CachedTokens, CacheWriteTokens *int
 }
 
-var errTrialReceipt = errors.New("Decision receipt does not match its protected exchange")
+var errTrialReceipt = errors.New("decision receipt does not match its protected exchange")
 
 // ReplayDecisionExchange checks a single physical call (or a specifically
 // identified zero-dispatch rejection) without network, credentials or service

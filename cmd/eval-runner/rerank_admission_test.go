@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -46,8 +47,31 @@ func TestRecallHopRerankAdmissionOwnsReadOnlyMountAndLocksOneRecord(t *testing.T
 	wrong.OutputDir = filepath.Join(temp, "other", "public")
 	_, err = bindRerankAdmission(wrong, get, app)
 	require.ErrorIs(t, err, errOwnedRerankAdmission)
+	for _, env := range [][]string{nil, {app.Config.Env[0], app.Config.Env[0]}} {
+		other := app
+		other.Config.Env = env
+		_, err := bindRerankAdmission(m, get, other)
+		require.ErrorIs(t, err, errOwnedRerankAdmission, "a bound settings mount needs a single matching profile pin")
+	}
 	att, err := bindRerankAdmission(m, get, app)
 	require.NoError(t, err)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, att.publish(canceled, rerankRevision), errOwnedRerankAdmission)
+	require.ErrorIs(t, att.publish(t.Context(), "not-a-settings-revision"), errOwnedRerankAdmission)
+	missing := *att
+	missing.dir = filepath.Join(base, "missing")
+	require.ErrorIs(t, missing.publish(t.Context(), rerankRevision), errOwnedRerankAdmission)
+	require.NoError(t, os.Chmod(path, 0o700))
+	require.ErrorIs(t, att.publish(t.Context(), rerankRevision), errOwnedRerankAdmission, "reject a settings directory whose ownership evidence changed")
+	require.NoError(t, os.Chmod(path, 0o755))
+	stale := filepath.Join(path, "synthetic-incomplete-previous-state")
+	require.NoError(t, os.WriteFile(stale, []byte("{}"), 0o600))
+	_, err = bindRerankAdmission(m, get, app)
+	require.ErrorIs(t, err, errOwnedRerankAdmission)
+	require.ErrorIs(t, att.publish(t.Context(), rerankRevision), errOwnedRerankAdmission)
+	require.NoFileExists(t, filepath.Join(path, rerankwire.SettingsReceiptName))
+	require.NoError(t, os.Remove(stale))
 	type result struct {
 		revision string
 		err      error

@@ -58,3 +58,58 @@ func TestRerankProtectedTimingDistinguishesMeasuredZeroFromLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestRerankPrivateTimingDirectionsRetainScopeAndChannelIdentity(t *testing.T) {
+	r, _, _ := makeRerankTimingRoster()
+	logs := r.trialLogs
+	logs.calls = nil
+	capture := h.NewConsoleCapture(&bytes.Buffer{}, nil, h.NewRunnerCredentialProtector("synthetic_key"), "timing-fixture")
+	id := uuid.NewString()
+	fields := func(call string) map[string]any {
+		return map[string]any{"timing_version": 1, "clock": "server_monotonic", "correlation_id": call, "tool": "recall_memory",
+			"team_id": logs.scope.TeamID, "profile_id": logs.scope.OwnerID, "credential_id": logs.scope.CredentialID,
+			"statements": 1, "sql_omitted": 0, "omitted": 0, "elapsed_us": 100, "interval_count": 1,
+			"application_outcome": "success", "intervals": []map[string]any{{"stage": "invoke", "outcome": "success", "offset_us": 10, "duration_us": 5}}}
+	}
+	take := func(event string, f map[string]any) error {
+		return logs.captureRerankTiming(t.Context(), capture, event, encodeRerankFixture(t, f))
+	}
+	sql := func(call string) map[string]any {
+		f := fields(call)
+		delete(f, "intervals")
+		f["interval_count"] = 0
+		f["sql_offsets_us"] = [][]int64{{10, 15}}
+		return f
+	}
+	unsupported := fields(uuid.NewString())
+	unsupported["tool"] = "list_evidence"
+	require.NoError(t, take("mcp_tool_timing", unsupported))
+	require.Empty(t, logs.calls, "non-Recall/Trace traffic does not claim an evaluation clock")
+	require.NoError(t, take("mcp_tool_timing", fields(id)))
+	f := sql(id)
+	f["tool"] = "trace_memory"
+	require.ErrorContains(t, take("eval_sql_intervals", f), "conflicting_rerank_timing_scope")
+	require.NotNil(t, logs.calls[id].mcp, "the conflicting scope is rejected before it changes the authenticated clock")
+	f = fields(uuid.NewString())
+	f["PROFILE_ID"] = f["profile_id"]
+	delete(f, "profile_id")
+	require.ErrorContains(t, take("mcp_tool_timing", f), "invalid_or_mixed_rerank_timing_scope")
+
+	newID := uuid.NewString()
+	require.NoError(t, take("mcp_tool_timing", fields(newID)))
+	f = sql(newID)
+	f["statements"] = 2
+	f["sql_offsets_us"] = [][]int64{{10, 15}, {30, 35}}
+	require.NoError(t, take("eval_sql_intervals", f), "authenticated incoherent counters cause a local coverage gap")
+	require.True(t, logs.calls[newID].unavailable)
+	require.Nil(t, logs.calls[newID].mcp)
+	require.NotNil(t, logs.calls[newID].rerankClock, "the retired authenticated interval still excludes a contradictory physical match")
+
+	lost := uuid.NewString()
+	f = fields(lost)
+	delete(f, "elapsed_us")
+	require.NoError(t, take("mcp_tool_timing", f))
+	require.NoError(t, take("eval_sql_intervals", sql(lost)))
+	require.True(t, logs.calls[lost].unavailable, "late SQL never supplies a missing whole-call envelope")
+	require.Nil(t, logs.calls[lost].sql)
+}

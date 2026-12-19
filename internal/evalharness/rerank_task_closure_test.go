@@ -76,6 +76,35 @@ func TestRerankLogicalWorkNeedsClosedLookupAndAssessmentEvidence(t *testing.T) {
 	fault.Assessment, fault.AbandonedReranking = DecisionWork{}, DecisionWork{}
 	require.True(t, check(fault, "decision_hop", true))
 	require.False(t, check(fault, "decision_hop", false))
+
+	for _, tc := range []struct {
+		stop                        string
+		completed, attempted, turns int
+		valid                       bool
+	}{
+		{"no_progress", 1, 1, 1, true},
+		{"no_progress", 0, 0, 0, false},
+		{"repeat_query", 1, 1, 1, true},
+		{"exclusion_limit", 2, 2, 2, false},
+		{"query_limit", 1, 1, 1, true},
+		{"exhausted", 2, 2, 2, true},
+		{"exhausted", 1, 1, 1, false},
+		{"stale_evidence", 0, 0, 1, true},
+		{"stale_evidence", 0, 0, 0, false},
+		{"unknown_stop", 0, 0, 0, false},
+	} {
+		c := base
+		c.Stop, c.Rounds, c.AttemptedLookups = tc.stop, tc.turns, tc.attempted
+		c.Lookups = []RerankLookup{newLookup(0, scoredDecisionWork())}
+		for j := 1; j <= tc.completed; j++ {
+			c.Lookups = append(c.Lookups, newLookup(j, scoredDecisionWork()))
+			c.Reranking.Add(scoredDecisionWork())
+		}
+		for range tc.turns {
+			c.Assessment.Add(scoredDecisionWork())
+		}
+		require.Equal(t, tc.valid, check(c, "decision_hop", false), "%s must agree with the proved hop bounds", tc.stop)
+	}
 }
 
 func TestRerankRestoredRankIsDiscreteAtEachCutoff(t *testing.T) {
@@ -91,6 +120,23 @@ func TestRerankRestoredRankIsDiscreteAtEachCutoff(t *testing.T) {
 		l.After.Recall = bogus
 		require.False(t, validRerankLookup(l, 0, basis), "replayed fractions must credit actual discrete source slots")
 	}
+	l.After = order
+	for _, tc := range []struct {
+		name   string
+		mutate func(*RerankLookup)
+	}{
+		{"unscored count attached to a closed lookup", func(x *RerankLookup) { x.Unscored = 1 }},
+		{"unknown machine reason", func(x *RerankLookup) { x.Reasons = map[string]int{"nondiagnostic": 1} }},
+		{"missing stage membership words", func(x *RerankLookup) { x.Hydrated = nil }},
+		{"stage reports gold outside the proved channels", func(x *RerankLookup) { x.Hydrated = []uint32{1 << 9} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := l
+			tc.mutate(&x)
+			require.False(t, validRerankLookup(x, 0, basis))
+		})
+	}
+	require.False(t, discreteRerankRecall([3]float64{}, 0), "a missing gold universe must not be published as zero recall")
 }
 
 func TestRerankReturnedRecallUsesOnlyNewlyAvailableSlots(t *testing.T) {
