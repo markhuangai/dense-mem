@@ -9,7 +9,7 @@ workflows: ["evidence","diagnose"]
 
 Recall returns eligible authorized Evidence, bounded Evidence conflicts, current related-topic hints, search states, and explicit degradations. Array order conveys rank; scores and provider attempts are not public result fields.
 
-Recall expansion is off by default. With `recall.expansion_enabled` set to `true`, Recall takes up to five initial authorized hits per space. One bounded expansion uses distinctive terms and, for current shared Evidence, direct Topic peers. Candidate limits and a discount for broad Topics constrain expansion. Up to two qualifying expansion hits can enter the top ten. The optional Decision API reranks the authorized shortlist with same-space bridge context outside the database transaction. If that call fails, Recall reports the degradation and returns the deterministic order.
+Recall expansion is off by default. With `recall.expansion_enabled` set to `true`, Recall takes up to five initial authorized hits per space. One bounded expansion uses distinctive terms and, for current shared Evidence, direct Topic peers. Candidate limits and a discount for broad Topics constrain expansion. Up to two qualifying expansion hits can enter the top ten. The optional Decision API can reorder an authorized shortlist outside the database transaction. It cannot grant access or add a new candidate. Expansion and multi-hop remain separate settings.
 
 ## Retrieval Flow
 
@@ -34,6 +34,16 @@ flowchart TB
 ```
 
 A question embedding is reused across authorized branches. With `recall.disable_query_embedding` set to `true`, Recall uses the lexical arm. Explicit topic selection searches shared Evidence only. Candidate selection and counting are scoped before IDs leave the adapter. Hydration checks authorization and eligibility again. See [Recall Search Modes]({{ '/Configuration/#recall-search-modes' | relative_url }}).
+
+## What Optional Reranking Changes
+
+On the [#1081 source profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}), turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/45a931bef1d249bc67e4fbfe3ad27006727aee18/internal/recall/retrieval.go#L67-L97) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/45a931bef1d249bc67e4fbfe3ad27006727aee18/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
+
+After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection. That selection can produce one feedback snapshot, but only if Recall feedback is enabled. A comparison of the two orders does not write another feedback event.
+
+For example, with a limit of ten, a source at position 14 in the shortlist can move into the result; one absent from the shortlist cannot. The [evaluation guide]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}) explains why the first-lookup comparison and the final answer are separate.
+
+**中文：** 开启重排不会多取候选。请求 10 条时，每个已授权空间的词法、向量通道各最多取 60 条，随后最多对 50 组符合条件的结果打分。并列保留原顺序；可选评分失败时保留完整的原授权顺序并报告降级。已失效的权限不能靠回退绕过。只有启用召回反馈时，才会根据实际返回的结果生成反馈快照；比较前后排序不会新增反馈事件。
 
 ## Eligibility
 
@@ -93,15 +103,20 @@ stored as memory or feedback.
 
 Use the protected operator DEBUG console to distinguish `recall_hop_assessment`
 from `recall_hop_search` and to compare initial, intermediate and final ranks.
-The opt-in policy retains up to 512 stage intervals and 4,096 SQL timing
-intervals per Recall. Ordinary Recall retains up to 64 and 256, respectively.
+Opt-in multi-hop Recall and measured Recall in both authenticated #1081
+evaluation arms retain up to 512 stage intervals and 4,096 SQL timing
+intervals per call. This includes measured ordinary multi-turn Recall without
+server-side multi-hop. Ordinary production Recall and Trace retain up to
+64 stage and 256 SQL timing intervals per call.
 Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
 
-Each request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/internal/recall/recall.go#L118-L127), after authentication and
+An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/45a931bef1d249bc67e4fbfe3ad27006727aee18/internal/recall/recall.go#L118-L127), after authentication and
 request validation. If the setting cannot be read or is invalid, ordinary
 Recall skips multi-hop, reports degradation and keeps its normal authorized
-retrieval path. Neither a query nor a client option can turn it on.
+retrieval path. Neither a query nor a client option can turn it on. The owned
+[evaluation profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }})
+separately rejects settings drift.
 
 **中文说明：** 多跳召回使用管理员在私有控制门户保存的设置，而不是请求参数。
 未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，

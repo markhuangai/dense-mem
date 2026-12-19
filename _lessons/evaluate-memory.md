@@ -22,7 +22,7 @@ frames:
   - id: score
     title: "Compare results to the sources"
     behavior: "The report shows how often search surfaced a useful source."
-    mechanics: "Single-call and multi-turn readers share the initial Recall by default. In a split trial, each reader searches independently. Compare reader behavior only where the complete policy-neutral first inputs match."
+    mechanics: "Main and fixtures share the initial Recall. Live evaluation on a validated owner PR runs independent jobs: single-call uses Decision-assessed hopping; ordinary multi-turn has server hopping off. Both rerank eligible groups. Compare the order of the same groups on the first lookup, final returned Evidence, and answers separately. Paired answer outcomes require matching complete first inputs of the same policy-neutral version; later tool use can still differ."
     story:
       - ["question", "Example question", "$question", ""]
       - ["room", "Expected source", "$room", ""]
@@ -32,5 +32,5 @@ frames:
       - ["room", "Expected source mapping", "Score retrieved support", "gate"]
       - ["result", "Dataset report", "Record score and completion", "result"]
     fields: ["eval-result", "recall-id"]
-sources: [["Manual evaluation selection", ".github/workflows/run-evaluation.yml"], ["Public evaluation workflow", ".github/workflows/evaluation.yml"], ["Source scoring", "internal/evalharness/report.go"], ["Evaluation guide", "tests/eval/README.md"]]
+sources: [["Manual evaluation selection", ".github/scripts/evaluation-dispatch.cjs#L123-L159"], ["Public evaluation workflow", ".github/workflows/evaluation.yml#L293-L310"], ["Same-shortlist and final source scoring", "cmd/eval-runner/rerank_replay.go"], ["Evaluation guide", "tests/eval/README.md"]]
 ---

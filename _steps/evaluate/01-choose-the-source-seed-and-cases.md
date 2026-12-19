@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["Use a dated seed suffix to select a saved version. The workflow pins each selected seed before model work."]
 ---
 
-For ordinary scoring, choose a production image and at least one public dataset. Leave `seed_version` at `latest` for each dataset’s current verified seed. An authorized `split` or `hop` trial instead requires all five datasets and one verified dated suffix. Once the stable refresh workflow is on main, successful stable releases migrate the existing seeds automatically. Use the local Docker builder for a fresh import.
+For shared live scoring on `main`, choose a production or preview image and at least one public dataset. `latest` selects each dataset’s current verified seed. For a live evaluation from a validated owner PR, use its exact preview digest, **all five** locked datasets, and one explicitly verified dated `seed_version`; `latest` is rejected on this route. An image tagged for a PR does not switch a workflow on `main` into PR mode. For fresh corpus imports use the local Docker builder, not a live scoring job.
