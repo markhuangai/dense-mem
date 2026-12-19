@@ -543,7 +543,7 @@ variable is ignored; use the portal to opt in again.
 This is not a YAML or environment setting, a team preference, or the **Model
 decisions → Recall reranking** switch. The end-user portal and MCP clients
 cannot change it. Operators can verify it at `GET /control/api/config/recall`.
-The [private control API](https://github.com/markhuangai/dense-mem/blob/45a931bef1d249bc67e4fbfe3ad27006727aee18/internal/http/control_portal_recall_config.go#L37-L54)
+The [private control API](https://github.com/markhuangai/dense-mem/blob/2148a06c429342d966101ad85030062c6d14d010/internal/http/control_portal_recall_config.go#L37-L54)
 accepts a control token or a signed-in control session. Saving sends one item
 in a PATCH; session-based writes require CSRF protection. The response’s
 `data.effective.multi_hop_enabled` is a Boolean. No saved row means off; an
