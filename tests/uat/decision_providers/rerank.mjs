@@ -35,8 +35,8 @@ function ordered(groups) {
     new Set(indexed.map(g=>g.id_hash)).size===indexed.length, "scoring task lost, repeated or renumbered a candidate");
   return indexed.map(g=>g.id_hash);
 }
-// Reduce the final public result to the exact content-free references persisted
-// by Recall. A duplicate equivalent uses the best public rank, not an extra row.
+// Evidence rank is its public array position; topics carry an explicit rank.
+// A duplicate equivalent uses the best public rank, not an extra row.
 function finalRefs(result) {
   const refs = new Map();
   const add = (type,id,rank) => {
@@ -45,8 +45,7 @@ function finalRefs(result) {
     refs.set(key,Math.min(refs.get(key)??Infinity,rank));
   };
   result.results.forEach((row,i)=>{
-    assert(row.rank===i+1,"public Evidence ranks were not recomputed");
-    for (const id of [row.evidence_id,...(row.equivalent_evidence_ids??[])]) add("evidence",id,row.rank);
+    for (const id of [row.evidence_id,...(row.equivalent_evidence_ids??[])]) add("evidence",id,i+1);
   });
   for (const row of result.related_topics??[]) add("topic",row.topic_id,row.rank);
   return refs;

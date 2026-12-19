@@ -23,7 +23,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
-	"github.com/markhuangai/dense-mem/internal/embedding"
+	embeddingprovider "github.com/markhuangai/dense-mem/internal/embedding"
 	h "github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
@@ -33,6 +33,7 @@ import (
 	w "github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	sc "github.com/markhuangai/dense-mem/internal/search/contract"
+	toolregistry "github.com/markhuangai/dense-mem/internal/tools/registry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -361,14 +362,19 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 	require.NoError(t, err)
 	hopping := strategy == w.StrategyDecisionHop
 	embedClient := observability.DiagnosticHTTPClient(client, logger.ContextSlog(), protector)
-	embed := embedding.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: w.DecisionEndpoint, AIAPIKey: replayFixtureKey,
+	embed := embeddingprovider.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: w.DecisionEndpoint, AIAPIKey: replayFixtureKey,
 		AIEmbeddingModel: m.EmbeddingModel, AIEmbeddingDimensions: m.EmbeddingDimensions}, embedClient)
-	svc := recall.NewRecallService(recall.RecallDependencies{Search: store, Provider: embedding.NewRetryEmbeddingProviderWithKey(embed, logger, replayFixtureKey), Decisions: decisions,
+	svc := recall.NewRecallService(recall.RecallDependencies{Search: store, Provider: embeddingprovider.NewRetryEmbeddingProviderWithKey(embed, logger, replayFixtureKey), Decisions: decisions,
 		DecisionSettings: owned, TopicMaintenanceConfig: owned, Logger: logger, DiagnosticProtector: protector,
 		Hop: recall.HopConfig{EvaluationDecisionRerank: true, EvaluationExpected: &hopping, Decision: owned.cfg.Provider,
 			EvaluationRerankScope: w.CallScope{WorkflowRunID: m.WorkflowRunID, RunAttempt: 1, JobID: m.RerankBinding.JobID, Dataset: m.Dataset, Strategy: strategy},
 			ReadEnabled:           func(context.Context) (bool, error) { return hopping, nil }, ReadEvaluationRerankPolicy: owned.DecisionRuntimeConfig}})
 	obs := observability.NewMCPObserver([]string{"recall_memory"}, nil, nil)
+	registry, err := toolregistry.BuildActive(toolregistry.Dependencies{RecallBindings: toolregistry.RecallBindings{Service: svc}})
+	require.NoError(t, err)
+	tool, ok := registry.Get(toolregistry.ToolRecallMemory)
+	require.True(t, ok)
+	require.NotNil(t, tool.Invoke)
 	down := func(query string, known []string) h.MemoryCall {
 		t.Helper()
 		corr := uuid.NewString()
@@ -387,21 +393,26 @@ func assertRerankReplayCell(t *testing.T, strategy, policy string, faults ...str
 			params["known_evidence_ids"] = known
 		}
 		decode := observability.StartMCPStage(ctx, "decode")
-		// Reuse the public argument and result representations; the harness
-		// observes the same integer/rank JSON shapes as an actual MCP client.
-		var request recall.RecallRequest
+		// Invoke the production binding, not the internal RecallResult encoder.
+		var request map[string]any
 		require.NoError(t, json.Unmarshal(encodeRerankFixture(t, params), &request))
 		decode.Finish(nil)
-		observability.StartMCPStage(ctx, "validation").Finish(nil)
+		validation := observability.StartMCPStage(ctx, "validation")
+		e := toolregistry.ValidateContractInput(tool, request, a.Grants)
+		validation.Finish(e)
+		require.NoError(t, e)
+		ctx = toolregistry.WithValidatedContractInput(ctx, tool)
 		invoke := observability.StartMCPStage(ctx, "invoke")
-		result, e := svc.Recall(ctx, request)
+		result, e := tool.Invoke(ctx, "", request)
 		invoke.Finish(e)
 		require.NoError(t, e)
 		require.NotNil(t, result)
-		validate := observability.StartMCPStage(ctx, "encode")
+		encode := observability.StartMCPStage(ctx, "encode")
 		var wire map[string]any
-		require.NoError(t, json.Unmarshal(encodeRerankFixture(t, result), &wire))
-		validate.Finish(nil)
+		sdk := json.NewDecoder(bytes.NewReader(encodeRerankFixture(t, result)))
+		sdk.UseNumber()
+		require.NoError(t, sdk.Decode(&wire))
+		encode.Finish(nil)
 		stop := time.Now()
 		span.Finish(ctx, stop, "success")
 		return h.MemoryCall{CorrelationID: corr, Tool: "recall_memory", Arguments: params, Result: wire, ElapsedMS: float64(stop.Sub(start).Microseconds()) / 1000}
@@ -1033,12 +1044,13 @@ func digestReplayFixtureObservation(t *testing.T, q h.Question, host h.HostResul
 			row, ok := raw.(map[string]any)
 			require.True(t, ok)
 			passage, exists := row["context"].(string)
-			rank, rk := row["rank"].(float64)
-			require.True(t, exists && rk && rank == float64(j+1) && row["equivalents_truncated"] == false && row["context_truncated"] != true,
+			require.NotContains(t, row, "rank", "the production MCP Evidence projection is ordered and does not expose internal ranks")
+			require.True(t, exists && row["equivalents_truncated"] == false && row["context_truncated"] != true,
 				"incorrect exact public Recall result")
-			eq, _ := row["equivalent_evidence_ids"].([]any)
+			eq, eqOK := row["equivalent_evidence_ids"].([]any)
+			require.True(t, eqOK)
 			require.Empty(t, eq)
-			hashes = append(hashes, map[string]any{"id": row["evidence_id"], "sha256": hashBytes([]byte(passage)), "space_kind": row["space_kind"], "rank": int(rank), "exact": true})
+			hashes = append(hashes, map[string]any{"id": row["evidence_id"], "sha256": hashBytes([]byte(passage)), "space_kind": row["space_kind"], "rank": j + 1, "exact": true})
 		}
 		c.Result = map[string]any{"recall_id": c.Result["recall_id"], "results": hashes, "degradations": c.Result["degradations"], "search_states": c.Result["search_states"]}
 		rows[i] = c

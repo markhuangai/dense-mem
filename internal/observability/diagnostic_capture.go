@@ -78,13 +78,11 @@ func (p *CredentialProtector) CheckDiagnosticChunkSerialization(chunks []Diagnos
 	if p == nil {
 		return CredentialProtectionUnsupported
 	}
-	if p.configurationErr != CredentialProtectionAvailable {
-		return p.configurationErr
+	snapshotter := p.snapshotter(authenticatedSecrets)
+	if reason := snapshotter.logRegistryStatus(); reason != CredentialProtectionAvailable {
+		return reason
 	}
-	if credentialSecretTooLong(authenticatedSecrets) {
-		return CredentialProtectionSecretTooLong
-	}
-	index := p.variantIndex(authenticatedSecrets)
+	index := snapshotter.index
 	if len(index.variants) == 0 {
 		return CredentialProtectionAvailable
 	}
@@ -212,6 +210,17 @@ func writeDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Dia
 		return DiagnosticBodyProof{Reason: "debug_unavailable"}
 	}
 	ctx = WithSinkSuppressed(ctx)
+	if handler, ok := logger.Handler().(credentialRedactingHandler); wantProof && ok {
+		// A proof depends on the actual root logger being able to emit the
+		// original event identity, not on its fallback or on the body alone.
+		snapshotter := handler.protector.snapshotter(AuthenticationSecretsFromContext(ctx))
+		if reason := snapshotter.logRegistryStatus(); reason != CredentialProtectionAvailable {
+			return DiagnosticBodyProof{Reason: reason.Code()}
+		}
+		if !snapshotter.permitsFixedLogText(event) {
+			return DiagnosticBodyProof{Reason: CredentialProtectionFormattingFailed.Code()}
+		}
+	}
 	started := time.Now()
 	chunks := CaptureDiagnosticBody(ctx, protector, body, maxBytes)
 	proof := DiagnosticBodyProof{}

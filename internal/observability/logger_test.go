@@ -460,16 +460,14 @@ func TestClientProvidedCorrelationRejectsUnverifiedPresentedSecret(t *testing.T)
 	assert.Empty(t, sink.records[0].CorrelationID)
 }
 
-func TestOversizedPresentedSecretMakesDiagnosticUnavailable(t *testing.T) {
+func TestOversizedPresentedSecretSuppressesLogDiagnostic(t *testing.T) {
 	root := New(slog.LevelDebug)
 	sink := &recordingLogSink{}
 	require.NoError(t, root.AttachSink(sink))
 	secret := strings.Repeat("x", MaxCredentialSecretBytes+1)
 	ctx := requestctx.WithAuthenticationSecrets(context.Background(), secret)
 	root.InfoContext(ctx, "authentication rejected", String("detail", "safe"))
-	require.Len(t, sink.records, 1)
-	assert.Equal(t, "[diagnostic unavailable]", sink.records[0].Message)
-	assert.NotContains(t, sink.records[0].Message, secret)
+	require.Empty(t, sink.records)
 }
 
 func TestLoggerPersistsExternalCallerFunction(t *testing.T) {
@@ -648,6 +646,44 @@ func TestContextAuthenticationSecretsAreProtectedAtSink(t *testing.T) {
 	require.Len(t, sink.records, 1)
 	assert.NotContains(t, sink.records[0].Message, "per-call-secret")
 	assert.NotContains(t, sink.records[0].Attrs["detail"], "per-call-secret")
+}
+
+func TestUnusableLogRegistrySuppressesBothSinksAndEmptyCaptureProof(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		protector *CredentialProtector
+		reason    CredentialProtectionUnavailableReason
+	}{
+		{"marker collision", &CredentialProtector{index: &credentialVariantIndex{markerCollision: true}}, CredentialProtectionFormattingFailed},
+		{"unavailable registry", &CredentialProtector{configurationErr: CredentialProtectionSecretTooLong}, CredentialProtectionSecretTooLong},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Inject preclassified states without supplying credentials.
+			var out bytes.Buffer
+			root := NewConsoleWithProtector(LevelTrace, test.protector, &out)
+			sink := &recordingLogSink{}
+			require.NoError(t, root.AttachSink(sink))
+			log := root.ContextSlog().With(slog.String("kind", "synthetic")).WithGroup("diagnostic")
+			log.InfoContext(t.Context(), "synthetic observation")
+			require.Equal(t, test.reason, test.protector.CheckDiagnosticChunkSerialization(nil, MaxOperationMetadataBytes))
+			proof := LogDiagnosticBodyProof(t.Context(), log, NewCredentialProtector(), "synthetic capture", nil, MaxOperationMetadataBytes)
+			require.False(t, proof.Exact)
+			require.Empty(t, proof.SHA256)
+			require.Equal(t, test.reason.Code(), proof.Reason)
+			require.Empty(t, out.String())
+			require.Empty(t, sink.records)
+		})
+	}
+
+	var out bytes.Buffer
+	root := NewConsoleWithProtector(LevelTrace, NewCredentialProtector(), &out)
+	sink := &recordingLogSink{}
+	require.NoError(t, root.AttachSink(sink))
+	root.ContextSlog().Info("ordinary observation")
+	root.ContextSlog().Info(strings.Repeat("x", MaxOperationMetadataBytes*2))
+	require.Contains(t, out.String(), "ordinary observation")
+	require.Len(t, sink.records, 2)
+	require.Equal(t, "[diagnostic unavailable]", sink.records[1].Message)
 }
 
 func TestCredentialRedactingHandlerProtectsPerCallSecretInBoundAttributes(t *testing.T) {

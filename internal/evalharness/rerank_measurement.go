@@ -456,7 +456,7 @@ func rerankObservation(q string, host HostResult) *Observation {
 		var result []map[string]any
 		if rows, ok := c.Result["results"].([]any); ok && len(rows) <= 50 {
 			result = make([]map[string]any, 0, len(rows))
-			for _, raw := range rows {
+			for i, raw := range rows {
 				v, _ := raw.(map[string]any)
 				eq, ok := v["equivalent_evidence_ids"].([]any)
 				if raw, p := v["equivalent_evidence_ids"]; p && raw == nil {
@@ -468,9 +468,13 @@ func rerankObservation(q string, host HostResult) *Observation {
 				}
 				ec, eok := v["equivalents_truncated"].(bool)
 				context, cok := v["context"].(string)
-				rank := intValue(v["rank"])
-				rb, _ := json.Marshal(v["rank"])
-				result = append(result, map[string]any{"id": v["evidence_id"], "sha256": bytesHash([]byte(context)), "space_kind": v["space_kind"], "rank": rank, "exact": cok && string(rb) == strconv.Itoa(rank) && rank > 0 && tok && !trunc && eok && !ec && ok && len(eq) == 0})
+				// Public Recall Evidence is ordered; its rows do not declare ranks.
+				rank, rankOK := i+1, true
+				if explicit, present := v["rank"]; present {
+					encoded, err := json.Marshal(explicit)
+					rankOK = err == nil && intValue(explicit) == rank && string(encoded) == strconv.Itoa(rank)
+				}
+				result = append(result, map[string]any{"id": v["evidence_id"], "sha256": bytesHash([]byte(context)), "space_kind": v["space_kind"], "rank": rank, "exact": cok && rankOK && tok && !trunc && eok && !ec && ok && len(eq) == 0})
 			}
 		}
 		z.Result = map[string]any{"recall_id": c.Result["recall_id"], "results": result, "degradations": c.Result["degradations"], "search_states": c.Result["search_states"]}

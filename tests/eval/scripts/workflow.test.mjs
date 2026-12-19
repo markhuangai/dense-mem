@@ -274,9 +274,54 @@ test("own-PR evaluation executes authorization against the publishing attempt af
   }
   statuses.pop();
   assert.equal((await standalone(github, context, { ...manual, INPUT_MODE: "fixtures", INPUT_IMAGE: previewPinnedImage })).image, previewPinnedImage);
-  for (const image of ["test-43", "candidate", previewPinnedImage.replace(/a{64}$/, "b".repeat(64))]) {
-    await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: image }), /own open|matching test-|digest/);
-  }
+  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: "test-43" }), /own open/);
+  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: "candidate" }), /matching test-/);
+  const wrongDigest = previewPinnedImage.replace(/a{64}$/, "b".repeat(64));
+  await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: wrongDigest }), /successful full production-image E2E/);
+  // Fixtures still require the exact preview digest, without the live E2E gate.
+  await assert.rejects(standalone(github, context, { ...manual, INPUT_MODE: "fixtures", INPUT_IMAGE: wrongDigest }),
+    /preview differs from the requested digest/);
+  const bot = { login: "github-actions[bot]" };
+  const aggregateJob = "Run production-image E2E / Aggregate production E2E results";
+  const validationJobs = ["Publish trusted preview", "Run production-image E2E / Authorize and resolve production image",
+    aggregateJob, "Report production-image E2E", "Validate approved PR / CI / Aggregate repository CI"].map((name, index) => ({
+    id: index + 1, name, run_id: published.id, head_sha: revision, run_attempt: 1, status: "completed", conclusion: "success",
+    steps: name === aggregateJob ? [{ name: "Require exact successful scenario and database membership", conclusion: "success" }] : [],
+  }));
+  const validatedRun = { ...published, status: "completed", conclusion: "success" };
+  const eligibleGithub = {
+    paginate: async (method, args, map) => { const page = await method(args); return map ? map(page) : page; },
+    rest: { ...github.rest,
+      repos: { ...github.rest.repos, listCommitStatusesForRef: async () => [
+        { ...statuses[0], creator: bot }, { id: 3, creator: bot, state: "success", context: "Production image E2E", target_url: target },
+        { id: 4, creator: bot, state: "success", context: "Repository CI", target_url: target },
+      ] },
+      actions: { ...github.rest.actions,
+        getWorkflowRun: async ({ run_id }) => {
+          assert.equal(run_id, validatedRun.id);
+          return { data: validatedRun };
+        },
+        getWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
+          assert.equal(run_id, validatedRun.id);
+          assert.equal(attempt_number, validatedRun.run_attempt);
+          return { data: validatedRun };
+        },
+        listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
+          assert.equal(run_id, published.id);
+          assert.equal(attempt_number, published.run_attempt);
+          // Octokit pagination exposes the job count on the normalized array.
+          return { data: Object.assign([...validationJobs], { total_count: validationJobs.length }) };
+        },
+      },
+    },
+  };
+  const live = { ...manual, SEED_VERSION: "20261217T022244000Z-v2.9.6" };
+  assert.deepEqual(await standalone(eligibleGithub, context, live), {
+    image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha,
+    eligibility_gate: "2:3:4", evaluation_policy: "rerank", answer_workers: "6",
+  });
+  await assert.rejects(standalone(eligibleGithub, context, { ...live, INPUT_IMAGE: wrongDigest }),
+    /preview differs from the requested digest/);
   for (const change of [{ sha: "d".repeat(40) }, { ref: "refs/heads/other" }, { actor: "another" }]) {
     await assert.rejects(standalone(github, { ...context, ...change }, manual), /own open/);
   }
@@ -1280,7 +1325,12 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   fs.rmSync(path.join(root, "aggregate"), { recursive: true });
   fs.writeFileSync(env.GITHUB_OUTPUT, "");
   for (const name of original.keys()) fs.copyFileSync(path.join(secondArtifact, name), path.join(firstArtifact, name));
-  const child = spawnSync(process.execPath, ["tests/eval/scripts/workflow.mjs", "aggregate"], { env, encoding: "utf8" });
+  // Historical split receipts cannot enter the hosted aggregation path.
+  await assert.rejects(main("aggregate", env), /historical protocols are read-only/);
+  assert.equal(fs.existsSync(path.join(root, "aggregate")), false);
+  const archiveModule = JSON.stringify(new URL("./workflow.mjs", import.meta.url).href);
+  const archiveCommand = `import { readArchivedTrial } from ${archiveModule}; await readArchivedTrial(process.env);`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "--eval", archiveCommand], { env, encoding: "utf8" });
   assert.ifError(child.error);
   assert.equal(child.status, 1);
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");

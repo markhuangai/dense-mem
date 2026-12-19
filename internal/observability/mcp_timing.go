@@ -322,7 +322,12 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 				detail["exchange_id"] = v.Exchange
 			}
 			if v.decision != nil {
-				detail["decision_http"] = *v.decision
+				// Project only the on-wire receipt fields into logger-safe values.
+				detail["decision_http"] = map[string]any{
+					"binding_sha256": v.decision.BindingSHA256,
+					"status":         v.decision.Status,
+					"disposition":    v.decision.Disposition,
+				}
 			}
 			if v.decisionTaskSHA256 != "" {
 				detail["decision_task_sha256"] = v.decisionTaskSHA256

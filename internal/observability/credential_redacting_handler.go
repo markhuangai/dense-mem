@@ -155,8 +155,34 @@ type protectedLogContext struct {
 	unavailable CredentialProtectionUnavailableReason
 }
 
+// logRegistryStatus also verifies the fixed attribute and correlation-ID
+// substitute before any output can reach a delegate or claim a capture proof.
+func (s credentialSnapshotter) logRegistryStatus() CredentialProtectionUnavailableReason {
+	if s.unavailable != CredentialProtectionAvailable {
+		return s.unavailable
+	}
+	if s.index == nil {
+		return CredentialProtectionUnsupported
+	}
+	if s.index.markerCollision || (len(s.index.variants) != 0 && !s.permitsFixedLogText(CredentialProtectionRedacted)) {
+		return CredentialProtectionFormattingFailed
+	}
+	return CredentialProtectionAvailable
+}
+
+func (s credentialSnapshotter) permitsFixedLogText(text string) bool {
+	snapshot := s.snapshot(text, MaxOperationMetadataBytes)
+	got, ok := snapshot.Value.(string)
+	return snapshot.UnavailableReason == CredentialProtectionAvailable && ok && got == text
+}
+
 func (h credentialRedactingHandler) Handle(ctx context.Context, record slog.Record) error {
 	snapshotter := h.protector.snapshotter(AuthenticationSecretsFromContext(ctx))
+	if snapshotter.logRegistryStatus() != CredentialProtectionAvailable {
+		// Without a usable credential registry we cannot affirm that any
+		// substitute is safe. Do not forward anything to any sink.
+		return nil
+	}
 	protectedContext := protectedLogContext{trusted: trustedContextAttrs(ctx, snapshotter)}
 	legacy := h.legacyCompatibility && legacyLogging(ctx)
 	message := record.Message
@@ -164,10 +190,14 @@ func (h credentialRedactingHandler) Handle(ctx context.Context, record slog.Reco
 		message = legacyRedactSensitiveText(message)
 	}
 	protectedMessage := snapshotter.snapshot(message, MaxOperationMetadataBytes)
-	message = "[diagnostic unavailable]"
 	if protectedMessage.UnavailableReason == CredentialProtectionAvailable {
 		message, _ = protectedMessage.Value.(string)
 	} else {
+		const unavailableMessage = "[diagnostic unavailable]"
+		if !snapshotter.permitsFixedLogText(unavailableMessage) {
+			return nil
+		}
+		message = unavailableMessage
 		protectedContext.unavailable = protectedMessage.UnavailableReason
 	}
 	sanitized := slog.NewRecord(record.Time, record.Level, message, record.PC)
