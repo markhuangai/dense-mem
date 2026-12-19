@@ -1,11 +1,17 @@
 package observability
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
 
 const maxMCPIntervals = 64
@@ -51,13 +57,67 @@ type MCPCall struct {
 	recallHop  bool
 }
 
+const (
+	DecisionHTTPComplete        = "complete"
+	DecisionHTTPNoResponse      = "no_response"
+	DecisionHTTPBodyInterrupted = "body_interrupted"
+	DecisionHTTPBodyLimit       = "body_limit"
+)
+
+// DecisionHTTPProof attributes a real private HTTP interval. It has no
+// request/response content, credentials or labels and is not exported to OTLP.
+type DecisionHTTPProof struct {
+	BindingSHA256 string `json:"binding_sha256"`
+	Status        int    `json:"status"`
+	Disposition   string `json:"disposition"`
+}
+
+func (p DecisionHTTPProof) Valid() bool {
+	var digest [32]byte
+	if len(p.BindingSHA256) != 2*len(digest) {
+		return false
+	}
+	if _, err := hex.Decode(digest[:], []byte(p.BindingSHA256)); err != nil {
+		return false
+	}
+	switch p.Disposition {
+	case DecisionHTTPNoResponse:
+		return p.Status == 0
+	case DecisionHTTPComplete, DecisionHTTPBodyInterrupted, DecisionHTTPBodyLimit:
+		return p.Status >= 100 && p.Status <= 599
+	default:
+		return false
+	}
+}
+
+// UnmarshalJSON rejects a missing status rather than interpreting it as the
+// explicit zero used for a transport attempt without a response.
+func (p *DecisionHTTPProof) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	var x DecisionHTTPProof
+	var status *int
+	if jsonstrict.Decode(bytes.NewReader(raw), &fields, 512) != nil || len(fields) != 3 ||
+		json.Unmarshal(fields["binding_sha256"], &x.BindingSHA256) != nil || json.Unmarshal(fields["status"], &status) != nil ||
+		status == nil || json.Unmarshal(fields["disposition"], &x.Disposition) != nil {
+		return errors.New("invalid private Decision HTTP receipt")
+	}
+	x.Status = *status
+	if !x.Valid() {
+		return errors.New("invalid private Decision HTTP disposition")
+	}
+	*p = x
+	return nil
+}
+
 type mcpInterval struct {
-	Exchange   string `json:"exchange_id,omitempty"`
-	Stage      string `json:"stage"`
-	Outcome    string `json:"outcome"`
-	Offset     int64  `json:"offset_us"`
-	Duration   int64  `json:"duration_us"`
-	start, end time.Time
+	decision           *DecisionHTTPProof
+	decisionTaskSHA256 string
+	Exchange           string `json:"exchange_id,omitempty"`
+	Stage              string `json:"stage"`
+	Outcome            string `json:"outcome"`
+	Offset             int64  `json:"offset_us"`
+	Duration           int64  `json:"duration_us"`
+	start, end         time.Time
 }
 
 func (o *MCPObserver) Start(ctx context.Context, tool string, start time.Time, logger *slog.Logger) (context.Context, *MCPCall) {
@@ -104,15 +164,47 @@ func RecordMCPStage(ctx context.Context, name string, start time.Time, err error
 		return
 	}
 	if name == "assessment_http" {
-		end := time.Now()
-		outcome := string(readOutcome(err))
-		if m := c.observer.metrics; m != nil {
-			m.operational.mcpStageDuration.WithLabelValues(c.tool, name, outcome).Observe(end.Sub(start).Seconds())
-		}
-		c.recordExchange(name, outcome, start, end, ExchangeScopeFromContext(ctx).ExchangeID)
+		c.recordDecisionInterval(name, start, time.Now(), err, ExchangeScopeFromContext(ctx).ExchangeID, nil)
 		return
 	}
 	MCPStage{call: c, name: name, start: start}.Finish(err)
+}
+
+// RecordMCPDecisionInterval accepts only a scoped, actually dispatched Recall
+// HTTP interval. The producer uses this same pair of clock samples in the
+// physical receipt. The private correlation ID is never a metric label.
+func RecordMCPDecisionInterval(ctx context.Context, name string, start, end time.Time, err error, proof DecisionHTTPProof) {
+	if ctx == nil || (name != "rerank_http" && name != "assessment_http") || start.IsZero() || end.Before(start) || !proof.Valid() {
+		return
+	}
+	c, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	id := ExchangeScopeFromContext(ctx).ExchangeID
+	if c == nil || c.tool != "recall_memory" || id == "" {
+		return
+	}
+	c.recordDecisionInterval(name, start, end, err, id, &proof)
+}
+
+// RecordMCPDecisionTaskInterval independently brackets an actual logical
+// trial task, including a context stop which never reaches the transport.
+// This is private collector evidence, not a metric or tracing stage.
+func RecordMCPDecisionTaskInterval(ctx context.Context, start, end time.Time, err error, bindingSHA256 string) {
+	if ctx == nil || start.IsZero() || end.Before(start) || len(bindingSHA256) != 64 {
+		return
+	}
+	c, _ := ctx.Value(mcpTimingKey{}).(*MCPCall)
+	if c == nil || c.tool != "recall_memory" {
+		return
+	}
+	c.recordExchangeProof("decision_task", string(readOutcome(err)), start, end, "", nil, bindingSHA256)
+}
+
+func (c *MCPCall) recordDecisionInterval(name string, start, end time.Time, err error, id string, proof *DecisionHTTPProof) {
+	outcome := string(readOutcome(err))
+	if m := c.observer.metrics; m != nil {
+		m.operational.mcpStageDuration.WithLabelValues(c.tool, name, outcome).Observe(end.Sub(start).Seconds())
+	}
+	c.recordExchangeProof(name, outcome, start, end, id, proof, "")
 }
 
 func (s MCPStage) Finish(err error) {
@@ -173,6 +265,10 @@ func (c *MCPCall) record(name, outcome string, start, end time.Time) {
 }
 
 func (c *MCPCall) recordExchange(name, outcome string, start, end time.Time, exchange string) {
+	c.recordExchangeProof(name, outcome, start, end, exchange, nil, "")
+}
+
+func (c *MCPCall) recordExchangeProof(name, outcome string, start, end time.Time, exchange string, proof *DecisionHTTPProof, taskBinding string) {
 	if c == nil || !c.detail {
 		return
 	}
@@ -189,7 +285,7 @@ func (c *MCPCall) recordExchange(name, outcome string, start, end time.Time, exc
 		c.omitted++
 		return
 	}
-	c.intervals = append(c.intervals, mcpInterval{Stage: name, Exchange: exchange, Outcome: outcome, Offset: start.Sub(c.start).Microseconds(), Duration: end.Sub(start).Microseconds(), start: start, end: end})
+	c.intervals = append(c.intervals, mcpInterval{Stage: name, Exchange: exchange, Outcome: outcome, Offset: start.Sub(c.start).Microseconds(), Duration: end.Sub(start).Microseconds(), start: start, end: end, decision: proof, decisionTaskSHA256: taskBinding})
 }
 
 func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
@@ -210,7 +306,11 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 	if m := c.observer.metrics; m != nil {
 		m.operational.mcpToolDuration.WithLabelValues(c.tool, outcome).Observe(elapsed.Seconds())
 	}
-	traceID := c.observer.exports.exportCall(c.tool, outcome, c.start, end, intervals, omitted)
+	exportable := intervals
+	if c.observer.exports != nil && slices.ContainsFunc(intervals, func(v mcpInterval) bool { return v.decisionTaskSHA256 != "" }) {
+		exportable = slices.DeleteFunc(slices.Clone(intervals), func(v mcpInterval) bool { return v.decisionTaskSHA256 != "" })
+	}
+	traceID := c.observer.exports.exportCall(c.tool, outcome, c.start, end, exportable, omitted)
 	if c.logger != nil && c.logger.Enabled(ctx, slog.LevelDebug) {
 		if c.recallHop {
 			ctx = context.WithValue(ctx, recallTimingExportKey{}, true)
@@ -220,6 +320,12 @@ func (c *MCPCall) Finish(ctx context.Context, end time.Time, outcome string) {
 			detail := map[string]any{"stage": v.Stage, "outcome": v.Outcome, "offset_us": v.Offset, "duration_us": v.Duration}
 			if v.Exchange != "" {
 				detail["exchange_id"] = v.Exchange
+			}
+			if v.decision != nil {
+				detail["decision_http"] = *v.decision
+			}
+			if v.decisionTaskSHA256 != "" {
+				detail["decision_task_sha256"] = v.decisionTaskSHA256
 			}
 			details = append(details, detail)
 		}

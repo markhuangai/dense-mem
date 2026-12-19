@@ -11,6 +11,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 )
 
 const HopEvaluationOutputTokens = 8192
@@ -32,7 +33,10 @@ var evalPR = regexp.MustCompile(`^[1-9][0-9]*$`)
 var evalSeedVersion = regexp.MustCompile(`^[0-9]{8}T[0-9]{9}Z-v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?$`)
 var splitHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.EvaluationProfile, *bool, error) {
+func loadEvaluationProfile(runID, path string, expansion bool, scope *rerankwire.CallScope) (recallcontract.EvaluationProfile, *bool, error) {
+	if scope != nil {
+		*scope = rerankwire.CallScope{}
+	}
 	if runID == "" {
 		return "", nil, nil
 	}
@@ -50,10 +54,14 @@ func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.E
 			return "", nil, errors.New("invalid ordinary Recall split job binding")
 		}
 		strategy, valid := recallcontract.TrialStrategy(binding.Trial, binding.ReaderPolicy)
-		if !valid || binding.Trial == "hop" && binding.Strategy != strategy || binding.Trial == "split" && binding.Strategy != "" {
+		protected := binding.Trial == "hop" || binding.Trial == rerankwire.Trial
+		if !valid || protected && binding.Strategy != strategy || binding.Trial == "split" && binding.Strategy != "" {
 			return "", nil, errors.New("recall trial binding differs from its declared retrieval strategy")
 		}
-		if binding.Trial == "hop" {
+		if binding.Trial != rerankwire.Trial && binding.RerankBinding != (rerankwire.JobBinding{}) {
+			return "", nil, errors.New("unexpected rerank job identity on older binding")
+		}
+		if protected {
 			b := binding.HopPreviewBinding
 			sum := sha256.Sum256(data)
 			image := strings.TrimPrefix(b.Image, "ghcr.io/markhuangai/dense-mem-preview:test-"+b.PR+"@sha256:")
@@ -68,7 +76,16 @@ func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.E
 		} else if binding.HopPreviewBinding != (recallcontract.HopPreviewBinding{}) || os.Getenv("DENSE_MEM_EVAL_BINDING_SHA256") != "" {
 			return "", nil, errors.New("unexpected hop binding on ordinary split")
 		}
-		expected := strategy == "generation_hop"
+		if binding.Trial == rerankwire.Trial {
+			workflowRunID, _, _ := strings.Cut(binding.RunID, "-")
+			j := binding.RerankBinding
+			if scope == nil || !j.ValidFor(workflowRunID, binding.Source) {
+				return "", nil, errors.New("invalid native rerank job binding")
+			}
+			*scope = rerankwire.CallScope{WorkflowRunID: j.WorkflowRunID, RunAttempt: j.RunAttempt,
+				JobID: j.JobID, Dataset: binding.Dataset, Strategy: strategy}
+		}
+		expected := strategy == "generation_hop" || strategy == rerankwire.StrategyDecisionHop
 		return "", &expected, nil
 	}
 	if err != nil || len(match) != 3 || len(data) > 1024 || jsonstrict.Decode(bytes.NewReader(data), &job, 1024) != nil || job.RunID != runID || string(job.Profile) != match[1] || !job.Profile.Valid() || expansion != job.Profile.Expansion() {
@@ -76,4 +93,15 @@ func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.E
 	}
 	expected := false
 	return job.Profile, &expected, nil
+}
+
+func verifyRerankProvider(c DecisionProviderConfig, embedKey, readerKey string) error {
+	if !c.Configured() || c.AuthMode != DecisionAPIKey || c.Provider != rerankwire.DecisionProvider ||
+		c.APIURL != rerankwire.DecisionEndpoint || c.Model != rerankwire.DecisionModel ||
+		c.MaxInputTokens != rerankwire.DecisionInputTokens || c.MaxQuestionInputTokens != rerankwire.DecisionQuestionTokens ||
+		c.TimeoutSeconds != rerankwire.DecisionTimeoutSeconds || c.MaxConcurrency != rerankwire.DecisionConcurrency ||
+		c.LongContextEnabled || c.QuestionInputInheritsRequest || c.APIKey == "" || c.APIKey == embedKey || c.APIKey == readerKey {
+		return errors.New("bound evaluation requires its dedicated Decision route and exact budgets")
+	}
+	return nil
 }

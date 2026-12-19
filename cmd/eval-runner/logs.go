@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	w "github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
@@ -92,7 +94,7 @@ func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture
 	defer file.Close()
 	command := exec.CommandContext(ctx, "docker", "container", "logs", id)
 	var output io.Writer = file
-	if search, _ := ctx.Value(searchLogKey{}).(*searchLogs); search != nil && search.hop {
+	if search, _ := ctx.Value(searchLogKey{}).(*searchLogs); search != nil && (search.hop || search.rerank) {
 		output = &boundedRuntimeLog{writer: file, left: maxHopRuntimeLogBytes}
 	}
 	command.Stdout, command.Stderr = output, output
@@ -110,7 +112,8 @@ func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture
 	if err := logReader(ctx, file, capture, usage); err != nil {
 		return err
 	}
-	if requireUsage && len(usage) == 0 {
+	timings, _ := ctx.Value(searchLogKey{}).(*searchLogs)
+	if requireUsage && len(usage) == 0 && (timings == nil || !timings.privateRerankTransportAvailable()) {
 		return errors.New("required runtime provider exchanges are missing")
 	}
 	return nil
@@ -134,15 +137,20 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	type captured struct {
-		Count           int
-		Seen            map[int]bool
-		Parts           []string
-		Hash            string
-		Bytes           int
-		First           evalharness.CaptureFailure
-		WireCorrelation string
+		OriginalBytes               int
+		Count                       int
+		Seen                        map[int]bool
+		Parts                       []string
+		Hash                        string
+		Bytes                       int
+		First                       evalharness.CaptureFailure
+		WireCorrelation             string
+		WireExchange, WireDirection string
 	}
 	groups := map[string]*captured{}
+	wireHeaders := map[string]*rerankWireHeader{}
+	var rerankGaps map[string]rerankWireLoss
+	var embeddingClocks map[string]rerankEmbeddingClock
 	var chunkBytes, repairBytes int
 	type exchange struct {
 		Phase    string
@@ -162,9 +170,41 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		repairBytes -= len(e.Choice.repairText)
 		e.Choice.repairText = ""
 	}
+	clockCustodyChecked, clockCustodyFailed := false, false
+	decisionCustodyFailed := func() bool {
+		return timings.replay != nil && timings.replay.rerank != nil && timings.replay.rerank.custodyFailed
+	}
+	checkClockCustody := func() error {
+		clockCustodyChecked = true
+		if err := timings.checkRerankTransportCustody(wireHeaders); err != nil {
+			clockCustodyFailed = true
+			timings.preserved = nil
+			if timings.replay != nil && timings.replay.rerank != nil {
+				err = errors.Join(err, timings.replay.rerank.failExchangeCustody())
+			}
+			capture.RecordRuntimeLogFailure(evalharness.CaptureFailure{Kind: "eval_call_timing", Reason: "ambiguous_decision_clock_custody"})
+			return err
+		}
+		return nil
+	}
 	badWireCalls := map[string]bool{}
-	if timings.hop {
+	if timings.hop || timings.rerank {
 		defer func() {
+			if timings.rerank {
+				// A separate capture failure must not bypass a positive
+				// clock conflict already observed in exact envelopes.
+				if !clockCustodyChecked && !decisionCustodyFailed() {
+					captureErr = errors.Join(captureErr, checkClockCustody())
+				}
+				for _, p := range timings.calls {
+					if p != nil {
+						p.rerankClock = nil
+					}
+				}
+				if clockCustodyFailed || decisionCustodyFailed() {
+					return
+				}
+			}
 			for _, g := range groups {
 				if g.WireCorrelation != "" {
 					badWireCalls[g.WireCorrelation] = true
@@ -184,6 +224,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	var payloadErr error
 	rejectPayload := func(failure evalharness.CaptureFailure, reason, message string) {
 		if payloadErr == nil {
+			if timings.hop || timings.rerank {
+				failure.ExchangeID = ""
+			}
 			failure.Reason = reason
 			capture.RecordRuntimeLogFailure(failure)
 			payloadErr = fmt.Errorf("%s (%s at server log record %d)", message, reason, failure.Sequence)
@@ -210,8 +253,18 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			Status         int                                `json:"status_code"`
 			Chunk          *observability.DiagnosticBodyChunk `json:"payload_chunk"`
 			CaptureState   string                             `json:"capture_state"`
+			Version        int                                `json:"decision_receipt_version"`
 		}
 		if json.Unmarshal([]byte(line), &record) != nil {
+			if timings.rerank && record.Message == w.DecisionExchangeEvent {
+				err := timings.replay.rerank.failExchangeCustody()
+				rejectPayload(evalharness.CaptureFailure{Kind: "runtime_log", Sequence: lineNumber}, "ambiguous_decision_exchange_custody", "physical Decision completion identity is not unique and authenticated")
+				return errors.Join(payloadErr, err)
+			}
+			if timings.rerank && record.Message == "ai_exchange_payload" {
+				rejectPayload(evalharness.CaptureFailure{Kind: "ai_exchange_payload", Sequence: lineNumber}, "malformed_exchange_header", "runtime exchange identity is malformed")
+				continue
+			}
 			if search != nil && !search.answers {
 				if err := search.diagnostic(ctx, capture, "unstructured", line); err != nil {
 					return err
@@ -226,23 +279,65 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		failure := evalharness.CaptureFailure{Kind: "runtime_log", Sequence: lineNumber}
 		wire := record.Message == "ai_exchange_payload"
 		reject := func(f evalharness.CaptureFailure, reason, message string) {
+			if timings.rerank && timingCorrelation(record.Correlation) != "" && (strings.HasPrefix(record.Message, "decision.exchange.") || strings.HasPrefix(record.Message, "decision.task.") || strings.HasPrefix(record.Message, "recall_")) {
+				if c, e := timings.replay.cell(record.Correlation); e == nil {
+					c.unavailable = true
+					return
+				}
+			}
 			if timings.hop && wire && timingCorrelation(record.Correlation) != "" && len(badWireCalls) < maxTimingCalls {
 				badWireCalls[record.Correlation] = true
 			}
 			rejectPayload(f, reason, message)
 		}
-		hopRecord := timings.hop && strings.HasPrefix(record.Message, "recall_hop_")
-		if hopRecord && jsonstrict.RejectDuplicateFields([]byte(line)) != nil {
+		typed := timings.rerank && (record.Message == w.RouteEvent || record.Message == w.OrderEvent && record.Chunk != nil || record.Message == w.LookupEvent)
+		physical := timings.rerank && record.Message == w.DecisionPayloadEvent
+		if timings.rerank && record.Message == "decision.task.completed" && record.Version == w.ReceiptVersion {
+			if err := timings.replay.decisionTaskCompleted([]byte(line)); err != nil {
+				reject(failure, "invalid_decision_task", "invalid or unavailable Decision task terminal")
+			}
+			continue
+		}
+		if timings.rerank && record.Message == w.DecisionExchangeEvent {
+			if e := timings.replay.decisionComplete([]byte(line)); errors.Is(e, errDecisionExchangeCustody) {
+				rejectPayload(failure, "ambiguous_decision_exchange_custody", "physical Decision completion identity is not unique and authenticated")
+				return errors.Join(payloadErr, e)
+			} else if e != nil {
+				reject(failure, "invalid_decision_exchange", "invalid or unavailable physical Decision proof")
+			}
+			continue
+		}
+		hopRecord := (timings.hop || timings.rerank) && strings.HasPrefix(record.Message, "recall_hop_")
+		if (hopRecord || typed || physical) && jsonstrict.RejectDuplicateFields([]byte(line)) != nil {
 			reject(failure, "ambiguous_hop_record", "required hop diagnostic fields are ambiguous")
 			continue
 		}
 		if wire {
 			failure.Kind = "ai_exchange_payload"
-			if exchange, err := uuid.Parse(record.Exchange); err == nil && !timings.hop {
+			if exchange, err := uuid.Parse(record.Exchange); err == nil && !timings.hop && !timings.rerank {
 				failure.ExchangeID = exchange.String()
 			}
 		}
+		var wireDirection *rerankWireDirection
+		if wire && timings.rerank {
+			var err error
+			wireDirection, err = timings.admitRerankWireHeader(wireHeaders, []byte(line), record.Exchange, record.Correlation, record.Direction, record.Chunk)
+			if err != nil {
+				rejectPayload(failure, "unowned_or_ambiguous_rerank_wire", "runtime exchange identity is not independently scoped")
+				continue
+			}
+		}
+		knownResponseLoss := func() bool {
+			if wireDirection == nil || record.Direction != "response" || !wireDirection.markLoss(record.Chunk) {
+				return false
+			}
+			wireDirection.transportFailed = record.TransportState == "interrupted" || record.TransportState == "unavailable"
+			return true
+		}
 		if record.CaptureState == "unavailable" || record.CaptureState == "formatting_failed" || record.CaptureState == "interrupted" {
+			if knownResponseLoss() {
+				continue
+			}
 			reject(failure, "runtime_"+record.CaptureState, "required runtime payload capture is incomplete")
 			continue
 		}
@@ -250,6 +345,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		if chunk != nil && chunk.State != "captured" {
 			reason := observability.CredentialProtectionUnavailableReason(chunk.Reason)
 			code := reason.Code()
+			if chunk.State == "unavailable" && code != "available" && code != "unknown" && knownResponseLoss() {
+				continue
+			}
 			if code == "available" || code == "unknown" {
 				code = "runtime_payload_unavailable"
 			} else {
@@ -260,10 +358,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			continue
 		}
 		if record.TransportState == "interrupted" || record.TransportState == "unavailable" {
+			if knownResponseLoss() {
+				continue
+			}
 			reject(failure, "runtime_transport_"+record.TransportState, "required runtime payload capture is unavailable or interrupted")
 			continue
 		}
-		if timings.replay != nil && (record.Message == "recall_decision_order" || record.Message == "recall_selected" || record.Message == "recall_ranking" ||
+		if !typed && timings.replay != nil && (record.Message == "recall_decision_order" || record.Message == "recall_selected" || record.Message == "recall_ranking" ||
 			hopRecord && (record.Message == "recall_hop_finished" || record.Message == "recall_hop_assessment_attempt" || record.Message == "recall_hop_lookup_terminal")) {
 			if err := timings.replay.observe(record.Message, []byte(line), nil); err != nil {
 				reject(failure, err.Error(), "invalid replay request")
@@ -282,8 +383,10 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				discardRepair(e)
 			}
 		}
-		if err := timings.timing(ctx, capture, record.Message, line); err != nil {
-			return err
+		if !typed && !physical {
+			if err := timings.timing(ctx, capture, record.Message, line); err != nil {
+				return err
+			}
 		}
 		if search != nil && !search.answers {
 			switch level := strings.ToUpper(record.Level); level {
@@ -301,6 +404,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		}
 		if chunk == nil {
+			if wireDirection != nil {
+				rejectPayload(failure, "missing_rerank_wire_body", "runtime exchange did not declare capture loss or supply a protected body")
+			}
 			continue
 		}
 		if chunk.Count < 1 || chunk.Count > modelprovider.MaxProviderDiagnosticBodyBytes/1024+1 {
@@ -326,22 +432,26 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 		group := groups[key]
 		if group == nil {
-			if timings.hop && len(groups) >= 256 {
+			if (timings.hop || timings.rerank) && len(groups)+timings.pendingDecisionGroups() >= 256 {
 				reject(failure, "chunk_group_budget_exceeded", "too many incomplete protected groups")
 				continue
 			}
-			group = &captured{Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, First: failure}
-			if wire {
+			group = &captured{OriginalBytes: chunk.OriginalBytes, Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, First: failure}
+			if wire || timings.rerank && (typed || physical || hopRecord || record.Message == "recall_ranked_candidates") {
 				group.WireCorrelation = timingCorrelation(record.Correlation)
+			}
+			if wire {
+				group.WireExchange, group.WireDirection = record.Exchange, record.Direction
 			}
 			groups[key] = group
 		}
-		if len(chunk.Body) > 2048 || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
+		strictChunks := timings.rerank && (wire || typed || physical || hopRecord || record.Message == "recall_ranked_candidates")
+		if strictChunks && (chunk.OriginalBytes < 0 || chunk.OriginalBytes > modelprovider.MaxProviderDiagnosticBodyBytes || chunk.OriginalBytes != group.OriginalBytes || chunk.State != "captured" || chunk.Reason != 0 || chunk.ReasonCode != "" || chunk.Limit != 0 || chunk.LimitUnit != "") || len(chunk.Body) > 2048 || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
 			reject(failure, "inconsistent_chunks", "runtime payload chunks are inconsistent")
 			continue
 		}
 		if group.Bytes+len(chunk.Body) > modelprovider.MaxProviderDiagnosticBodyBytes ||
-			timings.hop && chunkBytes+len(chunk.Body) > 128<<20 {
+			(timings.hop || timings.rerank) && chunkBytes+timings.pendingDecisionBytes()+len(chunk.Body) > 128<<20 {
 			reject(failure, "body_bytes_exceeded", "runtime payload exceeds capture bounds")
 			chunkBytes -= group.Bytes
 			delete(groups, key)
@@ -354,8 +464,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		if len(group.Seen) == group.Count {
 			body := []byte(strings.Join(group.Parts, ""))
 			chunkBytes -= group.Bytes
-			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) || timings.split && record.ProtectedBytes == nil && (wire || record.Message == "recall_ranked_candidates" || hopRecord) {
+			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) || timings.split && record.ProtectedBytes == nil && (wire || physical || typed || record.Message == "recall_ranked_candidates" || hopRecord) {
 				reject(failure, "chunk_length_mismatch", "runtime payload length mismatch")
+				delete(groups, key)
+				continue
+			}
+			if strictChunks && (group.OriginalBytes != len(body) || !exactChunkLayout(group.Parts, body)) {
+				reject(failure, "chunk_layout_mismatch", "invalid protected chunk boundaries")
 				delete(groups, key)
 				continue
 			}
@@ -365,7 +480,20 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				continue
 			}
 			delete(groups, key)
+			if physical {
+				if e := timings.replay.decisionPayload([]byte(line), body); e != nil {
+					reject(failure, "invalid_decision_direction", "invalid physical Decision payload")
+				}
+				finished[key] = true
+				continue
+			}
 			if !wire {
+				if typed {
+					if e := timings.replay.observe(record.Message, []byte(line), body); e != nil {
+						reject(failure, "invalid_rerank_receipt", "invalid bound ranking receipt")
+					}
+					continue
+				}
 				if timings.replay != nil && (record.Message == "recall_ranked_candidates" || hopRecord &&
 					(record.Message == "recall_hop_ranking" || record.Message == "recall_hop_search" || record.Message == "recall_hop_assessment")) {
 					if err := timings.replay.observe(record.Message, []byte(line), body); err != nil {
@@ -394,6 +522,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					continue
 				}
 				timings.wires[record.Exchange] = record.Correlation
+			}
+			if timings.rerank {
+				timings.observeRerankEmbedding([]byte(line), body, record.Exchange, record.Direction, record.TransportState, record.Status)
 			}
 			if search != nil && !search.answers {
 				if err := search.exchange(ctx, capture, record.Exchange, record.Direction, identity, body); err != nil {
@@ -487,7 +618,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 						Total  *int64 `json:"total_tokens"`
 					} `json:"usage"`
 				}
-				if json.Unmarshal(body, &response) == nil {
+				if json.Unmarshal(body, &response) == nil && (!timings.rerank || jsonstrict.RejectDuplicateFields(body) == nil) {
 					item.Usage = response.Usage
 				}
 			}
@@ -495,6 +626,65 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				discardRepair(item)
 			}
 			finished[key] = true
+		}
+	}
+	if timings.rerank {
+		if err := checkClockCustody(); err != nil {
+			return errors.Join(payloadErr, err)
+		}
+	}
+	if timings.rerank && payloadErr == nil && scanner.Err() == nil && ctx.Err() == nil {
+		embeddingClocks = timings.indexRerankEmbeddingClocks(wireHeaders)
+		gaps := map[string]rerankWireLoss{}
+		for id, header := range wireHeaders {
+			e, b := exchanges[id], timings.rerankEmbeddingWire[id]
+			if e != nil && e.Request && !e.Response && e.Phase == "embedding" && b != nil && b.request &&
+				!b.response && !b.unauthenticated && b.queryDigest != "" && b.correlation == header.correlation {
+				d := header.directions["response"]
+				gaps[id] = rerankWireLoss{correlation: header.correlation, transportFailed: d != nil && d.transportFailed}
+			} else if d := header.directions["response"]; d != nil && d.lost {
+				return errors.New("unattributed rerank response capture loss")
+			}
+		}
+		if !matchRerankWireLosses(gaps, embeddingClocks) {
+			return errors.New("unattributed or ambiguous rerank embedding exchange loss")
+		}
+		for key, group := range groups {
+			if loss, ok := gaps[group.WireExchange]; ok {
+				if loss.correlation != group.WireCorrelation || group.WireDirection != "response" {
+					return errors.New("unattributed rerank payload chunk group")
+				}
+				delete(groups, key)
+			}
+		}
+		for id := range gaps {
+			delete(exchanges, id)
+			delete(timings.wires, id)
+			delete(timings.rerankEmbeddingWire, id)
+		}
+		rerankGaps = gaps
+	}
+	if timings.rerank {
+		for id, o := range timings.replay.rerank.pending {
+			c, e := timings.replay.cell(o.call)
+			if e != nil {
+				return errors.New("unattributed incomplete physical capture")
+			}
+			c.unavailable = true
+			delete(timings.replay.rerank.pending, id)
+		}
+		timings.replay.rerank.bytes = 0
+		for id, g := range groups {
+			// Generic HTTP is local only after exact typed embedding pairing.
+			// Other partial/rival HTTP records remain fatal below.
+			if g.WireExchange == "" && g.WireCorrelation != "" {
+				c, e := timings.replay.cell(g.WireCorrelation)
+				if e != nil {
+					return errors.New("unattributed incomplete chunk group")
+				}
+				c.unavailable = true
+				delete(groups, id)
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -525,6 +715,24 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		rejectPayload(incomplete, "incomplete_exchange", "runtime provider exchange is incomplete")
 		return payloadErr
 	}
+	if len(rerankGaps) != 0 {
+		// The verified Decision HTTP intervals survive outside ranking and
+		// whole-call latency. They are not published until the SDK roster
+		// is reconciled below in the stopped replay.
+		if err := timings.keepRerankDecisionHTTP(rerankGaps, wireHeaders); err != nil {
+			return err
+		}
+		for _, loss := range rerankGaps {
+			if err := timings.unavailableTiming(ctx, capture, loss.correlation, "embedding_response_unavailable"); err != nil {
+				return err
+			}
+			// The unique scoped actual HTTP interval and protected request
+			// establish one attempt, not a reply or any response usage.
+			// Keep it private until the committed SDK roster is verified.
+			dst := timings.privateRerankUsage(loss.correlation)
+			dst["embedding"] = sumMatchedUsage(dst["embedding"], evalharness.UsageTotals{Attempts: 1, Unavailable: 1})
+		}
+	}
 	for id, item := range exchanges {
 		if timings.hop && item.Phase == "recall_assessment" {
 			if timings.hopChoices == nil {
@@ -535,7 +743,23 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		if item.Phase == "" {
 			item.Phase = "other"
 		}
-		total := usage[item.Phase]
+		destination := usage
+		if timings.rerank {
+			header := wireHeaders[id]
+			if header == nil {
+				return errDecisionProof
+			}
+			// A complete body is private evidence, never a physical request
+			// count by itself. Only the independently clocked embedding is
+			// eligible; it is still held back until the SDK roster matches.
+			wire := timings.rerankEmbeddingWire[id]
+			if item.Phase != "embedding" || !embeddingClocks[id].admitsComplete(header, wire) {
+				continue
+			}
+			wire.matchedHTTP = true
+			destination = timings.privateRerankUsage(header.correlation)
+		}
+		total := destination[item.Phase]
 		total.Attempts++
 		if item.Usage == nil {
 			total.Unavailable++
@@ -565,12 +789,36 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				total.Available++
 			}
 		}
-		usage[item.Phase] = total
+		destination[item.Phase] = total
 	}
-	if timings.hop {
+	if timings.hop || timings.rerank {
 		return nil
 	}
 	return timings.joinTimings(ctx, capture)
 }
 
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
+
+// Verify the actual UTF-8-safe 2048-byte chunk layout, not merely its aggregate checksum.
+func exactChunkLayout(parts []string, body []byte) bool {
+	if len(parts) == 0 || !utf8.Valid(body) {
+		return false
+	}
+	if len(body) == 0 {
+		return len(parts) == 1 && parts[0] == ""
+	}
+	for _, part := range parts {
+		if len(body) == 0 {
+			return false
+		}
+		n := min(2048, len(body))
+		for n < len(body) && !utf8.RuneStart(body[n]) {
+			n--
+		}
+		if n == 0 || len(part) != n {
+			return false
+		}
+		body = body[n:]
+	}
+	return len(body) == 0
+}

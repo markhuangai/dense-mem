@@ -1,3 +1,4 @@
+import { verifyRerankedPolicyPair } from "./rerank.mjs";
 import { verifyHopProductionRoute } from "./hop.mjs";
 import { structuredLogRecords, reconstructDiagnosticBody } from "../topic_assessment_diagnostics.mjs";
 import assert from "node:assert/strict";
@@ -637,7 +638,8 @@ async function verifyHopChildren() {
         await until(async () => (await fetch(base+"/ready")).ok);
         const current=await control(admin);
         assert(current.effective.provider.configured===(route==="decision") && current.effective.effective.recall_reranking===false, "wrong controlled assessment route");
-        await verifyHopProductionRoute({base,control:admin,ordinaryControl:controlURL,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route,imageVersion});
+        await verifyHopProductionRoute({base,control:admin,ordinaryControl:controlURL,ordinaryBase:userURL,controlToken:token,fixtureURL,childID,route,imageVersion,
+          verifyRerankedPolicyPair: route === "decision" ? verifyRerankedPolicyPair : null});
       } finally {
         const owned = JSON.parse(docker(["inspect",childID]))[0];
         assert(owned.Name==="/"+childName && owned.Config.Labels["com.docker.compose.project"]===project &&

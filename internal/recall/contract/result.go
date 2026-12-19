@@ -68,11 +68,22 @@ type LexicalRepository interface {
 }
 
 type LexicalCandidates struct {
-	Hits   []searchcontract.SearchHit
-	Strict int
+	Hits      []searchcontract.SearchHit
+	Strict    int
+	ReadLimit int `json:"-"`
+}
+
+// RecallChannelReads describes the logical caps used by the data actually
+// selected, not SQL scans or ANN exploration. A zero cap means no such read.
+type RecallChannelReads struct {
+	LexicalLimit int
+	VectorLimit  int
+	PreparedUsed bool
 }
 
 type RecallCandidateBatch struct {
+	// A nil receipt means the repository cannot attest the channel reads.
+	ReadLimits              *RecallChannelReads `json:"-"`
 	StrictTextCount         int
 	TextHits                []searchcontract.SearchHit
 	VectorHits              []searchcontract.SearchHit

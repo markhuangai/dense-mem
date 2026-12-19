@@ -109,10 +109,10 @@ const isHash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value
 const fraction = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
 export function splitManifest(datasets, trial = "split") {
-  if (!["split", "hop"].includes(trial)) throw new Error("Unknown independent Recall trial");
+  if (!["split", "hop", "rerank"].includes(trial)) throw new Error("Unknown independent Recall trial");
   if (new Set(datasets.map(row => row.id)).size !== datasets.length) throw new Error("Duplicate trial dataset");
-  return { version: trial === "hop" ? 2 : 1, recall_trial: trial, cells: datasets.flatMap(({ id }) =>
-    readers.map(reader_policy => ({ dataset: id, strategy: trial === "hop" && reader_policy === "single" ? "generation_hop" : "ordinary", reader_policy }))) };
+  return { version: trial === "rerank" ? 3 : trial === "hop" ? 2 : 1, recall_trial: trial, cells: datasets.flatMap(({ id }) =>
+    readers.map(reader_policy => ({ dataset: id, strategy: reader_policy !== "single" ? "ordinary" : trial === "rerank" ? "decision_hop" : trial === "hop" ? "generation_hop" : "ordinary", reader_policy }))) };
 }
 
 export function validSourceMembership(value) {
@@ -709,7 +709,7 @@ function splitCell(dataset, policy, reports, plan) {
   if (report.transfer_mismatch) return invalid("artifact directory or cleanup digest mismatch");
   const trial = plan.trial ?? "split";
   const strategy = trial === "hop" && policy === "single" ? "generation_hop" : "ordinary";
-  if (identity.version !== (trial === "hop" ? 3 : 2) || identity.recall_trial !== trial || identity.run_id !== run ||
+  if (!["split","hop"].includes(trial) || Object.hasOwn(identity,"rerank_binding") || identity.version !== (trial === "hop" ? 3 : 2) || identity.recall_trial !== trial || identity.run_id !== run ||
       identity.run_attempt !== 1 || identity.workflow_run_id !== plan.runID ||
       identity.pr_number !== plan.pr || identity.source_revision !== plan.source ||
       identity.source_repository !== plan.repository || identity.base_revision !== plan.base ||

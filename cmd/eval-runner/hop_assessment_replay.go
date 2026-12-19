@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	w "github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -293,11 +294,16 @@ func hopAssessmentCauseMatches(a hopAttempt, reply hopWireReply, http hopHTTPRec
 func (r *retrievalReplay) observeHopAttempt(req *replayRequest, event string, line, body []byte) error {
 	bad := errors.New("invalid_hop_assessment_receipt")
 	var a hopAttempt
-	if r.manifest.Strategy != "generation_hop" || json.Unmarshal(line, &a) != nil ||
+	route, model := "generation", r.manifest.Model
+	if r.rerank != nil {
+		route = "decision"
+		model = w.DecisionModel
+	}
+	if r.manifest.Strategy != "generation_hop" && !(r.rerank != nil && r.manifest.Strategy == "decision_hop") || json.Unmarshal(line, &a) != nil ||
 		timingCorrelation(a.Operation) == "" || timingCorrelation(a.Assessment) == "" || timingCorrelation(a.Exchange) == "" ||
 		a.Round < 1 || a.Round > 2 || a.Lookup == nil || *a.Lookup != a.Round-1 ||
-		a.Recall == "" || len(a.Recall) > 128 || a.Attempt < 1 || a.Attempt > 3 || a.Route != "generation" ||
-		a.Model != r.manifest.Model || len(a.Settings) > 128 || len(a.InputHash) != 64 ||
+		a.Recall == "" || len(a.Recall) > 128 || a.Attempt < 1 || a.Attempt > 3 || a.Route != route ||
+		a.Model != model || len(a.Settings) > 128 || len(a.InputHash) != 64 ||
 		a.Outcome != "validated" && a.Outcome != "invalid" && a.Outcome != "failed" ||
 		(a.Outcome == "validated") != (a.Selected != "") || len(a.Selected) > 128 {
 		return bad

@@ -3,6 +3,7 @@ package evalharness
 import (
 	"encoding/json"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"os"
 	"regexp"
 	"strconv"
@@ -179,7 +180,16 @@ var datedSeed = regexp.MustCompile(`^[0-9]{8}T[0-9]{9}Z-v[0-9]+\.[0-9]+\.[0-9]+(
 
 func (m Manifest) validateTrial() error {
 	invalid := errors.New("invalid evaluation trial identity")
-	if m.RecallTrial != "hop" && (m.HopMappingHash != "" || m.HopCanonicalHash != "") {
+	if m.RecallTrial != "rerank" && (m.RerankBinding != (rerankwire.JobBinding{}) || os.Getenv("EVAL_RERANK_JOB_BINDING") != "") {
+		return invalid
+	}
+	if m.RecallTrial == "rerank" {
+		var b rerankwire.JobBinding
+		if jsonstrict.Decode(strings.NewReader(os.Getenv("EVAL_RERANK_JOB_BINDING")), &b, 8192) != nil || b != m.RerankBinding || !b.ValidFor(m.WorkflowRunID, m.SourceRevision) || b.HeadRef != os.Getenv("GITHUB_REF") || os.Getenv("EVAL_HOP_GATE") != strings.Join([]string{b.PreviewStatusID, b.ProductionE2EStatusID, b.RepositoryCIStatusID}, ":") {
+			return invalid
+		}
+	}
+	if m.RecallTrial != "hop" && m.RecallTrial != "rerank" && (m.HopMappingHash != "" || m.HopCanonicalHash != "") {
 		return invalid
 	}
 	if m.RecallTrial == "" {
@@ -190,7 +200,7 @@ func (m Manifest) validateTrial() error {
 	}
 	strategy, admitted := recallcontract.TrialStrategy(m.RecallTrial, m.ReaderPolicy)
 	if !admitted || m.RecallTrial == "split" && (m.Version != 2 || m.Strategy != "") ||
-		m.RecallTrial == "hop" && (m.Version != 3 || m.Strategy != strategy) || !recallcontract.SplitEvaluation(m.Dataset, m.ReaderPolicy) ||
+		m.RecallTrial == "rerank" && (m.Version != 4 || m.Strategy != strategy || m.Mode != "live") || m.RecallTrial == "hop" && (m.Version != 3 || m.Strategy != strategy) || !recallcontract.SplitEvaluation(m.Dataset, m.ReaderPolicy) ||
 		m.Operation != "run" || m.Phase != "answers" || m.Pass != "" || m.Condition != scoringCondition ||
 		m.SeedBuildID != "" || m.SourceRepository != "markhuangai/dense-mem" || !prPattern.MatchString(m.PR) ||
 		!prPattern.MatchString(m.WorkflowRunID) || m.RunAttempt != 1 || m.RunID != m.DatasetRunID() ||
@@ -199,7 +209,7 @@ func (m Manifest) validateTrial() error {
 		m.ModelDeadline.Nanosecond() != 0 || m.AnswerWorkers != 6 || m.EmbeddingModel != "text-embedding-3-small" || m.EmbeddingDimensions != 1536 {
 		return invalid
 	}
-	if m.RecallTrial == "hop" && !m.matchesTrialSeed(Reproducibility{MappingHash: m.HopMappingHash, CanonicalHash: m.HopCanonicalHash}) {
+	if (m.RecallTrial == "rerank" || m.RecallTrial == "hop") && !m.matchesTrialSeed(Reproducibility{MappingHash: m.HopMappingHash, CanonicalHash: m.HopCanonicalHash}) {
 		return invalid
 	}
 	switch m.Mode {
@@ -251,6 +261,8 @@ func (m Manifest) VerifyTrialMatrix(registry Registry) error {
 	}{Version: 1, Trial: m.RecallTrial}
 	if m.RecallTrial == "hop" {
 		matrix.Version = 2
+	} else if m.RecallTrial == "rerank" {
+		matrix.Version = 3
 	}
 	datasets, questions := 5, 1000
 	if m.Mode == "fixtures" {

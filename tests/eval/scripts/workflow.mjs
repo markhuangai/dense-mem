@@ -10,8 +10,20 @@ import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorker
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { summarizeWeightReplay } from "./weight_replay.mjs";
 import { evaluationSummary } from "./report.mjs";
+import { currentRerankJobs, isProtectedTrial } from "./rerank-job.mjs";
+import { aggregateRerank } from "./rerank-aggregate.mjs";
 
 const label = "io.dense-mem.eval.run";
+
+export function dedicatedDecisionKey(env) {
+  const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
+  if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
+      [env.DENSE_MEM_EVAL_API_KEY, env.DENSE_MEM_EVAL_EMBED_API_KEY, env.DENSE_MEM_EVAL_TEAM_API_KEY,
+       env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN].some(value => value && value.trim() === key)) {
+    throw new Error("Runner requires a separate dedicated Decision credential");
+  }
+  return key;
+}
 const secret = () => randomBytes(32).toString("base64url");
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 export function saveRuntimeJSON(file, value) {
@@ -55,13 +67,19 @@ function runCommand(file, args, { input, forwardOutput, ...options } = {}) {
 }
 
 // A hop packet and provider exchange may contain private text after credential protection.
-function runnerOptions(paths, env) {
-  if (env.EVAL_RECALL_TRIAL !== "hop") return { options: { stdio: "inherit", env }, close() {} };
+function ownedProtectedRoot(paths, env) {
   const dir = fs.lstatSync(paths.directory);
+  const root = fs.realpathSync(paths.directory);
   if (!dir.isDirectory() || (dir.mode & 0o077) || dir.uid !== process.getuid() ||
-      fs.realpathSync(paths.directory) !== path.join(fs.realpathSync(env.RUNNER_TEMP), `dense-mem-eval-${paths.runID}`)) {
+      root !== path.join(fs.realpathSync(env.RUNNER_TEMP), `dense-mem-eval-${paths.runID}`)) {
     throw new Error("Runner private console directory is not owned");
   }
+  return root;
+}
+
+function runnerOptions(paths, env) {
+  if (!isProtectedTrial(env.EVAL_RECALL_TRIAL)) return { options: { stdio: "inherit", env }, close() {} };
+  ownedProtectedRoot(paths, env);
   const target = path.join(paths.directory, "protected-console.log");
   const fd = fs.openSync(target, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
   const stat = fs.fstatSync(fd);
@@ -78,6 +96,104 @@ function verifyRunnerOperation(operation, paths, env) {
     const child = spawnSync(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], { ...sink.options, timeout: 60_000 });
     if (child.status !== 0) throw new Error(operation === "validate" ? "Source validation failed before runtime allocation" : "Runner recovery failed; verify the protected receipt");
   } finally { sink.close(); }
+}
+
+const rerankPublicationDirectory = "verified-public";
+const maximumRerankScores = 64 * 1024 * 1024;
+
+function existingOwnedDirectory(directory, root, required = false) {
+  const info = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!info && !required) return null;
+  if (!info?.isDirectory() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid() ||
+      fs.realpathSync(directory) !== path.join(root, path.basename(directory)))
+    throw new Error("Runner protected report directory is not owned");
+  return directory;
+}
+
+function ownedReportStat(file, maximum, required = false) {
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!info && !required) return null;
+  if (!info?.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid() || info.nlink !== 1 ||
+      info.size < 2 || info.size > maximum) throw new Error("Runner protected report file is not owned or bounded");
+  return info;
+}
+
+function rerankPublicationFile(paths, env, filename) {
+  const root = ownedProtectedRoot(paths, env);
+  const directory = existingOwnedDirectory(path.join(root, rerankPublicationDirectory), root, true);
+  const file = path.join(directory, filename);
+  const expected = ownedReportStat(file, filename === "scores.json" ? maximumRerankScores : 4096, true);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const actual = fs.fstatSync(fd);
+    const same = st => st.isFile() && st.mode === expected.mode && st.uid === expected.uid && st.nlink === 1 &&
+      st.ino === expected.ino && st.dev === expected.dev && st.size === expected.size && st.ctimeMs === expected.ctimeMs;
+    if (!same(actual)) throw new Error("Runner protected report ownership changed");
+    const bytes = Buffer.alloc(actual.size);
+    for (let offset = 0; offset < bytes.length;) {
+      const n = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (n <= 0) throw new Error("Runner protected report changed during verification");
+      offset += n;
+    }
+    if (!same(fs.fstatSync(fd))) throw new Error("Runner protected report changed during verification");
+    return { bytes, file, directory };
+  } finally { fs.closeSync(fd); }
+}
+
+function rerankRecoveryEnvironment(env) {
+  // Recovery and publication receive only job/source/seed identity. The
+  // scoring model, Control Portal and database credential variables cannot
+  // cross this process boundary, even when an ancestor accidentally has them.
+  const keys = ["PATH", "RUNNER_TEMP", "RUNNER_ENVIRONMENT", "GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+    "GITHUB_SHA", "GITHUB_REF", "GITHUB_WORKFLOW_SHA", "GITHUB_REPOSITORY", "EVAL_RUNNER_BINARY", "EVAL_MODEL_DEADLINE_EPOCH",
+    "EVAL_BASE_REVISION", "EVAL_SOURCE_REVISION", "EVAL_IMAGE", "EVAL_SOURCE_REPOSITORY", "EVAL_PR_NUMBER", "EVAL_RECALL_TRIAL",
+    "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_DATASET", "EVAL_MODE", "EVAL_PHASE", "EVAL_RETRIEVAL_PASS",
+    "EVAL_MANIFEST_SHA256", "EVAL_SEED_VERSION", "EVAL_SEED_IMAGE", "EVAL_ANSWER_WORKERS", "EVAL_TRIAL_MANIFEST",
+    "EVAL_PINNED_SEEDS", "EVAL_RERANK_JOB_BINDING", "EVAL_HOP_GATE"];
+  return Object.fromEntries(keys.filter(key => env[key] !== undefined).map(key => [key, env[key]]));
+}
+
+function recoverRerankPublication(paths, env) {
+  if (!fs.lstatSync(paths.directory, { throwIfNoEntry: false })) return;
+  const root = ownedProtectedRoot(paths, env);
+  const output = existingOwnedDirectory(path.join(root, "public"), root);
+  const checkpoint = existingOwnedDirectory(path.join(root, "score-checkpoint"), root);
+  const scores = output && ownedReportStat(path.join(output, "scores.json"), 128 * 1024 * 1024);
+  const header = checkpoint && ownedReportStat(path.join(checkpoint, "verified-seed.json"), 128 * 1024 * 1024);
+  if (!scores && !header) return;
+  ownedReportStat(paths.manifestFile, 64 * 1024, true);
+  if (fs.lstatSync(path.join(root, rerankPublicationDirectory), { throwIfNoEntry: false }) || !env.GITHUB_OUTPUT)
+    throw new Error("Runner rerank publication staging is not fresh");
+  // Always validate or recover the existing payload with the typed Go
+  // runner before considering the separate sanitized staging file.
+  verifyRunnerOperation("recover", paths, rerankRecoveryEnvironment(env));
+  const final = rerankPublicationFile(paths, env, "scores.json");
+  fs.appendFileSync(env.GITHUB_OUTPUT, "scores_sha256=" + sha256(final.bytes) + "\n");
+}
+
+function verifiedRerankScore(paths, env) {
+  const score = rerankPublicationFile(paths, env, "scores.json");
+  if (!/^[0-9a-f]{64}$/.test(env.EVAL_VERIFIED_SCORES_SHA256 || "") || sha256(score.bytes) !== env.EVAL_VERIFIED_SCORES_SHA256)
+    throw new Error("Runner verified rerank scores changed before publication");
+  return score;
+}
+
+function rerankCleanupReceipt(paths, env) {
+  return { run_id: paths.runID, complete: true, version: 2, run_attempt: Number(env.GITHUB_RUN_ATTEMPT),
+    rerank_binding: JSON.parse(env.EVAL_RERANK_JOB_BINDING), manifest_sha256: env.EVAL_MANIFEST_SHA256,
+    scores_sha256: env.EVAL_VERIFIED_SCORES_SHA256 };
+}
+
+function verifyRerankPublication(paths, env) {
+  const scores = verifiedRerankScore(paths, env);
+  const receipt = rerankPublicationFile(paths, env, "cleanup.json");
+  if (!env.GITHUB_OUTPUT || !isDeepStrictEqual(JSON.parse(receipt.bytes), rerankCleanupReceipt(paths, env)) ||
+      !isDeepStrictEqual(fs.readdirSync(scores.directory).sort(), ["cleanup.json", "scores.json"]))
+    throw new Error("Runner rerank cleanup did not prove the exact sanitized artifact pair");
+  fs.chmodSync(scores.file, 0o400);
+  fs.chmodSync(receipt.file, 0o400);
+  fs.chmodSync(scores.directory, 0o500);
+  fs.appendFileSync(env.GITHUB_OUTPUT, "ready=true\n");
 }
 
 async function dockerAsync(args, options) {
@@ -116,7 +232,7 @@ export function location(env, scoring = false) {
   if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
   const reader = env.EVAL_READER_POLICY || "";
   if ((reader || env.EVAL_RECALL_TRIAL) && (!scoring || pass || seedBuildID || env.EVAL_PHASE !== "answers" ||
-      !["split", "hop"].includes(env.EVAL_RECALL_TRIAL) || !["single", "multi_turn"].includes(reader))) throw new Error("Invalid split reader identity");
+      !["split", "hop", "rerank"].includes(env.EVAL_RECALL_TRIAL) || !["single", "multi_turn"].includes(reader))) throw new Error("Invalid split reader identity");
   const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}${reader ? "-" + reader : ""}`;
   const directory = path.join(seedBuildID ? env.EVAL_LOCAL_SEED_ROOT : env.RUNNER_TEMP, `dense-mem-eval-${runID}`);
   return { dataset, condition, runID, directory, seedBuildID, stateFile: path.join(directory, "runtime.json"), manifestFile: path.join(directory, "manifest.json"),
@@ -127,6 +243,8 @@ export function privateEnvironment(state, env) {
   const environment = { ...env, ...state.environment };
   delete environment.GH_TOKEN;
   delete environment.GITHUB_TOKEN;
+  delete environment.DENSE_MEM_EVAL_DECISION_API_KEY;
+  delete environment.EVAL_DECISION_KEY_SHA256;
   return environment;
 }
 
@@ -195,6 +313,11 @@ export async function setup(env, options = {}) {
   const bootable = !preparing && !intakeProof;
   const seedOptions = { intakeProof: intakeProof && !preparing, bootable, allowLocal: fixture || operation === "verify-seed" };
   signal?.throwIfAborted();
+  if (env.EVAL_RECALL_TRIAL === "rerank") {
+    if (operation !== "run" || paths.seedBuildID || fixture) throw new Error("Runner cannot bind a Decision credential on this route");
+    await requireCurrentSplitSource(env);
+    dedicatedDecisionKey(env);
+  } else if (env.DENSE_MEM_EVAL_DECISION_API_KEY) throw new Error("Runner rejected a Decision credential outside an authorized cell");
   if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
   const refreshing = !paths.seedBuildID && operation === "verify-seed" && seedImage && env.EVAL_REFRESH_IMAGE === seedImage &&
     (fixture || (env.EVAL_MODE === "live" && env.GITHUB_WORKFLOW_REF === "markhuangai/dense-mem/.github/workflows/refresh-evaluation-seeds.yml@refs/heads/main"));
@@ -246,8 +369,9 @@ export async function setup(env, options = {}) {
     if (env.EVAL_TRIAL_MANIFEST !== expected || env.EVAL_MANIFEST_SHA256 !== sha256(expected)) {
       throw new Error("Dataset split manifest mismatch");
     }
-    Object.assign(manifest, { version: env.EVAL_RECALL_TRIAL === "hop" ? 3 : 2, recall_trial: env.EVAL_RECALL_TRIAL, reader_policy: env.EVAL_READER_POLICY,
-      ...(env.EVAL_RECALL_TRIAL === "hop" ? { retrieval_strategy: env.EVAL_TRIAL_STRATEGY,
+    Object.assign(manifest, { version: env.EVAL_RECALL_TRIAL === "rerank" ? 4 : env.EVAL_RECALL_TRIAL === "hop" ? 3 : 2, recall_trial: env.EVAL_RECALL_TRIAL, reader_policy: env.EVAL_READER_POLICY,
+      ...(env.EVAL_RECALL_TRIAL === "rerank" ? { rerank_binding: JSON.parse(env.EVAL_RERANK_JOB_BINDING) } : {}),
+      ...(isProtectedTrial(env.EVAL_RECALL_TRIAL) ? { retrieval_strategy: env.EVAL_TRIAL_STRATEGY,
         hop_mapping_sha256: JSON.parse(env.EVAL_PINNED_SEEDS)[paths.dataset].mapping_sha256,
         hop_canonical_sha256: JSON.parse(env.EVAL_PINNED_SEEDS)[paths.dataset].canonical_sha256 } : {}),
       base_revision: env.EVAL_BASE_REVISION, source_repository: env.EVAL_SOURCE_REPOSITORY,
@@ -311,7 +435,7 @@ export async function setup(env, options = {}) {
       await downloadSources(registry, dataset, dataDir, signal);
     }
     save(paths.manifestFile, manifest);
-    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("validate", paths, privateEnvironment(state, env));
+    if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) verifyRunnerOperation("validate", paths, privateEnvironment(state, env));
     else {
       const validation = spawnSync(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { stdio: "inherit", env: privateEnvironment(state, env) });
       if (validation.status !== 0) throw new Error("Source validation failed before runtime allocation");
@@ -359,7 +483,8 @@ export async function setup(env, options = {}) {
   if (manifest.recall_trial || (profile && profile !== "default")) {
     const binding = path.join(paths.directory, "profile.json");
     const job = manifest.recall_trial
-      ? { run_id: paths.runID, profile: "", recall_trial: manifest.recall_trial, reader_policy: manifest.reader_policy, ...(manifest.recall_trial === "hop" ? {
+      ? { run_id: paths.runID, profile: "", recall_trial: manifest.recall_trial, reader_policy: manifest.reader_policy,
+          ...(manifest.recall_trial === "rerank" ? { rerank_binding: manifest.rerank_binding } : {}), ...(isProtectedTrial(manifest.recall_trial) ? {
           strategy: manifest.retrieval_strategy, dataset: manifest.dataset, pr_number: manifest.pr_number,
           source_revision: manifest.source_revision, base_revision: manifest.base_revision, image: manifest.image,
           registry_sha256: manifest.registry_sha256, seed_version: manifest.seed_version, seed_image: manifest.seed_image,
@@ -369,8 +494,24 @@ export async function setup(env, options = {}) {
     admissionMount.push("--mount", `type=bind,source=${binding},target=/run/dense-mem-recall.json,readonly`);
     serverEnv.DENSE_MEM_EVAL_RECALL_RUN = paths.runID;
     serverEnv.RECALL_EXPANSION_ENABLED = String(["legacy", "e", "le", "ler"].includes(profile));
-    if (manifest.recall_trial === "hop") {
-      serverEnv.AI_DECISION_PROVIDER = "disabled";
+    if (isProtectedTrial(manifest.recall_trial)) {
+      if (manifest.recall_trial === "rerank") {
+        // Fresh private host directory: the scoring process publishes a single
+        // non-secret control receipt after both verified readbacks. The server
+        // cannot write or choose its source and there is no public endpoint.
+        const settingsMount = path.join(paths.directory, "rerank-admission");
+        fs.mkdirSync(settingsMount, { mode: 0o755 });
+        fs.chmodSync(settingsMount, 0o755);
+        admissionMount.push("--mount", "type=bind,source=" + settingsMount + ",target=/run/dense-mem-rerank-admission,readonly");
+        // Write only to the owned, mode-0600 environment file for the server.
+        // Do not copy the key to process state, runtime receipts or manifests.
+        Object.assign(serverEnv, {
+          AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
+          AI_DECISION_API_KEY: dedicatedDecisionKey(env), AI_DECISION_MODEL: "gpt-6-luna",
+          AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
+          AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
+        });
+      } else serverEnv.AI_DECISION_PROVIDER = "disabled";
       serverEnv.AI_VERIFIER_TOKENIZER = "o200k_base";
       serverEnv.DENSE_MEM_EVAL_BINDING_SHA256 = sha256(JSON.stringify(job));
     }
@@ -386,7 +527,11 @@ export async function setup(env, options = {}) {
   Object.assign(state.environment, { DENSE_MEM_EVAL_VERIFIER_URL: configured.verifier, DENSE_MEM_EVAL_EMBED_URL: configured.embedding, AI_VERIFIER_API_URL: serverVerifier, AI_API_URL: serverEmbedding });
   save(paths.stateFile, state);
   signal?.throwIfAborted();
-  docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
+  try {
+    docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
+  } finally {
+    if (manifest.recall_trial === "rerank") fs.unlinkSync(serverFile);
+  }
   Object.assign(state.environment, { EVAL_MCP_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8080)}`, EVAL_CONTROL_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8090)}`, EVAL_DATABASE_URL: `postgres://densemem:${encodeURIComponent(password)}@127.0.0.1:${port(`${prefix}-postgres`, 5432)}/densemem?sslmode=disable` });
   mask(state.environment.EVAL_DATABASE_URL, env); save(paths.stateFile, state);
   const startupDeadline = Date.now() + 300_000;
@@ -456,15 +601,26 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
     if (owned.some((name) => kind !== "volume" || !retainVolume || name !== state.volume)) throw new Error("Owned storage or network cleanup is incomplete");
   }
   for (const file of ["server.env", "postgres.env"]) { const target = path.join(paths.directory, file); if (fs.existsSync(target)) fs.unlinkSync(target); }
-  if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
-    const receipt = { run_id: paths.runID, complete: true };
-    if (env.EVAL_RECALL_TRIAL) {
-      Object.assign(receipt, { version: 1, run_attempt: Number(env.GITHUB_RUN_ATTEMPT), manifest_sha256: env.EVAL_MANIFEST_SHA256,
-        scores_sha256: sha256(fs.readFileSync(path.join(paths.directory, "public", "scores.json"))) });
+  const rerank = env.EVAL_RECALL_TRIAL === "rerank";
+  if (rerank) {
+    // Teardown is still required when verification failed. No receipt is
+    // written unless it can prove the very bytes allowed into publication.
+    delete state.environment; save(paths.stateFile, state);
+    if (env.EVAL_VERIFIED_SCORES_SHA256) {
+      const { directory } = verifiedRerankScore(paths, env);
+      fs.writeFileSync(path.join(directory, "cleanup.json"), JSON.stringify(rerankCleanupReceipt(paths, env)) + "\n", { mode: 0o600, flag: "wx" });
     }
-    save(path.join(paths.directory, "public", "cleanup.json"), receipt);
+  } else {
+    if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
+      const receipt = { run_id: paths.runID, complete: true };
+      if (env.EVAL_RECALL_TRIAL) {
+        Object.assign(receipt, { version: 1, run_attempt: Number(env.GITHUB_RUN_ATTEMPT), manifest_sha256: env.EVAL_MANIFEST_SHA256,
+          scores_sha256: sha256(fs.readFileSync(path.join(paths.directory, "public", "scores.json"))) });
+      }
+      save(path.join(paths.directory, "public", "cleanup.json"), receipt);
+    }
+    delete state.environment; save(paths.stateFile, state);
   }
-  delete state.environment; save(paths.stateFile, state);
   const storage = retainVolume ? "PostgreSQL checkpoint retained" : "borrowed images retained";
   process.stdout.write(`Evaluation runtime ${paths.runID} removed; ${storage}.\n`);
 }
@@ -486,7 +642,7 @@ export async function diagnostics(env, { scoring = false } = {}) {
   }
   for (const file of files) {
     const environment = { ...privateEnvironment(state, env), EVAL_SERVER_LOG_FILE: file };
-    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("validate", paths, environment);
+    if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) verifyRunnerOperation("validate", paths, environment);
     else await runCommand(env.EVAL_RUNNER_BINARY, ["validate", paths.manifestFile], { env: environment, forwardOutput: true });
   }
   return files.length !== 0;
@@ -497,8 +653,8 @@ function requireSplitRequest(env, registry, mode) {
   const manifest = splitManifest(datasets, env.EVAL_RECALL_TRIAL);
   const expected = JSON.stringify(manifest);
   const repository = "markhuangai/dense-mem";
-  if (!["split", "hop"].includes(env.EVAL_RECALL_TRIAL) || env.EVAL_MODE !== "live" || env.EVAL_PHASE !== "answers" ||
-      env.EVAL_ANSWER_WORKERS !== "6" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+  if (!["split", "hop", "rerank"].includes(env.EVAL_RECALL_TRIAL) || env.EVAL_MODE !== "live" || env.EVAL_PHASE !== "answers" ||
+      (env.EVAL_ANSWER_WORKERS || (mode === "matrix" && env.EVAL_RECALL_TRIAL === "rerank" ? "6" : "")) !== "6" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
       env.EVAL_SOURCE_REPOSITORY !== repository || env.GITHUB_REPOSITORY !== repository ||
       !env.GITHUB_REF?.startsWith("refs/heads/") || env.GITHUB_REF === "refs/heads/main" ||
       env.GITHUB_WORKFLOW_REF !== `${repository}/.github/workflows/run-evaluation.yml@${env.GITHUB_REF}` ||
@@ -519,11 +675,11 @@ function requireSplitRequest(env, registry, mode) {
   if (["matrix", "pin-seeds", "aggregate"].includes(mode)) {
     if (env.EVAL_READER_POLICY || env.EVAL_DATASET || env.EVAL_TRIAL_STRATEGY) throw new Error("Unexpected split cell selector");
   } else if (!manifest.cells.some(cell => cell.dataset === env.EVAL_DATASET && cell.reader_policy === env.EVAL_READER_POLICY &&
-      (env.EVAL_RECALL_TRIAL === "hop" ? cell.strategy === env.EVAL_TRIAL_STRATEGY : !env.EVAL_TRIAL_STRATEGY))) {
+      (isProtectedTrial(env.EVAL_RECALL_TRIAL) ? cell.strategy === env.EVAL_TRIAL_STRATEGY : !env.EVAL_TRIAL_STRATEGY))) {
     throw new Error("Dataset reader not in the split manifest");
   }
-  if (["authorize-split", "run", "recover"].includes(mode)) {
-    if (env.EVAL_RECALL_TRIAL === "hop" && !/^[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*$/.test(env.EVAL_HOP_GATE || "")) {
+  if (["authorize-cell", "run", "recover", "verify-publication"].includes(mode)) {
+    if (isProtectedTrial(env.EVAL_RECALL_TRIAL) && !/^[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*$/.test(env.EVAL_HOP_GATE || "")) {
       throw new Error("Dataset hop eligibility receipts missing");
     }
     const pins = JSON.parse(env.EVAL_PINNED_SEEDS || "{}");
@@ -536,20 +692,26 @@ function requireSplitRequest(env, registry, mode) {
   return manifest;
 }
 
-// A queued matrix cell may start hours after dispatch. A PR can change without either ref moving.
-export async function requireCurrentSplitSource(env) {
-  requireRunner(env);
-  if (!env.GITHUB_TOKEN || !env.GITHUB_ACTOR || !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER)) {
-    throw new Error("Runner split source recheck unavailable");
-  }
+function githubReader(env) {
+  if (!env.GITHUB_TOKEN) throw new Error("Runner read-only GitHub status token unavailable");
   const repository = "markhuangai/dense-mem";
-  const get = async (endpoint) => {
+  return async endpoint => {
     const response = await fetch(`https://api.github.com/repos/${repository}/${endpoint}`, {
       headers: { authorization: `Bearer ${env.GITHUB_TOKEN}` }, redirect: "error", signal: AbortSignal.timeout(30000),
     });
     return response.ok ? response.json() : null;
   };
-  if (env.EVAL_RECALL_TRIAL === "hop") {
+}
+
+// A queued matrix cell may start hours after dispatch. A PR can change without either ref moving.
+export async function requireCurrentSplitSource(env, { issueBinding = false } = {}) {
+  requireRunner(env);
+  if (!env.GITHUB_TOKEN || !env.GITHUB_ACTOR || !/^[1-9][0-9]*$/.test(env.EVAL_PR_NUMBER)) {
+    throw new Error("Runner split source recheck unavailable");
+  }
+  const repository = "markhuangai/dense-mem";
+  const get = githubReader(env);
+  if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) {
     const actors = new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR]);
     for (const actor of actors) {
       if (!actor || actor !== actor.trim() ||
@@ -558,7 +720,7 @@ export async function requireCurrentSplitSource(env) {
       }
     }
   }
-  if (env.EVAL_RECALL_TRIAL === "hop") {
+  if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) {
     const latest = await get(`commits/${env.EVAL_SOURCE_REVISION}/status?per_page=100`);
     const expected = env.EVAL_HOP_GATE?.split(":") ?? [];
     const contexts = ["PR test image policy", "Production image E2E", "Repository CI"];
@@ -584,27 +746,69 @@ export async function requireCurrentSplitSource(env) {
       pull.base.ref !== "main" || pull.base.sha !== env.EVAL_BASE_REVISION) {
     throw new Error("Runner split pull request is no longer authorized; dispatch again from a verified own PR");
   }
+  if (env.EVAL_RECALL_TRIAL === "rerank") {
+    const cell = { dataset: env.EVAL_DATASET, reader_policy: env.EVAL_READER_POLICY };
+    const jobs = await currentRerankJobs(env, get, [cell], true);
+    const binding = jobs[cell.dataset + "/" + cell.reader_policy];
+    if (issueBinding) return binding;
+    if (!isDeepStrictEqual(binding, JSON.parse(env.EVAL_RERANK_JOB_BINDING || "null")))
+      throw new Error("Runner rerank job binding changed since credential admission");
+  }
 }
 
-export async function main(mode, env = process.env, signal) {
+// Old schemas are available only to the credential-free receipt reader.
+// There is no hosted dispatch or provider path from this function.
+export function readArchivedTrial(env) {
+  if (!["split","hop"].includes(env.EVAL_RECALL_TRIAL) ||
+      Object.entries(env).some(([key,value]) => value && (key.endsWith("_API_KEY") ||
+        ["GITHUB_TOKEN","GH_TOKEN","EVAL_CONTROL_TOKEN","DENSE_MEM_EVAL_DATABASE_PASSWORD"].includes(key)))) {
+    throw new Error("Archive reader accepts only credential-free historical reports");
+  }
+  return workflowMain("aggregate", env, undefined, true);
+}
+
+export function main(mode, env = process.env, signal) {
+  return workflowMain(mode, env, signal, false);
+}
+
+async function workflowMain(mode, env, signal, archive) {
+  // The designated secret belongs in the approved scoring server only.
+  if (env === process.env && env.DENSE_MEM_EVAL_DECISION_API_KEY) {
+    env = { ...env };
+    delete process.env.DENSE_MEM_EVAL_DECISION_API_KEY;
+  }
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
+  if (!archive && (env.EVAL_RECALL_TRIAL === "split" || env.EVAL_RECALL_TRIAL === "hop"))
+    throw new Error("Runner requires a new dispatch with the derived policy; historical protocols are read-only");
+  if (!archive && live && env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_REF?.startsWith("refs/heads/") &&
+      env.GITHUB_WORKFLOW_REF === "markhuangai/dense-mem/.github/workflows/run-evaluation.yml@" + env.GITHUB_REF) {
+    const expected = env.GITHUB_REF === "refs/heads/main" ? "" : "rerank";
+    if ((env.EVAL_RECALL_TRIAL || "") !== expected) throw new Error("Runner requires the derived policy of this workflow and branch");
+  }
+  if (env.DENSE_MEM_EVAL_DECISION_API_KEY && !(env.EVAL_RECALL_TRIAL === "rerank" && mode === "run"))
+    throw new Error("Runner rejected a Decision credential outside scoring");
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
     throw new Error("The evaluation workflow only supports current answers");
   }
   const registryPath = live ? "tests/eval/datasets.json" : "tests/eval/fixtures/datasets.json";
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   const trial = env.EVAL_RECALL_TRIAL ? requireSplitRequest(env, read(registryPath), mode) : null;
-  if (!trial && (env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256)) {
+  if (env.EVAL_RECALL_TRIAL !== "rerank" && env.EVAL_RERANK_JOB_BINDING)
+    throw new Error("Runner rejected rerank metadata on a different protocol");
+  if (!trial && (env.EVAL_HOP_GATE || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256)) {
     throw new Error("Unexpected split identity on a shared evaluation");
   }
-  if (mode === "authorize-split") {
-    if (!trial) throw new Error("Runner split authorization requires a split request");
-    return requireCurrentSplitSource(env);
+  if (mode === "authorize-cell") {
+    if (trial?.recall_trial !== "rerank" || env.EVAL_RERANK_JOB_BINDING || !env.GITHUB_ENV)
+      throw new Error("Runner cannot issue a new cell binding");
+    const binding = await requireCurrentSplitSource(env, { issueBinding: true });
+    fs.appendFileSync(env.GITHUB_ENV, "EVAL_RERANK_JOB_BINDING=" + JSON.stringify(binding) + "\n");
+    return;
   }
   if (mode === "matrix") {
-    const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
+    const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS || (trial?.recall_trial === "rerank" ? "6" : "4"));
     const datasets = evaluationDatasets(read(registryPath), selection);
     const matrix = { include: trial ? trial.cells : datasets.map(({ id }) => ({ dataset: id })) };
     if (trial) {
@@ -663,11 +867,16 @@ export async function main(mode, env = process.env, signal) {
     const scoring = live || fs.existsSync(location(env, true).stateFile);
     return diagnostics(env, { scoring });
   }
+  if (mode === "verify-publication") {
+    if (trial?.recall_trial !== "rerank") throw new Error("Runner publication check requires a protected rerank cell");
+    return verifyRerankPublication(location(env, true), env);
+  }
   if (mode === "recover") {
     const paths = location(env, true);
+    if (trial?.recall_trial === "rerank") return recoverRerankPublication(paths, env);
     if (!fs.existsSync(path.join(paths.directory, "score-checkpoint", "verified-seed.json")) ||
         fs.existsSync(path.join(paths.directory, "public", "scores.json"))) return;
-    if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
+    if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
     else await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
     return;
   }
@@ -678,7 +887,26 @@ export async function main(mode, env = process.env, signal) {
     const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
     const failures = [];
-    const files = downloaded && fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : [];
+    const rerank = trial?.recall_trial === "rerank";
+    const expectedFolders = new Set(trial?.cells.map(({ dataset, reader_policy }) => "evaluation-" + dataset + "-off-" + reader_policy));
+    // Enumerate only the allowed artifact depth on the current route; unknown
+    // nested contents are not traversed or opened.
+    const listNumeric = () => {
+      const entries = fs.readdirSync(root, { withFileTypes: true });
+      if (entries.length > expectedFolders.size) failures.push("unexpected numeric artifact count");
+      return entries.filter(entry => {
+        if (entry.isDirectory() && expectedFolders.has(entry.name)) return true;
+        failures.push("unexpected numeric artifact entry");
+        return false;
+      }).flatMap(({ name }) => {
+        const entries = fs.readdirSync(path.join(root, name), { withFileTypes: true });
+        if (entries.some(entry => !entry.isFile() || !["scores.json","cleanup.json"].includes(entry.name)))
+          failures.push("unexpected numeric artifact contents");
+        return [name, ...entries.filter(entry => entry.isFile() && ["scores.json","cleanup.json"].includes(entry.name))
+          .map(entry => path.join(name,entry.name))];
+      });
+    };
+    const files = downloaded && fs.existsSync(root) ? rerank ? listNumeric() : fs.readdirSync(root, { recursive: true }) : [];
     if (trial) {
       const expected = new Set(trial.cells.flatMap(({ dataset, reader_policy }) => {
         const name = `evaluation-${dataset}-off-${reader_policy}`;
@@ -686,11 +914,21 @@ export async function main(mode, env = process.env, signal) {
       }));
       if (files.length !== expected.size || !files.every(file => expected.has(file))) failures.push("unexpected or missing split artifacts");
     }
+    let remainingBytes = 512 * 1024 * 1024;
+    const readArtifact = (file, limit) => {
+      if (rerank) {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size < 2 || stat.size > limit || stat.size > remainingBytes ||
+            fs.realpathSync(file) !== path.join(fs.realpathSync(root), path.relative(root, file))) throw new Error("unexpected numeric artifact");
+        remainingBytes -= stat.size;
+      }
+      return fs.readFileSync(file);
+    };
     for (const file of files) {
       if (path.basename(file) !== "scores.json") continue;
       let report, scoresHash, cleanupHash;
       try {
-        const bytes = fs.readFileSync(path.join(root, file));
+        const bytes = readArtifact(path.join(root, file), 64 * 1024 * 1024);
         report = JSON.parse(bytes);
         if (trial) scoresHash = sha256(bytes);
       } catch {
@@ -701,7 +939,7 @@ export async function main(mode, env = process.env, signal) {
       try {
         const receipt = path.join(root, path.dirname(file), "cleanup.json");
         if (fs.existsSync(receipt)) {
-          const bytes = fs.readFileSync(receipt);
+          const bytes = readArtifact(receipt, 4096);
           clean = JSON.parse(bytes);
           if (trial) cleanupHash = sha256(bytes);
         }
@@ -711,7 +949,9 @@ export async function main(mode, env = process.env, signal) {
       const owned = clean?.complete === true && clean.run_id === report?.identity?.run_id;
       if (trial) {
         const name = `evaluation-${report?.identity?.dataset}-off-${report?.identity?.reader_policy}`;
-        const verified = owned && path.dirname(file) === name && clean.version === 1 && clean.run_attempt === 1 &&
+        const verified = owned && path.dirname(file) === name && clean.version === (rerank ? 2 : 1) &&
+          (rerank ? Object.keys(clean).length === 7 && clean.rerank_binding && isDeepStrictEqual(clean.rerank_binding, report.identity.rerank_binding)
+            : !Object.hasOwn(clean, "rerank_binding")) && clean.run_attempt === 1 &&
           clean.manifest_sha256 === env.EVAL_MANIFEST_SHA256 && clean.scores_sha256 === scoresHash;
         const transferMismatch = path.dirname(file) !== name || (clean != null && !verified);
         reports.push({ ...report, scores_sha256: scoresHash, cleanup_sha256: cleanupHash, owned_cleanup: verified, transfer_mismatch: transferMismatch });
@@ -720,9 +960,14 @@ export async function main(mode, env = process.env, signal) {
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    const summarize = trial ? aggregateSplit : aggregate;
+    let jobs = {};
+    if (rerank) {
+      try { jobs = await currentRerankJobs(env, githubReader(env), trial.cells); }
+      catch { failures.push("current hosted job binding inventory unavailable"); }
+    }
+    const summarize = rerank ? aggregateRerank : trial ? aggregateSplit : aggregate;
     const report = summarize({ ...registry, datasets }, reports, {
-      trial: trial?.recall_trial, repository: env.EVAL_SOURCE_REPOSITORY, base: env.EVAL_BASE_REVISION, seedVersion: env.EVAL_SEED_VERSION, manifestHash: env.EVAL_MANIFEST_SHA256,
+      jobs, trial: trial?.recall_trial, repository: env.EVAL_SOURCE_REPOSITORY, base: env.EVAL_BASE_REVISION, seedVersion: env.EVAL_SEED_VERSION, manifestHash: env.EVAL_MANIFEST_SHA256,
       runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
@@ -735,7 +980,8 @@ export async function main(mode, env = process.env, signal) {
     }
     report.full_public_campaign = !trial && live && datasets.length === registry.datasets.length;
     if (trial) {
-      if (trial.recall_trial === "hop") report.hop_complete = report.complete;
+      if (rerank) report.rerank_complete = report.complete;
+      else if (trial.recall_trial === "hop") report.hop_complete = report.complete;
       else report.split_complete = report.complete;
       for (const row of trial.recall_trial === "split" ? report.datasets : []) {
         const cell = row.cells.find(c => c.reader_policy === "single" && c.complete);
@@ -755,12 +1001,13 @@ export async function main(mode, env = process.env, signal) {
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {
       process.exitCode = 1;
-    } else if (report.full_public_campaign || report.split_complete || report.hop_complete) {
-      const splitReceipt = trial ? { recall_trial: trial.recall_trial, ...(trial.recall_trial === "hop" ? { hop_version: 1, hop_complete: true } : { split_version: 1, split_complete: true }), full_public_campaign: false,
+    } else if (report.full_public_campaign || report.split_complete || report.hop_complete || report.rerank_complete) {
+      const splitReceipt = trial ? { recall_trial: trial.recall_trial, ...(rerank ? { rerank_version: 1, rerank_complete: true } : trial.recall_trial === "hop" ? { hop_version: 1, hop_complete: true } : { split_version: 1, split_complete: true }), full_public_campaign: false,
         run_attempt: report.run_attempt, pr_number: report.pr_number, base_revision: report.base_revision,
         seed_version: report.seed_version, answer_workers: workers,
         cells: report.datasets.flatMap(row => row.cells.map(cell => ({ run_id: cell.identity.run_id, completed: cell.completed,
-          scores_sha256: cell.scores_sha256, cleanup_sha256: cell.cleanup_sha256 }))) } : {};
+          scores_sha256: cell.scores_sha256, cleanup_sha256: cell.cleanup_sha256,
+          ...(rerank ? { rerank_binding: jobs[row.dataset + "/" + cell.reader_policy] } : {}) }))) } : {};
       const receipt = JSON.stringify({ ...splitReceipt, run_id: env.GITHUB_RUN_ID, source, image, datasets: datasets.length, answers: report.completed_answers, markdown });
       if (Buffer.byteLength(receipt) > 48_000) throw new Error("Public evaluation summary exceeds its output limit");
       fs.appendFileSync(env.GITHUB_OUTPUT, `complete_report=${receipt}\n`);
@@ -785,8 +1032,8 @@ async function finishPass(mode, env) {
   const output = path.join(paths.directory, "public");
   if (mode === "recover") {
     if (fs.existsSync(path.join(paths.directory, "score-checkpoint/verified-seed.json")) && !fs.existsSync(path.join(output, "scores.json"))) {
-      if (env.EVAL_RECALL_TRIAL === "hop") verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
-    else await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
+      if (isProtectedTrial(env.EVAL_RECALL_TRIAL)) verifyRunnerOperation("recover", paths, privateEnvironment({ environment: {} }, env));
+      else await runCommand(env.EVAL_RUNNER_BINARY, ["recover", paths.manifestFile], { env: privateEnvironment({ environment: {} }, env), forwardOutput: true, timeout: 60_000 });
     }
     return;
   }
@@ -857,7 +1104,9 @@ export async function prepareFixtureSeed(env, signal) {
 
 export async function runBinary(operation, { paths, state }, env = process.env, signal) {
   signal?.throwIfAborted();
-  const sink = runnerOptions(paths, privateEnvironment(state, env));
+  const execution = privateEnvironment(state, env);
+  if (operation === "run" && env.EVAL_RECALL_TRIAL === "rerank") execution.EVAL_DECISION_KEY_SHA256 = sha256(dedicatedDecisionKey(env));
+  const sink = runnerOptions(paths, execution);
   let child;
   try { child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], sink.options); } finally { sink.close(); }
   let shutdown;
@@ -891,7 +1140,7 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
       const result = path.join(paths.directory, "public", "scores.json");
       if (operation === "run" && fs.existsSync(result)) {
         const { identity, capture_failure } = read(result);
-        if (env.EVAL_RECALL_TRIAL !== "hop" && identity?.run_id === paths.runID && capture_failure) {
+        if (!isProtectedTrial(env.EVAL_RECALL_TRIAL) && identity?.run_id === paths.runID && capture_failure) {
           process.stderr.write(`${JSON.stringify({ level: "ERROR", event: "eval_capture_failed", run_id: paths.runID,
             dataset: paths.dataset, capture_failure })}\n`);
         }
@@ -919,7 +1168,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const mode = process.argv[2];
   const run = mode === "run" ? withScoringSignals((signal) => main(mode, process.env, signal)) : main(mode);
   run.catch((error) => {
-    const message = process.env.EVAL_RECALL_TRIAL === "hop" ? "Hop evaluation operation failed; inspect the verified numeric receipts." : /^(Missing required Actions setting:|Invalid Actions setting:|Public (?:source|seed)|Runner |Immutable |Dataset |Source validation|Production instance)/.test(error.message) ? error.message : "Evaluation workflow operation failed; inspect protected run logs.";
+    const message = isProtectedTrial(process.env.EVAL_RECALL_TRIAL) ? "Protected evaluation operation failed; inspect the verified numeric receipts." : /^(Missing required Actions setting:|Invalid Actions setting:|Public (?:source|seed)|Runner |Immutable |Dataset |Source validation|Production instance)/.test(error.message) ? error.message : "Evaluation workflow operation failed; inspect protected run logs.";
     process.stderr.write(`${message}\n`); process.exitCode = 1;
   });
 }

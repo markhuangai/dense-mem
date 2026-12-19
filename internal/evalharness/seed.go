@@ -312,6 +312,14 @@ func (n *Native) bindRetrievalSeed(m Manifest, seed SeedMetadata, corpus []Corpu
 			return err
 		}
 	}
+	if n.TrackRerank {
+		if len(n.rerankMetadata) != len(canonical) {
+			return errors.New("incomplete rerank Evidence source metadata")
+		}
+		if e := json.NewEncoder(hash).Encode(n.rerankMetadata); e != nil {
+			return e
+		}
+	}
 	identity := hex.EncodeToString(hash.Sum(nil))
 	if previous := n.retrieval; previous != nil {
 		if previous.verified || previous.Identity != identity {
@@ -325,6 +333,6 @@ func (n *Native) bindRetrievalSeed(m Manifest, seed SeedMetadata, corpus []Corpu
 	for _, item := range corpus {
 		byID[item.SourceDocID] = item
 	}
-	n.retrieval = &RetrievalSeed{Identity: identity, Mapping: mapping, Canonical: canonical, Scope: n.Scope, Corpus: byID}
+	n.retrieval = &RetrievalSeed{RerankMetadata: n.rerankMetadata, Identity: identity, Mapping: mapping, Canonical: canonical, Scope: n.Scope, Corpus: byID}
 	return nil
 }

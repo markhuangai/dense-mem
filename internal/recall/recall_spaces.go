@@ -79,7 +79,9 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		executed = append(executed, branch)
 		branchResult, err := s.recallWithExecution(withRecallBranch(ctx, branch), req)
 		if err != nil {
-			if _, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && errors.Is(err, requestctx.ErrRecallReadRecheck) {
+			_, hopping := ctx.Value(hopTraceKey{}).(hopTrace)
+			measured := measuredRerank(ctx) != nil
+			if ((hopping || measured) && errors.Is(err, requestctx.ErrRecallReadRecheck)) || (measured && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, requestctx.ErrRecallReadDenied) || errors.Is(err, errRerankProof) || errors.Is(err, errRerankDepth) || errors.Is(err, errMissingHopScope) || errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch))) {
 				return nil, err
 			}
 			if branch.Kind == domain.MemorySpaceTeamShared || branch.Kind == "" {
@@ -153,8 +155,14 @@ func applyRecallSpaceKind(result *RecallResult, kind string) {
 }
 
 func mergeRecallHits(branches []*RecallResult, resultLimit int) *RecallResult {
+	return mergeRecallHitsWithID(branches, resultLimit, "rec_"+uuid.NewString())
+}
+
+// A projection uses the very same merge without minting an identity for a Recall
+// that did not happen. Only the actual public lookup receives a recall ID.
+func mergeRecallHitsWithID(branches []*RecallResult, resultLimit int, recallID string) *RecallResult {
 	fused := &RecallResult{
-		RecallID:     "rec_" + uuid.NewString(),
+		RecallID:     recallID,
 		Results:      []RecallResultItem{},
 		Conflicts:    []RecallConflictSummary{},
 		SearchStates: RecallSearchStates{},
