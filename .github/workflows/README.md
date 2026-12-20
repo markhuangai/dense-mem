@@ -89,7 +89,9 @@ the job timeout is 30 minutes. Shards 0 and 1 each run one complete measurement
 in a fresh first container. Each worker groups remaining roots in one driver,
 with fresh fixtures and batches of at most 40 cases per package.
 
-Coverage has an independent inventory and history. Its planner reads Go test
+Coverage has an independent inventory and history. Its planner fetches the
+tested commit into a bare Git repository and reads only regular Go test files
+and the optional selector policy from it. The trusted reader parses Go test
 declarations for the four packages in [the ordinary policy](../../scripts/postgres-coverage.json)
 using integration build constraints. One to three instrumented producers share
 the work, starting at two. Core keeps its support profiles. Both plans use

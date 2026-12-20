@@ -195,28 +195,13 @@ jobs:
           sparse-checkout: |
             scripts
             .github/scripts
-      - &candidate
-        name: Checkout approved PR coverage source
-        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.source-repository || github.repository }}
-          ref: ${{ inputs.source-revision }}
-          path: .ci-source
-          persist-credentials: false
-      - &trigger-source
-        name: Checkout triggering commit for main or the reviewed branch trial
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v7
-        with:
-          path: .ci-source
-          persist-credentials: false
       - *setup-go
       - name: Resolve ordinary coverage tests
         id: plan
         uses: actions/github-script@v9
         env:
           SOURCE: ${{ inputs.source-revision || github.sha }}
+          SOURCE_REPOSITORY: ${{ inputs.source-repository || github.repository }}
         with:
           script: |
             // Only the pre-migration base driver can select the original two-part gate.
@@ -230,9 +215,12 @@ jobs:
                 return;
               }
             }
-            await require('./.ci-policy/.github/scripts/postgres-matrix.cjs').prepare({
-              github, context, core, root: '.ci-source', lane: 'coverage', source: process.env.SOURCE
-            });
+            const { prepare, coverageInputs } = require('./.ci-policy/.github/scripts/postgres-matrix.cjs');
+            const source = process.env.SOURCE;
+            const repository = process.env.SOURCE_REPOSITORY;
+            if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw Error('invalid coverage repository');
+            const root = coverageInputs(`${context.serverUrl}/${repository}.git`, source);
+            await prepare({github, context, core, root, lane: 'coverage', source});
       - name: Freeze PostgreSQL plan
         id: freeze
         if: steps.plan.outputs.bootstrap != 'true' && steps.plan.outputs.existing == ''
@@ -265,8 +253,22 @@ jobs:
     steps:
       - name: Start coverage timing
         run: echo "PG_START_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
-      - *candidate
-      - *trigger-source
+      - &candidate
+        name: Checkout approved PR coverage source
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source-repository || github.repository }}
+          ref: ${{ inputs.source-revision }}
+          path: .ci-source
+          persist-credentials: false
+      - &trigger-source
+        name: Checkout triggering commit for main or the reviewed branch trial
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
+          path: .ci-source
+          persist-credentials: false
       - *policy
       - *setup-go
       - *setup-node

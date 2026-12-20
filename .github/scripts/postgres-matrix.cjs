@@ -83,6 +83,41 @@ async function history({github,context,lane,log}) {
   return samples;
 }
 
+// Read raw blobs without checking out candidate scripts, filters or Go module files in the planner.
+function coverageInputs(remote, source) {
+  if (!sourceSHA(source)) throw Error("invalid coverage source revision");
+  const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "coverage-inputs-"));
+  const objects = path.join(root, "objects.git");
+  execFileSync("git", ["init", "--quiet", "--bare", objects]);
+  execFileSync("git", ["--git-dir", objects, "fetch", "--quiet", "--depth=1", "--no-tags",
+    "--no-recurse-submodules", "--", remote, source], {stdio:"pipe", env:{...process.env, GIT_TERMINAL_PROMPT:"0"}});
+  const fetched = execFileSync("git", ["--git-dir", objects, "rev-parse", "FETCH_HEAD^{commit}"], {encoding:"utf8"});
+  if (fetched.trim() !== source) throw Error("wrong coverage revision");
+  return readCoverageTree(objects, source, root);
+}
+
+function readCoverageTree(objects, source, root) {
+  const git = (...args) => execFileSync("git", ["--git-dir", objects, ...args], {maxBuffer: 8 << 20, stdio: "pipe"});
+  let remaining = 32 << 20;
+  for (const dir of ["scripts", ...require(policyPath).packages.map(pkg=>pkg.slice(2))]) {
+    const target = path.join(root, dir);
+    fs.mkdirSync(target, {recursive:true});
+    const entries = git("ls-tree", "-zl", source+":"+dir).toString().split("\0");
+    for (const entry of entries) {
+      if (!entry) continue;
+      const tab = entry.indexOf("\t");
+      const name = entry.slice(tab+1);
+      if (dir==="scripts" ? name!=="postgres-coverage.json" : !name.endsWith("_test.go")) continue;
+      const [mode, type, oid, size] = entry.slice(0,tab).split(/ +/);
+      if (!["100644","100755"].includes(mode) || type!=="blob" || /[\/\\\uFFFD]/.test(name) ||
+          Number(size) > (dir==="scripts" ? 64000 : 8 << 20) || (remaining -= Number(size)) < 0)
+        throw Error("unsafe or oversized coverage input");
+      fs.writeFileSync(path.join(target, name), git("cat-file", "blob", oid), {flag:"wx"});
+    }
+  }
+  return root;
+}
+
 function coverageRows(root) {
   const candidate=path.resolve(root,"scripts/postgres-coverage.json");
   if (fs.existsSync(candidate) && (fs.realpathSync(candidate)!==candidate || !fs.lstatSync(candidate).isFile() ||
@@ -241,4 +276,4 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   return count;
 }
 
-module.exports={prepare,verify,executions,producerAttempts,validateSample,coverageRows};
+module.exports={prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};

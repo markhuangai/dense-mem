@@ -391,7 +391,11 @@ test("deferred placeholders preserve the latest started and terminal validation 
 
 test("coverage uses only the triggering checkout on main and manual trials", async () => {
   const shared = parseWorkflow(await readFile(new URL("../../.github/workflows/ci-shared.yml", import.meta.url), "utf8"));
-  for (const job of ["coverage-plan", "coverage", "coverage-merge"]) {
+  const planning = shared.jobs["coverage-plan"].steps;
+  assert.deepEqual(planning.filter(step=>step.uses?.startsWith("actions/checkout")).map(step=>step.with.path), [".ci-policy"]);
+  const plan = planning.find(step=>step.id==="plan");
+  assert.match(plan.with.script, /coverageInputs\(.*repository.*source\)/);
+  for (const job of ["coverage", "coverage-merge"]) {
     const sources = shared.jobs[job].steps.filter(step => step.uses?.startsWith("actions/checkout") && step.with.path === ".ci-source");
     const active = event_name => sources.filter(step => !step.if || evaluateExpression(step.if, { github: { event_name } }));
     for (const event of ["push", "workflow_dispatch"]) {
@@ -422,10 +426,13 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
     const inputs = Object.fromEntries(["source-repository", "source-revision", "migration-base-ref"]
       .map((name) => [name, workflowValue(caller, name, { needs, inputs: reusableInputs })]));
     assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": admittedMain });
-    for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "coverage", "coverage-merge", "python"]) {
+    const planner = shared.jobs["coverage-plan"].steps.find(step=>step.id==="plan");
+    const values = { inputs, github: { repository, sha: "e".repeat(40) } };
+    assert.equal(evaluateExpression(planner.env.SOURCE_REPOSITORY.slice(4, -3), values), current.head.repo.full_name);
+    assert.equal(evaluateExpression(planner.env.SOURCE.slice(4, -3), values), head);
+    for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python"]) {
       const checkout = shared.jobs[name].steps.find(step=>step.uses?.startsWith("actions/checkout") && step.with.path!==".ci-policy");
       assert.equal(checkout.with.ref, "${{ inputs.source-revision }}");
-      const values = { inputs, github: { repository, sha: "e".repeat(40) } };
       assert.equal(evaluateExpression(checkout.with.repository.slice(4, -3), values), current.head.repo.full_name);
       assert.equal(evaluateExpression(checkout.with.ref.slice(4, -3), values), head);
       assert.equal(checkout.with["persist-credentials"], false);

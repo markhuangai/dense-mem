@@ -90,6 +90,27 @@ function timingsByID(inventory,time) {
   return Object.fromEntries(inventory.map(r=>[r.id,time]));
 }
 
+test("coverage planner reads only pinned Go test data and rejects missing or linked inputs",t=>{
+  fixture(t);
+  const source=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+  const input=actions.coverageInputs(root,source);
+  assert.deepEqual(actions.coverageRows(input),actions.coverageRows(root));
+  for(const name of ["go.mod","scripts/coverage-report.sh",".github/scripts/postgres-matrix.cjs"]) {
+    assert.throws(()=>readFileSync(join(input,name)),{code:"ENOENT"});
+  }
+  assert.throws(()=>actions.coverageInputs(root,"main"),/invalid coverage source revision/);
+  assert.throws(()=>actions.coverageInputs(root,"0".repeat(40)),/git .*fetch/);
+
+  const dir=join(process.env.RUNNER_TEMP,"candidate");
+  mkdirSync(join(dir,"scripts"),{recursive:true});
+  symlinkSync("../untrusted",join(dir,"scripts/postgres-coverage.json"));
+  const git=(...args)=>execFileSync("git",args,{cwd:dir,encoding:"utf8"}).trim();
+  git("init","-q");
+  git("add","scripts");
+  const tree=git("write-tree");
+  assert.throws(()=>actions.readCoverageTree(join(dir,".git"),tree,join(dir,"snapshot")),/unsafe or oversized/);
+});
+
 test("coverage discovers both package forms, skips measurements and preserves shared names",t=>{
   const dir=mkdtempSync(join(tmpdir(),"pg-inventory-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
