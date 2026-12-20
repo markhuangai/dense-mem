@@ -32,5 +32,16 @@ jobs:
         shell: bash
         run: |
           revision=$(awk '$1 == "lesson_source_revision:" { print $2 }' _config.yml)
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::lesson_source_revision must be a full 40-character commit SHA."
+            exit 1
+          fi
+          if ! git cat-file -e "$revision" 2>/dev/null; then
+            git fetch --no-tags --no-recurse-submodules origin "$revision"
+          fi
+          if [[ "$(git cat-file -t "$revision")" != commit ]]; then
+            echo "::error::lesson_source_revision does not name a commit."
+            exit 1
+          fi
           git worktree add --detach "$RUNNER_TEMP/dense-mem-application" "$revision"
           python3 tests/contracts.py "$RUNNER_TEMP/dense-mem-application"
