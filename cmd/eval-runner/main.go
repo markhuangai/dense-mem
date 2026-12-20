@@ -56,11 +56,6 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
-	if manifest.RecallTrial == "rerank" || manifest.RecallTrial == "hop" {
-		if err := checkPrivateConsole(manifest.OutputDir, os.Getenv("EVAL_PRIVATE_CONSOLE"), os.Stdout, os.Stderr); err != nil {
-			return err
-		}
-	}
 	if args[0] == "recover" {
 		root := filepath.Join(os.Getenv("RUNNER_TEMP"), "dense-mem-eval-"+manifest.RunID)
 		if manifest.Operation != "run" || !filepath.IsAbs(root) || filepath.Clean(args[1]) != filepath.Join(root, "manifest.json") ||

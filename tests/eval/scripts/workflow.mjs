@@ -72,30 +72,21 @@ function ownedProtectedRoot(paths, env) {
   const root = fs.realpathSync(paths.directory);
   if (!dir.isDirectory() || (dir.mode & 0o077) || dir.uid !== process.getuid() ||
       root !== path.join(fs.realpathSync(env.RUNNER_TEMP), `dense-mem-eval-${paths.runID}`)) {
-    throw new Error("Runner private console directory is not owned");
+    throw new Error("Runner protected directory is not owned");
   }
   return root;
 }
 
 function runnerOptions(paths, env) {
-  if (!isProtectedTrial(env.EVAL_RECALL_TRIAL)) return { options: { stdio: "inherit", env }, close() {} };
+  if (!isProtectedTrial(env.EVAL_RECALL_TRIAL)) return { stdio: "inherit", env };
   ownedProtectedRoot(paths, env);
-  const target = path.join(paths.directory, "protected-console.log");
-  const fd = fs.openSync(target, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
-  const stat = fs.fstatSync(fd);
-  if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.uid !== process.getuid() || stat.nlink !== 1) {
-    fs.closeSync(fd);
-    throw new Error("Runner private console is not protected");
-  }
-  return { options: { stdio: ["ignore", fd, fd], env: { ...env, EVAL_PRIVATE_CONSOLE: target } }, close: () => fs.closeSync(fd) };
+  // Only the runner's structured diagnostics may reach Actions, including on crashes.
+  return { stdio: ["ignore", "ignore", "ignore", 1], env };
 }
 
 function verifyRunnerOperation(operation, paths, env) {
-  const sink = runnerOptions(paths, env);
-  try {
-    const child = spawnSync(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], { ...sink.options, timeout: 60_000 });
-    if (child.status !== 0) throw new Error(operation === "validate" ? "Source validation failed before runtime allocation" : "Runner recovery failed; verify the protected receipt");
-  } finally { sink.close(); }
+  const child = spawnSync(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], { ...runnerOptions(paths, env), timeout: 60_000 });
+  if (child.status !== 0) throw new Error(operation === "validate" ? "Source validation failed before runtime allocation" : "Runner recovery failed; verify the protected receipt");
 }
 
 const rerankPublicationDirectory = "verified-public";
@@ -1115,9 +1106,7 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
   signal?.throwIfAborted();
   const execution = privateEnvironment(state, env);
   if (operation === "run" && env.EVAL_RECALL_TRIAL === "rerank") execution.EVAL_DECISION_KEY_SHA256 = sha256(decisionAPIKey(env));
-  const sink = runnerOptions(paths, execution);
-  let child;
-  try { child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], sink.options); } finally { sink.close(); }
+  const child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], runnerOptions(paths, execution));
   let shutdown;
   const stop = (childSignal, cause) => {
     if (shutdown) return;
@@ -1154,7 +1143,7 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
             dataset: paths.dataset, capture_failure })}\n`);
         }
       }
-      throw new Error("Runner binary operation failed; inspect protected logs");
+      throw new EvaluationFailure("runner_failed", "Runner binary operation failed; inspect scoring diagnostics");
     }
     signal?.throwIfAborted();
   } finally { clearTimeout(cutoff); signal?.removeEventListener("abort", abort); }

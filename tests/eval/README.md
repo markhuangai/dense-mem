@@ -338,12 +338,15 @@ The longer of the hint and backoff applies. While waiting, the question
 keeps its conversation and frees a worker slot. At most twice the worker
 count can have questions in progress. Each attempt and any unavailable usage remain visible.
 
-Use `gh run view <run> --job <job> --log` for sanitized outcomes and failures
-only. Read exact server and runner DEBUG exchanges from the owned bounded
-private captures, not public Actions logs or numeric artifacts. Match run,
-cell, question, scope, operation, lookup, capture and exchange identity;
-reassemble each direction and verify sequence, count, byte length and
-SHA-256. Reconcile each admitted batch or retry with its outcome and reported
+Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
+Hop and rerank jobs stream structured progress, per-question timing, answer
+attempts, HTTP status, retries and capture failures directly to the job log.
+Check `eval_rerank_rejected` for the first reason and server record number
+per affected call, then `eval_rerank_summary` for the number of affected
+questions. Large payloads show byte and chunk counts. Exact packets and
+exchange bodies stay inside the runner for replay and verification.
+
+Reconcile each admitted batch or retry with its outcome and reported
 usage once; a pre-dispatch rejection is not an HTTP attempt. Keep missing
 usage unknown. Wire timing such as `headers_ms`, `body_ms` and `http_ms`
 does not separate provider queue time from inference.
@@ -361,8 +364,7 @@ same call or first-reader input. Initial security rejection stays content-free. 
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
 phase, record kind, sequence when assigned, and budget or sink error.
 Protection failures name the check (`payload`, `chunking`, `metadata` or
-`chunk_serialization`). Use the protected operation, attempt and exchange ID
-on the error to locate the wire request, since concurrent records interleave.
+`chunk_serialization`). Use the run, question, attempt and sequence fields when records interleave.
 The failed body stays withheld. A matching work failure depends on the
 contents and credential inventory, so byte length alone cannot reproduce it.
 The numeric report and recovered checkpoint retain the first failure and
@@ -506,7 +508,7 @@ current workflow. Old jobs had separate administrator, current-head, dated
 seed and preview validation; interpret their proofs under their published
 workflow revision.
 
-The version-2 matrix is closed: each dataset gets **generation_hop/single** (one client Recall) and **ordinary/multi_turn** (hopping off). Decisions and peer expansion are off; the generation route and reader use the pinned model. Each running server verifies a read-only binding to its cell, code, image and seed. Protected DEBUG packets and provider exchanges stay in the runner’s private console; the two-day numeric artifacts include only scores and their bound cleanup receipt. A missing capture, swapped strategy, skipped case or ambiguous identity is not success. This independent result uses `hop_complete`, never `full_public_campaign`.
+The version-2 matrix is closed: each dataset gets **generation_hop/single** (one client Recall) and **ordinary/multi_turn** (hopping off). Decisions and peer expansion are off; the generation route and reader use the pinned model. Each running server verifies a read-only binding to its cell, code, image and seed. Actions streams scoring diagnostics while the runner verifies private packets and provider exchanges internally; the two-day numeric artifacts include only scores and their bound cleanup receipt. A missing capture, swapped strategy, skipped case or ambiguous identity is not success. This independent result uses `hop_complete`, never `full_public_campaign`.
 
 Compare the saved numeric artifacts with `tests/eval/scripts/trial-comparison.mjs`. It verifies each supplied score and cleanup hash, the ordinal mapping, and matched measurement identities before producing differences. It reports initial, per-lookup and final returned source coverage; a top-ten-only candidate lower bound is never compared as a full union. Select the reference before seeing scores. Historical differences are descriptive, and unavailable evidence does not justify another evaluation.
 

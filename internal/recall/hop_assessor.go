@@ -246,7 +246,7 @@ func HopDecisionRequestGroup(raw []byte) (modelprovider.DecisionGroup, error) {
 		return modelprovider.DecisionGroup{}, err
 	}
 	canonical, err := json.Marshal(p)
-	if err != nil || !bytes.Equal(canonical, raw) || p.Round < 1 || p.Round > maxHopRounds || len(p.Options) < 2 || len(p.Options) > maxHopClues+2 {
+	if err != nil || !bytes.Equal(canonical, raw) || p.Round < 1 || p.Round > maxHopRounds || len(p.Options) < 2 || len(p.Items) > maxHopItems || len(p.Options) > len(p.Items)*maxHopClues+2 {
 		return modelprovider.DecisionGroup{}, errRerankProof
 	}
 	return hopDecisionGroup(p), nil

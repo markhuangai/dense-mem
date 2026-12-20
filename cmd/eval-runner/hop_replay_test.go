@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -778,24 +776,10 @@ func fixtureRuntimeIntervals(spans []stageInterval) []map[string]any {
 
 func slicesCloneAttrs(attrs []slog.Attr) []slog.Attr { return append([]slog.Attr{}, attrs...) }
 
-func TestRecallHopConsoleRequiresOwnedPrivateInode(t *testing.T) {
-	parent := t.TempDir()
-	target := filepath.Join(parent, "protected-console.log")
-	owned, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	require.NoError(t, err)
-	defer owned.Close()
-	public, err := os.CreateTemp(parent, "other")
-	require.NoError(t, err)
-	defer public.Close()
-	output := filepath.Join(parent, "public")
-	require.NoError(t, checkPrivateConsole(output, target, owned, owned))
-	require.Error(t, checkPrivateConsole(output, target, owned, public))
-	require.Error(t, checkPrivateConsole(output, public.Name(), public, public))
-	require.NoError(t, owned.Chmod(0644))
-	require.Error(t, checkPrivateConsole(output, target, owned, owned))
+func TestRecallHopRuntimeLogBudget(t *testing.T) {
 	var out bytes.Buffer
 	bounded := &boundedRuntimeLog{writer: &out, left: 2}
-	_, err = bounded.Write([]byte("OK"))
+	_, err := bounded.Write([]byte("OK"))
 	require.NoError(t, err)
 	_, err = bounded.Write([]byte("private"))
 	require.Error(t, err)

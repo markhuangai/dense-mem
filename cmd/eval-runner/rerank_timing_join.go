@@ -208,6 +208,11 @@ func (s *searchLogs) joinRerankTiming(o evalharness.Observation, records map[str
 		row := *p.measured
 		row.ClientUS = int64(call.ElapsedMS * 1000)
 		row.Successful = row.Successful && call.Error == ""
+		if consume && s.capture != nil && s.capture.Logger != nil {
+			s.capture.Logger.Debug("eval_call_timing", "run_id", s.capture.RunID, "question_id", o.QuestionID, "policy", host.Policy, "call_index", len(t.Calls), "successful", row.Successful,
+				"client_us", row.ClientUS, "server_us", row.ServerUS, "rerank_http_us", row.Rerank, "assessment_http_us", row.Assessment, "embedding_http_us", row.Embedding,
+				"reader_http_us", t.HTTPUS, "reader_queue_us", t.QueueUS, "reader_backoff_us", t.BackoffUS, "reader_retries", t.Retries, "reader_timeouts", t.Timeouts)
+		}
 		t.Calls = append(t.Calls, row)
 	}
 	return t, missing || t.Attempts != len(host.Attempts), nil

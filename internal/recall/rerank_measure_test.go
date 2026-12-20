@@ -421,3 +421,26 @@ func TestRerankTasksBindTheExactOutgoingQuestions(t *testing.T) {
 	_, err = HopDecisionRequestGroup(append(slices.Clone(exact), ' '))
 	require.Error(t, err)
 }
+
+func TestRerankReplayAcceptsClueBudgetPerEvidenceItem(t *testing.T) {
+	hits := make([]RecallResultItem, maxHopItems)
+	spaces := map[string]string{}
+	for i := range hits {
+		id := uuid.NewString()
+		hits[i] = RecallResultItem{EvidenceID: id, Context: fmt.Sprintf("Amber%d Cedar%d Delta%d Elm%d Frost%d Grove%d Harbor%d", i, i, i, i, i, i, i)}
+		spaces[id] = "shared"
+	}
+	packet, stop := newHopPacket(1, "Where?", hits, spaces, nil, nil, nil)
+	require.Empty(t, stop)
+	require.Len(t, packet.Options, 2+maxHopItems*maxHopClues)
+	raw, err := json.Marshal(packet)
+	require.NoError(t, err)
+	group, err := HopDecisionRequestGroup(raw)
+	require.NoError(t, err)
+	require.Equal(t, hopDecisionGroup(packet), group)
+	packet.Options = append(packet.Options, packet.Options[2])
+	raw, err = json.Marshal(packet)
+	require.NoError(t, err)
+	_, err = HopDecisionRequestGroup(raw)
+	require.ErrorIs(t, err, errRerankProof)
+}

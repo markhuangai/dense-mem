@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -912,4 +914,43 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{collect: true})
 	require.Error(t, logReader(ctx, strings.NewReader(strings.Replace(raw.String(), "original\"", "tampered\"", 1)), c, map[string]evalharness.UsageTotals{}))
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
+}
+
+func TestConsoleStreamsTrialMeasurements(t *testing.T) {
+	if os.Getenv("TEST_TRIAL_PIPE") == "1" {
+		console, closeConsole, err := evaluationConsole()
+		require.NoError(t, err)
+		defer closeConsole()
+		protector := evalharness.NewRunnerCredentialProtector("configured-secret")
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, console)
+		capture := evalharness.NewConsoleCapture(console, logger.ContextSlog(), protector, "42-hotpotqa-off-single")
+		require.NoError(t, capture.Emit("progress", map[string]any{"stage": "scoring", "completed": 73, "remaining": 927}))
+		require.NoError(t, capture.Emit("answer_response", map[string]any{"question_id": "hotpotqa:17", "attempt": evalharness.ProviderAttempt{Number: 2, ElapsedMS: 123, Error: "private-answer"}, "diagnostics": "private-diagnostics"}))
+		require.NoError(t, capture.Emit("runtime_wire_exchange", map[string]any{"identity": map[string]any{"status_code": 524, "exchange_id": "private-id"}, "body": "private-packet"}))
+		require.NoError(t, capture.Emit("answer_wire_request", map[string]any{"body": strings.Repeat("private-text", 2000)}))
+		logger.WarnContext(t.Context(), "eval_rerank_rejected", observability.String("reason", "invalid_decision_exchange"), observability.Int("server_record", 37))
+		logger.ErrorContext(t.Context(), "evaluation_failed", errors.New("private-error configured-secret"))
+		return
+	}
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConsoleStreamsTrialMeasurements$")
+	cmd.Env = append(os.Environ(), "TEST_TRIAL_PIPE=1", "EVAL_RECALL_TRIAL=rerank")
+	cmd.ExtraFiles = []*os.File{writer}
+	require.NoError(t, cmd.Start())
+	require.NoError(t, writer.Close())
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait())
+	require.NotContains(t, string(data), "private-")
+	require.NotContains(t, string(data), "configured-secret")
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	require.Len(t, lines, 6)
+	for _, line := range lines {
+		require.True(t, json.Valid(line))
+	}
+	for _, field := range []string{`"completed":73`, `"question_id":"hotpotqa:17"`, `"elapsed_ms":123`, `"status_code":524`, `"chunks":`, `"reason":"invalid_decision_exchange"`, `"server_record":37`, `"msg":"evaluation_failed"`} {
+		require.Contains(t, string(data), field)
+	}
 }

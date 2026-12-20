@@ -232,6 +232,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			payloadErr = fmt.Errorf("%s (%s at server log record %d)", message, reason, failure.Sequence)
 		}
 	}
+	markUnavailable := func(c *rerankCall, reason string, sequence int) {
+		if !c.unavailable && capture != nil && capture.Logger != nil {
+			capture.Logger.WarnContext(ctx, "eval_rerank_rejected", "run_id", capture.RunID, "server_record", sequence, "reason", reason)
+		}
+		c.unavailable = true
+	}
 	lineNumber := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -281,7 +287,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		reject := func(f evalharness.CaptureFailure, reason, message string) {
 			if timings.rerank && timingCorrelation(record.Correlation) != "" && (strings.HasPrefix(record.Message, "decision.exchange.") || strings.HasPrefix(record.Message, "decision.task.") || strings.HasPrefix(record.Message, "recall_")) {
 				if c, e := timings.replay.cell(record.Correlation); e == nil {
-					c.unavailable = true
+					markUnavailable(c, reason, f.Sequence)
 					return
 				}
 			}
@@ -670,7 +676,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if e != nil {
 				return errors.New("unattributed incomplete physical capture")
 			}
-			c.unavailable = true
+			markUnavailable(c, "incomplete_decision_exchange", 0)
 			delete(timings.replay.rerank.pending, id)
 		}
 		timings.replay.rerank.bytes = 0
@@ -682,7 +688,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				if e != nil {
 					return errors.New("unattributed incomplete chunk group")
 				}
-				c.unavailable = true
+				markUnavailable(c, "incomplete_chunk_group", g.First.Sequence)
 				delete(groups, id)
 			}
 		}

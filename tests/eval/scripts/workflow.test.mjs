@@ -1576,21 +1576,22 @@ test("a protected timing-only hop receipt keeps measured failures but cannot com
   assert.equal(project().cells[0].successful_timings, undefined);
 });
 
-test("hop child streams from the real launcher cannot reach the public console; failure yields only a bounded reason", t => {
+test("protected launcher streams scoring diagnostics to Actions and isolates arbitrary child output", t => {
   if (process.platform === "win32") {t.skip("hosted evaluation uses Linux file descriptors");return;}
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"hop-console-"));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
   const runID="42-hotpotqa-off-single", directory=path.join(root,"dense-mem-eval-"+runID);
   fs.mkdirSync(directory,{mode:0o700});
   const probe=path.join(root,"probe"), sentinel="private-packet-"+process.pid, encoded=Buffer.from(sentinel).toString("base64");
-  fs.writeFileSync(probe,'#!/bin/sh\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED"\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED" >&2\nexit 17\n',{mode:0o700});
+  fs.writeFileSync(probe,'#!/bin/sh\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED"\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED" >&2\nprintf "eval_progress\\n" >&3\nexit 17\n',{mode:0o700});
   const moduleURL=new URL("./workflow.mjs",import.meta.url).href;
   const script=`import {runBinary} from ${JSON.stringify(moduleURL)}; const directory=process.env.TEST_DIR; try { await runBinary("run", {paths:{runID:${JSON.stringify(runID)},dataset:"hotpotqa",directory,manifestFile:directory+"/manifest.json"},state:{environment:{}}}); } catch (e) { console.error(e.message);process.exitCode=17; }`;
   const proc=spawnSync(process.execPath,["--input-type=module","--eval",script],{encoding:"utf8",env:{...process.env,RUNNER_TEMP:root,
     EVAL_RECALL_TRIAL:"hop",EVAL_RUNNER_BINARY:probe,EVAL_MODEL_DEADLINE_EPOCH:String(Math.floor(Date.now()/1000)+120),TEST_PACKET:sentinel,TEST_ENCODED:encoded,TEST_DIR:directory}});
-  assert.equal(proc.status,17); assert.match(proc.stderr,/inspect protected logs/);
-  for(const v of [sentinel,encoded]) {assert.ok(![proc.stdout,proc.stderr].some(x=>x.includes(v)));assert.ok(fs.readFileSync(path.join(directory,"protected-console.log"),"utf8").includes(v));}
-  assert.equal(fs.statSync(path.join(directory,"protected-console.log")).mode & 0o777,0o600);
+  assert.equal(proc.status,17); assert.match(proc.stderr,/inspect scoring diagnostics/);
+  assert.equal(proc.stdout, "eval_progress\n");
+  for (const v of [sentinel, encoded]) assert.ok(!proc.stderr.includes(v));
+  assert.ok(!fs.existsSync(path.join(directory, "protected-console.log")));
   assert.ok(!fs.existsSync(path.join(directory,"public")));
 });
 
