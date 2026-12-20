@@ -221,12 +221,12 @@ function assertPythonMatrix(job, supportedVersions) {
 }
 
 function assertSharedCI(shared, supportedVersions, regressions, local) {
-  assert.deepEqual(new Set(Object.keys(shared.jobs)), new Set(["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python", "result"]));
+  assert.deepEqual(new Set(Object.keys(shared.jobs)), new Set(["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "coverage", "coverage-merge", "python", "result"]));
   assert.equal(Number(shared.env.COVERAGE_THRESHOLD), 90);
   for (const job of Object.values(shared.jobs)) {
     for (const scope of [job, ...(job.steps ?? [])]) assert.ok(!Object.hasOwn(scope.env ?? {}, "COVERAGE_THRESHOLD"));
   }
-  for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "python"]) {
+  for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "python"]) {
     assertHostedJob(shared, name);
     assert.equal(shared.jobs[name].needs, undefined, name + " must be independent");
   }
@@ -251,9 +251,11 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
     runStep(shared.jobs["go-tests"], command);
   }
   const merge = shared.jobs["coverage-merge"];
-  runStep(merge, "scripts/coverage-report.sh --merge-complete");
+  assertHostedJob(shared,"coverage");
+  assert.equal(shared.jobs.coverage.needs,"coverage-plan");
+  runStep(merge, "scripts/coverage-report.sh --merge-planned");
   assertHostedJob(shared, "coverage-merge");
-  assert.deepEqual([merge.needs].flat(), ["coverage"]);
+  assert.deepEqual(merge.needs, ["coverage-plan","coverage"]);
   const migrations = shared.jobs["postgres-migrations"];
   runStep(migrations, 'scripts/check-postgres-migrations.sh "${{ inputs.migration-base-ref }}"');
   assert.doesNotMatch(jobScripts(migrations), /go test|coverage-report\.sh/);

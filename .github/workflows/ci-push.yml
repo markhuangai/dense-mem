@@ -11,6 +11,9 @@ permissions:
 jobs:
   ci:
     name: CI
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci-shared.yml
     with:
       migration-base-ref: ${{ github.event.before }}

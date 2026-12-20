@@ -84,6 +84,7 @@ jobs:
     if: inputs.should_run_ci == 'true'
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/ci-shared.yml
     with:
       source-repository: ${{ inputs.head_repository }}

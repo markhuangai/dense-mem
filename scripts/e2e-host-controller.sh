@@ -481,6 +481,12 @@ precheck_capability() {
   if ((test_status != 0)); then
     return "$test_status"
   fi
+  if [[ -n "${PG_PLAN_HASH:-}" ]]; then
+    local networks
+    networks="$(docker network ls --filter "name=^${precheck_network}$" --format '{{.Name}}')" || fail "network cleanup inspection failed"
+    [[ -z "$networks" ]] || fail "precheck network remains after cleanup"
+    printf '{"event":"postgres_stage_cleanup","outcome":"passed"}\n'
+  fi
   printf '%s\n' "precheck passed"
 }
 
@@ -508,6 +514,10 @@ NODE
 
 partition_precheck_capabilities() {
   local source_dir="$1" shard_count="${2:-3}"
+  if [[ "$shard_count" == 7 ]]; then
+    node "$source_dir/scripts/postgres-shards.cjs" "$source_dir"
+    return
+  fi
   node - "$source_dir/scripts/e2e-db-cases" "$shard_count" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
@@ -516,24 +526,6 @@ const directory = process.argv[2];
 const shardCount = Number(process.argv[3]);
 if (![3, 6, 7].includes(shardCount)) throw new Error("precheck requires three, six, or seven shards");
 const batchSize = 40;
-// Runtime estimates from runs 43576725917, 46293647611, 46297717173, 49126712182, 49148195132 and 49161515532 include fresh fixtures;
-// shared capability budgets round up measured cohort means, while package costs include compilation and batch startup.
-const secondsPerCase = {
-  access: 7, audit: 5, conflict: 7, dream: 5, evaluation: 78, http: 4, "index-retirement": 4,
-  knowledge: 6, migration: 24, "migration-control-detachment": 5, operations: 10,
-  // Both attempts of run 49317286547 averaged about six seconds per completed postgres case.
-  postgres: 6, privacy: 10, recall: 10, remember: 10, repository: 6, search: 9,
-  server: 36, "session-ingest": 12, settings: 9, trace: 6, transfer: 30,
-};
-const packageSetupSeconds = {
-  "./internal/topics/postgres": 41, "./cmd/internal/serverapp": 75,
-  "./internal/conflict/postgres": 47, "./internal/http": 18, "./internal/http/middleware": 16,
-  "./internal/knowledge/postgres": 4, "./internal/sse": 2, "./internal/storage/postgres": 3,
-  "./internal/storage/redis": 2, "./internal/trace/postgres": 2, "./cmd/internal/demo/postgres": 34,
-  "./cmd/internal/migrationapp": 2, "./internal/privacy/postgres": 2, "./internal/recall/postgres": 2,
-  "./internal/access/postgres": 33, "./internal/operations/postgres": 2, "./internal/service": 1,
-  "./internal/settings": 6,
-};
 const groups = Array.from({ length: shardCount }, () => ({
   load: 0,
   packageCounts: new Map(),
@@ -559,7 +551,7 @@ for (const entry of fs.readdirSync(directory).filter((item) => item.endsWith(".j
   const weight = [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
   const caseIds = selectedCases.map((item) => item.id);
   // Evidence Recall hydration needs more room than its case count suggests in the bounded six-shard route.
-  const load = shardCount === 7 ? cases * (secondsPerCase[capability] ?? 11) :
+  const load =
     shardCount === 6 ? cases * (capability === "recall" ? 2 : 1) : cases;
   records.push({ capability, cases, load, packageCounts, weight, caseIds });
 }
@@ -569,9 +561,6 @@ if (records.length === 0) throw new Error("no populated precheck database capabi
 const topicIndex = records.findIndex((record) => record.capability === "topics");
 const isolateTopics = topicIndex >= 0 && records.length >= 3;
 const caseSelections = [];
-const isolatedMeasurements = [];
-const discoveryCapabilities = shardCount === 7 ? ["access", "privacy"] : [];
-let topicAllocationGroups = [];
 if (shardCount >= 6) {
   const topics = records[topicIndex];
   const dedicated = [
@@ -591,62 +580,14 @@ if (shardCount >= 6) {
   ].sort();
   const measurement = "repository/TestOntologyMaintenanceRevalidationDiscoveryMeasurement";
   const coalescing = "repository/TestOntologyMaintenanceCoalescingMeasurement";
-  // Run these cases after isolated measurements to balance the seven-shard deadline.
-  const overflow = [
-    [
-      "repository/TestOntologyEnrichmentBoundRejectsAtomically",
-      "repository/TestOntologyMaintenanceCoalescingCursorAndGroupBounds",
-      "repository/TestOntologyMaintenanceFinalizationRacesAndFences",
-      "repository/TestOntologyMaintenanceInvalidationFamilies",
-      "repository/TestOntologyMaintenanceRevalidationDiscoveryConcurrency",
-      "repository/TestOntologyMaintenanceRevalidationRecovery",
-    ],
-    [
-      "repository/TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork",
-      "repository/TestOntologyMaintenanceParallelSchedulerAttemptBounds",
-      "repository/TestOntologyMaintenanceAttemptDiagnosticsPersistenceAndFailureBoundaries",
-      "repository/TestOntologyFollowupCohort",
-      "repository/TestOntologyMaintenanceRevalidationChurn",
-      "repository/TestOntologyOrganizationBatchedPublicationFences",
-      "repository/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
-      "repository/TestOntologyOrganizationFreshnessStopsAfterStaleBatch",
-    ],
-  ].map((ids) => ids.filter((id) => topics?.caseIds.includes(id)).sort());
-  if (shardCount === 7) {
-    // These three cases consumed almost three minutes before shard 2 timed out in run 49374157150.
-    overflow[0].push("repository/TestOntologyMaintenanceCoalescingPages");
-    overflow[1].push("repository/TestOntologyMaintenanceCohort", "repository/TestOntologyMaintenanceMatchingCohort");
-    dedicated.push(
-      "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
-      "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-    );
-    if (!topics?.caseIds.includes(coalescing)) throw new Error("seven precheck shards require both complete measurement cohorts");
-  }
   const measurements = [...(topics?.caseIds.includes(coalescing) ? [coalescing] : []), measurement];
-  const isolated = [...dedicated, ...measurements, ...(shardCount === 7 ? overflow.flat() : [])];
+  const isolated = [...dedicated, ...measurements];
   if (!topics || isolated.some((id) => !topics.caseIds.includes(id)) || topics.caseIds.length <= isolated.length || records.length < 5) {
-    throw new Error("six precheck shards require dedicated Topic cases, discovery measurement, remaining Topic cases, and four populated capability groups; seven also isolates coalescing");
+    throw new Error("six precheck shards require dedicated Topic cases, discovery measurement, remaining Topic cases, and four populated capability groups");
   }
   const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort();
-  if (shardCount === 7) {
-    isolatedMeasurements.push(...measurements);
-    caseSelections.push(...overflow, dedicated.sort(), remaining);
-  } else {
-    caseSelections.push(dedicated, measurements, remaining);
-  }
-  const reservedGroups = groups.splice(0, caseSelections.length);
-  if (shardCount === 7) {
-    topicAllocationGroups = reservedGroups.slice(0, 3);
-    // Keep the existing allocation budgets for non-Topic work as the Topic cases move between these shards.
-    for (const [index, group] of topicAllocationGroups.entries()) group.load = [17 * 60, 9 * 60, 20 * 60][index];
-    for (const record of records.filter((record) => discoveryCapabilities.includes(record.capability))) {
-      topicAllocationGroups[1].capabilities.push(record.capability);
-      topicAllocationGroups[1].load += record.load;
-      for (const [packageName, count] of record.packageCounts) {
-        topicAllocationGroups[1].packageCounts.set(packageName, (topicAllocationGroups[1].packageCounts.get(packageName) || 0) + count);
-      }
-    }
-  }
+  caseSelections.push(dedicated, measurements, remaining);
+  groups.splice(0, caseSelections.length);
 }
 if (isolateTopics) {
   records.splice(topicIndex, 1);
@@ -658,19 +599,13 @@ records.sort((left, right) =>
   right.cases - left.cases ||
   (left.capability < right.capability ? -1 : left.capability > right.capability ? 1 : 0),
 );
-const allocationGroups = [...topicAllocationGroups, ...groups];
+const allocationGroups = groups;
 
 function batchWeight(packageCounts) {
   return [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
 }
 
-function measuredSetup(packageCounts) {
-  return [...packageCounts].reduce((total, [name, count]) =>
-    total + (packageSetupSeconds[name] ?? 75) + 2 * (Math.ceil(count / batchSize) - 1), 0);
-}
-
 for (const record of records) {
-  if (discoveryCapabilities.includes(record.capability)) continue;
   let selected = null;
   for (let index = 0; index < allocationGroups.length; index += 1) {
     const projected = new Map(allocationGroups[index].packageCounts);
@@ -678,7 +613,7 @@ for (const record of records) {
       projected.set(packageName, (projected.get(packageName) || 0) + count);
     }
     const projectedBatches = batchWeight(projected);
-    const setupLoad = shardCount === 7 ? measuredSetup(projected) : shardCount === 6 ? batchSize * projectedBatches : 0;
+    const setupLoad = shardCount === 6 ? batchSize * projectedBatches : 0;
     const candidate = [allocationGroups[index].load + record.load + setupLoad, projectedBatches, index];
     if (!selected || candidate[0] < selected[0] ||
         (candidate[0] === selected[0] && candidate[1] < selected[1]) ||
@@ -697,13 +632,7 @@ for (const record of records) {
 if (shardCount >= 6 && groups.some((group) => group.capabilities.length === 0)) {
   throw new Error(`${shardCount} precheck shards require ${shardCount} populated selections`);
 }
-for (const [index, selection] of caseSelections.entries()) {
-  const additional = topicAllocationGroups[index]?.capabilities || [];
-  // Each stage starts a cold Go container, so only the two measurements need their own stage.
-  const extraIds = records.filter((record) => additional.includes(record.capability)).flatMap((record) => record.caseIds);
-  const stages = [isolatedMeasurements[index], [...selection, ...extraIds].join(",")].filter(Boolean);
-  process.stdout.write(stages.map((ids) => `cases:${ids}`).join("|") + "\n");
-}
+for (const selection of caseSelections) process.stdout.write(`cases:${selection.join(",")}\n`);
 if (isolateTopics && shardCount === 3) process.stdout.write("topics\n");
 for (const group of groups) {
   if (group.capabilities.length > 0) {
@@ -717,6 +646,12 @@ precheck() {
   local run_id="$1" attempt="$2" image_ref="$3" source_dir="$4" capabilities="${5:-}"
   local -a selections=()
   local shard_count=3 shard_index="" bounded=0
+  if [[ "$capabilities" == plan:* ]]; then
+    [[ "$capabilities" =~ ^plan:([0-9])$ ]] || fail "invalid planned precheck worker"
+    capabilities="$(node "$source_dir/scripts/postgres-proof.cjs" select "${BASH_REMATCH[1]}")" || fail "invalid PostgreSQL plan, sync main"
+    [[ "$capabilities" == cases:?* ]] || fail "empty planned selection"
+    bounded=1
+  fi
   if [[ "$capabilities" == shard:* ]]; then
     if [[ "$capabilities" =~ ^shard:([0-6])/7$ ]]; then
       shard_index="${BASH_REMATCH[1]}"

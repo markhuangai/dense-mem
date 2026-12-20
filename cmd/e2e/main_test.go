@@ -698,3 +698,19 @@ func TestRecallHopHostedPrecheckInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannedPrecheckExactSelection(t *testing.T) {
+	root, err := repositoryRoot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "recall/TestRecallHopAuthorizationAndFreshness"
+	for _, selection := range []string{id + ",", id + "," + id, id + ",unknown/TestMissing", "," + id} {
+		if _, err := loadCases(root, "precheck", "", "", selection); err == nil {
+			t.Fatalf("accepted %s", selection)
+		}
+	}
+	if _, err := loadCases(root, "scenario", "", "", id); err == nil {
+		t.Fatal("accepted wrong phase")
+	}
+}

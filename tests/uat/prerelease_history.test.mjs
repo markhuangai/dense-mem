@@ -259,17 +259,21 @@ test('production aggregate rejects missing, skipped, duplicate and unclean scena
     steps: ['Run scenario', 'Stop scenario stack'].map(successful) }));
   let jobs = complete;
   const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } }, paginate: async () => jobs };
-  await history.verifyProductionJobs({ github, context, matrix });
+  await history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 });
+  jobs = [...complete, successful('Verify complete production candidate / PostgreSQL precheck shard 7')];
+  await assert.rejects(history.verifyProductionJobs({github,context,matrix,postgresCount:7}), /unexpected/);
+  await history.verifyProductionJobs({github,context,matrix,postgresCount:8});
+  await assert.rejects(history.verifyProductionJobs({github,context,matrix,postgresCount:9}), /shard 8/);
   for (let i = 0; i < complete.length; i++) {
     jobs = complete.filter((_, index) => index !== i);
-    await assert.rejects(history.verifyProductionJobs({ github, context, matrix }), /required production job/);
+    await assert.rejects(history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 }), /required production job/);
     jobs = complete.map((job, index) => index === i ? { ...job, conclusion: 'skipped' } : job);
-    await assert.rejects(history.verifyProductionJobs({ github, context, matrix }), /required production job/);
+    await assert.rejects(history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 }), /required production job/);
   }
   jobs = [...complete, complete[0]];
-  await assert.rejects(history.verifyProductionJobs({ github, context, matrix }), /required production job/);
+  await assert.rejects(history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 }), /required production job/);
   jobs = complete.map(job => ({ ...job, steps: [] }));
-  await assert.rejects(history.verifyProductionJobs({ github, context, matrix }), /cleanup is missing/);
+  await assert.rejects(history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 }), /cleanup is missing/);
 });
 
 test('last-success discovery paginates metadata and retains retried legacy publication across seeds and stable tags', async t => {
@@ -368,7 +372,7 @@ function releaseFixture() {
       return jobs;
     } };
   const core = { info: value => logs.push(JSON.parse(value)), error: value => logs.push(JSON.parse(value)) };
-  const parameters = { github, context, core, source, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production), demo: JSON.stringify(demo),
+  const parameters = { github, context, core, source, postgresCount: 7, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production), demo: JSON.stringify(demo),
     verifiedProduction: JSON.stringify(production), verifiedDemo: JSON.stringify(demo), python, registry: { scenarios: [{ name: 'full' }, { name: 'mcp_sdk_parity' }] } };
   return { github, parameters, jobs, logs, ci, codeql, artifacts, production, demo };
 }
@@ -552,4 +556,28 @@ test('Python matrix and artifact build select receipt-owned merged source before
     if (name === 'build') assert.equal(select.if, "needs.source.outputs.should_publish == 'true'");
   }
   assert.equal(workflow.on.workflow_call.outputs.source_sha.value, '${{ jobs.source.outputs.source_sha }}');
+});
+
+test("copied jobs cannot certify a rebuilt production candidate at either release fence",async()=>{
+  const {parameters,github,jobs,production,artifacts}=releaseFixture();
+  parameters.context.runAttempt=2;
+  const target=jobs.find(j=>j.name.endsWith("PostgreSQL precheck shard 0"));
+  Object.assign(target,{runner_id:7,completed_at:"2026-12-12T00:05:00Z"});
+  const retry=jobs.map(j=>({...j,id:j.id+100,run_attempt:2,created_at:"2026-12-12T00:06:00Z"}));
+  const paginate=github.paginate;
+  github.paginate=(endpoint,args)=>endpoint==="jobs"&&args.run_id===100&&args.attempt_number===2?retry:paginate(endpoint,args);
+  const matrix=JSON.stringify({include:parameters.registry.scenarios});
+  await assert.rejects(history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2}),/predates candidate.*shard 0/);
+  github.rest.actions.getWorkflowRun=async args=>({data:args.run_id===100?{...run,run_attempt:2}:parameters.upstream});
+  retry.splice(retry.findIndex(j=>j.name.startsWith("Build demo")),1);
+  production.run_attempt="2";
+  artifacts[0].name=`rc-production-${source}-2`;
+  parameters.production=parameters.verifiedProduction=JSON.stringify(production);
+  await assert.rejects(history.verifyPublicationFence(parameters),/predates candidate.*shard 0/);
+  retry.find(j=>j.name===target.name).runner_id=8;
+  await history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2});
+  const workflow=await readWorkflow("release-rc.yml");
+  const fence=Object.values(workflow.jobs).flatMap(j=>j.steps||[]).find(s=>s.id==="fence");
+  assert.equal(fence.env.PLAN_REF,"${{ needs.verify-production.outputs.plan_ref }}");
+  assert.match(fence.with.script,/postgres-matrix\.cjs.*\.verify\([\s\S]*ref: process.env.PLAN_REF[\s\S]*verifyPublicationFence\(\{[^}]*postgresCount/);
 });

@@ -3,6 +3,8 @@ name: Production image E2E
 on:
   workflow_call:
     outputs:
+      plan_ref:
+        value: ${{ jobs.authorize.outputs.plan_ref }}
       candidate:
         value: ${{ jobs.report.outputs.candidate }}
     inputs:
@@ -53,6 +55,8 @@ jobs:
       image: ${{ steps.resolve.outputs.image }}
       source_repository: ${{ steps.resolve.outputs.source_repository }}
       source_revision: ${{ steps.resolve.outputs.source_revision }}
+      plan_ref: ${{ steps.reference.outputs.ref }}
+      postgres_matrix: ${{ steps.plan.outputs.matrix }}
       scenario_matrix: ${{ steps.matrix.outputs.scenario_matrix }}
       candidate: ${{ steps.resolve.outputs.candidate }}
       migration_base_ref: ${{ steps.resolve.outputs.migration_base_ref }}
@@ -67,8 +71,7 @@ jobs:
           path: .ci-policy
           sparse-checkout: |
             .github/scripts
-            scripts/e2e-scenarios.json
-            scripts/e2e-scenario-registry.mjs
+            scripts
 
       - name: Resolve fenced source and image
         id: resolve
@@ -138,8 +141,7 @@ jobs:
           repository: ${{ steps.resolve.outputs.source_repository }}
           path: .ci-source
           sparse-checkout: |
-            scripts/e2e-scenarios.json
-            scripts/e2e-scenario-registry.mjs
+            scripts
 
       - &setup-node
         name: Set up Node.js
@@ -161,11 +163,44 @@ jobs:
           matrix="$(node .ci-policy/scripts/e2e-scenario-registry.mjs --matrix all)"
           printf 'scenario_matrix=%s\n' "${matrix}" >> "${GITHUB_OUTPUT}"
 
+      - name: Plan exact PostgreSQL prechecks
+        id: plan
+        uses: actions/github-script@v9
+        env:
+          SOURCE: ${{ steps.resolve.outputs.source_revision }}
+          IMAGE: ${{ steps.resolve.outputs.image }}
+          CANDIDATE: ${{ steps.resolve.outputs.candidate }}
+        with:
+          script: |
+            await require('./.ci-policy/.github/scripts/postgres-matrix.cjs').prepare({
+              github, context, core, root: '.ci-source', lane: 'e2e', source: process.env.SOURCE,
+              image: process.env.IMAGE, candidate: process.env.CANDIDATE
+            });
+      - name: Freeze PostgreSQL plan
+        id: freeze
+        if: steps.plan.outputs.existing == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.plan.outputs.name }}
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Identify frozen plan
+        id: reference
+        env:
+          PLAN_ID: ${{ steps.plan.outputs.existing || steps.freeze.outputs.artifact-id }}
+          HASH: ${{ steps.plan.outputs.hash }}
+          COUNT: ${{ steps.plan.outputs.count }}
+        run: |
+          [[ "$PLAN_ID" =~ ^[1-9][0-9]*$ && "$HASH" =~ ^[0-9a-f]{64}$ && "$COUNT" =~ ^[1-9][0-9]*$ ]]
+          printf 'ref={"id":%s,"hash":"%s","count":%s}\n' "$PLAN_ID" "$HASH" "$COUNT" >> "$GITHUB_OUTPUT"
+
   ci-trial:
     name: Candidate repository CI
     needs: authorize
     if: github.event_name == 'workflow_dispatch'
     permissions:
+      actions: read
       contents: read
     uses: ./.github/workflows/ci-shared.yml
     with:
@@ -241,9 +276,8 @@ jobs:
     needs: authorize
     strategy:
       fail-fast: false
-      max-parallel: 7
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.authorize.outputs.postgres_matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -251,24 +285,43 @@ jobs:
     steps:
       - name: Set PostgreSQL execution deadline
         shell: bash
-        run: printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
+        run: |
+          printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "${GITHUB_ENV}"
+          printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
       - *manual-policy
       - *manual-admin
       - *checkout-source
       - *setup-node
       - *setup-rootless-docker
       - *bootstrap-ci
+      - name: Retrieve frozen plan
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ fromJSON(needs.authorize.outputs.plan_ref).id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/frozen
       - name: Run disposable PostgreSQL regressions
         shell: bash
         env:
           IMAGE: ${{ needs.authorize.outputs.image }}
+          PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
+          PG_PLAN_HASH: ${{ fromJSON(needs.authorize.outputs.plan_ref).hash }}
+          PG_LANE: e2e
+          PG_PART: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
           ((remaining > 0)) || exit 124
           timeout --signal=TERM --kill-after=30s "${remaining}s" scripts/e2e-host-controller.sh precheck \
             "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${IMAGE}" "${GITHUB_WORKSPACE}" \
-            "shard:${{ matrix.shard }}/7"
+            "plan:$PG_PART" 2>&1 | node scripts/postgres-proof.cjs collect "$RUNNER_TEMP"
+      - name: Upload execution receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-proof-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 30
+          if-no-files-found: error
 
   scenarios:
     name: ${{ matrix.name == 'full' && 'evidence_telemetry_portal' || matrix.name }}
@@ -340,19 +393,38 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts
       - name: Require exact successful scenario and database membership
         id: membership
         uses: actions/github-script@v9
         env:
           SCENARIO_MATRIX: ${{ needs.authorize.outputs.scenario_matrix }}
+          SOURCE: ${{ needs.authorize.outputs.source_revision }}
+          IMAGE: ${{ needs.authorize.outputs.image }}
+          PLAN_REF: ${{ needs.authorize.outputs.plan_ref }}
           CANDIDATE: ${{ needs.authorize.outputs.candidate }}
         with:
           script: |
             const history = require('./.github/scripts/prerelease-history.cjs');
             const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
-            await loggedGate({ context, core, name: 'production_aggregate', operation: log => history.verifyProductionJobs({
+            await loggedGate({ context, core, name: 'production_aggregate', operation: async log => {
+              const postgresCount = await require('./.github/scripts/postgres-matrix.cjs').verify({
+                github, context, core, log, ref: process.env.PLAN_REF, lane: 'e2e', source: process.env.SOURCE,
+                image: process.env.IMAGE, candidate: process.env.CANDIDATE, write: context.eventName === 'workflow_run'
+              });
+              await history.verifyProductionJobs({ postgresCount,
               github, context, matrix: process.env.SCENARIO_MATRIX,
               minimumAttempt: process.env.CANDIDATE ? Number(JSON.parse(process.env.CANDIDATE).run_attempt) : 1, log,
-            }) });
+              });
+            } });
             core.setOutput('candidate', process.env.CANDIDATE || '');
+      - name: Publish main timing hints
+        if: github.event_name == 'workflow_run'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-times-e2e-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timings.json
+          retention-days: 14
+          if-no-files-found: error

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -116,6 +117,11 @@ func main() {
 	totalTimeoutFlag := flag.Duration("total-timeout", 0, "maximum duration for the selected database phase; zero disables the phase-wide limit")
 	flag.Parse()
 
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "case" && *caseFlag == "" {
+			fatal(fmt.Errorf("empty database case selection"))
+		}
+	})
 	root, err := repositoryRoot(*rootFlag)
 	if err != nil {
 		fatal(err)
@@ -200,8 +206,13 @@ func loadCases(root, phase, capabilityValue, scenarioValue, caseValue string) ([
 
 	capabilities := splitFilter(capabilityValue)
 	caseIDs := make(map[string]bool)
-	for _, value := range splitFilter(caseValue) {
-		caseIDs[value] = true
+	if caseValue != "" {
+		for _, value := range strings.Split(caseValue, ",") {
+			if value == "" || caseIDs[value] || strings.TrimSpace(value) != value {
+				return nil, fmt.Errorf("invalid or duplicate database case selection")
+			}
+			caseIDs[value] = true
+		}
 	}
 	seen := make(map[string]bool)
 	allCases := make([]databaseCase, 0)
@@ -263,6 +274,13 @@ func loadCases(root, phase, capabilityValue, scenarioValue, caseValue string) ([
 	}
 	if err := reconcileCaseRegistry(root, allCases); err != nil {
 		return nil, err
+	}
+	if len(caseIDs) > 0 && len(selected) != len(caseIDs) {
+		for id := range caseIDs {
+			if !slices.ContainsFunc(selected, func(c databaseCase) bool { return c.ID == id }) {
+				return nil, fmt.Errorf("database case %s missing from selected phase %s", id, phase)
+			}
+		}
 	}
 	sort.Slice(selected, func(i, j int) bool {
 		if selected[i].Package == selected[j].Package {

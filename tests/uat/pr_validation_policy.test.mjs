@@ -77,8 +77,7 @@ test("CI workflow activates exactly one routing path without changing bootstrap 
     branches: ["main"],
     types: ["opened", "synchronize", "reopened", "ready_for_review"],
   });
-  const condition = workflow.split("  ci:\n")[1]?.split("    if: >-\n")[1]
-    ?.split("    uses:")[0]?.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  const condition = parseWorkflow(workflow).jobs.ci.if.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   assert.ok(condition);
   const permits = new Function("vars", "github", "needs", "always", `return (${condition});`);
   for (const enabled of ["", "false", "true"]) {
@@ -234,7 +233,7 @@ test("repository CI aggregate rejects absent and non-successful mandatory jobs",
   t.after(() => rm(directory, { recursive: true, force: true }));
   const env = {
     NPM_RESULT: "success", MIGRATIONS_RESULT: "success", QUALITY_RESULT: "success", PYTHON_RESULT: "success",
-    GO_RESULT: "success", COVERAGE_RESULT: "success", COVERAGE_MERGE_RESULT: "success",
+    GO_RESULT: "success", PLAN_RESULT: "success", COVERAGE_RESULT: "success", COVERAGE_MERGE_RESULT: "success",
     GITHUB_OUTPUT: join(directory, "output"),
   };
   assert.equal(spawnSync("bash", ["-c", script], { env }).status, 0);
@@ -245,16 +244,16 @@ test("repository CI aggregate rejects absent and non-successful mandatory jobs",
   assert.equal(workflowValue(workflow, "value", {
     jobs: { result: { outputs: { passed: "true" } } },
   }), "true");
-  for (const name of ["NPM_RESULT", "MIGRATIONS_RESULT", "QUALITY_RESULT", "GO_RESULT", "COVERAGE_RESULT", "COVERAGE_MERGE_RESULT", "PYTHON_RESULT"]) {
+  for (const name of ["NPM_RESULT", "MIGRATIONS_RESULT", "QUALITY_RESULT", "GO_RESULT", "PLAN_RESULT", "COVERAGE_RESULT", "COVERAGE_MERGE_RESULT", "PYTHON_RESULT"]) {
     for (const result of ["", "failure", "skipped", "cancelled", "pending"]) {
       const output = join(directory, `${name}-${result || "missing"}`);
       assert.notEqual(spawnSync("bash", ["-c", script], { env: { ...env, [name]: result, GITHUB_OUTPUT: output } }).status, 0);
       await assert.rejects(readFile(output), { code: "ENOENT" });
     }
   }
-  assert.match(workflowJob(workflow, "result"), /needs: \[npm-audit, postgres-migrations, quality, go-tests, coverage, coverage-merge, python\]/);
-  assert.match(workflow, /part: \[core, postgres\]/);
-  assert.match(workflowJob(workflow, "coverage-merge"), /needs: coverage/);
+  assert.match(workflowJob(workflow, "result"), /needs: \[npm-audit, postgres-migrations, quality, go-tests, coverage-plan, coverage, coverage-merge, python\]/);
+  assert.match(workflow, /fromJSON\(needs.coverage-plan.outputs.matrix\)/);
+  assert.match(workflowJob(workflow, "coverage-merge"), /needs: \[coverage-plan, coverage\]/);
 });
 
 function workflowJob(workflow, name) {
@@ -409,7 +408,7 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
       .map((name) => [name, workflowValue(caller, name, { needs, inputs: reusableInputs })]));
     assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": admittedMain });
     for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python"]) {
-      const checkout = actionStep(shared.jobs[name], "actions/checkout");
+      const checkout = shared.jobs[name].steps.find(step=>step.uses?.startsWith("actions/checkout") && step.with.path!==".ci-policy");
       const values = { inputs, github: { repository, sha: "e".repeat(40) } };
       assert.equal(evaluateExpression(checkout.with.repository.slice(4, -3), values), current.head.repo.full_name);
       assert.equal(evaluateExpression(checkout.with.ref.slice(4, -3), values), head);

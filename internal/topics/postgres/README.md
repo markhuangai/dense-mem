@@ -19,7 +19,8 @@ fallback. Migrations follow the [offline upgrade procedure](../../../adr/archite
 Interrupted backfills and concurrent index builds are resumable.
 
 `TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
-are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL on dedicated seven-job shards 0 and 1, respectively.
+are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL in isolated first stages on shards 0 and 1, respectively.
+Production selects [the worker count](../../../.github/workflows/README.md#postgresql-scheduling) per run. Development retains seven workers.
 They retain `coalescing-markers-v3` and `discovery-receipts-v1`; neither calls a live model. Paired samples
 remain serialized with fresh state. Legacy three- and six-job selectors remain supported; the six-job
 measurement selection runs both complete cohorts sequentially during rollout. After plan conformance, request
