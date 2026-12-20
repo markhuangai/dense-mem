@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DRIVER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="${PG_TEST_ROOT:-$(cd "$DRIVER_DIR/.." && pwd)}"
 cd "${ROOT_DIR}"
 
 usage() {
 	cat >&2 <<'EOF'
-usage: scripts/coverage-report.sh --transitional | --complete | --complete-part core|postgres|postgres-support | --merge-complete
+usage: scripts/coverage-report.sh --planned-part core|postgres-N | --merge-planned
+       scripts/coverage-report.sh --transitional | --complete | --complete-part core|postgres|postgres-support | --merge-complete
 
 --transitional runs the legacy Go inventory. --complete accounts for every
 first-party root-module package, runner packages, focused PostgreSQL
@@ -20,14 +22,20 @@ selects each producer's newest same-run attempt from separate artifact directori
 EOF
 }
 
+planned_part=""
 case "${1:-}" in
+	--planned-part)
+		[[ "$#" == 2 && "$2" =~ ^(core|postgres-[0-2])$ && "$2" == "$PG_PART" ]] || exit 2
+		planned_part="$2"
+		node "$DRIVER_DIR/postgres-proof.cjs" check ;;
+	--merge-planned) [[ $# == 1 ]] || exit 2 ;;
 	--transitional|--complete|--merge-complete) [[ $# == 1 ]] || { usage; exit 2; } ;;
 	--complete-part) [[ $# == 2 && ( "$2" == core || "$2" == postgres || "$2" == postgres-support ) ]] || { usage; exit 2; } ;;
 	*) usage; exit 2 ;;
 esac
 
-if [[ "$1" == --complete-part && "${DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE:-0}" != 1 ]]; then
-	exec env DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE=1 node "${ROOT_DIR}/scripts/ci-resource-report.mjs" "coverage-$2" -- bash "$0" "$@"
+if [[ ( "$1" == --complete-part || "$1" == --planned-part ) && "${DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE:-0}" != 1 ]]; then
+	exec env DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE=1 node "$DRIVER_DIR/ci-resource-report.mjs" "coverage-$2" --source-dir "$ROOT_DIR" -- bash "$DRIVER_DIR/coverage-report.sh" "$@"
 fi
 
 COVERAGE_DIR="${COVERAGE_OUTPUT_DIR:-${ROOT_DIR}/coverage}"
@@ -278,7 +286,7 @@ run_complete_part() {
 	mkdir -p "${directory}"
 	rm -f -- "${directory}/identity.txt" "${directory}/profiles.sha256"
 	local -a packages cover_packages
-	mapfile -t packages < <(scripts/go-packages.sh --coverage | grep -v '/cmd/server$')
+	mapfile -t packages < <("$DRIVER_DIR/go-packages.sh" --root "$ROOT_DIR" --coverage | grep -v '/cmd/server$')
 	cover_packages=("${packages[@]}")
 	local coverpkg
 	coverpkg="$(IFS=,; printf '%s' "${cover_packages[*]}")"
@@ -289,11 +297,28 @@ run_complete_part() {
 		seal_complete_part core "${core_profiles[@]}"
 		run_complete_part postgres-support
 	elif [[ "$part" == postgres ]]; then
+		local ordinary_run ordinary_skip
+		local -a ordinary_packages
+		ordinary_run="$(node -p 'require(process.argv[1]).run' "$DRIVER_DIR/postgres-coverage.json")"
+		ordinary_skip="$(node -p 'require(process.argv[1]).skip' "$DRIVER_DIR/postgres-coverage.json")"
+		mapfile -t ordinary_packages < <(node -p 'require(process.argv[1]).packages.join("\n")' "$DRIVER_DIR/postgres-coverage.json")
+		((${#ordinary_packages[@]} > 0)) || return 1
 		local ordinary_profile="${directory}/go-postgres-ordinary.raw"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres ./cmd/internal/serverapp ./cmd/eval-runner ./internal/transfer/postgres \
-			-run '^(TestTopicMaintenanceFiveStageInterleaving|TestTopicMaintenancePartialAssignmentCommitAndRetry|TestTopicMaintenanceReassessmentReplayAndIsolation|TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork|TestConcurrentTopicProposalsReuseScopedName|TestOntologyMaintenance(Finalization.*|Parallel.*|Revalidation.*|CurrentReceiptCompletion|DiscoveryCommittedDiagnostics|Cohort|MatchingCohort|RegenerationFailureRetry|ProviderPauseDrain|AccountingFailurePreventsPublication|ContextConfigurationAndManualReuse|BudgetRetirement.*|GlobalAccounting|LeaseInterruptionReturnsPending|ProgressBeyondFormerBudgets|ProviderFailureReleasesCapacity|DirectOrganizationRejectsMissingContext|ControlInterruptionResumesSameWindow|PauseCommandsAndWindows|OperatorHTTPAndScheduler|CommandAuditIsAtomic)|TestOntologyMatching.*|TestOntologyAutomaticRetirementPreservesGroupingOverrides|TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges|TestOntologyGroupingOverridesPreserveAssignmentFreshness|TestOntologyCurrentReadersReportCanonicalFingerprintAndVersionChanges|TestOntologyVocabularyUsesCurrentCandidateWindow|TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse|TestOntologyFollowupCohort|TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes|TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete|TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason|TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures|TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork|TestOntologyMixedSeparationOverrideProtectsEvidenceGroups|TestOntologyManagement.*|TestOntologySemantic.*|TestServerLifecycle.*|TestOAuthASServerCompositionIntegration|TestRunActiveServerCanceledBeforeWorkersDoesNotBuildRuntimeWorker|TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating|TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers|TestRunnerCampaign.*|TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity|TestBootstrapSeedIdentityAndCredentialRejection|TestRememberEvaluationImporterAdmission|TestRememberEvaluationAuthenticatedSustainedImport|TestRuntimeLog.*|TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads|TestOntologyCoverageFailureWitnesses|TestTeamTransfer.*)$' \
-			-skip '^(TestOntologyMaintenanceCoalescingMeasurement|TestOntologyMaintenanceRevalidationDiscoveryMeasurement|TestOntologyMaintenance(Parallel|Revalidation).*)$' \
+		if [[ -n "$planned_part" ]]; then
+			local args
+			args="$(node "$DRIVER_DIR/postgres-proof.cjs" args)"
+			mapfile -t ordinary_packages <<<"$args"
+			ordinary_run="${ordinary_packages[0]}"
+			ordinary_packages=("${ordinary_packages[@]:1}")
+			DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 \
+				go test -json -tags integration "${ordinary_packages[@]}" -run "$ordinary_run" -skip "$ordinary_skip" \
+				-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${ordinary_profile}" |
+				node "$DRIVER_DIR/postgres-proof.cjs" collect "$directory"
+		else
+			DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration "${ordinary_packages[@]}" \
+			-run "$ordinary_run" -skip "$ordinary_skip" \
 			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${ordinary_profile}"
+		fi
 		merge_profiles "${postgres_profile}" "${ordinary_profile}"
 		seal_complete_part postgres "${postgres_profiles[@]}"
 	else
@@ -313,13 +338,26 @@ run_complete_part() {
 }
 
 merge_complete() {
-	if [[ -n "${COVERAGE_ARTIFACT_DIR:-}" ]]; then
-		select_complete_artifacts
+	local -a ordinary_profiles
+	if [[ "${1:-}" == planned ]]; then
+		local dirs directory
+		dirs="$(node "$DRIVER_DIR/postgres-proof.cjs" merge)"
+		mapfile -t selected_dirs <<<"$dirs"
+		SELECTED_CORE_DIR="${selected_dirs[0]}"
+		complete_paths
+		for directory in "${selected_dirs[@]:1}"; do
+			ordinary_profiles+=("$directory/go-postgres-complete.raw")
+		done
+	else
+		if [[ -n "${COVERAGE_ARTIFACT_DIR:-}" ]]; then
+			select_complete_artifacts
+		fi
+		complete_paths
+		verify_complete_parts
+		ordinary_profiles=("$postgres_profile")
 	fi
-	complete_paths
-	verify_complete_parts
 	merge_profiles "${root_dedup_profile}" "${root_profile}"
-	merge_profiles "${postgres_dedup_profile}" "${postgres_profile}" "${evidence_only_profile}" "${audit_profile}" "${session_profile}" "${parallel_profile}"
+	merge_profiles "${postgres_dedup_profile}" "${ordinary_profiles[@]}" "${evidence_only_profile}" "${audit_profile}" "${session_profile}" "${parallel_profile}"
 	merge_profiles "${e2e_dedup_profile}" "${e2e_profile}"
 	merge_profiles "${merged_profile}" "${root_dedup_profile}" "${postgres_dedup_profile}" "${e2e_dedup_profile}"
 	report_total "${root_dedup_profile}" "${root_report}" "${ROOT_DIR}"
@@ -347,6 +385,11 @@ run_complete() {
 }
 
 case "$1" in
+	--planned-part)
+		part="${planned_part%%-*}"
+		run_complete_part "$part"
+		node "$DRIVER_DIR/postgres-proof.cjs" seal "$(complete_part_dir "$part")" ;;
+	--merge-planned) merge_complete planned ;;
 	--transitional) run_transitional ;;
 	--complete) run_complete ;;
 	--complete-part) run_complete_part "$2" ;;

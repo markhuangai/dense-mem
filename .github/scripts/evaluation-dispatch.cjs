@@ -187,4 +187,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image, ...(hopGate ? { hopGate } : {}) };
 }
 
-module.exports = { authorizeDispatch, imageReference, requireDispatchAdmins };
+module.exports = { copiedPublisher, authorizeDispatch, imageReference, requireDispatchAdmins };

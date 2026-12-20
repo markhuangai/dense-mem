@@ -49,6 +49,14 @@ is populated; both blank is invalid. The workflow file on `main` owns current
 inputs and authorization. A scenario named `full` is one scenario; `all` selects
 the whole registry.
 
+Development and the signed fork workflow keep seven PostgreSQL workers.
+They use the pinned estimates and exact source inventory, so a given revision
+always yields the same assignments. Inspect them with
+`node scripts/postgres-shards.cjs "$PWD"`. Each output line is one worker,
+starting at zero. A vertical bar separates isolated stages. Production can use
+different worker numbers. See [PostgreSQL scheduling](../.github/workflows/README.md#postgresql-scheduling)
+for timing and retry rules. Fixed seven-way runs can outgrow the planning target.
+
 Retain the tested source SHA, image digest, run URL/attempt, selected cases, their
 results, and run-owned image-cleanup receipt. `mcp_transport_cancellation` uses
 an isolated one-second `SSE_HEARTBEAT_SECONDS` interval and the provider hold

@@ -2026,11 +2026,6 @@ test("six precheck shards account for package batches while the legacy route ret
     assert.deepEqual(ordinary.flat().sort(), ["alpha", "beta", "delta", "gamma"]);
     assert.ok(ordinary.find((group) => group.includes("delta")).includes("alpha"));
     assert.deepEqual(await partition(3), ["topics", "beta,delta", "gamma,alpha"]);
-    const seven = await partition(7);
-    assert.equal(seven.length, 7);
-    const measured = seven.slice(4).map((selection) => selection.split(","));
-    assert.deepEqual(measured.flat().sort(), ["alpha", "beta", "delta", "gamma"]);
-    assert.ok(measured.find((group) => group.includes("delta")).includes("alpha"));
     const topicsPath = join(directory, "topics.json");
     const incomplete = JSON.parse(await readFile(topicsPath, "utf8"));
     incomplete.cases = incomplete.cases.filter(({ id }) => id !== "repository/TestOntologyMaintenanceCurrentReceiptCompletion");
@@ -2073,10 +2068,6 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   ].sort();
   const measurement = "repository/TestOntologyMaintenanceRevalidationDiscoveryMeasurement";
   const coalescing = "repository/TestOntologyMaintenanceCoalescingMeasurement";
-  if (shardCount === 7) dedicated.push(
-    "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
-    "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-  );
   dedicated.sort();
   assert.equal(selections[1].split("|")[0], `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`);
   const dedicatedStage = selections[shardCount === 6 ? 0 : 2].split("|")[0];
@@ -2101,10 +2092,10 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       shard.push(...ids);
       assert.ok(ids.length > 0);
       if (stage.startsWith("cases:")) assert.deepEqual(ids.toSorted(), stage.slice(6).split(",").sort());
-      if (stage === dedicatedStage) assert.deepEqual(ids.filter((id) => inventory.get(id) === "topics"), dedicated);
+      if (shardCount===6 && stage === dedicatedStage) assert.deepEqual(ids.filter((id) => inventory.get(id) === "topics"), dedicated);
       if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
       if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
-      if (stage === selections[shardCount === 6 ? 2 : 3]) {
+      if (shardCount===6 && stage === selections[2]) {
         assert.ok([...dedicated, coalescing, measurement].every((id) => !ids.includes(id)));
         for (const name of ["TestOntologyAtomicPublicationReplayAndRaces", "TestOntologyDefinitionChangesValidateActiveChildren", "TestOntologySemanticPublicationLogOnlyDiagnostics"]) {
           assert.ok(ids.includes(`repository/${name}`), `organizational case ${name} must execute in the remaining Topic shard`);
@@ -2117,30 +2108,49 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
   assert.equal(new Set(actual).size, actual.length);
   assert.deepEqual(actual.sort(), [...inventory.keys()].sort());
   const work = shards.map((ids) => new Set(ids.map((id) => inventory.get(id))));
-  assert.ok(work.slice(shardCount === 6 ? 3 : 4).every((group) => !group.has("community")));
   if (shardCount === 6) {
+    assert.ok(work.slice(3).every(group => !group.has("community")));
     assert.equal(shards[0].length, 11);
     assert.equal(shards[1].length, 2);
   } else {
-    assert.ok(shards[0].includes("repository/TestOntologyMaintenanceCoalescingPages"));
-    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceCohort"));
-    assert.ok(shards[1].includes("repository/TestOntologyMaintenanceMatchingCohort"));
-    for (const [id, capability] of inventory) {
-      if (["access", "privacy"].includes(capability)) assert.ok(shards[1].includes(id), id);
-    }
-    assert.ok(work[2].size > 1, "use the remaining time alongside dedicated Topic cases");
-    assert.ok(!work[0].has("migration") || !work[0].has("operations"), "coalescing cannot fit both groups");
-    assert.ok(!work[1].has("migration"), "discovery and access/privacy leave insufficient time for migration");
-    assert.ok(!work[2].has("migration") && !work[2].has("evaluation"),
-      "dedicated Topic cases took 20 minutes before migration and evaluation exhausted the deadline in run 49181337740");
-    for (const group of work) {
-      assert.ok(!["postgres", "migration", "session-ingest"].every((name) => group.has(name)),
-        "postgres, migration and session ingestion shared the shard that timed out twice in run 49317286547");
-      assert.ok(!["server", "recall", "session-ingest"].every((name) => group.has(name)),
-        "server, recall and session ingestion together exhausted the shared deadline in run 49175214857");
-    }
+    assert.ok(shards.every(ids => ids.length > 0));
+    assert.ok(selections.every(value => value.split("|").every(stage => stage.startsWith("cases:"))));
   }
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
   await assert.rejects(run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1" 4`, "bad-shards", root]), /three, six, or seven shards/);
 });
 }
+
+test("planned precheck runs both bounded stages and requires verified network teardown",async t=>{
+  const {default:scheduler}=await import("../../scripts/postgres-shards.cjs");
+  const dir=await mkdtemp(join(tmpdir(),"planned-driver-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const source=(await execFileAsync("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+  const plan={...scheduler.schedule("e2e",scheduler.readRegistry(root)),source,run:"123",image:"image"};
+  const file=join(dir,"plan.json");
+  await writeFile(file,JSON.stringify(plan));
+  const script=`set -euo pipefail
+${controller.slice(controller.indexOf("\nprecheck_capability()"),controller.indexOf("\ndoctor() {",controller.indexOf("\nprecheck_capability()")))}
+for fn in validate_decimal validate_image_ref validate_digest validate_bundle doctor docker_socket_path remove_network_containers; do
+  eval "$fn() { :; }"
+done
+managed_project_name() { echo "$4"; }
+env_value() { return 1; }
+fail() { echo "$*" >&2; exit 1; }
+docker() { if [[ "$1 $2" == "network ls" && "$LEAK" == 1 ]]; then echo remaining; fi; }
+run_go_source_container() { echo "$*"; return "$STATUS"; }
+CONTRACT_VERSION=1 REPOSITORY=fixture ENV_FILE=/dev/null
+precheck 123 1 image "$1" "$2"`;
+  const invoke=(selector="plan:0",extra={})=>execFileAsync("bash",["-c",script,"test",root,selector],{cwd:root,
+    env:{...process.env,PG_PLAN_HASH:scheduler.digest(plan),PG_PLAN_FILE:file,PG_PART:"0",PG_LANE:"e2e",
+      GITHUB_RUN_ID:"123",IMAGE:"image",LEAK:"0",STATUS:"0",...extra}});
+  const {stdout}=await invoke();
+  assert.deepEqual(stdout.split("\n").filter(l=>l.includes("--case")).map(l=>l.split("--timeout ")[1]),
+    plan.workers[0].stages.map(ids=>"27m --total-timeout 27m --case "+ids.join(",")));
+  assert.equal(stdout.match(/postgres_stage_cleanup/g)?.length,2);
+  await assert.rejects(invoke("plan:10"),/invalid planned/);
+  await assert.rejects(invoke("plan:1"),/invalid PostgreSQL plan/);
+  await assert.rejects(invoke("plan:0",{PG_PLAN_FILE:join(dir,"missing")}),/invalid PostgreSQL plan/);
+  await assert.rejects(invoke("plan:0",{LEAK:"1"}),/network remains/);
+  await assert.rejects(invoke("plan:0",{STATUS:"124"}),{code:124});
+});

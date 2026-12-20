@@ -37,6 +37,8 @@ async function jobsAcrossAttempts(loadAttempt, attempt) {
       const producer = job.run_attempt || number;
       if (producer > attempt) throw new Error("job producer is outside the release attempt");
       const previous = byName.get(job.name);
+      if (previous && previous.producer < producer && jobs.filter(j=>j.name===job.name).length===1 &&
+          previous.jobs.some(original => require("./evaluation-dispatch.cjs").copiedPublisher(original, job))) continue;
       if (!previous || previous.producer < producer) byName.set(job.name, { producer, jobs: [job] });
       else if (previous.producer === producer && !previous.jobs.some(value => value.id && value.id === job.id)) {
         previous.jobs.push(job);
@@ -215,7 +217,7 @@ async function authorizeCandidate({ github, context, raw, variant = "production"
   return receipt;
 }
 
-async function verifyProductionJobs({ github, context, matrix, minimumAttempt = 1, log = () => {} }) {
+async function verifyProductionJobs({ github, context, matrix, postgresCount, minimumAttempt = 1, log = () => {} }) {
   const definitions = JSON.parse(matrix).include;
   if (!Array.isArray(definitions) || !definitions.length || new Set(definitions.map(value => value.name)).size !== definitions.length) {
     throw new Error("production scenario membership is invalid");
@@ -223,8 +225,12 @@ async function verifyProductionJobs({ github, context, matrix, minimumAttempt = 
   const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
   const prefixes = context.eventName === "workflow_run" ? ["Verify complete production candidate / "] :
     context.eventName === "pull_request_target" ? ["Run production-image E2E / ", "Validate approved PR / Run production-image E2E / "] : [""];
+  if (!Number.isInteger(postgresCount) || postgresCount < 7 || postgresCount > 10) throw Error("invalid production precheck count");
   const phases = ["Authorize and resolve production image", "Rootless controller precheck",
-    ...Array.from({ length: 7 }, (_, i) => `PostgreSQL precheck shard ${i}`)];
+    ...Array.from({ length: postgresCount }, (_, i) => `PostgreSQL precheck shard ${i}`)];
+  if (jobs.some(job => !(Number.isSafeInteger(job.run_attempt) && job.run_attempt > 0 && job.run_attempt < minimumAttempt) &&
+      prefixes.some(prefix => job.name.startsWith(prefix+"PostgreSQL precheck shard ") &&
+      !phases.includes(job.name.slice(prefix.length))))) throw Error("unexpected production precheck shard");
   const scenarios = definitions.map(value => value.name === "full" ? "evidence_telemetry_portal" : value.name);
   for (const name of [...phases, ...scenarios.map(name => `${name} / Run ${name}`)]) {
     const matches = jobs.filter(job => prefixes.some(prefix => job.name === prefix + name));
@@ -243,7 +249,7 @@ async function verifyProductionJobs({ github, context, matrix, minimumAttempt = 
 }
 
 async function verifyPublicationFence({ github, context, core, source, tag, upstream, production, demo,
-  verifiedProduction, verifiedDemo, python, registry }) {
+  verifiedProduction, verifiedDemo, python, registry, postgresCount }) {
   const { loggedGate } = require("./workflow-events.cjs");
   return loggedGate({ context, core, name: "prerelease_publication_fence", fields: { source, tag }, operation: async log => {
     await verifyMainCI({ github, repository: context.repo, upstream, source });
@@ -269,7 +275,7 @@ async function verifyPublicationFence({ github, context, core, source, tag, upst
         artifact_hash: receipt.artifact_hash, digest: receipt.digest, producer: receipt.producer_job, producer_attempt: receipt.run_attempt, outcome: "success" });
       receipts.push(receipt);
     }
-    await verifyProductionJobs({ github, context, matrix: JSON.stringify({ include: registry.scenarios }),
+    await verifyProductionJobs({ github, context, postgresCount, matrix: JSON.stringify({ include: registry.scenarios }),
       minimumAttempt: Number(receipts[0].run_attempt), log });
     if (python.source_sha !== source || !Number.isSafeInteger(Number(python.decision_attempt)) || Number(python.decision_attempt) < 1) {
       throw new Error("Python decision does not match the candidate source");

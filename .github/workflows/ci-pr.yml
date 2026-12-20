@@ -57,6 +57,9 @@ jobs:
         (vars.REVIEW_GATED_CI == 'true' && github.event_name == 'pull_request_target' &&
         needs.resolve.outputs.run_ci == 'true'))
       }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci-shared.yml
     with:
       source-repository: ${{ needs.resolve.outputs.head_repository || github.repository }}

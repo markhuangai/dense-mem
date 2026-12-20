@@ -269,6 +269,9 @@ func TestDatabaseCaseBaselineValidationRejectsDriftAndDuplicates(t *testing.T) {
 
 func TestDatabaseCaseBaselineLoaderRejectsInvalidFiles(t *testing.T) {
 	root := t.TempDir()
+	if _, err := loadDatabaseCaseBaseline(root); err == nil || !strings.Contains(err.Error(), "read database case baseline") {
+		t.Fatalf("missing baseline error = %v", err)
+	}
 	path := filepath.Join(root, "cmd", "e2e", "testdata", "database-case-baseline.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -695,6 +698,160 @@ func TestRecallHopHostedPrecheckInventory(t *testing.T) {
 	for _, id := range ids {
 		if !seen[id] {
 			t.Fatalf("missing precheck: %s", id)
+		}
+	}
+}
+
+func TestPlannedPrecheckExactSelection(t *testing.T) {
+	root, err := repositoryRoot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "recall/TestRecallHopAuthorizationAndFreshness"
+	for _, selection := range []string{id + ",", id + "," + id, id + ",unknown/TestMissing", "," + id} {
+		if _, err := loadCases(root, "precheck", "", "", selection); err == nil {
+			t.Fatalf("accepted %s", selection)
+		}
+	}
+	if _, err := loadCases(root, "scenario", "", "", id); err == nil {
+		t.Fatal("accepted wrong phase")
+	}
+}
+
+func TestPlannedPrecheckRunsOnlySelectedRootWithinPhaseBudget(t *testing.T) {
+	root := t.TempDir()
+	for path, contents := range map[string]string{
+		"go.mod": "module example.com/planned\n\ngo 1.26\n",
+		"sample/sample_integration_test.go": `//go:build integration
+
+package sample
+
+import "testing"
+
+func TestSelected(t *testing.T) { t.Run("required", func(t *testing.T) {}) }
+func TestOther(t *testing.T) { t.Fatal("unselected root ran") }
+`,
+		"scripts/e2e-db-cases/sample.json": `{"version":1,"capability":"sample","cases":[
+			{"id":"sample/selected","package":"./sample","run":"^TestSelected$","phase":"precheck","source":"sample/sample_integration_test.go","required_subtests":["required"]},
+			{"id":"sample/other","package":"./sample","run":"^TestOther$","phase":"precheck","source":"sample/sample_integration_test.go"}
+		]}`,
+	} {
+		target := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = args, flags })
+	flag.CommandLine = flag.NewFlagSet("planned", flag.ContinueOnError)
+	os.Args = []string{"e2e", "-root", root, "-case", "sample/selected", "-timeout", "2m", "-total-timeout", "1m"}
+	logs := captureBatchProgress(t, main)
+	for _, line := range strings.Split(logs, "\n") {
+		var event struct {
+			Outcome string
+			Cases   []string
+			Budget  int64 `json:"budget_ms"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Outcome == "passed" {
+			if len(event.Cases) != 1 || event.Cases[0] != "sample/selected" || event.Budget <= 0 || event.Budget > 60000 {
+				t.Fatalf("wrong selection or budget: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing passed batch: %s", logs)
+}
+
+func TestPlannedPrecheckRejectsInvalidInventory(t *testing.T) {
+	root := t.TempDir()
+	registry := filepath.Join(root, "scripts", "e2e-db-cases", "sample.json")
+	check := func(want string) {
+		t.Helper()
+		if _, err := loadCases(root, "precheck", "", "", "sample/x"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("loadCases error = %v, want %q", err, want)
+		}
+	}
+	check("read database case registry")
+	if err := os.MkdirAll(filepath.Dir(registry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("decode database case registry")
+	const source = "sample/x_integration_test.go"
+	path := filepath.Join(root, source)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("package sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original := databaseCase{ID: "sample/x", Package: "./sample", Run: "^TestX$", Phase: "precheck", Source: source}
+	write := func(version int, cases ...databaseCase) {
+		t.Helper()
+		data, err := json.Marshal(caseFragment{Version: version, Capability: "sample", Cases: cases})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(registry, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(2, original)
+	check("invalid version")
+	write(1, original, original)
+	check("duplicate database case")
+	alias := original
+	alias.ID = "sample/y"
+	write(1, original, alias)
+	check("multiple cases")
+	write(1, original)
+	check("must use the integration build tag")
+	for _, tc := range []struct {
+		want   string
+		change func(*databaseCase)
+	}{
+		{"incomplete identity", func(c *databaseCase) { c.Package = "" }},
+		{"invalid phase", func(c *databaseCase) { c.Phase = "other" }},
+		{"no scenario owner", func(c *databaseCase) { c.Phase = "scenario" }},
+		{"invalid run expression", func(c *databaseCase) { c.Run = "[" }},
+		{"too many required subtests", func(c *databaseCase) { c.RequiredSubtests = make([]string, 129) }},
+		{"duplicate required subtest", func(c *databaseCase) { c.RequiredSubtests = []string{"child", "child"} }},
+		{"is unavailable", func(c *databaseCase) { c.Source = "missing.go" }},
+		{"no concrete test name", func(c *databaseCase) { c.Run = ".*" }},
+	} {
+		item := original
+		tc.change(&item)
+		write(1, item)
+		check(tc.want)
+	}
+}
+
+func TestPlannedPrecheckRejectsUnreadableInventory(t *testing.T) {
+	root := t.TempDir()
+	if err := reconcileCaseRegistry(filepath.Join(root, "missing"), nil); !os.IsNotExist(err) {
+		t.Fatalf("missing source tree error = %v", err)
+	}
+	registry := filepath.Join(root, "scripts", "e2e-db-cases")
+	if err := os.MkdirAll(filepath.Join(registry, "ignored.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if cases, err := loadCases(root, "precheck", "", "", ""); err != nil || len(cases) != 0 {
+		t.Fatalf("directory mistaken for a fragment: %v, %v", cases, err)
+	}
+	for _, tc := range []struct{ path, want string }{
+		{filepath.Join(root, "missing_integration_test.go"), "read integration test source"},
+		{filepath.Join(registry, "missing.json"), "read database case registry missing.json"},
+	} {
+		if err := os.Symlink("absent", tc.path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadCases(root, "precheck", "", "", ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("unreadable input error = %v, want %q", err, tc.want)
 		}
 	}
 }

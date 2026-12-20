@@ -172,50 +172,221 @@ jobs:
       - name: Run Go vulnerability scan
         run: scripts/go-vulnerability-scan.sh
 
+  coverage-plan:
+    name: Plan Go coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      plan_ref: ${{ steps.reference.outputs.ref }}
+      bootstrap: ${{ steps.plan.outputs.bootstrap }}
+      issued: ${{ steps.plan.outputs.issued }}
+    steps:
+      - &policy
+        name: Checkout scheduling policy
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.workflow_sha }}
+          path: .ci-policy
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/scripts
+      - *setup-go
+      - name: Resolve ordinary coverage tests
+        id: plan
+        uses: actions/github-script@v9
+        env:
+          SOURCE: ${{ inputs.source-revision || github.sha }}
+          SOURCE_REPOSITORY: ${{ inputs.source-repository || github.repository }}
+        with:
+          script: |
+            // Only the pre-migration base driver can select the original two-part gate.
+            if (context.eventName === 'pull_request') {
+              const driver = require('node:fs').readFileSync('.ci-policy/scripts/coverage-report.sh', 'utf8');
+              const legacy = 'usage: scripts/coverage-report.sh --transitional | --complete | --complete-part core|postgres|postgres-support | --merge-complete';
+              if (driver.split('\n').includes(legacy) && !driver.includes('--planned-part')) {
+                core.info('Using the trusted pre-migration coverage driver on this PR base');
+                core.setOutput('bootstrap', 'true');
+                core.setOutput('matrix', JSON.stringify({include: ['core', 'postgres'].map(part => ({part, directory: part}))}));
+                return;
+              }
+            }
+            const { prepare, coverageInputs } = require('./.ci-policy/.github/scripts/postgres-matrix.cjs');
+            const source = process.env.SOURCE;
+            const repository = process.env.SOURCE_REPOSITORY;
+            if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw Error('invalid coverage repository');
+            const root = coverageInputs(`${context.serverUrl}/${repository}.git`, source);
+            await prepare({github, context, core, root, lane: 'coverage', source});
+      - name: Freeze PostgreSQL plan
+        id: freeze
+        if: steps.plan.outputs.bootstrap != 'true' && steps.plan.outputs.existing == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.plan.outputs.name }}
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Identify frozen plan
+        id: reference
+        if: steps.plan.outputs.bootstrap != 'true'
+        env:
+          PLAN_ID: ${{ steps.plan.outputs.existing || steps.freeze.outputs.artifact-id }}
+          HASH: ${{ steps.plan.outputs.hash }}
+          COUNT: ${{ steps.plan.outputs.count }}
+        run: |
+          [[ "$PLAN_ID" =~ ^[1-9][0-9]*$ && "$HASH" =~ ^[0-9a-f]{64}$ && "$COUNT" =~ ^[1-9][0-9]*$ ]]
+          printf 'ref={"id":%s,"hash":"%s","count":%s}\n' "$PLAN_ID" "$HASH" "$COUNT" >> "$GITHUB_OUTPUT"
+
   coverage:
     name: Go coverage ${{ matrix.part }}
+    needs: coverage-plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 2
-      matrix:
-        part: [core, postgres]
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.coverage-plan.outputs.matrix) }}
     steps:
-      - *checkout-source
-
+      - name: Start coverage timing
+        run: echo "PG_START_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - &candidate
+        name: Checkout approved PR coverage source
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source-repository || github.repository }}
+          ref: ${{ inputs.source-revision }}
+          path: .ci-source
+          persist-credentials: false
+      - &trigger-source
+        name: Checkout triggering commit for main or the reviewed branch trial
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
+          path: .ci-source
+          persist-credentials: false
+      - *policy
       - *setup-go
-
-      - name: Produce complete coverage part
-        run: scripts/coverage-report.sh --complete-part '${{ matrix.part }}'
+      - *setup-node
+      - &bootstrap-driver
+        name: Install trusted pre-migration coverage driver
+        if: needs.coverage-plan.outputs.bootstrap == 'true'
+        run: |
+          test -d .ci-source/scripts && test ! -L .ci-source/scripts || exit 1
+          cp --remove-destination .ci-policy/scripts/{coverage-report.sh,go-packages.sh,ci-resource-report.mjs} .ci-source/scripts/
+      - name: Produce pre-migration coverage part
+        if: needs.coverage-plan.outputs.bootstrap == 'true'
+        working-directory: .ci-source
+        env:
+          COVERAGE_OUTPUT_DIR: ${{ runner.temp }}/coverage
+          PART: ${{ matrix.part }}
+        run: scripts/coverage-report.sh --complete-part "$PART"
+      - name: Retrieve frozen plan
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/frozen
+      - name: Produce planned coverage part
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        env:
+          PG_LANE: coverage
+          PG_PART: ${{ matrix.part }}
+          COVERAGE_OUTPUT_DIR: ${{ runner.temp }}/coverage
+          PG_TEST_ROOT: ${{ github.workspace }}/.ci-source
+          PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
+          PG_PLAN_HASH: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).hash }}
+        run: .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
       - name: Upload source-bound coverage profiles
         uses: actions/upload-artifact@v7
         with:
           name: go-coverage-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: coverage/${{ matrix.part }}/
+          path: ${{ runner.temp }}/coverage/${{ matrix.directory }}/
           if-no-files-found: error
           retention-days: 7
+      - name: Upload execution receipt
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-proof-coverage-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage/${{ matrix.directory }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  coverage-proof:
+    name: Resolve coverage producers
+    needs: [coverage-plan, coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      attempts: ${{ steps.producers.outputs.result }}
+    steps:
+      - *policy
+      - name: Resolve successful executions before selecting profiles
+        id: producers
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        uses: actions/github-script@v9
+        env:
+          MATRIX: ${{ needs.coverage-plan.outputs.matrix }}
+          ISSUED: ${{ needs.coverage-plan.outputs.issued }}
+        with:
+          script: |
+            const { executions, producerAttempts } = require('./.ci-policy/.github/scripts/postgres-matrix.cjs');
+            const jobs = await executions(github, context, context.runId, Number(context.runAttempt));
+            return producerAttempts({lane: 'coverage', issued: Number(process.env.ISSUED), workers: JSON.parse(process.env.MATRIX).include}, jobs);
 
   coverage-merge:
     name: Complete Go coverage gate
-    needs: coverage
+    needs: [coverage-plan, coverage, coverage-proof]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
-      - *checkout-source
-
+      - *candidate
+      - *trigger-source
+      - *policy
       - *setup-go
-
+      - *setup-node
+      - *bootstrap-driver
+      - name: Retrieve frozen plan
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/frozen
       - name: Download same-run coverage generations
         uses: actions/download-artifact@v8
         with:
           pattern: go-coverage-*-${{ github.run_id }}-*
           path: coverage/artifacts
           merge-multiple: false
-      - name: Run unit coverage gate
+      - name: Merge pre-migration coverage
+        if: needs.coverage-plan.outputs.bootstrap == 'true'
+        working-directory: .ci-source
         env:
-          COVERAGE_ARTIFACT_DIR: coverage/artifacts
+          COVERAGE_ARTIFACT_DIR: ${{ github.workspace }}/coverage/artifacts
         run: scripts/coverage-report.sh --merge-complete
+      - name: Run unit coverage gate
+        id: merge
+        if: needs.coverage-plan.outputs.bootstrap != 'true'
+        env:
+          COVERAGE_ARTIFACT_DIR: ${{ github.workspace }}/coverage/artifacts
+          PG_PRODUCER_ATTEMPTS: ${{ needs.coverage-proof.outputs.attempts }}
+          PG_TEST_ROOT: ${{ github.workspace }}/.ci-source
+          PG_LANE: coverage
+          PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
+          PG_PLAN_HASH: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).hash }}
+        run: .ci-policy/scripts/coverage-report.sh --merge-planned
 
   python:
     name: Python ${{ matrix.python }} (${{ matrix.sdk }})
@@ -240,13 +411,45 @@ jobs:
 
   result:
     name: Aggregate repository CI
-    needs: [npm-audit, postgres-migrations, quality, go-tests, coverage, coverage-merge, python]
+    needs: [npm-audit, postgres-migrations, quality, go-tests, coverage-plan, coverage, coverage-merge, python]
     if: always()
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
+      contents: read
     outputs:
       passed: ${{ steps.result.outputs.passed }}
     steps:
+      - *policy
+      - name: Verify producer executions
+        if: needs.coverage-merge.result == 'success' && needs.coverage-plan.outputs.bootstrap != 'true'
+        uses: actions/github-script@v9
+        env:
+          SOURCE: ${{ inputs.source-revision || github.sha }}
+          PLAN_REF: ${{ needs.coverage-plan.outputs.plan_ref }}
+          MERGED: ${{ needs.coverage-merge.outputs.merged }}
+        with:
+          script: |
+            const { loggedGate } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
+            await loggedGate({context,core,name:'coverage_proof',operation:log =>
+              require('./.ci-policy/.github/scripts/postgres-matrix.cjs').verify({
+                github,context,core,log,ref:process.env.PLAN_REF,lane:'coverage',source:process.env.SOURCE,
+                merged:process.env.MERGED,write:context.eventName==='push'
+              })
+            });
+      - name: Publish main timing hints
+        id: timing
+        continue-on-error: true
+        if: github.event_name == 'push' && needs.coverage-merge.result == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-times-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timings.json
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Report missing timing upload
+        if: steps.timing.outcome == 'failure'
+        run: echo "::warning::Coverage timing hints unavailable for future planning"
       - name: Require every CI job
         id: result
         env:
@@ -254,6 +457,7 @@ jobs:
           MIGRATIONS_RESULT: ${{ needs.postgres-migrations.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           GO_RESULT: ${{ needs.go-tests.result }}
+          PLAN_RESULT: ${{ needs.coverage-plan.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           COVERAGE_MERGE_RESULT: ${{ needs.coverage-merge.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
@@ -264,6 +468,7 @@ jobs:
           test "${MIGRATIONS_RESULT}" = success
           test "${QUALITY_RESULT}" = success
           test "${GO_RESULT}" = success
+          test "${PLAN_RESULT}" = success
           test "${COVERAGE_RESULT}" = success
           test "${COVERAGE_MERGE_RESULT}" = success
           test "${PYTHON_RESULT}" = success
