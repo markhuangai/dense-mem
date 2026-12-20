@@ -112,8 +112,26 @@ export function seedSecrets(state) {
   return ["EVAL_DATABASE_PASSWORD", "EVAL_API_KEY", "EVAL_CONTROL_TOKEN", "DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY", "DENSE_MEM_EVAL_VERIFIER_URL", "DENSE_MEM_EVAL_EMBED_URL"].map((name) => state.environment[name]).filter(Boolean);
 }
 
+export function decisionEnvironment(env, operation) {
+  if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers" || env.EVAL_RECALL_TRIAL) return {};
+  const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
+  if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
+      [env.DENSE_MEM_EVAL_TEAM_API_KEY, env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN]
+        .some(value => value && value.trim() === key)) {
+    throw new EvaluationFailure("decision_api_key", "Live scoring requires a valid Decision API key");
+  }
+  mask(key, env);
+  return {
+    AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
+    AI_DECISION_API_KEY: key, AI_DECISION_MODEL: "gpt-6-luna",
+    AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
+    AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
+  };
+}
+
 export function serverEnvironment(configured, environment) {
   return {
+    ...configured.decisions,
     LOG_LEVEL: "debug", HTTP_ADDR: ":8080", CONTROL_HTTP_ADDR: ":8090", CONTROL_PORTAL_TOKEN: environment.EVAL_CONTROL_TOKEN,
     POSTGRES_USER: "densemem", POSTGRES_DB: "densemem", POSTGRES_PASSWORD: environment.EVAL_DATABASE_PASSWORD, POSTGRES_HOST: "postgres", POSTGRES_PORT: "5432", POSTGRES_SSLMODE: "disable", POSTGRES_MAX_OPEN_CONNS: String(databaseCapacity(configured.importWorkers).application), POSTGRES_MAX_IDLE_CONNS: "10", ...(configured.importWorkers ? { POSTGRES_ADVISORY_LOCK_CONCURRENCY: String(configured.importWorkers) } : {}),
     RATE_LIMIT_PER_MINUTE: "200000",
@@ -198,6 +216,7 @@ export async function setup(env, options = {}) {
     verifier: "https://127.0.0.1:1/v1", embedding: "https://127.0.0.1:1/v1",
   } : fixture ? { model: "fixture", context: 300_000, verifier: "", embedding: "" } : startupStep("configuration", () => configuration(env, { allowHTTPVerifier: Boolean(paths.seedBuildID) }));
   configured.importWorkers = preparing ? resolveImportWorkers(env.DENSE_MEM_EVAL_IMPORT_WORKERS) : 0;
+  configured.decisions = decisionEnvironment(env, operation);
   const validImage = intakeProof
     ? /^sha256:[a-f0-9]{64}$/.test(env.EVAL_IMAGE || "")
     : imagePolicy.validatePinnedProductionImageReference(env.EVAL_IMAGE || "", "markhuangai/dense-mem").valid;
@@ -440,6 +459,11 @@ export async function diagnostics(env, { scoring = false } = {}) {
 }
 
 export async function main(mode, env = process.env, signal) {
+  // Only the scoring server receives the Decision key. Child processes otherwise inherit it.
+  if (env === process.env && env.DENSE_MEM_EVAL_DECISION_API_KEY) {
+    env = { ...env };
+    delete process.env.DENSE_MEM_EVAL_DECISION_API_KEY;
+  }
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";

@@ -37,11 +37,11 @@ func TestRuntimeEndpointsMustBelongToThisJobsProductionContainers(t *testing.T) 
 	require.ErrorContains(t, validateRuntime(manifest, get, server, postgres), "images")
 	postgres = decode(manifest.SeedImage)
 	require.NoError(t, validateRuntime(manifest, get, server, postgres))
-	// Ordinary scoring neither requires the hop container launch fields nor
-	// inspects the database's data volume for the privileged control preflight.
+	// Fixtures never require the privileged control preflight.
+	manifest.Mode, manifest.Phase = "fixtures", "answers"
 	network := runtimeNetwork{Labels: map[string]string{"io.dense-mem.eval.run": manifest.RunID}}
 	target, err := verifyRuntimeTargets(manifest, get, server, postgres, network, func(string) (runtimeVolume, error) {
-		t.Fatal("ordinary runtime attempted a hop-specific volume inspect")
+		t.Fatal("fixture runtime attempted a hop-specific volume inspect")
 		return runtimeVolume{}, nil
 	})
 	require.NoError(t, err)

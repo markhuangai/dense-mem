@@ -57,6 +57,8 @@ on:
         required: false
       eval-embedding-api-key:
         required: false
+      eval-decision-api-key:
+        required: false
       eval-team-api-key:
         required: false
       eval-database-password:
@@ -224,6 +226,7 @@ jobs:
           DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
           DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
           DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
+          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}
           DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
         run: exec node tests/eval/scripts/workflow.mjs run

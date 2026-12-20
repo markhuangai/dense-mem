@@ -40,7 +40,9 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 
 The manual evaluator pins the requested image by digest and records its
 revision separately from the workflow source. It never waits for PR checks.
-The workflow verifies the source and both administrators. See the [evaluation guide](../../tests/eval/README.md#run-an-evaluation)
+The workflow verifies the source and both administrators. Live scoring uses
+OpenAI Decisions and enables multi-hop Recall on each disposable server.
+See the [evaluation guide](../../tests/eval/README.md#run-an-evaluation)
 for seed defaults, image selection and failure diagnostics. PR review, CI and
 production E2E remain separate. They never authorize or trigger evaluation.
 

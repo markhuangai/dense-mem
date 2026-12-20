@@ -228,6 +228,15 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	pausedAndDrained = true
 	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
 		report.ServerSettings = native.serverSettings(work)
+		if manifest.Mode == "live" {
+			if err := client.Capture.EmitContext(work, "server_settings", report.ServerSettings); err != nil {
+				return report, err
+			}
+			if err := report.ServerSettings.validateLive(); err != nil {
+				stage = "live server settings"
+				return report, err
+			}
+		}
 	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {

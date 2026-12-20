@@ -12,7 +12,7 @@ import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
+import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -168,6 +168,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
     "eval-embedding-url": "'https://api.openai.com/v1'",
     "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
     "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
+    "eval-decision-api-key": "secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
     "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
     "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
   };
@@ -176,6 +177,14 @@ test("manual evaluation withholds all live settings and credentials from fixture
   const expected = Object.fromEntries(Object.entries(sources).map(([name, source]) =>
     [name, "${{ inputs.mode == 'live' && " + source + " || '' }}"]));
   assert.deepEqual(job.secrets, expected);
+  const workflow = await readWorkflow("evaluation.yml");
+  assert.equal(workflow.on.workflow_call.secrets["eval-decision-api-key"].required, false);
+  const datasets = workflowJob(workflow, "datasets");
+  const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
+  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}");
+  assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
+  const authorization = datasets.steps.findIndex(step => step.id === "authorization");
+  assert.ok(authorization >= 0 && authorization < datasets.steps.indexOf(score));
 });
 
 async function standaloneRequest() {
@@ -303,6 +312,38 @@ test("isolated server admits configured import workers while preserving other li
   assert.equal(fixture.AI_API_URL, "http://fixture-provider:8787/v1");
   assert.equal(fixture.AI_API_EMBEDDING_MODEL, "text-embedding-3-small");
   assert.equal(fixture.AI_API_EMBEDDING_DIMENSIONS, "1536");
+});
+
+test("live scoring configures the same OpenAI Decisions route for every image and isolates the key", () => {
+  const env = { ...valid, EVAL_MODE: "live", EVAL_PHASE: "answers" };
+  for (const image of ["test-1100", "v3.0.0-rc.1", "v3.0.0"]) {
+    for (const key of [valid.DENSE_MEM_EVAL_EMBED_API_KEY, valid.DENSE_MEM_EVAL_API_KEY, "decision-canary"]) {
+      const scoring = { ...env, EVAL_REQUESTED_IMAGE: image, DENSE_MEM_EVAL_DECISION_API_KEY: key };
+      const server = serverEnvironment({ ...configuration(scoring), decisions: decisionEnvironment(scoring, "run") }, env);
+      assert.deepEqual(Object.fromEntries(Object.entries(server).filter(([name]) => name.startsWith("AI_DECISION_"))), {
+        AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
+        AI_DECISION_API_KEY: key, AI_DECISION_MODEL: "gpt-6-luna",
+        AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
+        AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
+      });
+      assert.equal(Object.hasOwn(privateEnvironment({ environment: {} }, scoring), "DENSE_MEM_EVAL_DECISION_API_KEY"), false);
+    }
+  }
+  assert.deepEqual(decisionEnvironment({ EVAL_MODE: "fixtures" }, "run"), {});
+  assert.deepEqual(decisionEnvironment({ ...env, EVAL_PHASE: "retrieval" }, "run"), {});
+  for (const operation of ["bootstrap", "prepare", "verify-seed", "recover", "cleanup", "validate"]) {
+    assert.deepEqual(decisionEnvironment(env, operation), {});
+  }
+});
+
+test("a missing or invalid Decision key stops live setup before Docker without disclosing the input", async () => {
+  const env = { ...valid, ...hostedTest, EVAL_MODE: "live", EVAL_DATASET: "hotpotqa", EVAL_SEED_IMAGE: seedPin, RUNNER_TEMP: os.tmpdir(),
+    DENSE_MEM_EVAL_TEAM_API_KEY: "team-canary", DENSE_MEM_EVAL_DATABASE_PASSWORD: "db-canary", GITHUB_TOKEN: "git-canary" };
+  for (const key of [undefined, "", " padded-canary", "a\nb", "a\rb", "a\0b", "team-canary", "db-canary", "git-canary"]) {
+    await assert.rejects(main("run", { ...env, DENSE_MEM_EVAL_DECISION_API_KEY: key }), {
+      reason: "decision_api_key", message: "Live scoring requires a valid Decision API key",
+    });
+  }
 });
 
 test("scoring setup launches the bound image without a startup hop override", () => {

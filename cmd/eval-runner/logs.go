@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -158,6 +159,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	exchanges := map[string]*exchange{}
+	decisions := map[string]evalharness.UsageTotals{}
 	discardRepair := func(e *exchange) {
 		repairBytes -= len(e.Choice.repairText)
 		e.Choice.repairText = ""
@@ -255,6 +257,21 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				failure.ExchangeID = exchange.String()
 			}
 		}
+		decision := record.Message == "decision.exchange.completed" && timings.answers && !timings.split
+		if decision {
+			var attempt decisionAttempt
+			if json.Unmarshal([]byte(line), &attempt) != nil || attempt.Diagnostics == nil || attempt.Workload == "" {
+				reject(failure, "invalid_decision_completion", "runtime Decision completion is malformed")
+				continue
+			}
+			if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
+				return errors.Join(payloadErr, err)
+			}
+			if attempt.Diagnostics.HTTPMS == nil && attempt.CaptureReason == "not_admitted" && record.CaptureState == "unavailable" {
+				continue
+			}
+			attempt.record(decisions)
+		}
 		if record.CaptureState == "unavailable" || record.CaptureState == "formatting_failed" || record.CaptureState == "interrupted" {
 			reject(failure, "runtime_"+record.CaptureState, "required runtime payload capture is incomplete")
 			continue
@@ -305,7 +322,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					return err
 				}
 			}
-		} else {
+		} else if !decision {
 			switch strings.ToUpper(record.Level) {
 			case "WARN", "ERROR", "FATAL":
 				if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
@@ -550,6 +567,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		rejectPayload(incomplete, "incomplete_exchange", "runtime provider exchange is incomplete")
 		return payloadErr
 	}
+	maps.Copy(usage, decisions)
 	for id, item := range exchanges {
 		if timings.hop && item.Phase == "recall_assessment" {
 			if timings.hopChoices == nil {
@@ -596,6 +614,31 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		return nil
 	}
 	return timings.joinTimings(ctx, capture)
+}
+
+type decisionAttempt struct {
+	Workload      string                         `json:"workload"`
+	CaptureReason string                         `json:"capture_reason"`
+	Diagnostics   *modelprovider.CallDiagnostics `json:"diagnostics"`
+	Usage         *modelprovider.DecisionUsage   `json:"usage"`
+}
+
+// Decisions bypass the generic diagnostic transport. Only a dispatched batch has HTTP timing, including on transport failure.
+func (a decisionAttempt) record(totals map[string]evalharness.UsageTotals) {
+	if a.Diagnostics.HTTPMS == nil {
+		return
+	}
+	total := totals[a.Workload]
+	total.Attempts++
+	if a.Usage == nil {
+		total.Unavailable++
+	} else {
+		total.Available++
+		total.Input += int64(a.Usage.InputTokens)
+		total.Output += int64(a.Usage.OutputTokens)
+		total.Total = total.Input + total.Output
+	}
+	totals[a.Workload] = total
 }
 
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }

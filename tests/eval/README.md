@@ -154,8 +154,7 @@ alias, then checks all ten tags. Local imports use this same queue to promote
 one dataset. A stale or ambiguous predecessor blocks promotion.
 
 GHCR updates aliases one at a time. For a consistent batch during publication
-select the common dated suffix after all five dated images are verified. Use
-each dataset’s recorded predecessor suffix for an older binary. A local import
+select the common dated suffix after all five dated images are verified. A local import
 can give one dataset a different suffix. Each evaluation accepts a single
 `seed_version`, so run datasets with different suffixes separately.
 To recover an interruption, inspect `seed_alias_progress` and the release and
@@ -199,6 +198,12 @@ scoring method, requested image, digest, image revision and runner revision.
 Changing a tag later does not change an active run. Shared scoring uses the
 latest seed for each dataset unless you specify a dated `seed_version`.
 The concurrency limit is `floor(20 / answer_workers)`.
+
+Use a current image that supports OpenAI Decisions and the multi-hop Recall
+control API. Live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
+Actions secret. It can have the same value as the embedding or generation key.
+The workflow requires an explicit value and reports `decision_api_key` if
+it is missing or invalid. Fixtures and seed jobs have no Decision credential.
 
 Use a fresh manual dispatch on GitHub-hosted runners. Both dispatch actors
 must be administrators. For a workflow from a PR branch, use your current open,
@@ -332,9 +337,12 @@ Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
 Scoring streams protected diagnostics directly to the job log, including
 progress, answer attempts, HTTP status, retries and capture failures.
 
-Reconcile each admitted batch or retry with its outcome and reported
-usage once; a pre-dispatch rejection is not an HTTP attempt. Keep missing
-usage unknown. Wire timing such as `headers_ms`, `body_ms` and `http_ms`
+After server shutdown, check `decision.exchange.completed` in the protected
+log. Each batch or retry with `diagnostics.http_ms`, including zero, counts
+once in `server_usage` under `recall_reranking` or `recall_evidence_assessment`.
+Pre-dispatch rejections have no HTTP timing and do not count. Decision totals
+sum reported input and output tokens. Missing usage stays unavailable.
+Wire timing such as `headers_ms`, `body_ms` and `http_ms`
 does not separate provider queue time from inference.
 
 Check `answer_transport_retry` for hint source, rejected headers, effective
@@ -406,9 +414,19 @@ cleanup and artifact transfer. A failed download makes all unverified counts
 unavailable. After a successful download, verified partial results stay
 visible against the full selected denominator. Keep protected logs and vectors private.
 
-The runner reads Decision and multi-hop settings from the private control API
-and observes expansion on the first text ranking packet. Only the effective
-flags enter the report. Older images may leave settings unavailable.
+Each live dataset server uses OpenAI Decisions at `https://api.openai.com/v1`
+with `gpt-6-luna`, 32,000 input tokens per request and question, a ten-second
+timeout and concurrency four. Recall reranking defaults on for both readers.
+An explicit off preference in **Service settings → Model decisions → Recall
+reranking** takes precedence. The evaluator leaves Decision preferences intact.
+
+Before scoring, the runner verifies the disposable server and database,
+enables **Multi-hop Recall** through its private Control Portal and reads
+the setting back. The same setting covers the shared first Recall and later
+multi-turn searches. Production defaults stay unchanged. An incompatible API,
+unconfigured provider or unconfirmed setting stops live scoring. Check the
+`server_settings` event for the effective flags. Expansion is observed later
+on the first text ranking packet.
 
 The shared initial Recall can make extra server lookups. The `hop_1` and
 `hop_2` rows count each lookup once per dataset and exclude subsequent client
@@ -416,8 +434,8 @@ calls. Recall@1/5/10 averages the fraction of distinct gold sources among
 eligible hits at the corresponding ranks for measured lookups. An empty
 measured search scores zero. A missing ranking has no score. Check attempted
 and measured counts, including partial coverage. The report distinguishes
-disabled hopping, no attempts and unavailable records. The workflow leaves
-the server defaults unchanged.
+disabled hopping, no attempts and unavailable records. Enabling multi-hop
+allows extra lookups when the initial evidence is insufficient.
 
 ### Optional manual comparison
 

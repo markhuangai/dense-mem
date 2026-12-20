@@ -128,7 +128,7 @@ func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, s
 	if err := validateRuntime(m, setting, server, postgres); err != nil {
 		return nil, err
 	}
-	if m.Operation != "run" || m.RecallTrial != "hop" {
+	if !needsHopControl(m) {
 		return nil, nil
 	}
 	volume, err := inspectVolume("densemem-eval-" + m.RunID + "-postgres")

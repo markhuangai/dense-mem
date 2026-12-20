@@ -482,6 +482,16 @@ type ServerSettings struct {
 	Expansion          *bool `json:"expansion"`
 }
 
+func (s *ServerSettings) validateLive() error {
+	if s.DecisionConfigured == nil || !*s.DecisionConfigured || s.RecallReranking == nil {
+		return errors.New("live evaluation requires a configured Decision provider and readable Recall reranking preference")
+	}
+	if s.MultiHop == nil || !*s.MultiHop {
+		return errors.New("live evaluation requires multi-hop Recall on the disposable server")
+	}
+	return nil
+}
+
 func (n *Native) serverSettings(ctx context.Context) *ServerSettings {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -24,14 +24,17 @@ type verifiedHopControl struct {
 	expected      bool
 }
 
-// The ordinary runner proves its own host-side DB URL. Before allowing an
-// administrative write, also bind the *application's* DB to the same owned
-// postgres container. This branch only applies to immutable hop preview jobs.
+func needsHopControl(m evalharness.Manifest) bool {
+	return m.Operation == "run" && (m.RecallTrial == "hop" ||
+		m.Mode == "live" && m.Phase == "answers" && m.RecallTrial == "")
+}
+
+// Before an administrative write, bind the application's DB to the same disposable Postgres container as the runner.
 func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg runtimeContainer, network runtimeNetwork, volume runtimeVolume) (*verifiedHopControl, error) {
 	refused := errors.New("hop control target or disposable database could not be verified")
 	// Docker resolves these Path/Args when creating the actual container.
 	// The pinned image name alone doesn't attest its working startup command:
-	// require the preview Dockerfile command and the workflow's scoring DB command.
+	// require the production Dockerfile command and the workflow's scoring DB command.
 	if app.Path != "/app/docker-entrypoint.sh" || !slices.Equal(app.Args, []string{"/app/server"}) ||
 		pg.Path != "seed-postgres-entrypoint.sh" || !slices.Equal(pg.Args, []string{"postgres", "-c", "max_connections=100"}) {
 		return nil, refused
@@ -51,7 +54,9 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 			return nil, refused
 		}
 	}
-	if len(pg.Mounts) != 1 || len(app.Mounts) != 1 || app.Mounts[0].Destination != "/run/dense-mem-recall.json" {
+	shared := m.RecallTrial == ""
+	if len(pg.Mounts) != 1 || shared && len(app.Mounts) != 0 ||
+		!shared && (len(app.Mounts) != 1 || app.Mounts[0].Destination != "/run/dense-mem-recall.json") {
 		return nil, refused
 	}
 	// The launcher's default local volume is labeled with this job. Verify
@@ -101,7 +106,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	if origin != setting("EVAL_CONTROL_URL") {
 		return nil, refused
 	}
-	return &verifiedHopControl{origin: origin, token: token, expected: m.Strategy == "generation_hop"}, nil
+	return &verifiedHopControl{origin: origin, token: token, expected: shared || m.Strategy == "generation_hop"}, nil
 }
 
 func exactBoundSettings(env []string, want map[string]string) bool {
@@ -119,7 +124,7 @@ func exactBoundSettings(env []string, want map[string]string) bool {
 }
 
 func prepareHopControl(ctx context.Context, command string, m evalharness.Manifest, target *verifiedHopControl) error {
-	if command != "run" || m.Operation != "run" || m.RecallTrial != "hop" {
+	if command != "run" || !needsHopControl(m) {
 		return nil
 	}
 	if target == nil {
@@ -156,7 +161,7 @@ func prepareHopControl(ctx context.Context, command string, m evalharness.Manife
 		ok := resp.StatusCode == http.StatusOK && verifyRecallProjection(resp.Body, target.expected)
 		_ = resp.Body.Close()
 		if !ok {
-			return errors.New("hop control " + method + " did not confirm the expected committed setting")
+			return errors.New("hop control " + method + " did not confirm the expected committed setting (HTTP " + strconv.Itoa(resp.StatusCode) + ")")
 		}
 	}
 	return nil

@@ -153,5 +153,6 @@ jobs:
       eval-embedding-url: ${{ inputs.mode == 'live' && 'https://api.openai.com/v1' || '' }}
       eval-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_API_KEY || '' }}
       eval-embedding-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_EMBED_API_KEY || '' }}
+      eval-decision-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY || '' }}
       eval-team-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_TEAM_API_KEY || '' }}
       eval-database-password: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD || '' }}
