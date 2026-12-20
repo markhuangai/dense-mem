@@ -37,7 +37,7 @@ A question embedding is reused across authorized branches. With `recall.disable_
 
 ## What Optional Reranking Changes
 
-On the [#1081 source profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}), turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/2148a06c429342d966101ad85030062c6d14d010/internal/recall/retrieval.go#L67-L97) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/2148a06c429342d966101ad85030062c6d14d010/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
+On the [#1081 source profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}), turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/b30fd852a62f24b3da3926103a0b13f11d23b7b5/internal/recall/retrieval.go#L67-L97) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/b30fd852a62f24b3da3926103a0b13f11d23b7b5/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
 
 After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection. That selection can produce one feedback snapshot, but only if Recall feedback is enabled. A comparison of the two orders does not write another feedback event.
 
@@ -111,7 +111,7 @@ server-side multi-hop. Ordinary production Recall and Trace retain up to
 Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
 
-An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/2148a06c429342d966101ad85030062c6d14d010/internal/recall/recall.go#L118-L127), after authentication and
+An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/b30fd852a62f24b3da3926103a0b13f11d23b7b5/internal/recall/recall.go#L118-L127), after authentication and
 request validation. If the setting cannot be read or is invalid, ordinary
 Recall skips multi-hop, reports degradation and keeps its normal authorized
 retrieval path. Neither a query nor a client option can turn it on. The owned
