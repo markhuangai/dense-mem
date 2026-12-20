@@ -35,15 +35,104 @@ type hostAction struct {
 }
 
 func memoryCall(ctx context.Context, client *HTTPClient, tool string, arguments map[string]any) MemoryCall {
-	started := time.Now()
-	var output map[string]any
-	var correlationID string
-	err := client.CallTool(context.WithValue(ctx, echoedCorrelationKey{}, &correlationID), tool, arguments, &output)
-	call := MemoryCall{CorrelationID: correlationID, Tool: tool, Arguments: arguments, Result: output, ElapsedMS: float64(time.Since(started)) / float64(time.Millisecond)}
+	call, err := memoryCallAttempt(ctx, client, tool, arguments)
 	if err != nil {
 		call.Error = client.Capture.ProtectError(err)
 	}
 	return call
+}
+
+func memoryCallAttempt(ctx context.Context, client *HTTPClient, tool string, arguments map[string]any) (MemoryCall, error) {
+	started := time.Now()
+	var output map[string]any
+	var correlationID string
+	err := client.CallTool(context.WithValue(ctx, echoedCorrelationKey{}, &correlationID), tool, arguments, &output)
+	call := MemoryCall{CorrelationID: correlationID, Tool: tool, Arguments: arguments, Result: output, ElapsedMS: elapsedMS(started)}
+	return call, err
+}
+
+// readMemory returns one logical call, never any of its discarded attempts.
+// Capture failures are separate from operation failures and stop the scorer.
+func (e answerExchange) readMemory(ctx context.Context, policy string, index int, tool string, arguments map[string]any) (MemoryCall, error) {
+	if !e.live {
+		return memoryCall(ctx, e.client, tool, arguments), nil
+	}
+	if tool != "recall_memory" && tool != "trace_memory" {
+		return MemoryCall{}, errors.New("invalid scoring memory operation")
+	}
+	started := time.Now()
+	finish := func(call MemoryCall, completed time.Time, err error) (MemoryCall, error) {
+		call.ElapsedMS = float64(completed.Sub(started)) / float64(time.Millisecond)
+		if err != nil {
+			call.Error = e.client.Capture.ProtectError(err)
+		}
+		return call, nil
+	}
+	operation := fmt.Sprintf("%s:%s:%s:memory:%d", e.condition, policy, e.questionID, index)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return finish(MemoryCall{Tool: tool, Arguments: arguments}, time.Now(), err)
+		}
+		attemptStarted := time.Now()
+		var receipt scoringHTTP
+		callCtx := context.WithValue(ctx, scoringHTTPKey{}, &receipt)
+		call, err := memoryCallAttempt(callCtx, e.client, tool, arguments)
+		completed := time.Now()
+		// Keep the final response/transport boundary, not the time when
+		// its protected terminal receipts finish queuing.
+		if !receipt.failedAt.IsZero() {
+			completed = receipt.failedAt
+		}
+		due, _, network := scoringRetryTime(err)
+		reason := retryReason(ctx, due, maxScoringAttempts-attempt)
+		if err == nil && ctx.Err() == nil {
+			reason = "succeeded"
+		}
+		var hint string
+		var ignored bool
+		var failure *HTTPStatusError
+		if errors.As(err, &failure) {
+			hint, ignored = failure.hintSource, failure.ignoredHeader
+		}
+		if !due.IsZero() && hint == "" {
+			hint = "fallback"
+		}
+		var planned int64
+		if reason == "scheduled" {
+			planned = max(0, time.Until(due).Milliseconds())
+		}
+		event := map[string]any{
+			"operation_id": operation, "dataset": e.dataset, "question_id": e.questionID, "condition": e.condition,
+			"policy": policy, "call_index": index, "tool": tool, "attempt": attempt, "attempt_limit": maxScoringAttempts,
+			"http_status": receipt.status, "network_failure": network,
+			"elapsed_ms":  float64(completed.Sub(attemptStarted)) / float64(time.Millisecond),
+			"exchange_id": receipt.exchangeID, "correlation_id": call.CorrelationID,
+			"usage_state": "unavailable", "reason": reason,
+			"hint_source": hint, "ignored_header": ignored, "wait_ms": planned,
+		}
+		if captureErr := e.client.Capture.EmitTerminal(ctx, "memory_transport_attempt", event); captureErr != nil {
+			return MemoryCall{}, captureErr
+		}
+		if reason != "scheduled" {
+			return finish(call, completed, scoringCompletionError(ctx, reason, err))
+		}
+		wait, waitErr := waitForScoringSlot(ctx, e.slot, nil, due, true, false)
+		waitCompleted := time.Now()
+		outcome := "admitted"
+		if waitErr != nil {
+			outcome = waitErr.Error()
+		}
+		if captureErr := e.client.Capture.EmitTerminal(ctx, "memory_retry_wait", map[string]any{
+			"operation_id": operation, "attempt": attempt, "outcome": outcome,
+			"actual_wait_ms": wait.total, "timer_ms": wait.timer, "slot_ms": wait.slot,
+			"interrupted_stage": wait.interrupted,
+		}); captureErr != nil {
+			return MemoryCall{}, captureErr
+		}
+		if waitErr != nil {
+			return finish(call, waitCompleted, errors.Join(err, waitErr))
+		}
+	}
 }
 
 func RunHost(ctx context.Context, client *HTTPClient, transport modelprovider.StructuredTransport, manifest Manifest, question HostQuestion, initial MemoryCall, policy, condition string) (result HostResult) {
@@ -88,8 +177,10 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		return result
 	}
 	messages := []modelprovider.Message{{Role: "system", Content: answerInstruction(manifest)}}
-	exchange := answerExchange{slot: slot, client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
+	exchange := answerExchange{slot: slot, client: client, transport: transport, runID: manifest.RunID,
+		dataset: manifest.Dataset, questionID: question.ID, condition: condition, live: manifest.liveScoringRetries()}
 	for {
+		exchange.turnStart = len(result.Attempts)
 		body, err := readerMessage(question.Query, policy, result.Calls)
 		if err != nil {
 			result.Error = "conversation encoding failed"
@@ -179,6 +270,10 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 				result.Error = "complete-response regeneration exhausted: " + err.Error()
 				return result
 			}
+			if exchange.live && len(result.Attempts)-exchange.turnStart >= maxScoringAttempts {
+				result.Error = errScoringAttemptsExhausted.Error()
+				return result
+			}
 			base = append(append([]modelprovider.Message(nil), messages...), modelprovider.Message{Role: "user", Content: "Return one complete replacement object. Validation error: " + err.Error()})
 		}
 		if action.Action == "answer" {
@@ -207,7 +302,11 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			tool = "trace_memory"
 			args = map[string]any{"evidence_id": action.EvidenceID, "include_evidence_content": true, "max_fragment_content_runes": 16384}
 		}
-		call := memoryCall(ctx, client, tool, args)
+		call, err := exchange.readMemory(ctx, policy, len(result.Calls), tool, args)
+		if err != nil {
+			result.Error = client.Capture.ProtectError(err)
+			return result
+		}
 		if err := client.Capture.EmitTerminal(ctx, "memory_call_identity", map[string]any{"question_id": question.ID, "condition": condition, "policy": policy, "call_index": len(result.Calls), "tool": tool, "correlation_id": call.CorrelationID}); err != nil {
 			result.Error = err.Error()
 			return result

@@ -312,7 +312,13 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			}
 			defer slot.release()
 			question := questions[ordinal]
-			initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
+			exchange := answerExchange{slot: slot, client: client, dataset: manifest.Dataset, questionID: question.ID,
+				condition: condition, live: manifest.liveScoringRetries()}
+			initial, captureErr := exchange.readMemory(ctx, "shared_initial", 0, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
+			if captureErr != nil {
+				fail(captureErr)
+				return
+			}
 			if err := validateInitial(initial); err != nil {
 				initial.Error = err.Error()
 			}

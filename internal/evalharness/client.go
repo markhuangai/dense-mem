@@ -21,6 +21,14 @@ import (
 // These scoped receipts never enter MCP arguments, reader projections or legacy digests.
 type echoedCorrelationKey struct{}
 type readerHTTPKey struct{}
+type scoringHTTPKey struct{}
+
+// Only the live scoring callers ask the one-attempt adapter for retry metadata.
+type scoringHTTP struct {
+	status     int
+	exchangeID string
+	failedAt   time.Time
+}
 
 type HTTPClient struct {
 	BaseURL         string
@@ -74,6 +82,12 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		return err
 	}
 	exchange := uuid.NewString()
+	scoring, liveScoring := ctx.Value(scoringHTTPKey{}).(*scoringHTTP)
+	networkFailure := modelprovider.TransientNetworkFailure
+	if liveScoring {
+		networkFailure = scoringNetworkFailure
+		scoring.exchangeID = exchange
+	}
 	scope := observability.ExchangeScopeFromContext(ctx)
 	if c.ExchangeCapture != nil {
 		scope.ExchangeID = exchange
@@ -105,6 +119,9 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	received := time.Now()
 	reader, _ := ctx.Value(readerHTTPKey{}).(*ReaderWaitTiming)
 	if err != nil {
+		if liveScoring {
+			scoring.failedAt = received
+		}
 		reader.observeHTTP(received.Sub(httpStarted))
 		c.ExchangeCapture.recordHTTP(httpStarted)
 		if c.ExchangeCapture != nil {
@@ -114,12 +131,15 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		} else if captureErr := c.logServiceTransportFailure(req, exchange, "request", 0, err); captureErr != nil {
 			return captureErr
 		}
-		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
+		if kind := networkFailure(err); kind != "" {
 			return &httpNetworkError{kind: kind}
 		}
 		return errors.New("HTTP transport failed or cancelled: " + safeContextError(ctx))
 	}
 	defer response.Body.Close()
+	if liveScoring {
+		scoring.status = response.StatusCode
+	}
 	if id, ok := ctx.Value(echoedCorrelationKey{}).(*string); ok {
 		if values := response.Header.Values("X-Correlation-ID"); len(values) == 1 {
 			if parsed, err := uuid.Parse(values[0]); err == nil && parsed != uuid.Nil && values[0] == parsed.String() {
@@ -128,9 +148,12 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		}
 	}
 	var statusErr *HTTPStatusError
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	failedStatus := response.StatusCode < 200 || response.StatusCode >= 300
+	if failedStatus || liveScoring {
 		statusErr = &HTTPStatusError{StatusCode: response.StatusCode}
-		if c.answerProvider && response.StatusCode == 524 {
+		if liveScoring {
+			statusErr.retryAt, statusErr.hintSource, statusErr.ignoredHeader = scoringRetryHeader(response.Header.Values("Retry-After"), received)
+		} else if c.answerProvider && response.StatusCode == 524 {
 			values := response.Header.Values("Retry-After")
 			if len(values) == 1 {
 				statusErr.retryAt = answerRetryAfter(values[0], received)
@@ -141,32 +164,62 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 			}
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
-			statusErr.retryAt = answerRetryAfter(response.Header.Get("Retry-After"), time.Now())
-			if hold, ok := ctx.Value(answerRateLimitKey{}).(func(time.Time) time.Time); ok {
-				statusErr.retryAt = hold(statusErr.retryAt)
-				statusErr.held = true
+			if !liveScoring {
+				statusErr.retryAt = answerRetryAfter(response.Header.Get("Retry-After"), time.Now())
+			}
+			if hold, ok := ctx.Value(answerRateLimitKey{}).(func(time.Time) time.Time); ok && (!liveScoring || c.answerProvider) {
+				if liveScoring {
+					early := statusErr.retryAt
+					if early.IsZero() {
+						early = received.Add(scoringRetryFallback)
+					}
+					hold(early)
+				} else {
+					statusErr.retryAt = hold(statusErr.retryAt)
+					statusErr.held = true
+				}
 			}
 		}
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, (16<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(response.Body, captureLimit+1))
 	finished := time.Now()
+	var bodyNetwork string
+	if liveScoring && err != nil {
+		scoring.failedAt = finished
+		bodyNetwork = networkFailure(err)
+	}
 	reader.observeHTTP(finished.Sub(httpStarted))
 	c.ExchangeCapture.recordHTTP(httpStarted)
-	if c.answerProvider && response.StatusCode == 524 && statusErr.retryAt.IsZero() {
+	if !liveScoring && c.answerProvider && response.StatusCode == 524 && statusErr.retryAt.IsZero() {
 		statusErr.hintSource = "incomplete_body"
-		if err == nil && len(data) <= 16<<20 {
+		if err == nil && len(data) <= captureLimit {
 			statusErr.retryAt, statusErr.hintSource = cloudflareRetry(data, received)
 		}
 	}
+	scoringStatusFailure := liveScoring && scoringHTTPFailure(response.StatusCode)
+	scoringFailure := scoringStatusFailure || bodyNetwork != ""
 	if c.ExchangeCapture != nil {
+		const kind = "answer_wire_response"
 		state := "captured"
 		if err != nil {
 			state = "interrupted"
 		}
-		if captureErr := c.ExchangeCapture.EmitTerminal(ctx, "answer_wire_response", map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt, "state": state, "status_code": response.StatusCode, "body": string(data),
+		record := map[string]any{"exchange_id": exchange, "operation_id": scope.OperationID, "attempt": scope.Attempt,
+			"state": state, "status_code": response.StatusCode, "body": "",
 			"headers_ms": float64(received.Sub(httpStarted)) / float64(time.Millisecond),
 			"body_ms":    float64(finished.Sub(received)) / float64(time.Millisecond),
-			"http_ms":    float64(finished.Sub(httpStarted)) / float64(time.Millisecond)}); captureErr != nil {
+			"http_ms":    float64(finished.Sub(httpStarted)) / float64(time.Millisecond)}
+		// A classified live scoring failure keeps its status or transport
+		// result even when the failed body cannot fit the protected receipt.
+		if scoringFailure && len(data) >= captureLimit {
+			record["state"] = "omitted_body_bytes_exceeded"
+		} else {
+			record["body"] = string(data)
+			if scoringFailure && captureRecordTooLarge(kind, record) {
+				record["state"], record["body"] = "omitted_body_bytes_exceeded", ""
+			}
+		}
+		if captureErr := c.ExchangeCapture.EmitTerminal(ctx, kind, record); captureErr != nil {
 			return captureErr
 		}
 	}
@@ -176,18 +229,27 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 				return captureErr
 			}
 		}
-		if statusErr != nil {
+		kind := bodyNetwork
+		if !liveScoring {
+			kind = networkFailure(err)
+		}
+		if liveScoring && kind != "" {
+			// A response can carry a trustworthy status and header even if
+			// the body transfer fails. Preserve both observations.
+			return errors.Join(statusErr, &httpNetworkError{kind: kind})
+		}
+		if failedStatus {
 			return fmt.Errorf("HTTP response body interrupted: %w", statusErr)
 		}
-		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
+		if kind != "" {
 			return &httpNetworkError{kind: kind}
 		}
 		return errors.New("HTTP response body interrupted")
 	}
-	if len(data) > 16<<20 {
+	if len(data) > captureLimit && !scoringStatusFailure {
 		return errors.New("HTTP response exceeds capture bound")
 	}
-	if statusErr != nil {
+	if failedStatus {
 		return statusErr
 	}
 	if out == nil {

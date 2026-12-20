@@ -195,6 +195,25 @@ func (c *Capture) EmitTerminal(ctx context.Context, kind string, payload any) er
 	return c.emitRecord(ctx, kind, payload, true)
 }
 
+func marshalCaptureEnvelope(kind string, payload json.RawMessage) ([]byte, error) {
+	return json.Marshal(Event{Kind: kind, Payload: payload})
+}
+
+// captureRecordTooLarge checks only the known encoded limits, without
+// submitting to the queue or invoking credential protection. An encoding
+// error is left to the normal capture path, not treated as an omission.
+func captureRecordTooLarge(kind string, payload any) bool {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	if len(data) > captureLimit { // queue bound
+		return true
+	}
+	envelope, err := marshalCaptureEnvelope(kind, data)
+	return err == nil && len(envelope) > captureLimit // protection input bound
+}
+
 func (c *Capture) emitRecord(ctx context.Context, kind string, payload any, terminal bool) error {
 	if c == nil {
 		return nil
@@ -257,7 +276,7 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		c.recordFailure(CaptureFailure{Phase: phase, Kind: kind, Sequence: c.sequence + 1, Reason: "invalid_record"})
 		return err
 	}
-	body, err := json.Marshal(Event{Kind: kind, Payload: data})
+	body, err := marshalCaptureEnvelope(kind, data)
 	if err != nil {
 		return err
 	}
