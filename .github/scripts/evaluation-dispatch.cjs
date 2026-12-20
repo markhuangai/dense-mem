@@ -19,25 +19,6 @@ function imageReference(image, repository) {
   return reference;
 }
 
-async function splitAttemptJobs(github, repository, published, attempt) {
-  let total;
-  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-    ...repository, run_id: published.id, attempt_number: attempt, per_page: 20,
-  }, ({ data }) => {
-    if (!Number.isSafeInteger(data.total_count) || (total !== undefined && total !== data.total_count)) {
-      throw new Error(`Missing or changed split validation job count for run ${published.id} attempt ${attempt}`);
-    }
-    total = data.total_count;
-    return data;
-  });
-  if (!jobs.length || jobs.length !== total || new Set(jobs.map(job => job.id)).size !== total ||
-      jobs.some(job => !Number.isSafeInteger(job.id) || job.id < 1 || job.run_id !== published.id ||
-        job.head_sha !== published.head_sha || job.run_attempt !== attempt)) {
-    throw new Error(`Incomplete or inconsistent split validation jobs for run ${published.id} attempt ${attempt}`);
-  }
-  return jobs;
-}
-
 // A selective retry can create a new job record after the original execution has already finished.
 function copiedPublisher(original, copy) {
   return original && original.name === copy.name && original.status === copy.status && original.conclusion === copy.conclusion &&
@@ -47,75 +28,22 @@ function copiedPublisher(original, copy) {
     Array.isArray(original.steps) && original.steps.length > 0 && isDeepStrictEqual(original.steps, copy.steps);
 }
 
-async function validatedSplitJobs({ github, repository, statuses, receipt, published }) {
-  const latest = name => statuses.filter(status => status.context === name).sort((a, b) => b.id - a.id)[0];
-  const preview = latest("PR test image policy");
-  const e2e = latest("Production image E2E");
-  if (preview?.creator?.login !== "github-actions[bot]" || e2e?.creator?.login !== "github-actions[bot]" ||
-      e2e.state !== "success" || e2e.target_url !== receipt.targetUrl || !(e2e.id > preview.id)) {
-    throw new Error("Split requires a successful full production-image E2E status from the current preview publisher");
+async function evaluationSource(github, context) {
+  const { owner, repo } = context.repo;
+  const pulls = await github.paginate(github.rest.pulls.list, {
+    owner, repo, state: "open", base: "main", head: owner + ":" + context.ref.slice("refs/heads/".length), per_page: 100,
+  });
+  const [pull] = pulls;
+  if (pulls.length !== 1 || !Number.isSafeInteger(pull.number) || pull.number < 1 ||
+      pull.state !== "open" || pull.draft !== false || pull.base.ref !== "main" ||
+      pull.user.login.toLowerCase() !== context.actor.toLowerCase() ||
+      pull.head.repo?.full_name?.toLowerCase() !== (owner + "/" + repo).toLowerCase() ||
+      pull.base.repo?.full_name?.toLowerCase() !== (owner + "/" + repo).toLowerCase() ||
+      context.ref !== "refs/heads/" + pull.head.ref || context.sha !== pull.head.sha ||
+      !/^[0-9a-f]{40}$/.test(pull.base.sha)) {
+    throw new Error("Select the current branch of your own open same-repository PR");
   }
-
-  // A successful validation retry can reuse the same published digest, but not an older E2E proof.
-  const { data: validation } = await github.rest.actions.getWorkflowRun({ ...repository, run_id: published.id });
-  if (validation.id !== published.id || validation.head_sha !== published.head_sha || validation.path !== published.path ||
-      validation.event !== published.event || validation.display_title !== published.display_title ||
-      !Number.isSafeInteger(validation.run_attempt) || validation.run_attempt < published.run_attempt ||
-      validation.status !== "completed" || validation.conclusion !== "success") {
-    throw new Error("Split requires completed full production-image E2E validation for this PR head");
-  }
-  const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
-  const publisherNames = imagePolicy.previewJobNames("Publish trusted preview");
-  let publisher;
-  const jobs = await jobsAcrossAttempts(async attempt => {
-    if (attempt < published.run_attempt) return [];
-    const rows = await splitAttemptJobs(github, repository, published, attempt);
-    const publishers = rows.filter(job => publisherNames.includes(job.name));
-    if (attempt === published.run_attempt) {
-      [publisher] = publishers;
-    } else if (publishers.length === 1 && copiedPublisher(publisher, publishers[0])) {
-      return rows.filter(job => job !== publishers[0]);
-    }
-    return rows;
-  }, validation.run_attempt);
-  const aggregate = "Run production-image E2E / Aggregate production E2E results";
-  for (const name of ["Run production-image E2E / Authorize and resolve production image", aggregate, "Report production-image E2E"]) {
-    if (!imagePolicy.successfulPreviewJob(jobs, name, validation.run_attempt)) {
-      throw new Error(`Split requires full production-image E2E for the published image: ${name}`);
-    }
-  }
-  const report = jobs.find(job => job.name === aggregate || job.name === "Validate approved PR / " + aggregate);
-  if (report?.steps?.filter(step => step.name === "Require exact successful scenario and database membership" &&
-      step.conclusion === "success").length !== 1) {
-    throw new Error("Split requires full production-image E2E scenario and database membership");
-  }
-  return jobs;
-}
-
-// Retain the exact three trusted head statuses so queued cells cannot inherit a re-published image or a withdrawn gate.
-async function verifiedHopGate({ github, context, statuses, pull, published, jobs }) {
-  const names = ["PR test image policy", "Production image E2E", "Repository CI"];
-  const gates = names.map(name => statuses.filter(r => r.context === name).sort((a,b) => b.id-a.id)[0]);
-  if (gates.some(g => !Number.isSafeInteger(g?.id) || g.id < 1 || g.creator?.login !== "github-actions[bot]" || g.state !== "success"))
-    throw new Error("Hop requires current successful trusted publication, E2E and Repository CI");
-  const target = context.serverUrl + "/" + context.repo.owner + "/" + context.repo.repo + "/actions/runs/";
-  const ci = gates[2], id = ci.target_url?.startsWith(target) ? ci.target_url.slice(target.length) : "";
-  if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new Error("Hop Repository CI target is invalid");
-  const samePublisher = Number(id) === published.id;
-  let attempts = jobs;
-  if (!samePublisher) {
-    const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id:Number(id)});
-    if (run.id !== Number(id) || run.head_sha !== pull.head.sha || run.path !== ".github/workflows/ci-pr.yml" ||
-        !["pull_request", "pull_request_target"].includes(run.event) || run.status !== "completed" || run.conclusion !== "success" ||
-        !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error("Hop Repository CI run is not trusted for this head");
-    const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
-    attempts = await jobsAcrossAttempts(attempt => splitAttemptJobs(github, context.repo, run, attempt), run.run_attempt);
-  }
-  const aggregate = samePublisher ? "Validate approved PR / CI / Aggregate repository CI" : "CI / Aggregate repository CI";
-  const match = attempts.filter(job => job.name === aggregate);
-  if (match.length !== 1 || match[0].conclusion !== "success" || match[0].status !== "completed")
-    throw new Error("Hop Repository CI aggregate is missing or unsuccessful");
-  return gates.map(g=>g.id).join(":");
+  return pull;
 }
 
 async function authorizeDispatch({ github, context, triggeringActor, image, mode, prNumber, recallTrial = "" }) {
@@ -123,8 +51,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
     throw new Error("Select a branch for manual dispatch");
   }
   const standalone = prNumber === undefined;
-  if (recallTrial && (!["split", "hop"].includes(recallTrial) || !standalone || mode !== "live" || context.ref === "refs/heads/main")) {
-    throw new Error("Only a manual live evaluation on your own PR branch accepts an independent Recall trial");
+  if (recallTrial !== "" || Object.hasOwn(context.payload?.inputs || {}, "recall_trial")) {
+    throw new Error("The public recall_trial selector is retired. Submit a new request without it.");
   }
   if (mode !== "live" && mode !== "fixtures" && (standalone || mode !== "none")) {
     throw new Error("invalid evaluation mode");
@@ -141,11 +69,7 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   if (standalone) {
     image = imageReference(image, repository);
     if (context.ref === "refs/heads/main") return { image };
-    const prefix = `${imagePolicy.previewImageName(repository)}:test-`;
-    if (!image.startsWith(prefix)) {
-      throw new Error("A PR branch requires its matching test-<PR> preview");
-    }
-    prNumber = Number(image.slice(prefix.length).split("@")[0]);
+    return { image, pull: await evaluationSource(github, context) };
   }
   if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error("invalid PR number");
   const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
@@ -171,20 +95,16 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
       published.display_title !== `PR test image: PR #${prNumber}`) {
     throw new Error("the trusted preview workflow receipt is invalid");
   }
-  const jobs = recallTrial
-    ? await validatedSplitJobs({ github, repository: context.repo, statuses, receipt: receipt.status, published })
-    : await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, { ...run, per_page: 20 });
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) {
     throw new Error("the trusted preview publish job did not pass");
   }
   const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 });
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
-  if (preview.trusted_revision !== pull.base.sha || !preview.image.startsWith(`${imagePolicy.previewImageName(repository)}:test-${prNumber}@`) ||
-      (standalone && image.includes("@") && image !== preview.image)) {
+  if (preview.trusted_revision !== pull.base.sha || !preview.image.startsWith(`${imagePolicy.previewImageName(repository)}:test-${prNumber}@`)) {
     throw new Error("The preview differs from the requested digest or trusted base");
   }
-  const hopGate = recallTrial === "hop" ? await verifiedHopGate({ github, context, statuses, pull, published, jobs }) : "";
-  return { pull, image: preview.image, ...(hopGate ? { hopGate } : {}) };
+  return { pull, image: preview.image };
 }
 
-module.exports = { copiedPublisher, authorizeDispatch, imageReference, requireDispatchAdmins };
+module.exports = { copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

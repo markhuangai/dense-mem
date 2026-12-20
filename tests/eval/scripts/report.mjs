@@ -70,10 +70,25 @@ function singleReaderLines(rows) {
   return [...lines, ...replayLines(rows.map(row => [row.dataset, row.cells?.find(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)?.weight_replay]))];
 }
 
+function selectionLines(report) {
+  if (!report.scoring_method) return [];
+  return [
+    "- Scoring method: " + label(report.scoring_method),
+    "- Requested image: " + label(report.requested_image, 300),
+    "- Image revision: " + sourceRevision(report.image_revision),
+  ];
+}
+
 export function evaluationSummary(report, { heading, source, image, workers }) {
   const setting = (key) => {
     const values = new Set(report.datasets.map(row => row.identity?.[key]).filter(Boolean));
     return values.size === 1 ? label(values.values().next().value) : values.size > 1 ? "Mixed settings" : unavailable;
+  };
+  const feature = key => {
+    const values = new Set(report.datasets.map(row => row.server_settings?.[key]));
+    if (values.size !== 1) return "mixed or unavailable";
+    const value = values.values().next().value;
+    return value === true ? "on" : value === false ? "off" : unavailable;
   };
   const count = report.completed_answers == null ? `has no verified counts for ${report.expected_answers} expected` :
     `completed ${report.completed_answers}/${report.expected_answers}`;
@@ -83,10 +98,12 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Runner source: \`${label(source)}\``,
     `- Image: \`${label(image)}\``,
     `- Model: \`${setting("model")}\``,
+    `- Server settings: Decision provider ${feature("decision_configured")}, Recall reranking ${feature("recall_reranking")}, multi-hop ${feature("multi_hop")}, expansion ${feature("expansion")}`,
     `- Scoring policy: \`${setting("scoring_policy")}\``,
     `- Answer workers per dataset: ${number(workers)}`,
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
+    ...selectionLines(report), "",
     ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -159,17 +176,28 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / 2)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", split ? [1, 5, 10] : [5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
     }
   }
-  lines.push("", split
-    ? "Multi-turn EM versus single requires matching versioned, policy-neutral first-reader inputs. Independent jobs may disagree on the inputs; this does not make a complete run incomplete."
-    : "Multi-turn EM versus single on completed answers with identical initial packets.", "",
-    split ? "| Dataset | Wins | Losses | Ties | Unpaired | Input mismatches |" : "| Dataset | Wins | Losses | Ties | Unpaired |",
-    split ? "| --- | ---: | ---: | ---: | ---: | ---: |" : "| --- | ---: | ---: | ---: | ---: |");
-  for (const row of report.datasets) {
-    const pair = row.source_metrics?.paired_em;
-    const rowsMatched = Number.isSafeInteger(pair?.wins) && Number.isSafeInteger(pair?.losses) && Number.isSafeInteger(pair?.ties) &&
-      pair.wins + pair.losses + pair.ties > 0;
-    const showOutcome = !split || rowsMatched;
-    lines.push(`| ${label(row.dataset)} | ${number(showOutcome ? pair?.wins : null)} | ${number(showOutcome ? pair?.losses : null)} | ${number(showOutcome ? pair?.ties : null)} | ${number(pair?.unpaired)} |${split ? ` ${number(pair?.mismatched)} |` : ""}`);
+  if (!split) {
+    lines.push("", "### Server lookups inside the shared initial Recall", "",
+      "Recall averages distinct gold source coverage over measured lookups only. Counts exclude subsequent reader calls.", "",
+      "| Dataset | Lookup | Status | Attempted / measured | R@1 / 5 / 10 |",
+      "| --- | --- | --- | ---: | ---: |");
+    for (const row of report.datasets) {
+      for (const key of ["hop_1", "hop_2"]) {
+        const hop = row.source_metrics?.[key];
+        const rates = hop?.measured ? hop.recall.map(fraction).join(" / ") : unavailable;
+        lines.push(`| ${label(row.dataset)} | ${key} | ${hop?.status ?? unavailable} | ${number(hop?.attempted)} / ${number(hop?.measured)} | ${rates} |`);
+      }
+    }
+  } else {
+    lines.push("", "Multi-turn EM versus single requires matching versioned, policy-neutral first-reader inputs. Independent jobs may disagree on the inputs; this does not make a complete run incomplete.", "",
+      "| Dataset | Wins | Losses | Ties | Unpaired | Input mismatches |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |");
+    for (const row of report.datasets) {
+      const pair = row.source_metrics?.paired_em;
+      const rowsMatched = Number.isSafeInteger(pair?.wins) && Number.isSafeInteger(pair?.losses) && Number.isSafeInteger(pair?.ties) &&
+        pair.wins + pair.losses + pair.ties > 0;
+      lines.push(`| ${label(row.dataset)} | ${number(rowsMatched ? pair?.wins : null)} | ${number(rowsMatched ? pair?.losses : null)} | ${number(rowsMatched ? pair?.ties : null)} | ${number(pair?.unpaired)} | ${number(pair?.mismatched)} |`);
+    }
   }
   if (report.failure) failures.unshift(`- ${label(report.failure)}`);
   if (failures.length) lines.push("", "### Incomplete results", "", ...failures.map((line) => line.replaceAll("@", "&#64;")));
@@ -177,3 +205,5 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   if (Buffer.byteLength(markdown) > 48000) throw new Error("Summary exceeds the safe reporting limit");
   return markdown;
 }
+
+const sourceRevision = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : unavailable;

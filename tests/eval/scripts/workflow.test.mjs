@@ -1,3 +1,4 @@
+import { readArchivedTrial } from "./archived-trial.mjs";
 import { evaluationSummary } from "./report.mjs";
 import { renderTrialComparison } from "./trial-comparison.mjs";
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, setup, requireCurrentSplitSource, retrievalCampaign } from "./workflow.mjs";
+import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -75,11 +76,11 @@ test("image resolution freezes a production or preview digest and rejects change
   }
   const previewTagged = `ghcr.io/${repository}-preview:test-777`;
   const previewPinned = `ghcr.io/${repository}-preview@sha256:${"a".repeat(64)}`;
-  const previewInspected = { ...inspectedImage, RepoDigests: [previewPinned] };
+  const previewInspected = { ...inspectedImage, Config: { Labels: { ...inspectedImage.Config.Labels, "io.dense-mem.preview.pr": "777", "io.dense-mem.preview.head": revision } }, RepoDigests: [previewPinned] };
   for (const reference of [previewTagged, previewPinned, `${previewTagged}@${previewPinned.split("@")[1]}`]) {
     assert.deepEqual(resolveEvaluationImage(reference, repository, previewInspected), { image: previewPinned, revision });
   }
-  assert.throws(() => resolveEvaluationImage(previewTagged, repository, inspectedImage), /digest/);
+  assert.throws(() => resolveEvaluationImage(previewTagged, repository, inspectedImage), /Preview identity/);
   assert.throws(() => resolveEvaluationImage(`ghcr.io/${repository}-e2e:run-1-1`, repository, inspectedImage), /Dense-Mem GHCR repository/);
   for (const change of [
     { Os: "windows" }, { Architecture: "arm64" }, { Config: {} },
@@ -142,7 +143,7 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   assert.match(request.with.script, /authorizeDispatch/);
   assert.equal(authorize.steps[0].with.ref, "${{ github.workflow_sha }}");
   assert.equal(workflow.jobs.evaluation.with.pr_number, "${{ needs.authorize.outputs.pr_number }}");
-  assert.equal(workflow.jobs.evaluation.with.benchmark_base, "${{ needs.authorize.outputs.benchmark_base }}");
+  assert.equal(workflow.jobs.evaluation.with.benchmark_base, undefined);
   assert.match(request.with.script, /core.setOutput\("source_revision", context.sha\)/);
   for (const step of authorize.steps) {
     assert.doesNotMatch(JSON.stringify(step.env || {}), /secrets\./);
@@ -167,6 +168,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
     "eval-embedding-url": "'https://api.openai.com/v1'",
     "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
     "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
+    "eval-decision-api-key": "secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
     "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
     "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
   };
@@ -175,6 +177,14 @@ test("manual evaluation withholds all live settings and credentials from fixture
   const expected = Object.fromEntries(Object.entries(sources).map(([name, source]) =>
     [name, "${{ inputs.mode == 'live' && " + source + " || '' }}"]));
   assert.deepEqual(job.secrets, expected);
+  const workflow = await readWorkflow("evaluation.yml");
+  assert.equal(workflow.on.workflow_call.secrets["eval-decision-api-key"].required, false);
+  const datasets = workflowJob(workflow, "datasets");
+  const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
+  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}");
+  assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
+  const authorization = datasets.steps.findIndex(step => step.id === "authorization");
+  assert.ok(authorization >= 0 && authorization < datasets.steps.indexOf(score));
 });
 
 async function standaloneRequest() {
@@ -201,10 +211,10 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   for (const mode of ["live", "fixtures"]) {
     assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
   }
-  for (const change of [{ ref: "refs/heads/feature" }, { ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
-    await assert.rejects(run(github, { ...context, ...change }, env), /matching test-|Select a branch|fresh workflow|admins/);
+  for (const change of [{ ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
+    await assert.rejects(run(github, { ...context, ...change }, env), /Select a branch|fresh workflow|admins/);
   }
-  await assert.rejects(run(github, context, { ...env, INPUT_RECALL_TRIAL: "split" }), /own PR branch/);
+  await assert.rejects(run(github, { ...context, payload: { inputs: { recall_trial: "split" } } }, env), /retired/);
   for (const change of [{ TRIGGERING_ACTOR: "writer" }, { TRIGGERING_ACTOR: "" }, { INPUT_MODE: "none" }, { INPUT_MODE: "unknown" }, { INPUT_MODE: "replay" }]) {
     await assert.rejects(run(github, context, { ...env, ...change }), /admins|actor|mode/);
   }
@@ -231,7 +241,7 @@ test("production authorization rejects candidate artifacts on every non-release 
   }
 });
 
-test("own-PR evaluation executes authorization against the publishing attempt after validation retries", async () => {
+test("manual production E2E still requires the trusted preview publishing attempt", async () => {
   const workflow = await readWorkflow("production-image-e2e.yml");
   const script = workflowJob(workflow, "authorize").steps.find((step) => step.id === "resolve").with.script;
   const execute = new (Object.getPrototypeOf(async () => {}).constructor)("github", "context", "core", "require", "process", script);
@@ -254,32 +264,12 @@ test("own-PR evaluation executes authorization against the publishing attempt af
     outputs = {};
     return execute(github, context, { info() {}, error() {}, setOutput: (key, value) => { outputs[key] = value; } }, (file) => file.endsWith("workflow-events.cjs") ? workflowEvents : file.endsWith("evaluation-dispatch.cjs") ? dispatch : imagePolicy, { env });
   };
-  const standalone = await standaloneRequest();
-  const manual = { TRIGGERING_ACTOR: "owner", INPUT_IMAGE: "test-42", INPUT_MODE: "live" };
-  await assert.rejects(standalone(github, context, { ...manual, INPUT_RECALL_TRIAL: "split" }), /full production-image E2E/);
-  for (const change of [{ INPUT_MODE: "fixtures", INPUT_RECALL_TRIAL: "split" }, { INPUT_RECALL_TRIAL: "other" }]) {
-    await assert.rejects(standalone(github, context, { ...manual, ...change }), /Only a manual live evaluation/);
-  }
-  for (const inputs of [{ end_campaign: "true" }, { evaluation_phase: "previous_prompt" }, { evaluation_phase: "retrieval" }]) {
-    await assert.rejects(standalone(github, { ...context, payload: { inputs } }, manual), /retired/);
-  }
   for (const state of ["failure", "pending", "success"]) {
     statuses[1].state = state;
     await run();
     assert.equal(outputs.image, previewPinnedImage);
-    for (const mode of ["live", "fixtures"]) {
-      const result = await standalone(github, context, { ...manual, INPUT_MODE: mode });
-      assert.deepEqual(result, { image: previewPinnedImage, source_revision: revision, pr_number: "42", benchmark_base: pull.base.sha });
-    }
   }
   statuses.pop();
-  assert.equal((await standalone(github, context, { ...manual, INPUT_IMAGE: previewPinnedImage })).image, previewPinnedImage);
-  for (const image of ["test-43", "candidate", previewPinnedImage.replace(/a{64}$/, "b".repeat(64))]) {
-    await assert.rejects(standalone(github, context, { ...manual, INPUT_IMAGE: image }), /own open|matching test-|digest/);
-  }
-  for (const change of [{ sha: "d".repeat(40) }, { ref: "refs/heads/other" }, { actor: "another" }]) {
-    await assert.rejects(standalone(github, { ...context, ...change }, manual), /own open/);
-  }
   for (const change of [{ state: "closed" }, { draft: true }, { head: { ...pull.head, repo: { full_name: "other/fork" } } }]) {
     const original = { ...pull }; Object.assign(pull, change);
     await assert.rejects(run(), /own open/); Object.assign(pull, original);
@@ -324,14 +314,42 @@ test("isolated server admits configured import workers while preserving other li
   assert.equal(fixture.AI_API_EMBEDDING_DIMENSIONS, "1536");
 });
 
-// The hop branch in setup decorates serverEnvironment's output before it is
-// written and used by Docker. Inspect the actual launcher without allocating a
-// runtime, starting Docker, or letting the test contact the network.
+test("live scoring configures the same OpenAI Decisions route for every image and isolates the key", () => {
+  const env = { ...valid, EVAL_MODE: "live", EVAL_PHASE: "answers" };
+  for (const image of ["test-1100", "v3.0.0-rc.1", "v3.0.0"]) {
+    for (const key of [valid.DENSE_MEM_EVAL_EMBED_API_KEY, valid.DENSE_MEM_EVAL_API_KEY, "decision-canary"]) {
+      const scoring = { ...env, EVAL_REQUESTED_IMAGE: image, DENSE_MEM_EVAL_DECISION_API_KEY: key };
+      const server = serverEnvironment({ ...configuration(scoring), decisions: decisionEnvironment(scoring, "run") }, env);
+      assert.deepEqual(Object.fromEntries(Object.entries(server).filter(([name]) => name.startsWith("AI_DECISION_"))), {
+        AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
+        AI_DECISION_API_KEY: key, AI_DECISION_MODEL: "gpt-6-luna",
+        AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
+        AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
+      });
+      assert.equal(Object.hasOwn(privateEnvironment({ environment: {} }, scoring), "DENSE_MEM_EVAL_DECISION_API_KEY"), false);
+    }
+  }
+  assert.deepEqual(decisionEnvironment({ EVAL_MODE: "fixtures" }, "run"), {});
+  assert.deepEqual(decisionEnvironment({ ...env, EVAL_PHASE: "retrieval" }, "run"), {});
+  for (const operation of ["bootstrap", "prepare", "verify-seed", "recover", "cleanup", "validate"]) {
+    assert.deepEqual(decisionEnvironment(env, operation), {});
+  }
+});
+
+test("a missing or invalid Decision key stops live setup before Docker without disclosing the input", async () => {
+  const env = { ...valid, ...hostedTest, EVAL_MODE: "live", EVAL_DATASET: "hotpotqa", EVAL_SEED_IMAGE: seedPin, RUNNER_TEMP: os.tmpdir(),
+    DENSE_MEM_EVAL_TEAM_API_KEY: "team-canary", DENSE_MEM_EVAL_DATABASE_PASSWORD: "db-canary", GITHUB_TOKEN: "git-canary" };
+  for (const key of [undefined, "", " padded-canary", "a\nb", "a\rb", "a\0b", "team-canary", "db-canary", "git-canary"]) {
+    await assert.rejects(main("run", { ...env, DENSE_MEM_EVAL_DECISION_API_KEY: key }), {
+      reason: "decision_api_key", message: "Live scoring requires a valid Decision API key",
+    });
+  }
+});
+
 test("scoring setup launches the bound image without a startup hop override", () => {
   const source = setup.toString();
   assert.doesNotMatch(source, /RECALL_MULTI_HOP_ENABLED|\/config\/recall/);
   assert.match(source, /target=\/run\/dense-mem-recall\.json,readonly/);
-  assert.match(source, /serverEnv\.DENSE_MEM_EVAL_BINDING_SHA256\s*=\s*sha256\(JSON\.stringify\(job\)\)/);
   assert.match(source, /fs\.writeFileSync\(serverFile,\s*Object\.entries\(serverEnv\)/);
   const calls = source.match(/docker\(\[\s*"run",[^;]+\]\s*\);/g) ?? [];
   const server = calls.filter(call => call.includes('`${prefix}-server`'));
@@ -442,15 +460,12 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(Object.hasOwn(workflow.on.workflow_call.inputs, "ontology_seed_version"), false);
   assert.equal(Object.hasOwn(datasets.env, "EVAL_CONDITION"), false);
   const workerInput = workflow.on.workflow_call.inputs.answer_workers;
-  assert.deepEqual(workerInput, { type: "string", default: "4" });
+  assert.deepEqual(workerInput, { type: "string", default: "" });
   assert.equal(workflow.env.EVAL_PHASE, "answers");
-  assert.equal(runStep(datasets, "workflow.mjs run").if, undefined);
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "${{ (inputs.recall_trial == 'split' || inputs.recall_trial == 'hop') && 'evaluation-*-off*' || 'evaluation-*-off' }}");
-  assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.reader_policy/);
-  assert.equal(datasets.env.EVAL_TRIAL_MANIFEST, "${{ needs.registry.outputs.trial_manifest }}");
-  assert.equal(runStep(results, "workflow.mjs aggregate").env.EVAL_TRIAL_MANIFEST, datasets.env.EVAL_TRIAL_MANIFEST);
+  assert.equal(download.with.pattern, "evaluation-*-off");
+  assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.dataset/);
   assert.equal(download.with["run-id"], undefined);
   const aggregateStep = runStep(results, "workflow.mjs aggregate");
   assert.equal(aggregateStep.env.EVAL_DOWNLOAD_OUTCOME, "${{ steps.download.outcome }}");
@@ -461,8 +476,8 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   const call = evaluation.with;
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
-  assert.equal(inputs.recall_trial.default, "");
-  assert.equal(call.recall_trial, "${{ inputs.recall_trial }}");
+  assert.equal(Object.hasOwn(inputs, "recall_trial"), false);
+  assert.equal(call.evaluation_policy, undefined);
   assert.equal(evaluation.permissions["pull-requests"], "read");
   assert.equal(workflow.permissions["pull-requests"], "read");
   assert.equal(call.image, "${{ needs.authorize.outputs.image }}");
@@ -476,7 +491,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(Object.hasOwn(call, "ontology_seed_version"), false);
   assert.equal(inputs.answer_workers.type, workerInput.type);
   assert.equal(inputs.answer_workers.default, workerInput.default);
-  assert.equal(call.answer_workers, "${{ inputs.answer_workers }}");
+  assert.equal(call.answer_workers, "${{ needs.authorize.outputs.answer_workers }}");
   const chosen = {};
   for (const { id } of registry.datasets) {
     assert.equal(inputs[`run_${id}`]?.type, "boolean");
@@ -493,7 +508,9 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.match(deadline, /minutes=330/);
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
   const recovery = runStep(datasets, "node tests/eval/scripts/workflow.mjs recover");
-  assert.equal(recovery.if, "always() && steps.authorization.outcome == 'success'");
+  assert.equal(recovery.id, "recover_scores");
+  const sharedUpload = datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.match(sharedUpload.with.path, /\/public\//);
   for (const job of [datasets, results]) {
     for (const step of job.steps.filter(step => /always\(\)|failure\(\)/.test(step.if))) {
       assert.match(step.if, /steps.authorization.outcome == 'success'/);
@@ -734,7 +751,12 @@ test("aggregate renders and publishes output only for a verified complete public
   }
   process.exitCode = 0;
   fs.writeFileSync(inputs.GITHUB_STEP_SUMMARY, "");
+  inputs.EVAL_IMAGE_REVISION = "e".repeat(40);
+  inputs.EVAL_REQUESTED_IMAGE = "v2.9.7";
   await main("aggregate", inputs);
+  assert.equal(numeric().image_revision, inputs.EVAL_IMAGE_REVISION);
+  assert.equal(numeric().requested_image, "v2.9.7");
+  assert.equal(numeric().scoring_method, "shared");
   assert.equal(process.exitCode, 0);
   const receipt = JSON.parse(fs.readFileSync(inputs.GITHUB_OUTPUT, "utf8").trim().slice("complete_report=".length));
   assert.equal(receipt.source, campaign.source);
@@ -982,7 +1004,7 @@ test("refresh admission recovers original predecessors and rejects stale or spli
   assert.deepEqual(events.at(-1), { event: "seed_alias_progress", held: datasets, changed: [], pending: [] });
 });
 
-test("source metrics keep canonical fractions, pairing and full public denominators", t => {
+test("source metrics keep canonical fractions, shared input integrity and full public denominators", t => {
   const output = [];
   for (const method of ["info", "warn"]) t.mock.method(console, method, (...args) => output.push(args.join(" ")));
   const reports = registry.datasets.map(dataset => {
@@ -1002,13 +1024,46 @@ test("source metrics keep canonical fractions, pairing and full public denominat
   const metrics = () => run().datasets.find(d => d.dataset === "popqa").source_metrics;
   const full = run();
   assert.equal(full.complete, true);
-  const { single, paired_em } = metrics();
+  const { single, incomplete_questions } = metrics();
   assert.deepEqual([single.hit_at_10, single.recall_at_10, single.all_at_10], [0.987, 0.499, 0.011]);
   assert.deepEqual([single.hit_at_1, single.recall_at_5, single.all_at_5], [0.987, 0.4935, 0]);
-  assert.deepEqual(paired_em, { wins: 1, losses: 1, ties: 998, unpaired: 0 });
+  assert.equal(incomplete_questions, 0);
   const markdown = evaluationSummary(full, { heading: "QA", source: revision, image: pinnedImage, workers: 10 });
-  for (const term of ["Hit@1", "Recall@1", "All@5", "98.70%", "49.90%", "1.10%", "Unpaired"]) assert.ok(markdown.includes(term));
+  for (const term of ["Hit@1", "Recall@1", "All@5", "98.70%", "49.90%", "1.10%", "hop_1", "hop_2"]) assert.ok(markdown.includes(term));
   assert.ok(Buffer.byteLength(JSON.stringify({ run_id: "42", source: revision, image: pinnedImage, datasets: 5, answers: 10000, markdown })) <= 48_000);
+  assert.doesNotMatch(markdown, /later_recall|Wins|Losses|Before R@|After R@/);
+  assert.equal(markdown.match(/\| hop_1 \|/g).length, 5);
+  assert.match(markdown, /popqa \| hop_2 \| Unavailable/);
+  const render = () => evaluationSummary(run(), { heading: "QA", source: revision, image: pinnedImage, workers: 10 });
+  for (const report of reports) report.server_settings = { decision_configured: false, recall_reranking: false, multi_hop: true, expansion: false, private_field: "unsafe-canary" };
+  assert.match(render(), /Decision provider off, Recall reranking off, multi-hop on, expansion off/);
+  assert.ok(!JSON.stringify(run()).includes("unsafe-canary"));
+  const other = pop.scores.find(row => row.policy === pop.scores[0].policy && row.question_id !== pop.scores[0].question_id);
+  const originalID = other.question_id;
+  other.question_id = pop.scores[0].question_id;
+  assert.equal(pop.scores.length, 2000);
+  assert.equal(run().complete, false);
+  assert.equal(metrics().unavailable, "duplicate_observation");
+  other.question_id = originalID;
+  pop.initial_hops = Array.from({ length: 1000 }, (_, i) => ({
+    question_id: `popqa:${i}`, disabled: true, attempted: 0, recall: [null, null],
+  }));
+  assert.equal(metrics().hop_1.status, "Disabled");
+  assert.ok(render().includes("| popqa | hop_1 | Disabled | 0 / 0 | Unavailable |"));
+  for (const row of pop.initial_hops) row.disabled = false;
+  assert.equal(metrics().hop_2.status, "No attempts");
+  assert.ok(render().includes("| popqa | hop_2 | No attempts | 0 / 0 | Unavailable |"));
+  Object.assign(pop.initial_hops[0], { attempted: 1, recall: [[0, 0.5, 1], null] });
+  assert.ok(render().includes("| popqa | hop_1 | Measured | 1 / 1 | 0.00% / 50.00% / 100.00% |"));
+  Object.assign(pop.initial_hops[1], { attempted: 2, recall: [[1, 1, 1], [0, 0, 0.5]] });
+  assert.deepEqual(metrics().hop_1, { attempted: 2, measured: 2, recall: [0.5, 0.75, 1], status: "Measured" });
+  assert.deepEqual(metrics().hop_2, { attempted: 1, measured: 1, recall: [0, 0, 0.5], status: "Measured" });
+  assert.ok(render().includes("| popqa | hop_2 | Measured | 1 / 1 | 0.00% / 0.00% / 50.00% |"));
+  assert.ok(render().includes("49.90%"));
+  pop.initial_hops[1].recall[1] = null;
+  assert.ok(render().includes("| popqa | hop_2 | Partial | 1 / 0 | Unavailable |"));
+  assert.equal(metrics().hop_2.status, "Partial");
+  assert.equal(metrics().hop_2.recall, null);
   const wiki = reports.find(r => r.identity.dataset === "2wikimultihopqa");
   wiki.scores = wiki.scores.filter(row => {
     const i = Number(row.question_id.split(":")[1]);
@@ -1024,9 +1079,10 @@ test("source metrics keep canonical fractions, pairing and full public denominat
     const m = partial.source_metrics[policy];
     assert.deepEqual([m.available, m.failed, m.missing, m.expected, m.hit_at_10], [n, failed, 1000 - n, 1000, n / 1000]);
   }
-  assert.equal(partial.source_metrics.paired_em.unpaired, 656);
+  assert.equal(partial.source_metrics.incomplete_questions, 656);
+  assert.match(render(), /2wikimultihopqa \| single \| Incomplete/);
   pop.scores[0].initial_sha256 = "b".repeat(64);
-  assert.equal(metrics().paired_em.unpaired, 1);
+  assert.equal(metrics().incomplete_questions, 1);
   pop.identity.scoring_policy = "public-rag-em-f1-canonical-sources-v1";
   assert.equal(run().complete, false);
   assert.deepEqual(metrics().single, single);
@@ -1047,7 +1103,7 @@ test("source metrics keep canonical fractions, pairing and full public denominat
 
 const splitEnv = {
   ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split",
-  EVAL_PR_NUMBER: "42", EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
+  EVAL_PR_NUMBER: "42", EVAL_IMAGE_REVISION: revision, EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
   EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6", EVAL_ANSWER_WORKERS: "6",
   EVAL_SOURCE_REPOSITORY: repository, EVAL_SOURCE_REVISION: revision, EVAL_BASE_REVISION: "d".repeat(40),
   GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feature",
@@ -1059,56 +1115,6 @@ const splitPins = Object.fromEntries(registry.datasets.map(({ id }, i) =>
 const trialWire = JSON.stringify(splitManifest(registry.datasets));
 const splitPlan = { ...campaign, pr: "42", image: splitEnv.EVAL_IMAGE, base: splitEnv.EVAL_BASE_REVISION,
   repository, seedVersion: splitEnv.EVAL_SEED_VERSION, answerWorkers: 6, manifestHash: sha256(trialWire), pins: splitPins };
-
-test("split dispatch is closed, isolated, fresh-only and pinned to the verified own PR", async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-matrix-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { ...splitEnv, RUNNER_TEMP: dir, GITHUB_OUTPUT: path.join(dir, "out") };
-  await main("matrix", env);
-  const output = Object.fromEntries(fs.readFileSync(env.GITHUB_OUTPUT, "utf8").trim().split("\n").map(line => line.split("=")));
-  assert.equal(output.max_parallel, "3");
-  assert.equal(output.trial_manifest, trialWire);
-  assert.equal(output.manifest_sha256, sha256(trialWire));
-  const cells = JSON.parse(output.matrix).include;
-  assert.deepEqual(cells, registry.datasets.flatMap(({ id }) => ["single", "multi_turn"].map(reader_policy =>
-    ({ dataset: id, strategy: "ordinary", reader_policy }))));
-  const paths = cells.map(({ dataset, reader_policy }) => location({ ...env, EVAL_DATASET: dataset, EVAL_READER_POLICY: reader_policy }, true));
-  assert.equal(new Set(paths.map(p => p.directory)).size, 10);
-  assert.equal(paths[1].runID, "42-hotpotqa-off-multi_turn");
-  for (const overrides of [{ EVAL_RECALL_TRIAL: "all" }, { EVAL_MODE: "fixtures" }, { EVAL_PR_NUMBER: "" },
-    { EVAL_ANSWER_WORKERS: "4" }, { EVAL_DATASET_SELECTION: '{"hotpotqa":true}' }, { EVAL_SEED_VERSION: "latest" },
-    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/production-image-e2e.yml@${env.GITHUB_REF}` },
-    { GITHUB_REF: "refs/heads/main", GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/run-evaluation.yml@refs/heads/main` },
-    { GITHUB_SHA: "e".repeat(40) }, { EVAL_IMAGE: pinnedImage }]) {
-    await assert.rejects(main("matrix", { ...env, ...overrides }));
-  }
-  const job = { ...env, EVAL_DATASET: "hotpotqa", EVAL_READER_POLICY: "single",
-    EVAL_TRIAL_MANIFEST: trialWire, EVAL_MANIFEST_SHA256: sha256(trialWire),
-    EVAL_PINNED_SEEDS: JSON.stringify(splitPins), EVAL_SEED_IMAGE: splitPins.hotpotqa.image };
-  for (const change of [{ EVAL_READER_POLICY: "other" }, { EVAL_TRIAL_MANIFEST: "{}" }, { EVAL_MANIFEST_SHA256: "0".repeat(64) },
-    { GITHUB_RUN_ATTEMPT: "2" }, { EVAL_SEED_IMAGE: seedPin }, { EVAL_RECALL_TRIAL: "" }, { EVAL_PINNED_SEEDS: "{}" }]) {
-    for (const operation of ["run", "recover"]) await assert.rejects(main(operation, { ...job, ...change }), /split|fresh/i);
-  }
-  const current = { ...env, GITHUB_TOKEN: "synthetic", GITHUB_ACTOR: "owner" };
-  const ownPull = { number: 42, state: "open", draft: false, user: { login: "owner" },
-    head: { ref: "feature", sha: revision, repo: { full_name: repository } },
-    base: { ref: "main", sha: env.EVAL_BASE_REVISION, repo: { full_name: repository } } };
-  let pull = ownPull;
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(options.headers.authorization, "Bearer synthetic");
-    if (url.endsWith("/pulls/42")) return Response.json(pull);
-    const ref = url.endsWith("/main") ? "refs/heads/main" : env.GITHUB_REF;
-    return Response.json({ ref, object: { sha: ref === env.GITHUB_REF ? revision : env.EVAL_BASE_REVISION } });
-  });
-  await requireCurrentSplitSource(current);
-  await assert.rejects(requireCurrentSplitSource({ ...current, EVAL_BASE_REVISION: "e".repeat(40) }), /stale/);
-  await assert.rejects(requireCurrentSplitSource({ ...current, EVAL_SOURCE_REVISION: "e".repeat(40) }), /stale/);
-  for (const overrides of [{ state: "closed" }, { draft: true }, { user: { login: "different-owner" } },
-    { base: { ...ownPull.base, ref: "dev" } }, { head: { ...ownPull.head, ref: "different-branch" } }]) {
-    pull = { ...ownPull, ...overrides };
-    await assert.rejects(requireCurrentSplitSource(current), /pull request is no longer authorized/);
-  }
-});
 
 test("split summary retains known missing seed pins without labeling a valid pin as failed", t => {
   const errors = t.mock.method(console, "error", () => {});
@@ -1197,7 +1203,7 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
     fs.writeFileSync(path.join(folder, "cleanup.json"), cleanup);
     reports.push({ ...report, cleanup_sha256: sha256(cleanup), scores_sha256: sha256(bytes) });
   }
-  await main("aggregate", env);
+  await readArchivedTrial(env);
   const result = () => JSON.parse(fs.readFileSync(path.join(root, "aggregate/comparison.json")));
   const complete = result();
   assert.ok(complete.complete && complete.split_complete && !complete.full_public_campaign);
@@ -1258,7 +1264,12 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   fs.rmSync(path.join(root, "aggregate"), { recursive: true });
   fs.writeFileSync(env.GITHUB_OUTPUT, "");
   for (const name of original.keys()) fs.copyFileSync(path.join(secondArtifact, name), path.join(firstArtifact, name));
-  const child = spawnSync(process.execPath, ["tests/eval/scripts/workflow.mjs", "aggregate"], { env, encoding: "utf8" });
+  // Historical split receipts cannot enter the hosted aggregation path.
+  await assert.rejects(main("aggregate", env), /historical protocols are read-only/);
+  assert.equal(fs.existsSync(path.join(root, "aggregate")), false);
+  const archiveModule = JSON.stringify(new URL("./archived-trial.mjs", import.meta.url).href);
+  const archiveCommand = `import { readArchivedTrial } from ${archiveModule}; await readArchivedTrial(process.env);`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "--eval", archiveCommand], { env, encoding: "utf8" });
   assert.ifError(child.error);
   assert.equal(child.status, 1);
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");
@@ -1369,49 +1380,10 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   fs.writeFileSync(env.GITHUB_OUTPUT, "");
   fs.rmSync(path.join(root, "aggregate"), { recursive: true });
   fs.appendFileSync(path.join(root, "evaluation-hotpotqa-off-single/scores.json"), "\n");
-  await main("aggregate", env);
+  await readArchivedTrial(env);
   assert.equal(process.exitCode, 1);
   assert.equal(result().split_complete, false);
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), "");
-});
-
-test("hop binds a fresh ten-cell matrix and never admits a swapped strategy or reused fixture", async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hop-matrix-"));
-  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
-  const env = {...splitEnv, EVAL_RECALL_TRIAL:"hop", RUNNER_TEMP:dir, GITHUB_OUTPUT:path.join(dir,"out")};
-  await main("matrix", env);
-  const wire = JSON.stringify(splitManifest(registry.datasets, "hop"));
-  assert.match(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), /"strategy":"generation_hop"/);
-  const manifest = JSON.parse(wire);
-  assert.equal(manifest.version, 2);
-  assert.equal(manifest.cells.length, 10);
-  for (const row of manifest.cells) assert.equal(row.strategy, row.reader_policy === "single" ? "generation_hop" : "ordinary");
-  const job = {...env, EVAL_HOP_GATE:"1:2:3", EVAL_READER_POLICY:"single", EVAL_TRIAL_STRATEGY:"generation_hop", EVAL_DATASET:"hotpotqa",
-    EVAL_TRIAL_MANIFEST:wire, EVAL_MANIFEST_SHA256:sha256(wire), EVAL_PINNED_SEEDS:JSON.stringify(splitPins), EVAL_SEED_IMAGE:splitPins.hotpotqa.image};
-  for(const overrides of [{EVAL_TRIAL_STRATEGY:"ordinary"}, {EVAL_READER_POLICY:"multi_turn"}, {EVAL_MODE:"fixtures"},
-    {EVAL_RECALL_TRIAL:"split"}, {EVAL_PINNED_SEEDS:"{}"}, {EVAL_MANIFEST_SHA256:sha256(trialWire)}, {EVAL_SEED_VERSION:"latest"}])
-    await assert.rejects(main("authorize-split", {...job,...overrides}));
-  assert.throws(() => splitManifest([registry.datasets[0], registry.datasets[0]], "hop"), /Duplicate/);
-  let permissions = [];
-  t.mock.method(globalThis,"fetch",async url => {
-    assert.ok(url.includes("/collaborators/"));
-    permissions.push(url);
-    return Response.json({permission:url.includes("/owner/")?"admin":"read"});
-  });
-  await assert.rejects(main("authorize-split",{...job, GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"}),/administrator permission/);
-  assert.equal(permissions.length, 2);
-  let ids=[1,2,3];
-  t.mock.method(globalThis,"fetch",async url => {
-    if (url.includes("/collaborators/")) return Response.json({permission:"admin"});
-    if (url.includes("/status?")) return Response.json({sha:revision,statuses:["PR test image policy","Production image E2E","Repository CI"]
-      .map((context,i)=>({context,id:ids[i],state:"success"}))});
-    if (url.endsWith("/pulls/42")) return Response.json({number:42,state:"open",draft:false,user:{login:"owner"},
-      head:{ref:"feature",sha:revision,repo:{full_name:repository}}, base:{ref:"main",sha:splitEnv.EVAL_BASE_REVISION,repo:{full_name:repository}}});
-    const main = url.endsWith("/heads/main"); return Response.json({ref:main?"refs/heads/main":env.GITHUB_REF,object:{sha:main?env.EVAL_BASE_REVISION:revision}});
-  });
-  const allowed={...job,GITHUB_TOKEN:"synthetic",GITHUB_ACTOR:"owner",GITHUB_TRIGGERING_ACTOR:"second"};
-  await main("authorize-split",allowed);
-  ids=[4,2,3]; await assert.rejects(main("authorize-split",allowed),/validation receipts changed/);
 });
 
 const hopPlan = { ...splitPlan, trial: "hop", manifestHash: sha256(JSON.stringify(splitManifest(registry.datasets, "hop"))) };
@@ -1569,20 +1541,32 @@ test("a protected timing-only hop receipt keeps measured failures but cannot com
   assert.equal(project().cells[0].successful_timings, undefined);
 });
 
-test("hop child streams from the real launcher cannot reach the public console; failure yields only a bounded reason", t => {
+test("runner streams protected scoring diagnostics to Actions", t => {
   if (process.platform === "win32") {t.skip("hosted evaluation uses Linux file descriptors");return;}
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"hop-console-"));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
-  const runID="42-hotpotqa-off-single", directory=path.join(root,"dense-mem-eval-"+runID);
+  const runID="42-hotpotqa-off", directory=path.join(root,"dense-mem-eval-"+runID);
   fs.mkdirSync(directory,{mode:0o700});
-  const probe=path.join(root,"probe"), sentinel="private-packet-"+process.pid, encoded=Buffer.from(sentinel).toString("base64");
-  fs.writeFileSync(probe,'#!/bin/sh\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED"\nprintf "%s\\n" "$TEST_PACKET" "$TEST_ENCODED" >&2\nexit 17\n',{mode:0o700});
+  const probe=path.join(root,"probe");
+  fs.writeFileSync(probe,'#!/bin/sh\necho eval_progress\necho eval_failed >&2\nexit 17\n',{mode:0o700});
   const moduleURL=new URL("./workflow.mjs",import.meta.url).href;
   const script=`import {runBinary} from ${JSON.stringify(moduleURL)}; const directory=process.env.TEST_DIR; try { await runBinary("run", {paths:{runID:${JSON.stringify(runID)},dataset:"hotpotqa",directory,manifestFile:directory+"/manifest.json"},state:{environment:{}}}); } catch (e) { console.error(e.message);process.exitCode=17; }`;
   const proc=spawnSync(process.execPath,["--input-type=module","--eval",script],{encoding:"utf8",env:{...process.env,RUNNER_TEMP:root,
-    EVAL_RECALL_TRIAL:"hop",EVAL_RUNNER_BINARY:probe,EVAL_MODEL_DEADLINE_EPOCH:String(Math.floor(Date.now()/1000)+120),TEST_PACKET:sentinel,TEST_ENCODED:encoded,TEST_DIR:directory}});
-  assert.equal(proc.status,17); assert.match(proc.stderr,/inspect protected logs/);
-  for(const v of [sentinel,encoded]) {assert.ok(![proc.stdout,proc.stderr].some(x=>x.includes(v)));assert.ok(fs.readFileSync(path.join(directory,"protected-console.log"),"utf8").includes(v));}
-  assert.equal(fs.statSync(path.join(directory,"protected-console.log")).mode & 0o777,0o600);
+    EVAL_RUNNER_BINARY:probe,EVAL_MODEL_DEADLINE_EPOCH:String(Math.floor(Date.now()/1000)+120),TEST_DIR:directory}});
+  assert.equal(proc.status,17); assert.match(proc.stderr,/inspect scoring diagnostics/);
+  assert.equal(proc.stdout, "eval_progress\n");
+  assert.match(proc.stderr, /eval_failed/);
+  assert.ok(!fs.existsSync(path.join(directory, "protected-console.log")));
   assert.ok(!fs.existsSync(path.join(directory,"public")));
+});
+
+test("workflow exposes a bounded setup failure in the scoring step", () => {
+  const result = spawnSync(process.execPath, ["tests/eval/scripts/workflow.mjs", "run"], {
+    encoding: "utf8", env: { ...hostedTest, EVAL_DATASET: "popqa", EVAL_MODE: "live", RUNNER_TEMP: os.tmpdir(),
+      EVAL_SEED_IMAGE: seedPin, DENSE_MEM_EVAL_MODEL: "invalid://private-canary", DENSE_MEM_EVAL_API_KEY: "private-canary" },
+  });
+  assert.equal(result.status, 1);
+  const failure = JSON.parse(result.stderr);
+  assert.deepEqual([failure.event, failure.stage, failure.reason], ["evaluation_failed", "run", "configuration"]);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-canary/);
 });

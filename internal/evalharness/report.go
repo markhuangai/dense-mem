@@ -111,6 +111,8 @@ type Reproducibility struct {
 }
 
 type Report struct {
+	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
+	InitialHops        []InitialHops          `json:"initial_hops,omitempty"`
 	SuccessfulTimings  *SuccessfulTimings     `json:"successful_timings,omitempty"`
 	RetrievalCounters  map[string]int64       `json:"retrieval_counters,omitempty"`
 	ExpectedSearches   int                    `json:"expected_searches,omitempty"`

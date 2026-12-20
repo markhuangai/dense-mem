@@ -16,8 +16,20 @@ vector after known-ID exclusion, otherwise one. Expansion retains its half
 vote and uses the same text rule when recomputing ranks. Check `relaxed_weight`
 and `weight_reason` in the protected `recall_ranking` event. On ambiguous queries, local refinement can promote two stronger matches among
 the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
-When enabled, Decisions scores the authorized shortlist before truncation. An optional failure preserves
-the local order and reports degradation. Expansion remains opt-in and favors rare eligible peers.
+When enabled, Decision reranking changes ordering, not candidate read depth.
+For normalized return limits of 1, 10 and 50, the per-space lexical and vector
+bounds are 60, 60 and 200 with or without scoring. Use the same limit for
+direct, prepared, invalidated-prepared and targeted reads. These are fetch
+bounds, not counts of authorized results. Expansion remains opt-in and favors
+rare eligible peers.
+
+Score up to 50 eligible hydrated groups per allowed space, outside the read
+transaction. A valid response covers the whole submitted shortlist and stable
+ties keep the previous order. On exhausted optional failure, keep the full
+prior authorized order and report a degradation; do not merge partial scores.
+Cancellation or a lost required grant is not an optional failure. Recheck
+eligibility before returning, and derive conflicts, related Topics and the
+one feedback snapshot from the actual final selection.
 
 Current, unfiltered reads can run one embedding alongside sequential scoped text reads.
 Recall checks the search contract and document versions again before using those candidates.
@@ -59,6 +71,10 @@ capacity waits and actual retry delays are measured on the runner.
 The private Control Portal’s **Service settings → Recall → Multi-hop Recall** switch applies to every team and defaults to off. Each authorized Recall reads the saved setting once: a committed change takes effect on the next request without restarting any replica. A missing setting means off; an unreadable or invalid setting skips optional work and reports degradation on ordinary Recall. The portal lets an operator repair an invalid value. When enabled, one Recall can assess its first ten complete items and make at most two extra searches, each grounded in an exact span from an authorized result. The host still gets one ranked list and owns the answer and any further requests. This is independent of peer expansion and optional Decision reranking. A configured Decision provider assesses sufficiency; only a disabled or absent Decision route uses the configured Remember generator. An invalid enabled route degrades without switching providers.
 
 Each targeted query preserves the original question and filters, uses a fresh lexical plan and embedding, stays in the original space, and excludes prior seen items. Lookups vote within each space before the ordinary cross-space merge. An admission and final read check drops evidence that changed while a provider was working. A lost read grant fails the request rather than returning earlier results. No new client field or stored clue is introduced. The shared optional deadline can only shorten the configured verifier timeout and is capped at 60 seconds. Protected DEBUG records distinguish initial, intermediate and final rankings; no raw passage or provider exchange belongs in a public report.
+
+The [evaluation report](../../tests/eval/README.md#interpret-the-report)
+counts targeted lookups inside the shared initial Recall once per question.
+A later client request starts another Recall and does not add to these counts.
 
 ## MCP inventory contract
 

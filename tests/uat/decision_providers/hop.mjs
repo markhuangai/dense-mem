@@ -118,7 +118,7 @@ async function setAndVerifyRecall(writer, reader, token, value) {
   const readback=await recallSetting(reader,token);
   assert(readback.effective===value && readback.stored===String(value),"separate listener did not observe committed Recall setting");
 }
-export async function verifyHopProductionRoute({base,control,ordinaryControl,ordinaryBase,controlToken,fixtureURL,childID,route,imageVersion}) {
+export async function verifyHopProductionRoute({base,control,ordinaryControl,ordinaryBase,controlToken,fixtureURL,childID,route,imageVersion,verifyRerankedPolicyPair}) {
   const admin=async(path,value)=>(await get(control+"/control/api"+path,post(value,controlToken))).data;
   const teamName="hop-"+randomUUID();
   const createTeam=async(name)=>(await admin("/teams",{name})).id;
@@ -216,6 +216,34 @@ export async function verifyHopProductionRoute({base,control,ordinaryControl,ord
       proveAttempts(adverse,Array.from({length:count},(_,i)=>[1,i+1,mode==="invalid"?"invalid":"failed"]),route,excluded,mode);
     }
     await config("normal");
+    // Use this exact owner, filters and still-current parent before the delayed
+    // access suite retracts it. The generation-only route is not a scoring route.
+    if (verifyRerankedPolicyPair) {
+      const phaseStart = new Date().toISOString();
+      const inspect = correlation => privateRows(childID,phaseStart,secrets).filter(r=>r.correlation_id===correlation);
+      await verifyRerankedPolicyPair({
+        control, controlToken, fixtureURL, teamID, args, initial, parent, descendant, excluded, clue,
+        read: extra => read(base,{...args,...extra}), assessments: state,
+        toggleHop: value => setAndVerifyRecall(control,ordinaryControl,controlToken,value),
+        proveFailure: correlation => assert(inspect(correlation).some(r=>r.level==="WARN" && r.msg==="decision.validation.regenerate"),
+          "incomplete published scores did not produce a bounded validation warning"),
+        proveHop: correlation => {
+          const records = inspect(correlation);
+          proveAttempts(records, [[1,1,"validated"],[2,1,"validated"]], "decision", excluded);
+          const searches = groups(records, "recall_hop_search");
+          assert(searches.length === 1 && searches[0].clue.evidence_id === parent &&
+            searches[0].clue.text.includes(clue) && searches[0].recovered.includes(descendant),
+            "reranked lookup did not recover the grounded supporting passage");
+          return args.query + " " + searches[0].clue.text;
+        },
+        seedTie: async () => {
+          const metadata_filter = { hop_fixture:randomUUID() };
+          const privateID = await seed("The Orchardhop annex has a guest book.",{metadata:metadata_filter,space:"private"});
+          const sharedID = await seed("The Orchardhop annex opens in April.",{metadata:metadata_filter});
+          return {metadata_filter, privateID, sharedID};
+        },
+      });
+    }
     const after=await verifyDelayedHopAccess({base,control,controlToken,apiKey:owner,teamID,teamName,imageVersion,args,parentEvidenceID:parent,descendantEvidenceID:descendant,clue,
       arm:round=>config("delay",round),release,wait:async round=>{
         const until=Date.now()+30000;

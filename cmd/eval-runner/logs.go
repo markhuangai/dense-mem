@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -158,6 +159,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	exchanges := map[string]*exchange{}
+	decisions := map[string]evalharness.UsageTotals{}
 	discardRepair := func(e *exchange) {
 		repairBytes -= len(e.Choice.repairText)
 		e.Choice.repairText = ""
@@ -224,6 +226,19 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			continue
 		}
 		failure := evalharness.CaptureFailure{Kind: "runtime_log", Sequence: lineNumber}
+		if capture != nil && capture.InitialRecalls != nil && record.Message == "recall_hop_finished" {
+			var f struct {
+				Recall    string `json:"recall_id"`
+				Reason    string `json:"reason"`
+				Operation string `json:"hop_operation"`
+				Attempts  *int   `json:"attempted_lookups"`
+			}
+			if json.Unmarshal([]byte(line), &f) == nil && f.Attempts != nil && (f.Reason == "off" || f.Operation != "") {
+				if h := capture.InitialRecalls[f.Recall]; h != nil {
+					h.Finish(f.Reason == "off", *f.Attempts)
+				}
+			}
+		}
 		wire := record.Message == "ai_exchange_payload"
 		reject := func(f evalharness.CaptureFailure, reason, message string) {
 			if timings.hop && wire && timingCorrelation(record.Correlation) != "" && len(badWireCalls) < maxTimingCalls {
@@ -241,6 +256,21 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if exchange, err := uuid.Parse(record.Exchange); err == nil && !timings.hop {
 				failure.ExchangeID = exchange.String()
 			}
+		}
+		decision := record.Message == "decision.exchange.completed" && timings.answers && !timings.split
+		if decision {
+			var attempt decisionAttempt
+			if json.Unmarshal([]byte(line), &attempt) != nil || attempt.Diagnostics == nil || attempt.Workload == "" {
+				reject(failure, "invalid_decision_completion", "runtime Decision completion is malformed")
+				continue
+			}
+			if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
+				return errors.Join(payloadErr, err)
+			}
+			if attempt.Diagnostics.HTTPMS == nil && attempt.CaptureReason == "not_admitted" && record.CaptureState == "unavailable" {
+				continue
+			}
+			attempt.record(decisions)
 		}
 		if record.CaptureState == "unavailable" || record.CaptureState == "formatting_failed" || record.CaptureState == "interrupted" {
 			reject(failure, "runtime_"+record.CaptureState, "required runtime payload capture is incomplete")
@@ -292,7 +322,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					return err
 				}
 			}
-		} else {
+		} else if !decision {
 			switch strings.ToUpper(record.Level) {
 			case "WARN", "ERROR", "FATAL":
 				if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
@@ -366,6 +396,18 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			delete(groups, key)
 			if !wire {
+				if capture != nil && capture.InitialRecalls != nil && capture.ExpansionEnabled == nil && record.Message == "recall_ranked_candidates" {
+					var packet struct {
+						TextRun          bool
+						ExpansionEnabled *bool
+					}
+					if json.Unmarshal(body, &packet) == nil && packet.TextRun {
+						capture.ExpansionEnabled = packet.ExpansionEnabled
+					}
+				}
+				if capture != nil && capture.InitialRecalls != nil && record.Message == "recall_hop_ranking" {
+					measureInitialLookup(capture, body)
+				}
 				if timings.replay != nil && (record.Message == "recall_ranked_candidates" || hopRecord &&
 					(record.Message == "recall_hop_ranking" || record.Message == "recall_hop_search" || record.Message == "recall_hop_assessment")) {
 					if err := timings.replay.observe(record.Message, []byte(line), body); err != nil {
@@ -525,6 +567,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		rejectPayload(incomplete, "incomplete_exchange", "runtime provider exchange is incomplete")
 		return payloadErr
 	}
+	maps.Copy(usage, decisions)
 	for id, item := range exchanges {
 		if timings.hop && item.Phase == "recall_assessment" {
 			if timings.hopChoices == nil {
@@ -573,4 +616,61 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	return timings.joinTimings(ctx, capture)
 }
 
+type decisionAttempt struct {
+	Workload      string                         `json:"workload"`
+	CaptureReason string                         `json:"capture_reason"`
+	Diagnostics   *modelprovider.CallDiagnostics `json:"diagnostics"`
+	Usage         *modelprovider.DecisionUsage   `json:"usage"`
+}
+
+// Decisions bypass the generic diagnostic transport. Only a dispatched batch has HTTP timing, including on transport failure.
+func (a decisionAttempt) record(totals map[string]evalharness.UsageTotals) {
+	if a.Diagnostics.HTTPMS == nil {
+		return
+	}
+	total := totals[a.Workload]
+	total.Attempts++
+	if a.Usage == nil {
+		total.Unavailable++
+	} else {
+		total.Available++
+		total.Input += int64(a.Usage.InputTokens)
+		total.Output += int64(a.Usage.OutputTokens)
+		total.Total = total.Input + total.Output
+	}
+	totals[a.Workload] = total
+}
+
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
+
+// Only the new lookup's eligible ranks belong to this measurement. Items
+// contains the fused result, which can include hits from earlier lookups.
+func measureInitialLookup(c *evalharness.Capture, body []byte) {
+	var r hopRank
+	if json.Unmarshal(body, &r) != nil || r.Version != 1 || r.Phase != "lookup" || r.Lookup == nil {
+		return
+	}
+	h := c.InitialRecalls[r.Recall]
+	if h == nil {
+		return
+	}
+	var ranks map[int]string
+	for _, space := range r.Spaces {
+		for _, l := range space.Lookups {
+			if l.Lookup == nil || *l.Lookup != *r.Lookup {
+				continue
+			}
+			if ranks != nil || l.Eligible == nil {
+				return
+			}
+			ranks = make(map[int]string)
+			for _, item := range l.Eligible {
+				if item.ID == "" || ranks[item.Rank] != "" {
+					return
+				}
+				ranks[item.Rank] = item.ID
+			}
+		}
+	}
+	h.Measure(*r.Lookup, ranks, c.HopEvidence)
+}

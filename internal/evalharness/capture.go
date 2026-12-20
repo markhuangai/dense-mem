@@ -30,6 +30,9 @@ type RetrievalReplay interface {
 }
 
 type Capture struct {
+	ExpansionEnabled     *bool
+	InitialRecalls       map[string]*InitialHops
+	HopEvidence          map[string]CanonicalEvidence
 	Replay               RetrievalReplay
 	Logger               *slog.Logger
 	Protector            *observability.CredentialProtector

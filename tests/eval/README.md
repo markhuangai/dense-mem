@@ -154,8 +154,7 @@ alias, then checks all ten tags. Local imports use this same queue to promote
 one dataset. A stale or ambiguous predecessor blocks promotion.
 
 GHCR updates aliases one at a time. For a consistent batch during publication
-select the common dated suffix after all five dated images are verified. Use
-each dataset’s recorded predecessor suffix for an older binary. A local import
+select the common dated suffix after all five dated images are verified. A local import
 can give one dataset a different suffix. Each evaluation accepts a single
 `seed_version`, so run datasets with different suffixes separately.
 To recover an interruption, inspect `seed_alias_progress` and the release and
@@ -177,45 +176,45 @@ local dispatch after rollout. Only future qualifying releases trigger refresh.
 
 ## Run an evaluation
 
-Start or retry a run only on explicit user request through **Run evaluation**.
-CI and E2E never launch evaluations. A live run scores one image with the
-current answer instructions.
-By default, each selected question gets one initial Recall shared by the
-single-turn and multi-turn policies. Questions with identical text keep their
-distinct IDs.
-The report includes retrieval metrics from those calls. There is no separate
-retrieval sweep or second prompt. Each dispatch requires initiating and
-triggering repository admins and a fresh Actions run.
+Start a live run only on an explicit request through **Run evaluation**.
+CI and E2E never dispatch evaluations. A live run scores one image with the
+current answer instructions. These inputs describe this workflow revision,
+not archived dispatches. Distinct locked question IDs stay distinct
+even when their text matches.
 
-To test the runner in your PR, open **Actions → Run evaluation → Run workflow**.
-Select your PR branch under **Use workflow from**, enter `test-<PR>` as the
-image, and select `mode=live`. For example, use `test-777` for PR #777.
-The workflow and runner use the selected commit. Both dispatch actors must
-have effective repository admin permission. The PR must be your own open,
-non-draft PR from this repository targeting `main`.
+**Use workflow from** selects the workflow and runner source. `image`
+selects the runtime. There is no public `recall_trial` input.
 
-PR branch runs require the trusted preview publisher to have finished
-publishing the image for that head and current base. The workflow pins the
-digest from its receipt. A supplied digest must match. For the default shared
-route, full production E2E may still be pending or failed; split mode instead
-requires a successful full E2E result for the same verified preview. Evaluation
-does not change CI status or waive merge requirements. Review the selected
-workflow and runner before dispatching a job with provider credentials.
+| Workflow ref and mode | Selection and behavior |
+| --- | --- |
+| `main` or an owned PR branch, live | Enter a preview tag such as `test-777`, a prerelease or a release. Shared scoring runs one job per selected dataset with four answer workers by default (4–10). |
+| Supported branch, fixtures | Synthetic scoring without live providers. |
 
-To use the runner on `main`, select `main` in **Run evaluation** and enter a
-Dense-Mem image tag such as `test-777` (resolved to
-`ghcr.io/markhuangai/dense-mem-preview:test-777`) or a release/prerelease tag
-such as `v2.8.1-rc.6` or `v2.8.1` (resolved to `ghcr.io/markhuangai/dense-mem`).
-You can also enter a full GHCR tag or digest reference for either repository. In
-`mode=live`, the five public datasets are checked by default. Select any of
-HotpotQA, MuSiQue, 2WikiMultiHopQA, NQ Rear, and PopQA. Each selected dataset
-runs one job with Topic maintenance disabled. `seed_version` defaults to
-`latest`. Use a UTC timestamp/release suffix to select a dated seed available
-for each selected dataset.
+The only required input is `image`. Preview tags resolve in
+`ghcr.io/markhuangai/dense-mem-preview` and release tags in
+`ghcr.io/markhuangai/dense-mem`. A full tag or digest reference can name
+either package. The workflow pins the selected digest once and reports the
+scoring method, requested image, digest, image revision and runner revision.
+Changing a tag later does not change an active run. Shared scoring uses the
+latest seed for each dataset unless you specify a dated `seed_version`.
+The concurrency limit is `floor(20 / answer_workers)`.
 
-Set `answer_workers` to an integer from 4 to 10. The default is 4. The workflow
-limits parallel dataset jobs to `floor(20 / answer_workers)`.
-Ten answer workers allow up to two jobs and 20 answer requests at once.
+Use a current image that supports OpenAI Decisions and the multi-hop Recall
+control API. Live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
+Actions secret. It can have the same value as the embedding or generation key.
+The workflow requires an explicit value and reports `decision_api_key` if
+it is missing or invalid. Fixtures and seed jobs have no Decision credential.
+
+Use a fresh manual dispatch on GitHub-hosted runners. Both dispatch actors
+must be administrators. For a workflow from a PR branch, use your current open,
+non-draft PR in this repository targeting `main`. The workflow checks that
+source independently of the runtime image. Repository CI, review, preview
+status and full production E2E results do not control evaluation.
+
+Check the failed Actions step for `evaluation_failed`, its stage and reason.
+Reconcile ambiguous submissions before requesting another run.
+
+This example selects HotpotQA on a preview image.
 
 ```bash
 gh workflow run run-evaluation.yml --repo markhuangai/dense-mem --ref main \
@@ -228,7 +227,7 @@ with verified source metadata. The workflow pins the application and each
 selected seed to a digest before model work. A missing or incompatible seed
 leaves its selected dataset incomplete. Other verified datasets can finish.
 
-Each job starts its pinned PostgreSQL image in fresh writable storage.
+Each scoring job starts its pinned PostgreSQL image in fresh writable storage.
 Dense-Mem applies pending migrations. Before and after scoring, the runner
 verifies the locked inputs, authenticated scope, row counts, source mappings,
 canonical and search fingerprints, and embedding contract. Topic maintenance
@@ -244,9 +243,7 @@ state requires a deliberate seed rebuild. Older logical dataset images also
 require a rebuild. Reports record seed pull, PostgreSQL startup, and Dense-Mem
 migration and readiness times separately.
 
-For a separate dry run, select `mode=fixtures` on `main` or your PR branch.
-
-The `fixtures` mode prepares three synthetic documents through a deterministic
+The separate `mode=fixtures` path prepares three synthetic documents through a deterministic
 provider, including a document that succeeds after two HTTP 524 responses.
 The fixture builds and boots one seed and scores 14 answers across seven
 questions and two policies. The provider is local to the GitHub-hosted job.
@@ -280,10 +277,11 @@ attribution/licensing limitations. QASPER and custom question subsets are
 excluded. Downloaded sources, databases and runtime files stay in private
 temporary directories on the build host or runner.
 
-Every question gets one initial Recall, shared between
-independent single-call and multi-turn conversations. Multi-turn permits Recall,
-returned-topic follow-ups and authorized Trace, with eight total memory calls
-including the initial Recall. Gold references stay outside provider inputs.
+Every image uses one initial Recall per question with the same server settings
+for both answer policies. Single-call answers use that result. Multi-turn can make
+client follow-up Recall, returned-topic calls and authorized Trace, within
+its eight-call budget including the first Recall. Gold references stay outside
+retrieval, settings and provider inputs.
 Answer regeneration is bounded to three complete attempts per turn. During seed
 preparation, a confirmed HTTP 502, 503, 504 or 524, temporary DNS failure,
 connection reset, interrupted response or request-level network timeout puts
@@ -335,26 +333,31 @@ The longer of the hint and backoff applies. While waiting, the question
 keeps its conversation and frees a worker slot. At most twice the worker
 count can have questions in progress. Each attempt and any unavailable usage remain visible.
 
-Use `gh run view <run> --job <job> --log` to collect the credential-protected
-DEBUG console records for a dataset job. Reassemble chunks by run and sequence
-and check each index, chunk count, protected byte length and SHA-256. Match requests, responses and explicit no-response
-records by exchange ID, and join attempt usage and retries by operation and
-attempt. For client-observed latency, compare `headers_ms`, `body_ms` and
-`http_ms` on wire events. These cannot distinguish queue time from inference.
+Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
+Scoring streams protected diagnostics directly to the job log, including
+progress, answer attempts, HTTP status, retries and capture failures.
+
+After server shutdown, check `decision.exchange.completed` in the protected
+log. Each batch or retry with `diagnostics.http_ms`, including zero, counts
+once in `server_usage` under `recall_reranking` or `recall_evidence_assessment`.
+Pre-dispatch rejections have no HTTP timing and do not count. Decision totals
+sum reported input and output tokens. Missing usage stays unavailable.
+Wire timing such as `headers_ms`, `body_ms` and `http_ms`
+does not separate provider queue time from inference.
+
 Check `answer_transport_retry` for hint source, rejected headers, effective
 retry limit and retries remaining before scheduling,
 due time and reason. Compare its planned wait with `answer_retry_wait`
 for actual time through readmission or cancellation. Sum `timer_ms`,
 `slot_ms`, `admission_ms` and `overhead_ms`. Null means skipped. Without
 a parked worker, admission includes the delay. Check `interrupted_stage`
-before interpreting partial intervals. Both policy observations reference the same `initial_recall` record
-by question. Initial security rejection stays content-free. For failures,
+before interpreting partial intervals. Both policies share one
+`initial_recall` record per question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
 phase, record kind, sequence when assigned, and budget or sink error.
 Protection failures name the check (`payload`, `chunking`, `metadata` or
-`chunk_serialization`). Use the protected operation, attempt and exchange ID
-on the error to locate the wire request, since concurrent records interleave.
+`chunk_serialization`). Use the run, question, attempt and sequence fields when records interleave.
 The failed body stays withheld. A matching work failure depends on the
 contents and credential inventory, so byte length alone cannot reproduce it.
 The numeric report and recovered checkpoint retain the first failure and
@@ -387,7 +390,7 @@ scoring through log flush, queue wait and HTTP timing. Current-run usage exclude
 preparation. Host latency and throughput retain their existing definitions;
 unavailable billing remains unavailable rather than an inferred monetary cost.
 
-Model work stops after 330 minutes per dataset. Hosted jobs end after
+Model work stops after 330 minutes per scoring job. Hosted jobs end after
 360 minutes. The runner stops the owned server before collecting terminal logs.
 A direct interrupt before cutoff makes the runner stop its owned server immediately,
 skip the maintenance drain and confirm exit before protected capture. At the
@@ -402,15 +405,37 @@ incomplete. A runner loss or failed upload can leave a dataset unavailable.
 
 Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Download the numeric artifacts within
-two days. `evaluation-<dataset>-off` contains the scores and cleanup receipt.
-Despite its historical name, `evaluation-comparison` contains only this run’s
-aggregate.
+two days. The shared `evaluation-<dataset>-off` artifact contains both
+reader scores and its cleanup receipt. `evaluation-comparison` contains only the current aggregate.
 
 If a job fails, inspect the first failed step for that run, attempt and
 dataset. Check authorization, seed verification, scoring, protected capture,
 cleanup and artifact transfer. A failed download makes all unverified counts
 unavailable. After a successful download, verified partial results stay
 visible against the full selected denominator. Keep protected logs and vectors private.
+
+Each live dataset server uses OpenAI Decisions at `https://api.openai.com/v1`
+with `gpt-6-luna`, 32,000 input tokens per request and question, a ten-second
+timeout and concurrency four. Recall reranking defaults on for both readers.
+An explicit off preference in **Service settings → Model decisions → Recall
+reranking** takes precedence. The evaluator leaves Decision preferences intact.
+
+Before scoring, the runner verifies the disposable server and database,
+enables **Multi-hop Recall** through its private Control Portal and reads
+the setting back. The same setting covers the shared first Recall and later
+multi-turn searches. Production defaults stay unchanged. An incompatible API,
+unconfigured provider or unconfirmed setting stops live scoring. Check the
+`server_settings` event for the effective flags. Expansion is observed later
+on the first text ranking packet.
+
+The shared initial Recall can make extra server lookups. The `hop_1` and
+`hop_2` rows count each lookup once per dataset and exclude subsequent client
+calls. Recall@1/5/10 averages the fraction of distinct gold sources among
+eligible hits at the corresponding ranks for measured lookups. An empty
+measured search scores zero. A missing ranking has no score. Check attempted
+and measured counts, including partial coverage. The report distinguishes
+disabled hopping, no attempts and unavailable records. Enabling multi-hop
+allows extra lookups when the initial evidence is insufficient.
 
 ### Optional manual comparison
 
@@ -422,116 +447,7 @@ coverage before interpreting a change. Report other differences explicitly
 and avoid attributing the result to the image alone when inputs differ.
 
 Replace [baseline.json](baseline.json) only after a newer verified complete
-campaign with `full_public_campaign=true`. Preserve historical evidence.
-
-### Generation-hop trial
-
-Only the **Run evaluation** manual, live own-PR route accepts `recall_trial=hop`. A fresh run requires both dispatch administrators, the current head and base, a successful trusted preview publication, full Production image E2E and Repository CI. Use the verified preview digest (`test-<PR>@sha256:<digest>`), one dated seed, all five public datasets and six answer workers. A queued cell rechecks both administrators, refs, PR and original status IDs before credentials and model work. CI and E2E never launch a trial.
-
-The version-2 matrix is closed: each dataset gets **generation_hop/single** (one client Recall) and **ordinary/multi_turn** (hopping off). Decisions and peer expansion are off; the generation route and reader use the pinned model. Each running server verifies a read-only binding to its cell, code, image and seed. Protected DEBUG packets and provider exchanges stay in the runner’s private console; the two-day numeric artifacts include only scores and their bound cleanup receipt. A missing capture, swapped strategy, skipped case or ambiguous identity is not success. This independent result uses `hop_complete`, never `full_public_campaign`.
-
-Compare the saved numeric artifacts with `tests/eval/scripts/trial-comparison.mjs`. It verifies each supplied score and cleanup hash, the ordinal mapping, and matched measurement identities before producing differences. It reports initial, per-lookup and final returned source coverage; a top-ten-only candidate lower bound is never compared as a full union. Select the reference before seeing scores. Historical differences are descriptive, and unavailable evidence does not justify another evaluation.
-
-### Independent reader jobs
-
-In **Run evaluation**, select the current branch of your own open PR, set
-`image=test-<PR>`, `mode=live` and `recall_trial=split`, and select all five
-datasets, a dated seed version and six answer workers. The preview's full
-Production image E2E must have passed for the same head and trusted base.
-The evaluation runs ten independently identified jobs: one single-turn and one
-multi-turn reader per dataset. Each job starts its own
-Recall for every locked question. It stops model work after 330 minutes, leaving
-the rest of its six-hour job for recovery and cleanup. These limits are per job,
-not a promise about campaign duration. A rerun must not resume model work.
-Read the report in the Actions summary and numeric artifacts, not a PR comment.
-Evaluation is never launched by CI or E2E and is not a PR readiness gate.
-
-The default route still shares the first search and is the only one that can
-qualify for `full_public_campaign`. In split mode, a complete result requires
-all expected identities, 1,000 distinct questions per job and owned cleanup.
-Missing or duplicate cells prevent completion regardless of aggregate totals.
-A mismatch in first-reader inputs does not make a valid run incomplete; it makes
-those questions unavailable for reader-only comparisons. Source metrics count
-canonical sources in returned Evidence slots, not extra partitions or later
-memory calls. Distinct occurrence citations remain a separate answer measure.
-
-Read the equal-weight single-reader R@5 across HotpotQA, 2WikiMultiHopQA
-and MuSiQue first. Keep NQ Rear and PopQA in the five-dataset mean.
-After shutdown the single reader replays the same authorized initial packet
-with reduced (⅛), full, zero and removed relaxed text votes. Without a usable
-vector, retained text gets full weight. Zero keeps candidates for refinement.
-Removal drops the relaxed text channel only. Live order, context and source
-score parity are required. Unsupported packets have explicit exclusions.
-
-The version 1 numeric receipt reports Recall, Hit and All at 1, 5 and 10,
-supporting text coverage and paired R@5 outcomes against full weight.
-Recovered and displaced sources use matching top-ten gold ordinals.
-Equal trimmed queries within each dataset form uncertainty groups only.
-Rare names require a planned phrase in exactly one candidate source.
-Four-source questions require four distinct gold sources. Both subsets
-can overlap. Offline replay tables require matching score artifacts.
-Historical differences cannot establish causation or nominate a weight.
-
-The split report separates successful percentiles from failures, timeouts and
-retry counts. Server and runner clocks are measured independently. SQL and
-provider intervals are credited once, including their overlap. Unavailable
-columns, unsampled database work and transport residuals are not CPU or provider
-processing time. Keep protected logs private; preserve only vetted numeric
-receipts and artifact digests before the two-day retention window ends.
-
-Prepare a comparison without starting another evaluation. Supply the saved
-`evaluation-comparison` JSON files and their independently recorded SHA-256
-digests. To compare ordinal-level source membership, download the split ZIP
-artifacts named `evaluation-<dataset>-off-<reader_policy>`. Extract each into a
-matching subdirectory of its run’s artifact root, so its score file is at
-`evaluation-<dataset>-off-<reader_policy>/scores.json`. For example, use
-`evaluation-hotpotqa-off-single/scores.json` for the HotpotQA single-turn job.
-Do not mix jobs from different runs or extract multiple score files into the
-same directory.
-
-```bash
-node tests/eval/scripts/trial-comparison.mjs comparison.md \
-  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" \
-  saved "$current_artifacts" "$reference_artifacts"
-```
-
-If only the aggregate JSON files are available, omit both artifact roots.
-The comparison will report per-source changes as unavailable.
-
-```bash
-node tests/eval/scripts/trial-comparison.mjs comparison.md \
-  "$current_json" "$current_sha256" "$reference_json" "$reference_sha256" saved
-```
-
-To keep verified current per-cell details when no reference is available, omit
-all reference arguments and pass `--current-artifacts "$current_artifacts"`.
-Artifact roots can be supplied independently as `--current-artifacts` and
-`--reference-artifacts`; a reference root requires its aggregate receipt.
-A verified current cell does not make a partly failed campaign complete.
-
-Use `accepted` for the selected compatible human-accepted result on the base
-lineage, `saved` for a compatible saved baseline, or `historical` for a
-descriptive reference. Omit the reference arguments if none is available.
-The script writes a new file under ignored `tmp/evaluation-reports/`. It does
-not contact GitHub or select a reference by score. To include dates and job
-links, export a separate numeric Actions metadata file from read-only inspection
-of the exact run and its first attempt. Verify the run ID, runner source SHA and
-each expected reader job name against GitHub; record the digest of that file and
-supply `--current-actions "$metadata_json" "$metadata_sha256"` (and optionally
-`--reference-actions`). This file never modifies the scored artifact. Its
-structure is `{run_id, run_attempt, source_revision, created_at, jobs}`; date
-is UTC ISO 8601 and each job row contains `dataset`, `reader_policy`, decimal
-`job_id` and exact `job_name`. Use an empty jobs list when only the run is
-verified. If the metadata is absent, the PR owner adds the verified dates and
-cell links before publishing the comparison instead of guessing. Use matching ordinal receipts
-for source gains and losses; missing rows or incompatible measurement
-identities are unavailable, not zero. The authorized PR owner can apply the
-reviewed section without replacing unrelated content. Verify the PR head and
-read back the section. Split runs do not update the overall baseline.
-
-For [#1078](https://github.com/markhuangai/dense-mem/issues/1078), the maintainer
-approved synthetic validation instead of a live evaluation. This verifies
-the infrastructure, not measured production Recall or answer time.
+shared campaign with `full_public_campaign=true`. Preserve historical evidence.
 
 ## Delivery and acceptance
 
@@ -580,9 +496,9 @@ Legacy scores and failed initial calls without identities cannot prove parity.
 Different instruction hashes indicate different inputs. Equal first messages
 cannot establish equal later turns, answers or live accuracy.
 
-Join protected DEBUG `initial_recall` by run and question to
-`reader_input_identity`, then match policy, condition, operation, turn and
-attempt to `answer_request` and `answer_wire_request`. Reassemble chunks in
+Join protected DEBUG `initial_recall` by run, attempt, dataset, reader cell and
+question to `reader_input_identity`, then match policy, condition, operation,
+turn and attempt to `answer_request` and `answer_wire_request`. Reassemble chunks in
 sequence and verify their count and SHA-256 before inspecting content. Hash
 the decoded first user content, excluding outer JSON quoting. Protection may
 replace credentials, so only verify exact bytes on an unmodified fixture.

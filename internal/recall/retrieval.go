@@ -49,6 +49,8 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 		total.Finish(err, items)
 	}()
 	input = normalizeRecallEvidenceInput(input)
+	// Reranking can widen the authorized shortlist without fetching deeper candidate pages.
+	candidateLimit := recallOverfetchLimit(input.Limit)
 	requestedInput := input
 	decisionEnabled := false
 	if _, enabled := recallDecisions(ctx); enabled && r != nil && r.decisions != nil {
@@ -73,10 +75,6 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 		input.PreparedContract = nil
 	}
 	organizedShared := input.OrganizationEnabled && (input.SpaceKind == "" || input.SpaceKind == string(domain.MemorySpaceTeamShared))
-	candidateLimit := recallOverfetchLimit(input.Limit)
-	if input.ExpansionEnabled {
-		candidateLimit = recallOverfetchLimit(requestedInput.Limit)
-	}
 	_, hop := ctx.Value(hopTraceKey{}).(hopTrace)
 	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled || hop) {
 		err = snapshots.WithEvidenceSnapshot(ctx, input.TeamID, func(repository recallcontract.SearchRepository) error {

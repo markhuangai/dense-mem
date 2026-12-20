@@ -472,3 +472,54 @@ AND a.outcome='completed' ORDER BY a.idempotency_key`, n.Scope.TeamID, n.Scope.O
 	}
 	return mapping, canonical, ValidateMappings(completed, mapping, canonical)
 }
+
+// Older production images may not expose all of these settings. Missing or
+// stale fields remain unknown rather than being counted as disabled.
+type ServerSettings struct {
+	DecisionConfigured *bool `json:"decision_configured"`
+	RecallReranking    *bool `json:"recall_reranking"`
+	MultiHop           *bool `json:"multi_hop"`
+	Expansion          *bool `json:"expansion"`
+}
+
+func (s *ServerSettings) validateLive() error {
+	if s.DecisionConfigured == nil || !*s.DecisionConfigured || s.RecallReranking == nil {
+		return errors.New("live evaluation requires a configured Decision provider and readable Recall reranking preference")
+	}
+	if s.MultiHop == nil || !*s.MultiHop {
+		return errors.New("live evaluation requires multi-hop Recall on the disposable server")
+	}
+	return nil
+}
+
+func (n *Native) serverSettings(ctx context.Context) *ServerSettings {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	settings := &ServerSettings{}
+	var decisions struct {
+		Effective struct {
+			Provider struct {
+				Configured *bool `json:"configured"`
+			} `json:"provider"`
+			Tasks struct {
+				Reranking *bool `json:"recall_reranking"`
+			} `json:"effective"`
+			Stale bool   `json:"stale"`
+			Error string `json:"configuration_error"`
+		} `json:"effective"`
+	}
+	if err := n.Control(ctx, http.MethodGet, "/config/decisions", nil, &decisions); err == nil && !decisions.Effective.Stale && decisions.Effective.Error == "" {
+		settings.DecisionConfigured = decisions.Effective.Provider.Configured
+		settings.RecallReranking = decisions.Effective.Tasks.Reranking
+	}
+	var recall struct {
+		Effective struct {
+			MultiHop *bool `json:"multi_hop_enabled"`
+		} `json:"effective"`
+		Invalid bool `json:"invalid_stored_value"`
+	}
+	if err := n.Control(ctx, http.MethodGet, "/config/recall", nil, &recall); err == nil && !recall.Invalid {
+		settings.MultiHop = recall.Effective.MultiHop
+	}
+	return settings
+}

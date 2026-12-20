@@ -30,7 +30,7 @@ func lexicalCandidates(ctx context.Context, tx *gorm.DB, input RecallEvidenceInp
 	if err != nil {
 		return nil, err
 	}
-	channel := &recallcontract.LexicalCandidates{Hits: hits, Strict: len(hits)}
+	channel := &recallcontract.LexicalCandidates{Hits: hits, Strict: len(hits), ReadLimit: limit}
 	plan := input.TextPlan
 	if len(hits) >= limit || len(plan.Pairs) == 0 {
 		return channel, nil
@@ -99,8 +99,8 @@ func lexicalCandidates(ctx context.Context, tx *gorm.DB, input RecallEvidenceInp
 }
 
 func validateLexical(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract) (*recallcontract.LexicalCandidates, error) {
-	channel := &recallcontract.LexicalCandidates{}
 	prepared := input.PreparedText
+	channel := &recallcontract.LexicalCandidates{ReadLimit: prepared.ReadLimit}
 	if len(prepared.Hits) == 0 {
 		return channel, nil
 	}
