@@ -87,22 +87,64 @@ All five Python matrix jobs run the full package suite. The `python_client`
 scenario also runs it on Ubuntu Noble. The [Python test guide](../../packages/python/README.md)
 describes the separate server checks for each adapter.
 
-The seven PostgreSQL shards run every registered precheck exactly once. Shards
-0 and 1 each run a timing measurement in a separate container first. Each shard
-then groups its other cases in one Go driver container, retaining fresh database
-fixtures and the 27-minute deadline. Instrumented coverage remains a separate gate.
+## PostgreSQL scheduling
+
+Production authorization freezes a source- and image-bound plan. The scheduler
+tries 7 to 10 workers, starting at eight without history, and targets 22 minutes
+including setup. The 27-minute execution deadline still starts before setup and
+the job timeout is 30 minutes. Shards 0 and 1 each run one complete measurement
+in a fresh first container. Each worker groups remaining roots in one driver,
+with fresh fixtures and batches of at most 40 cases per package.
+
+Coverage has an independent inventory and history. Its planner fetches the
+tested commit into a bare Git repository and reads only regular Go test files
+and the optional selector policy from it. The trusted reader parses Go test
+declarations for the four packages in [the ordinary policy](../../scripts/postgres-coverage.json)
+using integration build constraints. One to three instrumented producers share
+the work, starting at two. Core keeps its support profiles. Both plans use
+longest-first assignment. Coverage prices parallel packages by their longest
+lane and effective concurrency. Prechecks charge for extra packages and batches.
+
+Only successful main CI pushes and main candidate validation contribute to
+their respective histories. The planner takes up to three compatible samples
+from the last ten completed runs within 14 days. Missing data produces a
+warning. The [initial precheck estimates](../../scripts/postgres-timing-seed.json)
+come from [775 passed roots](https://github.com/markhuangai/dense-mem/actions/runs/50200624478).
+New cases use conservative estimates. Register tests in their owning inventory.
+Do not edit seed timings to assign workers. Timing publication failures warn
+without blocking validation. Plans, execution receipts and profiles remain mandatory.
+
+Inspect `postgres_assignment`, `postgres_estimates`, `database_batch_progress`,
+`postgres_result` and `postgres_elapsed` by run, attempt and plan hash.
+Check queue delay separately from setup, first-test latency and execution.
+A forecast over the cap still schedules all work. Investigate expensive roots
+and repeated saturation before changing limits. Compare the next ten first
+attempts per route to the Dec 15–19 baseline (32m14s PR, 57m48s releasable main),
+including overlapping validations, total runner minutes and deadline failures.
+A rollback must restore the corresponding verifier with the workflow.
+
+Partial retries reuse the immutable plan and the latest real execution for each
+worker. A copied job retains its original attempt. A rebuilt candidate needs
+fresh receipts. Missing plans or conflicting evidence block validation. Start
+a new validation if proof has expired. Production plans and receipts last 30
+days, coverage evidence seven days and timing summaries 14 days.
 
 ## Coverage retries
 
-Coverage uploads remain immutable and attempt-scoped. The successful coverage
-matrix gates the merge job, which downloads separate same-run artifact directories
-and selects the newest numeric producer attempt for each part. A partial or
+Automatic pull requests whose trusted base still has the old two-part driver
+use that driver for both production and merge. A missing or invalid plan on
+a scheduler-enabled base fails validation.
+
+Coverage uploads remain immutable and attempt-scoped. After the matrix passes,
+a trusted job resolves each part's latest real successful execution. The merge
+job checks the same-run artifact directories against those attempts before
+calculating coverage. A partial or
 merge-only rerun can retain an earlier successful producer. The selected profiles
 must match the checked-out source, run, and producer attempt; core's nested
 PostgreSQL support must match core. A corrupt newest artifact fails without
 falling back. The log records each selection before checksum and threshold checks.
 Parallel and revalidation maintenance coverage runs in core's sealed PostgreSQL
-support set so the ordinary PostgreSQL job can finish within its existing deadline.
+support set. The combined deduplicated statement coverage must exceed 90%.
 
 ## Publish documentation
 
@@ -166,7 +208,7 @@ Keep GitHub Pages disabled. Only `content.markhuang.ai` publishes the site.
 
 The automatic workflow reuses the exact successful main CI result, requires
 processed CodeQL analyses, and tests one release-stamped production candidate.
-The full controller, seven PostgreSQL shards, source scenario matrix and cleanup
+The full controller, all planned PostgreSQL shards, source scenario matrix and cleanup
 must pass. Migration rehearsal, demo startup and Python verification overlap.
 The five stamped Python combinations run in parallel, preserving packaging,
 reproducibility, vulnerability, attestation and publication checks.

@@ -1,5 +1,6 @@
 "use strict";
 
+const { isDeepStrictEqual } = require("node:util");
 const imagePolicy = require("./image-release-policy.cjs");
 
 const { requireDispatchAdmins } = require("./dispatch-admin.cjs");
@@ -16,6 +17,15 @@ function imageReference(image, repository) {
   const decision = imagePolicy.validateProductionImageReference(reference, repository);
   if (!decision.valid) throw new Error(decision.reason);
   return reference;
+}
+
+// A selective retry can create a new job record after the original execution has already finished.
+function copiedPublisher(original, copy) {
+  return original && original.name === copy.name && original.status === copy.status && original.conclusion === copy.conclusion &&
+    Number.isSafeInteger(original.runner_id) && original.runner_id > 0 && original.runner_id === copy.runner_id &&
+    Date.parse(original.started_at) <= Date.parse(original.completed_at) && Date.parse(original.completed_at) < Date.parse(copy.created_at) &&
+    original.started_at === copy.started_at && original.completed_at === copy.completed_at &&
+    Array.isArray(original.steps) && original.steps.length > 0 && isDeepStrictEqual(original.steps, copy.steps);
 }
 
 async function evaluationSource(github, context) {
@@ -97,4 +107,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image };
 }
 
-module.exports = { authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };
+module.exports = { copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

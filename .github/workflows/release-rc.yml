@@ -261,7 +261,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .ci-workflow
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -275,6 +277,7 @@ jobs:
           REHEARSAL_SOURCE: ${{ needs.staging-migration-rehearsal.outputs.revision }}
           PRODUCTION: ${{ needs.build-production.outputs.receipt }}
           DEMO: ${{ needs.build-demo.outputs.receipt }}
+          PLAN_REF: ${{ needs.verify-production.outputs.plan_ref }}
           VERIFIED_PRODUCTION: ${{ needs.verify-production.outputs.candidate }}
           VERIFIED_DEMO: ${{ needs.verify-demo.outputs.candidate }}
           PYTHON_DECISION: ${{ needs.verify-python.outputs.should_publish }}
@@ -292,7 +295,13 @@ jobs:
               const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
               const plan = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, 'utf8'));
               if (plan.source !== context.payload.workflow_run.head_sha || plan.source !== process.env.REHEARSAL_SOURCE) throw new Error('candidate or rehearsal source changed');
-              await history.verifyPublicationFence({ github, context, core, source: plan.source, tag: plan.tag,
+              const candidate = JSON.parse(process.env.PRODUCTION);
+              const postgresCount = await require('./.ci-workflow/.github/scripts/postgres-matrix.cjs').verify({
+                github, context, core, log: eventLog, ref: process.env.PLAN_REF, lane: 'e2e', source: plan.source,
+                image: `ghcr.io/${process.env.GITHUB_REPOSITORY.toLowerCase()}:${candidate.tag}@${candidate.digest}`,
+                candidate: process.env.PRODUCTION
+              });
+              await history.verifyPublicationFence({ github, context, core, postgresCount, source: plan.source, tag: plan.tag,
                 upstream: context.payload.workflow_run, production: process.env.PRODUCTION, demo: process.env.DEMO,
                 verifiedProduction: process.env.VERIFIED_PRODUCTION, verifiedDemo: process.env.VERIFIED_DEMO,
                 registry: JSON.parse(fs.readFileSync('scripts/e2e-scenarios.json', 'utf8')),
