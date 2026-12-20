@@ -30,6 +30,15 @@ Pass exactly one of token or token_provider. A provider is an async callable
 returning a caller-owned access token. The client resolves it once per operation;
 it does not acquire or refresh OAuth credentials. Use the URL from the portal’s
 **Connect** dialog. An OAuth token must match the exact URL approved by the user.
+In source versions with guided setup, choose **Connect** and copy a Python,
+Google ADK or LangChain example for the default or named MCP resource.
+Supply `DENSEMEM_API_KEY` or `DENSEMEM_OAUTH_ACCESS_TOKEN` privately in the
+environment. The examples do not obtain tokens or use refresh tokens as
+bearers. Read the selected client's copy instructions and actual tool list:
+Python and ADK can write private memory when allowed; LangChain reads previously
+written visible Evidence. Retain the complete write request with its original
+operation key or immutable ADK events and session ID before a retry.
+
 The API key or grant supplies the team. Keep credentials in the bearer header. Configure
 transport trust through the environment's certificate store when using a private CA.
 

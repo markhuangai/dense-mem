@@ -3,6 +3,13 @@
   "capability": "http",
   "cases": [
     {
+      "id": "http/TestOnboardingIsolationIntegration",
+      "package": "./internal/http",
+      "run": "^TestOnboardingIsolationIntegration$",
+      "phase": "precheck",
+      "source": "internal/http/onboarding_integration_test.go"
+    },
+    {
       "id": "http/TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration",
       "package": "./internal/http",
       "run": "^TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration$",

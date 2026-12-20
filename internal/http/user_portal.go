@@ -42,6 +42,7 @@ type UserPortalDeps struct {
 	SecuritySvc              httpmw.SecurityBanService
 	SSOService               *accessservice.SSOService
 	PortalSession            accessservice.UserPortalSessionManager
+	Onboarding               *accessservice.OnboardingService
 	AppConfig                settings.AppConfigService
 	PrivateMemory            PrivateMemoryServiceInterface
 	Config                   httpcontract.ConfigProvider

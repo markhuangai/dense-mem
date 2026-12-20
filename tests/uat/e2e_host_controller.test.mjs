@@ -293,19 +293,19 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
     const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const hosted of ["0", "1"]) for (const name of ["google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
+    for (const hosted of ["0", "1"]) for (const name of ["onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
         generator, destination, "synchronous_write", "", "", "fixture-model", "1536",
         name, "adk-overlay-test", "30",
       ], { env: { DENSE_MEM_CI_HOSTED: hosted, AI_API_EMBEDDING_OMIT_DIMENSIONS: "true", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
       const overlay = await readFile(destination, "utf8");
-      if (["google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
+      if (["onboarding", "google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
         assert.match(overlay, /SESSION_INGEST_ENABLED: "true"/);
       } else {
         assert.doesNotMatch(overlay, /SESSION_INGEST_ENABLED/);
       }
-      if (["google_adk_memory", "langchain_retriever", "python_client"].includes(name)) {
+      if (["onboarding", "google_adk_memory", "langchain_retriever", "python_client"].includes(name)) {
         assert.match(overlay, /RATE_LIMIT_PER_MINUTE: "1000"/);
       } else {
         assert.doesNotMatch(overlay, /RATE_LIMIT_PER_MINUTE/);
@@ -315,10 +315,24 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
         assert.match(overlay, /TELEMETRY_ENABLED: "false"/);
       } else if (name === "ontology_organization") {
         assert.match(overlay, /LOG_LEVEL: ""/);
-      } else if (["python_client", "session_ingest", "synchronous_write", "memory_space_isolation", "mcp_transport_cancellation"].includes(name)) {
+      } else if (["onboarding", "python_client", "session_ingest", "synchronous_write", "memory_space_isolation", "mcp_transport_cancellation"].includes(name)) {
         assert.match(overlay, /LOG_LEVEL: "debug"/);
       } else {
         assert.doesNotMatch(overlay, /LOG_LEVEL/);
+      }
+      if (name === "onboarding") {
+        assert.match(overlay, /USER_PORTAL_BASE_PATH: "\/lab"/);
+        assert.match(overlay, /TELEMETRY_ENABLED: "false"/);
+        assert.match(overlay, /OTLP_ENABLED: "false"/);
+        for (const setting of ["AI_API_URL", "AI_VERIFIER_API_URL"]) {
+          assert(overlay.includes(`${setting}: "http://synchronous-write-provider:8787/v1"`));
+        }
+        assert.match(overlay, /DENSE_MEM_E2E_ONBOARDING_FIXTURE: "1"/);
+        assert.doesNotMatch(overlay, /DENSE_MEM_E2E_EMBEDDING_(?:BASE_URL|API_KEY):/);
+      } else {
+        assert.doesNotMatch(overlay, /DENSE_MEM_E2E_ONBOARDING_FIXTURE:/);
+        assert.match(overlay, /DENSE_MEM_E2E_EMBEDDING_BASE_URL:/);
+        assert.match(overlay, /DENSE_MEM_E2E_EMBEDDING_API_KEY:/);
       }
       const omitDimensions = String(name === "synchronous_write_telemetry_disabled");
       assert(overlay.includes(`      AI_API_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
@@ -337,6 +351,193 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     }
   } finally {
     await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("the production host hands onboarding a fresh unseeded client but still seeds ordinary scenarios", { timeout: 30000 }, async (t) => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-onboarding-host-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const cli = controller.indexOf('case "${1:-}" in');
+  assert.ok(cli >= 0);
+  for (const [name, source] of Object.entries({
+    "e2e-host-controller.sh": controller.slice(0, cli),
+    "e2e-host-controller-stack.sh": stack,
+    "e2e-host-controller-postgres.sh": postgres,
+    "e2e-host-controller-runtime.sh": runtime,
+  })) await writeFile(join(fixture, name), source);
+
+  const lifecycle = `
+set -euo pipefail
+docker() {
+  case "$1" in
+    create) printf '%s\\0' "$@" > "$RECEIPTS/launch"; printf '%s\\n' fixture-client ;;
+    rm) [[ "$2" == fixture-client ]] ;;
+    *) return 99 ;;
+  esac
+}
+git() {
+  case "$3" in
+    rev-parse) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    show) printf '%s\\n' 1760000000 ;;
+    *) return 99 ;;
+  esac
+}
+source "$1"
+compose_base_env() { :; }
+docker_cli_paths() { DENSE_MEM_CI_DOCKER_BIN=/fixture/docker; DENSE_MEM_CI_COMPOSE_PLUGIN=/fixture/compose; }
+docker_socket_path() { printf '%s\\n' /fixture/docker.sock; }
+copy_git_source() { :; }
+copy_file_into_container() { :; }
+redact_diagnostics() { cat; }
+report_phase() { :; }
+node() {
+  if [[ "$1" == */ci-resource-report.mjs ]]; then
+    printf '%s\\n' attached > "$RECEIPTS/attached"
+  else
+    command node "$@"
+  fi
+}
+env_value() {
+  case "$1" in
+    CONTROL_PORTAL_TOKEN) printf '%s\\n' fixture-control ;;
+    TELEMETRY_SCRAPE_TOKEN) printf '%s\\n' fixture-telemetry ;;
+    AI_API_URL) printf '%s\\n' https://ordinary.fixture.invalid/v1 ;;
+    AI_API_KEY) printf '%s\\n' fixture-upstream-key ;;
+    *) return 1 ;;
+  esac
+}
+control_api_request() {
+  printf '%s\\n' "\${10}" >> "$RECEIPTS/seeding"
+  case "\${10}" in
+    */teams) printf '%s' '{"data":{"id":"fixture-team"}}' ;;
+    */teams/fixture-team/credentials) printf '%s' '{"data":{"api_key":"fixture-created-key","credential":{"id":"fixture-credential"}}}' ;;
+    *) return 99 ;;
+  esac
+}
+run_scenario 741 2 exclusive "$2" "$2" "$3" "$4"
+`;
+  const ref = "ghcr.io/markhuangai/dense-mem:test-fixture@sha256:" + "b".repeat(64);
+  const networks = new Set();
+  for (const name of ["onboarding", "google_adk_memory"]) {
+    const receipts = join(fixture, name);
+    await mkdir(receipts);
+    await writeFile(join(receipts, "seeding"), "");
+    await execFileAsync("bash", ["-c", lifecycle, "onboarding-host-fixture", join(fixture, "e2e-host-controller.sh"), name, ref, root], {
+      timeout: 12000,
+      env: {
+        PATH: process.env.PATH, HOME: fixture, RECEIPTS: receipts,
+        DENSE_MEM_CI_JOB_DIR: join(fixture, "jobs"),
+        DENSE_MEM_CI_REGISTRY_SCRIPT: join(scripts, "e2e-scenario-registry.mjs"),
+        DENSE_MEM_CI_RUN_PLAYWRIGHT: "0",
+      },
+    });
+    const args = (await readFile(join(receipts, "launch"), "utf8")).split("\0").filter(Boolean);
+    const env = Object.fromEntries(args.flatMap((arg, i) => {
+      if (arg !== "-e") return [];
+      const entry = args[i + 1], separator = entry.indexOf("=");
+      return [[entry.slice(0, separator), entry.slice(separator + 1)]];
+    }));
+    const seeded = (await readFile(join(receipts, "seeding"), "utf8")).split("\n").filter(Boolean);
+    assert.equal((await readFile(join(receipts, "attached"), "utf8")).trim(), "attached");
+    assert.equal(env.DENSE_MEM_E2E_SCENARIO, name);
+    assert.equal(env.DENSE_MEM_E2E_RUNTIME, "production");
+    assert.equal(env.DENSE_MEM_E2E_RUN_PLAYWRIGHT, "0");
+    assert.equal(env.DENSE_MEM_E2E_PROVIDER_URL, "http://synchronous-write-provider:8787");
+    const network = args[args.indexOf("--network") + 1];
+    assert.match(network, /^densemem-ci-741-2-exclusive-/);
+    networks.add(network);
+    if (name === "onboarding") {
+      assert.deepEqual(seeded, []);
+      for (const key of ["TEAM_ID", "TEAM_NAME", "API_KEY", "CREDENTIAL_ID"]) assert.equal(env["DENSE_MEM_E2E_" + key], "");
+      assert.equal(env.AI_API_URL, "");
+      assert.equal(env.AI_API_KEY, "");
+      assert.equal(env.DENSE_MEM_ENTRA_MOCK_URL, "https://entra-mock:9443");
+    } else {
+      assert.deepEqual(seeded, ["http://server:8090/control/api/teams", "http://server:8090/control/api/teams/fixture-team/credentials"]);
+      assert.equal(env.DENSE_MEM_E2E_TEAM_ID, "fixture-team");
+      assert.equal(env.DENSE_MEM_E2E_API_KEY, "fixture-created-key");
+      assert.equal(env.DENSE_MEM_E2E_CREDENTIAL_ID, "fixture-credential");
+      assert.equal(env.AI_API_URL, "https://ordinary.fixture.invalid/v1");
+      assert.equal(env.AI_API_KEY, "fixture-upstream-key");
+    }
+  }
+  assert.equal(networks.size, 2, "onboarding must not reuse an ordinary scenario's stack");
+});
+
+test("onboarding forces its browser scenario and removes only its own acquired client directory", { timeout: 30000 }, async (t) => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-onboarding-dispatch-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const bin = join(fixture, "bin");
+  const inherited = join(fixture, "unrelated");
+  for (const path of [bin, join(fixture, "web"), join(fixture, "tests", "uat"), inherited]) await mkdir(path, { recursive: true });
+  await writeFile(join(inherited, "original"), "leave untouched\n");
+  await writeFile(join(fixture, "web", "package.json"), "{}");
+  for (const script of ["oauth_provider_compatibility_e2e.mjs", "entra_scim_e2e.mjs"]) await writeFile(join(fixture, "tests", "uat", script), "");
+  await executable(join(fixture, "tests", "uat", "onboarding-clients.sh"), `#!/usr/bin/env bash
+set -eu
+[[ "$DENSE_MEM_E2E_ONBOARDING_PRIVATE" != "$FIXTURE_INHERITED" && -d "$DENSE_MEM_E2E_ONBOARDING_PRIVATE" ]]
+printf '%s\\n' "$DENSE_MEM_E2E_ONBOARDING_PRIVATE" > "$RECEIPTS/allocated"
+printf '%s\\n' synthetic > "$DENSE_MEM_E2E_ONBOARDING_PRIVATE/client-marker"
+exit "$FIXTURE_SETUP_STATUS"
+`);
+  await executable(join(bin, "curl"), "#!/usr/bin/env bash\nexit 0\n");
+  await executable(join(bin, "node"), `#!/usr/bin/env bash
+case "$1" in
+  */e2e-scenario-registry.mjs) exec "$FIXTURE_NODE" "$FIXTURE_REGISTRY" "\${@:2}" ;;
+  */oauth_loopback_proxy.mjs) exec sleep 60 ;;
+  */oauth_provider_compatibility_e2e.mjs|*/entra_scim_e2e.mjs) exit 0 ;;
+  *) exec "$FIXTURE_NODE" "$@" ;;
+esac
+`);
+  await executable(join(bin, "npm"), `#!/usr/bin/env bash
+[[ "$*" == "ci --ignore-scripts" ]]
+`);
+  await executable(join(bin, "npx"), `#!/usr/bin/env bash
+set -eu
+if [[ "$DENSE_MEM_E2E_SCENARIO" == onboarding ]]; then
+  [[ -f "$DENSE_MEM_E2E_ONBOARDING_PRIVATE/client-marker" ]]
+fi
+printf '%s\\n' "$DENSE_MEM_E2E_RUN_PLAYWRIGHT" "$@" > "$RECEIPTS/browser"
+`);
+
+  for (const [name, entra, setup, expected] of [
+    ["onboarding", "https://entra.fixture.invalid", 0, 0],
+    ["onboarding", "https://entra.fixture.invalid", 29, 29],
+    ["onboarding", "", 0, 1],
+    ["oauth_provider_compatibility", "https://entra.fixture.invalid", 0, 0],
+  ]) {
+    const receipts = await mkdtemp(join(fixture, "run-"));
+    const execution = execFileAsync("bash", [join(scripts, "e2e-scenario.sh"), name], {
+      timeout: 8000,
+      env: {
+        PATH: bin + ":" + process.env.PATH, HOME: fixture, RECEIPTS: receipts, FIXTURE_INHERITED: inherited,
+        FIXTURE_NODE: process.execPath, FIXTURE_REGISTRY: join(scripts, "e2e-scenario-registry.mjs"),
+        FIXTURE_SETUP_STATUS: String(setup), DENSE_MEM_E2E_SOURCE_ROOT: fixture,
+        DENSE_MEM_E2E_SCENARIO: name, DENSE_MEM_E2E_RUN_PLAYWRIGHT: "0", DENSE_MEM_E2E_ONBOARDING_PRIVATE: inherited,
+        DENSE_MEM_USER_URL: "http://server:8080", DENSE_MEM_CONTROL_URL: "http://server:8090", DENSE_MEM_CONTROL_TOKEN: "fixture-control",
+        DENSE_MEM_ENTRA_MOCK_URL: entra, DENSE_MEM_E2E_TEAM_ID: "fixture-team", DENSE_MEM_E2E_TEAM_NAME: "Fixture",
+        DENSE_MEM_E2E_API_KEY: "fixture-key",
+      },
+    });
+    if (expected === 0) await execution;
+    else await assert.rejects(execution, (error) => error.code === expected);
+    assert.equal(await readFile(join(inherited, "original"), "utf8"), "leave untouched\n");
+
+    if (name === "onboarding" && entra) {
+      const own = (await readFile(join(receipts, "allocated"), "utf8")).trim();
+      assert.match(own, /^\/tmp\/dense-mem-onboarding\.[0-9A-Za-z]{6}$/);
+      await assert.rejects(stat(own), { code: "ENOENT" });
+    } else {
+      await assert.rejects(stat(join(receipts, "allocated")), { code: "ENOENT" });
+    }
+    if (expected !== 0) {
+      await assert.rejects(stat(join(receipts, "browser")), { code: "ENOENT" });
+    } else {
+      const invocation = (await readFile(join(receipts, "browser"), "utf8")).trim().split("\n");
+      assert.deepEqual(invocation, name === "onboarding" ?
+        ["1", "playwright", "test", "--config", "playwright.onboarding.config.ts", "tests-compose/onboarding.spec.ts"] :
+        ["1", "playwright", "test", "--config", "playwright.compose.config.ts", "tests-compose/entra-employee-sign-in.spec.ts"]);
+    }
   }
 });
 

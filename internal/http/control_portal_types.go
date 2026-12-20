@@ -33,6 +33,8 @@ type ControlPortalServices struct {
 	Directory           *accessservice.DirectoryIdentityService
 	ControlIdentity     *accessservice.ControlIdentityService
 	TeamTransfer        *transfer.Service
+	Onboarding          *accessservice.OnboardingService
+	ProviderTest        onboardingProbe
 	Config              settings.AppConfigService
 	Decisions           settings.DecisionConfigService
 	Logs                operations.OperationLogReader

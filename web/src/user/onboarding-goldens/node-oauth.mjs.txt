@@ -1,0 +1,95 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const endpoint = new URL("https://memory.example.test/lab/mcp/c/dense-mem-setup");
+const token = process.env.DENSEMEM_OAUTH_ACCESS_TOKEN;
+if (!token) throw new Error("Supply the credential for this exact MCP resource.");
+const requests = {
+  "remember": {
+    "target_space": "private",
+    "idempotency_key": "<new_retained_operation_key>",
+    "evidence": [
+      {
+        "content": "Dense-Mem stores durable knowledge in PostgreSQL.",
+        "source_type": "manual",
+        "source": "architecture note",
+        "source_key": "example:durable-knowledge",
+        "source_revision": "1"
+      }
+    ]
+  },
+  "ingest_session": {
+    "idempotency_key": "<new_retained_operation_key>",
+    "framework": "generic",
+    "app_name": "notes",
+    "user_id": "external-user",
+    "session_id": "external-session",
+    "events": [
+      {
+        "event_id": "user-event-1",
+        "text": "Ari uses Go.",
+        "occurred_at": "2026-10-10T10:00:00Z"
+      }
+    ]
+  },
+  "recall_memory": {
+    "query": "Where does Dense-Mem store durable knowledge?",
+    "limit": 5,
+    "topic_limit": 3
+  },
+  "trace_memory": {
+    "evidence_id": "<returned_evidence_id>",
+    "include_evidence_content": true,
+    "include_transitions": true,
+    "max_events": 100,
+    "max_fragment_content_runes": 2000
+  }
+};
+const client = new Client({ name: "dense-mem-setup", version: "1.0.0" });
+const transport = new StreamableHTTPClientTransport(endpoint, {
+  requestInit: { headers: { Authorization: "Bearer " + token } },
+});
+function requireEnv(name) {
+  const value = process.env[name];
+  if (!value) throw new Error("Retain the required operation key before writing.");
+  return value;
+}
+async function call(name, args) {
+  const result = await client.callTool({ name, arguments: args });
+  if (result.isError || !result.structuredContent) throw new Error("The MCP operation did not complete.");
+  return result.structuredContent;
+}
+try {
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  const listed = new Set(tools.map((tool) => tool.name));
+  if (!listed.has("recall_memory") || !listed.has("trace_memory")) throw new Error("Read access required.");
+  if (requests.remember && listed.has("remember")) {
+    const request = { ...requests.remember, idempotency_key: requireEnv("DENSEMEM_REMEMBER_KEY") };
+    // Retain the exact request and this key if a retry is needed.
+    const receipt = await call("remember", request);
+    if (receipt.processing_state !== "completed" || receipt.space_kind !== "private"
+        || !receipt.evidence.some((item) => item.evidence_id)) throw new Error("Private Remember did not complete.");
+    console.log("Remember verified");
+  }
+  if (requests.ingest_session && listed.has("ingest_session")) {
+    const key = requireEnv("DENSEMEM_SESSION_KEY");
+    const request = { ...requests.ingest_session, idempotency_key: key, session_id: key };
+    const receipt = await call("ingest_session", request);
+    if (receipt.processing_state !== "completed" || !["stored", "no_memory"].includes(receipt.memory_outcome)) {
+      throw new Error("Session intake did not complete.");
+    }
+    console.log("Session verified: " + receipt.memory_outcome);
+  }
+  const recall = await call("recall_memory", requests.recall_memory);
+  const id = recall.results[0]?.evidence_id;
+  if (!id) throw new Error("Write or select visible Evidence before trying this Recall.");
+  const trace = await call("trace_memory", { ...requests.trace_memory, evidence_id: id });
+  if (trace.evidence?.evidence_id !== id) throw new Error("Trace did not return the recalled Evidence.");
+  console.log("Recall and Trace verified");
+} catch {
+  console.error("Dense-Mem client verification failed.");
+  process.exitCode = 1;
+} finally {
+  await client.close();
+}

@@ -1,0 +1,49 @@
+import asyncio
+import json
+import os
+from densemem import DenseMemClient
+
+endpoint = "https://memory.example.test/lab/mcp/c/dense-mem-setup"
+requests = json.loads("{\"remember\":{\"target_space\":\"private\",\"idempotency_key\":\"<new_retained_operation_key>\",\"evidence\":[{\"content\":\"Dense-Mem stores durable knowledge in PostgreSQL.\",\"source_type\":\"manual\",\"source\":\"architecture note\",\"source_key\":\"example:durable-knowledge\",\"source_revision\":\"1\"}]},\"ingest_session\":{\"idempotency_key\":\"<new_retained_operation_key>\",\"framework\":\"generic\",\"app_name\":\"notes\",\"user_id\":\"external-user\",\"session_id\":\"external-session\",\"events\":[{\"event_id\":\"user-event-1\",\"text\":\"Ari uses Go.\",\"occurred_at\":\"2026-10-10T10:00:00Z\"}]},\"recall_memory\":{\"query\":\"Where does Dense-Mem store durable knowledge?\",\"limit\":5,\"topic_limit\":3},\"trace_memory\":{\"evidence_id\":\"<returned_evidence_id>\",\"include_evidence_content\":true,\"include_transitions\":true,\"max_events\":100,\"max_fragment_content_runes\":2000}}")
+# Obtain the access token separately for this exact resource. Never use a refresh token.
+async def access_token():
+    return os.environ["DENSEMEM_OAUTH_ACCESS_TOKEN"]
+
+options = {"token_provider": access_token}
+
+async def main():
+    client = DenseMemClient(endpoint, **options)
+    tools = {tool.name for tool in (await client.list_tools()).tools}
+    if not {"recall_memory", "trace_memory"} <= tools:
+        raise ValueError("Read access required.")
+    if "remember" in tools and "remember" in requests:
+        request = {**requests["remember"], "idempotency_key": os.environ["DENSEMEM_REMEMBER_KEY"]}
+        # Keep the exact request and its key for any retry.
+        receipt = await client.remember(request)
+        if receipt["processing_state"] != "completed" or receipt["space_kind"] != "private" or not any(
+            item.get("evidence_id") for item in receipt["evidence"]
+        ):
+            raise ValueError("Private Remember did not complete.")
+        print("Remember verified")
+    if "ingest_session" in tools and "ingest_session" in requests:
+        key = os.environ["DENSEMEM_SESSION_KEY"]
+        request = {**requests["ingest_session"], "idempotency_key": key, "session_id": key}
+        receipt = await client.ingest_session(request)
+        if receipt["processing_state"] != "completed" or receipt["memory_outcome"] not in ("stored", "no_memory"):
+            raise ValueError("Session intake did not complete.")
+        print("Session verified: " + receipt["memory_outcome"])
+    recall = await client.recall_memory(requests["recall_memory"])
+    results = [entry["evidence_id"] for entry in recall["results"]]
+    if not results:
+        raise ValueError("Write or select visible Evidence before trying this Recall.")
+    evidence_id = results[0]
+    traced = await client.trace_memory({**requests["trace_memory"], "evidence_id": evidence_id})
+    if not traced["evidence"] or traced["evidence"]["evidence_id"] != evidence_id:
+        raise ValueError("Trace did not return the recalled Evidence.")
+    print("Recall and Trace verified")
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Exception:
+        raise SystemExit("Dense-Mem client verification failed.") from None

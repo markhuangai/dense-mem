@@ -106,7 +106,7 @@ run_scenario() {
   [[ "$helpers" =~ ^[a-z0-9_,]*$ ]] || fail "invalid helper profile list"
   local created_at
   created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
+  if [[ "$scenario" == "synchronous_write_telemetry_disabled" || "$scenario" == "onboarding" ]]; then
     export DENSE_MEM_E2E_TELEMETRY_DISABLED=1
     export DENSE_MEM_CI_TELEMETRY_ENABLED=false
   fi
@@ -127,8 +127,12 @@ run_scenario() {
   local test_image="$SCENARIO_TEST_IMAGE" control_token telemetry_token embedding_api_url upstream_api_key embedding_model embedding_dimensions embedding_batch_items remember_model postgres_user postgres_password postgres_db
   control_token="$(env_value CONTROL_PORTAL_TOKEN 2>/dev/null || true)"
   telemetry_token="$(env_value TELEMETRY_SCRAPE_TOKEN 2>/dev/null || cat "$TELEMETRY_TOKEN_FILE")"
-  embedding_api_url="$(env_value AI_API_URL 2>/dev/null || true)"
-  upstream_api_key="$(env_value AI_API_KEY 2>/dev/null || true)"
+  embedding_api_url=""
+  upstream_api_key=""
+  if [[ "$scenario" != "onboarding" ]]; then
+    embedding_api_url="$(env_value AI_API_URL 2>/dev/null || true)"
+    upstream_api_key="$(env_value AI_API_KEY 2>/dev/null || true)"
+  fi
   embedding_model="$(env_value AI_API_EMBEDDING_MODEL 2>/dev/null || true)"
   embedding_dimensions="$(env_value AI_API_EMBEDDING_DIMENSIONS 2>/dev/null || true)"
   embedding_batch_items="$(env_value AI_API_EMBEDDING_MAX_BATCH_ITEMS 2>/dev/null || printf '%s' 256)"
@@ -195,8 +199,10 @@ run_scenario() {
       fail "MCP SDK parity driver failed"
   fi
 
-  local team_name="Dense-Mem CI ${run_id}-${attempt}-${scenario}"
-  local team_payload team_response team_id credential_payload credential_response api_key credential_id
+  local team_name="" team_id="" api_key="" credential_id=""
+  if [[ "$scenario" != "onboarding" ]]; then
+  team_name="Dense-Mem CI ${run_id}-${attempt}-${scenario}"
+  local team_payload team_response credential_payload credential_response
   team_payload="$(node -e 'process.stdout.write(JSON.stringify({name: process.argv[1], description: "production-image E2E scenario"}))' "$team_name")"
   team_response="$(control_api_request "$project" "$phase" "$stack_scenario" "$digest" "$run_id" "$attempt" "$image_ref" "$helper_overlay" "$control_token" "http://server:8090/control/api/teams" "$team_payload")" || fail "control portal did not return a team"
   team_id="$(printf '%s' "$team_response" | node -e 'let input="";process.stdin.on("data",c=>input+=c);process.stdin.on("end",()=>{const value=JSON.parse(input).data?.id;if(!value)process.exit(1);process.stdout.write(value);});')" || fail "control portal did not return a team"
@@ -204,6 +210,8 @@ run_scenario() {
   credential_response="$(control_api_request "$project" "$phase" "$stack_scenario" "$digest" "$run_id" "$attempt" "$image_ref" "$helper_overlay" "$control_token" "http://server:8090/control/api/teams/${team_id}/credentials" "$credential_payload")" || fail "control portal did not return a credential"
   api_key="$(printf '%s' "$credential_response" | node -e 'let input="";process.stdin.on("data",c=>input+=c);process.stdin.on("end",()=>{const value=JSON.parse(input).data?.api_key;if(!value)process.exit(1);process.stdout.write(value);});')" || fail "control portal did not return a credential"
   credential_id="$(printf '%s' "$credential_response" | node -e 'let input="";process.stdin.on("data",c=>input+=c);process.stdin.on("end",()=>{const value=JSON.parse(input).data?.credential?.id;if(!value)process.exit(1);process.stdout.write(value);});')" || fail "control portal did not return a credential ID"
+
+  fi
 
   local oauth_token="" oauth_harness="" helper_runtime="${helper_dir}/runtime.env"
   local oauth_session_token="oauth-session-${run_id}-${scenario}" oauth_csrf_token="oauth-csrf-${run_id}-${scenario}"
@@ -300,7 +308,7 @@ run_scenario() {
   if [[ -n "$grafana_password" ]]; then
     docker_args+=(-e "DENSE_MEM_E2E_GRAFANA_ADMIN_PASSWORD=${grafana_password}")
   fi
-  if [[ "$scenario" == "oauth_provider_compatibility" || "$scenario" == "user_portal_prefix" ]]; then
+  if [[ "$scenario" == "oauth_provider_compatibility" || "$scenario" == "user_portal_prefix" || "$scenario" == "onboarding" ]]; then
     docker_args+=(-e "DENSE_MEM_ENTRA_MOCK_URL=https://entra-mock:9443")
   fi
   if [[ "$scenario" == "team_transfer" ]]; then
@@ -343,6 +351,11 @@ run_scenario() {
     if [[ -n "$container" && "$scenario" == "ontology_organization" ]]; then
       collect_remember_failure_diagnostics "$container" "$source_dir" "$project" ||
         printf '%s\n' 'Remember temporary failure diagnosis is unavailable' >&2
+    fi
+    if [[ "$scenario" == "onboarding" ]]; then
+      printf '%s\n' 'onboarding failure: private payload windows and fixture logs are not exported' >&2
+      ci_compose ps --services --status running 2>/dev/null || true
+      return 0
     fi
     printf 'dense-mem CI scenario [%s]: failed stack diagnostics\n' "$scenario" >&2
     set +e

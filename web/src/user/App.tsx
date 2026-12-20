@@ -7,8 +7,6 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
-  Check,
-  Copy,
   KeyRound,
   LogOut,
   Network,
@@ -28,9 +26,10 @@ import {
   UserCredential,
   UserSession,
 } from "./api";
-import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, CreatedCredentialNotice, SectionHeading, writeClipboardText } from "../ui/components";
+import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, CreatedCredentialNotice, SectionHeading } from "../ui/components";
 import { DenseMemMark } from "../ui/motion";
 import { SearchPanel } from "./SearchPanel";
+import { OnboardingConnection } from "./OnboardingConnection";
 import { MemoryAccessSummary, memoryPermissionLabel } from "../credentialPermissions";
 import { credentialExpiryInput } from "../credentialExpiry";
 import { ResponsiveInspector } from "../ui/inspector";
@@ -279,6 +278,9 @@ function UserAuth() {
           <KeyRound size={17} aria-hidden="true" />
           Sign in
         </Button>
+        {ssoProviders.length === 0 && !draftToken.trim() && (
+          <p className="form-meta">No key yet? If your team doesn't offer single sign-on, ask your private Control operator for a team key.</p>
+        )}
         {ssoProviders.length > 0 && (
           <div className="sso-provider-list">
             {ssoProviders.map((provider) => (
@@ -448,7 +450,7 @@ function UserPortal({
       theme={theme}
       title="Knowledge"
       icon={<DenseMemMark />}
-      topbarActions={<>{session && <UserContextBar session={session} />}{themeMenu}
+      topbarActions={<>{session && !switchingTeam && <UserContextBar key={[session.team.id, session.credential?.id ?? "sso", session.membership.role, ...session.membership.grants].join(":")} api={api} session={session} />}{themeMenu}
         <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh session" disabled={switchingTeam || loading} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadSession(); })}><RefreshCw size={17} aria-hidden="true" /></Button>
         <Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:has-[>svg]:px-0" type="button" aria-label="Sign out" onClick={() => void transition(async () => { try { await onSignOut(); return true; } catch (err) { setError(readError(err)); return false; } })}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button>
       </>}
@@ -507,32 +509,17 @@ function UserPortal({
   );
 }
 
-function UserContextBar({ session }: { session: UserSession }) {
-  const [copied, setCopied] = useState(false);
-  const copyFallbackRef = useRef<HTMLInputElement>(null);
-  const configuredBase = session.public_base_url.trim().replace(/\/+$/, "");
-  const browserBase = `${window.location.origin}${portalBasePath()}`;
-  const mcpURL = (configuredBase || browserBase) + "/mcp";
-  useEffect(() => { setCopied(false); }, [mcpURL]);
-  useEffect(() => {
-    if (!copied) return;
-    const timeout = window.setTimeout(() => setCopied(false), 2000);
-    return () => window.clearTimeout(timeout);
-  }, [copied]);
-  return <Dialog><DialogTrigger asChild><Button variant="outline" size="sm"><Network size={16} aria-hidden="true" /><span>Connect</span></Button></DialogTrigger>
-    <DialogContent><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Paste this URL into your MCP client.</DialogDescription></DialogHeader>
-      <div className="connection-details">
+function UserContextBar({ api, session }: { api: UserApi; session: UserSession }) {
+  const [open, setOpen] = useState(false);
+  // Replacing the API identity remounts the open connection content even when
+  // a new credential still belongs to this team.
+  useEffect(() => { setOpen(false); }, [api]);
+  return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild><Button variant="outline" size="sm"><Network size={16} aria-hidden="true" /><span>Connect</span></Button></DialogTrigger>
+    <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Check setup and copy a runnable client configuration.</DialogDescription></DialogHeader>
+      <div className="connection-details min-w-0">
         <div><h3>Current portal team</h3><strong>{session.team.name}</strong><code aria-label="Team ID">{session.team.id}</code></div>
-        <div><h3>MCP URL</h3><code aria-label="MCP URL">{mcpURL}</code><Input ref={copyFallbackRef} className="sr-only" value={mcpURL} readOnly tabIndex={-1} aria-hidden="true" />
-          <Button variant="outline" size="sm" className="mt-3" aria-label={copied ? "MCP URL copied" : "Copy MCP URL"} onClick={async () => setCopied(await writeClipboardText(mcpURL, copyFallbackRef.current))}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? "Copied" : "Copy MCP URL"}</Button>
-          {configuredBase
-            ? <p className="form-meta">In Dense-Mem browser sign-in, your API key selects its team. With company SSO, choose one team for the connection.</p>
-            : <p className="form-meta">This browser address supports a directly configured API key. Set the public base URL in Control to enable MCP discovery.</p>}
-        </div>
-        {configuredBase && <div><h3>Several OAuth connections</h3><code aria-label="MCP connection alias URL">{configuredBase + "/mcp/c/<alias>"}</code>
-          <p className="form-meta">If your client requires different URLs, use an alias such as research or support. Each alias signs in separately for one team. Start with a letter or digit and use up to 64 letters, digits, hyphens, or underscores.</p>
-        </div>}
         <div><h3>Your memory access</h3><MemoryAccessSummary access={session.memory_access} /></div>
+        {open && <OnboardingConnection api={api} ordinaryBase={session.public_base_url} canShowCredential={canShowMyCredential(session)} onClose={() => setOpen(false)} />}
       </div>
     </DialogContent>
   </Dialog>;

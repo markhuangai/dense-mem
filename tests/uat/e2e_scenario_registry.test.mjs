@@ -17,6 +17,18 @@ import {
 
 const registry = readRegistry();
 
+test("onboarding production registry admits the mandatory exclusive browser scenario", () => {
+  const scenario = classifyScenario(registry, "onboarding");
+  assert.equal(scenario.audited, true);
+  assert.equal(scenario.runtime, "production");
+  assert.equal(scenario.isolation, "exclusive");
+  assert.equal(scenario.timeout_minutes, 30);
+  assert.equal(scenario.playwright, true);
+  assert.deepEqual(scenario.helper_profiles, ["synchronous_write", "oauth_compatibility", "playwright"]);
+  assert.equal(matrixFor(registry, "all").include.filter(({name}) => name === "onboarding").length, 1);
+});
+
+
 test("LangChain retrieval is included in the full production matrix with auth fixtures", async () => {
   const scenario = classifyScenario(registry, "langchain_retriever");
   assert.equal(scenario.audited, true);

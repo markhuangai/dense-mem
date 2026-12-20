@@ -1,0 +1,115 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { UserOnboarding } from "../onboarding-types";
+import { OnboardingConnection } from "./OnboardingConnection";
+import { UserPortalApp } from "./App";
+import { jsonResponse } from "./App.test-helpers";
+import type { UserApi } from "./api";
+
+const base = "https://memory.example.test";
+const view:UserOnboarding={viewer:"key",memory_access:{private:{read:true,write:true},team_shared:{read:true,write:false}},
+  can_manage_personal:false,can_manage_team:true,can_rotate_key:false,
+  steps:[{id:"employee_sso",required:false,state:"missing",reason:"no_employee_provider",next_action:"Ask your private Control operator for a team credential."}],
+  connection:{contract:"dense-mem.v2.8.0",resource:base+"/mcp",allow_browser_key_fallback:false,allow_oauth:false,oauth_mode:"unavailable",
+    requests:{ recall_memory:{query:"test"},trace_memory:{evidence_id:"<returned_evidence_id>"} }}};
+
+describe("user onboarding connection",()=>{
+  it("guides a signed-out first-time user to their private operator without a Control URL", async () => {
+    sessionStorage.clear();
+    const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/sso/providers")
+      ? jsonResponse({ data: [] })
+      : jsonResponse({ message: "Authentication required" }, 401));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      render(<UserPortalApp />);
+      const guidance = await screen.findByText(/No key yet.*private Control operator for a team key/);
+      expect(guidance.querySelector("a")).toBeNull();
+      expect(guidance.textContent).not.toMatch(/https?:\/\/|\/control/);
+      await userEvent.type(screen.getByLabelText("API key"), "fixture-entry");
+      expect(screen.queryByText(/No key yet/)).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps an SSO manager in team administration rather than directing them to personal credentials", async () => {
+    const api={onboarding:vi.fn().mockResolvedValue({...view,viewer:"sso",can_manage_team:true})} as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()}/>);
+    expect(await screen.findByRole("link",{name:"Open ordinary team administration"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:"Open My credentials"})).not.toBeInTheDocument();
+  });
+
+  it("shows ordinary manager administration but never grants personal setup to a key",async()=>{
+    const api={onboarding:vi.fn().mockResolvedValue(view)} as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential={true} onClose={vi.fn()}/>);
+    expect(await screen.findByRole("link",{name:"Open ordinary team administration"})).toHaveAttribute("href","?section=team");
+    expect(screen.queryByRole("link",{name:"Open My credentials"})).not.toBeInTheDocument();
+    expect(screen.getByRole("option",{name:"Caller OAuth access token"})).toBeDisabled();
+    const copy=screen.getByTestId("onboarding-copy-text").textContent;
+    await userEvent.click(screen.getByRole("button",{name:"Copy client example"}));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(copy);
+    expect(copy).not.toContain("dmoa_");
+    expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
+  });
+
+  it("copies exact multiline code by selection and shows manual instructions if neither copy method works", async () => {
+    const api = { onboarding: vi.fn().mockResolvedValue(view) } as unknown as UserApi;
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("clipboard unavailable"));
+    const priorCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const selected: string[] = [];
+    const fallback = vi.fn((_command: string) => {
+      const active = document.activeElement;
+      selected.push(active instanceof HTMLTextAreaElement
+        ? active.value.slice(active.selectionStart, active.selectionEnd)
+        : "");
+      return selected.length === 1;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
+    try {
+      render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()} />);
+      const displayed = await screen.findByTestId("onboarding-copy-text");
+      const example = displayed.textContent ?? "";
+      expect(example).toContain("\n\nconst endpoint");
+      expect(example).toContain("\n  await client.connect");
+      const button = screen.getByRole("button", { name: "Copy client example" });
+
+      fireEvent.click(button);
+      expect(await screen.findByText("Client example copied.")).toBeVisible();
+      expect(clipboard).toHaveBeenNthCalledWith(1, example);
+      expect(fallback).toHaveBeenNthCalledWith(1, "copy");
+      expect(selected).toEqual([example]);
+      expect(document.querySelector("textarea")).toBeNull();
+
+      fireEvent.click(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy the client example. Select the code above and copy it manually.");
+      expect(clipboard).toHaveBeenNthCalledWith(2, example);
+      expect(fallback).toHaveBeenNthCalledWith(2, "copy");
+      expect(selected).toEqual([example, example]);
+      expect(screen.queryByText("Client example copied.")).not.toBeInTheDocument();
+      expect(displayed.textContent).toBe(example);
+      expect(document.querySelector("textarea")).toBeNull();
+    } finally {
+      clipboard.mockRestore();
+      if (priorCommand) Object.defineProperty(document, "execCommand", priorCommand);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("clears pending state on actor/API change and shows SSO personal links only after the fresh result",async()=>{
+    let resolveOld:(value:UserOnboarding)=>void=()=>{};
+    const old=vi.fn((_signal:AbortSignal)=>new Promise<UserOnboarding>(resolve=>{resolveOld=resolve;}));
+    const api={onboarding:old} as unknown as UserApi;
+    const changed={onboarding:vi.fn().mockResolvedValue({...view,viewer:"sso",can_manage_team:false,can_manage_personal:true,
+      connection:{...view.connection,resource:undefined}})} as unknown as UserApi;
+    const {rerender}=render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()}/>);
+    await screen.findByRole("status");
+    rerender(<OnboardingConnection api={changed} ordinaryBase={base} canShowCredential onClose={vi.fn()}/>);
+    expect(old.mock.calls[0][0].aborted).toBe(true);
+    await act(async()=>resolveOld(view));
+    expect(await screen.findByRole("link",{name:"Open My credentials"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:"Open ordinary team administration"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Copy client example"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Copy MCP URL"})).not.toBeInTheDocument();
+  });
+});

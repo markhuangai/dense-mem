@@ -23,9 +23,11 @@ NODE
 : "${DENSE_MEM_USER_URL:?DENSE_MEM_USER_URL is required}"
 : "${DENSE_MEM_CONTROL_URL:?DENSE_MEM_CONTROL_URL is required}"
 : "${DENSE_MEM_CONTROL_TOKEN:?DENSE_MEM_CONTROL_TOKEN is required}"
-: "${DENSE_MEM_E2E_TEAM_ID:?DENSE_MEM_E2E_TEAM_ID is required}"
-: "${DENSE_MEM_E2E_TEAM_NAME:?DENSE_MEM_E2E_TEAM_NAME is required}"
-: "${DENSE_MEM_E2E_API_KEY:?DENSE_MEM_E2E_API_KEY is required}"
+if [[ "$SCENARIO" != "onboarding" ]]; then
+  : "${DENSE_MEM_E2E_TEAM_ID:?DENSE_MEM_E2E_TEAM_ID is required}"
+  : "${DENSE_MEM_E2E_TEAM_NAME:?DENSE_MEM_E2E_TEAM_NAME is required}"
+  : "${DENSE_MEM_E2E_API_KEY:?DENSE_MEM_E2E_API_KEY is required}"
+fi
 log "starting"
 
 wait_for_url() {
@@ -58,7 +60,7 @@ if [[ -n "${DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN:-}" ]]; then
     wait_for_url "Entra OIDC mock" "${DENSE_MEM_ENTRA_MOCK_URL%/}/.well-known/openid-configuration" "${NODE_EXTRA_CA_CERTS:-}"
   fi
 fi
-if [[ "$SCENARIO" == "langchain_retriever" || "$SCENARIO" == "google_adk_memory" || "$SCENARIO" == "session_ingest" || "$SCENARIO" == "python_client" || "$SCENARIO" == "mcp_transport_cancellation" || "$SCENARIO" == "synchronous_write" || "$SCENARIO" == "decision_providers" || "$SCENARIO" == "synchronous_write_primitives" || "$SCENARIO" == "synchronous_write_telemetry_disabled" ]]; then
+if [[ "$SCENARIO" == "onboarding" || "$SCENARIO" == "langchain_retriever" || "$SCENARIO" == "google_adk_memory" || "$SCENARIO" == "session_ingest" || "$SCENARIO" == "python_client" || "$SCENARIO" == "mcp_transport_cancellation" || "$SCENARIO" == "synchronous_write" || "$SCENARIO" == "decision_providers" || "$SCENARIO" == "synchronous_write_primitives" || "$SCENARIO" == "synchronous_write_telemetry_disabled" ]]; then
   wait_for_url "synchronous-write provider" "http://synchronous-write-provider:8787/health"
 fi
 if [[ "$SCENARIO" == "team_transfer" ]]; then
@@ -67,16 +69,18 @@ if [[ "$SCENARIO" == "team_transfer" ]]; then
 fi
 
 # Employee callbacks must use a browser-reachable canonical loopback or HTTPS base.
-if [[ "$SCENARIO" == "oauth_provider_compatibility" ]]; then
-  node "${ROOT_DIR}/tests/uat/oauth_loopback_proxy.mjs" "$DENSE_MEM_USER_URL" &
+if [[ "$SCENARIO" == "oauth_provider_compatibility" || "$SCENARIO" == "onboarding" ]]; then
+  mount=""
+  if [[ "$SCENARIO" == "onboarding" ]]; then mount="/lab"; fi
+  node "${ROOT_DIR}/tests/uat/oauth_loopback_proxy.mjs" "$DENSE_MEM_USER_URL" "$mount" &
   oauth_proxy_pid=$!
   stop_oauth_proxy() {
-    kill "$oauth_proxy_pid"
-    wait "$oauth_proxy_pid"
+    kill "$oauth_proxy_pid" || true
+    wait "$oauth_proxy_pid" || true
   }
   trap stop_oauth_proxy EXIT
-  export DENSE_MEM_USER_URL="http://127.0.0.1:18080"
-  wait_for_url "employee public ingress" "$DENSE_MEM_USER_URL/ready"
+  export DENSE_MEM_USER_URL="http://127.0.0.1:18080$mount"
+  wait_for_url "employee public ingress" "http://127.0.0.1:18080/ready"
 fi
 
 export DENSE_MEM_E2E_COMPOSE_PROJECT="${DENSE_MEM_E2E_COMPOSE_PROJECT:-}"
@@ -154,6 +158,7 @@ run_playwright() {
   esac
   local -a specs=("tests-compose/search-convergence.spec.ts" "tests-compose/compose-portal.spec.ts" "tests-compose/portal-audit.spec.ts")
   case "$SCENARIO" in
+    onboarding) specs=("tests-compose/onboarding.spec.ts") ;;
     decision_providers) specs=("tests-compose/decisions.spec.ts") ;;
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
@@ -172,7 +177,9 @@ run_playwright() {
   if [[ -e "$web_dir" ]]; then rm -r -- "$web_dir"; fi
   mkdir -p "$web_dir"
   cp -a "${ROOT_DIR}/web/." "$web_dir/"
-  if (cd "$web_dir" && npm ci --ignore-scripts && npx playwright test --config playwright.compose.config.ts "${specs[@]}"); then
+  local config="playwright.compose.config.ts"
+  if [[ "$SCENARIO" == "onboarding" ]]; then config="playwright.onboarding.config.ts"; fi
+  if (cd "$web_dir" && npm ci --ignore-scripts && npx playwright test --config "$config" "${specs[@]}"); then
     status=0
   else
     status=$?
@@ -188,7 +195,49 @@ run_playwright() {
   log "passed Playwright specs: ${specs[*]}"
 }
 
+run_onboarding() (
+  : "${DENSE_MEM_ENTRA_MOCK_URL:?Entra OIDC fixture is required}"
+  # Ignore any inherited handoff. Only this invocation can assign the
+  # workspace that its private cleanup will consider removing.
+  onboarding_copy_directory=""
+  onboarding_copy_identity=""
+  is_onboarding_copy_directory() {
+    [[ "$onboarding_copy_directory" =~ ^/tmp/dense-mem-onboarding[.][[:alnum:]]{6}$ &&
+      -d "$onboarding_copy_directory" && ! -L "$onboarding_copy_directory" ]]
+  }
+  cleanup_onboarding_copy_directory() {
+    local status=$? current_identity=""
+    trap - EXIT
+    if [[ -n "$onboarding_copy_directory" ]]; then
+      if is_onboarding_copy_directory &&
+        current_identity="$(stat -c '%d:%i' -- "$onboarding_copy_directory")" &&
+        [[ -n "$onboarding_copy_identity" && "$current_identity" == "$onboarding_copy_identity" ]] &&
+        rm -r -- "$onboarding_copy_directory" &&
+        [[ ! -e "$onboarding_copy_directory" && ! -L "$onboarding_copy_directory" ]]; then
+        :
+      else
+        log "private onboarding client workspace cleanup was not verified"
+        ((status != 0)) || status=1
+      fi
+    fi
+    exit "$status"
+  }
+  trap cleanup_onboarding_copy_directory EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  onboarding_copy_directory="$(mktemp -d /tmp/dense-mem-onboarding.XXXXXX)" ||
+    fail "private onboarding client workspace could not be created"
+  is_onboarding_copy_directory || fail "private onboarding client workspace is invalid"
+  onboarding_copy_identity="$(stat -c '%d:%i' -- "$onboarding_copy_directory")" ||
+    fail "private onboarding client workspace ownership could not be established"
+  readonly onboarding_copy_directory onboarding_copy_identity
+  export DENSE_MEM_E2E_ONBOARDING_PRIVATE="$onboarding_copy_directory"
+  bash "${ROOT_DIR}/tests/uat/onboarding-clients.sh"
+  DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
+)
+
 case "$SCENARIO" in
+  onboarding) run_onboarding ;;
   langchain_retriever) bash "${ROOT_DIR}/packages/python/scripts/e2e.sh" langchain_retriever ;;
   ontology_management) run_node_case tests/uat/topic_management_e2e.mjs ;;
   ontology_upgrade) run_node_case tests/uat/topic_upgrade_e2e.mjs ;;

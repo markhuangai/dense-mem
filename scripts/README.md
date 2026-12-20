@@ -98,6 +98,23 @@ run-owned fixture files stay in the scenario container and are removed after
 verification. Hosted receipts must include the exact source, candidate digest,
 both browser projects, registered PostgreSQL cases and cleanup outcome.
 
+### Guided onboarding
+
+The exclusive `onboarding` production scenario starts with required settings
+and no seeded team. A separate startup check rejects missing required settings.
+The normal candidate keeps structural readiness through a deterministic
+provider failure, complete repairs, explicit retest and existing administration.
+It verifies the mounted Control and user paths, scopes, OAuth resources, and
+eight unmodified clipboard outputs in clean Node, Python, ADK and LangChain
+clients. Chromium and Pixel 7 projects each run with one worker.
+
+Use the existing trusted production-image E2E queue after current-head
+review and local offline regressions when the worker has no Docker. The
+run must name `onboarding`, the exact source and image digest, both browser
+projects, all intended clipboard executions and successful resource cleanup.
+No live evaluation is part of setup validation. Raw protected provider payloads
+stay in the disposable controller, not in CI logs or browser artifacts.
+
 ## Pull-request validation
 
 Main-targeting PRs retain the repository's configured review-first policy.
