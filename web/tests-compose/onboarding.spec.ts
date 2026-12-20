@@ -144,6 +144,7 @@ test("desktop first boot repairs its provider and executes eight actual copies",
         const mapped = await request.post(control + "/sso/providers/" + id + "/mappings", { headers: managedHeaders,
           data: { group_id: "11111111-2222-4333-8444-555555555555", team_id: team.id, role: "member", scopes: ["read"], enabled: true } });
         expect(mapped.status()).toBe(201);
+        await employee.addCookies([{ name: "entra_fixture_account", value: "mapped", url: entra, secure: true, sameSite: "Lax" }]);
         const employeePage = await employee.newPage();
         await employeePage.goto(base + "/ui/");
         const callback = employeePage.waitForResponse((response) => response.url().startsWith(base + "/ui/api/sso/callback?"));

@@ -853,7 +853,8 @@ start_stack() (
         fail "onboarding startup fixture left a container"
       fi
       [[ "$status" == 1 && "$missing" == *"$name"* && "$missing" == *"required"* ]] || fail "onboarding startup did not report missing $name"
-      printf 'onboarding required startup setting rejected: %s\n' "$name"
+      # Stdout is reserved for the final Compose project name.
+      printf 'onboarding required startup setting rejected: %s\n' "$name" >&2
     done
     unset missing
   fi

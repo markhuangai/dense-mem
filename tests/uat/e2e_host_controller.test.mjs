@@ -1485,6 +1485,61 @@ printf '%s\\n' densemem-ci-test`]);
   assert.match(stderr, /^dense-mem CI phase: phase=image_acquisition project=densemem-ci-test status=1 elapsed_seconds=2 attempt=2\n$/);
 });
 
+test("onboarding startup rejections leave only the project on stdout", async () => {
+  const checksStart = stack.indexOf('\n  if [[ "$scenario" == "onboarding" ]]; then\n    # One-shot server');
+  const checksEnd = stack.indexOf('\n  if [[ "$scenario" == "team_transfer" ]]', checksStart);
+  const projectReceipt = stack.lastIndexOf('\n  report_phase fixture_preparation "$phase_started" 0\n');
+  const stackEnd = stack.indexOf("\n)", projectReceipt);
+  assert.ok(checksStart >= 0 && checksEnd > checksStart && projectReceipt > checksEnd && stackEnd > projectReceipt);
+
+  const script = `set -euo pipefail
+docker() { [[ "$1" == inspect ]] || return 90; return 1; }
+timeout() {
+  local arg setting
+  for arg in "$@"; do
+    case "$arg" in
+      CONTROL_PORTAL_TOKEN=|AI_API_URL=)
+        setting="\${arg%=}"
+        if [[ "$setting" == "$missing_required_message" ]]; then
+          printf '%s\\n' 'unclassified synthetic startup rejection' >&2
+        else
+          printf '%s is required\\n' "$setting" >&2
+        fi
+        return 1 ;;
+    esac
+  done
+  return 91
+}
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+report_phase() { :; }
+fixture() (
+  local scenario="$1" missing_required_message="$2" project=densemem-ci-fixture phase_started=0
+  local ENV_FILE=/dev/null COMPOSE_PROJECT_NAME="$project" COMPOSE_FILE=/dev/null DENSE_MEM_CI_COMPOSE_OVERLAY_FILE=/dev/null
+  local -a profiles=()
+${stack.slice(checksStart, checksEnd)}
+${stack.slice(projectReceipt, stackEnd)}
+)
+fixture "$1" "$2"`;
+  const invoke = (scenario, missingRequiredMessage = "") =>
+    run("bash", ["-c", script, "onboarding-startup-output", scenario, missingRequiredMessage], { timeout: 5000 });
+  const tokenMarker = "onboarding required startup setting rejected: CONTROL_PORTAL_TOKEN\n";
+  const providerMarker = "onboarding required startup setting rejected: AI_API_URL\n";
+
+  const ordinary = await invoke("google_adk_memory");
+  assert.equal(ordinary.stdout, "densemem-ci-fixture\n");
+  assert.equal(ordinary.stderr, "");
+  const onboarding = await invoke("onboarding");
+  assert.equal(onboarding.stdout, ordinary.stdout);
+  assert.equal(onboarding.stderr, tokenMarker + providerMarker);
+
+  await assert.rejects(invoke("onboarding", "AI_API_URL"), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    assert.equal(error.stderr, tokenMarker + "onboarding startup did not report missing AI_API_URL\n");
+    return true;
+  });
+});
+
 test("blob response-header timeouts retry once and permanent failures do not retry", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-pull-timeout-"));
   try {
@@ -1589,7 +1644,7 @@ report_phase() { :; }
 cleanup_identity_cleanup_lock() { printf 'unlock\\n' >> "$FIXTURE_EVENTS"; }
 stop_stack() { printf 'stop\\n' >> "$FIXTURE_EVENTS"; }
 run_fixture() {
-  local current_phase=fixture_preparation phase_started=$SECONDS project=fixture-project
+  local scenario=google_adk_memory current_phase=fixture_preparation phase_started=$SECONDS project=fixture-project
   local runtime_compose_path="" DENSE_MEM_CI_HELPER_DIR="" DENSE_MEM_CI_PRIVATE_DIR=""
 ${stack.slice(start, end)}
   exit 17

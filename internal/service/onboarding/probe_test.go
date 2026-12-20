@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 
 const probeFixtureSecret = "probe-fixture-configured-credential"
 const probeCallerSecret = "probe-fixture-caller-credential"
+const probeFixtureWrongAssessmentEvidence = 10
 
 type probeFixture struct {
 	mode            atomic.Int32
@@ -256,6 +258,9 @@ func (f *probeFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		response = map[string]any{"request_id": input.ID, "evidence_security_results": passed(input.Evidence[0].ID), "evidence_equivalence_results": []any{}, "evidence_conflict_results": []any{}}
+		if mode == probeFixtureWrongAssessmentEvidence {
+			response["evidence_security_results"] = passed("unrequested-fixture-evidence")
+		}
 	default:
 		w.WriteHeader(400)
 		return
@@ -274,4 +279,71 @@ func (f *probeFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		"choices": []any{map[string]any{"index": 0, "finish_reason": finish, "message": message}},
 		"secret":  "admitted diagnostic marker", "controlled_echo": probeFixtureSecret + " " + probeCallerSecret,
 	})
+}
+
+func TestOnboardingProbeStopsAtUnverifiedPrerequisites(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason      string
+		step, attempts    int
+		chat              int32
+		invalidAssessment bool
+		configure         func(*Probe, context.CancelFunc)
+	}{
+		{name: "missing effective chat model", reason: "configuration_mismatch",
+			configure: func(p *Probe, _ context.CancelFunc) { p.Limits.ProviderModel = "" }},
+		{name: "missing embedding configuration", reason: "configuration_mismatch", step: 2, chat: 2,
+			configure: func(p *Probe, _ context.CancelFunc) { p.Embedding = nil }},
+		{name: "active search read unavailable", reason: "search_contract_unavailable", step: 2, chat: 2,
+			configure: func(p *Probe, _ context.CancelFunc) {
+				p.ActiveSearch = func(context.Context) (*search.ActiveSearchContract, error) {
+					return nil, errors.New("fixture search read failed")
+				}
+			}},
+		{name: "active search contract absent", reason: "configuration_mismatch", step: 2, chat: 2,
+			configure: func(p *Probe, _ context.CancelFunc) {
+				p.ActiveSearch = func(context.Context) (*search.ActiveSearchContract, error) { return nil, nil }
+			}},
+		{name: "assessment cannot verify an unrequested result", reason: "invalid_after_repair", step: 1,
+			attempts: modelprovider.StructuredResponseLimit, chat: int32(1 + modelprovider.StructuredResponseLimit), invalidAssessment: true},
+		{name: "cancelled while reading the search contract", reason: "cancelled", step: 2, chat: 2,
+			configure: func(p *Probe, cancel context.CancelFunc) {
+				p.ActiveSearch = func(ctx context.Context) (*search.ActiveSearchContract, error) {
+					cancel()
+					return nil, ctx.Err()
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &probeFixture{}
+			fixture.mode.Store(1)
+			if tc.invalidAssessment {
+				fixture.mode.Store(probeFixtureWrongAssessmentEvidence)
+			}
+			server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
+			defer server.Close()
+			p := fixtureProbe(server, nil, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.configure != nil {
+				tc.configure(p, cancel)
+			}
+			result := p.Run(ctx)
+			require.Len(t, result.Steps, 3)
+			for _, earlier := range result.Steps[:tc.step] {
+				require.Equal(t, "verified", earlier.State)
+				require.Equal(t, 1, earlier.Attempts)
+			}
+			failed := result.Steps[tc.step]
+			require.Equal(t, "failed", failed.State)
+			require.Equal(t, tc.reason, failed.Reason)
+			require.Equal(t, tc.attempts, failed.Attempts)
+			for _, later := range result.Steps[tc.step+1:] {
+				require.Equal(t, "untested", later.State)
+				require.Equal(t, "stage_not_reached", later.Reason)
+				require.Zero(t, later.Attempts)
+			}
+			require.Equal(t, tc.chat, fixture.chat.Load())
+			require.Zero(t, fixture.embedding.Load())
+		})
+	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/require"
 )
@@ -21,20 +22,19 @@ func (f onboardingSettingsFunc) ReadOnboardingSettings(ctx context.Context) (Onb
 }
 
 type onboardingInventory struct {
-	team     *domain.Team
-	count    int64
-	keys     int64
-	err      error
-	keyReads []uuid.UUID
+	team                      *domain.Team
+	count, keys               int64
+	countErr, teamErr, keyErr error
+	keyReads                  []uuid.UUID
 }
 
-func (i *onboardingInventory) Count(context.Context) (int64, error) { return i.count, i.err }
+func (i *onboardingInventory) Count(context.Context) (int64, error) { return i.count, i.countErr }
 func (i *onboardingInventory) Get(context.Context, uuid.UUID) (*domain.Team, error) {
-	return i.team, i.err
+	return i.team, i.teamErr
 }
 func (i *onboardingInventory) CountActiveKeys(_ context.Context, id uuid.UUID) (int64, error) {
 	i.keyReads = append(i.keyReads, id)
-	return i.keys, i.err
+	return i.keys, i.keyErr
 }
 
 func TestOnboardingCheckedIngressAndAuthority(t *testing.T) {
@@ -98,7 +98,7 @@ func TestOnboardingSeparatesInventorySelectionAndSessionType(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "active_key_present", control.Steps[1].Reason)
 	require.Equal(t, []uuid.UUID{team, team}, db.keyReads)
-	db.err = errors.New("private database details")
+	db.countErr = errors.New("private database details")
 	_, err = s.Control(t.Context(), "sso", team)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "private database details")
@@ -151,4 +151,128 @@ func onboardingStepByID(t *testing.T, steps []OnboardingStep, id string) Onboard
 	}
 	t.Fatalf("missing onboarding step %q", id)
 	return OnboardingStep{}
+}
+
+func TestOnboardingInventoryFailuresStopAtTheFailedRead(t *testing.T) {
+	failure := errors.New("private inventory diagnostic")
+	teamID := uuid.New()
+	for _, tc := range []struct {
+		name, message, reason     string
+		countErr, teamErr, keyErr error
+		keyReads                  []uuid.UUID
+	}{
+		{"team count", "onboarding inventory unavailable", "inventory_unavailable", failure, nil, nil, nil},
+		{"selected team read", "onboarding selection unavailable", "selection_read_failed", nil, failure, nil, nil},
+		{"selected credential read", "onboarding credential inventory unavailable", "credential_read_failed", nil, nil, failure, []uuid.UUID{teamID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &onboardingInventory{count: 1, team: &domain.Team{ID: teamID, Status: "active"},
+				countErr: tc.countErr, teamErr: tc.teamErr, keyErr: tc.keyErr}
+			var logs bytes.Buffer
+			s := &OnboardingService{Teams: db, Keys: db, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+				Settings: onboardingSettingsFunc(func(context.Context) (OnboardingSettings, error) {
+					t.Fatal("settings must not be checked after a required inventory failure")
+					return OnboardingSettings{}, nil
+				})}
+			_, err := s.Control(t.Context(), "control_token", teamID)
+			var unavailable *httperr.APIError
+			require.ErrorAs(t, err, &unavailable)
+			require.Equal(t, httperr.SERVICE_UNAVAILABLE, unavailable.Code)
+			require.Equal(t, tc.message, unavailable.Message)
+			require.Equal(t, tc.keyReads, db.keyReads)
+			require.Contains(t, logs.String(), tc.reason)
+			require.NotContains(t, logs.String(), failure.Error())
+		})
+	}
+}
+
+func TestOnboardingVerifiedSettingsDistinguishOptionalProviders(t *testing.T) {
+	p := &domain.SSOProvider{ID: uuid.New(), Name: "Fixture provider", Kind: domain.SSOProviderKindGenericOIDC,
+		IssuerURL: "https://issuer.example.test", ClientID: "fixture-client", Enabled: true}
+	failure := errors.New("private provider inventory diagnostic")
+	for _, tc := range []struct {
+		name                                                       string
+		employee, control                                          *domain.SSOProvider
+		employeeErr, controlErr                                    error
+		controlDisabled, decisionsConfigured                       bool
+		employeeState, employeeReason, controlState, controlReason string
+	}{
+		{"verified empty inventories", nil, nil, nil, nil, false, false, "missing", "no_employee_provider", "missing", "no_control_provider"},
+		{"available does not mean signed in", p, p, nil, nil, false, true, "configured", "employee_provider_available", "configured", "control_provider_available"},
+		{"employee inventory unavailable", nil, p, failure, nil, false, true, "unavailable", "provider_list_unavailable", "configured", "control_provider_available"},
+		{"Control inventory unavailable", p, nil, nil, failure, false, true, "configured", "employee_provider_available", "unavailable", "provider_list_unavailable"},
+		{"Control SSO disabled", p, nil, nil, nil, true, false, "configured", "employee_provider_available", "missing", "control_sso_disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const base = "https://memory.example.test"
+			db := &onboardingInventory{}
+			employeeRepo := &ssoRepositoryStub{t: t, listProvidersErr: tc.employeeErr}
+			if tc.employee != nil {
+				employeeRepo.providerList = []*domain.SSOProvider{tc.employee}
+			}
+			s := &OnboardingService{Teams: db, Keys: db, EmployeeSSO: NewSSOService(employeeRepo, SSOConfig{PublicBaseURL: base}),
+				TypedDecisionsConfigured: tc.decisionsConfigured,
+				Settings: onboardingSettingsFunc(func(context.Context) (OnboardingSettings, error) {
+					return OnboardingSettings{PublicBaseURL: base, VerifiedAt: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)}, nil
+				})}
+			if !tc.controlDisabled {
+				groups := &controlIdentityRepositoryStub{groups: []*domain.ControlAdminGroup{{ProviderID: p.ID, GroupID: "fixture-admins", Enabled: true}}}
+				s.ControlSSO = NewControlIdentityService(groups, &controlIdentitySSORepositoryStub{provider: tc.control, listProvidersErr: tc.controlErr},
+					ControlIdentityConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{ControlPublicBaseURL: "https://control.example.test"}}})
+			}
+			view, err := s.Control(t.Context(), "control_token", uuid.Nil)
+			require.NoError(t, err)
+			employee := onboardingStepByID(t, view.Steps, "employee_sso")
+			require.Equal(t, tc.employeeState, employee.State)
+			require.Equal(t, tc.employeeReason, employee.Reason)
+			control := onboardingStepByID(t, view.Steps, "control_sso")
+			require.Equal(t, tc.controlState, control.State)
+			require.Equal(t, tc.controlReason, control.Reason)
+			decision := onboardingStepByID(t, view.Steps, "decision_provider")
+			require.False(t, decision.Required)
+			if tc.decisionsConfigured {
+				require.Equal(t, "unverified", decision.State)
+				require.Equal(t, "decision_provider_configured", decision.Reason)
+			} else {
+				require.Equal(t, "missing", decision.State)
+				require.Equal(t, "decision_provider_not_configured", decision.Reason)
+			}
+		})
+	}
+}
+
+func TestOnboardingSeparatesKeyRotationFromPrivateExamplePermission(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		name                 string
+		grants               []string
+		privateWrite, rotate bool
+	}{
+		{"member can write privately without key rotation", []string{"read"}, true, false},
+		{"member may rotate their write credential", []string{"read", "write"}, true, true},
+		{"team write does not imply private space", []string{"read", "write"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actor := requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), CredentialID: &id, AuthMethod: "credential_session",
+				Role: CredentialRoleMember, Grants: tc.grants,
+				AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpaceTeamShared, Generation: 1}}}
+			if tc.privateWrite {
+				actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1})
+			}
+			reads := 0
+			examples := map[string]map[string]any{"recall_memory": {"query": "fixture"}}
+			s := &OnboardingService{Examples: func(_ context.Context, scopes []string, privateWrite bool) map[string]map[string]any {
+				reads++
+				require.Equal(t, tc.grants, scopes)
+				require.Equal(t, tc.privateWrite, privateWrite)
+				return examples
+			}}
+			view, err := s.User(requestctx.WithActor(t.Context(), actor))
+			require.NoError(t, err)
+			require.Equal(t, tc.rotate, view.CanRotateKey)
+			require.Equal(t, tc.privateWrite, view.MemoryAccess.Private.Write)
+			require.Equal(t, examples, view.Connection.Requests)
+			require.Equal(t, 1, reads)
+		})
+	}
 }

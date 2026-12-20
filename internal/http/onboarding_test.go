@@ -2,6 +2,8 @@ package http
 
 import (
 	"context"
+	"encoding/json"
+	nethttp "net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -9,10 +11,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/crypto"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/service/onboarding"
-	"github.com/stretchr/testify/require"
+	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 )
 
 type countingOnboardingProbe struct{ calls int }
@@ -99,4 +106,74 @@ func TestOnboardingSelectionRejectsAmbiguousOrUnknownSelectors(t *testing.T) {
 		require.Equal(t, tc.validity, err == nil)
 		require.Equal(t, tc.want, out)
 	}
+}
+
+type onboardingReadFixture struct {
+	settings access.OnboardingSettings
+	keyReads []uuid.UUID
+}
+
+func (f *onboardingReadFixture) ReadOnboardingSettings(context.Context) (access.OnboardingSettings, error) {
+	return f.settings, nil
+}
+
+func (f *onboardingReadFixture) CountActiveKeys(_ context.Context, teamID uuid.UUID) (int64, error) {
+	f.keyReads = append(f.keyReads, teamID)
+	return 1, nil
+}
+
+func TestOnboardingAuthenticatedReadsAreNoStoreAndDoNotProbe(t *testing.T) {
+	const controlToken = "fixture-onboarding-read"
+	teamID := uuid.New()
+	teams := &controlProfileSvc{profiles: []*domain.Team{{ID: teamID, Status: "active"}}}
+	inputs := &onboardingReadFixture{settings: access.OnboardingSettings{
+		PublicBaseURL: "https://memory.example.test",
+		VerifiedAt:    time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+	}}
+	status := &access.OnboardingService{Teams: teams, Keys: inputs, Settings: inputs}
+	cfg := &config.Config{HTTPMaxBodyBytes: 1048576, RateLimitPerMinute: 100}
+	e := NewServer(*cfg, nil, HealthConfig{})
+	probe := &countingOnboardingProbe{}
+	registerControlOnboarding(e.Group("/control/api", controlPortalMiddleware(controlToken, nil)), status, probe)
+
+	key, rawKey := userPortalTestKey(t, teamID, uuid.New(), "Portal fixture", []string{"read"})
+	key.Role = access.CredentialRoleMember
+	RegisterUserPortal(e, UserPortalDeps{
+		CredentialRepo: &userPortalAuthRepo{key: key},
+		TeamSvc:        teams,
+		CredentialSvc:  &userPortalKeySvc{keys: []*domain.Credential{key}},
+		RateLimitSvc:   access.NewRateLimitService(inmem.NewInMemoryRateLimitStore()),
+		Config:         cfg, CredentialVerifier: crypto.NewArgon2Verifier(0), CredentialLookupPrefixes: crypto.GetLookupPrefixes,
+		Onboarding: status,
+	})
+
+	read := func(path, credential string) []byte {
+		req := httptest.NewRequest(nethttp.MethodGet, path, nil)
+		req.Header.Set(echo.HeaderAuthorization, "Bearer "+credential)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		require.Equal(t, nethttp.StatusOK, rec.Code, path)
+		require.Equal(t, "no-store", rec.Header().Get(echo.HeaderCacheControl))
+		require.Zero(t, probe.calls)
+		require.False(t, strings.Contains(rec.Body.String(), credential), "onboarding response echoed the request credential")
+		var envelope map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+		require.Contains(t, envelope, "data")
+		return envelope["data"]
+	}
+	var control access.ControlOnboarding
+	require.NoError(t, json.Unmarshal(read("/control/api/onboarding?team_id="+teamID.String(), controlToken), &control))
+	require.Equal(t, "control_token", control.Viewer)
+	require.Equal(t, "active", control.Selection)
+	require.GreaterOrEqual(t, len(control.Steps), 3)
+	require.Equal(t, "active_key_present", control.Steps[1].Reason)
+	require.Equal(t, "provider_not_tested", control.Steps[2].Reason)
+
+	var user access.UserOnboarding
+	require.NoError(t, json.Unmarshal(read("/ui/api/onboarding", rawKey), &user))
+	require.Equal(t, "key", user.Viewer)
+	require.Equal(t, domain.ContractVersion, user.Connection.Contract)
+	require.Equal(t, "https://memory.example.test/mcp", user.Connection.Resource)
+	require.False(t, user.CanRotateKey)
+	require.Equal(t, []uuid.UUID{teamID}, inputs.keyReads)
 }
