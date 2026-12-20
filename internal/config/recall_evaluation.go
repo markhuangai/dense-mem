@@ -95,12 +95,12 @@ func loadEvaluationProfile(runID, path string, expansion bool, scope *rerankwire
 	return job.Profile, &expected, nil
 }
 
-func verifyRerankProvider(c DecisionProviderConfig, embedKey, readerKey string) error {
+func verifyRerankProvider(c DecisionProviderConfig) error {
 	if !c.Configured() || c.AuthMode != DecisionAPIKey || c.Provider != rerankwire.DecisionProvider ||
 		c.APIURL != rerankwire.DecisionEndpoint || c.Model != rerankwire.DecisionModel ||
 		c.MaxInputTokens != rerankwire.DecisionInputTokens || c.MaxQuestionInputTokens != rerankwire.DecisionQuestionTokens ||
 		c.TimeoutSeconds != rerankwire.DecisionTimeoutSeconds || c.MaxConcurrency != rerankwire.DecisionConcurrency ||
-		c.LongContextEnabled || c.QuestionInputInheritsRequest || c.APIKey == "" || c.APIKey == embedKey || c.APIKey == readerKey {
+		c.LongContextEnabled || c.QuestionInputInheritsRequest {
 		return errors.New("bound evaluation requires its dedicated Decision route and exact budgets")
 	}
 	return nil

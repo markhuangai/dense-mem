@@ -15,12 +15,12 @@ import { aggregateRerank } from "./rerank-aggregate.mjs";
 
 const label = "io.dense-mem.eval.run";
 
-export function dedicatedDecisionKey(env) {
+export function decisionAPIKey(env) {
   const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
   if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
-      [env.DENSE_MEM_EVAL_API_KEY, env.DENSE_MEM_EVAL_EMBED_API_KEY, env.DENSE_MEM_EVAL_TEAM_API_KEY,
-       env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN].some(value => value && value.trim() === key)) {
-    throw new EvaluationFailure("credential_admission", "Runner requires a separate dedicated Decision credential");
+      [env.DENSE_MEM_EVAL_TEAM_API_KEY, env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN]
+        .some(value => value && value.trim() === key)) {
+    throw new EvaluationFailure("credential_admission", "Runner requires a valid Decision API key");
   }
   return key;
 }
@@ -324,7 +324,7 @@ export async function setup(env, options = {}) {
   if (env.EVAL_RECALL_TRIAL === "rerank") {
     if (operation !== "run" || paths.seedBuildID || fixture) throw new Error("Runner cannot bind a Decision credential on this route");
     await requireCurrentSplitSource(env);
-    dedicatedDecisionKey(env);
+    decisionAPIKey(env);
   } else if (env.DENSE_MEM_EVAL_DECISION_API_KEY) throw new Error("Runner rejected a Decision credential outside an authorized cell");
   if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
   const refreshing = !paths.seedBuildID && operation === "verify-seed" && seedImage && env.EVAL_REFRESH_IMAGE === seedImage &&
@@ -512,10 +512,10 @@ export async function setup(env, options = {}) {
         fs.chmodSync(settingsMount, 0o755);
         admissionMount.push("--mount", "type=bind,source=" + settingsMount + ",target=/run/dense-mem-rerank-admission,readonly");
         // Write only to the owned, mode-0600 environment file for the server.
-        // Do not copy the key to process state, runtime receipts or manifests.
+        // Keep the Decision setting out of saved state, runtime receipts and manifests.
         Object.assign(serverEnv, {
           AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
-          AI_DECISION_API_KEY: dedicatedDecisionKey(env), AI_DECISION_MODEL: "gpt-6-luna",
+          AI_DECISION_API_KEY: decisionAPIKey(env), AI_DECISION_MODEL: "gpt-6-luna",
           AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
           AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
         });
@@ -1114,7 +1114,7 @@ export async function prepareFixtureSeed(env, signal) {
 export async function runBinary(operation, { paths, state }, env = process.env, signal) {
   signal?.throwIfAborted();
   const execution = privateEnvironment(state, env);
-  if (operation === "run" && env.EVAL_RECALL_TRIAL === "rerank") execution.EVAL_DECISION_KEY_SHA256 = sha256(dedicatedDecisionKey(env));
+  if (operation === "run" && env.EVAL_RECALL_TRIAL === "rerank") execution.EVAL_DECISION_KEY_SHA256 = sha256(decisionAPIKey(env));
   const sink = runnerOptions(paths, execution);
   let child;
   try { child = spawn(env.EVAL_RUNNER_BINARY, [operation, paths.manifestFile], sink.options); } finally { sink.close(); }

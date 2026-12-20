@@ -165,12 +165,29 @@ func TestRecallHopRerankServerOwnsScopeOnBothReaders(t *testing.T) {
 	}
 }
 
-func TestRecallHopRerankDecisionRoleCannotReuseOrChange(t *testing.T) {
+func TestRecallHopRerankDecisionAllowsSharedProviderKeyAndRequiresExactRoute(t *testing.T) {
+	decisionEnvironment(t)
+	in := inputs{
+		"AI_API_KEY": "synthetic-embed", "AI_VERIFIER_API_KEY": "synthetic-reader",
+		"AI_DECISION_PROVIDER": "openai", "AI_DECISION_API_URL": "https://api.openai.com/v1", "AI_DECISION_MODEL": "gpt-6-luna",
+		"AI_DECISION_MAX_INPUT_TOKENS": "32000", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS": "32000",
+	}
+	_, err := in.loadDecisionProviderConfig()
+	require.ErrorContains(t, err, "AI_DECISION_API_KEY")
+	for _, key := range []string{in["AI_API_KEY"], in["AI_VERIFIER_API_KEY"], "synthetic-decision"} {
+		in["AI_DECISION_API_KEY"] = key
+		route, err := in.loadDecisionProviderConfig()
+		require.NoError(t, err)
+		require.Equal(t, key, route.APIKey)
+		require.NoError(t, verifyRerankProvider(route))
+	}
+}
+
+func TestRecallHopRerankDecisionRejectsInvalidRoute(t *testing.T) {
 	route := DecisionProviderConfig{Provider: "openai", AuthMode: DecisionAPIKey, APIKey: "synthetic-decision", APIURL: "https://api.openai.com/v1", Model: "gpt-6-luna",
 		MaxInputTokens: 32000, MaxQuestionInputTokens: 32000, TimeoutSeconds: 10, MaxConcurrency: 4}
-	require.NoError(t, verifyRerankProvider(route, "embed", "reader"))
 	for _, mutate := range []func(*DecisionProviderConfig){
-		func(c *DecisionProviderConfig) { c.APIKey = "reader" }, func(c *DecisionProviderConfig) { c.APIKey = "embed" },
+		func(c *DecisionProviderConfig) { c.APIKey = "" },
 		func(c *DecisionProviderConfig) { c.APIURL = "https://other.invalid/v1" }, func(c *DecisionProviderConfig) { c.Model = "other" },
 		func(c *DecisionProviderConfig) { c.AuthMode = DecisionManagedIdentity }, func(c *DecisionProviderConfig) { c.MaxInputTokens++ },
 		func(c *DecisionProviderConfig) { c.MaxQuestionInputTokens-- }, func(c *DecisionProviderConfig) { c.TimeoutSeconds++ },
@@ -179,6 +196,6 @@ func TestRecallHopRerankDecisionRoleCannotReuseOrChange(t *testing.T) {
 	} {
 		bad := route
 		mutate(&bad)
-		require.Error(t, verifyRerankProvider(bad, "embed", "reader"))
+		require.Error(t, verifyRerankProvider(bad))
 	}
 }

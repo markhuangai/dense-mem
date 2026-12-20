@@ -206,8 +206,10 @@ test("split cell authorization precedes credential handoff and rejects a changed
   };
   failure("github_lookup",{TEST_LOOKUP_FAILURE:"1"},"authorize-cell");
   failure("credential_admission",bound);
+  failure("credential_admission",{...configured,DENSE_MEM_EVAL_DECISION_API_KEY:""});
   failure("configuration",{...bound,DENSE_MEM_EVAL_DECISION_API_KEY:sentinel+"-other"});
   failure("image_pull",configured);
+  failure("image_pull",{...configured,DENSE_MEM_EVAL_DECISION_API_KEY:configured.DENSE_MEM_EVAL_EMBED_API_KEY});
   writeFileSync(join(dir,"docker"),'#!/bin/sh\n[ "$1" = pull ]\n',{mode:0o700});
   const blocked = join(dir,"blocked");
   writeFileSync(blocked,sentinel);

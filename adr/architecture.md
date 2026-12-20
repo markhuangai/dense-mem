@@ -244,8 +244,8 @@ result. Transport failure, refusal or exhausted retries remain explicit.
 Use the [typed Decision port](../internal/modelprovider/decision.go) for
 OpenAI Decisions, TypeSafe Jev, Google Gemini Decisions and Microsoft
 Foundry Microsoft-Decision-1.1. Select one adapter at startup so credentials
-and wire formats cannot drift between batches. Use an independent API key
-for the selected direct or compatible gateway base. Only direct Foundry
+and wire formats cannot drift between batches. Configure the Decision API key
+explicitly for the selected direct or compatible gateway base. Only direct Foundry
 HTTPS resource endpoints may use system-assigned managed identity instead.
 Authenticate before admission without credential fallback or redirects.
 Require the resolved Microsoft model independently of its deployment alias.
@@ -274,7 +274,10 @@ Restored instances use ordinary policy.
 
 ### Provider limits
 
-Use independent provider credentials and [configuration](../internal/config/decision.go).
+Keep [Decision configuration](../internal/config/decision.go) independent
+so changing another provider's credentials cannot silently change the Decision
+key. In live evaluation, the explicitly configured Decision key may have the
+same value as the embedding or generation key when authorized for both roles.
 Freeze one effective settings and candidate snapshot per operation. Preserve
 explicit task preferences across restarts and provider changes. Missing
 preferences default on for a configured provider. A failed refresh marks the

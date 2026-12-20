@@ -135,8 +135,8 @@ func syntheticNativeJob(sha string) rerankwire.JobBinding {
 	return rerankwire.JobBinding{Version: rerankwire.JobBindingVersion, WorkflowRunID: "42", RunAttempt: 1, JobID: "90", WorkflowSHA: sha, HeadRef: "refs/heads/feature"}
 }
 
-func TestRecallHopRerankRuntimeBindsOnlyDedicatedRoleAndNativeJob(t *testing.T) {
-	const key = "synthetic-dedicated-only"
+func TestRecallHopRerankRuntimeBindsExplicitDecisionKeyAndNativeJob(t *testing.T) {
+	const key = "synthetic-shared-provider"
 	for _, reader := range []string{"single", "multi_turn"} {
 		m, server, _ := syntheticHopRuntime(t, reader)
 		m.RecallTrial, m.WorkflowRunID, m.Version = rerankwire.Trial, "42", 4
@@ -159,7 +159,7 @@ func TestRecallHopRerankRuntimeBindsOnlyDedicatedRoleAndNativeJob(t *testing.T) 
 				server.Config.Env[i] = fmt.Sprintf("DENSE_MEM_EVAL_BINDING_SHA256=%x", sha256.Sum256(raw))
 			}
 		}
-		server.Config.Env = append(server.Config.Env, "AI_DECISION_API_KEY="+key, "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_API_URL=https://api.openai.com/v1",
+		server.Config.Env = append(server.Config.Env, "AI_API_KEY="+key, "AI_DECISION_API_KEY="+key, "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_API_URL=https://api.openai.com/v1",
 			"AI_DECISION_MAX_INPUT_TOKENS=32000", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS=32000", "AI_DECISION_TIMEOUT_SECONDS=10", "AI_DECISION_MAX_CONCURRENCY=4")
 		if reader == "multi_turn" {
 			server.Config.Env = append(server.Config.Env, "AI_VERIFIER_MAX_INPUT_TOKENS=491808", "AI_VERIFIER_MAX_OUTPUT_TOKENS=8192",

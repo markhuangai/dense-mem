@@ -623,7 +623,7 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	}
 
 	if cfg.RecallEvaluationRerankScope.JobID != "" {
-		if err := verifyRerankProvider(cfg.Decision, cfg.AIAPIKey, cfg.GetAIVerifierAPIKey()); err != nil {
+		if err := verifyRerankProvider(cfg.Decision); err != nil {
 			return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
 		}
 	}

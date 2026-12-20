@@ -11,7 +11,7 @@ import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, readArchivedTrial, dedicatedDecisionKey, privateEnvironment, setup, requireCurrentSplitSource, retrievalCampaign } from "./workflow.mjs";
+import { serverEnvironment, databaseCapacity, startupTimings, control, location, main, readArchivedTrial, decisionAPIKey, privateEnvironment, setup, requireCurrentSplitSource, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -1594,15 +1594,22 @@ test("hop child streams from the real launcher cannot reach the public console; 
   assert.ok(!fs.existsSync(path.join(directory,"public")));
 });
 
-test("dedicated Decision credential cannot reuse other roles or leak through child environments", () => {
-  const dedicated = "synthetic-isolated-decision";
-  for (const other of ["DENSE_MEM_EVAL_API_KEY","DENSE_MEM_EVAL_EMBED_API_KEY","DENSE_MEM_EVAL_TEAM_API_KEY","DENSE_MEM_EVAL_DATABASE_PASSWORD","GITHUB_TOKEN","GH_TOKEN"])
-    assert.throws(() => dedicatedDecisionKey({DENSE_MEM_EVAL_DECISION_API_KEY:dedicated,[other]:dedicated}), /separate/);
-  for (const value of ["", undefined, " " + dedicated, dedicated + "\n"]) assert.throws(() => dedicatedDecisionKey({ DENSE_MEM_EVAL_DECISION_API_KEY: value }), /separate/);
-  const valid = { DENSE_MEM_EVAL_DECISION_API_KEY: dedicated, EVAL_DECISION_KEY_SHA256: "synthetic-digest", GITHUB_TOKEN: "metadata-only" };
-  assert.equal(dedicatedDecisionKey(valid), dedicated);
-  const child = privateEnvironment({ environment: {} }, valid);
-  for (const key of Object.keys(valid)) assert.ok(!Object.hasOwn(child, key));
+test("Decision accepts an explicit shared provider key without forwarding its setting to children", () => {
+  for (const key of [valid.DENSE_MEM_EVAL_EMBED_API_KEY, valid.DENSE_MEM_EVAL_API_KEY, "decision-canary"]) {
+    const env = { ...valid, DENSE_MEM_EVAL_DECISION_API_KEY: key, EVAL_DECISION_KEY_SHA256: "synthetic-digest", GITHUB_TOKEN: "metadata-only" };
+    assert.equal(decisionAPIKey(env), key);
+    const child = privateEnvironment({ environment: {} }, env);
+    for (const name of ["DENSE_MEM_EVAL_DECISION_API_KEY", "EVAL_DECISION_KEY_SHA256", "GITHUB_TOKEN"])
+      assert.ok(!Object.hasOwn(child, name));
+  }
+});
+
+test("Decision rejects missing, malformed and non-provider credentials even with other provider keys set", () => {
+  const key = valid.DENSE_MEM_EVAL_EMBED_API_KEY;
+  for (const other of ["DENSE_MEM_EVAL_TEAM_API_KEY", "DENSE_MEM_EVAL_DATABASE_PASSWORD", "GITHUB_TOKEN", "GH_TOKEN"])
+    assert.throws(() => decisionAPIKey({ ...valid, DENSE_MEM_EVAL_DECISION_API_KEY: key, [other]: key }), { reason: "credential_admission" });
+  for (const value of ["", undefined, " " + key, key + "\n", key + "\0x"])
+    assert.throws(() => decisionAPIKey({ ...valid, DENSE_MEM_EVAL_DECISION_API_KEY: value }), { reason: "credential_admission" });
 });
 
 test("rerank report separates final answer, initial rank, stage coverage, custody and reader parity", () => {

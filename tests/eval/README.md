@@ -319,8 +319,7 @@ dimensions, and `https://api.openai.com/v1`. Use the existing dedicated Secrets
 Variable, repository Secret, then explicit error; invalid supplied values fail.
 Embedding concurrency is two. The report records the effective answer worker
 count, and the local import builder records its requested import workers. The
-Decision profile below has its own dedicated credential and limits; it is not
-a replacement for the generation or embedding configuration.
+Decision profile below has its own key setting and limits.
 
 Each answer turn shares two transport retries across response regenerations.
 Connection interruptions and HTTP 429, 502, 503, 504 and 524 use one- and
@@ -453,9 +452,10 @@ and matching score, cleanup and aggregate proofs, not just 10,000 rows.
 Keep incomplete and unexpectedly degraded cases visible against the full
 denominator. Missing provider proof, capture or cleanup is not a success.
 
-Only authorized reranking jobs consume the dedicated Decisions secret
-`DENSE_MEM_EVAL_DECISION_API_KEY`; never reuse a generation or embedding
-credential. Both Decision tasks use the approved OpenAI Decisions adapter at
+Only authorized reranking jobs receive `DENSE_MEM_EVAL_DECISION_API_KEY`.
+Set it explicitly. It can have the same value as the embedding or generation
+key if that key is authorized for both providers. The runner never falls back
+to either setting. Both Decision tasks use the approved OpenAI Decisions adapter at
 `https://api.openai.com/v1`, requested `gpt-6-luna`, 32,000 input tokens per
 request and per question, 10-second timeout and concurrency four. Keep
 requested model identity separate from the returned model; a configured

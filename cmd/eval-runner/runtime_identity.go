@@ -237,7 +237,7 @@ func validateSplitRuntime(m evalharness.Manifest, setting func(string) string, s
 				}
 			}
 			if credentials != 1 {
-				return errors.New("missing or duplicate dedicated Decision credential")
+				return errors.New("missing or duplicate Decision API key setting")
 			}
 		} else {
 			want["AI_DECISION_PROVIDER"] = "disabled"
