@@ -954,3 +954,41 @@ func TestConsoleStreamsTrialMeasurements(t *testing.T) {
 		require.Contains(t, string(data), field)
 	}
 }
+
+func TestTrialConsoleProjectsOnlyPublicMeasurements(t *testing.T) {
+	for _, tc := range []struct{ name, record, want string }{
+		{"summary", `{"kind":"eval_rerank_summary","sequence":4,"payload":{"dispositions":{"verified":913,"other":"private"},"unavailable_reasons":{"replay_conflict":87},"question_id":"q1","body":"private"}}`,
+			`{"kind":"eval_rerank_summary","sequence":4,"payload":{"dispositions":{"verified":913},"unavailable_reasons":{"replay_conflict":87},"question_id":"q1"}}`},
+		{"retry", `{"kind":"answer_transport_retry","payload":{"reason":"timeout","attempt":{"number":2,"elapsed_ms":80,"error":"private"},"identity":{"exchange_id":"private"},"retrying":true}}`,
+			`{"kind":"answer_transport_retry","payload":{"reason":"timeout","attempt":{"number":2,"elapsed_ms":80},"retrying":true}}`},
+		{"failure", `{"msg":"eval_capture_unavailable","reason":"unavailable","capture_failure":{"kind":"runtime_log","reason":"chunk_hash_mismatch","bytes":25,"line":"private"}}`,
+			`{"msg":"eval_capture_unavailable","reason":"unavailable","capture_failure":{"kind":"runtime_log","reason":"chunk_hash_mismatch","bytes":25}}`},
+		{"untrusted reason", `{"msg":"evaluation_failed","reason":"private","question_id":"` + strings.Repeat("x", 129) + `","complete":"private","extra":1}`, `{"msg":"evaluation_failed"}`},
+		{"chunk header", `{"payload_chunk":{"index":0,"count":2,"original_bytes":2049,"body":"private"}}`, `{"protected_bytes":2049,"chunks":2}`},
+		{"continuation", `{"payload_chunk":{"index":1,"count":2,"body":"private"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			n, err := (trialConsole{&buf}).Write([]byte(tc.record))
+			require.NoError(t, err)
+			require.Equal(t, len(tc.record), n)
+			if tc.want == "" {
+				require.Empty(t, buf.String())
+				return
+			}
+			require.JSONEq(t, tc.want, buf.String())
+			require.Equal(t, 1, strings.Count(buf.String(), "\n"))
+		})
+	}
+}
+
+func TestTrialConsoleReportsInvalidInputAndSinkFailure(t *testing.T) {
+	var buf bytes.Buffer
+	n, err := (trialConsole{&buf}).Write([]byte("{"))
+	require.Error(t, err)
+	require.Zero(t, n)
+	require.Empty(t, buf.String())
+	n, err = (trialConsole{splitRankingBrokenSink{}}).Write([]byte("{}"))
+	require.Error(t, err)
+	require.Zero(t, n)
+}

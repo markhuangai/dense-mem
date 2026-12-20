@@ -81,7 +81,7 @@ func (f *rerankFixtureStore) ReadEvidenceCandidates(ctx context.Context, in rc.R
 		}
 	case f.target == "" && in.Query == replayFixtureFollowup:
 	case f.target != "" && f.clueQuery != "" && in.Query == f.clueQuery:
-		if !slices.Equal(in.KnownEvidenceIDs, f.initial) {
+		if !slices.Equal(in.KnownEvidenceIDs, f.initial[:min(10, len(f.initial))]) {
 			return nil, errors.New("targeted read lost its grounded exclusion")
 		}
 		if f.emptyTarget {
@@ -201,7 +201,7 @@ func (f *rerankReplayTransport) RoundTrip(req *http.Request) (*http.Response, er
 				return nil, errors.New("target scoring did not use its admitted clue and target")
 			}
 			score := 0
-			if item.Evidence.EvidenceID == f.winner {
+			if item.Evidence.EvidenceID == f.winner || f.behavior == "wide_shortlist" && item.Evidence.EvidenceID == f.store.initial[0] {
 				score = len(q.Levels) - 1
 			}
 			probs := make([]map[string]any, 0, len(q.Levels))
@@ -316,6 +316,10 @@ func TestRerankReplayClosesDecisionHopSingleScore(t *testing.T) {
 	assertRerankReplayCell(t, w.StrategyDecisionHop, "single")
 }
 
+func TestRerankReplayExcludesOnlyReturnedHitsOnFollowup(t *testing.T) {
+	assertRerankReplayCell(t, w.StrategyDecisionHop, "single", "wide_shortlist")
+}
+
 func TestRerankReplayClosesTypedOptionalStopsWithoutInventingSearch(t *testing.T) {
 	for _, mode := range []string{"empty_shortlist", "empty_target", "initial_optional_fallback", "target_optional_fallback", "assessment_unavailable", "assessment_no_clue"} {
 		t.Run(mode, func(t *testing.T) { assertRerankReplayCell(t, w.StrategyDecisionHop, "single", mode) })
@@ -382,7 +386,7 @@ func assertRerankReplayCellWithProbe(t *testing.T, strategy, policy string, prob
 		fault = faults[0]
 	}
 	m := rerankReplayManifest(t, strategy, policy)
-	a, space, seed, store, winner, q := newRerankReplayCorpus(strategy)
+	a, space, seed, store, winner, q := newRerankReplayCorpus(strategy, fault == "wide_shortlist")
 	store.emptyInitial = fault == "empty_shortlist"
 	store.emptyTarget = fault == "empty_target"
 	replay := newRetrievalReplay(m, []h.Question{q})
@@ -522,7 +526,7 @@ func assertRerankReplayCellWithProbe(t *testing.T, strategy, policy string, prob
 	source := server.Bytes()
 	var collidingExchange string
 	switch fault {
-	case "", "wrong_initial_recall_id", "wrong_later_recall_id", "lost_sdk_body", "missing_final_hop_rank", "missing_target_hop_rank",
+	case "", "wide_shortlist", "wrong_initial_recall_id", "wrong_later_recall_id", "lost_sdk_body", "missing_final_hop_rank", "missing_target_hop_rank",
 		"empty_shortlist", "empty_target", "initial_optional_fallback", "target_optional_fallback", "assessment_unavailable", "assessment_no_clue":
 		// Keep the stopped server receipts intact.
 	case "missing_target_response":
@@ -785,7 +789,7 @@ func assertRerankReplayCellWithProbe(t *testing.T, strategy, policy string, prob
 		require.Empty(t, report.ServerUsage, "the fatal unclaimed call must not project a public physical census")
 		return
 	}
-	if fault != "" {
+	if fault != "" && fault != "wide_shortlist" {
 		require.Nil(t, capture.FirstFailure(), "owned capture loss must allow the stopped replay")
 		require.ErrorContains(t, replay.finishRerank(ctx, report, emit), "unavailable_rerank_proof_for_committed_questions")
 		report.CaptureComplete = false
@@ -1208,7 +1212,7 @@ func digestReplayFixtureObservation(t *testing.T, q h.Question, host h.HostResul
 	return &h.Observation{QuestionID: q.ID, Condition: "off", Initial: rows[0], Hosts: []h.HostResult{host}}
 }
 
-func newRerankReplayCorpus(strategy string) (requestctx.Actor, domain.MemorySpaceAccess, *h.RetrievalSeed, *rerankFixtureStore, string, h.Question) {
+func newRerankReplayCorpus(strategy string, wide bool) (requestctx.Actor, domain.MemorySpaceAccess, *h.RetrievalSeed, *rerankFixtureStore, string, h.Question) {
 	credential := uuid.New()
 	space := domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpaceTeamShared, Generation: 1}
 	a := requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), IdentityID: uuid.New(), MembershipID: uuid.New(), CredentialID: &credential,
@@ -1235,6 +1239,11 @@ func newRerankReplayCorpus(strategy string) (requestctx.Actor, domain.MemorySpac
 	winner := ""
 	if strategy == w.StrategyDecisionHop {
 		f.initial = []string{add("fixture-parent", replayFixtureClue+".")}
+		if wide {
+			for i := range 10 {
+				f.initial = append(f.initial, add("fixture-filler-"+strconv.Itoa(i), fmt.Sprintf("Rowan project reference record %d", i)))
+			}
+		}
 		f.target = add("fixture-support", "The registry lists Seattle.")
 		winner = f.target
 		q.GoldSources = append(q.GoldSources, "fixture-parent")

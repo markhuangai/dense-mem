@@ -38,7 +38,13 @@ func expectedHopKnown(p *hopRequest, space string, lookup int) []string {
 	original := p.steps[0].branches[space]
 	known := slices.Clone(original.known)
 	for i := 0; i < lookup; i++ {
-		known = append(known, p.steps[i].branches[space].selected...)
+		branch := p.steps[i].branches[space]
+		selected := branch.selected
+		// Reranking retains the full order for measurement, but hopRun.seen only sees the returned branch hits.
+		if branch.rerankSpace != "" {
+			selected = selected[:min(len(selected), branch.summary.limit)]
+		}
+		known = append(known, selected...)
 	}
 	return normalizedKnown(known)
 }

@@ -318,3 +318,135 @@ func TestRerankStoppedServerCollectorActualChunksAcrossCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestRerankFollowupRetainsFullOrderButExcludesOnlyReturnedHits(t *testing.T) {
+	o, raw, _ := syntheticRerankFixture(12, 6)
+	raw.branch.rerankSpace = o.SpaceID
+	raw.branch.summary.limit = 10
+	prior := uuid.NewString()
+	raw.branch.known = []string{prior}
+	p := &hopRequest{id: o.OperationID, recall: o.RecallID}
+	require.NoError(t, attachRerankBranch(p, o, raw))
+	require.ErrorIs(t, attachRerankBranch(p, o, raw), errDecisionProof)
+	want := append([]string{prior}, o.After[:10]...)
+	require.Equal(t, want, expectedHopKnown(p, o.SpaceID, 1))
+	require.Equal(t, o.After, p.steps[0].branches[o.SpaceID].selected)
+	o.Lookup = 1
+	o.After = []string{o.After[10]}
+	raw.branch.known = want
+	require.NoError(t, attachRerankBranch(p, o, raw))
+	require.Equal(t, append(want, o.After...), expectedHopKnown(p, o.SpaceID, 2))
+	o.Lookup = 2
+	o.OperationID = uuid.NewString()
+	require.ErrorIs(t, attachRerankBranch(p, o, raw), errDecisionProof)
+}
+
+func TestRerankArgumentListsPreserveIDsAndRejectMalformedFilters(t *testing.T) {
+	ids := []string{uuid.NewString(), uuid.NewString()}
+	encoded, err := json.Marshal(ids)
+	require.NoError(t, err)
+	var decoded any
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, ids, rerankArgs(decoded))
+	require.Equal(t, ids, rerankArgs(ids))
+	require.Nil(t, rerankArgs(nil))
+	for _, invalid := range []any{ids[0], []any{ids[0], 42}} {
+		require.Equal(t, []string{"invalid"}, rerankArgs(invalid))
+	}
+}
+
+func TestRerankCollectorRejectsMalformedExchangeHeaders(t *testing.T) {
+	for _, tc := range []struct{ event, reason string }{
+		{w.DecisionExchangeEvent, "ambiguous_decision_exchange_custody"},
+		{"ai_exchange_payload", "malformed_exchange_header"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			r := &retrievalReplay{rerank: newRerankReplay()}
+			ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{replay: r, answers: true, split: true, rerank: true})
+			capture := h.NewConsoleCapture(io.Discard, slog.New(slog.NewJSONHandler(io.Discard, nil)), h.NewRunnerCredentialProtector(), "fixture")
+			line := fmt.Sprintf(`{"msg":%q,"exchange_id":42}`, tc.event)
+			err := logReader(ctx, strings.NewReader(line), capture, map[string]h.UsageTotals{})
+			require.Error(t, err)
+			require.NotNil(t, capture.FirstFailure())
+			require.Equal(t, tc.reason, capture.FirstFailure().Reason)
+			require.Equal(t, tc.event == w.DecisionExchangeEvent, r.rerank.custodyFailed)
+		})
+	}
+}
+
+func TestRerankChunkLayoutRequiresExactUTF8Boundaries(t *testing.T) {
+	prefix := strings.Repeat("a", 2047)
+	body := []byte(prefix + "漢")
+	require.True(t, exactChunkLayout([]string{prefix, "漢"}, body))
+	require.False(t, exactChunkLayout([]string{string(body[:2048]), string(body[2048:])}, body))
+	require.False(t, exactChunkLayout([]string{prefix, "漢", ""}, body))
+	require.False(t, exactChunkLayout(nil, body))
+	require.False(t, exactChunkLayout([]string{"x"}, []byte{0xff}))
+	require.True(t, exactChunkLayout([]string{""}, nil))
+}
+
+func TestRerankInterruptionAfterValidatedResponse(t *testing.T) {
+	for _, reason := range []string{"deadline", "canceled"} {
+		t.Run(reason, func(t *testing.T) {
+			o, p, rows := syntheticRerankFixture(2, 2)
+			closeSyntheticRerankFixture(rows, "failed", reason)
+			_, err := matchRerankTask(o, p, rows, policyFilter(nil))
+			require.ErrorIs(t, err, errDecisionProof)
+			o.Status, o.Reason, o.Scores, o.After = w.OrderDegraded, "optional_provider_failure", nil, p.branch.selected
+			work, err := matchRerankTask(o, p, rows, policyFilter(nil))
+			require.NoError(t, err)
+			require.Equal(t, 1, certifyDecisionTaskAccounting(work, rows).InterruptedTasks)
+			rows[0].taskClock = nil
+			require.Zero(t, certifyDecisionTaskAccounting(work, rows).InterruptedTasks)
+			_, err = matchRerankTask(o, p, rows, policyFilter(nil))
+			require.ErrorIs(t, err, errDecisionProof)
+		})
+	}
+}
+
+func TestRerankRejectsInconsistentDecisionRecords(t *testing.T) {
+	for name, mutate := range map[string]func(*w.OrderReceipt, []*certifiedExchange){
+		"missing task":        func(o *w.OrderReceipt, _ []*certifiedExchange) { o.TaskID = "" },
+		"skipped with scores": func(o *w.OrderReceipt, _ []*certifiedExchange) { o.Status = w.OrderSkipped },
+		"wrong group":         func(o *w.OrderReceipt, _ []*certifiedExchange) { o.Before[0].EvidenceID = uuid.NewString() },
+		"missing answer":      func(_ *w.OrderReceipt, x []*certifiedExchange) { delete(x[0].answers, namedGroup(0)) },
+		"lost exchange":       func(o *w.OrderReceipt, _ []*certifiedExchange) { o.ExchangeIDs = o.ExchangeIDs[1:] },
+		"unknown outcome": func(_ *w.OrderReceipt, x []*certifiedExchange) {
+			x[0].terminal.Outcome = "unknown"
+			x[0].taskClock.outcome = "error"
+		},
+		"unknown failure":   func(_ *w.OrderReceipt, x []*certifiedExchange) { closeSyntheticRerankFixture(x, "failed", "unknown") },
+		"excess dispatches": func(_ *w.OrderReceipt, x []*certifiedExchange) { x[0].terminal.DispatchedCount++ },
+		"missing batch": func(_ *w.OrderReceipt, x []*certifiedExchange) {
+			x[0].terminal.ReceiptCount--
+			x[0].terminal.DispatchedCount--
+		},
+		"duplicate group":  func(_ *w.OrderReceipt, x []*certifiedExchange) { x[1].receipt.Groups[0] = x[0].receipt.Groups[0] },
+		"missing terminal": func(_ *w.OrderReceipt, x []*certifiedExchange) { x[0].terminal = nil },
+		"missing score":    func(o *w.OrderReceipt, _ []*certifiedExchange) { o.Scores = o.Scores[1:] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, p, rows := syntheticRerankFixture(4, 2)
+			mutate(&o, rows)
+			_, err := matchRerankTask(o, p, rows, policyFilter(nil))
+			require.ErrorIs(t, err, errDecisionProof)
+		})
+	}
+}
+
+func TestRerankClockRequiresOneMatchingTask(t *testing.T) {
+	o, _, rows := syntheticRerankFixture(2, 2)
+	d := newRerankReplay()
+	tasks := map[string][]*certifiedExchange{o.TaskID: rows}
+	d.cells[o.CorrelationID] = &rerankCall{tasks: tasks}
+	rows[0].taskClock = nil
+	span := stageInterval{Stage: "decision_task", Duration: rows[0].terminal.ElapsedUS, Outcome: "success", DecisionTaskSHA256: decision.EvaluationDecisionTaskBinding(rows[0].receipt.Task)}
+	require.False(t, d.matchTaskClock(uuid.NewString(), span))
+	other := span
+	other.DecisionTaskSHA256 = strings.Repeat("0", 64)
+	require.False(t, d.matchTaskClock(o.CorrelationID, other))
+	tasks["duplicate"] = rows
+	require.False(t, d.matchTaskClock(o.CorrelationID, span))
+	delete(tasks, "duplicate")
+	require.True(t, d.matchTaskClock(o.CorrelationID, span))
+}
