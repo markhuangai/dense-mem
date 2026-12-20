@@ -126,7 +126,6 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 	optional, cancel := hopDeadline(ctx, s.hop.Timeout)
 	defer cancel()
 	used := map[string]bool{}
-	seenQueries := map[string]bool{normalizedHopQuery(h.request.Query): true}
 	for round := 1; round <= maxHopRounds; round++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -151,7 +150,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		for space := range h.spaces {
 			exclusions[space] = len(h.seen(space))
 		}
-		p, skip := newHopPacket(round, h.request.Query, fresh.result.Results, fresh.spaces, used, seenQueries, exclusions)
+		p, skip := newHopPacket(round, h.request.Query, fresh.result.Results, fresh.spaces, used, exclusions)
 		if skip != "" {
 			reason = skip
 			// Exact already-authorized basis for a server-side stop. Unlike
@@ -235,7 +234,6 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		}
 		query := h.request.Query + " " + opt.Text
 		used[normalizedHopQuery(opt.Text)] = true
-		seenQueries[normalizedHopQuery(query)] = true
 		b := h.spaces[parent.SpaceID]
 		target := h.request
 		target.Query = query
