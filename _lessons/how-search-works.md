@@ -23,7 +23,7 @@ frames:
   - id: rank
     title: "Return the best match"
     behavior: "The room note answers the question. The gear note is less useful here."
-    mechanics: "Recall combines candidate rank signals, reapplies access during hydration, and returns the selected exact passage."
+    mechanics: "Recall combines rank signals and rechecks access on hydration. Optional Decision scoring can reorder an eligible shortlist without fetching more candidates. The returned passage still comes from that authorized list."
     story:
       - ["room", "Best match", "$room", "result"]
       - ["gear", "Another note", "$gear", "quiet"]

@@ -1,5 +1,3 @@
 title: Dense-Mem
 source_repository: https://github.com/markhuangai/dense-mem
-source_revision: e2286a3e8b6274fb116fa7ceeea61338ea67c840
-lesson_source_revision: 39c0f392ae84b86a63bab5a7f8fb09273159d4f6
 contract_version: dense-mem.v2.8.0

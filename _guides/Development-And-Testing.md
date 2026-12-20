@@ -52,7 +52,7 @@ scripts/e2e.sh session_ingest
 scripts/e2e.sh ontology_management
 ```
 
-The [scenario registry](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
+The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
 
 ### Evidence-led Recall proof
 
@@ -135,7 +135,7 @@ and finding dispositions are complete.
 | Full validation | Actual successful Repository CI, CodeQL, CodeQL analysis, Production image E2E, and all other applicable checks on the final head. |
 | After a push | Prior head/activity receipts are invalid; repeat required gates. |
 
-Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
+Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
 
 Approved full validation requests enter two native queues after the trusted
 controller consumes the request for the current commit. Admission checks approval,

@@ -17,20 +17,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r tests/requirements.txt
-      - run: python3 tests/check-source.py
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: application
+          persist-credentials: false
+      - run: python3 tests/check-source.py application
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
           cache: false
       - name: Verify schemas and MCP examples
-        shell: bash
-        run: |
-          revision=$(awk '$1 == "lesson_source_revision:" { print $2 }' _config.yml)
-          git worktree add --detach "$RUNNER_TEMP/dense-mem-application" "$revision"
-          python3 tests/contracts.py "$RUNNER_TEMP/dense-mem-application"
+        run: python3 tests/contracts.py application

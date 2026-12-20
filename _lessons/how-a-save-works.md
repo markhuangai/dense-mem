@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "how-a-save-works"
 area: "backend"
 order: 1
@@ -44,7 +43,7 @@ frames:
       - ["search", "Required search data", "Ready for Recall", ""]
       - ["result", "One durable commit", "Completed receipt", "result"]
     fields: ["receipt", "search-current", "source-item"]
-sources: [["Exact span validation", "internal/knowledge/contract/partition.go#L45"], ["Atomic write", "internal/knowledge/postgres/remember_commit.go#L46"]]
+sources: [["Exact span validation", "internal/knowledge/contract/partition.go#L39"], ["Atomic write", "internal/knowledge/postgres/remember_commit.go#L46"]]
 tools: ["remember"]
 variant:
   id: invalid-split

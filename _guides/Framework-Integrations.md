@@ -28,7 +28,7 @@ tools = await client.list_tools()
 
 `endpoint` is the public MCP URL from the portal’s **Connect** dialog, typically `https://memory.example.com/mcp`. Supply exactly one static `token` or caller-owned async `token_provider`. The client resolves the provider once per operation; it does not acquire or refresh OAuth tokens. Keep credentials out of URLs and committed configuration.
 
-The pinned [Python source](https://github.com/markhuangai/dense-mem/blob/53029344dc7d2a8c7d4e6f6d55e729d8a51428e1/packages/python/README.md) supports Cloudflare Access Service Auth. Use this revision until your installed release includes `CloudflareAccess`. Publishing this guide does not publish a containing wheel.
+The [Python source](https://github.com/markhuangai/dense-mem/blob/main/packages/python/README.md) supports Cloudflare Access Service Auth. Use this revision until your installed release includes `CloudflareAccess`. Publishing this guide does not publish a containing wheel.
 
 ```bash
 python -m pip install 'densemem @ git+https://github.com/markhuangai/dense-mem.git@53029344dc7d2a8c7d4e6f6d55e729d8a51428e1#subdirectory=packages/python'
@@ -105,7 +105,7 @@ The keyword-only `progress_callback` is supported by `remember`, `ingest_session
 
 Progress is nonterminal: a displayed stage can precede a later tool failure and does not confirm a write. Only the final response establishes the outcome. An ordinary observer exception disables that observer for the call and emits one content-free warning containing the operation name; the terminal receipt remains authoritative. Caller cancellation still interrupts the operation.
 
-This API is implemented in [application source commit `602b0a0`](https://github.com/markhuangai/dense-mem/blob/602b0a02f96e5f8349e319fabccb4bc22f0b6681/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
+This API is implemented in [the Python client](https://github.com/markhuangai/dense-mem/blob/main/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
 
 ## Exact Private Session Ingestion
 
@@ -150,7 +150,7 @@ Retracted Evidence is excluded from future eligible recall. Authorized trace ret
 
 After an unknown outcome, reconcile using exactly the original request and key. The client does not automatically retry or generate a new key. Follow typed server guidance if authorization or authoritative state has changed.
 
-The Python binding is available in [application source commit `d752b60`](https://github.com/markhuangai/dense-mem/blob/d752b609b9602277677e1bf456e73982fcabad73/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
+The Python binding is available in [the Python client](https://github.com/markhuangai/dense-mem/blob/main/packages/python/src/densemem/client.py). Source availability does not establish publication in a released wheel; use a verified wheel containing that change.
 
 ## Failures And Unknown Outcomes
 
@@ -174,7 +174,7 @@ flowchart LR
 
 On a caught `DenseMemError`, inspect `exc.retry_after_seconds`: an optional integer delay. A valid HTTP 429/503 `Retry-After` takes precedence over nonnegative integer timing in the primary structured public error. Zero is meaningful; absent or unusable hints yield `None`. A delay does not grant retry permission: inspect `retryable`, `next_action`, and any terminal receipt. The client never sleeps or replays automatically; callers own any wait and permitted replay of the unchanged original request/key.
 
-This property is available in [Python client source at revision `2c751eddfa68`](https://github.com/markhuangai/dense-mem/blob/2c751eddfa6811d66cd570714ea2e65bbcc7d98f/packages/python/README.md#failures-and-unknown-outcomes). Use a verified wheel containing that change; source availability does not establish availability in an already published wheel.
+This property is available in [Python client guide](https://github.com/markhuangai/dense-mem/blob/main/packages/python/README.md#failures-and-unknown-outcomes). Use a verified wheel containing that change; source availability does not establish availability in an already published wheel.
 
 A disconnect/cancellation can lose delivery after commit. With MCP SDK 1.30's protocol behavior, closing the client does not prove that server processing stopped. The core never automatically retries, rotates operation keys, or polls a status tool. Preserve the exact request and follow [replay guidance]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
@@ -372,7 +372,7 @@ Graph execution state and any checkpoints track a computation; Dense-Mem Evidenc
 
 Typed client failures propagate through `ainvoke`. The printed service responses retain Remember dispositions, warnings and search state, and Recall `degradations`, conflicts and suggested actions; inspect these before treating the operation as successful.
 
-The API behavior is verified in the [pinned core client source](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/src/densemem/client.py). Per-invocation client routing alone does not prove server isolation: the [real-server Python E2E](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/packages/python/tests/e2e.py) checks private ownership, replay and foreign-profile rejection against PostgreSQL ([successful job](https://github.com/markhuangai/dense-mem/actions/runs/47459097631/job/145485370125)). These are source and validation references, not a claim that this revision is released or deployed.
+The API behavior is verified in the [core client source](https://github.com/markhuangai/dense-mem/blob/main/packages/python/src/densemem/client.py). Per-invocation client routing alone does not prove server isolation: the [real-server Python E2E](https://github.com/markhuangai/dense-mem/blob/main/packages/python/tests/e2e.py) checks private ownership, replay and foreign-profile rejection against PostgreSQL ([successful job](https://github.com/markhuangai/dense-mem/actions/runs/47459097631/job/145485370125)). These are source and validation references, not a claim that this revision is released or deployed.
 
 ## Pydantic AI 2.79.0 With Native MCP
 
@@ -438,7 +438,7 @@ async def answer(existing_model, question):
 
 Choose a model allowed to receive the requested memory. The agent decides when to call visible tools, such as `recall_memory` or `trace_memory`; attaching a toolset does not automatically ingest conversations or add memory middleware. The application filter selects only recall and trace tools for this agent; it is not authorization. Server scope and ownership checks remain authoritative. Discovery above prints the full server-visible catalog, including any private-memory write tools permitted by the credential. Refresh discovery when the endpoint or deployed feature set changes.
 
-This recipe targets [Pydantic AI source at `2f7048fc`](https://github.com/pydantic/pydantic-ai/blob/2f7048fc121d9965c97bf2717263ece1a8cbddd7/pydantic_ai_slim/pydantic_ai/mcp.py) and [Dense-Mem source at `ecb645f6`](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/tools/registry/contract.go). Package and source availability do not establish what is deployed at your configured endpoint; authenticated discovery is the authority for its available tools.
+This recipe targets [Pydantic AI source at `2f7048fc`](https://github.com/pydantic/pydantic-ai/blob/2f7048fc121d9965c97bf2717263ece1a8cbddd7/pydantic_ai_slim/pydantic_ai/mcp.py) and [Dense-Mem tool contract](https://github.com/markhuangai/dense-mem/blob/main/internal/tools/registry/contract.go). Package and source availability do not establish what is deployed at your configured endpoint; authenticated discovery is the authority for its available tools.
 
 ## Build And Validation
 

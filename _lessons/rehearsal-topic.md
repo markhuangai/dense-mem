@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "rehearsal-topic"
 area: "workers"
 order: 1
@@ -43,7 +42,7 @@ frames:
       - ["worker", "Topic assignment", "Validate membership and current inputs", "gate"]
       - ["topic", "Published direct membership", "$topic", "result"]
     fields: ["topic-id", "topic-filter", "maintenance-paused-false"]
-sources: [["Control Portal pause action", "web/src/control/TopicMaintenancePanel.tsx#L208"], ["Pause and persisted state", "internal/topics/postgres/maintenance_operations.go#L65"], ["Atomic Remember assignment", "internal/knowledge/postgres/remember_commit.go#L258"], ["Community placement", "internal/topics/postgres/community.go#L239"]]
+sources: [["Control Portal pause action", "web/src/control/TopicMaintenancePanel.tsx#L226"], ["Pause and persisted state", "internal/topics/postgres/maintenance_operations.go#L65"], ["Atomic Remember assignment", "internal/knowledge/postgres/remember_commit.go#L258"], ["Community placement", "internal/topics/postgres/community.go#L239"]]
 variant:
   id: paused
   label: "Try with maintenance paused"
