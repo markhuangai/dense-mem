@@ -44,6 +44,14 @@ Before sending a mutation, retain its full request and operation key. Check `pro
 
 For exact user-event ingestion, preserve event IDs, text, and original timestamps. The server chooses verbatim excerpts. `memory_outcome: no_memory` is a completed operation with no selected memory. See [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for adapter batching and recovery.
 
+### Verify A Private Round Trip
+
+For a first connection, use a harmless test note in your own private space. The [portal examples]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}) discover tools for the actual bearer. A successful sign-in or a copied URL is not evidence that a write or read worked.
+
+1. Keep the exact request and a new operation key. With a permitted writer, call `remember` using `dense-mem.v2.8.0` and `target_space: private`. The server selects the actual private space. Inspect the completed result, private space kind, and returned Evidence IDs; a progress event is not a receipt.
+2. If `ingest_session` is available, use a **different** retained operation key and immutable user events. Accept the direct terminal result: `stored` and `no_memory` are both completed outcomes. Do not poll for a later completion or claim that `no_memory` created Evidence. If delivery is uncertain, retry only the original request with its original key.
+3. Call `recall_memory` as the intended reader and `trace_memory` with an **actual Evidence ID from that response**. Check the traced ID and content; an empty result does not verify the round trip. For a read-only client, first create matching visible Evidence with an authorized writer. Do not assume that a second credential has the first credential's private space.
+
 ## Retrieve And Follow Up
 
 | Need | Action |

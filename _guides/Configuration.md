@@ -134,6 +134,22 @@ See the default HTTP clients for [embedding](https://github.com/markhuangai/dens
 | `ai.verifier.model` | Explicit assessment model. |
 | `control.portal_token` | Control access in the bundled setup. |
 
+Missing required startup settings still stop the server. With valid startup inputs, `/ready` reports structural readiness; it does not require a team, an active key, a compatible model, an OAuth grant, or a connected client.
+
+### Check Provider Compatibility
+
+In builds with guided setup, open the private Control portal: **All teams → Guided setup → Check provider compatibility → Test providers**. Opening or refreshing either checklist makes no model request. The button explicitly calls the authenticated `POST /control/api/onboarding/provider-test` with the empty JSON object `{}`; Control browser sessions retain their normal CSRF protection. It does not accept user input or a proposed provider address. Each test, including a retest, can use provider quota.
+
+The test sends a fixed synthetic item through the effective structured chat and security review, semantic assessment, then the active embedding contract. It checks the complete structured response and actual vector, not simply HTTP success. It writes no memory. The first failed stage stops the run: later stages are *untested*, not failed. A completed result identifies that run and time; it is not a persistent ready flag and does not verify optional typed Decisions or a client.
+
+| If the run reports… | What to check before choosing **Retest providers** |
+| --- | --- |
+| The structured response is incomplete, or remains invalid after bounded repair | Use an endpoint/model that returns the required complete structured choice. A refusal or truncated reply is not a successful assessment. |
+| Authentication, rate limit, timeout, or unavailable provider | Check the private credential source, provider permissions, capacity, and deadline for the named stage. Do not share the key or response body. |
+| Embedding response or configuration mismatch | Compare the configured model and dimensions with the active search contract and the provider response. Do not change an existing database’s embedding contract merely to obtain a green check. |
+
+Repair settings at their owner: recreate the server after changing deployment environment or the read-only startup YAML; use audited Control settings for runtime policy such as public ingress and identity. Do not edit the database directly. For an individual failure, use **Private diagnostics** and the run ID. With DEBUG enabled for a short private reproduction, correlate the probe stage, attempt, and exchange in the **server console**; detailed protected body chunks are not in the database summaries. Restrict access and remove only run-owned captures afterward. Grafana shows trends, not the individual structured validation failure. See [Telemetry and logging](#telemetry-and-logging).
+
 ### Mounted Provider Credentials
 
 Use one credential per active role. When switching to a mounted key, explicitly clear the direct key in `config.yaml` as shown below. Omitting it can leave an inherited key active. Startup rejects two active credential sources.

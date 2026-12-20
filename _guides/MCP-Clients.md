@@ -34,6 +34,32 @@ Use browser sign-in for OAuth-capable clients. Direct API-key configuration is s
 
 When a public base is configured, the MCP server returns a `401` challenge with a link to RFC 9728 resource metadata. With no configured base, **Connect** labels the browser address for direct API-key clients. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
+### Copy A Client Example
+
+In builds with guided setup, **Connect → Runnable client examples** generates the complete program for the signed-in workspace. Select a **Client**, **Authorization**, and **Resource**, then **Copy client example**. If clipboard access fails, select and copy the displayed code manually. A copy does not install a client, mint a credential, or verify a connection.
+
+- **Resource:** keep the entire URL. For a portal mounted at `/memory`, the default might be `https://memory.example.com/memory/mcp` and the named example `https://memory.example.com/memory/mcp/c/dense-mem-setup`. The alias is not a team or an entitlement. **Copy MCP URL** can copy a valid configured `http://localhost` URL. **Copy client example** is stricter: it requires HTTPS or HTTP on a supported literal loopback IP such as `127.0.0.1` or `[::1]`, not an HTTP hostname.
+- **Local direct key:** when a successful setup check permits the browser address because no public base is configured, open the user portal at its literal loopback address, for example `http://127.0.0.1:8080/memory/ui/` or `http://[::1]:8080/memory/ui/`. Use the real port and mount prefix. Then reopen **Connect**; in the first example the MCP URL is `http://127.0.0.1:8080/memory/mcp`. If a local-only installation has an explicit `http://localhost` base, visiting the portal at a different address does not override it. Use the copied URL to configure your client manually, or ask the private Control operator to correct the local base before generating a runnable example. Never use remote plain HTTP or the Control listener as a client endpoint.
+- **Setup check unavailable:** **Copy MCP URL** can fall back only to a safe configured URL from your signed-in session, with a warning that current settings could not be verified. The portal does not infer a URL from the browser address or offer a runnable example in this state. If a fresh check withholds the URL, it removes the fallback.
+- **Static API key** reads `DENSEMEM_API_KEY`. **Caller OAuth access token** reads `DENSEMEM_OAUTH_ACCESS_TOKEN`. For remote OAuth, use the configured public HTTPS MCP URL, including its mount. With Dense-Mem's built-in authority, obtain a token for the exact approved resource: approval for the default URL does not cover a named URL. With an external authority, use a token from the configured issuer that meets its MCP audience and scope policy. A named URL does not create a separate audience or grant for external tokens. The sample does not acquire or refresh credentials. Never use a refresh token or a portal cookie as a bearer, and do not paste a secret into source, URLs, or the portal example.
+- **Writes:** use a disposable or intended private space. Before a fresh write, supply distinct retained `DENSEMEM_REMEMBER_KEY` and `DENSEMEM_SESSION_KEY` values for the operations the copy uses. The API key/token comes from a protected process environment, not from those operation keys. A real run can create private Evidence and use configured provider quota. For read-only retrieval, arrange matching Evidence visible to that same identity first.
+
+| Client | Static key / caller OAuth | What the copied program does |
+| --- | --- | --- |
+| Node MCP SDK | Bearer from the selected environment variable | Streamable HTTP discovery; permitted private Remember and optional session intake; Recall and Trace. |
+| Python | `DenseMemClient(token=…)` / async zero-argument `token_provider` | The same discovery and permitted private workflow using the typed client. |
+| Google ADK | Static token with `bound_user_id` / async `credential_provider(app_name, user_id)` | If session intake is visible, submit a user event under its bound owner; search and trace a returned Evidence ID. |
+| LangChain | `DenseMemRetriever(token=…)` / async zero-argument `token_provider` | Read-only: retrieve visible documents and use the core client to trace a returned Evidence ID. |
+
+For **Node MCP SDK**, start in an empty directory with Node.js 20 or newer. Install the SDK, save the copied text there unchanged as `connect.mjs`, then run it in the prepared private environment:
+
+```bash
+npm install --save-exact @modelcontextprotocol/sdk@1.32.2
+node connect.mjs
+```
+
+For the other six selections, follow [Run The Copied Python Examples]({{ '/Framework-Integrations/#run-the-copied-python-examples' | relative_url }}). For every client, actual `tools/list` and a successful authorized operation are the evidence of access. See [verify a private round trip]({{ '/Using-Dense-Mem/#verify-a-private-round-trip' | relative_url }}).
+
 ### Check The Server Build
 
 After authenticating, inspect the server identity in your host's protocol response:
@@ -53,19 +79,19 @@ For desktop or stdio-only hosts with an already mounted raw API key, use the Nod
 
 ```bash
 npm ci --prefix packages/mcp-proxy
-DENSE_MEM_MCP_URL="https://memory.example.com/teams/<team-id>/mcp" \
+DENSE_MEM_MCP_URL="https://memory.example.com/mcp" \
 DENSE_MEM_API_KEY_FILE=/run/secrets/dense_mem_api_key \
 node packages/mcp-proxy/bin/dense-mem-mcp-proxy.js
 ```
 
-Replace the example URL with your actual scoped endpoint from **Connect**, and the file path with a readable mounted file in the bridge host. Configure the host to launch that checkout entrypoint with these environment settings. Store only the key’s path in host configuration; keep its contents out of environment variables and command arguments. The bridge reads the key once at startup; restart it after replacing or rotating the secret. An invalid file stops startup before any request. See the [pinned package README](https://github.com/markhuangai/dense-mem/blob/091d22d66c5e753bf69aecb27299e6aed15562da/packages/mcp-proxy/README.md#mounted-api-key-source-checkout) for file format and credential precedence, and [implementation #965](https://github.com/markhuangai/dense-mem/pull/965). Source availability does not establish an installed package or deployed server revision.
+Replace the example URL with the exact public MCP URL from **Connect**, including its mount prefix, and the file path with a readable mounted file in the bridge host. Configure the host to launch that checkout entrypoint with these environment settings. Store only the key’s path in host configuration; keep its contents out of environment variables and command arguments. The bridge reads the key once at startup; restart it after replacing or rotating the secret. An invalid file stops startup before any request. See the [pinned package README](https://github.com/markhuangai/dense-mem/blob/091d22d66c5e753bf69aecb27299e6aed15562da/packages/mcp-proxy/README.md#mounted-api-key-source-checkout) for file format and credential precedence, and [implementation #965](https://github.com/markhuangai/dense-mem/pull/965). Source availability does not establish an installed package or deployed server revision.
 
 ## Browser Sign-In
 
 Use these steps when Dense-Mem owns MCP sign-in and the host supports Streamable HTTP and OAuth. Configure `PUBLIC_BASE_URL` for the public HTTPS address. If an external authorization server owns sign-in, follow its registration and login requirements. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
 1. Enter your deployment’s complete URL, such as `https://memory.example.com/mcp`, and start the OAuth connection. Leave optional client ID and secret fields blank. The client supplies a URL identifying its metadata document or registers dynamically.
-2. On Dense-Mem’s consent page, enter the control portal’s API key in **Team key** and select **Verify key**. Check the team in the preview. Alternatively, use configured company SSO and choose an eligible team. Keep the key out of the URL and OAuth client settings.
+2. On Dense-Mem’s consent page, enter the team API key (not the operator’s Control token) in **Team key** and select **Verify key**. Check the team in the preview. Alternatively, use configured company SSO and choose an eligible team. Keep the key out of the URL and OAuth client settings.
 3. Select **Connect**. The client exchanges a single-use authorization code using S256 PKCE and uses its access token for MCP. Clients that support automatic renewal replace their refresh token after each successful refresh. Verify the team and available tools in the host.
 
 Dense-Mem’s [built-in OAuth implementation](https://github.com/markhuangai/dense-mem/blob/73e15e05950ffbea3328060ccd0d1ec0a44c57f0/internal/service/access/oauth_as_tokens.go) supports public clients without a shared secret. Check the deployed build for support for clients advertising multiple authentication methods or grants. The client must offer public authentication (`none`) and authorization code flow. A client requiring a private key or client secret needs a compatible authorization server.
@@ -75,7 +101,7 @@ Dense-Mem’s [built-in OAuth implementation](https://github.com/markhuangai/den
 | `<base>/mcp` | Default. Each approval binds one team to one grant. The same client can hold independent approvals for different teams if it accepts duplicate URLs. |
 | `<base>/mcp/c/<name>` | Use a distinct name for each connection when the host requires unique URLs. The name conveys no team or permissions. |
 
-A name starts with a letter or digit and contains up to 64 letters, digits, underscores, or hyphens. For example, use `/mcp/c/research` and `/mcp/c/support` if the host reports `A server with this URL already exists`. Access and refresh tokens are bound to the exact approved resource. Approving or revoking one connection leaves other grants and the active portal workspace independent.
+A name starts with a letter or digit and contains up to 64 letters, digits, underscores, or hyphens. For example, use `/mcp/c/research` and `/mcp/c/support` if the host reports `A server with this URL already exists`. Dense-Mem's built-in authorization binds access and refresh tokens to the exact approved resource. Approving or revoking one connection leaves other grants and the active portal workspace independent.
 
 The consent page offers two sign-in methods:
 

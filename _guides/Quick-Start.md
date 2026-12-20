@@ -41,6 +41,8 @@ openssl rand -hex 32 > postgres.password
 ${EDITOR:-vi} config.yaml
 ```
 
+The checkout above is a reproducible Compose baseline. It does not include guided setup; use its ordinary team and credential screens. The **Guided setup** and **Runnable client examples** below describe [application candidate `106e95cd`](https://github.com/markhuangai/dense-mem/commit/106e95cd110adea6ab1a0a1aa0414743a5b87258), which passed [hosted CI and production-image E2E](https://github.com/markhuangai/dense-mem/actions/runs/50650654531). A passing candidate is not a released or deployed build. Use a build that includes the feature.
+
 Keep the same image tag and private password file for subsequent starts. Compose provisions the database and mounts the configuration read-only. Only generate the database password once.
 
 ## 2. Configure And Start
@@ -84,20 +86,20 @@ Startup applies pending migrations and verifies required dependencies before rea
 
 ## 3. Create A Credential And Connect
 
-Open `http://127.0.0.1:8090/` privately with the control token. Create a team and credential, saving the one-time raw key. For a shared smoke test, grant read/write.
-
-Connect a local client to `http://127.0.0.1:8080/mcp` with the team key. For browser sign-in, configure **Settings → SSO runtime → Public base URL** and copy the MCP address from **Connect** in the user portal. Configure the host using [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), or use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) for Python/ADK/LangChain.
+1. Open the private Control portal at `http://127.0.0.1:8090/` and sign in with the Control token. A fresh database can be ready with zero teams and keys. In a guided build, **All teams → Guided setup** shows what is missing. [Check provider compatibility]({{ '/Configuration/#check-provider-compatibility' | relative_url }}) before spending time on a client; a green `/ready` cannot verify the model.
+2. Use the team directory to create a team. Select it and use **Credentials** to create an ordinary member key. Save the raw key when it is shown; never use the Control token in a client. One person can use a private space without setting up employee SSO or granting shared writes.
+3. Sign in to `http://127.0.0.1:8080/ui` with that key and open **Connect**. For local direct-key use, the default endpoint is `http://127.0.0.1:8080/mcp`. For company sign-in, an operator must configure the public URL and identity policy first. See [portal roles]({{ '/Portals-And-API-Keys/#guided-setup-by-role' | relative_url }}) and [copy a client example]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}).
 
 ## 4. Discover And Test Memory
 
 Confirm authenticated `tools/list` exposes Evidence-only inputs. Then ask:
 
 ```text
-Remember the exact note “This project uses PostgreSQL” in team-shared memory.
+Remember the exact note “This project uses PostgreSQL” in my private memory.
 Retain the complete request and operation key for recovery.
 ```
 
-Inspect the terminal Evidence outcome. Ask which database the project uses, then trace a returned Evidence ID. Relevant accepted Evidence can be recalled directly; no graph proposal is required. Read degradations and trace omissions before claiming a complete result.
+Inspect the terminal Evidence outcome. Ask which database the project uses, then trace a returned Evidence ID. For a guided client, see [verify a private round trip]({{ '/Using-Dense-Mem/#verify-a-private-round-trip' | relative_url }}). Relevant accepted Evidence can be recalled directly; no graph proposal is required. Read degradations and trace omissions before claiming a complete result.
 
 To withdraw the smoke source, retract its owned Evidence ID with a reason and a fresh retained key. This retains provenance. See [Using Dense-Mem]({{ '/Using-Dense-Mem/' | relative_url }}).
 
