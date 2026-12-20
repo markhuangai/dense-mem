@@ -30,23 +30,6 @@ func hopProjectionDegraded(state string) bool {
 	return state != unavailableHopSearchState && state != string(domain.SearchProjectionCurrent)
 }
 
-type hopRankSpace struct {
-	Space               string          `json:"space_id"`
-	Kind                string          `json:"space_kind"`
-	Lookups             []hopRankLookup `json:"lookups"`
-	Selected            []hopItem       `json:"selected"`
-	UnionProof          *bool           `json:"candidate_union_verified"`
-	Candidates          []string        `json:"candidate_ids"`
-	SearchState         string          `json:"search_state"`
-	RetainedSearchState string          `json:"retained_search_state"`
-}
-
-type hopRankLookup struct {
-	Lookup      *int      `json:"lookup"`
-	Eligible    []hopItem `json:"eligible_ranks"`
-	SearchState string    `json:"search_state"`
-}
-
 type hopVote struct {
 	item    hopItem
 	score   float64

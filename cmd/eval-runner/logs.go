@@ -643,6 +643,59 @@ func (a decisionAttempt) record(totals map[string]evalharness.UsageTotals) {
 
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
 
+type hopItem struct {
+	Space     string `json:"space_id"`
+	ID        string `json:"evidence_id"`
+	Hash      string `json:"sha256"`
+	Rank      int    `json:"rank"`
+	Truncated bool   `json:"truncated"`
+}
+
+type hopProjectionStop struct {
+	Phase          string `json:"phase"`
+	Round          *int   `json:"round"`
+	Lookup         *int   `json:"lookup"`
+	SearchState    string `json:"search_state"`
+	SearchDegraded *bool  `json:"search_degraded"`
+}
+
+type hopRank struct {
+	Version        int                `json:"version"`
+	Operation      string             `json:"operation_id"`
+	Recall         string             `json:"recall_id"`
+	Phase          string             `json:"phase"`
+	Round          *int               `json:"round"`
+	Lookup         *int               `json:"lookup"`
+	Attempted      *int               `json:"attempted_lookups"`
+	InitialUS      *int64             `json:"initial_us"`
+	SearchState    string             `json:"search_state"`
+	SearchDegraded *bool              `json:"search_degraded"`
+	ProjectionStop *hopProjectionStop `json:"projection_stop,omitempty"`
+	Items          []hopItem          `json:"items"`
+	Reason         string             `json:"reason"`
+	UnionVerified  *bool              `json:"candidate_union_verified"`
+	Candidates     []string           `json:"candidate_ids"`
+	Limit          int                `json:"limit"`
+	Spaces         []hopRankSpace     `json:"spaces"`
+}
+
+type hopRankSpace struct {
+	Space               string          `json:"space_id"`
+	Kind                string          `json:"space_kind"`
+	Lookups             []hopRankLookup `json:"lookups"`
+	Selected            []hopItem       `json:"selected"`
+	UnionProof          *bool           `json:"candidate_union_verified"`
+	Candidates          []string        `json:"candidate_ids"`
+	SearchState         string          `json:"search_state"`
+	RetainedSearchState string          `json:"retained_search_state"`
+}
+
+type hopRankLookup struct {
+	Lookup      *int      `json:"lookup"`
+	Eligible    []hopItem `json:"eligible_ranks"`
+	SearchState string    `json:"search_state"`
+}
+
 // Only the new lookup's eligible ranks belong to this measurement. Items
 // contains the fused result, which can include hits from earlier lookups.
 func measureInitialLookup(c *evalharness.Capture, body []byte) {

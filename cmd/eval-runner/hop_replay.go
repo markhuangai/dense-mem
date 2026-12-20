@@ -22,42 +22,6 @@ const (
 	hopPreAssessmentStopPhase = "pre_assessment_stop"
 )
 
-type hopItem struct {
-	Space     string `json:"space_id"`
-	ID        string `json:"evidence_id"`
-	Hash      string `json:"sha256"`
-	Rank      int    `json:"rank"`
-	Truncated bool   `json:"truncated"`
-}
-
-type hopProjectionStop struct {
-	Phase          string `json:"phase"`
-	Round          *int   `json:"round"`
-	Lookup         *int   `json:"lookup"`
-	SearchState    string `json:"search_state"`
-	SearchDegraded *bool  `json:"search_degraded"`
-}
-
-type hopRank struct {
-	Version        int                `json:"version"`
-	Operation      string             `json:"operation_id"`
-	Recall         string             `json:"recall_id"`
-	Phase          string             `json:"phase"`
-	Round          *int               `json:"round"`
-	Lookup         *int               `json:"lookup"`
-	Attempted      *int               `json:"attempted_lookups"`
-	InitialUS      *int64             `json:"initial_us"`
-	SearchState    string             `json:"search_state"`
-	SearchDegraded *bool              `json:"search_degraded"`
-	ProjectionStop *hopProjectionStop `json:"projection_stop,omitempty"`
-	Items          []hopItem          `json:"items"`
-	Reason         string             `json:"reason"`
-	UnionVerified  *bool              `json:"candidate_union_verified"`
-	Candidates     []string           `json:"candidate_ids"`
-	Limit          int                `json:"limit"`
-	Spaces         []hopRankSpace     `json:"spaces"`
-}
-
 type hopSearch struct {
 	Round   *int `json:"round"`
 	Lookup  *int `json:"lookup"`
