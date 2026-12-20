@@ -70,12 +70,19 @@ async function collect(plan,part,lines,start=Date.now()) {
   const {worker,rows} = selection(plan,part);
   const coverage = plan.lane==="coverage";
   const expected = new Map(rows.map(r=>[key(r),r]));
+  const diagnostics = coverage && require("./e2e-redact-diagnostics.mjs").createRedactor(
+    [process.env.GITHUB_TOKEN, process.env.GH_TOKEN, process.env.CLOUDFLARE_API_TOKEN],
+    chunk => process.stderr.write(chunk));
   const times = {}, subtests = new Set(), passed = new Set(), packages = {};
   let cleanup=0, first, batch;
   for await (const line of lines) {
     if (!coverage) process.stdout.write(line+"\n");
     if (!line.startsWith("{")) continue;
     const event = JSON.parse(line);
+    if (coverage && (event.Action==="output" || event.Action==="build-output")) {
+      diagnostics.write(event.Output);
+      continue;
+    }
     if (event.event==="postgres_stage_cleanup" && event.outcome==="passed") {cleanup++;continue;}
     if (event.event==="database_batch_progress") {
       if (event.outcome==="started") {
@@ -107,9 +114,13 @@ async function collect(plan,part,lines,start=Date.now()) {
       if (event.Action==="pass") subtests.add(id+"/"+suffix.join("/"));
       continue;
     }
-    if (event.Action!=="pass" || Object.hasOwn(times,id)) throw Error(`duplicate, skipped or failed PostgreSQL root ${id}`);
+    if (event.Action!=="pass" || Object.hasOwn(times,id)) {
+      if (coverage) diagnostics.end();
+      throw Error(`duplicate, skipped or failed PostgreSQL root ${id}`);
+    }
     times[id]=Math.round(event.Elapsed*1000);
   }
+  if (coverage) diagnostics.end();
   for (const [id,row] of expected) {
     if (!validTime(times[id]) || (!coverage && !passed.has(row.id)) ||
         row.subs?.some(s=>!subtests.has(id+"/"+s))) throw Error(`missing required result ${id}`);
@@ -118,7 +129,7 @@ async function collect(plan,part,lines,start=Date.now()) {
   return {times,cleanup,first,packages};
 }
 
-function selectArtifacts(plan, hash, root, attempt) {
+function selectArtifacts(plan, hash, root, attempt, producers) {
   const selected = new Map();
   for (const dir of fs.readdirSync(root)) {
     const m=/^go-coverage-(core|postgres-[0-2])-([1-9]\d*)-([1-9]\d*)$/.exec(dir);
@@ -129,6 +140,8 @@ function selectArtifacts(plan, hash, root, attempt) {
   return plan.workers.map(({part})=>{
     const item=selected.get(part);
     if (!item) throw Error("missing coverage producer "+part);
+    if (item.attempt!==producers[part] || item.attempt<plan.issued)
+      throw Error(`coverage producer mismatch for ${part}: expected ${producers[part]}, found ${item.attempt}`);
     const receipt=JSON.parse(fs.readFileSync(path.join(item.dir,"receipt.json")));
     validateReceipt(plan,part,item.attempt,receipt,hash);
     const seal=profileSeal(item.dir,part,[plan.source,plan.run,item.attempt,""].join("\n"));
@@ -141,7 +154,8 @@ function selectArtifacts(plan, hash, root, attempt) {
 async function main() {
   const env=process.env, plan=loadPlan(), part=env.PG_PART, command=process.argv[2];
   if (command==="merge") {
-    const dirs=selectArtifacts(plan,env.PG_PLAN_HASH,env.COVERAGE_ARTIFACT_DIR,Number(env.GITHUB_RUN_ATTEMPT));
+    const dirs=selectArtifacts(plan,env.PG_PLAN_HASH,env.COVERAGE_ARTIFACT_DIR,Number(env.GITHUB_RUN_ATTEMPT),
+      JSON.parse(env.PG_PRODUCER_ATTEMPTS));
     const seals=dirs.map(d=>digest(JSON.parse(fs.readFileSync(path.join(d,"receipt.json")))));
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT,"merged="+digest(seals)+"\n");
     console.log(dirs.join("\n"));
@@ -177,6 +191,7 @@ module.exports={selection,goArgs,validateReceipt,selectArtifacts,collect};
 if(require.main===module) main().catch(error=>{
   console.error(JSON.stringify({event:"postgres_proof",level:"ERROR",part:process.env.PG_PART,hash:process.env.PG_PLAN_HASH,
     lane:process.env.PG_LANE,run_id:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,
-    stage:process.argv[2],action:"restore the frozen plan and rerun the failed producer",reason:error.message}));
+    stage:process.argv[2],action:process.argv[2]==="collect" ? "inspect the Go test diagnostics and rerun the failed producer" :
+      "restore the frozen plan and rerun the failed producer",reason:error.message}));
   process.exitCode=1;
 });

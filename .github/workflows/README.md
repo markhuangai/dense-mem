@@ -102,7 +102,8 @@ from the last ten completed runs within 14 days. Missing data produces a
 warning. The [initial precheck estimates](../../scripts/postgres-timing-seed.json)
 come from [775 passed roots](https://github.com/markhuangai/dense-mem/actions/runs/50200624478).
 New cases use conservative estimates. Register tests in their owning inventory.
-Do not edit seed timings to assign workers.
+Do not edit seed timings to assign workers. Timing publication failures warn
+without blocking validation. Plans, execution receipts and profiles remain mandatory.
 
 Inspect `postgres_assignment`, `postgres_estimates`, `database_batch_progress`,
 `postgres_result` and `postgres_elapsed` by run, attempt and plan hash.
@@ -121,9 +122,14 @@ days, coverage evidence seven days and timing summaries 14 days.
 
 ## Coverage retries
 
-Coverage uploads remain immutable and attempt-scoped. The successful coverage
-matrix gates the merge job, which downloads separate same-run artifact directories
-and selects the newest numeric producer attempt for each part. A partial or
+Automatic pull requests whose trusted base still has the old two-part driver
+use that driver for both production and merge. A missing or invalid plan on
+a scheduler-enabled base fails validation.
+
+Coverage uploads remain immutable and attempt-scoped. After the matrix passes,
+a trusted job resolves each part's latest real successful execution. The merge
+job checks the same-run artifact directories against those attempts before
+calculating coverage. A partial or
 merge-only rerun can retain an earlier successful producer. The selected profiles
 must match the checked-out source, run, and producer attempt; core's nested
 PostgreSQL support must match core. A corrupt newest artifact fails without

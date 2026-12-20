@@ -221,7 +221,7 @@ function assertPythonMatrix(job, supportedVersions) {
 }
 
 function assertSharedCI(shared, supportedVersions, regressions, local) {
-  assert.deepEqual(new Set(Object.keys(shared.jobs)), new Set(["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "coverage", "coverage-merge", "python", "result"]));
+  assert.deepEqual(new Set(Object.keys(shared.jobs)), new Set(["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "coverage", "coverage-proof", "coverage-merge", "python", "result"]));
   assert.equal(Number(shared.env.COVERAGE_THRESHOLD), 90);
   for (const job of Object.values(shared.jobs)) {
     for (const scope of [job, ...(job.steps ?? [])]) assert.ok(!Object.hasOwn(scope.env ?? {}, "COVERAGE_THRESHOLD"));
@@ -255,7 +255,8 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
   assert.equal(shared.jobs.coverage.needs,"coverage-plan");
   runStep(merge, "scripts/coverage-report.sh --merge-planned");
   assertHostedJob(shared, "coverage-merge");
-  assert.deepEqual(merge.needs, ["coverage-plan","coverage"]);
+  assert.deepEqual(shared.jobs["coverage-proof"].needs, ["coverage-plan","coverage"]);
+  assert.deepEqual(merge.needs, ["coverage-plan","coverage","coverage-proof"]);
   const migrations = shared.jobs["postgres-migrations"];
   runStep(migrations, 'scripts/check-postgres-migrations.sh "${{ inputs.migration-base-ref }}"');
   assert.doesNotMatch(jobScripts(migrations), /go test|coverage-report\.sh/);

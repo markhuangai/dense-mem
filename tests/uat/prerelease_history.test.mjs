@@ -563,19 +563,24 @@ test("copied jobs cannot certify a rebuilt production candidate at either releas
   parameters.context.runAttempt=2;
   const target=jobs.find(j=>j.name.endsWith("PostgreSQL precheck shard 0"));
   Object.assign(target,{runner_id:7,completed_at:"2026-12-12T00:05:00Z"});
-  const retry=jobs.map(j=>({...j,id:j.id+100,run_attempt:2,created_at:"2026-12-12T00:06:00Z"}));
+  const retry=jobs.filter(j=>j.name===production.producer_job || j.name.startsWith("Verify complete production candidate / "))
+    .map(j=>({...j,id:j.id+100,run_attempt:2,created_at:"2026-12-12T00:06:00Z"}));
   const paginate=github.paginate;
   github.paginate=(endpoint,args)=>endpoint==="jobs"&&args.run_id===100&&args.attempt_number===2?retry:paginate(endpoint,args);
   const matrix=JSON.stringify({include:parameters.registry.scenarios});
   await assert.rejects(history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2}),/predates candidate.*shard 0/);
   github.rest.actions.getWorkflowRun=async args=>({data:args.run_id===100?{...run,run_attempt:2}:parameters.upstream});
-  retry.splice(retry.findIndex(j=>j.name.startsWith("Build demo")),1);
   production.run_attempt="2";
   artifacts[0].name=`rc-production-${source}-2`;
   parameters.production=parameters.verifiedProduction=JSON.stringify(production);
   await assert.rejects(history.verifyPublicationFence(parameters),/predates candidate.*shard 0/);
   retry.find(j=>j.name===target.name).runner_id=8;
+  const obsolete = successful("Verify complete production candidate / PostgreSQL precheck shard 7");
+  jobs.push({...obsolete,id:900});
   await history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2});
+  await history.verifyPublicationFence(parameters);
+  retry.push({...obsolete,id:901,run_attempt:2});
+  await assert.rejects(history.verifyPublicationFence(parameters),/unexpected production precheck shard/);
   const workflow=await readWorkflow("release-rc.yml");
   const fence=Object.values(workflow.jobs).flatMap(j=>j.steps||[]).find(s=>s.id==="fence");
   assert.equal(fence.env.PLAN_REF,"${{ needs.verify-production.outputs.plan_ref }}");

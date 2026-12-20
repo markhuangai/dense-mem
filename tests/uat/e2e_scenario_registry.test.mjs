@@ -313,9 +313,16 @@ test("the production aggregate requires every independent phase and manual CI tr
   }
   const trial = workflowJob(workflow, "ci-trial");
   assert.deepEqual([trial.needs].flat(), ["authorize"]);
-  assert.equal(trial.if, "github.event_name == 'workflow_dispatch'");
+  const permits = new Function("github", "needs", `return (${trial.if});`);
+  const dispatch = { event_name: "workflow_dispatch", repository: "example/repo", sha: passing.SOURCE_REVISION };
+  const needs = { authorize: { outputs: { source_repository: dispatch.repository, source_revision: dispatch.sha } } };
+  assert.equal(permits(dispatch, needs), true);
+  for (const change of [{ event_name: "push" }, { repository: "other/repo" }, { sha: "b".repeat(40) }]) {
+    assert.equal(permits({ ...dispatch, ...change }, needs), false);
+  }
   assert.equal(trial.uses, "./.github/workflows/ci-shared.yml");
-  assert.equal(trial.with["source-revision"], "${{ needs.authorize.outputs.source_revision }}");
+  assert.equal(trial.with["source-repository"], "${{ github.repository }}");
+  assert.equal(trial.with["source-revision"], "${{ github.sha }}");
 });
 
 test("PostgreSQL deadlines include setup and leave cleanup time in every workflow", async () => {

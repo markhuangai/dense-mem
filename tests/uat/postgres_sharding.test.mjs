@@ -17,6 +17,46 @@ const rows=readRegistry(".");
 const cold=schedule("e2e",rows);
 const root=process.cwd();
 
+test("only an automatic PR with a pre-migration trusted driver uses the original coverage gate",async t=>{
+  const {jobs}=await readWorkflow("ci-shared.yml");
+  const planner=jobs["coverage-plan"];
+  const script=planner.steps.find(step=>step.id==="plan").with.script;
+  const dir=mkdtempSync(join(tmpdir(),"pg-bootstrap-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  for (const tree of [".ci-policy",".ci-source"]) mkdirSync(join(dir,tree,"scripts"),{recursive:true});
+  const legacy="usage: scripts/coverage-report.sh --transitional | --complete | --complete-part core|postgres|postgres-support | --merge-complete\n";
+  const driver=join(dir,".ci-policy/scripts/coverage-report.sh");
+  writeFileSync(driver,legacy);
+  for(const name of ["go-packages.sh","ci-resource-report.mjs"]) writeFileSync(join(dir,".ci-policy/scripts",name),"trusted");
+  const invoke=eventName=>spawnSync(process.execPath,["-e",`
+    const context={eventName:process.argv[1]};
+    const core={info:()=>{},setOutput:(k,v)=>console.log(JSON.stringify([k,v]))};
+    (async()=>{${script}})();
+  `,eventName],{cwd:dir,encoding:"utf8"});
+  const result=invoke("pull_request");
+  assert.equal(result.status,0,result.stderr);
+  const outputs=Object.fromEntries(result.stdout.trim().split("\n").map(line=>JSON.parse(line)));
+  assert.equal(outputs.bootstrap,"true");
+  assert.deepEqual(JSON.parse(outputs.matrix).include.map(w=>w.part),["core","postgres"]);
+  for(const name of ["coverage","coverage-merge"]) {
+    const steps=jobs[name].steps;
+    const install=steps.find(s=>s.run?.includes("cp --remove-destination"));
+    assert.equal(install.if,"needs.coverage-plan.outputs.bootstrap == 'true'");
+    execFileSync("bash",["-ec",install.run],{cwd:dir});
+    assert.equal(readFileSync(join(dir,".ci-source/scripts/coverage-report.sh"),"utf8"),legacy);
+    const legacyStep=steps.find(s=>s.run?.includes(name==="coverage"?"--complete-part":"--merge-complete"));
+    assert.equal(legacyStep.if,install.if);
+    assert.equal(legacyStep["working-directory"],".ci-source");
+    assert.ok(legacyStep.run.startsWith("scripts/coverage-report.sh "));
+    for (const step of steps.filter(s=>s.with?.["artifact-ids"] || s.run?.includes("--planned-part") || s.run?.includes("--merge-planned"))) {
+      assert.equal(step.if,"needs.coverage-plan.outputs.bootstrap != 'true'");
+    }
+  }
+  for(const event of ["push","workflow_dispatch","pull_request_target"]) assert.match(invoke(event).stderr,/Cannot find module.*postgres-matrix/);
+  writeFileSync(driver,readFileSync("scripts/coverage-report.sh"));
+  assert.match(invoke("pull_request").stderr,/Cannot find module.*postgres-matrix/);
+});
+
 test("bootstrap partitions the exact current Go inventory and automatically resizes",()=>{
   assert.deepEqual(cold,schedule("e2e",rows.toReversed()));
   const ids=execFileSync("go",["-C","cmd/e2e","run",".","--phase","precheck","--list"],{encoding:"utf8"}).trim().split("\n");
@@ -100,6 +140,28 @@ test("collected evidence rejects skipped, duplicated, missing, interrupted or un
       lines.map(x=>x===pass?{...pass,Action:"skip"}:x),lines.slice(0,2)]) await assert.rejects(collect(list));
 });
 
+test("coverage logs a real failed Go assertion without leaking credentials or issuing proof",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"pg-failure-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(join(dir,"go.mod"),"module example/fixture\n\ngo 1.26\n");
+  writeFileSync(join(dir,"failure_test.go"),'package fixture\nimport "testing"\nfunc TestBroken(t *testing.T) { t.Fatal("expected three rows, got two marker-private") }\n');
+  const go=spawnSync("go",["test","-json","-count=1","."],{cwd:dir,encoding:"utf8"});
+  assert.equal(go.status,1,go.stderr);
+  const row={name:"TestBroken",package:"./fixture",id:"./fixture/TestBroken"};
+  const plan={source:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),lane:"coverage",
+    run:"77",image:"",rows:[row],workers:[{part:"postgres-0",stages:[[row.id]]}]};
+  const file=join(dir,"plan.json");
+  writeFileSync(file,JSON.stringify(plan));
+  const result=spawnSync(process.execPath,["scripts/postgres-proof.cjs","collect",dir],{input:go.stdout,encoding:"utf8",
+    env:{...process.env,PG_LANE:"coverage",PG_PART:"postgres-0",PG_PLAN_FILE:file,PG_PLAN_HASH:digest(plan),
+      GITHUB_RUN_ID:"77",GITHUB_RUN_ATTEMPT:"1",GH_TOKEN:"marker-private",IMAGE:""}});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/failure_test.go:3: expected three rows, got two \[REDACTED\]/);
+  assert.match(result.stderr,/inspect the Go test diagnostics/);
+  assert.doesNotMatch(result.stderr+result.stdout,/marker-private/);
+  assert.throws(()=>readFileSync(join(dir,"receipt.json")),{code:"ENOENT"});
+});
+
 test("copied successes retain the real producer and a newer failure blocks reuse",async()=>{
   const original={name:"CI / Go coverage core",status:"completed",id:1,runner_id:2,run_id:15,run_attempt:1,conclusion:"success",
     started_at:"2026-12-01T00:00:00Z",completed_at:"2026-12-01T00:20:00Z",steps:[{name:"tests",conclusion:"success"}]};
@@ -114,6 +176,8 @@ test("copied successes retain the real producer and a newer failure blocks reuse
   assert.throws(()=>actions.producerAttempts({...plan,issued:2},jobs),/stale/);
   const failed=await actions.executions(github,{repo:{}},15,3);
   assert.throws(()=>actions.producerAttempts(plan,failed),/unsuccessful/);
+  rows.push([original]);
+  assert.deepEqual(await actions.executions(github,{repo:{}},15,4),failed);
 });
 
 test("trusted history admission, policy permissions and real log-only failure evidence",async()=>{
@@ -124,7 +188,14 @@ test("trusted history admission, policy permissions and real log-only failure ev
     assert.throws(()=>actions.validateSample({...sample,...change},7,source,"e2e",1));
   const workflow=await readWorkflow("ci-shared.yml");
   assert.deepEqual(workflow.permissions,{contents:"read"});
-  for(const id of ["coverage-plan","result"]) assert.equal(workflow.jobs[id].permissions.actions,"read");
+  for(const id of ["coverage-plan","coverage-proof","result"]) assert.equal(workflow.jobs[id].permissions.actions,"read");
+  for(const job of [workflow.jobs.result,(await readWorkflow("production-image-e2e.yml")).jobs.report]) {
+    const timing=job.steps.find(s=>s.id==="timing");
+    assert.equal(timing["continue-on-error"],true);
+    assert.equal(timing.with["if-no-files-found"],"warn");
+    assert.ok(job.steps.some(s=>s.if==="steps.timing.outcome == 'failure'" && s.run.includes("::warning::")));
+    assert.ok(job.steps.filter(s=>s!==timing).every(s=>!s["continue-on-error"]));
+  }
   for(const id of ["coverage","coverage-merge"]) assert.equal(workflow.jobs[id].permissions,undefined);
   for(const file of ["ci-push","ci-pr","pr-validation","production-image-e2e"]) {
     const jobs=Object.values((await readWorkflow(file+".yml")).jobs);
@@ -276,7 +347,14 @@ test("freeze once, distinguish lost plans from failed planning and require fresh
   const rebuilt={candidate:'{"run_attempt":2}',image:"other"};
   const next=await f.issue(rebuilt);
   assert.equal(next.issued,2);
-  await assert.rejects(f.check(f.freeze(next),rebuilt),/stale/);
+  const rebuiltRef=f.freeze(next);
+  await assert.rejects(f.check(rebuiltRef,rebuilt),/stale/);
+  f.job("PostgreSQL precheck shard 8",1);
+  f.job("PostgreSQL precheck shard 9",1);
+  for (const worker of next.workers) f.produce(next,worker,2);
+  assert.equal(await f.check(rebuiltRef,rebuilt),8);
+  f.job("PostgreSQL precheck shard 8",2);
+  await assert.rejects(f.check(rebuiltRef,rebuilt),/unexpected/);
   f.artifacts.shift();
   await assert.rejects(f.issue(),/plan lost/);
   f.jobs.length=0;
@@ -303,6 +381,12 @@ test("merge-only retries require latest real attempts, including 2 and 10, and i
   f.context.runAttempt=11;
   const merged=digest(f.receipts);
   assert.equal(await f.check(ref,{merged}),plan.workers.length);
+  mkdirSync(join(process.env.RUNNER_TEMP,"timings.json"));
+  const warnings=[];
+  assert.equal(await f.check(ref,{merged,write:true,log:(event,data)=>warnings.push({event,...data})}),plan.workers.length);
+  assert.equal(warnings.at(-1).event,"postgres_timing_unavailable");
+  assert.equal(warnings.at(-1).reason,"EISDIR");
+  assert.equal(warnings.at(-1).level,"WARN");
   await assert.rejects(f.check(ref,{merged:earlier}),/merged profiles/);
   f.artifacts.pop();
   await assert.rejects(f.check(ref,{merged}),/missing or ambiguous/);

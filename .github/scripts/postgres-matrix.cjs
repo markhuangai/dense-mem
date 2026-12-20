@@ -6,7 +6,7 @@ const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { schedule, digest, readRegistry, validTime, TARGET } = require("../../scripts/postgres-shards.cjs");
 const { validateReceipt } = require("../../scripts/postgres-proof.cjs");
-const { copiedPublisher } = require("./evaluation-dispatch.cjs");
+const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
 const { loggedGate } = require("./workflow-events.cjs");
 
 const environment = "linux-amd64-go1.26.12-v1";
@@ -108,18 +108,13 @@ function jobPart(name,lane) {
 }
 
 async function executions(github,context,run,attempt) {
-  const byName=new Map();
-  for(let n=1;n<=attempt;n++) {
+  return jobsAcrossAttempts(async n=>{
     const jobs=await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,{...context.repo,run_id:run,attempt_number:n,per_page:100});
     for (const job of jobs) {
-      const previous=byName.get(job.name);
       if (job.run_id!==run || !positive(job.run_attempt) || job.run_attempt>n) throw Error("invalid job identity");
-      if (previous?.some(p=>p.id===job.id || (jobs.filter(j=>j.name===job.name).length===1 && copiedPublisher(p,job)))) continue;
-      if (previous?.[0].run_attempt===job.run_attempt) previous.push(job);
-      else byName.set(job.name,[job]);
     }
-  }
-  return [...byName.values()].flat();
+    return jobs;
+  },attempt);
 }
 
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
@@ -155,7 +150,7 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     if (Buffer.byteLength(bytes)>4_000_000) throw Error("plan too large");
     fs.writeFileSync(path.join(process.env.RUNNER_TEMP,"plan.json"),bytes);
     const matrix={include:plan.workers.map(({part})=>lane==="coverage"?{part,directory:part.split("-")[0]}:{shard:Number(part)})};
-    for (const [k,v] of Object.entries({matrix:JSON.stringify(matrix),hash,name,count:plan.workers.length})) core.setOutput(k,String(v));
+    for (const [k,v] of Object.entries({matrix:JSON.stringify(matrix),hash,name,count:plan.workers.length,issued:plan.issued})) core.setOutput(k,String(v));
     log("postgres_assignment",{level:plan.peak>TARGET?"WARN":"INFO",lane,source,hash,identity,matrix,peak:plan.peak,
       count:plan.workers.length-(lane==="coverage"?1:0),cap:plan.cap,cause:plan.cause,target:TARGET,overhead:plan.overhead,history:plan.history.map(h=>[h.run,h.artifact])});
     for (const w of plan.workers) {
@@ -172,7 +167,9 @@ function producerAttempts(plan,jobs) {
   for (const job of jobs) {
     const part=jobPart(job.name,plan.lane);
     if (part===undefined) continue;
-    if (!plan.workers.some(w=>w.part===part) || attempts[part] || !positive(job.run_attempt) ||
+    const required=plan.workers.some(w=>w.part===part);
+    if (!required && plan.lane==="e2e" && positive(job.run_attempt) && job.run_attempt<plan.generation) continue;
+    if (!required || attempts[part] || !positive(job.run_attempt) ||
         job.run_attempt<plan.issued || job.status!=="completed" || job.conclusion!=="success")
       throw Error(`unexpected, stale or unsuccessful producer ${part}`);
     attempts[part]=job.run_attempt;
@@ -234,8 +231,12 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   if (lane==="coverage" && digest(seals)!==merged) throw Error("merged profiles differ from latest successful producers");
   if (write) {
     const sample={environment,lane,source,run:String(run),attempt,times,overheads};
-    validateSample(sample,run,source,lane,attempt);
-    fs.writeFileSync(path.join(process.env.RUNNER_TEMP,"timings.json"),JSON.stringify(sample));
+    try {
+      validateSample(sample,run,source,lane,attempt);
+      fs.writeFileSync(path.join(process.env.RUNNER_TEMP,"timings.json"),JSON.stringify(sample));
+    } catch (error) {
+      log("postgres_timing_unavailable",{level:"WARN",lane,hash,reason:error.code || "incompatible timing sample"});
+    }
   }
   return count;
 }

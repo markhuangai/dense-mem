@@ -253,7 +253,7 @@ test("repository CI aggregate rejects absent and non-successful mandatory jobs",
   }
   assert.match(workflowJob(workflow, "result"), /needs: \[npm-audit, postgres-migrations, quality, go-tests, coverage-plan, coverage, coverage-merge, python\]/);
   assert.match(workflow, /fromJSON\(needs.coverage-plan.outputs.matrix\)/);
-  assert.match(workflowJob(workflow, "coverage-merge"), /needs: \[coverage-plan, coverage\]/);
+  assert.match(workflowJob(workflow, "coverage-merge"), /needs: \[coverage-plan, coverage, coverage-proof\]/);
 });
 
 function workflowJob(workflow, name) {
@@ -407,8 +407,9 @@ test("approved owner and fork CI handoffs preserve the resolved source through e
     const inputs = Object.fromEntries(["source-repository", "source-revision", "migration-base-ref"]
       .map((name) => [name, workflowValue(caller, name, { needs, inputs: reusableInputs })]));
     assert.deepEqual(inputs, { "source-repository": current.head.repo.full_name, "source-revision": head, "migration-base-ref": admittedMain });
-    for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage", "coverage-merge", "python"]) {
+    for (const name of ["npm-audit", "postgres-migrations", "quality", "go-tests", "coverage-plan", "coverage", "coverage-merge", "python"]) {
       const checkout = shared.jobs[name].steps.find(step=>step.uses?.startsWith("actions/checkout") && step.with.path!==".ci-policy");
+      assert.equal(checkout.with.ref, "${{ inputs.source-revision }}");
       const values = { inputs, github: { repository, sha: "e".repeat(40) } };
       assert.equal(evaluateExpression(checkout.with.repository.slice(4, -3), values), current.head.repo.full_name);
       assert.equal(evaluateExpression(checkout.with.ref.slice(4, -3), values), head);

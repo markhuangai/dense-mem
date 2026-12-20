@@ -198,14 +198,17 @@ jobs:
   ci-trial:
     name: Candidate repository CI
     needs: authorize
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == needs.authorize.outputs.source_repository &&
+      github.sha == needs.authorize.outputs.source_revision
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/ci-shared.yml
     with:
-      source-repository: ${{ needs.authorize.outputs.source_repository }}
-      source-revision: ${{ needs.authorize.outputs.source_revision }}
+      source-repository: ${{ github.repository }}
+      source-revision: ${{ github.sha }}
       migration-base-ref: ${{ needs.authorize.outputs.migration_base_ref }}
 
   prechecks:
@@ -421,10 +424,15 @@ jobs:
             } });
             core.setOutput('candidate', process.env.CANDIDATE || '');
       - name: Publish main timing hints
+        id: timing
+        continue-on-error: true
         if: github.event_name == 'workflow_run'
         uses: actions/upload-artifact@v7
         with:
           name: pg-times-e2e-${{ github.run_attempt }}
           path: ${{ runner.temp }}/timings.json
           retention-days: 14
-          if-no-files-found: error
+          if-no-files-found: warn
+      - name: Report missing timing upload
+        if: steps.timing.outcome == 'failure'
+        run: echo "::warning::Precheck timing hints unavailable for future planning"

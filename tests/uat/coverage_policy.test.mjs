@@ -57,7 +57,8 @@ test("coverage reports use complete Go discovery and deduplicated profiles", asy
   assert.equal(downloads[0].with["github-token"], undefined);
   assert.equal(downloads[0].with["run-id"], undefined);
   const mergeJob = workflowJob(workflow, "coverage-merge");
-  assert.deepEqual(mergeJob.needs, ["coverage-plan","coverage"]);
+  assert.deepEqual(mergeJob.needs, ["coverage-plan","coverage","coverage-proof"]);
+  assert.equal(runStep(mergeJob, "--merge-planned").env.PG_PRODUCER_ATTEMPTS, "${{ needs.coverage-proof.outputs.attempts }}");
   assert.equal(mergeJob.if, undefined);
   assert.equal(runStep(mergeJob, "scripts/coverage-report.sh --merge-planned").env.COVERAGE_ARTIFACT_DIR, "${{ github.workspace }}/coverage/artifacts");
   const uploads = actionSteps(coverageJob, "actions/upload-artifact").filter(step=>step.with.name.startsWith("go-coverage"));
@@ -518,7 +519,9 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   }
   for (const {part} of plan.workers) produce(part,2);
   assert.deepEqual(readFixture(plannedEnv.COVERAGE_SELECTION_LOG).trim().split("\n").sort(),Object.values(targets).flat().sort());
-  const mergePlanned=()=>run("bash",[coverageScript,"--merge-planned"],{cwd:fixture,env:{...plannedEnv,GITHUB_RUN_ATTEMPT:"10",COVERAGE_ARTIFACT_DIR:artifactsDir}});
+  const attempts=Object.fromEntries(plan.workers.map(w=>[w.part,2]));
+  const mergePlanned=()=>run("bash",[coverageScript,"--merge-planned"],{cwd:fixture,env:{...plannedEnv,
+    PG_PRODUCER_ATTEMPTS:JSON.stringify(attempts),GITHUB_RUN_ATTEMPT:"10",COVERAGE_ARTIFACT_DIR:artifactsDir}});
   requirePass(mergePlanned());
   const blocks=dir=>readFixture(join(dir,"go-complete.out")).trim().split("\n").slice(1).map(line=>line.replace(/ [1-9]\d*$/," 1")).sort();
   assert.deepEqual(blocks(planned),blocks(outputDir));
@@ -532,6 +535,10 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     assert.match(rejected.stderr,/mismatch core\/postgres-support/);
     writeFileSync(file,original);
   }
+  attempts["postgres-0"]=10;
+  const missingLatest=mergePlanned();
+  assert.notEqual(missingLatest.status,0);
+  assert.match(missingLatest.stderr,/coverage producer mismatch for postgres-0: expected 10, found 2/);
   const newest=produce("postgres-0",10);
   requirePass(mergePlanned());
   writeFileSync(join(newest,"profiles.sha256"),"corrupt\n");
