@@ -246,7 +246,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     readPreviewWorkflow(),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
-  assert.equal(matrixFor(registry, "all").include.length, 33);
+  assert.equal(matrixFor(registry, "all").include.length, 34);
   const transfer = classifyScenario(registry, "team_transfer");
   assert.equal(transfer.isolation, "exclusive");
   assert.equal(transfer.playwright, true);
