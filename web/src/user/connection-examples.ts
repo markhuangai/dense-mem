@@ -12,24 +12,31 @@ export const integrationClients: Array<{ id: IntegrationClient; name: string; in
 const contract = "dense-mem.v2.8.0";
 const safeAlias = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-// Compare the exact URL, including its public mount. Nothing from a Host
-// header or untrusted query parameter is used to build a connection.
-export function safeMCPResource(raw: string, mount: string): string | undefined {
+// Match the mounted route and keep the server's exact resource identifier.
+// WHATWG drops a default :443/:80; no other URL normalization is accepted.
+export function safeMCPResource(raw: string, mount: string, purpose: "example" | "url-only" = "example"): string | undefined {
   try {
     const url = new URL(raw);
-    if (raw !== url.href || url.username || url.password || raw.includes("?") || raw.includes("#")) return;
+    if (url.username || url.password || raw.includes("?") || raw.includes("#")) return;
     const literalLoopback = /^127(?:\.\d{1,3}){3}$/.test(url.hostname) || url.hostname === "[::1]";
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && literalLoopback)) return;
+    const copyLocalhost = purpose === "url-only" && url.hostname === "localhost";
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && (literalLoopback || copyLocalhost))) return;
+    const defaultPort = url.protocol === "https:" ? "443" : "80";
+    const exactWithDefaultPort = `${url.protocol}//${url.hostname}:${defaultPort}${url.pathname}`;
+    if (raw !== url.href && raw !== exactWithDefaultPort) return;
     const root = `${mount}/mcp`;
     if (url.pathname !== root && !(url.pathname.startsWith(root + "/c/") && safeAlias.test(url.pathname.slice(root.length + 3)))) return;
-    return url.href;
+    return raw;
   } catch { return; }
 }
 
 export function checkedResources(connection: OnboardingConnection, mount: string, origin: string) {
-  const primary = safeMCPResource(connection.resource ?? (connection.allow_browser_key_fallback ? origin + mount + "/mcp" : ""), mount);
-  const named = connection.named_resource && safeMCPResource(connection.named_resource, mount);
-  return { primary, named, allowOAuth: Boolean(primary && connection.resource && connection.allow_oauth) };
+  const raw = connection.resource ?? (connection.allow_browser_key_fallback ? origin + mount + "/mcp" : "");
+  const copyURL = safeMCPResource(raw, mount, "url-only");
+  const primary = safeMCPResource(raw, mount);
+  const named = connection.resource && primary && connection.named_resource?.startsWith(primary + "/c/")
+    ? safeMCPResource(connection.named_resource, mount) : undefined;
+  return { copyURL, primary, named, allowOAuth: Boolean(primary && connection.resource && connection.allow_oauth) };
 }
 
 function secretName(auth: ConnectionAuth) {
@@ -88,7 +95,11 @@ function requireEnv(name) {
   return value;
 }
 async function call(name, args) {
-  const result = await client.callTool({ name, arguments: args });
+  const params = { name, arguments: args };
+  // Leave the SDK default on reads; allow the bounded server write to finish.
+  const result = name === "remember" || name === "ingest_session"
+    ? await client.callTool(params, undefined, { timeout: 200_000 })
+    : await client.callTool(params);
   if (result.isError || !result.structuredContent) throw new Error("The MCP operation did not complete.");
   return result.structuredContent;
 }

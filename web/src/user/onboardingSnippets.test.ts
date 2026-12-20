@@ -41,10 +41,38 @@ describe("onboarding connection examples", () => {
       "https://memory.example.test/mcp", "ftp://memory.example.test/lab/mcp", "//example.test/lab/mcp",
     ]) expect(safeMCPResource(target,"/lab")).toBeUndefined();
   });
+  it("preserves default ports in the exact configured resource and its named OAuth audience", () => {
+    const primary = "https://memory.example.test:443/lab/mcp";
+    const named = primary + "/c/dense-mem-setup";
+    const connection = { ...fixture, resource: primary, named_resource: named };
+    expect(checkedResources(connection, "/lab", "https://portal.example.test")).toEqual({
+      copyURL: primary, primary, named, allowOAuth: true,
+    });
+    expect(connectionExample("node", "oauth", named, connection)).toContain(`const endpoint = new URL("${named}");`);
+    expect(safeMCPResource("http://127.0.0.1:80/lab/mcp", "/lab")).toBe("http://127.0.0.1:80/lab/mcp");
+    expect(safeMCPResource("http://[::1]:80/lab/mcp", "/lab")).toBe("http://[::1]:80/lab/mcp");
+    expect(safeMCPResource("https://memory.example.test:443/other/mcp", "/lab")).toBeUndefined();
+    expect(checkedResources({ ...connection, named_resource: "https://other.example.test:443/lab/mcp/c/setup" }, "/lab", "https://portal.example.test").named).toBeUndefined();
+  });
+
+  it("allows the exact HTTP localhost URL to copy without offering aliases, OAuth or runnable code", () => {
+    const local = "http://localhost:80/lab/mcp";
+    expect(safeMCPResource(local, "/lab", "url-only")).toBe(local);
+    expect(safeMCPResource(local, "/lab")).toBeUndefined();
+    expect(safeMCPResource("http://localhost.example.test/lab/mcp", "/lab", "url-only")).toBeUndefined();
+    const connection = { ...fixture, resource: local, named_resource: local + "/c/dense-mem-setup" };
+    expect(checkedResources(connection, "/lab", "https://portal.example.test")).toEqual({
+      copyURL: local, primary: undefined, named: undefined, allowOAuth: false,
+    });
+    expect(checkedResources({ ...connection, resource: undefined, allow_browser_key_fallback: true }, "/lab", "http://localhost:18080")).toEqual({
+      copyURL: "http://localhost:18080/lab/mcp", primary: undefined, named: undefined, allowOAuth: false,
+    });
+  });
+
   it("keeps checked browser fallback key-only and fails closed on ambiguous state", () => {
     const missing = {...fixture, resource:undefined, named_resource:undefined, allow_browser_key_fallback:true};
     expect(checkedResources(missing,"/lab","http://127.0.0.1:18080")).toEqual({
-      primary:"http://127.0.0.1:18080/lab/mcp",named:undefined,allowOAuth:false,
+      copyURL:"http://127.0.0.1:18080/lab/mcp",primary:"http://127.0.0.1:18080/lab/mcp",named:undefined,allowOAuth:false,
     });
     expect(checkedResources({...missing,allow_browser_key_fallback:false},"/lab","https://example.test").primary).toBeUndefined();
     expect(checkedResources(fixture,"/wrong","https://example.test").allowOAuth).toBe(false);
@@ -64,6 +92,18 @@ describe("onboarding connection examples", () => {
     expect(content).toContain(auth === "key" ? "DENSEMEM_API_KEY" : "DENSEMEM_OAUTH_ACCESS_TOKEN");
     expect(content).not.toContain(auth === "key" ? "DENSEMEM_OAUTH_ACCESS_TOKEN" : "DENSEMEM_API_KEY");
     expect(content).not.toContain("submission_status");
+    if (id === "node") {
+      expect(content).toContain([
+        'const result = name === "remember" || name === "ingest_session"',
+        '    ? await client.callTool(params, undefined, { timeout: 200_000 })',
+        '    : await client.callTool(params);',
+      ].join("\n"));
+      expect(content?.match(/timeout:/g)).toHaveLength(1);
+      expect(content).toContain("await client.connect(transport);");
+      expect(content).toContain("await client.listTools();");
+      expect(content).toContain('await call("recall_memory", requests.recall_memory);');
+      expect(content).toContain('await call("trace_memory", { ...requests.trace_memory, evidence_id: id });');
+    }
     if (id === "langchain") {
       expect(content).toContain("retriever.ainvoke");
       expect(content).not.toMatch(/await client\.(remember|ingest_session)/);

@@ -17,10 +17,12 @@ export function OnboardingConnection({ api, ordinaryBase, canShowCredential, onC
   const mount = portalBasePath();
   const origin = window.location.origin;
   const resources = value && checkedResources(value.connection, mount, origin);
-  // The existing session URL can be shown during loading. Copying a resource
-  // or any runnable example requires checked onboarding data.
-  const preview = safeMCPResource((ordinaryBase.trim().replace(/\/+$/, "") || origin + mount) + "/mcp", mount);
-  const visibleURL = resources?.primary ?? (!value ? preview : undefined);
+  // Only an authenticated session's configured base can supply a URL after
+  // a failed read. A successful response, even a withholding one, takes priority.
+  const preview = !value && ordinaryBase ? safeMCPResource(ordinaryBase + "/mcp", mount, "url-only") : undefined;
+  const visibleURL = resources?.copyURL ?? preview;
+  const copyURL = resources?.copyURL ?? (failed ? preview : undefined);
+  const browserKeyURL = resources?.copyURL && value?.connection.allow_browser_key_fallback && value.connection.resource === undefined;
   const urlCopyFallback = useRef<HTMLInputElement>(null);
   const snippetFallback = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState<{ text: string; ok: boolean }>();
@@ -35,11 +37,13 @@ export function OnboardingConnection({ api, ordinaryBase, canShowCredential, onC
   return <section aria-label="Connection setup" className="min-w-0">
     <h3>MCP URL</h3>
     {visibleURL && <><code aria-label="MCP URL" className="break-all">{visibleURL}</code><Input ref={urlCopyFallback} className="sr-only" value={visibleURL} readOnly tabIndex={-1} aria-hidden="true" />
-      <Button variant="outline" size="sm" type="button" className="mt-3" aria-label={urlLabel} disabled={!resources?.primary}
-        onClick={async () => { if (resources?.primary) setCopied({ text: resources.primary, ok: await writeClipboardText(resources.primary, urlCopyFallback.current) }); }}>{urlLabel === "MCP URL copied" ? "Copied" : "Copy MCP URL"}</Button></>}
-    {value && !resources?.primary && <p>No verified configuration to copy. Check the public settings and refresh.</p>}
-    {visibleURL && !ordinaryBase && <p className="form-meta">This browser address supports a directly configured API key. Set the public base URL in Control to enable MCP discovery.</p>}
-    {resources?.named && <><code aria-label="MCP connection alias URL">{resources.primary + "/c/<alias>"}</code>
+      <Button variant="outline" size="sm" type="button" className="mt-3" aria-label={urlLabel} disabled={!copyURL}
+        onClick={async () => { if (copyURL) setCopied({ text: copyURL, ok: await writeClipboardText(copyURL, urlCopyFallback.current) }); }}>{urlLabel === "MCP URL copied" ? "Copied" : "Copy MCP URL"}</Button></>}
+    {value && !resources?.copyURL && <p>No verified configuration to copy. Check the public settings and refresh.</p>}
+    {failed && preview && <p className="form-meta">This URL comes from your signed-in session. Current connection settings could not be verified.</p>}
+    {browserKeyURL && <p className="form-meta">This browser address supports a directly configured API key. Set the public base URL in Control to enable MCP discovery.</p>}
+    {resources?.copyURL && !resources.primary && <p className="form-meta">Runnable client examples require HTTPS or a literal loopback IP address.</p>}
+    {resources?.primary && resources.named && <><code aria-label="MCP connection alias URL">{resources.primary + "/c/<alias>"}</code>
       <p className="form-meta">Each alias signs in separately for one team. A path does not grant access. Use an access token issued for that exact resource.</p></>}
     {failed ? <><p role="alert">Setup status unavailable. Existing administration is still available.</p><Button variant="outline" type="button" onClick={retry}>Retry setup status</Button></>
       : !value ? <p role="status">Checking setup…</p> : <>

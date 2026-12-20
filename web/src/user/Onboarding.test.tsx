@@ -53,6 +53,36 @@ describe("user onboarding connection",()=>{
     expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
   });
 
+  it("copies a configured HTTP localhost URL but hides aliases and runnable auth choices", async () => {
+    const local = "http://localhost:80/mcp";
+    const api = { onboarding: vi.fn().mockResolvedValue({
+      ...view,
+      connection: { ...view.connection, resource: local, named_resource: local + "/c/dense-mem-setup", allow_oauth: true },
+    }) } as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase="http://localhost:80" canShowCredential onClose={vi.fn()} />);
+
+    expect(await screen.findByText("Runnable client examples require HTTPS or a literal loopback IP address.")).toBeVisible();
+    expect(screen.getByLabelText("MCP URL")).toHaveTextContent(local);
+    await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(local);
+    expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
+  });
+
+  it.each(["", "http://memory.example.test", "https://memory.example.test/other"])(
+    "does not invent a browser URL when setup fails and the authenticated session base is %j",
+    async (ordinaryBase) => {
+      const api = { onboarding: vi.fn().mockRejectedValue(new Error("status unavailable")) } as unknown as UserApi;
+      render(<OnboardingConnection api={api} ordinaryBase={ordinaryBase} canShowCredential onClose={vi.fn()} />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Setup status unavailable");
+      expect(screen.queryByLabelText("MCP URL")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Copy MCP URL" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/This browser address supports/)).not.toBeInTheDocument();
+    },
+  );
+
   it("copies exact multiline code by selection and shows manual instructions if neither copy method works", async () => {
     const api = { onboarding: vi.fn().mockResolvedValue(view) } as unknown as UserApi;
     const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("clipboard unavailable"));

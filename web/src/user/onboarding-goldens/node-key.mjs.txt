@@ -55,7 +55,11 @@ function requireEnv(name) {
   return value;
 }
 async function call(name, args) {
-  const result = await client.callTool({ name, arguments: args });
+  const params = { name, arguments: args };
+  // Leave the SDK default on reads; allow the bounded server write to finish.
+  const result = name === "remember" || name === "ingest_session"
+    ? await client.callTool(params, undefined, { timeout: 200_000 })
+    : await client.callTool(params);
   if (result.isError || !result.structuredContent) throw new Error("The MCP operation did not complete.");
   return result.structuredContent;
 }
