@@ -19,7 +19,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
-	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 )
 
 const (
@@ -138,8 +137,6 @@ type Config struct {
 	Decision                        DecisionProviderConfig
 	SessionIngestEnabled            bool
 	RecallExpansionEnabled          bool
-	RecallEvaluationBindingSHA256   string                           `json:"-"` // Validated private evaluation profile hash.
-	RecallEvaluationRerankScope     rerankwire.CallScope             `json:"-"` // Empty outside an attested rerank evaluation.
 	RecallEvaluationHopExpected     *bool                            `json:"-"` // Immutable protected-run expectation; never enables Recall.
 	RecallEvaluationProfile         recallcontract.EvaluationProfile `json:"-"`
 	RecallDisableQueryEmbedding     bool
@@ -547,7 +544,7 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.RecallEvaluationProfile, cfg.RecallEvaluationHopExpected, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled, &cfg.RecallEvaluationRerankScope)
+	cfg.RecallEvaluationProfile, cfg.RecallEvaluationHopExpected, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
 	if err != nil {
 		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
 	}
@@ -608,24 +605,13 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 		return cfg, err
 	}
 	cfg.AIVerifierTokenizer = strings.TrimSpace(in.valueOrDefault("AI_VERIFIER_TOKENIZER", DefaultAIVerifierTokenizer))
-	budgetExpected := cfg.RecallEvaluationHopExpected
-	if cfg.RecallEvaluationRerankScope.JobID != "" {
-		cfg.RecallEvaluationBindingSHA256 = os.Getenv("DENSE_MEM_EVAL_BINDING_SHA256")
-		budgetExpected = new(true)
-	}
-	if err := checkHopEvaluationVerifierBudget(budgetExpected, cfg.AIVerifierMaxInputTokens, cfg.AIVerifierMaxOutputTokens, cfg.AIVerifierTokenizer); err != nil {
+	if err := checkHopEvaluationVerifierBudget(cfg.RecallEvaluationHopExpected, cfg.AIVerifierMaxInputTokens, cfg.AIVerifierMaxOutputTokens, cfg.AIVerifierTokenizer); err != nil {
 		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
 	}
 
 	cfg.Decision, err = in.loadDecisionProviderConfig()
 	if err != nil {
 		return cfg, err
-	}
-
-	if cfg.RecallEvaluationRerankScope.JobID != "" {
-		if err := verifyRerankProvider(cfg.Decision); err != nil {
-			return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
-		}
 	}
 
 	cfg.MemoryAutoWriteConfidenceThreshold, err = in.parseFloatOrDefault("MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", DefaultMemoryAutoWriteConfidenceThreshold)

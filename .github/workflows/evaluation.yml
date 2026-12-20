@@ -18,9 +18,6 @@ on:
       pr_number:
         type: string
         default: ''
-      evaluation_policy:
-        type: string
-        default: ''
       image_revision:
         type: string
         required: true
@@ -42,17 +39,12 @@ on:
       context_window_tokens:
         type: string
         default: ''
-      benchmark_base:
-        type: string
-        default: ''
     outputs:
       complete_report:
         value: ${{ jobs.aggregate.outputs.complete_report }}
       comparison_artifact_id:
         value: ${{ jobs.aggregate.outputs.comparison_artifact_id }}
     secrets:
-      eval-decision-api-key:
-        required: false
       eval-model:
         required: false
       eval-context-window:
@@ -79,13 +71,10 @@ permissions:
 env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: answers
-  EVAL_RECALL_TRIAL: ${{ inputs.evaluation_policy }}
   EVAL_REQUESTED_IMAGE: ${{ inputs.requested_image }}
   EVAL_IMAGE_REVISION: ${{ inputs.image_revision }}
-  EVAL_BASE_REVISION: ${{ inputs.benchmark_base }}
   EVAL_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
   EVAL_SEED_VERSION: ${{ inputs.seed_version }}
-  EVAL_PR_NUMBER: ${{ inputs.evaluation_policy == 'rerank' && inputs.pr_number || '' }}
 
 jobs:
   registry:
@@ -94,12 +83,10 @@ jobs:
     timeout-minutes: 25
     outputs:
       matrix: ${{ steps.registry.outputs.matrix }}
-      trial_manifest: ${{ steps.registry.outputs.trial_manifest }}
-      manifest_sha256: ${{ steps.registry.outputs.manifest_sha256 }}
       max_parallel: ${{ steps.registry.outputs.max_parallel }}
       answer_workers: ${{ steps.registry.outputs.answer_workers }}
       seed_images: ${{ steps.seeds.outputs.images }}
-      seed_version: ${{ steps.version.outputs.dated || inputs.seed_version }}
+      seed_version: ${{ inputs.seed_version }}
     steps:
       - &trusted-policy
         name: Checkout dispatch policy
@@ -124,7 +111,7 @@ jobs:
             if (process.env.GITHUB_JOB === "datasets" && context.ref !== "refs/heads/main") {
               const { evaluationSource } = require("./.ci-policy/.github/scripts/evaluation-dispatch.cjs");
               const pull = await evaluationSource(github, context);
-              if (String(pull.number) !== process.env.SOURCE_PR || pull.base.sha !== process.env.EVAL_BASE_REVISION)
+              if (String(pull.number) !== process.env.SOURCE_PR)
                 throw new Error("Evaluation workflow source changed");
             }
       - &checkout-source
@@ -138,23 +125,10 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Resolve one dated reranking seed across all datasets
-        id: version
-        if: inputs.evaluation_policy == 'rerank'
-        uses: actions/github-script@v9
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          script: |
-            const { resolveRerankSeeds } = await import(process.env.GITHUB_WORKSPACE + "/.github/scripts/evaluation-seeds.mjs");
-            const registry = require("./tests/eval/datasets.json");
-            const result = await resolveRerankSeeds(github, registry, process.env.EVAL_SEED_VERSION);
-            core.setOutput("dated", result.version);
-            core.setOutput("images", JSON.stringify(result.images));
       - id: registry
         env:
           EVAL_MODE: ${{ inputs.mode }}
-          EVAL_SEED_VERSION: ${{ steps.version.outputs.dated || inputs.seed_version }}
+          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
           EVAL_ANSWER_WORKERS: ${{ inputs.answer_workers }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
@@ -170,82 +144,12 @@ jobs:
         if: inputs.mode == 'live'
         env:
           EVAL_MODE: live
-          EVAL_SEED_VERSION: ${{ steps.version.outputs.dated || inputs.seed_version }}
-          EVAL_RESOLVED_SEEDS: ${{ steps.version.outputs.images }}
+          EVAL_SEED_VERSION: ${{ inputs.seed_version }}
           EVAL_ANSWER_WORKERS: ${{ steps.registry.outputs.answer_workers }}
-          EVAL_TRIAL_MANIFEST: ${{ steps.registry.outputs.trial_manifest }}
-          EVAL_MANIFEST_SHA256: ${{ steps.registry.outputs.manifest_sha256 }}
           EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
           EVAL_IMAGE: ${{ inputs.image }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node tests/eval/scripts/workflow.mjs pin-seeds
-
-  capture-benchmarks:
-    name: Compare credential protection benchmarks
-    if: github.run_attempt == 1 && inputs.mode == 'fixtures' && inputs.benchmark_base != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    steps:
-      - *trusted-policy
-      - *evaluation-admin
-      - *checkout-source
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.source_repository }}
-          ref: ${{ inputs.benchmark_base }}
-          path: benchmark-base
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Measure pinned base and candidate
-        env:
-          BASE: ${{ inputs.benchmark_base }}
-          CANDIDATE: ${{ inputs.source_revision }}
-        run: |
-          set -euo pipefail
-          [[ "$(git -C benchmark-base rev-parse HEAD)" == "${BASE}" && "$(git rev-parse HEAD)" == "${CANDIDATE}" ]]
-          bench='^BenchmarkCredentialProtector(StructuredAssessment|SQLDiagnostic|EmbeddingResponse)$'
-          measure() {
-            go -C "$1" test -run '^$' -bench "$bench" -benchmem -count=3 -timeout=10m ./internal/observability
-          }
-          printf 'Base %s\n' "${BASE}"
-          measure benchmark-base
-          printf 'Candidate %s\n' "${CANDIDATE}"
-          measure .
-          go test -run '^$' -bench '^BenchmarkRunnerCapture$' -benchmem -count=3 -timeout=5m ./internal/evalharness
-      - name: Compare exact Session excerpt selection allocations
-        env:
-          BASE: ${{ inputs.benchmark_base }}
-          CANDIDATE: ${{ inputs.source_revision }}
-        run: |
-          set -euo pipefail
-          [[ "$(git -C benchmark-base rev-parse HEAD)" == "${BASE}" && "$(git rev-parse HEAD)" == "${CANDIDATE}" ]]
-          fixture=internal/session/contract/excerpt_selection_benchmark_test.go
-          if [[ -f "benchmark-base/$fixture" ]]; then
-            printf 'The base already includes the Session selection allocation change.\n'
-            exit 0
-          fi
-          cp -- "$fixture" "benchmark-base/$fixture"
-          measure_session() {
-            go -C "$1" test -run '^TestSelectedExcerptsPreserve100DisjointUnicodeSpans$' \
-              -bench '^BenchmarkSelectedExcerpts100DisjointUnicode$' -benchmem -count=3 -timeout=5m ./internal/session/contract
-          }
-          median_bytes() {
-            awk '/^BenchmarkSelectedExcerpts100DisjointUnicode-/ {
-              for (field = 2; field <= NF; field++) if ($field == "B/op") print $(field - 1)
-            }' "$1" | sort -n | awk 'NR == 2 { median = $1 } END { if (NR != 3) exit 1; print median }'
-          }
-          printf 'Base %s\n' "$BASE"
-          measure_session benchmark-base | tee "$RUNNER_TEMP/session-benchmark-base.txt"
-          printf 'Candidate %s\n' "$CANDIDATE"
-          measure_session . | tee "$RUNNER_TEMP/session-benchmark-candidate.txt"
-          base_bytes="$(median_bytes "$RUNNER_TEMP/session-benchmark-base.txt")"
-          candidate_bytes="$(median_bytes "$RUNNER_TEMP/session-benchmark-candidate.txt")"
-          printf 'Session selection median bytes/op: base=%s candidate=%s\n' "$base_bytes" "$candidate_bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-          (( candidate_bytes < base_bytes ))
 
   datasets:
     permissions:
@@ -254,7 +158,7 @@ jobs:
       packages: read
       pull-requests: read
     if: github.run_attempt == 1
-    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off {1}', matrix.dataset, matrix.reader_policy || '') }}
+    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} ontology off', matrix.dataset) }}
     needs: registry
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -267,10 +171,6 @@ jobs:
       EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
-      EVAL_READER_POLICY: ${{ matrix.reader_policy }}
-      EVAL_TRIAL_STRATEGY: ${{ inputs.evaluation_policy == 'rerank' && matrix.strategy || '' }}
-      EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
-      EVAL_MANIFEST_SHA256: ${{ needs.registry.outputs.manifest_sha256 }}
       EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
       EVAL_IMAGE: ${{ inputs.image }}
       EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}
@@ -318,62 +218,34 @@ jobs:
       - name: Prove score recovery after worker interruption
         if: inputs.mode == 'fixtures'
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
-      - name: Authorize current rerank cell before releasing evaluation credentials
-        id: current_cell
-        if: inputs.evaluation_policy == 'rerank'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node tests/eval/scripts/workflow.mjs authorize-cell
       - name: Score frozen ontology-off seed
-        if: success() && (inputs.evaluation_policy == '' || (inputs.evaluation_policy == 'rerank' && steps.current_cell.outcome == 'success'))
         env:
-          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ steps.current_cell.outcome == 'success' && inputs.evaluation_policy == 'rerank' && secrets.eval-decision-api-key || '' }}
           DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
           DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
           DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
           DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
           DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
-          GITHUB_TOKEN: ${{ (inputs.evaluation_policy == 'rerank') && github.token || '' }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs
         if: failure() && steps.authorization.outcome == 'success'
         run: node tests/eval/scripts/workflow.mjs diagnostics
       - name: Recover committed scores after interruption
         id: recover_scores
-        if: always() && steps.authorization.outcome == 'success' && (inputs.evaluation_policy != 'rerank' || steps.current_cell.outcome == 'success')
+        if: always() && steps.authorization.outcome == 'success'
         run: node tests/eval/scripts/workflow.mjs recover
       - name: Remove this job's runtime
         id: cleanup
         if: always() && steps.authorization.outcome == 'success'
-        env:
-          EVAL_VERIFIED_SCORES_SHA256: ${{ steps.recover_scores.outputs.scores_sha256 }}
         run: node tests/eval/scripts/workflow.mjs cleanup
-      - name: Verify owned rerank publication
-        id: verify_rerank_artifacts
-        if: always() && steps.authorization.outcome == 'success' && inputs.evaluation_policy == 'rerank' && steps.current_cell.outcome == 'success' && steps.recover_scores.outcome == 'success' && steps.cleanup.outcome == 'success' && steps.recover_scores.outputs.scores_sha256 != ''
-        env:
-          EVAL_VERIFIED_SCORES_SHA256: ${{ steps.recover_scores.outputs.scores_sha256 }}
-        run: node tests/eval/scripts/workflow.mjs verify-publication
       - name: Retain numeric report and reproducibility manifest
-        if: always() && steps.authorization.outcome == 'success' && inputs.evaluation_policy == ''
+        if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}
-          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}/public/**/*.json
+          name: evaluation-${{ matrix.dataset }}-off
+          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off/public/**/*.json
           retention-days: 2
           if-no-files-found: warn
-      - name: Retain verified rerank numeric report
-        if: always() && steps.authorization.outcome == 'success' && inputs.evaluation_policy == 'rerank' && steps.recover_scores.outcome == 'success' && steps.cleanup.outcome == 'success' && steps.verify_rerank_artifacts.outcome == 'success' && steps.verify_rerank_artifacts.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: evaluation-${{ matrix.dataset }}-off${{ matrix.reader_policy && format('-{0}', matrix.reader_policy) || '' }}
-          # Neither the raw report, checkpoint, nor private console can enter this artifact.
-          path: |
-            ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off-${{ matrix.reader_policy }}/verified-public/scores.json
-            ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off-${{ matrix.reader_policy }}/verified-public/cleanup.json
-          retention-days: 2
-          if-no-files-found: error
 
   aggregate:
     name: Aggregate selected dataset outcomes
@@ -394,7 +266,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ (inputs.evaluation_policy == 'rerank') && 'evaluation-*-off*' || 'evaluation-*-off' }}
+          pattern: evaluation-*-off
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate
@@ -405,11 +277,8 @@ jobs:
           EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
           EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
           EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
-          EVAL_TRIAL_MANIFEST: ${{ needs.registry.outputs.trial_manifest }}
-          EVAL_MANIFEST_SHA256: ${{ needs.registry.outputs.manifest_sha256 }}
           EVAL_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           EVAL_DATASET_RESULT: ${{ needs.datasets.result }}
-          GITHUB_TOKEN: ${{ inputs.evaluation_policy == 'rerank' && github.token || '' }}
         run: node tests/eval/scripts/workflow.mjs aggregate
       - name: Retain scores including missing datasets
         id: comparison

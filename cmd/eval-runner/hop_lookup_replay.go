@@ -38,13 +38,7 @@ func expectedHopKnown(p *hopRequest, space string, lookup int) []string {
 	original := p.steps[0].branches[space]
 	known := slices.Clone(original.known)
 	for i := 0; i < lookup; i++ {
-		branch := p.steps[i].branches[space]
-		selected := branch.selected
-		// Reranking retains the full order for measurement, but hopRun.seen only sees the returned branch hits.
-		if branch.rerankSpace != "" {
-			selected = selected[:min(len(selected), branch.summary.limit)]
-		}
-		known = append(known, selected...)
+		known = append(known, p.steps[i].branches[space].selected...)
 	}
 	return normalizedKnown(known)
 }
@@ -58,15 +52,11 @@ func hashJSONValue(value any) string {
 }
 
 func (r *retrievalReplay) verifyHopLookup(q h.Question, p *hopRequest, lookup int, clue hopClue, seenQueries map[string]bool) error {
-	return r.verifyKnownHopLookup(q, p, lookup, clue, seenQueries, lookup <= *p.stop.Lookups)
-}
-
-func (r *retrievalReplay) verifyKnownHopLookup(q h.Question, p *hopRequest, lookup int, clue hopClue, seenQueries map[string]bool, completed bool) error {
 	bad := errors.New("unbound_hop_lookup_terminal")
 	step := p.steps[lookup]
 	t := step.terminal
 	initial, present := p.steps[0].branches[clue.Space]
-	if t == nil || t.Completed == nil || !present || clue.Option == "" || clue.Text == "" || clue.ID == "" || t.Space != clue.Space {
+	if t == nil || !present || clue.Option == "" || clue.Text == "" || clue.ID == "" || t.Space != clue.Space {
 		return bad
 	}
 	query := strings.TrimSpace(q.Query) + " " + clue.Text
@@ -79,7 +69,7 @@ func (r *retrievalReplay) verifyKnownHopLookup(q h.Question, p *hopRequest, look
 	}
 	seenQueries[normalized] = true
 
-	if completed {
+	if lookup <= *p.stop.Lookups {
 		if !*t.Completed || step.rank == nil || step.search == nil || step.search.Clue != clue ||
 			step.search.FilterHash != filter || step.search.Generation != initial.summary.Generation ||
 			!slices.Equal(step.search.Request.Known, expected) {
@@ -88,7 +78,7 @@ func (r *retrievalReplay) verifyKnownHopLookup(q h.Question, p *hopRequest, look
 		if !validCompletedHopLookup(step, lookup, expected) {
 			return bad
 		}
-	} else if p.stop == nil || p.stop.Attempted == nil || *t.Completed || lookup != *p.stop.Attempted || step.rank != nil || step.search != nil ||
+	} else if *t.Completed || lookup != *p.stop.Attempted || step.rank != nil || step.search != nil ||
 		!h.ValidIncompleteLookup(t.Disposition, p.stop.Reason) {
 		return bad
 	}
@@ -117,7 +107,7 @@ func validCompletedHopLookup(step hopRound, lookup int, known []string) bool {
 	raw, present := step.branches[space]
 	// The locked non-Decision, ungrouped branch reports the ordinary
 	// vector-failure degradation when its returned projection failed.
-	branchDegraded := raw.decisionFallback || raw.degraded || raw.searchState == string(domain.SearchProjectionFailed)
+	branchDegraded := raw.degraded || raw.searchState == string(domain.SearchProjectionFailed)
 	if !present || step.search == nil || step.search.TargetDegraded == nil || step.rank.SearchDegraded == nil ||
 		step.search.TargetState != raw.searchState || *step.search.TargetDegraded != branchDegraded {
 		return false

@@ -66,13 +66,9 @@ func hopShortlistProofError(ctx context.Context, err error, optionalPrivate bool
 // Every reranker retry must reauthorize the whole outgoing shortlist, not only its clue.
 func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInput, ranking *rc.RecallEvidenceResult) (context.Context, *hopAdmission) {
 	t, on := ctx.Value(hopTraceKey{}).(hopTrace)
-	measure := measuredRerank(ctx)
-	if (!on && measure == nil) || ranking == nil {
+	if !on || ranking == nil {
 		return ctx, nil
 	}
-	// The result itself is subsequently reordered and truncated. Keep an immutable
-	// full provider slate for queued retries and the later ordinary final recheck.
-	frozenHits := slices.Clone(ranking.Results)
 	parent := modelprovider.AdmissionCallbackFromContext(ctx)
 	guard := &hopAdmission{}
 	return guard.in(modelprovider.WithAdmissionPayloadProtection(ctx), func(attempt context.Context) error {
@@ -81,19 +77,8 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 				return err
 			}
 		}
-		if measure != nil {
-			if err := measure.readSettings(attempt); err != nil {
-				return err
-			}
-		}
 		branch, ok := recallBranchFromContext(ctx)
-		team := ""
-		if on {
-			team = t.run.actor.TeamID.String()
-		} else {
-			team = measure.scope.TeamID
-		}
-		if !ok || in.TeamID != team || in.SpaceID == "" || in.SpaceID != branchID(branch) || in.SpaceKind != branchKind(branch) {
+		if !ok || in.TeamID != t.run.actor.TeamID.String() || in.SpaceID == "" || in.SpaceID != branchID(branch) || in.SpaceKind != branchKind(branch) {
 			return errMissingHopScope
 		}
 		if err := requestctx.RecheckRecallRead(attempt, branch); err != nil {
@@ -103,18 +88,9 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 		if err != nil || contract == nil {
 			return errors.Join(errHopSearch, err)
 		}
-		if measure != nil {
-			b := measuredBranch(ctx, in.SpaceID)
-			if b == nil || b.order.IndexID != contract.SearchIndexGenerationID || b.order.IndexGeneration != int64(contract.IndexGeneration) {
-				return errRerankProof
-			}
-		}
-		var lineage *hopLookupLineage
-		if on {
-			lineage = t.run.lineages[in.SpaceID][t.lookup]
-		}
+		lineage := t.run.lineages[in.SpaceID][t.lookup]
 		ids := lineage.seeds()
-		for _, v := range frozenHits {
+		for _, v := range ranking.Results {
 			ids = append(ids, v.EvidenceID)
 			ids = append(ids, v.EquivalentEvidenceIDs...)
 			if v.Bridge != nil {
@@ -124,7 +100,7 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 		read := func(repo rc.SearchRepository, scoped bool) error {
 			in := in
 			proofError := func(e error) error {
-				return hopShortlistProofError(attempt, e, scoped && on && t.lookup > 0 && t.run.optionalPrivateShortlist(branch))
+				return hopShortlistProofError(attempt, e, scoped && t.lookup > 0 && t.run.optionalPrivateShortlist(branch))
 			}
 			if err := resolveHopKnown(attempt, repo, &in); err != nil {
 				return proofError(err)
@@ -175,11 +151,8 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 			if e != nil {
 				return proofError(e)
 			}
-			for _, v := range frozenHits {
+			for _, v := range ranking.Results {
 				got, ok := fresh[v.EvidenceID]
-				if measure != nil && (got.TeamID != team || got.EvidenceID != v.EvidenceID) {
-					return errStaleHopEvidence
-				}
 				if !ok || withheld[v.EvidenceID] || suppressed[v.EvidenceID] || slices.Contains(in.KnownEvidenceIDs, v.EvidenceID) || got.Context != v.Context || got.Source != v.Source || got.SourceType != v.SourceType || got.ContextTruncated != v.ContextTruncated {
 					return errStaleHopEvidence
 				}

@@ -191,7 +191,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 			switch {
 			case hopChildExpired(ctx, optional, e):
 				reason, degradation = "deadline", "provider_timeout"
-			case errors.Is(e, errRerankProof), errors.Is(e, errRerankDepth), errors.Is(e, requestctx.ErrRecallReadRecheck), errors.Is(e, errHopSearch), errors.Is(e, errMissingHopScope):
+			case errors.Is(e, requestctx.ErrRecallReadRecheck), errors.Is(e, errHopSearch), errors.Is(e, errMissingHopScope):
 				return nil, e
 			case errors.Is(e, errHopProjectionDegraded):
 				reason, degradation = "search_degraded", "search_degraded"
@@ -284,7 +284,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 			case errors.Is(searchErr, requestctx.ErrRecallReadDenied), errors.Is(searchErr, errMissingHopScope):
 				s.logHopLookupTerminal(searchCtx, h, parent.SpaceID, target, false, "scope_denied")
 				return nil, searchErr
-			case errors.Is(searchErr, errRerankDepth), errors.Is(searchErr, errRerankProof), errors.Is(searchErr, requestctx.ErrRecallReadRecheck):
+			case errors.Is(searchErr, requestctx.ErrRecallReadRecheck):
 				s.logHopLookupTerminal(searchCtx, h, parent.SpaceID, target, false, "search_unavailable")
 				return nil, searchErr
 			case ctx.Err() != nil:
@@ -321,11 +321,6 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 			break
 		}
 		h.lookup = attempt
-		if measure := measuredRerank(searchCtx); measure != nil {
-			if e := measure.completeLookup(searchCtx, s, target.Limit, searched); e != nil {
-				return nil, e
-			}
-		}
 		s.logHopSearch(searchCtx, h, opt, target, fresh.result, after.result, searched, time.Since(startSearch))
 		s.logHopRanking(searchCtx, h, "lookup", "", after.result, after.spaces, after)
 		if hopResultDegraded(searched) || hopResultDegraded(after.result) {

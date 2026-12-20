@@ -31,20 +31,13 @@ type Scope struct {
 	CredentialID string `json:"credential_id"`
 }
 
-// RerankEvidenceMetadata is never written to an artifact. It anchors fields actually sent to Decision.
-type RerankEvidenceMetadata struct {
-	Source     string
-	SourceType string
-	CreatedAt  time.Time
-}
 type RetrievalSeed struct {
-	RerankMetadata map[string]RerankEvidenceMetadata
-	Identity       string
-	Mapping        KnowledgeMapping
-	Canonical      map[string]CanonicalEvidence
-	Corpus         map[string]CorpusItem
-	Scope          Scope
-	verified       bool
+	Identity  string
+	Mapping   KnowledgeMapping
+	Canonical map[string]CanonicalEvidence
+	Corpus    map[string]CorpusItem
+	Scope     Scope
+	verified  bool
 }
 
 func (n *Native) TakeRetrievalSeed() *RetrievalSeed {
@@ -57,8 +50,6 @@ func (n *Native) TakeRetrievalSeed() *RetrievalSeed {
 }
 
 type Native struct {
-	TrackRerank         bool
-	rerankMetadata      map[string]RerankEvidenceMetadata
 	retrieval           *RetrievalSeed
 	legacyMaintenance   bool
 	DB                  *sql.DB
@@ -460,27 +451,14 @@ AND a.outcome='completed' ORDER BY a.idempotency_key`, n.Scope.TeamID, n.Scope.O
 		return mapping, nil, err
 	}
 	canonical := map[string]CanonicalEvidence{}
-	query := `SELECT fragment_id::text,content,metadata->>'source_doc_id' FROM evidence_fragments WHERE team_id=$1::uuid AND space_id=$2::uuid AND space_generation=$3`
-	if n.TrackRerank {
-		n.rerankMetadata = map[string]RerankEvidenceMetadata{}
-		query = `SELECT f.fragment_id::text,f.content,f.metadata->>'source_doc_id',
- COALESCE(NULLIF(f.source_ref,''),NULLIF(s.source_key,''),''),f.source_type,f.created_at
- FROM evidence_fragments f LEFT JOIN evidence_sources s ON f.team_id=s.team_id AND f.source_id=s.source_id
- WHERE f.team_id=$1::uuid AND f.space_id=$2::uuid AND f.space_generation=$3`
-	}
-	rows, err = tx.QueryContext(ctx, query, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation)
+	rows, err = tx.QueryContext(ctx, `SELECT fragment_id::text,content,metadata->>'source_doc_id' FROM evidence_fragments WHERE team_id=$1::uuid AND space_id=$2::uuid AND space_generation=$3`, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation)
 	if err != nil {
 		return mapping, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, content, source string
-		args := []any{&id, &content, &source}
-		var meta RerankEvidenceMetadata
-		if n.TrackRerank {
-			args = append(args, &meta.Source, &meta.SourceType, &meta.CreatedAt)
-		}
-		if err = rows.Scan(args...); err != nil {
+		if err = rows.Scan(&id, &content, &source); err != nil {
 			return mapping, nil, err
 		}
 		item, ok := wanted[source]
@@ -488,15 +466,50 @@ AND a.outcome='completed' ORDER BY a.idempotency_key`, n.Scope.TeamID, n.Scope.O
 			return mapping, nil, errors.New("canonical Evidence has no exact published source")
 		}
 		canonical[id] = CanonicalEvidence{SourceID: source, Content: content}
-		if n.TrackRerank {
-			if meta.CreatedAt.IsZero() {
-				return mapping, nil, errors.New("incomplete Decision seed metadata")
-			}
-			n.rerankMetadata[id] = meta
-		}
 	}
 	if err = rows.Err(); err != nil {
 		return mapping, nil, err
 	}
 	return mapping, canonical, ValidateMappings(completed, mapping, canonical)
+}
+
+// Older production images may not expose all of these settings. Missing or
+// stale fields remain unknown rather than being counted as disabled.
+type ServerSettings struct {
+	DecisionConfigured *bool `json:"decision_configured"`
+	RecallReranking    *bool `json:"recall_reranking"`
+	MultiHop           *bool `json:"multi_hop"`
+	Expansion          *bool `json:"expansion"`
+}
+
+func (n *Native) serverSettings(ctx context.Context) *ServerSettings {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	settings := &ServerSettings{}
+	var decisions struct {
+		Effective struct {
+			Provider struct {
+				Configured *bool `json:"configured"`
+			} `json:"provider"`
+			Tasks struct {
+				Reranking *bool `json:"recall_reranking"`
+			} `json:"effective"`
+			Stale bool   `json:"stale"`
+			Error string `json:"configuration_error"`
+		} `json:"effective"`
+	}
+	if err := n.Control(ctx, http.MethodGet, "/config/decisions", nil, &decisions); err == nil && !decisions.Effective.Stale && decisions.Effective.Error == "" {
+		settings.DecisionConfigured = decisions.Effective.Provider.Configured
+		settings.RecallReranking = decisions.Effective.Tasks.Reranking
+	}
+	var recall struct {
+		Effective struct {
+			MultiHop *bool `json:"multi_hop_enabled"`
+		} `json:"effective"`
+		Invalid bool `json:"invalid_stored_value"`
+	}
+	if err := n.Control(ctx, http.MethodGet, "/config/recall", nil, &recall); err == nil && !recall.Invalid {
+		settings.MultiHop = recall.Effective.MultiHop
+	}
+	return settings
 }

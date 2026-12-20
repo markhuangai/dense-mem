@@ -11,7 +11,6 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
-	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -129,62 +128,4 @@ func syntheticHopRuntime(t *testing.T, policy string) (evalharness.Manifest, run
 		bound = append(bound, "AI_VERIFIER_MAX_INPUT_TOKENS", "AI_VERIFIER_MAX_OUTPUT_TOKENS", "AI_VERIFIER_TOKENIZER", "AI_VERIFIER_DISABLE_TEMPERATURE")
 	}
 	return m, server, bound
-}
-
-func syntheticNativeJob(sha string) rerankwire.JobBinding {
-	return rerankwire.JobBinding{Version: rerankwire.JobBindingVersion, WorkflowRunID: "42", RunAttempt: 1, JobID: "90", WorkflowSHA: sha, HeadRef: "refs/heads/feature"}
-}
-
-func TestRecallHopRerankRuntimeBindsExplicitDecisionKeyAndNativeJob(t *testing.T) {
-	const key = "synthetic-shared-provider"
-	for _, reader := range []string{"single", "multi_turn"} {
-		m, server, _ := syntheticHopRuntime(t, reader)
-		m.RecallTrial, m.WorkflowRunID, m.Version = rerankwire.Trial, "42", 4
-		m.Strategy, _ = rc.TrialStrategy(m.RecallTrial, reader)
-		m.RerankBinding = syntheticNativeJob(m.SourceRevision)
-		file := server.Mounts[0].Source
-		raw, err := os.ReadFile(file)
-		require.NoError(t, err)
-		var b rc.SplitBinding
-		require.NoError(t, json.Unmarshal(raw, &b))
-		b.Trial, b.Strategy, b.RerankBinding = m.RecallTrial, m.Strategy, m.RerankBinding
-		raw, err = json.Marshal(b)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(file, raw, 0600))
-		for i, v := range server.Config.Env {
-			if strings.HasPrefix(v, "AI_DECISION_PROVIDER=") {
-				server.Config.Env[i] = "AI_DECISION_PROVIDER=openai"
-			}
-			if strings.HasPrefix(v, "DENSE_MEM_EVAL_BINDING_SHA256=") {
-				server.Config.Env[i] = fmt.Sprintf("DENSE_MEM_EVAL_BINDING_SHA256=%x", sha256.Sum256(raw))
-			}
-		}
-		server.Config.Env = append(server.Config.Env, "AI_API_KEY="+key, "AI_DECISION_API_KEY="+key, "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_API_URL=https://api.openai.com/v1",
-			"AI_DECISION_MAX_INPUT_TOKENS=32000", "AI_DECISION_MAX_QUESTION_INPUT_TOKENS=32000", "AI_DECISION_TIMEOUT_SECONDS=10", "AI_DECISION_MAX_CONCURRENCY=4")
-		if reader == "multi_turn" {
-			server.Config.Env = append(server.Config.Env, "AI_VERIFIER_MAX_INPUT_TOKENS=491808", "AI_VERIFIER_MAX_OUTPUT_TOKENS=8192",
-				"AI_VERIFIER_TOKENIZER=o200k_base", "AI_VERIFIER_DISABLE_TEMPERATURE=true")
-		}
-		get := func(k string) string {
-			if k == "EVAL_DECISION_KEY_SHA256" {
-				return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
-			}
-			return "example"
-		}
-		require.NoError(t, validateSplitRuntime(m, get, server))
-		for _, extra := range []string{"AI_DECISION_API_KEY=" + key, "AI_DECISION_API_KEY_FILE=/no", "AI_DECISION_AUTH_MODE=managed_identity",
-			"AI_DECISION_LONG_CONTEXT_ENABLED=true", "https_proxy=http://proxy.invalid"} {
-			bad := server
-			bad.Config.Env = append(append([]string(nil), server.Config.Env...), extra)
-			require.Error(t, validateSplitRuntime(m, get, bad))
-		}
-		require.Error(t, validateSplitRuntime(m, func(k string) string {
-			if k == "EVAL_DECISION_KEY_SHA256" {
-				return "wrong"
-			}
-			return get(k)
-		}, server))
-		m.RerankBinding.JobID = "91"
-		require.Error(t, validateSplitRuntime(m, get, server))
-	}
 }

@@ -13,9 +13,8 @@ import (
 )
 
 type preparedBranch struct {
-	text  *recallcontract.LexicalCandidates
-	depth int // Actual early lexical read, even if the embedding or active index changes.
-	err   error
+	text *recallcontract.LexicalCandidates
+	err  error
 }
 
 func (s *recallService) canOverlap(req recallExecutionRequest) bool {
@@ -35,7 +34,7 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	}
 	req.recallContract = contract
 	req.prepared = make(map[string]preparedBranch)
-	depth := recallOverfetchLimit(req.Limit)
+	limit := req.Limit
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -47,16 +46,12 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	}()
 	requestctx.ReportProgress(work, requestctx.ProgressUpdate{Stage: "recall_search"})
 	for _, space := range recallBranches(actor) {
-		input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), SpaceID: branchID(space), SpaceKind: branchKind(space), Query: req.Query, Limit: req.Limit, TextPlan: req.textPlan}
+		input := recallcontract.RecallEvidenceInput{TeamID: actor.TeamID.String(), SpaceID: branchID(space), SpaceKind: branchKind(space), Query: req.Query, Limit: limit, TextPlan: req.textPlan}
 		var branch preparedBranch
 		branch.err = validateRecallEvidenceInput(input)
 		if branch.err == nil {
 			lexicalTiming := observability.StartMCPStage(work, "lexical")
-			branch.depth = depth
-			branch.text, branch.err = reader.ReadLexicalCandidates(withRecallBranch(work, space), input, contract, depth)
-			if branch.err == nil && branch.text != nil && branch.text.ReadLimit > 0 {
-				branch.depth = branch.text.ReadLimit
-			}
+			branch.text, branch.err = reader.ReadLexicalCandidates(withRecallBranch(work, space), input, contract, recallOverfetchLimit(limit))
 			lexicalTiming.Finish(branch.err)
 		}
 		if branch.err != nil && domain.MemorySpaceKind(input.SpaceKind) != domain.MemorySpacePrivate {

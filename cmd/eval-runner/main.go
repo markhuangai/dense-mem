@@ -56,6 +56,11 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
+	if manifest.RecallTrial == "hop" {
+		if err := checkPrivateConsole(manifest.OutputDir, os.Getenv("EVAL_PRIVATE_CONSOLE"), os.Stdout, os.Stderr); err != nil {
+			return err
+		}
+	}
 	if args[0] == "recover" {
 		root := filepath.Join(os.Getenv("RUNNER_TEMP"), "dense-mem-eval-"+manifest.RunID)
 		if manifest.Operation != "run" || !filepath.IsAbs(root) || filepath.Clean(args[1]) != filepath.Join(root, "manifest.json") ||
@@ -108,11 +113,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return err
 	}
 	if args[0] == "recover" {
-		recoverScores := evalharness.RecoverScores
-		if manifest.RecallTrial == "rerank" {
-			recoverScores = evalharness.RecoverRerankForPublication
-		}
-		report, saved, err := recoverScores(manifest, len(corpus), questions)
+		report, saved, err := evalharness.RecoverScores(manifest, len(corpus), questions)
 		if saved {
 			logger.WarnContext(ctx, "eval_scores_recovered", observability.String("run_id", manifest.RunID),
 				observability.String("dataset", manifest.Dataset), observability.Int("completed_answers", report.CompletedAnswers),
@@ -163,19 +164,15 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	}
 	client := &evalharness.HTTPClient{BaseURL: os.Getenv("EVAL_MCP_URL"), APIKey: os.Getenv("EVAL_API_KEY"), Capture: capture}
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
-	native.TrackRerank = manifest.RecallTrial == "rerank"
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
 	var replay *retrievalReplay
 	if manifest.Operation == "run" && (manifest.Phase == "retrieval" || manifest.RecallTrial != "") {
 		replay = newRetrievalReplay(manifest, questions)
 		replay.facts = facts
-		if replay.rerank != nil && verifiedControl != nil {
-			replay.rerank.ownedSettings = verifiedControl.settingsRevision
-		}
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
-	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial != "", hop: manifest.RecallTrial == "hop", rerank: manifest.RecallTrial == "rerank", capture: capture}
+	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial != "", hop: manifest.RecallTrial == "hop", capture: capture}
 	if replay != nil && manifest.RecallTrial != "" {
 		replay.trialLogs = logs
 	}
@@ -186,16 +183,10 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		logs.scope = native.Scope
 		ctx = context.WithValue(ctx, searchLogKey{}, logs)
-		if replay != nil && replay.rerank != nil && requireUsage {
-			replay.seed = native.TakeRetrievalSeed()
-			if replay.seed == nil {
-				return errors.New("missing verified rerank seed")
-			}
-		}
 		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
 			return err
 		}
-		if replay != nil && requireUsage && replay.rerank == nil {
+		if replay != nil && requireUsage {
 			replay.seed = native.TakeRetrievalSeed()
 			if replay.seed == nil {
 				return errors.New("missing verified retrieval seed")

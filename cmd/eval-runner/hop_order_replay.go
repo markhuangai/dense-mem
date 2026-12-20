@@ -90,22 +90,6 @@ func (r *retrievalReplay) proveHopRank(p *hopRequest, rank *hopRank) (union []st
 		scoped := proof.RetainedSearchState
 		for n := 0; n <= *rank.Lookup; n++ {
 			raw, present := p.steps[n].branches[proof.Space]
-			// The initially returned projection and target searches used the public
-			// limit. Only a skipped hop's final fresh read may refill from the whole
-			// original bounded reranking shortlist, without another provider call.
-			if r.rerank != nil {
-				expanded := false
-				if n == 0 && rank.Phase == "final" && p.stop != nil {
-					switch p.stop.Reason {
-					case "limit_one", "topic_only", "initial_degraded", "empty":
-						expanded = true
-					}
-				}
-				if !expanded {
-					raw.selected = raw.selected[:min(len(raw.selected), rank.Limit)]
-				}
-			}
-
 			if !present {
 				continue
 			}

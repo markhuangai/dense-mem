@@ -170,12 +170,6 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
 		}()
 	}
-	if s.hop.EvaluationDecisionRerank {
-		ctx, err = s.beginMeasuredRerank(ctx, actor, req, enabled)
-		if err != nil {
-			return nil, err
-		}
-	}
 	initialCtx := ctx
 	var initialGuard *hopAdmission
 	if hop != nil {
@@ -185,14 +179,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		initialGuard = &hopAdmission{}
 		initialCtx = initialGuard.in(ctx, hop.recheckRequest)
 	}
-	var initialStart time.Time
-	if measuredRerank(ctx) != nil {
-		initialStart = time.Now()
-	}
 	result, err := s.recallWithExecution(initialCtx, recallExecutionRequest{RecallRequest: req})
-	if m := measuredRerank(ctx); m != nil {
-		m.firstLookupUS = time.Since(initialStart).Microseconds()
-	}
 	if initialGuard != nil {
 		if e := initialGuard.failure(); e != nil {
 			return nil, e
@@ -209,14 +196,6 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		result.Degradation = &result.Degradations[0]
 	}
 	if err == nil && result != nil {
-		if measure := measuredRerank(ctx); measure != nil {
-			result.RecallID = measure.scope.RecallID
-			if hop != nil {
-				if err = measure.completeLookup(ctx, s, req.Limit, result); err != nil {
-					return nil, err
-				}
-			}
-		}
 		if policyDegradation != nil {
 			result.Degradations = append(result.Degradations, *policyDegradation)
 			result.Degradation = &result.Degradations[0]
@@ -233,19 +212,6 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		if hop != nil {
 			if e := hop.recheckRequest(ctx); e != nil {
 				return nil, e
-			}
-		}
-		if measure := measuredRerank(ctx); measure != nil {
-			if e := measure.readSettings(ctx); e != nil {
-				return nil, e
-			}
-			if hop == nil {
-				if e := measure.checkOrdinaryFinal(ctx); e != nil {
-					return nil, e
-				}
-				if e := measure.completeLookup(ctx, s, req.Limit, result); e != nil {
-					return nil, e
-				}
 			}
 		}
 		if req.MetadataFilter != nil {
@@ -370,9 +336,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		}
 	}
 	early := req.prepared[branchID(branch)]
-	if early.depth != 0 {
-		ctx = context.WithValue(ctx, preparedDepthKey{}, early.depth)
-	}
 	if early.err != nil {
 		return nil, early.err
 	}

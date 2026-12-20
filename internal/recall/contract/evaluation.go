@@ -1,7 +1,5 @@
 package contract
 
-import "github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
-
 // Evaluation controls are fixed at process startup. The zero value uses normal Recall.
 type EvaluationProfile string
 
@@ -37,27 +35,17 @@ func SplitEvaluation(dataset, policy string) bool {
 
 // TrialStrategy is the only admitted retrieval strategy for a reader cell.
 func TrialStrategy(trial, policy string) (string, bool) {
-	if policy != "single" && policy != "multi_turn" {
+	if (trial != "split" && trial != "hop") || (policy != "single" && policy != "multi_turn") {
 		return "", false
 	}
-	switch trial {
-	case "split":
-	case "hop":
-		if policy == "single" {
-			return "generation_hop", true
-		}
-	case rerankwire.Trial:
-		if policy == "single" {
-			return rerankwire.StrategyDecisionHop, true
-		}
-	default:
-		return "", false
+	if trial == "hop" && policy == "single" {
+		return "generation_hop", true
 	}
-	return rerankwire.StrategyOrdinary, true
+	return "ordinary", true
 }
 
-// HopPreviewBinding links independent lookup trials to immutable code and data.
-// It is empty for published split-v1 receipts.
+// HopPreviewBinding is empty for published split-v1 receipts. For hop it links
+// the started application to the immutable code and seeded data selected by the matrix.
 type HopPreviewBinding struct {
 	Dataset     string `json:"dataset,omitempty"`
 	PR          string `json:"pr_number,omitempty"`
@@ -73,11 +61,10 @@ type HopPreviewBinding struct {
 
 type SplitBinding struct {
 	HopPreviewBinding
-	RunID         string                `json:"run_id"`
-	Profile       EvaluationProfile     `json:"profile"`
-	Trial         string                `json:"recall_trial"`
-	Strategy      string                `json:"strategy,omitempty"`
-	ReaderPolicy  string                `json:"reader_policy"`
-	ManifestHash  string                `json:"manifest_sha256"`
-	RerankBinding rerankwire.JobBinding `json:"rerank_binding,omitzero"`
+	RunID        string            `json:"run_id"`
+	Profile      EvaluationProfile `json:"profile"`
+	Trial        string            `json:"recall_trial"`
+	Strategy     string            `json:"strategy,omitempty"`
+	ReaderPolicy string            `json:"reader_policy"`
+	ManifestHash string            `json:"manifest_sha256"`
 }

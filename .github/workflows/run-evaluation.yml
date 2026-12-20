@@ -17,7 +17,7 @@ on:
         type: string
         default: latest
       answer_workers:
-        description: Concurrent answer workers per dataset (6 for reranking, 4 elsewhere)
+        description: Concurrent answer workers per dataset (4 to 10, default 4)
         type: string
         default: ''
       run_hotpotqa:
@@ -59,9 +59,7 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.image }}
       pr_number: ${{ steps.request.outputs.pr_number }}
-      benchmark_base: ${{ steps.request.outputs.benchmark_base }}
       image_revision: ${{ steps.image.outputs.image_revision }}
-      evaluation_policy: ${{ steps.image.outputs.evaluation_policy }}
       answer_workers: ${{ steps.image.outputs.answer_workers }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
@@ -86,7 +84,6 @@ jobs:
             });
             if (request.pull) {
               core.setOutput("pr_number", String(request.pull.number));
-              core.setOutput("benchmark_base", request.pull.base.sha);
             }
             core.setOutput("source_revision", context.sha);
             core.setOutput("image", request.image);
@@ -104,8 +101,6 @@ jobs:
         env:
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_ANSWER_WORKERS: ${{ inputs.answer_workers }}
-          BASE_SHA: ${{ steps.request.outputs.benchmark_base }}
-          PR_NUMBER: ${{ steps.request.outputs.pr_number }}
           REQUESTED_IMAGE: ${{ steps.request.outputs.image }}
         run: |
           set -euo pipefail
@@ -113,18 +108,15 @@ jobs:
           docker image inspect "${REQUESTED_IMAGE}" > "${RUNNER_TEMP}/evaluation-image.json"
           node --input-type=module <<'NODE'
           import fs from "node:fs";
-          import { resolveEvaluationImage, resolveScoringProfile } from "./.github/scripts/evaluation-policy.mjs";
-          const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_MODE, INPUT_ANSWER_WORKERS, BASE_SHA, PR_NUMBER, REQUESTED_IMAGE } = process.env;
+          import { resolveEvaluationImage, resolveAnswerWorkers } from "./.github/scripts/evaluation-policy.mjs";
+          const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_MODE, INPUT_ANSWER_WORKERS, REQUESTED_IMAGE } = process.env;
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
           const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
-          const profile = resolveScoringProfile(resolved, inspected, {
-            repository: GITHUB_REPOSITORY, mode: INPUT_MODE, pr: PR_NUMBER, head: GITHUB_SHA,
-            base: BASE_SHA, requested: REQUESTED_IMAGE, workers: INPUT_ANSWER_WORKERS,
-          });
-          for (const [key, value] of Object.entries(profile)) fs.appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + value + "\n");
+          const outputs = { image: resolved.image, image_revision: resolved.revision, answer_workers: resolveAnswerWorkers(INPUT_ANSWER_WORKERS) };
+          for (const [key, value] of Object.entries(outputs)) fs.appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + value + "\n");
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-            "Scoring: " + (INPUT_MODE === "fixtures" ? "fixtures" : profile.evaluation_policy || "shared"),
-            "Requested: " + REQUESTED_IMAGE, "Image: " + profile.image, "Image source: " + resolved.revision,
+            "Scoring: " + (INPUT_MODE === "fixtures" ? "fixtures" : "shared"),
+            "Requested: " + REQUESTED_IMAGE, "Image: " + resolved.image, "Image source: " + resolved.revision,
             "Runner source: " + GITHUB_SHA, "",
           ].join("\n\n"));
           NODE
@@ -143,11 +135,9 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
-      evaluation_policy: ${{ needs.authorize.outputs.evaluation_policy }}
       image_revision: ${{ needs.authorize.outputs.image_revision }}
       requested_image: ${{ inputs.image }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
-      benchmark_base: ${{ needs.authorize.outputs.benchmark_base }}
       seed_version: ${{ inputs.seed_version }}
       answer_workers: ${{ needs.authorize.outputs.answer_workers }}
       dataset_selection: >-
@@ -157,7 +147,6 @@ jobs:
       model: dense-mem-testing
       context_window_tokens: '500000'
     secrets:
-      eval-decision-api-key: ${{ needs.authorize.outputs.evaluation_policy == 'rerank' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY || '' }}
       eval-model: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_MODEL || '' }}
       eval-context-window: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS || '' }}
       eval-verifier-url: ${{ inputs.mode == 'live' && (vars.DENSE_MEM_EVAL_VERIFIER_URL || secrets.DENSE_MEM_EVAL_VERIFIER_URL) || '' }}

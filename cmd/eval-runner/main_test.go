@@ -6,13 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -916,79 +914,36 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
 }
 
-func TestConsoleStreamsTrialMeasurements(t *testing.T) {
-	if os.Getenv("TEST_TRIAL_PIPE") == "1" {
-		console, closeConsole, err := evaluationConsole()
+func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
+	c := &evalharness.Capture{InitialRecalls: map[string]*evalharness.InitialHops{}, HopEvidence: map[string]evalharness.CanonicalEvidence{"a": {SourceID: "one"}, "b": {SourceID: "two"}}}
+	c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"one", "two"}})
+	var logs bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs).ContextSlog()
+	body := func(event string, v any) {
+		data, err := json.Marshal(v)
 		require.NoError(t, err)
-		defer closeConsole()
-		protector := evalharness.NewRunnerCredentialProtector("configured-secret")
-		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, console)
-		capture := evalharness.NewConsoleCapture(console, logger.ContextSlog(), protector, "42-hotpotqa-off-single")
-		require.NoError(t, capture.Emit("progress", map[string]any{"stage": "scoring", "completed": 73, "remaining": 927}))
-		require.NoError(t, capture.Emit("answer_response", map[string]any{"question_id": "hotpotqa:17", "attempt": evalharness.ProviderAttempt{Number: 2, ElapsedMS: 123, Error: "private-answer"}, "diagnostics": "private-diagnostics"}))
-		require.NoError(t, capture.Emit("runtime_wire_exchange", map[string]any{"identity": map[string]any{"status_code": 524, "exchange_id": "private-id"}, "body": "private-packet"}))
-		require.NoError(t, capture.Emit("answer_wire_request", map[string]any{"body": strings.Repeat("private-text", 2000)}))
-		logger.WarnContext(t.Context(), "eval_rerank_rejected", observability.String("reason", "invalid_decision_exchange"), observability.Int("server_record", 37))
-		logger.ErrorContext(t.Context(), "evaluation_failed", errors.New("private-error configured-secret"))
-		return
+		observability.LogDiagnosticBody(t.Context(), logger, protector, event, data, 1<<20, slog.String("diagnostic_capture_id", uuid.NewString()))
 	}
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err)
-	defer reader.Close()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConsoleStreamsTrialMeasurements$")
-	cmd.Env = append(os.Environ(), "TEST_TRIAL_PIPE=1", "EVAL_RECALL_TRIAL=rerank")
-	cmd.ExtraFiles = []*os.File{writer}
-	require.NoError(t, cmd.Start())
-	require.NoError(t, writer.Close())
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, cmd.Wait())
-	require.NotContains(t, string(data), "private-")
-	require.NotContains(t, string(data), "configured-secret")
-	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
-	require.Len(t, lines, 6)
-	for _, line := range lines {
-		require.True(t, json.Valid(line))
-	}
-	for _, field := range []string{`"completed":73`, `"question_id":"hotpotqa:17"`, `"elapsed_ms":123`, `"status_code":524`, `"chunks":`, `"reason":"invalid_decision_exchange"`, `"server_record":37`, `"msg":"evaluation_failed"`} {
-		require.Contains(t, string(data), field)
-	}
-}
-
-func TestTrialConsoleProjectsOnlyPublicMeasurements(t *testing.T) {
-	for _, tc := range []struct{ name, record, want string }{
-		{"summary", `{"kind":"eval_rerank_summary","sequence":4,"payload":{"dispositions":{"verified":913,"other":"private"},"unavailable_reasons":{"replay_conflict":87},"question_id":"q1","body":"private"}}`,
-			`{"kind":"eval_rerank_summary","sequence":4,"payload":{"dispositions":{"verified":913},"unavailable_reasons":{"replay_conflict":87},"question_id":"q1"}}`},
-		{"retry", `{"kind":"answer_transport_retry","payload":{"reason":"timeout","attempt":{"number":2,"elapsed_ms":80,"error":"private"},"identity":{"exchange_id":"private"},"retrying":true}}`,
-			`{"kind":"answer_transport_retry","payload":{"reason":"timeout","attempt":{"number":2,"elapsed_ms":80},"retrying":true}}`},
-		{"failure", `{"msg":"eval_capture_unavailable","reason":"unavailable","capture_failure":{"kind":"runtime_log","reason":"chunk_hash_mismatch","bytes":25,"line":"private"}}`,
-			`{"msg":"eval_capture_unavailable","reason":"unavailable","capture_failure":{"kind":"runtime_log","reason":"chunk_hash_mismatch","bytes":25}}`},
-		{"untrusted reason", `{"msg":"evaluation_failed","reason":"private","question_id":"` + strings.Repeat("x", 129) + `","complete":"private","extra":1}`, `{"msg":"evaluation_failed"}`},
-		{"chunk header", `{"payload_chunk":{"index":0,"count":2,"original_bytes":2049,"body":"private"}}`, `{"protected_bytes":2049,"chunks":2}`},
-		{"continuation", `{"payload_chunk":{"index":1,"count":2,"body":"private"}}`, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			n, err := (trialConsole{&buf}).Write([]byte(tc.record))
-			require.NoError(t, err)
-			require.Equal(t, len(tc.record), n)
-			if tc.want == "" {
-				require.Empty(t, buf.String())
-				return
+	body("recall_ranked_candidates", map[string]bool{"TextRun": true, "ExpansionEnabled": false})
+	for _, id := range []string{"initial", "follow-up"} {
+		for i := 1; i <= 2; i++ {
+			hits := []hopItem{{ID: "a", Rank: i}, {ID: "b", Rank: 6}}
+			if id == "follow-up" {
+				hits = nil
 			}
-			require.JSONEq(t, tc.want, buf.String())
-			require.Equal(t, 1, strings.Count(buf.String(), "\n"))
-		})
+			body("recall_hop_ranking", hopRank{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
+				Spaces: []hopRankSpace{{Lookups: []hopRankLookup{{Lookup: &i, Eligible: hits}}}},
+				Items:  []hopItem{{ID: "b", Rank: 1}, {ID: "a", Rank: 2}}, Reason: strings.Repeat("x", 3000)})
+		}
+		logger.Info("recall_hop_finished", "recall_id", id, "reason", "sufficient", "attempted_lookups", 2, "hop_operation", "op")
 	}
-}
-
-func TestTrialConsoleReportsInvalidInputAndSinkFailure(t *testing.T) {
-	var buf bytes.Buffer
-	n, err := (trialConsole{&buf}).Write([]byte("{"))
-	require.Error(t, err)
-	require.Zero(t, n)
-	require.Empty(t, buf.String())
-	n, err = (trialConsole{splitRankingBrokenSink{}}).Write([]byte("{}"))
-	require.Error(t, err)
-	require.Zero(t, n)
+	require.NoError(t, logReader(t.Context(), &logs, c, nil))
+	require.Len(t, c.InitialRecalls, 1)
+	h := c.InitialRecalls["initial"]
+	require.Equal(t, 2, h.Attempted)
+	require.Equal(t, &[3]float64{.5, .5, 1}, h.Recall[0])
+	require.Equal(t, &[3]float64{0, .5, 1}, h.Recall[1])
+	require.NotNil(t, c.ExpansionEnabled)
+	require.False(t, *c.ExpansionEnabled)
 }

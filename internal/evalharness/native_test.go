@@ -196,3 +196,31 @@ func TestRunnerEarlyCancellationStopsBeforeCapture(t *testing.T) {
 		require.Equal(t, []string{"stop", "capture"}, steps)
 	}
 }
+
+func TestServerSettingsReadOnly(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Error("unexpected settings write")
+			}
+			switch r.URL.Path {
+			case "/control/api/config/decisions":
+				json.NewEncoder(w).Encode(map[string]any{"data": domain.DecisionConfigSettings{Effective: domain.DecisionRuntimeConfig{Stale: invalid, Provider: domain.DecisionProviderStatus{Configured: true, Model: "private-canary"}}}})
+			case "/control/api/config/recall":
+				json.NewEncoder(w).Encode(map[string]any{"data": domain.RecallConfigSettings{InvalidStoredValue: invalid, Effective: domain.RecallRuntimeConfig{MultiHopEnabled: true}}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		n := Native{Client: &HTTPClient{Client: server.Client()}, ControlURL: server.URL}
+		s := n.serverSettings(t.Context())
+		server.Close()
+		data, err := json.Marshal(s)
+		require.NoError(t, err)
+		if invalid {
+			require.Equal(t, &ServerSettings{}, s)
+			continue
+		}
+		require.JSONEq(t, `{"decision_configured":true,"recall_reranking":false,"multi_hop":true,"expansion":null}`, string(data))
+	}
+}

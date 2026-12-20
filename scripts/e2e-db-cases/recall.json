@@ -8,7 +8,7 @@
       "run": "^TestRecallRerankDepthAndIsolation$",
       "phase": "precheck",
       "source": "internal/recall/postgres/rerank_depth_integration_test.go",
-      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "ordinary_revoked_while_scoring", "final_conflicts_topics_and_feedback"]
+      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_topics_and_feedback"]
     },
     {
       "id": "recall/TestRecallHopAuthorizationAndFreshness",

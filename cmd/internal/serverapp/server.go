@@ -282,15 +282,11 @@ func RunActiveServer(
 	aiConcurrencyGate := modelprovider.NewConcurrencyGate(config.AIVerifierMaxConcurrency(&cfg))
 	assessorProvider := structured.NewOpenAIWithModel(&cfg, aiHTTPClient, aiConcurrencyGate, sessionModels.remember)
 	assessorProvider.SetMetrics(discoverabilityMetrics)
-	rerankGate := newRerankSettingsGate(cfg, appConfigService)
 	var decisions modelprovider.DecisionProvider
 	if cfg.Decision.Configured() {
 		decisions, err = decisionprovider.New(cfg.Decision, cfg.AIVerifierTokenizer, nil, logger, diagnosticProtector, discoverabilityMetrics)
 		if err != nil {
 			return fmt.Errorf("decision provider configuration: %w", err)
-		}
-		if rerankGate != nil {
-			decisions = rerankOnlyDecisionProvider{delegate: decisions, gate: rerankGate}
 		}
 		decisionSnapshot, snapshotErr := appConfigService.DecisionRuntimeConfig(startupCtx)
 		if snapshotErr != nil {
@@ -311,10 +307,6 @@ func RunActiveServer(
 	}, appConfigService)
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
 	topicMaintenance.WithMetrics(discoverabilityMetrics)
-	recallHop := recallHopConfig(cfg, assessorProvider, assessmentLimits, logger, appConfigService.RecallMultiHopEnabled)
-	if rerankGate != nil {
-		recallHop.ReadEvaluationRerankPolicy = rerankGate.read
-	}
 	applications := buildApplicationBundle(applicationCompositionDependencies{
 		TopicAssignment:      topicAssignment,
 		PublicSeedAdmission:  seedAdmission,
@@ -332,7 +324,7 @@ func RunActiveServer(
 		RememberModel:               sessionModels.remember,
 		RecallEvaluationProfile:     cfg.RecallEvaluationProfile,
 		RecallExpansionEnabled:      cfg.RecallExpansionEnabled,
-		RecallHop:                   recallHop,
+		RecallHop:                   recallHopConfig(cfg, assessorProvider, assessmentLimits, logger, appConfigService.RecallMultiHopEnabled),
 		RecallDisableQueryEmbedding: cfg.RecallDisableQueryEmbedding,
 		GeneratorTransport:          assessorProvider,
 		EmbeddingProvider:           openaiProvider,

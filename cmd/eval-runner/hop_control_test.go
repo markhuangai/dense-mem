@@ -9,17 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
-	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -309,153 +305,4 @@ func TestHopControlHonorsCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, prepareHopControl(ctx, "run", f.m, target), context.Canceled)
-}
-
-const rerankRevision = "2026-12-18T06:00:00.123456789Z"
-
-func syntheticDecisionProjection() map[string]any {
-	sets := map[string]map[string]any{"preferences": {}, "effective": {}, "overrides": {}}
-	items := []map[string]any{}
-	for _, p := range rerankPreferences {
-		for k, v := range sets {
-			v[p.field] = k == "overrides" || p.enabled
-		}
-		v := strconv.FormatBool(p.enabled)
-		items = append(items, map[string]any{"key": p.key, "value": v, "effective_value": v, "source": "override", "updated_at": rerankRevision})
-	}
-	for _, k := range []string{domain.AppConfigDecisionMaxInputTokens, domain.AppConfigDecisionMaxQuestionInputTokens} {
-		items = append(items, map[string]any{"key": k, "value": "", "effective_value": "32000", "source": "default", "updated_at": "0001-01-01T00:00:00Z"})
-	}
-	eff := map[string]any{"provider": map[string]any{"configured": true, "provider": "openai", "model": "gpt-6-luna",
-		"max_input_tokens": 32000, "max_question_input_tokens": 32000, "long_context_enabled": false},
-		"last_verified_at": rerankRevision, "stale": false, "revision": rerankRevision}
-	for k, v := range sets {
-		eff[k] = v
-	}
-	return map[string]any{"items": items, "effective": eff, "update_time": rerankRevision}
-}
-
-func TestHopControlRerankReadsBothCommittedSectionsAfterBothWrites(t *testing.T) {
-	for _, reader := range []string{"single", "multi_turn"} {
-		for _, drift := range []bool{false, true} {
-			att := &verifiedRerankAdmission{dir: t.TempDir(), profileSHA: strings.Repeat("b", 64)}
-			info, err := os.Lstat(att.dir)
-			require.NoError(t, err)
-			att.verifiedDir = info
-			record := filepath.Join(att.dir, rerankwire.SettingsReceiptName)
-			calls := make(chan string, 5)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls <- r.Method + " " + r.URL.Path
-				if _, err := os.Lstat(record); !errors.Is(err, os.ErrNotExist) {
-					t.Error("settings published before both complete readbacks")
-				}
-
-				if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("A", 43) {
-					t.Error("unexpected authorization")
-					w.WriteHeader(http.StatusForbidden)
-					return
-				}
-				switch r.URL.Path {
-				case "/control/api/config/decisions":
-					if r.Method == "PATCH" {
-						var patch struct{ Items []struct{ Key, Value string } }
-						if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || len(patch.Items) != 6 {
-							t.Error("invalid Decision preferences patch")
-							w.WriteHeader(http.StatusBadRequest)
-							return
-						}
-						for i, p := range rerankPreferences {
-							if patch.Items[i].Key != p.key || patch.Items[i].Value != strconv.FormatBool(p.enabled) {
-								t.Error("only the intended preferences may change")
-								w.WriteHeader(http.StatusBadRequest)
-								return
-							}
-						}
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": syntheticDecisionProjection()})
-				case "/control/api/config/recall":
-					v := syntheticRecallProjection(reader == "single")
-					if r.Method == "PATCH" {
-						var patch struct{ Items []struct{ Key, Value string } }
-						if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || len(patch.Items) != 1 ||
-							patch.Items[0].Key != recallControlKey || patch.Items[0].Value != strconv.FormatBool(reader == "single") {
-							t.Error("invalid Recall hop-only patch")
-							w.WriteHeader(http.StatusBadRequest)
-							return
-						}
-					}
-					if drift && r.Method == "GET" {
-						v = strings.Replace(v, rerankRevision, "2026-12-18T06:00:01Z", 1)
-					}
-					_, _ = io.WriteString(w, v)
-				default:
-					t.Error("unexpected portal section")
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			f := hopTarget(t, reader, srv.URL)
-			target, err := f.verify()
-			require.NoError(t, err)
-			f.m.RecallTrial = rerankwire.Trial
-			f.m.RerankBinding = syntheticNativeJob(f.m.SourceRevision)
-			target.rerankAdmission = att
-			err = prepareHopControl(t.Context(), "run", f.m, target)
-			srv.Close()
-			if drift {
-				require.Error(t, err)
-				require.Empty(t, target.settingsRevision)
-				_, err := os.Lstat(record)
-				require.ErrorIs(t, err, os.ErrNotExist)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, rerankRevision, target.settingsRevision)
-				raw, err := os.ReadFile(record)
-				require.NoError(t, err)
-				var got rerankwire.SettingsReceipt
-				require.NoError(t, json.Unmarshal(raw, &got))
-				require.True(t, got.ValidFor(att.profileSHA))
-				require.Equal(t, target.settingsRevision, got.SettingsRevision)
-				require.ErrorIs(t, att.publish(t.Context(), "2026-12-18T06:00:01Z"), errOwnedRerankAdmission)
-				unchanged, err := os.ReadFile(record)
-				require.NoError(t, err)
-				require.Equal(t, raw, unchanged)
-			}
-			require.Len(t, calls, 4)
-			for _, method := range []string{"PATCH", "GET"} {
-				for _, section := range []string{"decisions", "recall"} {
-					require.Equal(t, method+" /control/api/config/"+section, <-calls)
-				}
-			}
-		}
-	}
-}
-
-func TestHopControlRerankRejectsStaleDefaultOrAbsentFalse(t *testing.T) {
-	encode := func(data map[string]any) *strings.Reader {
-		raw, err := json.Marshal(map[string]any{"data": data})
-		require.NoError(t, err)
-		return strings.NewReader(string(raw))
-	}
-	require.True(t, verifyDecisionProjection(encode(syntheticDecisionProjection())))
-	for _, change := range []func(map[string]any){
-		func(d map[string]any) { d["effective"].(map[string]any)["stale"] = true },
-		func(d map[string]any) {
-			delete(d["effective"].(map[string]any)["preferences"].(map[string]any), "security_review")
-		},
-		func(d map[string]any) {
-			d["effective"].(map[string]any)["provider"].(map[string]any)["model"] = "other"
-		},
-		func(d map[string]any) { d["items"].([]map[string]any)[0]["source"] = "default" },
-		func(d map[string]any) { d["items"].([]map[string]any)[5]["value"] = nil },
-		func(d map[string]any) {
-			d["effective"].(map[string]any)["overrides"].(map[string]any)["deduplication"] = false
-		},
-		func(d map[string]any) {
-			d["effective"].(map[string]any)["effective"].(map[string]any)["topic_assignment"] = true
-		},
-	} {
-		data := syntheticDecisionProjection()
-		change(data)
-		require.False(t, verifyDecisionProjection(encode(data)))
-	}
 }

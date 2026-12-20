@@ -32,7 +32,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if client == nil || client.Capture == nil || native == nil {
 		return report, errors.New("runner dependencies are required")
 	}
-	client.Capture.failureTrial = manifest.RecallTrial
 	if manifest.RecallTrial != "" || manifest.ReaderPolicy != "" {
 		if err := manifest.validateTrial(); err != nil {
 			return report, err
@@ -113,6 +112,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 			report.Timings["runtime_log_capture"] = elapsedMS(captureStarted)
 		}
+		if logsComplete {
+			report.InitialHops = client.Capture.initialHops()
+			if report.ServerSettings != nil {
+				report.ServerSettings.Expansion = client.Capture.ExpansionEnabled
+			}
+		}
 		report.ServerUsage = native.ServerUsage
 		report.RetrievalCounters = native.RetrievalCounters
 		report.ElapsedMS = elapsedMS(started)
@@ -140,7 +145,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 				report.CaptureComplete = false
 				report.Failure = "independent measurement checkpoint incomplete"
 			}
-		} else if (manifest.RecallTrial == "hop" || manifest.RecallTrial == "rerank") && checkpoint != nil {
+		} else if manifest.RecallTrial == "hop" && checkpoint != nil {
 			if replay, ok := client.Capture.Replay.(interface{ PreserveTimings(context.Context, Report) }); ok {
 				replay.PreserveTimings(preserve, report)
 				if err := checkpoint.savePartialTiming(report.Scores, questions); err != nil {
@@ -221,6 +226,9 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	initial.ProviderAttempts = nil
 	report.NativeMeasurements = append(report.NativeMeasurements, initial)
 	pausedAndDrained = true
+	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+		report.ServerSettings = native.serverSettings(work)
+	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {
 		stage = "score checkpoint"
@@ -230,6 +238,10 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	client.Capture.saveCheckpointFailure(client.Capture.FirstFailure())
 	advance("ontology off", "ontology_off_scoring")
 	scoringStarted = phaseStarted
+	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+		client.Capture.InitialRecalls = make(map[string]*InitialHops)
+		client.Capture.HopEvidence = canonical
+	}
 	report.Scores, err = runCondition(work, manifest, corpus, questions, mapping, canonical, client, transport, checkpoint)
 	native.RequireRuntimeUsage = len(report.Scores) != 0
 	if err != nil {
@@ -317,6 +329,11 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			if err := validateInitial(initial); err != nil {
 				initial.Error = err.Error()
 			}
+			if initial.Error == "" {
+				mu.Lock()
+				client.Capture.RegisterInitial(stringValue(initial.Result["recall_id"]), question)
+				mu.Unlock()
+			}
 			observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
 			if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "correlation_id": initial.CorrelationID, "call": initial}); err != nil {
 				fail(err)
@@ -347,10 +364,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					score, edge, err = scorer(host)
 					if err == nil && manifest.RecallTrial != "" {
 						score.TrialObservation = timingObservation(question.ID, host)
-						if manifest.RecallTrial == "rerank" {
-							score.TrialObservation = rerankObservation(question.ID, host)
-						}
-						if manifest.RecallTrial == "rerank" || manifest.RecallTrial == "hop" {
+						if manifest.RecallTrial == "hop" {
 							score.TrialOutcome = makeTrialOutcome(score, initial, host)
 						}
 					}

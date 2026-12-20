@@ -49,37 +49,23 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 		total.Finish(err, items)
 	}()
 	input = normalizeRecallEvidenceInput(input)
-	_, enabled := recallDecisions(ctx)
-	decisionEnabled := enabled && r != nil && r.decisions != nil
+	// Reranking can widen the authorized shortlist without fetching deeper candidate pages.
+	candidateLimit := recallOverfetchLimit(input.Limit)
+	requestedInput := input
+	decisionEnabled := false
+	if _, enabled := recallDecisions(ctx); enabled && r != nil && r.decisions != nil {
+		input.Limit = maxRecallResultLimit
+		decisionEnabled = true
+	}
 	if err := validateRecallEvidenceInput(input); err != nil {
 		return nil, err
 	}
 	if r == nil || r.repository == nil {
 		return nil, errors.New("recall: search repository is required")
 	}
-	if measuredRerank(ctx) != nil && !decisionEnabled {
-		return nil, errRerankProof
-	}
 	contract, err := r.repository.GetActiveSearchContract(ctx)
 	if err != nil {
 		return nil, err
-	}
-	// Verify the origin before a stale-index fallback can drop its prepared object.
-	// Missing or contradictory evidence must never become a fresh-looking comparison.
-	candidateLimit := recallOverfetchLimit(input.Limit)
-	depth := originalPreparedDepth(ctx, input)
-	preparedMismatch := depth != 0 && depth != candidateLimit
-	if early := input.PreparedText; early != nil {
-		// Old non-measured repository adapters may use only the in-service
-		// read observation. A measured producer must stamp its own result.
-		requireStamp := measuredRerank(ctx) != nil || early.ReadLimit != 0
-		preparedMismatch = depth != candidateLimit || (requireStamp && early.ReadLimit != depth)
-	}
-	if decisionEnabled && preparedMismatch {
-		return nil, fmt.Errorf("%w: prepared lexical depth %d; requested %d requires %d", errRerankDepth, depth, input.Limit, candidateLimit)
-	}
-	if input.PreparedText != nil && depth != 0 {
-		ctx = context.WithValue(ctx, preparedDepthKey{}, depth)
 	}
 	if prepared := input.PreparedContract; prepared != nil && (contract == nil || *contract != *prepared) {
 		if contract == nil || !sameRecallEmbeddingContract(prepared, contract) {
@@ -89,31 +75,25 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 		input.PreparedContract = nil
 	}
 	organizedShared := input.OrganizationEnabled && (input.SpaceKind == "" || input.SpaceKind == string(domain.MemorySpaceTeamShared))
-	// The repository always receives the requested depth. Only the post-hydration
-	// selection is widened for the (already authorized) scoring task.
-	selectionLimit := input.Limit
-	if decisionEnabled {
-		selectionLimit = maxRecallResultLimit
-	}
 	_, hop := ctx.Value(hopTraceKey{}).(hopTrace)
 	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled || hop) {
 		err = snapshots.WithEvidenceSnapshot(ctx, input.TeamID, func(repository recallcontract.SearchRepository) error {
 			scoped := *r
 			scoped.repository = repository
-			result, err = scoped.recallEvidence(ctx, input, contract, candidateLimit, selectionLimit)
+			result, err = scoped.recallEvidence(ctx, input, contract, candidateLimit)
 			return err
 		})
 		if err != nil {
 			return nil, err
 		}
 		if decisionEnabled {
-			return r.finishObservedDecision(ctx, input, result)
+			return r.finishObservedDecision(ctx, requestedInput, result)
 		}
 		return result, nil
 	}
-	result, err = r.recallEvidence(ctx, input, contract, candidateLimit, selectionLimit)
+	result, err = r.recallEvidence(ctx, input, contract, candidateLimit)
 	if err == nil && decisionEnabled {
-		return r.finishObservedDecision(ctx, input, result)
+		return r.finishObservedDecision(ctx, requestedInput, result)
 	}
 	return result, err
 }
@@ -126,7 +106,7 @@ func sameRecallEmbeddingContract(a, b *searchcontract.ActiveSearchContract) bool
 		a.QueryFormatVersion == b.QueryFormatVersion
 }
 
-func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, candidateLimit, selectionLimit int) (*recallcontract.RecallEvidenceResult, error) {
+func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, candidateLimit int) (*recallcontract.RecallEvidenceResult, error) {
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_search"})
 	candidateTiming := observability.StartMCPStage(ctx, "candidate_fetch")
 	batch, err := r.repository.ReadEvidenceCandidates(ctx, input, contract, candidateLimit)
@@ -134,16 +114,10 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	if err != nil {
 		return nil, fmt.Errorf("recall: search evidence: %w", err)
 	}
-	if err := bindRerankRead(ctx, input, contract, candidateLimit, selectionLimit, batch); err != nil {
-		return nil, err
-	}
 	_, fusion := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFusion)
 	candidates := fuseRecallCandidates(batch, input)
 	fusion.Finish(nil, len(candidates))
 	packet := r.rankingPacket(ctx, input, contract, candidateLimit, candidates)
-	if b := measuredBranch(ctx, input.SpaceID); b != nil && packet != nil {
-		b.order.CandidateCaptureID = packet.Capture
-	}
 	var bridges map[string]recallcontract.EvidenceBridge
 	var ordinary map[string]bool
 	trace, hop := ctx.Value(hopTraceKey{}).(hopTrace)
@@ -162,10 +136,7 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 			return nil, err
 		}
 	}
-	selectionInput := input
-	selectionInput.Limit = selectionLimit
 	if len(candidates) == 0 {
-		packet.observeRerankBeforeRefinement(nil, nil, selectionInput)
 		r.logRanking(ctx, input, batch, packet, nil, nil, nil, 0)
 		return &recallcontract.RecallEvidenceResult{
 			TeamID: input.TeamID, SearchState: batch.SearchState, Degradations: organizationDegradation("evidence", batch.OrganizationDegradation), Results: []recallcontract.RecallEvidenceHit{},
@@ -195,10 +166,8 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	if len(bridges) > 0 {
 		candidates = reserveBridgeResults(candidates, bridges, hydrated, input.KnownEvidenceIDs)
 	}
-	packet.observeRerankBeforeRefinement(candidates, hydrated, selectionInput)
 	candidates, promoted := localOrder(candidates, batch, hydrated, input)
-	results, conflictSources, organizationCode := selectRecallEvidence(candidates, hydrated, selectionInput)
-	packet.observeRerankAfterRefinement(candidates, hydrated, selectionInput, results)
+	results, conflictSources, organizationCode := selectRecallEvidence(candidates, hydrated, input)
 	if hop && ordinary != nil {
 		l, e := captureHopLineage(ctx, r.repository, input, contract, ordinary, bridges, results, hydrated.Hits)
 		if e != nil {
@@ -398,10 +367,6 @@ func (r *Retrieval) rankingPacket(ctx context.Context, input recallcontract.Reca
 	_, decision := recallDecisions(ctx)
 	p := &RankingPacket{Capture: uuid.NewString(), Space: input.SpaceID, Generation: branch.Generation, Expected: map[string]int64{}, Limit: input.Limit, CandidateLimit: limit, Query: input.Query, Plan: input.TextPlan, Known: input.KnownEvidenceIDs, SkipRefinement: input.SkipRefinement, LengthFirst: input.LengthFirst, Filtered: len(input.TopicIDs) > 0 || len(input.MetadataFilter) > 0 || input.ValidAt != nil || input.KnownAt != nil, Decision: decision && r.decisions != nil, ExpansionEnabled: input.ExpansionEnabled, OrganizationEnabled: input.OrganizationEnabled, TextRun: input.Query != "", VectorRun: len(input.QueryEmbedding) > 0, OrganizationRun: input.OrganizationEnabled || input.Query == "" && input.TopicIDs != nil, Fused: slices.Clone(fused), Hydrated: map[string]string{}}
 	p.HopOperation, _, p.HopRound, p.HopLookup = hopAttribution(ctx)
-	if m := measuredRerank(ctx); m != nil {
-		scope := m.lookup(ctx)
-		p.RerankScope = &scope
-	}
 	for _, b := range recallBranches(actor) {
 		p.Expected[branchID(b)] = b.Generation
 	}
@@ -451,27 +416,13 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		t.run.pools[p.Space][t.lookup] = hopPool{p.Hydrated, p.IndexID, p.IndexGeneration}
 		logger = logger.With(appendHopAttrs(ctx)...)
 	}
-	accepted := input.PreparedText != nil
-	if b := measuredBranch(ctx, input.SpaceID); b != nil {
-		p.SearchState = closedHopSearchState(foldRecallProjection(batch.SearchState, results))
-		p.TextRun = b.order.LexicalReadLimit > 0
-		p.VectorRun = b.order.VectorReadLimit > 0
-		accepted = b.order.PreparedUsed
-		logger = logger.With("operation_id", b.order.OperationID, "round", b.order.Round, "lookup", b.order.Lookup)
-		if p.HopOperation == "" {
-			logger = logger.With("recall_id", b.order.RecallID, "owner_profile_id", b.order.ProfileID, "profile_id", b.order.ProfileID, "credential_id", b.order.CredentialID)
-		}
-	}
 	summary := logger
-	if b := measuredBranch(ctx, input.SpaceID); b != nil {
-		summary = summary.With("requested_limit", b.order.RequestedLimit, "selection_limit", b.order.SelectionLimit, "lexical_read_limit", b.order.LexicalReadLimit, "vector_read_limit", b.order.VectorReadLimit, "prepared_read_limit", b.order.PreparedReadLimit, "prepared_used", accepted, "search_state", p.SearchState)
-	}
-	if p.HopOperation != "" || p.RerankScope != nil {
+	if p.HopOperation != "" {
 		// "vector" is a retention-sensitive key, even for a scalar. Use
 		// explicit count-only names for the protected replay summary.
 		summary = summary.With("text_hit_count", len(p.Text), "vector_hit_count", len(p.Vector))
 	}
-	summary.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "relaxed_weight", p.RelaxedWeight, "weight_reason", p.WeightReason, "text", len(p.Text), "vector", len(p.Vector), "overlap", accepted, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
+	summary.DebugContext(ctx, "recall_ranking", "strict", p.Strict, "relaxed_weight", p.RelaxedWeight, "weight_reason", p.WeightReason, "text", len(p.Text), "vector", len(p.Vector), "overlap", input.PreparedText != nil, "promoted", promoted, "returned", len(results), "space_id", p.Space, "diagnostic_capture_id", p.Capture, "generation", p.Generation, "index_id", p.IndexID, "index_generation", p.IndexGeneration, "limit", p.Limit, "candidate_limit", p.CandidateLimit, "skip_refinement", p.SkipRefinement)
 	body, err := json.Marshal(p)
 	if err != nil {
 		logger.WarnContext(ctx, "diagnostic_body_unavailable", "reason_code", "diagnostic_encoding_failed")
@@ -486,11 +437,7 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 
 func (r *Retrieval) finishObservedDecision(ctx context.Context, input recallcontract.RecallEvidenceInput, result *recallcontract.RecallEvidenceResult) (*recallcontract.RecallEvidenceResult, error) {
 	observed, err := r.finishDecisionEvidence(ctx, input, result)
-	// Versioned protected groups replace, not duplicate, the legacy trimmed-ID line.
-	if measuredRerank(ctx) != nil {
-		return observed, err
-	}
-	if err == nil && observed != nil && len(observed.DecisionStages) > 0 {
+	if err == nil && len(observed.DecisionStages) > 0 {
 		if root, ok := r.logger.(interface{ ContextSlog() *slog.Logger }); ok && root.ContextSlog() != nil && root.ContextSlog().Enabled(ctx, slog.LevelDebug) {
 			ids := make([]string, len(observed.Results))
 			for i, hit := range observed.Results {

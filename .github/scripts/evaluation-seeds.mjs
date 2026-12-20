@@ -361,23 +361,6 @@ export async function currentSeedVersion(github, dataset, pinned) {
   return candidates.length === 1 ? candidates[0].slice(prefix.length) : null;
 }
 
-// The five latest aliases may briefly span two releases during a seed refresh.
-export async function resolveRerankSeeds(github, registry, selected, env = process.env) {
-  const images = {};
-  let dated;
-  for (const id of registryMatrix(registry).dataset) {
-    const image = await resolveSeedImage(seedReference(id, selected), env);
-    if (!image) throw new Error("Missing evaluation seed for " + id);
-    const version = selected === "latest" ? await currentSeedVersion(github, id, image) : selected;
-    if (!version || (dated && dated !== version)) throw new Error("Reranking requires one unambiguous dated seed version");
-    if (selected === "latest" && await resolveSeedImage(seedReference(id, version), env) !== image)
-      throw new Error("Dated evaluation seed differs from latest for " + id);
-    dated = version;
-    images[id] = image;
-  }
-  return { version: dated, images };
-}
-
 function publicationConflict(reason, alias, candidate, observed, buildID) {
   return Object.assign(new Error(reason), {
     diagnostic: { event: "seed_publication_conflict", alias, candidate, observed_digest: observed, build_id: buildID, reason },

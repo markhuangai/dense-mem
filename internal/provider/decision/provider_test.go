@@ -636,8 +636,7 @@ func TestLargeDecisionExchangeReportsCaptureOmission(t *testing.T) {
 	p.config.TimeoutSeconds = 120
 	request := fixtureRequest()
 	request.MaxInputTokens, request.MaxQuestionInputTokens = 922000, 922000
-	// cl100k_base groups the last space with "a", leaving a single 128-space token per repetition.
-	request.Groups[0].Input = strings.Repeat(strings.Repeat(" ", 128)+" a", 132000)
+	request.Groups[0].Input = strings.Repeat(strings.Repeat(" ", 128)+"a", 132000)
 	_, err := p.Decide(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)

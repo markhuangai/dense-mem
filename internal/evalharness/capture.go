@@ -30,7 +30,9 @@ type RetrievalReplay interface {
 }
 
 type Capture struct {
-	failureTrial         string // immutable once the evaluation starts
+	ExpansionEnabled     *bool
+	InitialRecalls       map[string]*InitialHops
+	HopEvidence          map[string]CanonicalEvidence
 	Replay               RetrievalReplay
 	Logger               *slog.Logger
 	Protector            *observability.CredentialProtector
@@ -74,18 +76,6 @@ type CaptureFailure struct {
 	ExchangeID string `json:"exchange_id,omitempty"`
 }
 
-// Public receipts can identify the failure class and record ordinal, not
-// private transport identities. Use this at both report and persistence
-// boundaries; private protected logs keep their diagnostic linkage.
-func publicCaptureFailure(trial string, failure *CaptureFailure) *CaptureFailure {
-	if failure == nil || failure.ExchangeID == "" || trial != "hop" && trial != "rerank" {
-		return failure
-	}
-	safe := *failure
-	safe.ExchangeID = ""
-	return &safe
-}
-
 func (c *Capture) setPhase(phase string) {
 	c.phase.Store(&phase)
 }
@@ -98,9 +88,8 @@ func (c *Capture) currentPhase() string {
 }
 
 func (c *Capture) recordFailure(failure CaptureFailure) {
-	receipt := publicCaptureFailure(c.failureTrial, &failure)
-	if c.firstFailure.CompareAndSwap(nil, receipt) {
-		c.saveCheckpointFailure(receipt)
+	if c.firstFailure.CompareAndSwap(nil, &failure) {
+		c.saveCheckpointFailure(&failure)
 	}
 }
 

@@ -21,7 +21,6 @@ type preparedDecisionQuestion struct {
 
 type preparedDecisionGroup struct {
 	id              string
-	reference       string
 	wire            []byte
 	prefixTokens    int
 	questions       []preparedDecisionQuestion

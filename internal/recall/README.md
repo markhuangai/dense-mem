@@ -72,16 +72,9 @@ The private Control Portal’s **Service settings → Recall → Multi-hop Recal
 
 Each targeted query preserves the original question and filters, uses a fresh lexical plan and embedding, stays in the original space, and excludes prior seen items. Lookups vote within each space before the ordinary cross-space merge. An admission and final read check drops evidence that changed while a provider was working. A lost read grant fails the request rather than returning earlier results. No new client field or stored clue is introduced. The shared optional deadline can only shorten the configured verifier timeout and is capped at 60 seconds. Protected DEBUG records distinguish initial, intermediate and final rankings; no raw passage or provider exchange belongs in a public report.
 
-For the [live PR evaluation](../../tests/eval/README.md#decision-reranking-on-the-same-shortlist),
-the single-call job combines Decision reranking and Decision-assessed hops
-while ordinary multi-turn reranks with server hopping off. This does not
-change server defaults or accept a new MCP argument. For measurement, use the
-protected first lookup's ordered authorized groups before and after scoring
-(or explicit fallback), not a new search. Independently apply the real space
-merge to each order. That measures ordering on the same pool, not what a
-second live run would have returned. Compare targeted lookups, final returned
-Evidence and answers separately. A candidate absent from the pool cannot be
-promoted, and later client calls do not belong in the returned ten.
+The [evaluation report](../../tests/eval/README.md#interpret-the-report)
+counts targeted lookups inside the shared initial Recall once per question.
+A later client request starts another Recall and does not add to these counts.
 
 ## MCP inventory contract
 

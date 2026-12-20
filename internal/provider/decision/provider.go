@@ -18,7 +18,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"golang.org/x/sync/errgroup"
 )
@@ -73,7 +72,6 @@ func New(cfg config.DecisionProviderConfig, tokenizer string, client *http.Clien
 type batch struct {
 	body      []byte
 	questions []modelprovider.DecisionQuestion
-	groups    []rerankwire.GroupRef // versioned receipts only, in actual wire question order
 	tokens    int
 }
 
@@ -89,48 +87,14 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.config.TimeoutSeconds)*time.Second)
 	defer cancel()
 	ctx = requestctx.WithSynchronizedProgress(ctx)
-	task, trial := rerankwire.TaskFromContext(ctx)
-	if trial {
-		ctx = modelprovider.WithAdmissionPayloadProtection(ctx)
-		// Use the actual authenticated adapter key as well as the caller's
-		// existing protected values. Never place headers in captures.
-		ctx = observability.WithAuthenticationSecrets(ctx, append(observability.AuthenticationSecretsFromContext(ctx), p.config.APIKey)...)
-	}
 	attrs := p.attributes(request)
-	if trial {
-		attrs = append(attrs, attr("task_id", task.TaskID), attr("decision_receipt_version", task.Version))
-		ctx = observability.WithSinkSuppressed(ctx)
-	}
 	p.log(ctx, slog.LevelInfo, "decision.task.started", append(attrs, attr("action", "evaluate"))...)
-	var trialBatches, trialWaves int
 	defer func() {
 		level, action := slog.LevelInfo, "return_complete_answers"
 		if err != nil {
 			level, action = slog.LevelError, "fail_task"
 		}
 		fields := append(append([]observability.LogAttr{}, attrs...), attr("action", action), attr("total_ms", time.Since(started).Milliseconds()), attr("receipt_count", len(result.Receipts)))
-		if trial {
-			n := 0
-			for _, receipt := range result.Receipts {
-				if receipt.ExchangeID != "" {
-					n++
-				}
-			}
-			fields = append(fields, attr("dispatched_count", n))
-			ended := time.Now()
-			observability.RecordMCPDecisionTaskInterval(ctx, started, ended, err, EvaluationDecisionTaskBinding(task))
-			terminal := EvaluationTaskTerminal{Task: task, BatchCount: trialBatches, AttemptLimit: completeAttempts, StartedWaves: trialWaves,
-				ReceiptCount: len(result.Receipts), DispatchedCount: n, ElapsedUS: ended.Sub(started).Microseconds(), Outcome: "validated", Reason: "ok"}
-			if err != nil {
-				terminal.Outcome, terminal.Reason = "failed", failureReason(err)
-				if len(result.Receipts) == 0 {
-					terminal.Reason = evaluationUnstartedReason(err)
-					p.recordTrialNotStarted(ctx, task, err)
-				}
-			}
-			numeric, _ := json.Marshal(terminal)
-			fields = append(fields, attr("decision_task_terminal", json.RawMessage(numeric)))
-		}
 		if err != nil {
 			fields = append(fields, attr("reason_code", failureReason(err)))
 			if !modelprovider.AdmissionPayloadProtection(ctx) {
@@ -141,9 +105,6 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 	}()
 	if err = ctx.Err(); err != nil {
 		return result, err
-	}
-	if trial && (!validTrialDecision(task, request, p.config) || p.endpoint != rerankwire.DecisionEndpoint+"/decisions") {
-		return result, p.failure("Decision task does not match its authenticated route and frozen settings", "request_invalid", 0, nil)
 	}
 	if err = modelprovider.ValidateDecisionRequest(request); err != nil {
 		return result, p.failure("invalid decision request", "request_invalid", 0, err)
@@ -159,28 +120,16 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 		p.log(ctx, slog.LevelError, "decision.configuration.invalid", append(attrs, attr("reason_code", reason), attr("error", err.Error()))...)
 		return result, p.failure("invalid effective decision token budgets", "request_invalid", 0, err)
 	}
-	packAttrs := attrs
-	if trial {
-		// A denied shortlist must not leave candidate references or questions
-		// in the console before the transport's fresh admission succeeds.
-		packAttrs = nil
-	}
-	batches, err := p.pack(ctx, request.Groups, packAttrs)
+	batches, err := p.pack(ctx, request.Groups, attrs)
 	if err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		fields := append(attrs, attr("action", "reject_before_dispatch"), attr("reason_code", "configured_context_limit"))
-		if !trial {
-			fields = append(fields, attr("error", err.Error()))
-		}
-		p.log(ctx, slog.LevelWarn, "decision.context.rejected", fields...)
+		p.log(ctx, slog.LevelWarn, "decision.context.rejected", append(attrs, attr("action", "reject_before_dispatch"), attr("reason_code", "configured_context_limit"), attr("error", err.Error()))...)
 		return result, p.failure("decision request exceeds configured limits or cannot be encoded", "request_invalid", 0, err)
 	}
 	attrs = append(attrs, attr("batch_count", len(batches)))
-	trialBatches = len(batches)
 	for attempt := 1; attempt <= completeAttempts; attempt++ {
-		trialWaves = attempt
 		type batchResult struct {
 			result  modelprovider.DecisionResult
 			receipt modelprovider.DecisionReceipt
@@ -308,7 +257,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 		if err != nil {
 			return nil, err
 		}
-		item := preparedDecisionGroup{id: group.ID, reference: group.Reference, wire: wire}
+		item := preparedDecisionGroup{id: group.ID, wire: wire}
 		_, prefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, []preparedDecisionGroup{item})
 		if err != nil {
 			return nil, err
@@ -437,15 +386,7 @@ func (p *Provider) encodePreparedBatch(ctx context.Context, groups []preparedDec
 	if count > p.config.MaxQuestionInputTokens {
 		return batch{}, &modelprovider.DecisionInputBudgetError{Scope: "shared state plus question", Observed: count, Limit: p.config.MaxQuestionInputTokens}
 	}
-	b := batch{body: body, questions: questions, tokens: tokens}
-	if _, trial := rerankwire.TaskFromContext(ctx); trial {
-		for _, g := range groups {
-			for _, q := range g.questions {
-				b.groups = append(b.groups, rerankwire.GroupRef{GroupID: g.id, QuestionName: q.question.Name, EvidenceID: g.reference})
-			}
-		}
-	}
-	return b, nil
+	return batch{body: body, questions: questions, tokens: tokens}, nil
 }
 
 func (p *Provider) inputTokens(ctx context.Context, body []byte) (int, error) {
@@ -465,20 +406,16 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	fields := append(append([]observability.LogAttr{}, common...), attr("batch", index), attr("attempt", attempt), attr("question_count", len(batch.questions)), attr("request_wire_bytes", len(batch.body)), attr("estimated_input_tokens", batch.tokens), attr("tokenizer", p.tokenizer), attr("token_count_kind", "estimate"))
 	httpStage := "rerank_http"
 	hop := workload == observability.AIOperationRecallAssessment
-	task, trial := rerankwire.TaskFromContext(ctx)
-	privateAdmission := hop || trial || modelprovider.AdmissionPayloadProtection(ctx)
+	privateAdmission := hop || modelprovider.AdmissionPayloadProtection(ctx)
 	if hop {
 		httpStage = "assessment_http"
-	}
-	if hop && !trial {
 		scope := observability.ExchangeScopeFromContext(ctx)
 		scope.Attempt, scope.ExchangeID = attempt, uuid.NewString()
 		receipt.ExchangeID = scope.ExchangeID
 		ctx = observability.WithExchangeScope(ctx, scope)
 		fields = append(fields, attr("exchange_id", scope.ExchangeID), attr("assessment_id", scope.AssessmentID))
 	}
-	admitted, dispatched := false, false
-	var httpStarted, httpFinished time.Time
+	admitted := false
 	exchange := modelprovider.ProviderExchange{Component: "decision", Model: p.config.Model, RequestBody: batch.body, RequestContentType: "application/json", StartedAt: started, CaptureState: "captured"}
 	if len(batch.body) > modelprovider.MaxProviderDiagnosticBodyBytes {
 		exchange.CaptureState, exchange.CaptureReason = "unavailable", "body_budget_exceeded"
@@ -502,7 +439,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 				observability.RecordAIOperationUsage(ctx, p.metrics, observability.AIOperationUsage{Component: observability.AIComponentDecision, Model: receipt.Model, InputTokens: int64(receipt.Usage.InputTokens), OutputTokens: int64(receipt.Usage.OutputTokens), Source: observability.AITokenSourceProvider})
 			}
 		}
-		if privateAdmission && !dispatched {
+		if privateAdmission && !admitted {
 			exchange.RequestBody, exchange.ResponseBody = nil, nil
 			exchange.CaptureState, exchange.CaptureReason = "unavailable", "not_admitted"
 			receipt.ExchangeID, receipt.RequestHash = "", ""
@@ -512,11 +449,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		if recorder := modelprovider.ExchangeRecorderFromContext(ctx); recorder != nil {
 			recorder.RecordProviderExchange(ctx, exchange)
 		}
-		var typedReceipt json.RawMessage
-		if trial {
-			typed := p.trialExchange(ctx, task, batch, receipt, exchange, httpStarted, httpFinished, admitted, dispatched, err)
-			typedReceipt, _ = json.Marshal(typed) // closed scalar fields and server-owned group identities
-		} else if hop && dispatched {
+		if hop && admitted {
 			if root, ok := p.logger.(interface{ ContextSlog() *slog.Logger }); ok {
 				attrs := make([]slog.Attr, 0, len(fields)+3)
 				for _, f := range fields {
@@ -530,28 +463,19 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 					observability.LogDiagnosticBody(ctx, root.ContextSlog(), p.protector, "decision.exchange.payload", part.body, modelprovider.MaxProviderDiagnosticBodyBytes, append(attrs, slog.String("direction", part.direction))...)
 				}
 			}
-		} else if !hop && (!privateAdmission || dispatched) {
+		} else if !hop && (!privateAdmission || admitted) {
 			p.payload(ctx, "request", exchange.RequestBody, fields)
 			p.payload(ctx, "response", exchange.ResponseBody, fields)
 		}
 		finished := append(append([]observability.LogAttr{}, fields...), attr("action", "complete_exchange"), attr("status", exchange.StatusCode), attr("resolved_model", receipt.Model), attr("resolved_model_available", receipt.Model != ""), attr("provider_request_id", receipt.ProviderRequestID), attr("usage", observability.DecisionLogValue(receipt.Usage)), attr("diagnostics", observability.DecisionLogValue(diagnostics)), attr("total_ms", time.Since(started).Milliseconds()), attr("capture_state", exchange.CaptureState), attr("capture_reason", exchange.CaptureReason))
 		if err != nil {
-			if privateAdmission && !dispatched {
+			if privateAdmission && !admitted {
 				finished = append(finished, attr("reason_code", "not_admitted"))
-			} else if trial {
-				finished = append(finished, attr("reason_code", failureReason(err)))
 			} else {
 				finished = append(finished, attr("error", err.Error()), attr("reason_code", failureReason(err)))
 			}
 		}
-		if trial {
-			finished = append(finished, attr("decision_receipt", typedReceipt))
-			if dispatched {
-				finished = append(finished, attr("exchange_id", receipt.ExchangeID))
-			}
-			ctx = observability.WithSinkSuppressed(ctx)
-		}
-		p.log(ctx, level, rerankwire.DecisionExchangeEvent, finished...)
+		p.log(ctx, level, "decision.exchange.completed", finished...)
 	}()
 	queueMS := time.Since(started).Milliseconds()
 	diagnostics.QueueMS = &queueMS
@@ -578,28 +502,17 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	admission := time.Now()
 	accounting := modelprovider.DecisionAccountingFromContext(ctx)
 	if accounting != nil {
-		admissionCtx, admissionErr := accounting.BeforeDecisionExchange(ctx, receipt)
-		if admissionErr != nil {
-			return result, receipt, admissionErr
-		}
-		ctx = admissionCtx
-	}
-	finishAdmission := func() {
-		admitted = true
-		observability.RecordMCPStage(ctx, "provider_admission", admission, nil)
-		ms := time.Since(admission).Milliseconds()
-		diagnostics.AdmissionMS = &ms
-	}
-	if trial {
-		if modelprovider.AdmissionCallbackFromContext(ctx) == nil {
-			return result, receipt, p.failure("Decision trial has no active authorization check", "request_invalid", 0, nil)
-		}
-	} else {
-		if err = modelprovider.NotifyAdmission(ctx); err != nil {
+		ctx, err = accounting.BeforeDecisionExchange(ctx, receipt)
+		if err != nil {
 			return result, receipt, err
 		}
-		finishAdmission()
 	}
+	if err = modelprovider.NotifyAdmission(ctx); err != nil {
+		return result, receipt, err
+	}
+	observability.RecordMCPStage(ctx, "provider_admission", admission, nil)
+	admissionMS := time.Since(admission).Milliseconds()
+	diagnostics.AdmissionMS = &admissionMS
 	if accounting != nil {
 		defer func() {
 			if accountingErr := accounting.AfterDecisionExchange(ctx, receipt, err == nil); accountingErr != nil {
@@ -612,76 +525,13 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	}
 	diagnostics.FailurePhase = "request"
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "provider_request", Attempt: attempt, Total: completeAttempts, Batch: index})
-	client := p.client
-	var recheckErr error
-	if trial {
-		// No payload leaves a versioned task until the real outgoing call
-		// rechecks authorization. A client/guard rejection before the base
-		// transport is entered has no exchange ID and is not a request.
-		copyClient := *p.client
-		base := copyClient.Transport
-		if base == nil {
-			base = http.DefaultTransport
-		}
-		copyClient.Transport = decisionTransportFunc(func(r *http.Request) (*http.Response, error) {
-			stop := func(e error) (*http.Response, error) {
-				if r.Body != nil {
-					_ = r.Body.Close()
-				}
-				return nil, e
-			}
-			if e := r.Context().Err(); e != nil {
-				return stop(e)
-			}
-			if e := modelprovider.NotifyAdmission(r.Context()); e != nil {
-				recheckErr = e
-				return stop(e)
-			}
-			finishAdmission()
-			if e := r.Context().Err(); e != nil {
-				return stop(e)
-			}
-			scope := observability.ExchangeScopeFromContext(ctx)
-			scope.Attempt, scope.ExchangeID = attempt, uuid.NewString()
-			receipt.ExchangeID = scope.ExchangeID
-			ctx = observability.WithExchangeScope(ctx, scope)
-			httpStarted, dispatched = time.Now(), true
-			// Preserve net/http cancellation and propagation of the client's timeout.
-			return base.RoundTrip(r.WithContext(observability.WithExchangeScope(r.Context(), scope)))
-		})
-		client = &copyClient
-		request = request.WithContext(ctx)
-	} else {
-		httpStarted, dispatched = time.Now(), true
-	}
-	response, err := client.Do(request)
-	if dispatched && !trial {
-		httpMS := time.Since(httpStarted).Milliseconds()
-		diagnostics.HTTPMS = &httpMS
-	}
-	finishHTTP := func(outcome error, status int, disposition string) {
-		if !dispatched {
-			return
-		}
-		httpFinished = time.Now()
-		if trial {
-			ms := httpFinished.Sub(httpStarted).Milliseconds()
-			diagnostics.HTTPMS = &ms
-			observability.RecordMCPDecisionInterval(ctx, httpStage, httpStarted, httpFinished, outcome, observability.DecisionHTTPProof{
-				BindingSHA256: EvaluationDecisionBinding(task, receipt.ExchangeID, index, attempt, batch.groups), Status: status, Disposition: disposition,
-			})
-			return
-		}
-		observability.RecordMCPStage(ctx, httpStage, httpStarted, outcome)
-	}
+	httpStarted := time.Now()
+	admitted = true
+	response, err := p.client.Do(request)
+	httpMS := time.Since(httpStarted).Milliseconds()
+	diagnostics.HTTPMS = &httpMS
 	if err != nil {
-		if recheckErr != nil {
-			return result, receipt, recheckErr
-		}
-		finishHTTP(err, 0, observability.DecisionHTTPNoResponse)
-		if trial && dispatched {
-			exchange.CaptureState, exchange.CaptureReason = "no_response", "transport"
-		}
+		observability.RecordMCPStage(ctx, httpStage, httpStarted, err)
 		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
 			exchange.Outcome, exchange.CaptureState = kind, "no_response"
 		}
@@ -695,21 +545,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	receipt.ProviderRequestID = p.safeText(ctx, p.adapter.requestID(response.Header))
 	diagnostics.FailurePhase = "response_body"
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, modelprovider.MaxProviderDiagnosticBodyBytes+1))
-	if trial && readErr == nil && response.ContentLength >= 0 && int64(len(body)) != response.ContentLength && len(body) <= modelprovider.MaxProviderDiagnosticBodyBytes {
-		readErr = io.ErrUnexpectedEOF
-	}
-	timingErr, disposition := readErr, observability.DecisionHTTPComplete
-	if trial {
-		switch {
-		case len(body) > modelprovider.MaxProviderDiagnosticBodyBytes:
-			timingErr, disposition = errors.New("body capture limit reached"), observability.DecisionHTTPBodyLimit
-		case readErr != nil:
-			disposition = observability.DecisionHTTPBodyInterrupted
-		case response.StatusCode != http.StatusOK:
-			timingErr = errors.New("upstream HTTP status")
-		}
-	}
-	finishHTTP(timingErr, response.StatusCode, disposition)
+	observability.RecordMCPStage(ctx, httpStage, httpStarted, readErr)
 	exchange.ResponseBodySize = len(body)
 	if len(body) > modelprovider.MaxProviderDiagnosticBodyBytes {
 		exchange.CaptureState, exchange.CaptureReason = "unavailable", "body_limit"
@@ -719,17 +555,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, p.malformed("response exceeds transport limit", attempt)
 	}
 	exchange.ResponseBody = body
-	var observedInput *int
-	if trial && readErr == nil && (response.StatusCode != http.StatusOK || ctx.Err() != nil) {
-		// A failed HTTP exchange may still report independent model/usage data.
-		// Never fill a missing model from the requested one.
-		model, usage, _ := observedDecisionMetadata(body)
-		receipt.Model, receipt.Usage = p.safeText(ctx, model), usage
-	}
 	if readErr != nil {
-		if trial {
-			exchange.CaptureState, exchange.CaptureReason = "interrupted", "body_incomplete"
-		}
 		if kind := modelprovider.TransientNetworkFailure(readErr); kind != "" {
 			exchange.Outcome, exchange.CaptureState = kind, "interrupted"
 		}
@@ -749,22 +575,8 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, p.statusError(ctx, response, fields)
 	}
 	diagnostics.FailurePhase = "response_decode"
-	var resolved string
-	var usage *modelprovider.DecisionUsage
-	result, resolved, usage, err = p.adapter.decodeResponse(p.config.Model, body, batch.questions)
-	if trial && (resolved == "" || usage == nil) {
-		// A missing envelope field does not erase valid, separately reported
-		// counters. Only the slow/partial path re-parses.
-		reported, complete, observation := observedDecisionMetadata(body)
-		if resolved == "" {
-			resolved = reported
-		}
-		if usage == nil {
-			usage = complete
-		}
-		observedInput = observation.InputTokens
-	}
-	receipt.Model, receipt.Usage = p.safeText(ctx, resolved), usage
+	result, receipt.Model, receipt.Usage, err = p.adapter.decodeResponse(p.config.Model, body, batch.questions)
+	receipt.Model = p.safeText(ctx, receipt.Model)
 	if errors.Is(err, errGeminiBlocked) {
 		return modelprovider.DecisionResult{}, receipt, p.refused(ctx, fields, response.StatusCode)
 	}
@@ -772,18 +584,13 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		reason := p.safeText(ctx, err.Error())
 		if hop {
 			reason = "invalid complete assessment choice; inspect protected exchange"
-		} else if trial {
-			reason = "invalid complete Decision response; inspect protected exchange"
 		}
 		p.log(ctx, slog.LevelDebug, "decision.validation.discrepancy", append(fields, attr("error", reason), attr("action", "reject_complete_response"))...)
 		return modelprovider.DecisionResult{}, receipt, p.malformed(reason, attempt)
 	}
 	diagnostics.FailurePhase = "validation"
-	if receipt.Usage != nil {
-		observedInput = &receipt.Usage.InputTokens
-	}
-	if observedInput != nil && *observedInput > p.config.MaxInputTokens {
-		p.log(ctx, slog.LevelWarn, "decision.context.rejected", append(fields, attr("reported_input_tokens", *observedInput), attr("reason_code", "reported_context_limit"), attr("action", "fail_task"))...)
+	if receipt.Usage != nil && receipt.Usage.InputTokens > p.config.MaxInputTokens {
+		p.log(ctx, slog.LevelWarn, "decision.context.rejected", append(fields, attr("reported_input_tokens", receipt.Usage.InputTokens), attr("reason_code", "reported_context_limit"), attr("action", "fail_task"))...)
 		if hop {
 			return modelprovider.DecisionResult{}, receipt, p.failure("reported assessment input exceeds its token limit", "input_budget", 200, nil)
 		}
@@ -806,17 +613,6 @@ func (p *Provider) refused(ctx context.Context, fields []observability.LogAttr, 
 
 func (p *Provider) statusError(ctx context.Context, response *http.Response, fields []observability.LogAttr) error {
 	status := response.StatusCode
-	reason, class := decisionStatusFailure(status, p.adapter.contextRejected(status))
-	if status == 429 || status == 529 || status == 503 || status == 413 || status == 422 {
-		p.log(ctx, slog.LevelWarn, "decision.provider.rejected", append(fields, attr("status", status), attr("reason_code", reason), attr("action", "fail_task"))...)
-	}
-	if status == 429 {
-		return &modelprovider.RateLimitError{Provider: p.config.Provider, Message: "decision request rate limited", RetryAfter: modelprovider.RetryAfterSeconds(response.Header.Get("Retry-After"), time.Now())}
-	}
-	return p.failure("decision provider rejected request: "+reason, class, status, nil)
-}
-
-func decisionStatusFailure(status int, contextRejected bool) (string, string) {
 	reason, class := "unexpected_status", modelprovider.ProviderFailureClassHTTPUnexpected
 	switch {
 	case status == 401 || status == 403:
@@ -825,14 +621,20 @@ func decisionStatusFailure(status int, contextRejected bool) (string, string) {
 		reason, class = "rate_limited", modelprovider.ProviderFailureClassRateLimited
 	case status == 529 || status == 503:
 		reason, class = "overloaded", modelprovider.ProviderFailureClassHTTPServer
-	case contextRejected:
+	case p.adapter.contextRejected(status):
 		reason, class = "context_rejected", modelprovider.ProviderFailureClassHTTPClient
 	case status >= 500:
 		reason, class = "provider_server", modelprovider.ProviderFailureClassHTTPServer
 	case status >= 400:
 		reason, class = "provider_request", modelprovider.ProviderFailureClassHTTPClient
 	}
-	return reason, class
+	if status == 429 || status == 529 || status == 503 || status == 413 || status == 422 {
+		p.log(ctx, slog.LevelWarn, "decision.provider.rejected", append(fields, attr("status", status), attr("reason_code", reason), attr("action", "fail_task"))...)
+	}
+	if status == 429 {
+		return &modelprovider.RateLimitError{Provider: p.config.Provider, Message: "decision request rate limited", RetryAfter: modelprovider.RetryAfterSeconds(response.Header.Get("Retry-After"), time.Now())}
+	}
+	return p.failure("decision provider rejected request: "+reason, class, status, nil)
 }
 
 func (p *Provider) failure(message, class string, status int, cause error) error {

@@ -6,56 +6,52 @@ import (
 	"errors"
 	"fmt"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
-	"github.com/markhuangai/dense-mem/internal/recall/contract/rerankwire"
 	"sort"
 	"strings"
 	"unicode"
 )
 
 type CaseScore struct {
-	Rerank              *RerankMeasurement        `json:"rerank,omitempty"`
-	RerankPartial       *RerankPartialMeasurement `json:"rerank_partial,omitempty"`
-	RerankUnavailable   string                    `json:"rerank_unavailable,omitempty"`
-	Hop                 *HopMeasurement           `json:"hop,omitempty"`
-	TrialOutcome        *TrialOutcome             `json:"trial_outcome,omitempty"`
-	WeightReplay        *WeightReplay             `json:"weight_replay,omitempty"`
-	FirstReaderVersion  string                    `json:"first_reader_version,omitempty"`
-	FirstReaderDigest   string                    `json:"first_reader_sha256,omitempty"`
-	Membership          *SourceMembership         `json:"membership,omitempty"`
-	Timing              *TrialTiming              `json:"timing,omitempty"`
-	TrialObservation    *Observation              `json:"-"`
-	ReaderVersion       string                    `json:"reader_input_version,omitempty"`
-	ReaderDigest        string                    `json:"reader_input_sha256,omitempty"`
-	InitialMS           float64                   `json:"initial_ms"`
-	InitialDigest       string                    `json:"initial_sha256"`
-	AnswerWords         int                       `json:"answer_words"`
-	FullMS              float64                   `json:"full_ms"`
-	InitialEmpty        bool                      `json:"initial_empty"`
-	AllSupport5         bool                      `json:"all_support_at_5"`
-	Degraded            bool                      `json:"degraded"`
-	QuestionID          string                    `json:"question_id"`
-	Condition           string                    `json:"condition"`
-	Policy              string                    `json:"policy"`
-	Completed           bool                      `json:"completed"`
-	Recall1             float64                   `json:"recall_at_1"`
-	Recall5             float64                   `json:"recall_at_5"`
-	Recall10            float64                   `json:"recall_at_10"`
-	AllSupport          bool                      `json:"all_support_retrieved"`
-	InitialTextCoverage float64                   `json:"initial_supporting_text_coverage"`
-	FinalTextCoverage   float64                   `json:"final_supporting_text_coverage"`
-	EM                  float64                   `json:"exact_match"`
-	F1                  float64                   `json:"f1"`
-	Citations           int                       `json:"citations"`
-	ValidCitations      int                       `json:"valid_citations"`
-	CitedGoldCoverage   float64                   `json:"cited_gold_source_coverage"`
-	MemoryCalls         int                       `json:"memory_calls"`
-	ProviderCalls       int                       `json:"provider_calls"`
-	UsageUnavailable    int                       `json:"usage_unavailable"`
-	UsageUnreconciled   int                       `json:"usage_unreconciled"`
-	InputTokens         int                       `json:"reported_input_tokens"`
-	OutputTokens        int                       `json:"reported_output_tokens"`
-	TotalTokens         int                       `json:"reported_total_tokens"`
-	ElapsedMS           float64                   `json:"elapsed_ms"`
+	Hop                 *HopMeasurement   `json:"hop,omitempty"`
+	TrialOutcome        *TrialOutcome     `json:"trial_outcome,omitempty"`
+	WeightReplay        *WeightReplay     `json:"weight_replay,omitempty"`
+	FirstReaderVersion  string            `json:"first_reader_version,omitempty"`
+	FirstReaderDigest   string            `json:"first_reader_sha256,omitempty"`
+	Membership          *SourceMembership `json:"membership,omitempty"`
+	Timing              *TrialTiming      `json:"timing,omitempty"`
+	TrialObservation    *Observation      `json:"-"`
+	ReaderVersion       string            `json:"reader_input_version,omitempty"`
+	ReaderDigest        string            `json:"reader_input_sha256,omitempty"`
+	InitialMS           float64           `json:"initial_ms"`
+	InitialDigest       string            `json:"initial_sha256"`
+	AnswerWords         int               `json:"answer_words"`
+	FullMS              float64           `json:"full_ms"`
+	InitialEmpty        bool              `json:"initial_empty"`
+	AllSupport5         bool              `json:"all_support_at_5"`
+	Degraded            bool              `json:"degraded"`
+	QuestionID          string            `json:"question_id"`
+	Condition           string            `json:"condition"`
+	Policy              string            `json:"policy"`
+	Completed           bool              `json:"completed"`
+	Recall1             float64           `json:"recall_at_1"`
+	Recall5             float64           `json:"recall_at_5"`
+	Recall10            float64           `json:"recall_at_10"`
+	AllSupport          bool              `json:"all_support_retrieved"`
+	InitialTextCoverage float64           `json:"initial_supporting_text_coverage"`
+	FinalTextCoverage   float64           `json:"final_supporting_text_coverage"`
+	EM                  float64           `json:"exact_match"`
+	F1                  float64           `json:"f1"`
+	Citations           int               `json:"citations"`
+	ValidCitations      int               `json:"valid_citations"`
+	CitedGoldCoverage   float64           `json:"cited_gold_source_coverage"`
+	MemoryCalls         int               `json:"memory_calls"`
+	ProviderCalls       int               `json:"provider_calls"`
+	UsageUnavailable    int               `json:"usage_unavailable"`
+	UsageUnreconciled   int               `json:"usage_unreconciled"`
+	InputTokens         int               `json:"reported_input_tokens"`
+	OutputTokens        int               `json:"reported_output_tokens"`
+	TotalTokens         int               `json:"reported_total_tokens"`
+	ElapsedMS           float64           `json:"elapsed_ms"`
 }
 
 type AxisSummary struct {
@@ -86,36 +82,37 @@ type AxisSummary struct {
 
 type Reproducibility struct {
 	TrialIdentity
-	RerankBinding          rerankwire.JobBinding `json:"rerank_binding,omitzero"`
-	Strategy               string                `json:"retrieval_strategy,omitempty"`
-	MappingHash            string                `json:"mapping_sha256,omitempty"`
-	HistoryPolicy          string                `json:"history_policy,omitempty"`
-	TextFollowupPolicy     string                `json:"text_followup_policy,omitempty"`
-	Phase                  string                `json:"evaluation_phase"`
-	Pass                   string                `json:"retrieval_pass,omitempty"`
-	PromptHash             string                `json:"prompt_sha256,omitempty"`
-	PR                     string                `json:"pr_number,omitempty"`
-	Version                int                   `json:"version"`
-	RunID                  string                `json:"run_id"`
-	WorkflowRunID          string                `json:"workflow_run_id"`
-	SourceRevision         string                `json:"source_revision"`
-	Image                  string                `json:"image"`
-	RegistryHash           string                `json:"registry_sha256"`
-	Dataset                string                `json:"dataset"`
-	Condition              string                `json:"condition,omitempty"`
-	Model                  string                `json:"model"`
-	EmbeddingModel         string                `json:"embedding_model"`
-	EmbeddingDimensions    int                   `json:"embedding_dimensions"`
-	ContextWindowTokens    int                   `json:"context_window_tokens"`
-	AnswerWorkers          int                   `json:"answer_workers"`
-	SeedImage              string                `json:"seed_image,omitempty"`
-	SeedRelease            string                `json:"seed_base_release,omitempty"`
-	SeedPreparationWorkers int                   `json:"seed_preparation_workers,omitempty"`
-	CanonicalHash          string                `json:"canonical_sha256"`
-	ScoringPolicy          string                `json:"scoring_policy"`
+	Strategy               string `json:"retrieval_strategy,omitempty"`
+	MappingHash            string `json:"mapping_sha256,omitempty"`
+	HistoryPolicy          string `json:"history_policy,omitempty"`
+	TextFollowupPolicy     string `json:"text_followup_policy,omitempty"`
+	Phase                  string `json:"evaluation_phase"`
+	Pass                   string `json:"retrieval_pass,omitempty"`
+	PromptHash             string `json:"prompt_sha256,omitempty"`
+	PR                     string `json:"pr_number,omitempty"`
+	Version                int    `json:"version"`
+	RunID                  string `json:"run_id"`
+	WorkflowRunID          string `json:"workflow_run_id"`
+	SourceRevision         string `json:"source_revision"`
+	Image                  string `json:"image"`
+	RegistryHash           string `json:"registry_sha256"`
+	Dataset                string `json:"dataset"`
+	Condition              string `json:"condition,omitempty"`
+	Model                  string `json:"model"`
+	EmbeddingModel         string `json:"embedding_model"`
+	EmbeddingDimensions    int    `json:"embedding_dimensions"`
+	ContextWindowTokens    int    `json:"context_window_tokens"`
+	AnswerWorkers          int    `json:"answer_workers"`
+	SeedImage              string `json:"seed_image,omitempty"`
+	SeedRelease            string `json:"seed_base_release,omitempty"`
+	SeedPreparationWorkers int    `json:"seed_preparation_workers,omitempty"`
+	CanonicalHash          string `json:"canonical_sha256"`
+	ScoringPolicy          string `json:"scoring_policy"`
 }
 
 type Report struct {
+	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
+	InitialHops        []InitialHops          `json:"initial_hops,omitempty"`
 	SuccessfulTimings  *SuccessfulTimings     `json:"successful_timings,omitempty"`
 	RetrievalCounters  map[string]int64       `json:"retrieval_counters,omitempty"`
 	ExpectedSearches   int                    `json:"expected_searches,omitempty"`
@@ -437,10 +434,6 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
 	if manifest.RecallTrial != "" {
 		report.Identity.Version = 2
-		if manifest.RecallTrial == "rerank" {
-			report.Identity.Version = 4
-			report.Identity.RerankBinding = manifest.RerankBinding
-		}
 		if manifest.RecallTrial == "hop" {
 			report.Identity.Version = 3
 		}
@@ -458,16 +451,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	return report
 }
 
-// Enforce the same privacy boundary even when a caller writes a report
-// without first calling FinalizeReport.
-func (r Report) MarshalJSON() ([]byte, error) {
-	type public Report
-	r.CaptureFailure = publicCaptureFailure(r.Identity.RecallTrial, r.CaptureFailure)
-	return json.Marshal(public(r))
-}
-
 func FinalizeReport(report *Report) error {
-	report.CaptureFailure = publicCaptureFailure(report.Identity.RecallTrial, report.CaptureFailure)
 	report.Complete = false
 	if report.Identity.Phase == "retrieval" {
 		return finalizeSearches(report)
@@ -477,12 +461,12 @@ func FinalizeReport(report *Report) error {
 	if split {
 		identity := report.Identity
 		strategy, valid := recallcontract.TrialStrategy(identity.RecallTrial, identity.ReaderPolicy)
-		if identity.RecallTrial == "rerank" && (identity.Version != 4 || !identity.RerankBinding.ValidFor(identity.WorkflowRunID, identity.SourceRevision)) || identity.RecallTrial != "rerank" && identity.RerankBinding != (rerankwire.JobBinding{}) || !valid || identity.RecallTrial == "split" && identity.Version != 2 || identity.RecallTrial == "hop" && identity.Version != 3 || identity.Strategy != strategy || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
+		if !valid || identity.RecallTrial == "split" && identity.Version != 2 || identity.RecallTrial == "hop" && identity.Version != 3 || identity.Strategy != strategy || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
 			return errors.New("invalid split score identity")
 		}
 		policies = []string{identity.ReaderPolicy}
 		report.SuccessfulTimings = nil
-	} else if report.Identity.RerankBinding != (rerankwire.JobBinding{}) || report.Identity.TrialIdentity != (TrialIdentity{}) || report.Identity.MappingHash != "" || report.Identity.Strategy != "" || report.SuccessfulTimings != nil {
+	} else if report.Identity.TrialIdentity != (TrialIdentity{}) || report.Identity.MappingHash != "" || report.Identity.Strategy != "" || report.SuccessfulTimings != nil {
 		return errors.New("trial fields in shared score report")
 	}
 	questions := report.ExpectedAnswers / len(policies)
@@ -497,9 +481,6 @@ func FinalizeReport(report *Report) error {
 	seen := map[string]bool{}
 	measured := true
 	for _, score := range report.Scores {
-		if report.Identity.RecallTrial != "rerank" && (score.Rerank != nil || score.RerankPartial != nil || score.RerankUnavailable != "" || score.Timing != nil && score.Timing.Version != 1) {
-			return errors.New("rerank evidence in an older score")
-		}
 		if split {
 			if score.Policy != report.Identity.ReaderPolicy || score.QuestionID == "" {
 				return errors.New("split score belongs to a different cell")
@@ -507,12 +488,7 @@ func FinalizeReport(report *Report) error {
 			if err := validateTrialScore(score, nil); err != nil {
 				return err
 			}
-			if report.Identity.RecallTrial == "rerank" {
-				if e := validateRerankScore(score, report.Identity.Strategy); e != nil {
-					return e
-				}
-				measured = measured && score.Rerank != nil
-			} else if report.Identity.RecallTrial == "hop" {
+			if report.Identity.RecallTrial == "hop" {
 				if err := validateHopScore(score, report.Identity.Strategy); err != nil {
 					return err
 				}
@@ -614,7 +590,7 @@ func FinalizeReport(report *Report) error {
 		} else if len(report.Scores) > 0 {
 			report.SuccessfulTimings = successfulTimings(report.Scores)
 		}
-		if (report.Identity.RecallTrial == "rerank" || report.Identity.RecallTrial == "hop") && report.SuccessfulTimings == nil {
+		if report.Identity.RecallTrial == "hop" && report.SuccessfulTimings == nil {
 			for _, s := range report.Scores {
 				if s.Timing != nil {
 					report.SuccessfulTimings = successfulTimings(report.Scores)
@@ -623,13 +599,13 @@ func FinalizeReport(report *Report) error {
 			}
 		}
 	}
-	if (report.Identity.RecallTrial == "rerank" || report.Identity.RecallTrial == "hop") && report.CaptureFailure != nil {
+	if report.Identity.RecallTrial == "hop" && report.CaptureFailure != nil {
 		report.Complete = false
 	}
 	if report.Identity.PR != "" || report.Identity.RecallTrial == "hop" {
 		for _, score := range report.Scores {
 			if score.hasDegradedInitialHopSearch() ||
-				score.Degraded && !(report.Identity.RecallTrial == "rerank" && score.Rerank != nil && score.Rerank.OptionalFallbackOnly) && (report.Identity.Strategy != "generation_hop" || !score.hasAttestedOptionalHopDegradation()) {
+				score.Degraded && (report.Identity.Strategy != "generation_hop" || !score.hasAttestedOptionalHopDegradation()) {
 				report.Complete = false
 				break
 			}

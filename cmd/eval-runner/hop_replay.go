@@ -113,19 +113,15 @@ type hopBranchSummary struct {
 }
 
 type hopBranch struct {
-	rerankSpace           string
-	rerankStages          *recall.RerankRankingStages
-	rerankOrganizationRun bool
-	summary               hopBranchSummary
-	expected              map[string]int64
-	query                 string
-	known                 []string
-	hydrated              map[string]string
-	refinement            recall.HopReplayRefinement
-	selected              []string
-	degraded              bool
-	decisionFallback      bool // independently replayed typed order; always false in legacy trials
-	searchState           string
+	summary     hopBranchSummary
+	expected    map[string]int64
+	query       string
+	known       []string
+	hydrated    map[string]string
+	refinement  recall.HopReplayRefinement
+	selected    []string
+	degraded    bool
+	searchState string
 }
 
 type hopRound struct {
@@ -170,7 +166,7 @@ func (r *retrievalReplay) observeHop(req *replayRequest, x replayLogIdentity, ev
 		p.stop = &stop
 		return nil
 	}
-	if r.manifest.Strategy != "generation_hop" && !(r.rerank != nil && r.manifest.Strategy == "decision_hop") || x.Operation == "" {
+	if r.manifest.Strategy != "generation_hop" || x.Operation == "" {
 		return bad
 	}
 	if prev, exists := r.hopOperations[x.Operation]; exists && prev != x.Correlation {
