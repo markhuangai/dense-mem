@@ -389,6 +389,21 @@ test("deferred placeholders preserve the latest started and terminal validation 
   }
 });
 
+test("coverage uses only the triggering checkout on main and manual trials", async () => {
+  const shared = parseWorkflow(await readFile(new URL("../../.github/workflows/ci-shared.yml", import.meta.url), "utf8"));
+  for (const job of ["coverage-plan", "coverage", "coverage-merge"]) {
+    const sources = shared.jobs[job].steps.filter(step => step.uses?.startsWith("actions/checkout") && step.with.path === ".ci-source");
+    const active = event_name => sources.filter(step => !step.if || evaluateExpression(step.if, { github: { event_name } }));
+    for (const event of ["push", "workflow_dispatch"]) {
+      assert.deepEqual(active(event).map(step => step.with), [{ path: ".ci-source", "persist-credentials": false }]);
+    }
+    for (const event of ["pull_request", "pull_request_target"]) {
+      assert.deepEqual(active(event).map(step => step.with.ref), ["${{ inputs.source-revision }}"]);
+    }
+    assert.deepEqual(active("workflow_run"), []);
+  }
+});
+
 test("approved owner and fork CI handoffs preserve the resolved source through every shared checkout", async () => {
   const shared = parseWorkflow(await readFile(new URL("../../.github/workflows/ci-shared.yml", import.meta.url), "utf8"));
   const caller = workflowJob(validationWorkflow, "ci");

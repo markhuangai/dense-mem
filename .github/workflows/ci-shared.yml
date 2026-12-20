@@ -196,11 +196,19 @@ jobs:
             scripts
             .github/scripts
       - &candidate
-        name: Checkout tested coverage source
+        name: Checkout approved PR coverage source
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.source-repository || github.repository }}
           ref: ${{ inputs.source-revision }}
+          path: .ci-source
+          persist-credentials: false
+      - &trigger-source
+        name: Checkout triggering commit for main or the reviewed branch trial
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
           path: .ci-source
           persist-credentials: false
       - *setup-go
@@ -258,6 +266,7 @@ jobs:
       - name: Start coverage timing
         run: echo "PG_START_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
       - *candidate
+      - *trigger-source
       - *policy
       - *setup-go
       - *setup-node
@@ -341,6 +350,7 @@ jobs:
       merged: ${{ steps.merge.outputs.merged }}
     steps:
       - *candidate
+      - *trigger-source
       - *policy
       - *setup-go
       - *setup-node
