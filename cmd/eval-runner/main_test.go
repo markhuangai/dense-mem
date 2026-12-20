@@ -1009,6 +1009,38 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
 }
 
+func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
+	first, second := 1, 2
+	hit := hopItem{ID: "gold", Rank: 1}
+	valid := hopRankLookup{Lookup: &second, Eligible: []hopItem{hit}}
+	earlier := hopRankLookup{Lookup: &first, Eligible: []hopItem{hit}}
+	for _, tc := range []struct {
+		name    string
+		phase   string
+		lookups []hopRankLookup
+		want    *[3]float64
+	}{
+		{"empty second lookup", "lookup", []hopRankLookup{earlier, {Lookup: &second, Eligible: []hopItem{}}}, &[3]float64{}},
+		{"missing ranks", "lookup", []hopRankLookup{{Lookup: &second}}, nil},
+		{"duplicate lookup", "lookup", []hopRankLookup{valid, valid}, nil},
+		{"duplicate rank", "lookup", []hopRankLookup{{Lookup: &second, Eligible: []hopItem{hit, {ID: "other", Rank: 1}}}}, nil},
+		{"fused result", "final", []hopRankLookup{valid}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &evalharness.Capture{
+				InitialRecalls: map[string]*evalharness.InitialHops{},
+				HopEvidence:    map[string]evalharness.CanonicalEvidence{"gold": {SourceID: "a"}, "other": {SourceID: "b"}},
+			}
+			c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"a"}})
+			body, err := json.Marshal(hopRank{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
+				Spaces: []hopRankSpace{{Lookups: tc.lookups}}, Items: []hopItem{hit}})
+			require.NoError(t, err)
+			measureInitialLookup(c, body)
+			require.Equal(t, tc.want, c.InitialRecalls["initial"].Recall[1])
+		})
+	}
+}
+
 func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
 	c := &evalharness.Capture{InitialRecalls: map[string]*evalharness.InitialHops{}, HopEvidence: map[string]evalharness.CanonicalEvidence{"a": {SourceID: "one"}, "b": {SourceID: "two"}}}
 	c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"one", "two"}})

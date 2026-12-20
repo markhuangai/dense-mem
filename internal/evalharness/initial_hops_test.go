@@ -31,3 +31,27 @@ func TestSharedInitialHops(t *testing.T) {
 	c.RegisterInitial("disabled", q)
 	require.Empty(t, c.initialHops())
 }
+
+func TestInitialHopsKeepUnavailableMeasurementsInQuestionOrder(t *testing.T) {
+	c := &Capture{InitialRecalls: map[string]*InitialHops{}}
+	evidence := map[string]CanonicalEvidence{"known": {SourceID: "gold"}}
+	for _, id := range []string{"q2", "q1"} {
+		c.RegisterInitial(id, Question{ID: id, GoldSources: []string{"gold"}})
+	}
+	second := c.InitialRecalls["q2"]
+	second.Measure(1, map[int]string{1: "known", 2: "unmapped"}, evidence)
+	second.Finish(false, 1)
+
+	first := c.InitialRecalls["q1"]
+	first.Measure(0, map[int]string{1: "known"}, evidence)
+	first.Measure(1, map[int]string{5: "known"}, evidence)
+	first.Finish(false, 1)
+
+	rows := c.initialHops()
+	require.Len(t, rows, 2)
+	require.Equal(t, "q1", rows[0].QuestionID)
+	require.Equal(t, &[3]float64{0, 1, 1}, rows[0].Recall[0])
+	require.Equal(t, "q2", rows[1].QuestionID)
+	require.Equal(t, 1, rows[1].Attempted)
+	require.Nil(t, rows[1].Recall[0])
+}
