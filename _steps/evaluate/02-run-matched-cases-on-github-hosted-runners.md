@@ -12,3 +12,5 @@ details: ["Use four to ten workers per dataset. The default is four."]
 ---
 
 Dispatch **Run evaluation** only on explicit request. From `main` or your PR branch, select a preview, prerelease or release image. Each dataset gets one job. Single-call and multi-turn answers use the same initial Recall and server settings. CI and E2E run separately.
+
+For live scoring, use an image with OpenAI Decisions and multi-hop Recall support. Check `server_settings` in the scoring log. Multi-hop is enabled on the disposable server. Reranking follows the saved preference and defaults on.

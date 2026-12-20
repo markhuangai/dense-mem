@@ -21,6 +21,10 @@ The [manual workflow](https://github.com/markhuangai/dense-mem/blob/main/.github
 
 Each selected dataset runs once. Both answer modes share the first Recall and the same server settings for every preview, prerelease and stable release. Fixtures use synthetic inputs.
 
+Live scoring requires a current image with OpenAI Decisions and the multi-hop Recall control API. Configure the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. It may share a value with the embedding or generation key. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. A saved off preference takes precedence.
+
+The runner enables **Multi-hop Recall** once on each disposable live server and verifies the setting before scoring. A single-call answer can benefit from extra server lookups. Multi-turn answers start with the same result and can request further searches. The production default stays off.
+
 **中文：** 从 `main` 或自己的 PR 分支运行时，只需指定预览版、预发布版或正式版镜像标签，无需等待 CI 或端到端测试完成。两种回答模式共享首次召回和服务器设置。
 
 ## Image Boundary And Tool Surface
@@ -138,9 +142,9 @@ for the fixture size and covered regressions.
 
 ## Matched Campaign And Comparison
 
-In **Run evaluation**, choose **Use workflow from** for the evaluator source and enter the runtime tag in `image`. For example, use `test-1100`, `v2.9.7-rc.7` or `v2.9.7`. A full Dense-Mem GHCR reference with a digest is also supported. The workflow pins that digest once. Check the scoring method, requested image, image revision and runner revision in the summary before comparing results.
+In **Run evaluation**, choose **Use workflow from** for the evaluator source and enter a compatible preview, prerelease or stable release tag in `image`. A full Dense-Mem GHCR reference with a digest is also supported. The workflow pins that digest once. Check the scoring method, requested image, image revision and runner revision in the summary before comparing results.
 
-The following defaults apply to shared scoring. Live runs select all five datasets by default; select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility: the five tags move individually. Check each dataset’s recorded predecessor for an older binary, and group datasets with different suffixes for separate shared evaluations. The workflow resolves each selected seed to a digest before model work.
+Live runs select all five datasets by default. Select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility because the five tags move individually. The workflow resolves each selected seed to a digest before model work.
 
 Shared evaluation defaults to four answer workers; set `answer_workers` between 4 and 10. With ten workers, at most two
 datasets score concurrently. Each dataset expects 2,000 answers across
@@ -155,7 +159,7 @@ incomplete.
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
-The summary records the effective Decision provider, reranking, multi-hop and expansion settings. Missing or stale settings remain unavailable. A configured provider alone does not establish that a request ran.
+The scoring log records the effective Decision provider, reranking and multi-hop flags in `server_settings`. Live scoring stops if it cannot confirm the provider, read the reranking preference or verify multi-hop is on. The summary also shows expansion when observed. A configured provider alone does not establish that a request ran.
 
 The summary shows `hop_1` and `hop_2` once per dataset. These are extra server lookups inside the initial Recall. Later multi-turn calls stay in the diagnostic logs. Read attempted and measured counts together. Recall@1/5/10 uses only measured lookups. Disabled, no attempts, partial records and unavailable data have distinct labels.
 
