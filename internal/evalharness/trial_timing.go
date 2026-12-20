@@ -17,44 +17,6 @@ type TrialTiming struct {
 	ReaderWaitTiming
 }
 
-type ReaderWaitTiming struct {
-	HTTPUS    int64 `json:"reader_http_us"`
-	QueueUS   int64 `json:"reader_queue_us"`
-	BackoffUS int64 `json:"reader_backoff_us"`
-	Attempts  int   `json:"reader_attempts"`
-	Retries   int   `json:"reader_retries"`
-	Timeouts  int   `json:"reader_timeouts"`
-}
-
-func (r *ReaderWaitTiming) observeHTTP(d time.Duration) {
-	if r != nil {
-		r.Attempts++
-		r.HTTPUS += d.Microseconds()
-	}
-}
-
-type CallTiming struct {
-	Tool             string `json:"tool"`
-	Successful       bool   `json:"successful"`
-	ClientUS         int64  `json:"client_us"`
-	ServerUS         int64  `json:"server_us"`
-	SQLOnly          int64  `json:"sql_only_us"`
-	ProviderOnly     int64  `json:"provider_only_us"`
-	Overlap          int64  `json:"overlap_us"`
-	Application      int64  `json:"application_us"`
-	Queue            int64  `json:"queue_us"`
-	Backoff          int64  `json:"backoff_us"`
-	Residual         int64  `json:"residual_us"`
-	Statements       int    `json:"statements"`
-	ProviderAttempts int    `json:"provider_attempts"`
-	Embedding        int64  `json:"embedding_http_us"`
-	Assessment       int64  `json:"assessment_http_us"`
-	Rerank           int64  `json:"rerank_http_us"`
-	Fusion           int64  `json:"fusion_us"`
-	Selection        int64  `json:"selection_us"`
-	Merge            int64  `json:"space_merge_us"`
-}
-
 func (t *TrialTiming) Validate(score CaseScore) error {
 	if t == nil || t.Version != 1 || len(t.Calls) < 1 || len(t.Calls) > 8 || len(t.Calls) != score.MemoryCalls || t.Attempts != score.ProviderCalls ||
 		t.Attempts < 0 || t.Retries < 0 || t.Timeouts < 0 || t.Timeouts > t.Attempts || t.Retries > t.Attempts ||
