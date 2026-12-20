@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "clean-up-the-demo"
 area: "workers"
 order: 6
@@ -30,5 +29,5 @@ frames:
       - ["team", "Demo expiry", "Reached deadline", ""]
       - ["cleanup", "Demo worker", "Delete expired demo team", "result"]
     fields: ["demo-expiry", "control-team"]
-sources: [["Demo-only registration", "cmd/demo-server/main.go#L56"], ["Demo cleanup loop", "cmd/internal/demo/service/cleanup.go#L64"]]
+sources: [["Demo-only registration", "cmd/demo-server/main.go#L76"], ["Demo cleanup loop", "cmd/internal/demo/service/cleanup.go#L64"]]
 ---

@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "erase-private-memory"
 area: "workers"
 order: 3
@@ -41,7 +40,7 @@ frames:
       - ["policy", "Runtime retention policy", "Calculate age cutoff", ""]
       - ["operation", "Retention run", "Queue eligible operations", "result"]
     fields: ["retention-days", "erase-id"]
-sources: [["Worker and retention scheduler", "internal/privacy/service/service.go#L301"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L69"]]
+sources: [["Worker and retention scheduler", "internal/privacy/service/service.go#L302"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L72"]]
 variant:
   id: legal-hold
   label: "Try with a legal hold"

@@ -2,17 +2,14 @@
 import json
 from pathlib import Path
 import re
-import subprocess
+import argparse
 import sys
-from urllib.error import URLError
-from urllib.parse import quote, unquote, urlsplit
-from urllib.request import urlopen
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-SHA = re.compile(r"^[0-9a-f]{40}$")
 errors = []
 blobs = {}
 
@@ -40,29 +37,29 @@ def frontmatter(path):
         raise SystemExit(f"{path}: {error}") from error
     if not isinstance(data, dict):
         raise SystemExit(f"{path}: frontmatter must be a mapping")
+    if "source_revision" in data or "lesson_source_revision" in data:
+        fail(path, "source references must use main")
     return data, body
 
 
-def check_blob(revision, path, fragment, context):
-    if not SHA.fullmatch(str(revision)) or not path or path.startswith("/") or ".." in Path(path).parts:
-        fail(context, f"invalid pinned source {revision}:{path}")
+def check_blob(app, path, fragment, context):
+    if "#" in fragment:
+        fail(context, f"invalid source fragment {fragment}")
         return
-    ref = f"{revision}:{path}"
-    if ref not in blobs:
-        result = subprocess.run(["git", "show", ref], cwd=ROOT, capture_output=True)
-        if result.returncode == 0:
-            blobs[ref] = len(result.stdout.splitlines())
-        else:
-            url = f"https://raw.githubusercontent.com/markhuangai/dense-mem/{revision}/{quote(path)}"
-            try:
-                with urlopen(url, timeout=10) as response:
-                    blobs[ref] = len(response.read().splitlines())
-            except (URLError, OSError) as error:
-                fail(context, f"cannot read {ref}: {error}")
-                blobs[ref] = None
-    for number in re.findall(r"L(\d+)", fragment):
-        if blobs[ref] is not None and not 1 <= int(number) <= blobs[ref]:
-            fail(context, f"line {number} outside {ref}")
+    target = (app / path).resolve()
+    if not path or path.startswith("/") or ".." in Path(path).parts or not target.is_relative_to(app):
+        fail(context, f"invalid source path {path}")
+        return
+    if target not in blobs:
+        try:
+            blobs[target] = len(target.read_bytes().splitlines())
+        except OSError as error:
+            fail(context, f"cannot read {path}: {error}")
+            return
+    if fragment.startswith("L") and fragment[1:2].isdigit():
+        match = re.fullmatch(r"L(\d+)(?:-L?(\d+))?", fragment)
+        if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= blobs[target]:
+            fail(context, f"invalid line range {fragment} in {path}")
 
 
 def check_guide(url, context, guides, workflows):
@@ -89,7 +86,7 @@ def check_frame(frame, context, fields, fixtures):
             fail(context, f"flow note references unknown tile {name}")
 
 
-def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, contracts, config):
+def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, contracts, app):
     context = "_data/system_atlas.yml"
     valid_roles = {"input", "gate", "processor", "store", "output", "muted"}
     valid_edge_styles = {"solid", "branch", "trace"}
@@ -119,7 +116,7 @@ def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, cont
         if not separator or not line.isdigit():
             fail(context, f"invalid sourceRef {ref}")
         else:
-            check_blob(config["source_revision"], ref_path, "L" + line, context)
+            check_blob(app, ref_path, "L" + line, context)
     zones = atlas.get("zones", [])
     if not zones:
         fail(context, "missing zones")
@@ -235,13 +232,13 @@ def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, cont
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("application", type=Path, help="Application checkout from main")
+    app = parser.parse_args().application.resolve()
     config = load(ROOT / "_config.yml")
-    expected = {"title", "source_repository", "source_revision", "lesson_source_revision", "contract_version"}
+    expected = {"title", "source_repository", "contract_version"}
     if set(config) != expected:
         fail("_config.yml", f"expected metadata keys {sorted(expected)}")
-    for key in ("source_revision", "lesson_source_revision"):
-        if not SHA.fullmatch(str(config.get(key, ""))):
-            fail("_config.yml", f"invalid {key}")
     for path in (ROOT / "_data").rglob("*"):
         if path.is_file() and path.suffix in (".json", ".yml", ".yaml"):
             load(path)
@@ -307,10 +304,9 @@ def main():
             else:
                 original = next(item for item in frames if item.get("id") == name)
                 check_frame({**original, **frame}, path, fields, fixtures)
-        revision = data.get("source_revision", config["lesson_source_revision"])
         for source in data.get("sources", []):
             target = urlsplit(source[1])
-            check_blob(revision, target.path, target.fragment, path)
+            check_blob(app, target.path, target.fragment, path)
 
     workflow_anchors = {}
     for name, workflow in workflows.items():
@@ -348,7 +344,7 @@ def main():
                 if not separator or not line.isdigit():
                     fail(path, f"invalid source reference {ref}")
                 else:
-                    check_blob(data.get("source_revision", config["source_revision"]), ref_path, "L" + line, path)
+                    check_blob(app, ref_path, "L" + line, path)
         workflow_anchors[name] = anchors
 
     for slug, lesson in lessons.items():
@@ -367,7 +363,7 @@ def main():
             check_guide(link["url"], "_data/navigation.json", guides, workflows)
     contracts = load(ROOT / "_data/contracts.json")
     check_system_atlas(
-        load(ROOT / "_data/system_atlas.yml"), workflows, area_ids, flow_slugs, guide_slugs, contracts, config
+        load(ROOT / "_data/system_atlas.yml"), workflows, area_ids, flow_slugs, guide_slugs, contracts, app
     )
     coverage = {item for lesson in lessons.values() for item in lesson.get("covers", [])}
     required = set(contracts["tools"]) | set("""
@@ -389,9 +385,11 @@ def main():
         fail("_lessons", f"missing coverage for {item}")
     texts.extend((path, path.read_text()) for path in (ROOT / "_data").rglob("*") if path.is_file())
     for path, body in texts:
-        for match in re.finditer(r"https://github\.com/markhuangai/dense-mem/blob/([0-9a-f]{40})/([^\s)\]\"'<>]+)", body):
+        for match in re.finditer(r"https://github\.com/markhuangai/dense-mem/blob/([^/]+)/([^\s)\]\"'<>]+)", body):
             target = urlsplit(match.group(2))
-            check_blob(match.group(1), unquote(target.path), target.fragment, path)
+            if match.group(1) != "main":
+                fail(path, "application source links must use main")
+            check_blob(app, unquote(target.path), target.fragment, path)
         for image in re.findall(r"(?:/|\b)assets/images/([a-zA-Z0-9._/-]+)", body):
             if ".." in Path(image).parts or not (ROOT / "assets/images" / image).is_file():
                 fail(path, f"missing image {image}")
@@ -409,7 +407,7 @@ def main():
         print("\n".join(errors), file=sys.stderr)
         raise SystemExit(1)
     print(f"Verified {len(lessons)} lessons, {len(guides)} guides, {len(workflows)} workflows, "
-          f"{sum(1 for _ in (ROOT / '_steps').glob('*/*.md'))} steps and {len(blobs)} pinned sources")
+          f"{sum(1 for _ in (ROOT / '_steps').glob('*/*.md'))} steps and {len(blobs)} main source files")
 
 
 if __name__ == "__main__":

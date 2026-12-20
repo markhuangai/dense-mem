@@ -55,5 +55,5 @@ frames:
       - ["source", "Source approval", "Pause and transfer", ""]
       - ["team", "Verified handoff", "Activate the destination", "result"]
     fields: ["control-team", "credential"]
-sources: [["Control Portal workspaces", "web/src/App.tsx#L296"], ["Control credential routes", "internal/http/control_portal.go#L183"], ["Transfer selection and confirmation", "web/src/control/TeamTransferPanel.tsx#L36"], ["Control transfer approvals", "internal/http/control_team_transfer.go#L415"]]
+sources: [["Control Portal workspaces", "web/src/App.tsx#L300"], ["Control credential routes", "internal/http/control_portal.go#L183"], ["Transfer selection and confirmation", "web/src/control/TeamTransferPanel.tsx#L36"], ["Control transfer approvals", "internal/http/control_team_transfer.go#L580"]]
 ---

@@ -11,8 +11,7 @@ fallback: "The first text and vector hit earns two reciprocal-rank contributions
 caption: "Switch search modes to recalculate the example. These scores describe order within the shared space."
 question: "What changes if the vector is unavailable?"
 details: ["Choose Words only in the diagram. With the same eligible corpus, E1 still has a lexical match. E3 and E2 have no matching text hit and leave this candidate list. A failed query embedding produces an explicit optional degradation.","With optional Decision reranking enabled, a limit of ten keeps the same 60-per-channel fetch bound. Up to 50 eligible groups per authorized space can be rescored before trimming. A complete response can promote a group; ties retain their previous order. On exhausted optional failure, keep the whole original authorized order and report the degradation. Multiple allowed spaces still use their ordinary rank merge."]
-source_revision: "1e4dab8828bca2daf59b25a173074c8fe9c23c9a"
-refs: ["internal/recall/retrieval.go:69","internal/recall/retrieval.go:261","internal/recall/retrieval.go:336","internal/recall/decisions.go:132","internal/recall/recall_spaces.go:163","internal/recall/hop_state.go:187"]
+refs: ["internal/recall/retrieval.go:42","internal/recall/retrieval.go:237","internal/recall/retrieval.go:290","internal/recall/decisions.go:107","internal/recall/recall_spaces.go:155","internal/recall/hop_state.go:187"]
 guide: "/Recall-Ranking/"
 ---
 

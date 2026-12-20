@@ -22,7 +22,7 @@ frames:
   - id: score
     title: "Compare results to the sources"
     behavior: "The report shows how often search surfaced a useful source."
-    mechanics: "Choose a preview, prerelease or stable tag on either workflow source. Most runs share the first Recall. Your PR branch with its current preview runs two independent jobs. Single-call uses Decision-assessed hopping and ordinary multi-turn has server hopping off. Both rerank eligible groups. Compare the order of the same groups on the first lookup, final returned Evidence, and answers separately. Paired answer outcomes require matching complete first inputs of the same policy-neutral version; later tool use can still differ."
+    mechanics: "Choose a preview, prerelease or stable tag. Both answer modes share the first Recall. Multi-turn can request more evidence."
     story:
       - ["question", "Example question", "$question", ""]
       - ["room", "Expected source", "$room", ""]
@@ -32,5 +32,5 @@ frames:
       - ["room", "Expected source mapping", "Score retrieved support", "gate"]
       - ["result", "Dataset report", "Record score and completion", "result"]
     fields: ["eval-result", "recall-id"]
-sources: [["Manual evaluation selection", ".github/scripts/evaluation-policy.mjs#L22-L40"], ["Public evaluation workflow", ".github/workflows/evaluation.yml#L321-L338"], ["Same-shortlist and final source scoring", "cmd/eval-runner/rerank_replay.go"], ["Evaluation guide", "tests/eval/README.md"]]
+sources: [["Manual evaluation selection", ".github/workflows/run-evaluation.yml"], ["Public evaluation workflow", ".github/workflows/evaluation.yml"], ["Shared initial Recall", "internal/evalharness/runner.go"], ["Evaluation guide", "tests/eval/README.md"]]
 ---

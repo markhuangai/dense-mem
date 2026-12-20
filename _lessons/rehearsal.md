@@ -1,5 +1,4 @@
 ---
-source_revision: c577321d0b134f9d0916c3dfbf34108232a45b4e
 slug: "rehearsal"
 area: "assistants"
 order: 1
@@ -75,7 +74,7 @@ frames:
       - ["room", "Returned passage", "$room", ""]
       - ["note", "Original message · source span", "$note", "highlight"]
     fields: ["trace-id", "source-item", "end-offset"]
-sources: [["Current Evidence browsing", "internal/recall/README.md#L9"], ["Exact split and offsets", "internal/knowledge/contract/partition.go#L45"], ["Tool input schemas", "internal/tools/registry/contract_schemas.go#L18"]]
+sources: [["Current Evidence browsing", "internal/recall/README.md#mcp-inventory-contract"], ["Exact split and offsets", "internal/knowledge/contract/partition.go#L39"], ["Tool input schemas", "internal/tools/registry/contract_schemas.go#L21"]]
 tools: ["remember", "recall_memory", "list_evidence", "trace_memory"]
 variant:
   id: private

@@ -1,10 +1,9 @@
-"""Export or check the MCP field reference against the pinned Go registry."""
+"""Export or check the MCP field reference against the current main Go registry."""
 import argparse
 import difflib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -105,14 +104,10 @@ def check_source_contracts(snapshot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("application", type=Path, help="Checkout at the pinned lesson source revision")
+    parser.add_argument("application", type=Path, help="Application checkout from main")
     parser.add_argument("--write", action="store_true", help="Update the checked-in field reference")
     args = parser.parse_args()
-    revision = re.search(r"^lesson_source_revision: ([0-9a-f]{40})$", (SITE / "_config.yml").read_text(), re.M)[1]
     app = args.application.resolve()
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=app, text=True).strip()
-    if head != revision:
-        parser.error(f"expected application revision {revision}, found {head}")
     export = SITE / "_data/contracts.json"
     with TemporaryDirectory(prefix="dense-mem-contracts-") as tmp:
         tmp = Path(tmp)
@@ -134,7 +129,6 @@ def main():
                        cwd=app, env=env, check=True)
         api = json.loads((tmp / "schemas.json").read_text())
     snapshot = {
-        "revision": revision,
         "tools": {name: {"request": list(fields(tool["input"])), "result": list(fields(tool["output"]["oneOf"][0]))}
                   for name, tool in api["tools"].items()},
         "error": list(fields(api["error"])),
@@ -146,7 +140,7 @@ def main():
     elif export.read_text() != generated:
         print("".join(difflib.unified_diff(export.read_text().splitlines(keepends=True), generated.splitlines(keepends=True),
                                          str(export), "registry export")), end="")
-        raise SystemExit("The checked-in MCP field reference differs from the pinned registry")
+        raise SystemExit("The checked-in MCP field reference differs from the main registry")
 
 
 if __name__ == "__main__":

@@ -40,6 +40,6 @@ frames:
       - ["search", "Search projections", "Compare with active source and model contract", ""]
       - ["logs", "Control status", "Show readiness and last outcome", "result"]
     fields: ["convergence"]
-sources: [["Control diagnostics navigation", "web/src/App.tsx#L292"], ["Search convergence route", "internal/http/control_portal.go#L154"]]
+sources: [["Control diagnostics navigation", "web/src/App.tsx#L289"], ["Search convergence route", "internal/http/control_portal.go#L156"]]
 related_lesson: {"label": "See how search repairs outdated records", "url": "/learn/repair-search/"}
 ---

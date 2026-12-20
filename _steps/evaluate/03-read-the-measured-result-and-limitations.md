@@ -8,7 +8,7 @@ figure: "Run a public QA evaluation"
 caption: "The aggregate includes every selected dataset and the scores it produced."
 guide: "/Evaluation/#change-gate-and-artifacts"
 question: "Inspect this step"
-details: ["Verify 1,000 locked answers per reader and dataset plus restore, capture, cleanup and transfer. An independent trial requires all ten distinct jobs and their cleanup, not just a matching total."]
+details: ["Verify the answer counts, shared initial inputs, capture, cleanup and transfer for each dataset."]
 ---
 
-Read each job artifact and the aggregate. For the reranking route, compare the first lookup’s two orders of the same authorized shortlist, then examine the final returned ten and the actual reader answers separately. A gain on the first ten does not prove a better answer. Distinguish a source outside the candidate pool from one that was retrieved but ranked lower. Report unavailable comparisons and missing cells against the full denominator; publish numeric evidence only. Older split and generation-hop results are separate policies. Only a newer verified shared-search result with `full_public_campaign=true` can replace the overall baseline.
+Read each dataset report and the aggregate. The two hop rows measure extra lookups inside the shared first Recall. Check how many attempts yielded measurements. Keep missing results visible and compare saved reports in a separate analysis session.

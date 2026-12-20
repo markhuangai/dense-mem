@@ -37,11 +37,11 @@ A question embedding is reused across authorized branches. With `recall.disable_
 
 ## What Optional Reranking Changes
 
-On the [#1081 source profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}), turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/1e4dab8828bca2daf59b25a173074c8fe9c23c9a/internal/recall/retrieval.go#L67-L97) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/1e4dab8828bca2daf59b25a173074c8fe9c23c9a/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
+Turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/retrieval.go#L42-L98) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
 
 After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection. That selection can produce one feedback snapshot, but only if Recall feedback is enabled. A comparison of the two orders does not write another feedback event.
 
-For example, with a limit of ten, a source at position 14 in the shortlist can move into the result; one absent from the shortlist cannot. The [evaluation guide]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }}) explains why the first-lookup comparison and the final answer are separate.
+For example, with a limit of ten, a source at position 14 in the shortlist can move into the result; one absent from the shortlist cannot.
 
 **中文：** 开启重排不会多取候选。请求 10 条时，每个已授权空间的词法、向量通道各最多取 60 条，随后最多对 50 组符合条件的结果打分。并列保留原顺序；可选评分失败时保留完整的原授权顺序并报告降级。已失效的权限不能靠回退绕过。只有启用召回反馈时，才会根据实际返回的结果生成反馈快照；比较前后排序不会新增反馈事件。
 
@@ -103,20 +103,15 @@ stored as memory or feedback.
 
 Use the protected operator DEBUG console to distinguish `recall_hop_assessment`
 from `recall_hop_search` and to compare initial, intermediate and final ranks.
-Opt-in multi-hop Recall and measured Recall in both authenticated #1081
-evaluation arms retain up to 512 stage intervals and 4,096 SQL timing
-intervals per call. This includes measured ordinary multi-turn Recall without
-server-side multi-hop. Ordinary production Recall and Trace retain up to
-64 stage and 256 SQL timing intervals per call.
+The opt-in policy retains up to 512 stage intervals and 4,096 SQL timing
+intervals per Recall. Ordinary Recall retains up to 64 and 256, respectively.
 Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
 
-An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/1e4dab8828bca2daf59b25a173074c8fe9c23c9a/internal/recall/recall.go#L118-L127), after authentication and
+An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L118-L127), after authentication and
 request validation. If the setting cannot be read or is invalid, ordinary
 Recall skips multi-hop, reports degradation and keeps its normal authorized
-retrieval path. Neither a query nor a client option can turn it on. The owned
-[evaluation profile]({{ '/Evaluation/#decision-reranking-on-the-same-shortlist' | relative_url }})
-separately rejects settings drift.
+retrieval path. Neither a query nor a client option can turn it on.
 
 **中文说明：** 多跳召回使用管理员在私有控制门户保存的设置，而不是请求参数。
 未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，
