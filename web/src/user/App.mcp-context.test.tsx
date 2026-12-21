@@ -187,8 +187,7 @@ describe("UserPortalApp MCP context", () => {
     }
   });
 
-  it("copies only the signed-in session URL on a failed read and obeys fresh withholding after retry", async () => {
-    const configured = "https://memory.example.test:443";
+  it.each(["https://memory.example.test:443", "https://Memory.Example.test:443/proxy/lab"])("copies only the session URL %s on failure and obeys fresh withholding", async (configured) => {
     const freshAccess = { private: { read: true, write: false }, team_shared: { read: true, write: false } };
     let finishRetry: (response: Response) => void = () => {};
     const onboarding = vi.fn()

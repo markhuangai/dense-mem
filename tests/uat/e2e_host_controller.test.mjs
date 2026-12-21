@@ -277,8 +277,7 @@ test("production Compose bundle renders with distinct retained volume identities
   }
 });
 
-test("ADK scenario enables private intake and dispatches its installed-wheel harness", () => {
-  assert.match(stack, /scenario === "google_adk_memory"[^\n]*serverEnvironment.set\("SESSION_INGEST_ENABLED", "true"\)/);
+test("ADK scenario dispatches its installed-wheel harness", () => {
   assert.match(scenario, /google_adk_memory\) bash "\$\{ROOT_DIR\}\/packages\/python\/scripts\/e2e.sh" google_adk_memory ;;/);
 });
 

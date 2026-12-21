@@ -119,7 +119,9 @@ describe("user onboarding connection",()=>{
     expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
   });
 
-  it.each(["", "http://memory.example.test", "https://memory.example.test/other"])(
+  it.each([
+    "", "http://memory.example.test", "https://memory.example.test/other/../lab", "https://memory.example.test/lab?query",
+  ])(
     "does not invent a browser URL when setup fails and the authenticated session base is %j",
     async (ordinaryBase) => {
       const api = { onboarding: vi.fn().mockRejectedValue(new Error("status unavailable")) } as unknown as UserApi;

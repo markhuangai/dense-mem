@@ -22,7 +22,9 @@ export function OnboardingConnection({ api, ordinaryBase, canShowCredential, onC
   const resources = value && checkedResources(value.connection, mount, origin, configuredPrefixCopy);
   // Only an authenticated session's configured base can supply a URL after
   // a failed read. A successful response, even a withholding one, takes priority.
-  const preview = !value && ordinaryBase ? safeMCPResource(ordinaryBase + "/mcp", mount, "configured-copy") : undefined;
+  const sessionURL = !value && ordinaryBase ? ordinaryBase + "/mcp" : undefined;
+  const preview = sessionURL && (safeMCPResource(sessionURL, mount, "configured-copy")
+    ?? (failed ? safeMCPResource(sessionURL, mount, "configured-prefix-copy") : undefined));
   const visibleURL = resources?.copyURL ?? preview;
   const copyURL = resources?.copyURL ?? (failed ? preview : undefined);
   const browserKeyURL = resources?.copyURL && value?.connection.allow_browser_key_fallback && value.connection.resource === undefined;
