@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"slices"
 	"sort"
 	"strings"
@@ -13,46 +12,38 @@ import (
 )
 
 type CaseScore struct {
-	Hop                 *HopMeasurement   `json:"hop,omitempty"`
-	TrialOutcome        *TrialOutcome     `json:"trial_outcome,omitempty"`
-	WeightReplay        *WeightReplay     `json:"weight_replay,omitempty"`
-	FirstReaderVersion  string            `json:"first_reader_version,omitempty"`
-	FirstReaderDigest   string            `json:"first_reader_sha256,omitempty"`
-	Membership          *SourceMembership `json:"membership,omitempty"`
-	Timing              *TrialTiming      `json:"timing,omitempty"`
-	TrialObservation    *Observation      `json:"-"`
-	ReaderVersion       string            `json:"reader_input_version,omitempty"`
-	ReaderDigest        string            `json:"reader_input_sha256,omitempty"`
-	InitialMS           float64           `json:"initial_ms"`
-	InitialDigest       string            `json:"initial_sha256"`
-	AnswerWords         int               `json:"answer_words"`
-	FullMS              float64           `json:"full_ms"`
-	InitialEmpty        bool              `json:"initial_empty"`
-	AllSupport5         bool              `json:"all_support_at_5"`
-	Degraded            bool              `json:"degraded"`
-	QuestionID          string            `json:"question_id"`
-	Condition           string            `json:"condition"`
-	Policy              string            `json:"policy"`
-	Completed           bool              `json:"completed"`
-	Recall1             float64           `json:"recall_at_1"`
-	Recall5             float64           `json:"recall_at_5"`
-	Recall10            float64           `json:"recall_at_10"`
-	AllSupport          bool              `json:"all_support_retrieved"`
-	InitialTextCoverage float64           `json:"initial_supporting_text_coverage"`
-	FinalTextCoverage   float64           `json:"final_supporting_text_coverage"`
-	EM                  float64           `json:"exact_match"`
-	F1                  float64           `json:"f1"`
-	Citations           int               `json:"citations"`
-	ValidCitations      int               `json:"valid_citations"`
-	CitedGoldCoverage   float64           `json:"cited_gold_source_coverage"`
-	MemoryCalls         int               `json:"memory_calls"`
-	ProviderCalls       int               `json:"provider_calls"`
-	UsageUnavailable    int               `json:"usage_unavailable"`
-	UsageUnreconciled   int               `json:"usage_unreconciled"`
-	InputTokens         int               `json:"reported_input_tokens"`
-	OutputTokens        int               `json:"reported_output_tokens"`
-	TotalTokens         int               `json:"reported_total_tokens"`
-	ElapsedMS           float64           `json:"elapsed_ms"`
+	ReaderVersion       string  `json:"reader_input_version,omitempty"`
+	ReaderDigest        string  `json:"reader_input_sha256,omitempty"`
+	InitialMS           float64 `json:"initial_ms"`
+	InitialDigest       string  `json:"initial_sha256"`
+	AnswerWords         int     `json:"answer_words"`
+	FullMS              float64 `json:"full_ms"`
+	InitialEmpty        bool    `json:"initial_empty"`
+	AllSupport5         bool    `json:"all_support_at_5"`
+	Degraded            bool    `json:"degraded"`
+	QuestionID          string  `json:"question_id"`
+	Condition           string  `json:"condition"`
+	Policy              string  `json:"policy"`
+	Completed           bool    `json:"completed"`
+	Recall1             float64 `json:"recall_at_1"`
+	Recall5             float64 `json:"recall_at_5"`
+	Recall10            float64 `json:"recall_at_10"`
+	AllSupport          bool    `json:"all_support_retrieved"`
+	InitialTextCoverage float64 `json:"initial_supporting_text_coverage"`
+	FinalTextCoverage   float64 `json:"final_supporting_text_coverage"`
+	EM                  float64 `json:"exact_match"`
+	F1                  float64 `json:"f1"`
+	Citations           int     `json:"citations"`
+	ValidCitations      int     `json:"valid_citations"`
+	CitedGoldCoverage   float64 `json:"cited_gold_source_coverage"`
+	MemoryCalls         int     `json:"memory_calls"`
+	ProviderCalls       int     `json:"provider_calls"`
+	UsageUnavailable    int     `json:"usage_unavailable"`
+	UsageUnreconciled   int     `json:"usage_unreconciled"`
+	InputTokens         int     `json:"reported_input_tokens"`
+	OutputTokens        int     `json:"reported_output_tokens"`
+	TotalTokens         int     `json:"reported_total_tokens"`
+	ElapsedMS           float64 `json:"elapsed_ms"`
 }
 
 type AxisSummary struct {
@@ -82,11 +73,8 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
-	MultiHop   *bool  `json:"multi_hop,omitempty"`
-	ReaderMode string `json:"reader_mode,omitempty"`
-	TrialIdentity
-	Strategy               string `json:"retrieval_strategy,omitempty"`
-	MappingHash            string `json:"mapping_sha256,omitempty"`
+	MultiHop               *bool  `json:"multi_hop,omitempty"`
+	ReaderMode             string `json:"reader_mode,omitempty"`
 	HistoryPolicy          string `json:"history_policy,omitempty"`
 	TextFollowupPolicy     string `json:"text_followup_policy,omitempty"`
 	Phase                  string `json:"evaluation_phase"`
@@ -116,7 +104,6 @@ type Reproducibility struct {
 type Report struct {
 	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
 	InitialHops        []InitialHops          `json:"initial_hops,omitempty"`
-	SuccessfulTimings  *SuccessfulTimings     `json:"successful_timings,omitempty"`
 	RetrievalCounters  map[string]int64       `json:"retrieval_counters,omitempty"`
 	ExpectedSearches   int                    `json:"expected_searches,omitempty"`
 	Searches           []SearchObservation    `json:"searches,omitempty"`
@@ -369,9 +356,6 @@ func newAnswerScorer(question Question, observation Observation, corpus map[stri
 			return CaseScore{}, nil, errors.New("host initial Recall packet changed")
 		}
 		score := first
-		if host.FirstReaderDigest != "" {
-			score.FirstReaderVersion, score.FirstReaderDigest = firstReaderVersion, host.FirstReaderDigest
-		}
 		score.ReaderVersion, score.ReaderDigest = host.ReaderVersion, host.ReaderDigest
 		score.Policy, score.Completed = host.Policy, host.Error == ""
 		score.FinalTextCoverage = coverage(host.Calls)
@@ -435,15 +419,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		phase = "answers"
 	}
 	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
-	if manifest.RecallTrial != "" {
-		report.Identity.Version = 2
-		if manifest.RecallTrial == "hop" {
-			report.Identity.Version = 3
-		}
-		report.Identity.Strategy, _ = recallcontract.TrialStrategy(manifest.RecallTrial, manifest.ReaderPolicy)
-		report.Identity.TrialIdentity = manifest.TrialIdentity
-		report.ExpectedAnswers = questionCount
-	} else if phase == "answers" {
+	if phase == "answers" {
 		report.Identity.ReaderMode = manifest.readerMode()
 		report.Identity.MultiHop = new(manifest.Mode == "live" && manifest.MultiHopEnabled())
 	}
@@ -452,7 +428,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		report.ExpectedSearches, report.ExpectedAnswers = questionCount, 0
 	} else {
 		report.Identity.HistoryPolicy, report.Identity.TextFollowupPolicy = historyPolicy, followupPolicy
-		report.Identity.PromptHash = bytesHash([]byte(answerInstruction(manifest)))
+		report.Identity.PromptHash = bytesHash([]byte(answerInstruction()))
 	}
 	return report
 }
@@ -463,18 +439,6 @@ func FinalizeReport(report *Report) error {
 		return finalizeSearches(report)
 	}
 	policies := readerPolicies(report.Identity.ReaderMode)
-	split := report.Identity.RecallTrial != ""
-	if split {
-		identity := report.Identity
-		strategy, valid := recallcontract.TrialStrategy(identity.RecallTrial, identity.ReaderPolicy)
-		if !valid || identity.RecallTrial == "split" && identity.Version != 2 || identity.RecallTrial == "hop" && identity.Version != 3 || identity.Strategy != strategy || identity.Phase != "answers" || identity.Pass != "" || identity.ReaderPolicy != "single" && identity.ReaderPolicy != "multi_turn" {
-			return errors.New("invalid split score identity")
-		}
-		policies = []string{identity.ReaderPolicy}
-		report.SuccessfulTimings = nil
-	} else if report.Identity.TrialIdentity != (TrialIdentity{}) || report.Identity.MappingHash != "" || report.Identity.Strategy != "" || report.SuccessfulTimings != nil {
-		return errors.New("trial fields in shared score report")
-	}
 	if len(policies) == 0 {
 		return errors.New("invalid reader_mode")
 	}
@@ -488,26 +452,7 @@ func FinalizeReport(report *Report) error {
 	report.Matrix = nil
 	report.CompletedAnswers = 0
 	seen := map[string]bool{}
-	measured := true
 	for _, score := range report.Scores {
-		if split {
-			if score.Policy != report.Identity.ReaderPolicy || score.QuestionID == "" {
-				return errors.New("split score belongs to a different cell")
-			}
-			if err := validateTrialScore(score, nil); err != nil {
-				return err
-			}
-			if report.Identity.RecallTrial == "hop" {
-				if err := validateHopScore(score, report.Identity.Strategy); err != nil {
-					return err
-				}
-			} else if score.Hop != nil || score.TrialOutcome != nil {
-				return errors.New("hop measurements in split report")
-			}
-			measured = measured && score.Membership != nil && score.Timing != nil
-		} else if score.Hop != nil || score.TrialOutcome != nil || score.WeightReplay != nil || score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
-			return errors.New("trial measurement in shared score")
-		}
 		if score.Condition != scoringCondition || !slices.Contains(policies, score.Policy) || score.QuestionID == "" {
 			return errors.New("invalid scored condition or policy")
 		}
@@ -593,28 +538,9 @@ func FinalizeReport(report *Report) error {
 	}
 	report.Complete = report.Failure == "" && report.CaptureComplete && report.ModelVerified &&
 		report.CompletedAnswers == report.ExpectedAnswers && report.ImportedRows == report.CorpusRows
-	if split {
-		if !measured || !digestPattern.MatchString(report.Identity.MappingHash) || !digestPattern.MatchString(report.Identity.CanonicalHash) {
-			report.Complete = false
-		} else if len(report.Scores) > 0 {
-			report.SuccessfulTimings = successfulTimings(report.Scores)
-		}
-		if report.Identity.RecallTrial == "hop" && report.SuccessfulTimings == nil {
-			for _, s := range report.Scores {
-				if s.Timing != nil {
-					report.SuccessfulTimings = successfulTimings(report.Scores)
-					break
-				}
-			}
-		}
-	}
-	if report.Identity.RecallTrial == "hop" && report.CaptureFailure != nil {
-		report.Complete = false
-	}
-	if report.Identity.PR != "" || report.Identity.RecallTrial == "hop" {
+	if report.Identity.PR != "" {
 		for _, score := range report.Scores {
-			if score.hasDegradedInitialHopSearch() ||
-				score.Degraded && (report.Identity.Strategy != "generation_hop" || !score.hasAttestedOptionalHopDegradation()) {
+			if score.Degraded {
 				report.Complete = false
 				break
 			}
@@ -643,7 +569,7 @@ func CompareReaderInputs(questions []Question, left, right Report, promptControl
 	if left.Identity.Dataset == "" || left.Identity.Dataset != right.Identity.Dataset {
 		issues = append(issues, "dataset mismatch")
 	}
-	prompt := bytesHash([]byte(answerInstruction(Manifest{})))
+	prompt := bytesHash([]byte(answerInstruction()))
 	previous := bytesHash([]byte(hostInstruction))
 	a, b := left.Identity.PromptHash, right.Identity.PromptHash
 	if promptControl {

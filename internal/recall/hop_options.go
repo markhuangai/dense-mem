@@ -154,22 +154,6 @@ func newHopPacket(round int, question string, hits []RecallResultItem, spaces ma
 	return p, stop
 }
 
-// ReplayHopPolicy reproduces the exact serialized assessment packet or the
-// closed server-side stop. The caller must verify the ranked evidence and
-// earlier completed lookups first. This performs no retrieval or model work.
-func ReplayHopPolicy(round int, question string, hits []RecallResultItem, spaces map[string]string, usedClues []string, exclusions map[string]int) (packet []byte, stop string, err error) {
-	used := map[string]bool{}
-	for _, clue := range usedClues {
-		used[normalizedHopQuery(clue)] = true
-	}
-	p, stop := newHopPacket(round, question, hits, spaces, used, exclusions)
-	if stop != "" {
-		return nil, stop, nil
-	}
-	packet, err = json.Marshal(p)
-	return packet, "", err
-}
-
 func (p hopPacket) clue(id string) (hopOption, bool) {
 	for _, o := range p.Options {
 		if o.ID == id && o.Text != "" {

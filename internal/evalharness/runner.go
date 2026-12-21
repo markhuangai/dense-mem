@@ -32,17 +32,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if client == nil || client.Capture == nil || native == nil {
 		return report, errors.New("runner dependencies are required")
 	}
-	if manifest.RecallTrial != "" || manifest.ReaderPolicy != "" {
-		if err := manifest.validateTrial(); err != nil {
-			return report, err
-		}
-		if err := manifest.checkRoster(questions); err != nil {
-			return report, err
-		}
-		if client.Capture.Replay == nil || native.RuntimeLogs == nil || native.StopRuntime == nil {
-			return report, errors.New("independent evaluation requires protected runtime capture and shutdown")
-		}
-	}
 	if manifest.Condition != scoringCondition {
 		return report, errors.New("scoring requires topic maintenance to be disabled")
 	}
@@ -139,21 +128,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.CaptureComplete = false
 			report.Failure = "log capture incomplete"
 		}
-		if manifest.RecallTrial != "" && runErr == nil && report.CaptureComplete {
-			if err := checkpoint.saveTrial(report.Scores, questions); err != nil {
-				runErr = err
-				report.CaptureComplete = false
-				report.Failure = "independent measurement checkpoint incomplete"
-			}
-		} else if manifest.RecallTrial == "hop" && checkpoint != nil {
-			if replay, ok := client.Capture.Replay.(interface{ PreserveTimings(context.Context, Report) }); ok {
-				replay.PreserveTimings(preserve, report)
-				if err := checkpoint.savePartialTiming(report.Scores, questions); err != nil {
-					runErr = errors.Join(runErr, err)
-					report.Failure = "partial timing checkpoint incomplete"
-				}
-			}
-		}
 		report.Timings["scoring_capture_flush"] = elapsedMS(flushStarted)
 		report.Timings["capture_queue_worker_ms"] = float64(queue.waitNS.Load()) / float64(time.Millisecond)
 		report.Timings["capture_sink_ms"] = float64(queue.sinkNS.Load()) / float64(time.Millisecond)
@@ -180,7 +154,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 			fields := []slog.Attr{
 				slog.String("run_id", manifest.RunID), slog.String("dataset", manifest.Dataset),
-				slog.String("reader_policy", manifest.ReaderPolicy), slog.String("recall_trial", manifest.RecallTrial),
+				slog.String("reader_mode", report.Identity.ReaderMode),
 				slog.Bool("interrupted_before_deadline", interrupted), slog.Time("model_deadline", manifest.ModelDeadline),
 				slog.Int("completed_answers", report.CompletedAnswers), slog.Int("expected_answers", report.ExpectedAnswers),
 				slog.Bool("model_verified_before_cutoff", report.ModelVerified), slog.Bool("capture_complete", report.CaptureComplete),
@@ -195,11 +169,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 					"check", failure.Check, "protection", failure.Protection, "source", failure.Source, "exchange_id", failure.ExchangeID))
 			}
 			logger.LogAttrs(context.WithoutCancel(ctx), level, "eval_dataset_outcome", fields...)
-			if manifest.RecallTrial != "" && !report.Complete {
-				logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "eval_cell_invalid", append(fields,
-					slog.String("expected_run_id", manifest.DatasetRunID()), slog.String("observed_run_id", report.Identity.RunID),
-					slog.String("action", "inspect protected initial, timing and capture receipts; do not compare an incomplete cell"))...)
-			}
 		}
 	}()
 	if err := client.Capture.emit(work, stage, "started", manifest); err != nil {
@@ -217,16 +186,10 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		return report, err
 	}
 	report.Identity.CanonicalHash = initial.CanonicalHash
-	if manifest.RecallTrial != "" {
-		report.Identity.MappingHash = seed.MappingHash
-		if !manifest.matchesTrialSeed(report.Identity) {
-			return report, errors.New("split evaluation seed differs from pinned image or mappings")
-		}
-	}
 	initial.ProviderAttempts = nil
 	report.NativeMeasurements = append(report.NativeMeasurements, initial)
 	pausedAndDrained = true
-	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+	if manifest.Phase == "answers" {
 		report.ServerSettings = native.serverSettings(work)
 		if manifest.Mode == "live" {
 			if err := client.Capture.EmitContext(work, "server_settings", report.ServerSettings); err != nil {
@@ -247,7 +210,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	client.Capture.saveCheckpointFailure(client.Capture.FirstFailure())
 	advance("ontology off", "ontology_off_scoring")
 	scoringStarted = phaseStarted
-	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+	if manifest.Phase == "answers" {
 		client.Capture.InitialRecalls = make(map[string]*InitialHops)
 		client.Capture.HopEvidence = canonical
 	}
@@ -285,12 +248,6 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 		return nil, err
 	}
 	policies := readerPolicies(manifest.readerMode())
-	if manifest.RecallTrial != "" || manifest.ReaderPolicy != "" {
-		if err := manifest.validateTrial(); err != nil {
-			return nil, err
-		}
-		policies = []string{manifest.ReaderPolicy}
-	}
 	if len(policies) == 0 {
 		return nil, errors.New("invalid reader_mode")
 	}
@@ -374,12 +331,6 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
 					observation.Hosts = append(observation.Hosts, host)
 					score, edge, err = scorer(host)
-					if err == nil && manifest.RecallTrial != "" {
-						score.TrialObservation = timingObservation(question.ID, host)
-						if manifest.RecallTrial == "hop" {
-							score.TrialOutcome = makeTrialOutcome(score, initial, host)
-						}
-					}
 				}
 				if err != nil {
 					fail(err)

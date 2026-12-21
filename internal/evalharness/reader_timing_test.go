@@ -110,22 +110,3 @@ func TestRecallTrialTimingInterleaved524ProtectedConsole(t *testing.T) {
 		require.Equal(t, []string{"off:single:first", "off:single:second", "off:single:first"}, order)
 	})
 }
-
-func TestRecallTrialTimingPercentilesAndRecovery(t *testing.T) {
-	var scores []CaseScore
-	for i := 1; i <= 100; i++ {
-		score := CaseScore{Completed: i != 100, InitialMS: float64(i), FullMS: float64(i * 2), ElapsedMS: float64(i), MemoryCalls: 1, ProviderCalls: 1}
-		score.Timing = &TrialTiming{Version: 1, ReaderWaitTiming: ReaderWaitTiming{Attempts: 1, HTTPUS: 500}, Calls: []CallTiming{{Tool: "recall_memory", Successful: true, ClientUS: int64(i * 1000), ServerUS: int64(i * 500), Statements: 1, SQLOnly: int64(i * 500)}}}
-		require.NoError(t, score.Timing.Validate(score))
-		scores = append(scores, score)
-	}
-	summary := successfulTimings(scores)
-	require.Equal(t, 47.5, summary.InitialSearch.P95)
-	require.Equal(t, 99.0, summary.ReturnedRecall.P99)
-	require.Equal(t, 198.0, summary.TimeToAnswer.P99)
-	require.Nil(t, successfulTimings(nil).InitialSearch)
-	scores[0].Timing.Calls[0].Residual = 1
-	require.Error(t, scores[0].Timing.Validate(scores[0]))
-	scores[0].Timing = nil
-	require.Error(t, scores[0].Timing.Validate(scores[0]))
-}

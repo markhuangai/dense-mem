@@ -1062,6 +1062,17 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
 }
 
+// Include misleading fused ranks and a long reason to exercise chunk reassembly.
+type lookupFixture struct {
+	Version int            `json:"version"`
+	Phase   string         `json:"phase"`
+	Recall  string         `json:"recall_id"`
+	Lookup  *int           `json:"lookup"`
+	Spaces  []hopRankSpace `json:"spaces"`
+	Items   []hopItem      `json:"items"`
+	Reason  string         `json:"reason"`
+}
+
 func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
 	first, second := 1, 2
 	hit := hopItem{ID: "gold", Rank: 1}
@@ -1085,7 +1096,7 @@ func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
 				HopEvidence:    map[string]evalharness.CanonicalEvidence{"gold": {SourceID: "a"}, "other": {SourceID: "b"}},
 			}
 			c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"a"}})
-			body, err := json.Marshal(hopRank{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
+			body, err := json.Marshal(lookupFixture{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
 				Spaces: []hopRankSpace{{Lookups: tc.lookups}}, Items: []hopItem{hit}})
 			require.NoError(t, err)
 			measureInitialLookup(c, body)
@@ -1112,7 +1123,7 @@ func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
 			if id == "follow-up" {
 				hits = nil
 			}
-			body("recall_hop_ranking", hopRank{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
+			body("recall_hop_ranking", lookupFixture{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
 				Spaces: []hopRankSpace{{Lookups: []hopRankLookup{{Lookup: &i, Eligible: hits}}}},
 				Items:  []hopItem{{ID: "b", Rank: 1}, {ID: "a", Rank: 2}}, Reason: strings.Repeat("x", 3000)})
 		}
@@ -1126,4 +1137,15 @@ func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
 	require.Equal(t, &[3]float64{0, .5, 1}, h.Recall[1])
 	require.NotNil(t, c.ExpansionEnabled)
 	require.False(t, *c.ExpansionEnabled)
+}
+
+func TestRuntimeLogCollectorPrivateConsoleBound(t *testing.T) {
+	var out bytes.Buffer
+	bounded := &boundedRuntimeLog{writer: &out, left: 2}
+	_, err := bounded.Write([]byte("OK"))
+	require.NoError(t, err)
+	_, err = bounded.Write([]byte("private"))
+	require.Error(t, err)
+	require.True(t, bounded.exceeded)
+	require.Equal(t, "OK", out.String())
 }

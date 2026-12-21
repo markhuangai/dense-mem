@@ -28,16 +28,11 @@ type hopTargetFixture struct {
 	env       map[string]string
 }
 
-func hopTarget(t *testing.T, policy, origin string) *hopTargetFixture {
+func hopTarget(t *testing.T, origin string) *hopTargetFixture {
 	t.Helper()
-	var m evalharness.Manifest
 	var app runtimeContainer
-	if policy == "" {
-		m = evalharness.Manifest{Mode: "live", Phase: "answers", Dataset: "hotpotqa", RunID: "42-hotpotqa-off",
-			Image: "pinned-image", SeedImage: "pinned-seed"}
-	} else {
-		m, app, _ = syntheticHopRuntime(t, policy)
-	}
+	m := evalharness.Manifest{Mode: "live", Phase: "answers", Dataset: "hotpotqa", RunID: "42-hotpotqa-off",
+		Image: "pinned-image", SeedImage: "pinned-seed"}
 	m.Operation, m.WorkflowRunID, m.Condition = "run", "42", "off"
 	prefix := "densemem-eval-" + m.RunID
 	token := strings.Repeat("A", 43) // synthetic 32-byte base64url workflow credential
@@ -110,25 +105,18 @@ func TestHopControlRefusesBeforeAnyPortalRequestWithoutOwnedTargets(t *testing.T
 		"yaml-override": func(f *hopTargetFixture) {
 			f.app.Config.Env = append(f.app.Config.Env, "DENSE_MEM_CONFIG_FILE=/tmp/other")
 		},
-		"disposable-credential": func(f *hopTargetFixture) { f.pg.Config.Env = append(f.pg.Config.Env, "POSTGRES_PASSWORD=other") },
-		"postgres-member":       func(f *hopTargetFixture) { delete(f.net.Containers, f.pg.ID) },
-		"network-endpoint":      func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].EndpointID = "different" },
-		"network-ip":            func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].IPAddress = "172.30.0.11" },
-		"unbound-db-alias":      func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].Aliases = nil },
-		"ambiguous-db-alias":    func(f *hopTargetFixture) { f.app.NetworkSettings.Networks[f.net.Name].Aliases = []string{"postgres"} },
-		"alternate-network":     func(f *hopTargetFixture) { f.app.NetworkSettings.Networks["extra"] = &runtimeEndpoint{} },
-		"unexpected-hosts":      func(f *hopTargetFixture) { f.app.HostConfig.ExtraHosts = []string{"postgres:172.30.0.11"} },
-		"volume":                func(f *hopTargetFixture) { f.pg.Mounts[0].Name = "different" },
-		"network-owner":         func(f *hopTargetFixture) { f.net.Labels["io.dense-mem.eval.run"] = "other" },
-		"server-image":          func(f *hopTargetFixture) { f.app.Config.Image = "different" },
-		"binding-digest": func(f *hopTargetFixture) {
-			f.app.Config.Env = slices.DeleteFunc(f.app.Config.Env, func(s string) bool { return strings.HasPrefix(s, "DENSE_MEM_EVAL_BINDING_SHA256=") })
-		},
-		"binding-mount": func(f *hopTargetFixture) { f.app.Mounts[0].RW = true },
-		"budget": func(f *hopTargetFixture) {
-			f.app.Config.Env = append(f.app.Config.Env, "AI_VERIFIER_MAX_INPUT_TOKENS=1")
-		},
-
+		"disposable-credential":      func(f *hopTargetFixture) { f.pg.Config.Env = append(f.pg.Config.Env, "POSTGRES_PASSWORD=other") },
+		"postgres-member":            func(f *hopTargetFixture) { delete(f.net.Containers, f.pg.ID) },
+		"network-endpoint":           func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].EndpointID = "different" },
+		"network-ip":                 func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].IPAddress = "172.30.0.11" },
+		"unbound-db-alias":           func(f *hopTargetFixture) { f.pg.NetworkSettings.Networks[f.net.Name].Aliases = nil },
+		"ambiguous-db-alias":         func(f *hopTargetFixture) { f.app.NetworkSettings.Networks[f.net.Name].Aliases = []string{"postgres"} },
+		"alternate-network":          func(f *hopTargetFixture) { f.app.NetworkSettings.Networks["extra"] = &runtimeEndpoint{} },
+		"unexpected-hosts":           func(f *hopTargetFixture) { f.app.HostConfig.ExtraHosts = []string{"postgres:172.30.0.11"} },
+		"volume":                     func(f *hopTargetFixture) { f.pg.Mounts[0].Name = "different" },
+		"network-owner":              func(f *hopTargetFixture) { f.net.Labels["io.dense-mem.eval.run"] = "other" },
+		"server-image":               func(f *hopTargetFixture) { f.app.Config.Image = "different" },
+		"postgres-image":             func(f *hopTargetFixture) { f.pg.Config.Image = "different" },
 		"volume-inspect-unavailable": func(f *hopTargetFixture) { f.volumeErr = errors.New("synthetic-do-not-publish-inspect-detail") },
 		"missing-volume-owner":       func(f *hopTargetFixture) { f.volume.Labels = nil },
 		"wrong-volume-owner":         func(f *hopTargetFixture) { f.volume.Labels["io.dense-mem.eval.run"] = "unrelated" },
@@ -151,7 +139,7 @@ func TestHopControlRefusesBeforeAnyPortalRequestWithoutOwnedTargets(t *testing.T
 		"changed-seed-launch-args":   func(f *hopTargetFixture) { f.pg.Args[2] = "max_connections=101" },
 	} {
 		t.Run(label, func(t *testing.T) {
-			f := hopTarget(t, "single", srv.URL)
+			f := hopTarget(t, srv.URL)
 			target, err := f.verify()
 			require.NoError(t, err)
 			require.NotNil(t, target)
@@ -168,17 +156,15 @@ func TestHopControlRefusesBeforeAnyPortalRequestWithoutOwnedTargets(t *testing.T
 func TestHopControlNotPartOfHistoricalOrNonscoringCommands(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("ordinary operation contacted new portal route") }))
 	defer srv.Close()
-	f := hopTarget(t, "single", srv.URL)
+	f := hopTarget(t, srv.URL)
 	target, err := f.verify()
 	require.NoError(t, err)
 	for _, command := range []string{"validate", "recover", "prepare", "bootstrap", "verify-seed"} {
 		require.NoError(t, prepareHopControl(t.Context(), command, f.m, target))
 	}
-	for _, trial := range []string{"", "split"} {
-		f.m.RecallTrial = trial
-		require.NoError(t, prepareHopControl(t.Context(), "run", f.m, target))
-	}
-	shared := hopTarget(t, "", srv.URL)
+	f.m.Phase = "retrieval"
+	require.NoError(t, prepareHopControl(t.Context(), "run", f.m, target))
+	shared := hopTarget(t, srv.URL)
 	for _, command := range []string{"validate", "recover", "prepare", "bootstrap", "verify-seed"} {
 		require.NoError(t, prepareHopControl(t.Context(), command, shared.m, nil))
 	}
@@ -193,7 +179,7 @@ func TestSharedHopControlRequiresOwnedDisposableServer(t *testing.T) {
 		"unbound port":     func(f *hopTargetFixture) { f.app.NetworkSettings.Ports["8090/tcp"][0].HostIP = "0.0.0.0" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := hopTarget(t, "", "http://127.0.0.1:10090")
+			f := hopTarget(t, "http://127.0.0.1:10090")
 			change(f)
 			target, err := f.verify()
 			require.Error(t, err)
@@ -204,9 +190,8 @@ func TestSharedHopControlRequiresOwnedDisposableServer(t *testing.T) {
 }
 
 func TestHopControlWritesAndIndependentlyVerifiesScoringSettings(t *testing.T) {
-	for name, policy := range map[string]string{"shared": "", "legacy single": "single", "legacy multi_turn": "multi_turn"} {
-		t.Run(name, func(t *testing.T) {
-			expected := policy != "multi_turn"
+	for _, expected := range []bool{false, true} {
+		t.Run(strconv.FormatBool(expected), func(t *testing.T) {
 			value := strconv.FormatBool(expected)
 			events := make(chan string, 3)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +208,8 @@ func TestHopControlWritesAndIndependentlyVerifiesScoringSettings(t *testing.T) {
 				_, _ = io.WriteString(w, syntheticRecallProjection(expected))
 			}))
 			defer srv.Close()
-			f := hopTarget(t, policy, srv.URL)
+			f := hopTarget(t, srv.URL)
+			f.m.MultiHop = &expected
 			target, err := f.verify()
 			require.NoError(t, err)
 			f.env["EVAL_CONTROL_URL"], f.env["EVAL_CONTROL_TOKEN"] = "http://example.invalid", "changed"
@@ -310,7 +296,8 @@ func TestHopControlRejectsUnconfirmedReadbacksWithoutRetry(t *testing.T) {
 				_, _ = io.WriteString(w, payload)
 			}))
 			defer srv.Close()
-			f := hopTarget(t, "multi_turn", srv.URL)
+			f := hopTarget(t, srv.URL)
+			f.m.MultiHop = new(false)
 			target, err := f.verify()
 			require.NoError(t, err)
 			err = prepareHopControl(t.Context(), "run", f.m, target)
@@ -345,7 +332,7 @@ func TestSharedHopControlRequiresCurrentEndpointAndCommittedOn(t *testing.T) {
 				_, _ = io.WriteString(w, syntheticRecallProjection(tc.readback))
 			}))
 			defer srv.Close()
-			f := hopTarget(t, "", srv.URL)
+			f := hopTarget(t, srv.URL)
 			target, err := f.verify()
 			require.NoError(t, err)
 			err = prepareHopControl(t.Context(), "run", f.m, target)
@@ -358,7 +345,7 @@ func TestSharedHopControlRequiresCurrentEndpointAndCommittedOn(t *testing.T) {
 func TestHopControlHonorsCallerCancellation(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("cancelled setup contacted portal") }))
 	defer srv.Close()
-	f := hopTarget(t, "single", srv.URL)
+	f := hopTarget(t, srv.URL)
 	target, err := f.verify()
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -382,7 +369,7 @@ func TestSharedHopControlSelection(t *testing.T) {
 				}
 				io.WriteString(w, syntheticRecallProjection(readback))
 			}))
-			f := hopTarget(t, "", server.URL)
+			f := hopTarget(t, server.URL)
 			f.m.MultiHop = &requested
 			target, err := f.verify()
 			require.NoError(t, err)

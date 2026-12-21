@@ -119,7 +119,7 @@ func VerifySeed(ctx context.Context, manifest Manifest, corpus []CorpusItem, cli
 	if err == nil {
 		err = verifySeedCondition(native, manifest, observation)
 	}
-	if err == nil && (manifest.Phase == "retrieval" || manifest.RecallTrial != "") && manifest.Operation == "run" {
+	if err == nil && manifest.Phase == "retrieval" && manifest.Operation == "run" {
 		err = native.bindRetrievalSeed(manifest, seed, corpus, mapping, canonical)
 	}
 	if err != nil {

@@ -56,11 +56,6 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
-	if manifest.RecallTrial == "hop" {
-		if err := checkPrivateConsole(manifest.OutputDir, os.Getenv("EVAL_PRIVATE_CONSOLE"), os.Stdout, os.Stderr); err != nil {
-			return err
-		}
-	}
 	if args[0] == "recover" {
 		root := filepath.Join(os.Getenv("RUNNER_TEMP"), "dense-mem-eval-"+manifest.RunID)
 		if manifest.Operation != "run" || !filepath.IsAbs(root) || filepath.Clean(args[1]) != filepath.Join(root, "manifest.json") ||
@@ -95,9 +90,6 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	}
 	registry, err := evalharness.ReadRegistry(registryPath)
 	if err != nil {
-		return err
-	}
-	if err := manifest.VerifyTrialMatrix(registry); err != nil {
 		return err
 	}
 	dataset, err := registry.Dataset(manifest.Dataset)
@@ -166,22 +158,19 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	native := &evalharness.Native{DB: database, Client: client, Scope: evalharness.Scope{TeamID: os.Getenv("EVAL_TEAM_ID"), CredentialID: os.Getenv("EVAL_CREDENTIAL_ID")}, ControlURL: os.Getenv("EVAL_CONTROL_URL"), ControlToken: os.Getenv("EVAL_CONTROL_TOKEN")}
 	native.ServerUsage = map[string]evalharness.UsageTotals{}
 	var replay *retrievalReplay
-	if manifest.Operation == "run" && (manifest.Phase == "retrieval" || manifest.RecallTrial != "") {
+	if manifest.Operation == "run" && manifest.Phase == "retrieval" {
 		replay = newRetrievalReplay(manifest, questions)
 		replay.facts = facts
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
-	logs := &searchLogs{pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval", split: manifest.RecallTrial != "", hop: manifest.RecallTrial == "hop", capture: capture}
-	if replay != nil && manifest.RecallTrial != "" {
-		replay.trialLogs = logs
-	}
+	logs := &searchLogs{multiHop: needsHopControl(manifest) && manifest.MultiHopEnabled(), pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval"}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
 		if manifest.Operation == "run" {
 			requireUsage = native.RequireRuntimeUsage
 		}
-		logs.scope = native.Scope
+
 		ctx = context.WithValue(ctx, searchLogKey{}, logs)
 		if err := runtimeLogs(ctx, manifest.RunID, capture, native.ServerUsage, requireUsage, manifest.Operation == "run"); err != nil {
 			return err

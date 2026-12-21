@@ -48,7 +48,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 		change        func(*Manifest)
 	}{
 		{"unknown operation", "workflow-internal operation", func(m *Manifest) { m.Operation = "retired" }},
-		{"version", "identity", func(m *Manifest) { m.Version = 2 }},
+		{"version", "manifest version", func(m *Manifest) { m.Version = 2 }},
 		{"run identity", "identity", func(m *Manifest) { m.RunID = "" }},
 		{"workflow run", "identity", func(m *Manifest) { m.WorkflowRunID = "43" }},
 		{"source revision", "identity", func(m *Manifest) { m.SourceRevision = strings.Repeat("z", 40) }},
@@ -298,57 +298,44 @@ func TestReadManifestHostedSeedRefresh(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRecallHopManifestAndRegistryBinding(t *testing.T) {
-	for _, policy := range []string{"single", "multi_turn"} {
-		m := splitFixture(t, policy)
-		m.Version = 3
-		m.RecallTrial = "hop"
-		m.Strategy = "ordinary"
-		if policy == "single" {
-			m.Strategy = "generation_hop"
-		}
-		m.Mode = "live"
-		m.Model = "dense-mem-testing"
-		m.ContextWindowTokens = 500000
-		m.Image = "ghcr.io/markhuangai/dense-mem-preview:test-" + m.PR + "@sha256:" + strings.Repeat("a", 64)
-		m.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("b", 64)
-		m.HopCanonicalHash = strings.Repeat("1", 64)
-		m.HopMappingHash = strings.Repeat("2", 64)
-		registry, err := ReadRegistry("../../tests/eval/datasets.json")
-		require.NoError(t, err)
-		var cells []string
-		pins := map[string]map[string]string{}
-		for _, d := range registry.Datasets {
-			pins[d.ID] = map[string]string{"image": m.SeedImage, "mapping_sha256": m.HopMappingHash, "canonical_sha256": m.HopCanonicalHash}
-			cells = append(cells, `{"dataset":"`+d.ID+`","strategy":"generation_hop","reader_policy":"single"}`, `{"dataset":"`+d.ID+`","strategy":"ordinary","reader_policy":"multi_turn"}`)
-		}
-		matrix := `{"version":2,"recall_trial":"hop","cells":[` + strings.Join(cells, ",") + `]}`
-		p, err := json.Marshal(pins)
-		require.NoError(t, err)
-		m.ManifestHash = bytesHash([]byte(matrix))
-		for k, v := range map[string]string{"GITHUB_SHA": m.SourceRevision, "GITHUB_WORKFLOW_SHA": m.SourceRevision, "GITHUB_REPOSITORY": m.SourceRepository,
-			"EVAL_TRIAL_MANIFEST": matrix, "EVAL_MANIFEST_SHA256": m.ManifestHash, "EVAL_PINNED_SEEDS": string(p), "EVAL_RECALL_TRIAL": "hop", "EVAL_TRIAL_STRATEGY": m.Strategy,
-			"EVAL_IMAGE": m.Image, "EVAL_SEED_IMAGE": m.SeedImage, "EVAL_MODE": "live"} {
-			t.Setenv(k, v)
-		}
-		path := filepath.Join(t.TempDir(), "manifest.json")
-		require.NoError(t, writeJSON(path, m))
-		actual, err := ReadManifest(path)
-		require.NoError(t, err)
-		require.NoError(t, actual.VerifyTrialMatrix(registry))
-		badRegistry := registry
-		badRegistry.Datasets = append([]Dataset(nil), registry.Datasets...)
-		badRegistry.Datasets[1] = badRegistry.Datasets[0]
-		require.Error(t, actual.VerifyTrialMatrix(badRegistry))
-		for _, change := range []func(*Manifest){func(v *Manifest) { v.RecallTrial = "split" }, func(v *Manifest) { v.Strategy = "swapped" }, func(v *Manifest) { v.ReaderPolicy = "other" },
-			func(v *Manifest) { v.HopCanonicalHash = v.HopMappingHash }, func(v *Manifest) { v.HopMappingHash = "" }, func(v *Manifest) { v.Image = v.SeedImage }, func(v *Manifest) { v.Mode = "fixtures" },
-			func(v *Manifest) { v.Version = 2 }, func(v *Manifest) { v.BaseRevision = strings.Repeat("e", 40) }} {
-			bad := m
-			change(&bad)
-			require.NoError(t, writeJSON(path, bad))
-			_, err := ReadManifest(path)
-			require.Error(t, err)
-		}
+func TestReadManifestRejectsRetired(t *testing.T) {
+	for key, value := range map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "EVAL_PR_NUMBER": "42"} {
+		t.Setenv(key, value)
+	}
+	file := filepath.Join(t.TempDir(), "manifest.json")
+	m := Manifest{Version: 1, WorkflowRunID: "42", RunID: "42-hotpotqa-off-b-fixed-1", PR: "42", Mode: "live", Phase: "retrieval", Pass: "b-fixed-1", Operation: "run", Condition: "off", Dataset: "hotpotqa", SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64), RegistryHash: strings.Repeat("c", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64), SeedDir: "seed", DataDir: "data", OutputDir: "out", Model: "test", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().Add(time.Hour)}
+	require.NoError(t, writeJSON(file, m))
+	_, err := ReadManifest(file)
+	require.NoError(t, err)
+	for _, key := range []string{"EVAL_RECALL_TRIAL", "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "retired")
+			_, err := ReadManifest(file)
+			require.ErrorContains(t, err, "retired evaluation selector")
+		})
+	}
+	raw, err := json.Marshal(m)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	for _, key := range []string{"recall_trial", "reader_policy", "retrieval_strategy", "manifest_sha256", "hop_mapping_sha256", "hop_canonical_sha256"} {
+		fields[key] = "retired"
+		require.NoError(t, writeJSON(file, fields))
+		_, err = ReadManifest(file)
+		require.Error(t, err, key)
+		delete(fields, key)
+	}
+	for _, mutate := range []func(*Manifest){
+		func(m *Manifest) { m.Version = 2 }, func(m *Manifest) { m.Version = 3 },
+		func(m *Manifest) { m.Phase = "previous_prompt"; m.Pass = ""; m.RunID = m.DatasetRunID() },
+		func(m *Manifest) { m.ReaderMode = readerSingle }, func(m *Manifest) { m.MultiHop = new(false) },
+		func(m *Manifest) { m.RunID += "-single" },
+	} {
+		bad := m
+		mutate(&bad)
+		require.NoError(t, writeJSON(file, bad))
+		_, err := ReadManifest(file)
+		require.Error(t, err)
 	}
 }
 

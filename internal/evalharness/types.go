@@ -51,23 +51,9 @@ type HostQuestion struct {
 	Query string `json:"question"`
 }
 
-type TrialIdentity struct {
-	RecallTrial      string `json:"recall_trial,omitempty"`
-	ReaderPolicy     string `json:"reader_policy,omitempty"`
-	BaseRevision     string `json:"base_revision,omitempty"`
-	SourceRepository string `json:"source_repository,omitempty"`
-	RunAttempt       int    `json:"run_attempt,omitempty"`
-	SeedVersion      string `json:"seed_version,omitempty"`
-	ManifestHash     string `json:"manifest_sha256,omitempty"`
-}
-
 type Manifest struct {
-	MultiHop   *bool  `json:"multi_hop,omitempty"`
-	ReaderMode string `json:"reader_mode,omitempty"`
-	TrialIdentity
-	HopMappingHash       string             `json:"hop_mapping_sha256,omitempty"`
-	HopCanonicalHash     string             `json:"hop_canonical_sha256,omitempty"`
-	Strategy             string             `json:"retrieval_strategy,omitempty"`
+	MultiHop             *bool              `json:"multi_hop,omitempty"`
+	ReaderMode           string             `json:"reader_mode,omitempty"`
 	Phase                string             `json:"evaluation_phase,omitempty"`
 	Pass                 string             `json:"retrieval_pass,omitempty"`
 	PR                   string             `json:"pr_number,omitempty"`
@@ -163,17 +149,16 @@ type CallTiming struct {
 }
 
 type HostResult struct {
-	FirstReaderDigest string            `json:"-"`
-	ReaderWait        ReaderWaitTiming  `json:"-"`
-	ReaderVersion     string            `json:"-"`
-	ReaderDigest      string            `json:"-"`
-	Policy            string            `json:"policy"`
-	Answer            string            `json:"answer"`
-	Citations         []Citation        `json:"citations"`
-	Calls             []MemoryCall      `json:"calls"`
-	Attempts          []ProviderAttempt `json:"attempts"`
-	ElapsedMS         float64           `json:"elapsed_ms"`
-	Error             string            `json:"error,omitempty"`
+	ReaderWait    ReaderWaitTiming  `json:"-"`
+	ReaderVersion string            `json:"-"`
+	ReaderDigest  string            `json:"-"`
+	Policy        string            `json:"policy"`
+	Answer        string            `json:"answer"`
+	Citations     []Citation        `json:"citations"`
+	Calls         []MemoryCall      `json:"calls"`
+	Attempts      []ProviderAttempt `json:"attempts"`
+	ElapsedMS     float64           `json:"elapsed_ms"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type Observation struct {
@@ -196,9 +181,4 @@ type UsageTotals struct {
 	Input       int64 `json:"reported_input_tokens"`
 	Output      int64 `json:"reported_output_tokens"`
 	Total       int64 `json:"reported_total_tokens"`
-	// Split trials record how many attempts actually reported each field,
-	// including explicit zeros. Omission means that the field was not observed.
-	InputAttempts  int `json:"reported_input_attempts,omitempty"`
-	OutputAttempts int `json:"reported_output_attempts,omitempty"`
-	TotalAttempts  int `json:"reported_total_attempts,omitempty"`
 }

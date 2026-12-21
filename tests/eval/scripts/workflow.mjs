@@ -114,7 +114,7 @@ export function seedSecrets(state) {
 }
 
 export function decisionEnvironment(env, operation) {
-  if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers" || env.EVAL_RECALL_TRIAL) return {};
+  if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers") return {};
   const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
   if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
       [env.DENSE_MEM_EVAL_TEAM_API_KEY, env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN]
@@ -187,7 +187,15 @@ function startupStep(reason, operation) {
   }
 }
 
+function rejectRetiredSelectors(env) {
+  if (env.EVAL_RECALL_TRIAL || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256) {
+    throw new Error("Evaluation measures shared answers only; historical protocols are read-only");
+  }
+}
+
 export async function setup(env, options = {}) {
+  rejectRetiredSelectors(env);
+  if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
   const fixture = env.EVAL_MODE === "fixtures";
@@ -472,9 +480,7 @@ export async function main(mode, env = process.env, signal) {
   const live = env.EVAL_MODE === "live";
   const controls = live ? dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) :
     { reader_mode: "single+multiple", multi_hop: false };
-  if (env.EVAL_RECALL_TRIAL || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256) {
-    throw new Error("Evaluation measures shared answers only; historical protocols are read-only");
-  }
+  rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
     throw new Error("The evaluation workflow only supports current answers");
   }

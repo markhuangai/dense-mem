@@ -536,6 +536,10 @@ const hostedTest = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted"
 const successfulJobs = { EVAL_DOWNLOAD_OUTCOME: "success", EVAL_DATASET_RESULT: "success" };
 
 test("retired evaluation requests cannot start work on main or a PR branch", async () => {
+  await assert.rejects(setup({ EVAL_PHASE: "previous_prompt" }), /Unsupported evaluation phase/);
+  for (const name of ["EVAL_RECALL_TRIAL", "EVAL_READER_POLICY", "EVAL_TRIAL_STRATEGY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256"]) {
+    await assert.rejects(setup({ EVAL_PHASE: "retrieval", EVAL_RETRIEVAL_PASS: "l-fixed-1", [name]: "obsolete" }), /historical protocols/);
+  }
   for (const pr of ["", "42"]) {
     const job = { ...hostedTest, EVAL_MODE: "live", EVAL_PR_NUMBER: pr };
     for (const change of [{ EVAL_PHASE: "previous_prompt" }, { EVAL_PHASE: "retrieval" }, { EVAL_CAMPAIGN_STAGE: "answers" },

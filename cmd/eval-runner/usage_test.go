@@ -14,23 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSplitEvaluationProviderUsageFieldReceipts(t *testing.T) {
+func TestRuntimeLogCollectorProviderUsageFieldReceipts(t *testing.T) {
 	for _, tc := range []struct {
 		name, usage string
-		split       bool
 		want        string
 	}{
-		{"split_missing_output", `"usage":{"prompt_tokens":7,"total_tokens":7},`, true,
-			`{"attempts":1,"available":0,"unavailable":0,"partial":1,"reported_input_tokens":7,"reported_output_tokens":0,"reported_total_tokens":7,"reported_input_attempts":1,"reported_total_attempts":1}`},
-		{"split_explicit_zero_output", `"usage":{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7},`, true,
-			`{"attempts":1,"available":1,"unavailable":0,"partial":0,"reported_input_tokens":7,"reported_output_tokens":0,"reported_total_tokens":7,"reported_input_attempts":1,"reported_output_attempts":1,"reported_total_attempts":1}`},
-		{"split_null_and_missing", `"usage":{"prompt_tokens":null,"completion_tokens":null,"total_tokens":0},`, true,
-			`{"attempts":1,"available":0,"unavailable":0,"partial":1,"reported_input_tokens":0,"reported_output_tokens":0,"reported_total_tokens":0,"reported_total_attempts":1}`},
-		{"split_no_usage", "", true,
+		{"null_and_missing", `"usage":{"prompt_tokens":null,"completion_tokens":null,"total_tokens":0},`,
+			`{"attempts":1,"available":0,"unavailable":0,"partial":1,"reported_input_tokens":0,"reported_output_tokens":0,"reported_total_tokens":0}`},
+		{"no_usage", "",
 			`{"attempts":1,"available":0,"unavailable":1,"partial":0,"reported_input_tokens":0,"reported_output_tokens":0,"reported_total_tokens":0}`},
-		{"legacy_missing_output", `"usage":{"prompt_tokens":7,"total_tokens":7},`, false,
+		{"missing_output", `"usage":{"prompt_tokens":7,"total_tokens":7},`,
 			`{"attempts":1,"available":0,"unavailable":0,"partial":1,"reported_input_tokens":7,"reported_output_tokens":0,"reported_total_tokens":7}`},
-		{"legacy_explicit_zero_output", `"usage":{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7},`, false,
+		{"explicit_zero_output", `"usage":{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7},`,
 			`{"attempts":1,"available":1,"unavailable":0,"partial":0,"reported_input_tokens":7,"reported_output_tokens":0,"reported_total_tokens":7}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,7 +42,7 @@ func TestSplitEvaluationProviderUsageFieldReceipts(t *testing.T) {
 				observability.LogDiagnosticBody(t.Context(), logger, protector, "ai_exchange_payload", []byte(wire.body), maxReplayPacket,
 					slog.String("direction", wire.direction), slog.String("exchange_id", exchange), slog.String("correlation_id", correlation))
 			}
-			ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{split: tc.split, answers: true})
+			ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
 			got := map[string]evalharness.UsageTotals{}
 			require.NoError(t, logReader(ctx, &source, capture, got))
 			require.Len(t, got, 1)

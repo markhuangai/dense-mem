@@ -219,7 +219,7 @@ func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
 	}
 	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "synthetic", Capture: newRunnerCaptureFixture(io.Discard, "repeated")}
 	transport := scriptedAnswer(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
-		require.Equal(t, answerInstruction(Manifest{}), request.Messages[0].Content)
+		require.Equal(t, answerInstruction(), request.Messages[0].Content)
 		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
 		return modelprovider.StructuredResult{Content: string(body)}, err
 	})
@@ -258,9 +258,7 @@ func TestAnswerNormalizationRules(t *testing.T) {
 		require.Equal(t, tc.em, em)
 		require.Equal(t, tc.f1, f1)
 	}
-	for _, phase := range []string{"answers", "previous_prompt"} {
-		require.Equal(t, "public-rag-em-f1-canonical-sources-v2", NewReport(Manifest{Phase: phase}, 1, 1).Identity.ScoringPolicy)
-	}
+	require.Equal(t, "public-rag-em-f1-canonical-sources-v2", NewReport(Manifest{Phase: "answers"}, 1, 1).Identity.ScoringPolicy)
 	require.Equal(t, "initial-recall-canonical-sources-v1", NewReport(Manifest{Phase: "retrieval"}, 1, 1).Identity.ScoringPolicy)
 }
 
@@ -389,7 +387,7 @@ func TestReaderInputRoster(t *testing.T) {
 	scores, err := ScoreObservation(q, o, corpus, mapping, canonical)
 	require.NoError(t, err)
 	left := NewReport(Manifest{Dataset: "hotpotqa", Phase: "answer"}, len(corpus), 1)
-	left.Identity.PromptHash = bytesHash([]byte(answerInstruction(Manifest{})))
+	left.Identity.PromptHash = bytesHash([]byte(answerInstruction()))
 	left.Scores = scores
 	right := left
 	right.Scores = []CaseScore{scores[1], scores[0]}
