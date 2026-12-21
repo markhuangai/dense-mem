@@ -195,7 +195,7 @@ function initialHopMetrics(rows, ids) {
   return { hop_1: hops[0], hop_2: hops[1] };
 }
 
-function sourceMetrics(dataset, report, pass = "", trialCells = null) {
+function sourceMetrics(dataset, report, pass = "", trialCells = null, selected = readers) {
   const split = trialCells !== null;
   const expected = dataset.questions.rows;
   const { workflow_run_id: run, scoring_policy: scorer } = report.identity;
@@ -211,7 +211,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null) {
   };
   const rows = pass ? report.searches : report.scores;
   if (!Array.isArray(rows) || !scope.scorer || Boolean(pass) !== scorer.startsWith("initial-")) return unavailable("unsupported_format");
-  const axes = pass ? [pass] : readers;
+  const axes = pass ? [pass] : selected;
   const groups = new Map(axes.map(axis => [axis, new Map()]));
   const ids = new Set(Array.from({ length: expected }, (_, i) => `${dataset.adapter}:${i}`));
   for (const row of rows) {
@@ -232,8 +232,8 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null) {
   if (!pass && !split) {
     let incomplete = expected;
     for (const [id, single] of groups.get("single")) {
-      const multi = groups.get("multi_turn").get(id);
-      if (single.completed && multi?.completed && single.initial_sha256 === multi.initial_sha256) incomplete--;
+      const multi = groups.get("multi_turn")?.get(id);
+      if (single.completed && (axes.length === 1 || (multi?.completed && single.initial_sha256 === multi.initial_sha256))) incomplete--;
     }
     result.incomplete_questions = incomplete;
     Object.assign(result, initialHopMetrics(report.initial_hops, ids));
@@ -298,18 +298,20 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null) {
   return result;
 }
 
-export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr }) {
+export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr,
+    reader_mode = "single", multi_hop = true, live = true }) {
+  const selected = reader_mode === "single" ? ["single"] : readers;
   const configs = new Set();
   const datasets = registry.datasets.map(dataset => {
     const { id, questions, corpus } = dataset;
-    const expected = questions.rows * 2;
+    const expected = questions.rows * selected.length;
     const unavailable = (reason) => ({ dataset: id, expected, completed: null, complete: false, unavailable: reason });
     if (pins && !pins[id]?.image) return unavailable(pins[id]?.failure || "seed pin missing");
     const matches = reports.filter((report) => report.identity?.dataset === id);
     if (matches.length !== 1) return unavailable(matches.length ? "duplicate reports" : "missing or timed-out dataset");
     const report = matches[0];
     const identity = report.identity;
-    if (identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
+    if (identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
         String(identity.workflow_run_id) !== String(runID) || identity.source_revision !== source ||
         identity.image !== image || identity.registry_sha256 !== registryHash ||
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
@@ -321,17 +323,20 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
-        !Array.isArray(matrix) || matrix.length !== 2 ||
-        !["single", "multi_turn"].every((policy) => matrix.some((axis) => axis?.policy === policy && axis.condition === "off" &&
+        !Array.isArray(matrix) || matrix.length !== selected.length ||
+        !selected.every((policy) => matrix.some((axis) => axis?.policy === policy && axis.condition === "off" &&
           axis.expected === questions.rows && Number.isSafeInteger(axis.completed) && axis.completed >= 0 && axis.completed <= axis.expected)) ||
         report.completed_answers !== matrix.reduce((sum, axis) => sum + axis.completed, 0)) {
       return unavailable("invalid report denominator or scoring policies");
     }
-    const verified = report.capture_complete === true && !report.capture_failure && report.model_verified_before_cutoff === true &&
+    const settings = report.server_settings;
+    const verified = (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
+      settings?.decision_configured === true && typeof settings.recall_reranking === "boolean" &&
+      settings.multi_hop === multi_hop)) && report.capture_complete === true && !report.capture_failure && report.model_verified_before_cutoff === true &&
       report.owned_cleanup === true && report.restored_rows === corpus.rows &&
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");
     const scored = report.completed_answers === expected;
-    const metrics = sourceMetrics(dataset, report);
+    const metrics = sourceMetrics(dataset, report, "", null, selected);
     const complete = report.complete === true && !report.failure && verified && scored && metrics.incomplete_questions === 0;
     let failure = report.failure || "";
     if (!complete && !failure) {
@@ -350,7 +355,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     };
   });
   return {
-    workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
+    reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
     condition: "off",
     complete: datasets.every((row) => row.complete) && configs.size === 1,
     expected_answers: datasets.reduce((sum, row) => sum + row.expected, 0),

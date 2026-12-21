@@ -25,8 +25,7 @@ type verifiedHopControl struct {
 }
 
 func needsHopControl(m evalharness.Manifest) bool {
-	return m.Operation == "run" && (m.RecallTrial == "hop" ||
-		m.Mode == "live" && m.Phase == "answers" && m.RecallTrial == "")
+	return m.Operation == "run" && m.Mode == "live" && m.Phase == "answers"
 }
 
 // Before an administrative write, bind the application's DB to the same disposable Postgres container as the runner.
@@ -54,9 +53,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 			return nil, refused
 		}
 	}
-	shared := m.RecallTrial == ""
-	if len(pg.Mounts) != 1 || shared && len(app.Mounts) != 0 ||
-		!shared && (len(app.Mounts) != 1 || app.Mounts[0].Destination != "/run/dense-mem-recall.json") {
+	if len(pg.Mounts) != 1 || len(app.Mounts) != 0 {
 		return nil, refused
 	}
 	// The launcher's default local volume is labeled with this job. Verify
@@ -106,7 +103,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	if origin != setting("EVAL_CONTROL_URL") {
 		return nil, refused
 	}
-	return &verifiedHopControl{origin: origin, token: token, expected: shared || m.Strategy == "generation_hop"}, nil
+	return &verifiedHopControl{origin: origin, token: token, expected: m.MultiHopEnabled()}, nil
 }
 
 func exactBoundSettings(env []string, want map[string]string) bool {

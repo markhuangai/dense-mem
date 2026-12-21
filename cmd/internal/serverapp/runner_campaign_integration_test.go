@@ -123,6 +123,8 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		}
 	}
 	if scenario == "answer 524" {
+		manifest.Mode, manifest.Phase = "live", "answers"
+		manifest.ReaderMode, manifest.MultiHop = "single+multiple", new(false)
 		const key = "answer-provider-credential-canary"
 		ctx = observability.WithAuthenticationSecrets(ctx, requestCredential)
 		protector := evalharness.NewRunnerCredentialProtector(f.native.Client.APIKey, f.native.ControlToken, key)
@@ -130,12 +132,13 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		capture := evalharness.NewConsoleCapture(&logs, logger.ContextSlog(), protector, manifest.RunID)
 		f.native.Client.Capture = capture
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if calls.Add(1) == 4 {
+			if calls.Add(1) == 5 {
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"topic_id\":\"\",\"evidence_id\":\"\",\"answer\":\"PostgreSQL\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`)
 				return
 			}
+			w.Header().Set("Retry-After", "2")
 			w.WriteHeader(524)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": 524, "retryable": true, "retry_after": 2, "ray_id": "public-ray", "detail": strings.Repeat("public detail ", 1100), "configured": key, "request": requestCredential, "encoded": base64.StdEncoding.EncodeToString([]byte(requestCredential)), "encoded_key": base64.StdEncoding.EncodeToString([]byte(key))})
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": 524, "retryable": true, "retry_after": 120, "ray_id": "public-ray", "detail": strings.Repeat("public detail ", 1100), "configured": key, "request": requestCredential, "encoded": base64.StdEncoding.EncodeToString([]byte(requestCredential)), "encoded_key": base64.StdEncoding.EncodeToString([]byte(key))})
 		}))
 		defer server.Close()
 		transport = evalharness.AnswerTransport{URL: server.URL, Key: key, Client: server.Client(), Capture: capture}
@@ -151,7 +154,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	switch scenario {
 	case "answer 524":
 		require.NoError(t, err)
-		require.EqualValues(t, 8, calls.Load())
+		require.EqualValues(t, 10, calls.Load())
 		require.True(t, report.ModelVerified && report.CaptureComplete)
 		require.False(t, report.Complete)
 		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
@@ -161,11 +164,11 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		require.Equal(t, 1, report.CompletedAnswers)
 		require.Len(t, report.Matrix, 2)
 		require.Equal(t, 1, report.Matrix[0].Completed)
-		require.Equal(t, 4, report.Matrix[0].ProviderCalls)
-		require.Equal(t, 3, report.Matrix[0].UsageUnavailable)
+		require.Equal(t, 5, report.Matrix[0].ProviderCalls)
+		require.Equal(t, 4, report.Matrix[0].UsageUnavailable)
 		require.Equal(t, 1, report.Matrix[1].Failed)
-		require.Equal(t, 4, report.Matrix[1].ProviderCalls)
-		require.Equal(t, 4, report.Matrix[1].UsageUnavailable)
+		require.Equal(t, 5, report.Matrix[1].ProviderCalls)
+		require.Equal(t, 5, report.Matrix[1].UsageUnavailable)
 		require.Zero(t, report.Matrix[0].Missing+report.Matrix[1].Missing)
 		saved, readErr := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
 		require.NoError(t, readErr)
@@ -484,8 +487,8 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 			require.NoError(t, json.Unmarshal(row.Payload, &obs))
 			require.Len(t, obs.Hosts, 2)
 			require.Equal(t, "PostgreSQL", obs.Hosts[0].Answer)
-			require.Len(t, obs.Hosts[0].Attempts, 4)
-			require.Len(t, obs.Hosts[1].Attempts, 4)
+			require.Len(t, obs.Hosts[0].Attempts, 5)
+			require.Len(t, obs.Hosts[1].Attempts, 5)
 			require.Contains(t, obs.Hosts[1].Error, "524")
 		}
 		if row.Kind != "answer_wire_request" && row.Kind != "answer_wire_response" && row.Kind != "answer_transport_retry" && row.Kind != "answer_retry_wait" {
@@ -521,9 +524,9 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 			}
 		case "answer_transport_retry":
 			require.Equal(t, "WARN", row.Level)
-			require.Equal(t, "body", data["hint_source"])
-			require.EqualValues(t, 3, data["retry_limit"])
-			require.Equal(t, 4-data["attempt"].(float64), data["retries_remaining"])
+			require.Equal(t, "header", data["hint_source"])
+			require.EqualValues(t, 4, data["retry_limit"])
+			require.Equal(t, 5-data["attempt"].(float64), data["retries_remaining"])
 			reasons[attempt] = data["reason"].(string)
 			if reasons[attempt] == "exhausted" {
 				require.Zero(t, data["wait_ms"])
@@ -544,15 +547,15 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 		}
 	}
 	require.Zero(t, index)
-	for kind, count := range map[string]int{"seed_verified": 1, "initial_recall": 1, "observation": 1, "finished": 1, "eval_dataset_outcome": 1, "answer_wire_request": 8, "answer_wire_response": 8, "answer_transport_retry": 7, "answer_retry_wait": 6} {
+	for kind, count := range map[string]int{"seed_verified": 1, "initial_recall": 1, "observation": 1, "finished": 1, "eval_dataset_outcome": 1, "server_settings": 1, "answer_wire_request": 10, "answer_wire_response": 10, "answer_transport_retry": 9, "answer_retry_wait": 8} {
 		require.Equal(t, count, kinds[kind], kind)
 	}
 	const single = "off:single:question-one/"
 	const multi = "off:multi_turn:question-one/"
-	require.Equal(t, map[string]int{single + "1": 524, single + "2": 524, single + "3": 524, single + "4": 200,
-		multi + "1": 524, multi + "2": 524, multi + "3": 524, multi + "4": 524}, statuses)
-	require.Equal(t, "exhausted", reasons[multi+"4"])
-	for _, attempt := range []string{single + "1", single + "2", single + "3", multi + "1", multi + "2", multi + "3"} {
+	require.Equal(t, map[string]int{single + "1": 524, single + "2": 524, single + "3": 524, single + "4": 524, single + "5": 200,
+		multi + "1": 524, multi + "2": 524, multi + "3": 524, multi + "4": 524, multi + "5": 524}, statuses)
+	require.Equal(t, "exhausted", reasons[multi+"5"])
+	for _, attempt := range []string{single + "1", single + "2", single + "3", single + "4", multi + "1", multi + "2", multi + "3", multi + "4"} {
 		require.Equal(t, "scheduled", reasons[attempt])
 		require.Greater(t, waits[attempt], 1000.0)
 	}

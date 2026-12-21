@@ -9,8 +9,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
-// Validation of the protected strategy is separate from enablement: even an
-// admitted generation-hop runner may not turn on the production service.
+// Fixed retrieval profiles require a verified off setting. They cannot change it.
 var errHopPolicyMismatch = errors.New("recall: cannot verify the bound evaluation retrieval strategy")
 
 func (s *recallService) hopPolicy(ctx context.Context) (bool, *RecallDegradationResult, error) {

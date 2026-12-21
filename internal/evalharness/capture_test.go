@@ -542,7 +542,7 @@ func TestActualConsoleCapture524Cancellation(t *testing.T) {
 			calls++
 			return &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
 		})}}
-		exchange := answerExchange{client: &HTTPClient{Capture: capture}, transport: transport, questionID: "one", condition: "off"}
+		exchange := answerExchange{live: true, client: &HTTPClient{Capture: capture}, transport: transport, questionID: "one", condition: "off"}
 		result := HostResult{Policy: "single"}
 		retries := 0
 		time.AfterFunc(10*time.Second, cancel)

@@ -44,7 +44,6 @@ type hopRun struct {
 	start                                              time.Time
 	initialTime                                        time.Duration
 	spaces                                             map[string]*hopSpace
-	pools                                              map[string]map[int]hopPool
 	lineages                                           map[string]map[int]*hopLookupLineage
 	initialShortlists                                  map[string][]rc.RecallEvidenceHit
 	settingsFrozen, organization, organizationDegraded bool
@@ -54,26 +53,19 @@ type hopRun struct {
 	fresh                                              *hopFresh
 	projectionStop                                     *hopProjectionStop
 }
-type hopPool struct {
-	hydrated   map[string]string
-	index      string
-	generation int
-}
 type hopFresh struct {
-	result            *RecallResult
-	spaces            map[string]string
-	parent            map[string]hopItem
-	activeLookups     map[string][]int
-	eligible          map[string]bool
-	candidateIDs      []string
-	candidateVerified bool
-	order             []hopSpaceOrder
-	withheldPeers     map[string]map[int]map[string]bool
+	result        *RecallResult
+	spaces        map[string]string
+	parent        map[string]hopItem
+	activeLookups map[string][]int
+	eligible      map[string]bool
+	order         []hopSpaceOrder
+	withheldPeers map[string]map[int]map[string]bool
 }
 
 func beginHop(ctx context.Context, a requestctx.Actor, req RecallRequest) (context.Context, *hopRun) {
 	observability.EnableRecallHopTiming(ctx)
-	h := &hopRun{id: uuid.NewString(), recallID: "rec_" + uuid.NewString(), actor: a, request: req, start: time.Now(), spaces: map[string]*hopSpace{}, pools: map[string]map[int]hopPool{}}
+	h := &hopRun{id: uuid.NewString(), recallID: "rec_" + uuid.NewString(), actor: a, request: req, start: time.Now(), spaces: map[string]*hopSpace{}}
 	scope := observability.ExchangeScopeFromContext(ctx)
 	scope.TeamID = a.TeamID.String()
 	scope.OperationID = h.id
@@ -300,7 +292,6 @@ type hopReceiptMode int
 const (
 	hopNoReceipt hopReceiptMode = iota
 	hopOrderOnly
-	hopWithCandidates
 )
 
 func (s *recallService) refreshHop(ctx context.Context, h *hopRun, final bool, receipt hopReceiptMode) (*hopFresh, error) {
@@ -451,12 +442,6 @@ func (s *recallService) refreshHop(ctx context.Context, h *hopRun, final bool, r
 			applyRecallSpaceKind(branch, input.SpaceKind)
 			if order != nil {
 				order.Selected = commitHopRanks(space, branch.Results)
-				if receipt == hopWithCandidates {
-					order.CandidateIDs, order.CandidateUnionVerified, err = h.proveHopCandidates(ctx, repo, input, contract, active)
-					if err != nil {
-						return err
-					}
-				}
 			}
 			return nil
 		}
@@ -467,7 +452,7 @@ func (s *recallService) refreshHop(ctx context.Context, h *hopRun, final bool, r
 			err = read(s.search)
 		}
 		if err != nil {
-			if errors.Is(err, requestctx.ErrRecallReadRecheck) || errors.Is(err, errHopCandidateCapture) {
+			if errors.Is(err, requestctx.ErrRecallReadRecheck) {
 				return nil, err
 			}
 			if ctx.Err() != nil {
@@ -506,7 +491,6 @@ func (s *recallService) refreshHop(ctx context.Context, h *hopRun, final bool, r
 		f.result = mergeRecallHits(branches, h.request.Limit)
 	}
 	f.result.RecallID = h.recallID
-	f.finishUnion(len(h.spaces))
 	if final {
 		selectRecallConflicts(f.result, branches, nil)
 	}

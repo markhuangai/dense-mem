@@ -4,30 +4,10 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 )
-
-func checkPrivateConsole(output, console string, stdout, stderr *os.File) error {
-	want := filepath.Join(filepath.Dir(output), "protected-console.log")
-	fail := errors.New("hop evaluation requires its private console and error sink")
-	if !filepath.IsAbs(console) || console != want {
-		return fail
-	}
-	pathInfo, err := os.Lstat(console)
-	if err != nil || !pathInfo.Mode().IsRegular() || pathInfo.Mode().Perm() != 0600 {
-		return fail
-	}
-	for _, stream := range []*os.File{stdout, stderr} {
-		info, err := stream.Stat()
-		if err != nil || !os.SameFile(info, pathInfo) {
-			return fail
-		}
-	}
-	return nil
-}
 
 const maxPrivateConsoleBytes = 4 << 30
 

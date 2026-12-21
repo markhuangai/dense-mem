@@ -99,3 +99,18 @@ func (s *RetrievalSeed) ScoreReplay(q Question, hits []ReplayHit) (CaseScore, er
 	score, _, err := scoreInitial(q, Observation{QuestionID: q.ID, Condition: scoringCondition, Initial: MemoryCall{Tool: "recall_memory", Result: map[string]any{"results": rows}}}, s.Corpus, s.Mapping, s.Canonical)
 	return score, err
 }
+
+type LatencyQuantiles struct {
+	P50 float64 `json:"p50_ms"`
+	P95 float64 `json:"p95_ms"`
+	P99 float64 `json:"p99_ms"`
+}
+
+func nearestRankTimes(values []float64) *LatencyQuantiles {
+	if len(values) == 0 {
+		return nil
+	}
+	sort.Float64s(values)
+	quantile := func(p int) float64 { return values[(len(values)*p-1)/100] }
+	return &LatencyQuantiles{P50: quantile(50), P95: quantile(95), P99: quantile(99)}
+}

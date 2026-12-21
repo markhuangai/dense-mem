@@ -36,10 +36,10 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 				if mode == "bound_ok" || mode == "foreign_same_offset" {
 					var stop string
 					input, stop = newHopPacket(1, packet.Question, []RecallResultItem{{EvidenceID: "authorized", Context: "Rook."}},
-						map[string]string{"authorized": "s-1"}, nil, nil, nil)
+						map[string]string{"authorized": "s-1"}, nil, nil)
 					require.Empty(t, stop)
 					foreign, reason := newHopPacket(1, packet.Question, []RecallResultItem{{EvidenceID: "foreign", Context: "Rook."}},
-						map[string]string{"foreign": "s-1"}, nil, nil, nil)
+						map[string]string{"foreign": "s-1"}, nil, nil)
 					require.Empty(t, reason)
 					require.NotEqual(t, input.Options[2].ID, foreign.Options[2].ID)
 					foreignOption = foreign.Options[2].ID

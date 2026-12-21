@@ -544,6 +544,9 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	if in.get("DENSE_MEM_EVAL_BINDING_SHA256") != "" {
+		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_BINDING_SHA256", Message: "retired evaluation binding"}
+	}
 	cfg.RecallEvaluationProfile, cfg.RecallEvaluationHopExpected, err = loadEvaluationProfile(in.get("DENSE_MEM_EVAL_RECALL_RUN"), "/run/dense-mem-recall.json", cfg.RecallExpansionEnabled)
 	if err != nil {
 		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
@@ -605,9 +608,6 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 		return cfg, err
 	}
 	cfg.AIVerifierTokenizer = strings.TrimSpace(in.valueOrDefault("AI_VERIFIER_TOKENIZER", DefaultAIVerifierTokenizer))
-	if err := checkHopEvaluationVerifierBudget(cfg.RecallEvaluationHopExpected, cfg.AIVerifierMaxInputTokens, cfg.AIVerifierMaxOutputTokens, cfg.AIVerifierTokenizer); err != nil {
-		return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_RECALL_RUN", Message: err.Error()}
-	}
 
 	cfg.Decision, err = in.loadDecisionProviderConfig()
 	if err != nil {

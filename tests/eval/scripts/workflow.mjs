@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
+import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { evaluationSummary } from "./report.mjs";
 
@@ -113,7 +114,7 @@ export function seedSecrets(state) {
 }
 
 export function decisionEnvironment(env, operation) {
-  if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers" || env.EVAL_RECALL_TRIAL) return {};
+  if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers") return {};
   const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
   if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
       [env.DENSE_MEM_EVAL_TEAM_API_KEY, env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN]
@@ -186,10 +187,20 @@ function startupStep(reason, operation) {
   }
 }
 
+function rejectRetiredSelectors(env) {
+  if (env.EVAL_RECALL_TRIAL || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256) {
+    throw new Error("Evaluation measures shared answers only; historical protocols are read-only");
+  }
+}
+
 export async function setup(env, options = {}) {
+  rejectRetiredSelectors(env);
+  if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
   const fixture = env.EVAL_MODE === "fixtures";
+  const selection = operation === "run" && !fixture && (env.EVAL_PHASE || "answers") === "answers" ?
+    dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) : {};
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
@@ -237,7 +248,7 @@ export async function setup(env, options = {}) {
   startupStep("workspace", () => fs.mkdirSync(seedDir, { mode: 0o700, recursive: true }));
   const deadline = new Date(Number(env.EVAL_MODEL_DEADLINE_EPOCH) * 1000);
   if (!Number.isFinite(deadline.getTime()) || deadline <= new Date() || deadline > Date.now() + 330 * 60_000) throw new EvaluationFailure("deadline", "Runner model deadline is invalid");
-  const manifest = { version: 1, run_id: paths.runID, workflow_run_id: paths.seedBuildID ? "" : env.GITHUB_RUN_ID, seed_build_id: paths.seedBuildID, source_revision: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, registry_sha256: sha256(registryBytes), dataset: paths.dataset, mode: env.EVAL_MODE, operation, model: configured.model, embedding_model: "text-embedding-3-small", embedding_dimensions: 1536, context_window_tokens: configured.context, import_workers: configured.importWorkers, base_release: env.EVAL_BASE_RELEASE || (fixture ? "v0.0.0" : ""), seed_image: seedImage, seed_dir: seedDir, model_deadline: deadline.toISOString(), data_dir: dataDir, output_dir: outputDir, timings_ms: {}, intake_proof: intakeProof, skip_ai_security_review: skipAISecurityReview };
+  const manifest = { ...selection, version: 1, run_id: paths.runID, workflow_run_id: paths.seedBuildID ? "" : env.GITHUB_RUN_ID, seed_build_id: paths.seedBuildID, source_revision: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, registry_sha256: sha256(registryBytes), dataset: paths.dataset, mode: env.EVAL_MODE, operation, model: configured.model, embedding_model: "text-embedding-3-small", embedding_dimensions: 1536, context_window_tokens: configured.context, import_workers: configured.importWorkers, base_release: env.EVAL_BASE_RELEASE || (fixture ? "v0.0.0" : ""), seed_image: seedImage, seed_dir: seedDir, model_deadline: deadline.toISOString(), data_dir: dataDir, output_dir: outputDir, timings_ms: {}, intake_proof: intakeProof, skip_ai_security_review: skipAISecurityReview };
   if (!paths.seedBuildID) {
     manifest.pr_number = env.EVAL_PR_NUMBER || "";
     if (operation === "run") {
@@ -467,9 +478,9 @@ export async function main(mode, env = process.env, signal) {
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
-  if (env.EVAL_RECALL_TRIAL || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256) {
-    throw new Error("Evaluation measures shared answers only; historical protocols are read-only");
-  }
+  const controls = live ? dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) :
+    { reader_mode: "single+multiple", multi_hop: false };
+  rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
     throw new Error("The evaluation workflow only supports current answers");
   }
@@ -541,6 +552,8 @@ export async function main(mode, env = process.env, signal) {
   if (mode === "aggregate") {
     const registry = read(registryPath);
     const datasets = evaluationDatasets(registry, selection);
+    const seedVersion = env.EVAL_SEED_VERSION || "latest";
+    if (live) seedReference(datasets[0].id, seedVersion);
     const root = path.join(env.RUNNER_TEMP, "evaluation-reports");
     const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
@@ -573,7 +586,7 @@ export async function main(mode, env = process.env, signal) {
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
     const report = aggregate({ ...registry, datasets }, reports, {
-      runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
+      ...controls, live, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
     });
@@ -588,6 +601,7 @@ export async function main(mode, env = process.env, signal) {
       report.requested_image = env.EVAL_REQUESTED_IMAGE;
       report.scoring_method = live ? "shared" : "fixtures";
     }
+    if (live) report.seed_version = seedVersion;
     report.full_public_campaign = live && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
