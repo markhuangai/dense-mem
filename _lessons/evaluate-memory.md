@@ -22,7 +22,7 @@ frames:
   - id: score
     title: "Compare results to the sources"
     behavior: "The report shows how often search surfaced a useful source."
-    mechanics: "Choose a preview, prerelease or stable tag. Both answer modes share the first Recall. Multi-turn can request more evidence."
+    mechanics: "Live scoring defaults to one answer with server hops on. Choose single+multiple to add a reader that can request more evidence after the same first Recall. The hop switch applies to both readers."
     story:
       - ["question", "Example question", "$question", ""]
       - ["room", "Expected source", "$room", ""]

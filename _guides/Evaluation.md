@@ -7,25 +7,34 @@ workflows: ["evaluate"]
 
 # Evaluation
 
-Public QA evaluation scores five saved PostgreSQL datasets through the
-production runtime and the supported MCP Recall and Trace tools. A full run
-expects 10,000 answers from 5,000 questions across two answer policies.
+The manual **Run evaluation** workflow measures one compatible production
+image against selected PostgreSQL seeds. It uses the current answer
+instructions and the supported MCP Recall and Trace tools. Compare saved
+reports separately. An evaluation has no effect on CI or merge readiness.
 
-The manual **Run evaluation** workflow scores one image with the current answer instructions.
-It reports retrieval quality from the Evidence returned by the first client
-Recall and scores both answer policies. Any comparison with an earlier run is
-a separate manual review.
-It has no effect on CI or merge readiness.
+These controls are proposed for the updated workflow source. Check the inputs
+on the branch you select. A published image alone does not update the workflow.
 
 The [manual workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/run-evaluation.yml) accepts a single image tag from `main` or your open, non-draft PR branch in this repository targeting `main`. A published image is available for evaluation while PR checks are running, failed or absent. Only a separate explicit request authorizes a run.
 
-Each selected dataset runs once. Both answer modes share the first Recall and the same server settings for every preview, prerelease and stable release. Fixtures use synthetic inputs.
+Each selected dataset runs once. Choose the client reader separately from the
+server's search behavior. The live defaults are `single` and `multi_hop: true`.
+
+| Live `reader_mode` | What the reader can do | Answers per 1,000 questions | All five datasets |
+| --- | --- | ---: | ---: |
+| `single` | Answer from the initial Recall | 1,000 | 5,000 |
+| `single+multiple` | Also score a separate reader that can request more Evidence | 2,000 | 10,000 |
 
 Live scoring requires a current image with OpenAI Decisions and the multi-hop Recall control API. Configure the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. It may share a value with the embedding or generation key. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. A saved off preference takes precedence.
 
-The runner enables **Multi-hop Recall** once on each disposable live server and verifies the setting before scoring. A single-call answer can benefit from extra server lookups. Multi-turn answers start with the same result and can request further searches. The production default stays off.
+The runner saves `multi_hop` on each disposable live server and reads it back
+before scoring. With it on, even one client call can trigger extra server
+lookups. With it off, a multi-turn reader can still make more client calls.
+Production defaults to off. Synthetic fixtures continue to exercise both readers.
 
-**中文：** 从 `main` 或自己的 PR 分支运行时，只需指定预览版、预发布版或正式版镜像标签，无需等待 CI 或端到端测试完成。两种回答模式共享首次召回和服务器设置。
+**中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
+选择 `single+multiple` 时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
+生产环境默认关闭多跳。历史报告单独比较。
 
 ## Image Boundary And Tool Surface
 
@@ -49,7 +58,7 @@ their tag updates.
 
 ## Current Evidence Evaluation
 
-For the shared route, both readers use one initial Recall per question:
+Each question starts with one Recall. When both readers run, each receives an independent copy of that result.
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
@@ -57,14 +66,16 @@ flowchart TB
   Inputs["Select datasets and production image"] --> Pin["Pin image and seed digests"]
   Pin --> Restore["Restore and verify each seed"]
   Restore --> Recall["Recall once per question"]
-  Recall --> Score["Score single-call and multi-turn answers"]
-  Score --> Verify["Verify state and collect protected logs"]
+  Recall --> Single["Score single-turn answer"]
+  Recall -->|single+multiple| Multi["Score multi-turn answer"]
+  Single --> Verify["Verify state and collect protected logs"]
+  Multi --> Verify
   Verify --> Report["Retain dataset reports and aggregate"]
 ```
 
 The published packs are HotpotQA, MuSiQue, 2WikiMultiHopQA, NQ Rear, and PopQA.
 Each contributes 1,000 locked questions. The multi-turn policy may make
-supported follow-up calls within its memory-call budget. Scoring uses the locked answer aliases,
+up to eight memory calls including the initial Recall. Scoring uses the locked answer aliases,
 citations and canonical source mappings.
 
 The [answer scorer](https://github.com/markhuangai/dense-mem/blob/main/internal/evalharness/report.go)
@@ -85,8 +96,7 @@ separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 
 For a same-policy review across runs, check saved `scores.json` files against
 each dataset’s locked question list. Match each entry by dataset, `question_id`,
-`condition` and `policy`. Expect one `single` and one `multi_turn` row per
-question in condition `off` in the same dataset report. Flag every
+`condition` and `policy`. Expect a `single` row per question and a `multi_turn` row only for `single+multiple`. The `off` condition refers to Topic maintenance. Check the hop setting independently. Flag every
 missing, extra or duplicate row before interpreting score changes.
 
 | Compare | What a match establishes |
@@ -144,35 +154,52 @@ for the fixture size and covered regressions.
 
 In **Run evaluation**, choose **Use workflow from** for the evaluator source and enter a compatible preview, prerelease or stable release tag in `image`. A full Dense-Mem GHCR reference with a digest is also supported. The workflow pins that digest once. Check the scoring method, requested image, image revision and runner revision in the summary before comparing results.
 
-Live runs select all five datasets by default. Select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility because the five tags move individually. The workflow resolves each selected seed to a digest before model work.
+Live runs select all five datasets by default. Select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility because the five tags move individually. One suffix applies to every selected dataset. Use separate runs for different suffixes. Check the requested version in the aggregate and each pinned digest in its dataset report before comparing runs.
 
-Shared evaluation defaults to four answer workers; set `answer_workers` between 4 and 10. With ten workers, at most two
-datasets score concurrently. Each dataset expects 2,000 answers across
-both policies and preserves its own numeric report. The aggregate keeps
+Shared evaluation defaults to four answer workers. Set `answer_workers` between 4 and 10. With ten workers, at most two
+datasets score concurrently. Each dataset preserves its own numeric report for the selected readers. The aggregate keeps
 the full selected denominator when a seed, score, capture or cleanup is
 incomplete.
 
 | Report | What to read |
 | --- | --- |
-| `evaluation-<dataset>-off` | Both policies, Recall@1/5/10, all-support recovery, exact match, F1, valid citations, timing and usage. |
+| `evaluation-<dataset>-off` | Selected policies, Recall@1/5/10, all-support recovery, exact match, F1, valid citations, timing and usage. |
 | `evaluation-comparison` | Totals, immutable inputs, missing datasets and outcome for this run only. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
-The scoring log records the effective Decision provider, reranking and multi-hop flags in `server_settings`. Live scoring stops if it cannot confirm the provider, read the reranking preference or verify multi-hop is on. The summary also shows expansion when observed. A configured provider alone does not establish that a request ran.
+The scoring log records the effective Decision provider, reranking and multi-hop flags in `server_settings`. Live scoring stops if it cannot confirm the provider, read the reranking preference or verify the requested value of `multi_hop`, including off. The summary also shows expansion when observed. A configured provider alone does not establish that a request ran.
 
 The summary shows `hop_1` and `hop_2` once per dataset. These are extra server lookups inside the initial Recall. Later multi-turn calls stay in the diagnostic logs. Read attempted and measured counts together. Recall@1/5/10 uses only measured lookups. Disabled, no attempts, partial records and unavailable data have distinct labels.
 
+A measured lookup that misses the only expected source scores zero. A missing
+measurement stays unavailable. Inspect protected logs when you need to
+investigate a miss.
+
+Live scoring allows up to five HTTP attempts per memory call or answer
+turn. Answer regenerations share that turn’s budget. An invalid fifth
+response ends the turn even if schema attempts remain. Retrying an answer
+reuses the accepted Recall result. Network failures, interrupted responses
+and HTTP 400–599 can retry. A single valid `Retry-After` gives a delay in
+seconds or an HTTP date. Zero and past dates allow an immediate retry.
+Missing or invalid headers mean 60 seconds, even for HTTP 524. Five failures
+without headers incur four waits, totaling four minutes.
+
+Cancellation and the run deadline stop retries. A failure before any response
+that cannot be identified as a network error ends that request. Completed
+responses with malformed JSON follow separate validation rules. A structured
+MCP failure ends the memory call. If the first Recall exhausts its budget,
+all selected readers fail for that question. Other questions can continue.
+
 Numeric artifacts are retained for two days. The model deadline is 330 minutes
 per dataset. A verified pre-cutoff result can finish protected capture within
-the 360-minute job limit. An interrupted job can recover committed numeric
-scores as an incomplete report. If an upload is missing, the aggregate shows
+the 360-minute job limit. If the scoring worker dies, the job fails immediately. Recovery reads only verified scores from that job and reports the full expected count, with missing answers marked incomplete. It never restarts scoring. If an upload is missing, the aggregate shows
 that dataset as unavailable.
 
 Save the run URL and numeric artifacts within two days if you want to review
 them alongside an earlier report. The workflow does not fetch a previous run,
 execute an older image or calculate a historical difference. Compare the
-runner source, seed digests, dataset locks, model, answer policies, workers,
+runner source, seed digests, dataset locks, model, reader mode, multi-hop setting, workers,
 scorer and coverage. When those differ, the image alone cannot explain a
 change in scores. See the [operator guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#run-an-evaluation)
 for diagnosis and manual review.

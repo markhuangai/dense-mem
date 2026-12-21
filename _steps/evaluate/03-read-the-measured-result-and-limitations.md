@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["Verify the answer counts, shared initial inputs, capture, cleanup and transfer for each dataset."]
 ---
 
-Read each dataset report and the aggregate. The two hop rows measure extra lookups inside the shared first Recall. Check how many attempts yielded measurements. Keep missing results visible and compare saved reports in a separate analysis session.
+Read each dataset report and the aggregate. The two hop rows measure extra lookups inside the shared first Recall. Verify the reader count and effective hop setting. Check how many attempts yielded measurements. A measured miss earns zero. If scoring stops, only committed answers can be recovered and the job stays incomplete. Keep missing results visible and compare saved reports in a separate analysis session.
