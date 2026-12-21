@@ -106,7 +106,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	if origin != setting("EVAL_CONTROL_URL") {
 		return nil, refused
 	}
-	return &verifiedHopControl{origin: origin, token: token, expected: shared || m.Strategy == "generation_hop"}, nil
+	return &verifiedHopControl{origin: origin, token: token, expected: shared && m.MultiHopEnabled() || !shared && m.Strategy == "generation_hop"}, nil
 }
 
 func exactBoundSettings(env []string, want map[string]string) bool {

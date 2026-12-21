@@ -433,7 +433,7 @@ test("registry additions and removals change the matrix and all public denominat
   const extension = { ...registry.datasets[0], id: "new_pack" };
   assert.equal(registryMatrix({ ...registry, datasets: [...registry.datasets, extension] }).dataset.length, 6);
   assert.throws(() => registryMatrix({ ...registry, datasets: [...registry.datasets, registry.datasets[0]] }), /duplicate/);
-  const empty = aggregate(registry, [], {});
+  const empty = aggregate(registry, [], { reader_mode: "single+multiple" });
   assert.equal(empty.expected_answers, 10000);
   assert.equal(empty.completed_answers, null);
   assert.equal(empty.complete, false);
@@ -476,6 +476,13 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   const call = evaluation.with;
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
+  assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
+  for (const [key, value] of [["reader_mode", "single"], ["multi_hop", true]]) {
+    assert.equal(inputs[key].default, value);
+    assert.equal(workflow.on.workflow_call.inputs[key].default, value);
+    assert.equal(call[key], "${{ inputs." + key + " }}");
+    assert.equal(workflow.env["EVAL_" + key.toUpperCase()], call[key]);
+  }
   assert.equal(Object.hasOwn(inputs, "recall_trial"), false);
   assert.equal(call.evaluation_policy, undefined);
   assert.equal(evaluation.permissions["pull-requests"], "read");
@@ -588,13 +595,14 @@ test("pinning reports a missing selected seed without looking up unselected tags
   assert.deepEqual(manifests, ["/v2/markhuangai/dense-mem-eval-postgres/manifests/popqa-latest"]);
 });
 
-const campaign = { runID: "42", source: revision, image: pinnedImage,
+const campaign = { reader_mode: "single+multiple", multi_hop: true, runID: "42", source: revision, image: pinnedImage,
   registryHash: sha256(fs.readFileSync(new URL("../datasets.json", import.meta.url))), answerWorkers: 10 };
 const seedPin = `ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:${"d".repeat(64)}`;
 
 function frozenReport({ id, adapter, questions, corpus }) {
   return {
-    identity: { dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
+    server_settings: { decision_configured: true, multi_hop: true, recall_reranking: false },
+    identity: { reader_mode: "single+multiple", multi_hop: true, dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
       image: campaign.image, registry_sha256: campaign.registryHash, answer_workers: 10, seed_image: seedPin,
       canonical_sha256: "c".repeat(64), model: "fixture", embedding_model: "text-embedding-3-small",
       embedding_dimensions: 1536, context_window_tokens: 500000, scoring_policy: "public-rag-em-f1-canonical-sources-v2",
@@ -625,7 +633,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(fixture));
   const cleanupReceipt = path.join(artifact, "cleanup.json");
   fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: fixture.identity.run_id, complete: true }));
-  const env = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_DATASET_SELECTION: '{"hotpotqa":true}', RUNNER_TEMP: directory,
+  const env = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_DATASET_SELECTION: '{"hotpotqa":true}', RUNNER_TEMP: directory,
     EVAL_SOURCE_REVISION: campaign.source, EVAL_IMAGE: campaign.image, EVAL_ANSWER_WORKERS: "10",
     EVAL_PINNED_SEEDS: JSON.stringify({ hotpotqa: { image: seedPin } }), GITHUB_STEP_SUMMARY: path.join(directory, "summary") };
   const resultPath = path.join(directory, "evaluation-reports", "aggregate", "comparison.json");
@@ -688,7 +696,7 @@ test("aggregate renders and publishes output only for a verified complete public
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "evaluation-full-summary-"));
   const originalCode = process.exitCode;
   t.after(() => { fs.rmSync(directory, { recursive: true, force: true }); process.exitCode = originalCode; });
-  const inputs = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", RUNNER_TEMP: directory,
+  const inputs = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", RUNNER_TEMP: directory,
     EVAL_SOURCE_REVISION: campaign.source, EVAL_IMAGE: campaign.image, EVAL_ANSWER_WORKERS: "10",
     EVAL_PINNED_SEEDS: JSON.stringify(Object.fromEntries(registry.datasets.map(({ id }) => [id, { image: seedPin }]))),
     GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output"),
@@ -1102,7 +1110,7 @@ test("source metrics keep canonical fractions, shared input integrity and full p
 });
 
 const splitEnv = {
-  ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split",
+  ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_PHASE: "answers", EVAL_RECALL_TRIAL: "split",
   EVAL_PR_NUMBER: "42", EVAL_IMAGE_REVISION: revision, EVAL_IMAGE: `ghcr.io/${repository}-preview:test-42@sha256:${"a".repeat(64)}`,
   EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6", EVAL_ANSWER_WORKERS: "6",
   EVAL_SOURCE_REPOSITORY: repository, EVAL_SOURCE_REVISION: revision, EVAL_BASE_REVISION: "d".repeat(40),
@@ -1569,4 +1577,40 @@ test("workflow exposes a bounded setup failure in the scoring step", () => {
   const failure = JSON.parse(result.stderr);
   assert.deepEqual([failure.event, failure.stage, failure.reason], ["evaluation_failed", "run", "configuration"]);
   assert.doesNotMatch(result.stdout + result.stderr, /private-canary/);
+});
+
+test("live reader selection and server hops are independent, including missing data", () => {
+  assert.deepEqual(dispatch.scoringSelection(), { reader_mode: "single", multi_hop: true });
+  assert.throws(() => dispatch.scoringSelection("single multiple"), /reader_mode/);
+  assert.throws(() => dispatch.scoringSelection("single", "0"), /multi_hop/);
+  const dataset = { ...registry.datasets[0], questions: { rows: 1 } };
+  for (const mode of ["single", "single+multiple"]) for (const hop of [true, false]) {
+    const selection = dispatch.scoringSelection(mode, String(hop));
+    const planned = { ...campaign, ...selection };
+    const row = frozenReport(dataset);
+    Object.assign(row.identity, selection);
+    row.server_settings.multi_hop = hop;
+    const expected = mode === "single" ? 1 : 2;
+    row.expected_answers = row.completed_answers = row.scores.length = row.comparison_matrix.length = expected;
+    const run = () => aggregate({ datasets: [dataset] }, [row], planned);
+    const result = run();
+    assert.equal(result.complete, true);
+    assert.equal(result.expected_answers, expected);
+    assert.equal(result.multi_hop, hop);
+    const summary = evaluationSummary(result, { heading: "Test", source: revision, image: campaign.image, workers: 10 });
+    assert.ok(summary.split("\n").includes(`- Readers: ${mode}. Requested multi-hop: ${hop ? "on" : "off"}.`));
+    assert.equal(summary.includes("| multi_turn |"), expected === 2);
+    row.server_settings.multi_hop = !hop;
+    assert.equal(run().complete, false);
+    row.server_settings.multi_hop = hop;
+    row.identity.multi_hop = !hop;
+    assert.equal(run().complete, false);
+    row.identity.multi_hop = hop;
+    row.scores.push({ ...row.scores[0], policy: "multi_turn" });
+    assert.equal(run().complete, false);
+    row.scores.pop();
+    row.scores.pop();
+    assert.equal(run().complete, false);
+    assert.equal(run().expected_answers, expected);
+  }
 });

@@ -482,12 +482,12 @@ type ServerSettings struct {
 	Expansion          *bool `json:"expansion"`
 }
 
-func (s *ServerSettings) validateLive() error {
+func (s *ServerSettings) validateLive(expectedHop bool) error {
 	if s.DecisionConfigured == nil || !*s.DecisionConfigured || s.RecallReranking == nil {
 		return errors.New("live evaluation requires a configured Decision provider and readable Recall reranking preference")
 	}
-	if s.MultiHop == nil || !*s.MultiHop {
-		return errors.New("live evaluation requires multi-hop Recall on the disposable server")
+	if s.MultiHop == nil || *s.MultiHop != expectedHop {
+		return errors.New("live evaluation multi-hop setting differs from the requested value")
 	}
 	return nil
 }

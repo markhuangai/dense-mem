@@ -3,6 +3,7 @@ package evalharness
 import (
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	}
 	frozen := valid
 	frozen.Mode, frozen.Operation, frozen.ImportWorkers = "live", "run", 0
+	frozen.Phase, frozen.ReaderMode, frozen.MultiHop = "answers", "single", new(true)
 	frozen.RunID, frozen.Condition = "42-hotpotqa-off", "off"
 	frozen.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64)
 	require.NoError(t, writeJSON(file, frozen))
@@ -110,6 +112,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 		m := frozen
 		m.PR = "43"
 		m.Phase = "retrieval"
+		m.ReaderMode, m.MultiHop = "", nil
 		m.Pass = "b-live-1"
 		m.RunID = m.DatasetRunID()
 		for _, tag := range []string{"", ":test-43", ":test-44", ":test-0", ":latest"} {
@@ -344,6 +347,37 @@ func TestRecallHopManifestAndRegistryBinding(t *testing.T) {
 			change(&bad)
 			require.NoError(t, writeJSON(path, bad))
 			_, err := ReadManifest(path)
+			require.Error(t, err)
+		}
+	}
+}
+
+func TestReaderModeSelection(t *testing.T) {
+	for key, value := range map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1"} {
+		t.Setenv(key, value)
+	}
+	file := filepath.Join(t.TempDir(), "manifest.json")
+	m := Manifest{Version: 1, WorkflowRunID: "42", RunID: "42-hotpotqa-off", Mode: "live", Phase: "answers", Operation: "run", Condition: "off", Dataset: "hotpotqa", SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64), RegistryHash: strings.Repeat("c", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64), SeedDir: "seed", DataDir: "data", OutputDir: "out", Model: "test", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().Add(time.Hour)}
+	for _, mode := range []string{"single", "single+multiple", "single multiple", "multi_turn", "both", ""} {
+		for _, hop := range []bool{true, false} {
+			t.Setenv("EVAL_READER_MODE", mode)
+			t.Setenv("EVAL_MULTI_HOP", strconv.FormatBool(hop))
+			m.ReaderMode, m.MultiHop = mode, &hop
+			require.NoError(t, writeJSON(file, m))
+			got, err := ReadManifest(file)
+			if mode != "single" && mode != "single+multiple" {
+				require.Error(t, err)
+				continue
+			}
+			require.NoError(t, err)
+			require.Equal(t, hop, got.MultiHopEnabled())
+			require.Equal(t, mode, got.ReaderMode)
+			t.Setenv("EVAL_READER_MODE", "wrong")
+			_, err = ReadManifest(file)
+			require.Error(t, err)
+			t.Setenv("EVAL_READER_MODE", mode)
+			t.Setenv("EVAL_MULTI_HOP", strconv.FormatBool(!hop))
+			_, err = ReadManifest(file)
 			require.Error(t, err)
 		}
 	}

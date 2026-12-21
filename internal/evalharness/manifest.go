@@ -29,6 +29,37 @@ func RequireRunner() error {
 	return nil
 }
 
+const (
+	readerSingle = "single"
+	readerBoth   = "single+multiple"
+)
+
+func (m Manifest) MultiHopEnabled() bool {
+	return m.MultiHop == nil || *m.MultiHop
+}
+
+func (m Manifest) readerMode() string {
+	if m.ReaderMode != "" {
+		return m.ReaderMode
+	}
+	if m.Mode == "live" {
+		return readerSingle
+	}
+	// Synthetic fixtures exercise both readers regardless of the live controls.
+	return readerBoth
+}
+
+func readerPolicies(mode string) []string {
+	switch mode {
+	case readerSingle:
+		return []string{"single"}
+	case readerBoth:
+		return []string{"single", "multi_turn"}
+	default:
+		return nil
+	}
+}
+
 func ReadManifest(path string) (Manifest, error) {
 	var manifest Manifest
 	if err := readJSON(path, &manifest); err != nil {
@@ -76,6 +107,27 @@ func ReadManifest(path string) (Manifest, error) {
 	}
 	if err := manifest.validateTrial(); err != nil {
 		return manifest, err
+	}
+	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "" {
+		return manifest, errors.New("missing live evaluation phase")
+	}
+	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "answers" && manifest.RecallTrial == "" {
+		requested := os.Getenv("EVAL_READER_MODE")
+		if requested == "" {
+			requested = readerSingle
+		}
+		if manifest.ReaderMode != requested || readerPolicies(requested) == nil {
+			return manifest, errors.New("reader_mode differs from the requested scoring job")
+		}
+		hop := os.Getenv("EVAL_MULTI_HOP")
+		if hop == "" {
+			hop = "true"
+		}
+		if manifest.MultiHop == nil || strconv.FormatBool(*manifest.MultiHop) != hop {
+			return manifest, errors.New("multi_hop differs from the requested scoring job")
+		}
+	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil {
+		return manifest, errors.New("reader_mode and multi_hop require live shared answers")
 	}
 	if manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {
 		return manifest, errors.New("execution manifest identity is invalid")

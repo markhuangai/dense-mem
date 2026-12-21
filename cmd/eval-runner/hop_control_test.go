@@ -365,3 +365,31 @@ func TestHopControlHonorsCallerCancellation(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, prepareHopControl(ctx, "run", f.m, target), context.Canceled)
 }
+
+func TestSharedHopControlSelection(t *testing.T) {
+	for _, requested := range []bool{true, false} {
+		for _, readback := range []bool{true, false} {
+			var methods []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				if r.Method == http.MethodPatch {
+					data, err := io.ReadAll(r.Body)
+					if err != nil || !strings.Contains(string(data), `"value":"`+strconv.FormatBool(requested)+`"`) {
+						t.Error("unexpected patch")
+					}
+					io.WriteString(w, syntheticRecallProjection(requested))
+					return
+				}
+				io.WriteString(w, syntheticRecallProjection(readback))
+			}))
+			f := hopTarget(t, "", server.URL)
+			f.m.MultiHop = &requested
+			target, err := f.verify()
+			require.NoError(t, err)
+			err = prepareHopControl(t.Context(), "run", f.m, target)
+			server.Close()
+			require.Equal(t, requested == readback, err == nil)
+			require.Equal(t, []string{"PATCH", "GET"}, methods)
+		}
+	}
+}

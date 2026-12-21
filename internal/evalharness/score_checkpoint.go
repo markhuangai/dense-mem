@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -89,13 +91,28 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 			identity.MappingHash = ""
 		}
 		identity.CanonicalHash, identity.SeedRelease, identity.SeedPreparationWorkers = "", "", 0
-		return identity == expected.Identity && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers && report.ExpectedSearches == expected.ExpectedSearches
+		return reflect.DeepEqual(identity, expected.Identity) && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers && report.ExpectedSearches == expected.ExpectedSearches
 	}
 	final := filepath.Join(manifest.OutputDir, "scores.json")
 	var report Report
 	if err := readJSON(final, &report); err == nil {
 		if !checkIdentity(report) {
 			return Report{}, false, errors.New("terminal evaluation report has a different identity")
+		}
+		if manifest.RecallTrial == "" && report.Identity.Phase == "answers" {
+			locked := make(map[string]bool, len(questions))
+			for _, q := range questions {
+				locked[q.ID] = true
+			}
+			for _, score := range report.Scores {
+				if !locked[score.QuestionID] {
+					return Report{}, false, errors.New("terminal answer outside locked questions")
+				}
+			}
+			completed, complete := report.CompletedAnswers, report.Complete
+			if err := FinalizeReport(&report); err != nil || completed != report.CompletedAnswers || complete != report.Complete {
+				return Report{}, false, errors.New("invalid terminal answer report")
+			}
 		}
 		if manifest.RecallTrial != "" {
 			byID := make(map[string]Question, len(questions))
@@ -175,6 +192,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 		if err != nil || record.Hash != bytesHash(body) || record.Seed != hash ||
 			record.Ordinal < 0 || record.Ordinal >= len(questions) || score.QuestionID != questions[record.Ordinal].ID ||
 			name != scoreFilename(record.Ordinal, score.Policy) || score.Membership != nil || score.Timing != nil || score.WeightReplay != nil || score.Hop != nil ||
+			manifest.RecallTrial == "" && report.Identity.Phase == "answers" && !slices.Contains(readerPolicies(report.Identity.ReaderMode), score.Policy) ||
 			manifest.RecallTrial != "" && score.Policy != manifest.ReaderPolicy ||
 			manifest.RecallTrial != "hop" && score.TrialOutcome != nil ||
 			manifest.RecallTrial == "hop" && validateHopScore(score, report.Identity.Strategy) != nil {

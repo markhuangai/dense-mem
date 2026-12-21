@@ -1,4 +1,3 @@
-const policies = ["single", "multi_turn"];
 const unavailable = "Unavailable";
 
 function label(value, limit = 160) {
@@ -80,6 +79,7 @@ function selectionLines(report) {
 }
 
 export function evaluationSummary(report, { heading, source, image, workers }) {
+  const policies = report.reader_mode === "single" && !report.recall_trial ? ["single"] : ["single", "multi_turn"];
   const setting = (key) => {
     const values = new Set(report.datasets.map(row => row.identity?.[key]).filter(Boolean));
     return values.size === 1 ? label(values.values().next().value) : values.size > 1 ? "Mixed settings" : unavailable;
@@ -103,7 +103,8 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Answer workers per dataset: ${number(workers)}`,
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
-    ...selectionLines(report), "",
+    ...selectionLines(report),
+    ...(report.reader_mode ? [`- Readers: ${["single", "single+multiple"].includes(report.reader_mode) ? report.reader_mode : unavailable}. Requested multi-hop: ${report.multi_hop ? "on" : "off"}.`] : []), "",
     ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -119,7 +120,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
         cell.complete ? "Complete" : "Incomplete";
       const mean = axis?.mean;
       const tokens = reportedTokens(axis);
-      lines.push(`| ${label(row.dataset)} | ${policy} | ${status} | ${number(axis?.completed)} / ${number(axis?.expected ?? row.expected / 2)} | ${number(axis?.failed)} | ${number(axis?.missing)} | ${fraction(mean?.recall_at_1)} | ${fraction(mean?.recall_at_5)} | ${fraction(mean?.recall_at_10)} | ${fraction(axis?.all_support_recovery_rate)} | ${fraction(mean?.exact_match)} | ${fraction(mean?.f1)} | ${fraction(mean?.cited_gold_source_coverage)} | ${tokens} |`);
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${status} | ${number(axis?.completed)} / ${number(axis?.expected ?? row.expected / policies.length)} | ${number(axis?.failed)} | ${number(axis?.missing)} | ${fraction(mean?.recall_at_1)} | ${fraction(mean?.recall_at_5)} | ${fraction(mean?.recall_at_10)} | ${fraction(axis?.all_support_recovery_rate)} | ${fraction(mean?.exact_match)} | ${fraction(mean?.f1)} | ${fraction(mean?.cited_gold_source_coverage)} | ${tokens} |`);
     }
     if (row.unavailable || row.failure) {
       const capture = row.capture_failure;
@@ -173,7 +174,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       const metric = row.source_metrics?.[policy];
       const mean = row.matrix?.find(axis => axis.policy === policy)?.mean;
       const rates = (name, ranks) => ranks.map(k => fraction(metric?.[`${name}_at_${k}`])).join(" / ");
-      lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / 2)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", split ? [1, 5, 10] : [5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / policies.length)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", split ? [1, 5, 10] : [5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
     }
   }
   if (!split) {

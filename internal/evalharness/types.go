@@ -62,6 +62,8 @@ type TrialIdentity struct {
 }
 
 type Manifest struct {
+	MultiHop   *bool  `json:"multi_hop,omitempty"`
+	ReaderMode string `json:"reader_mode,omitempty"`
 	TrialIdentity
 	HopMappingHash       string             `json:"hop_mapping_sha256,omitempty"`
 	HopCanonicalHash     string             `json:"hop_canonical_sha256,omitempty"`

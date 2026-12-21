@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -81,6 +82,8 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
+	MultiHop   *bool  `json:"multi_hop,omitempty"`
+	ReaderMode string `json:"reader_mode,omitempty"`
 	TrialIdentity
 	Strategy               string `json:"retrieval_strategy,omitempty"`
 	MappingHash            string `json:"mapping_sha256,omitempty"`
@@ -431,7 +434,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	if phase == "" {
 		phase = "answers"
 	}
-	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * 2, CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	report := Report{Identity: Reproducibility{Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
 	if manifest.RecallTrial != "" {
 		report.Identity.Version = 2
 		if manifest.RecallTrial == "hop" {
@@ -440,6 +443,9 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		report.Identity.Strategy, _ = recallcontract.TrialStrategy(manifest.RecallTrial, manifest.ReaderPolicy)
 		report.Identity.TrialIdentity = manifest.TrialIdentity
 		report.ExpectedAnswers = questionCount
+	} else if phase == "answers" {
+		report.Identity.ReaderMode = manifest.readerMode()
+		report.Identity.MultiHop = new(manifest.Mode == "live" && manifest.MultiHopEnabled())
 	}
 	if phase == "retrieval" {
 		report.Identity.ScoringPolicy = "initial-recall-canonical-sources-v1"
@@ -456,7 +462,7 @@ func FinalizeReport(report *Report) error {
 	if report.Identity.Phase == "retrieval" {
 		return finalizeSearches(report)
 	}
-	policies := []string{"single", "multi_turn"}
+	policies := readerPolicies(report.Identity.ReaderMode)
 	split := report.Identity.RecallTrial != ""
 	if split {
 		identity := report.Identity
@@ -468,6 +474,9 @@ func FinalizeReport(report *Report) error {
 		report.SuccessfulTimings = nil
 	} else if report.Identity.TrialIdentity != (TrialIdentity{}) || report.Identity.MappingHash != "" || report.Identity.Strategy != "" || report.SuccessfulTimings != nil {
 		return errors.New("trial fields in shared score report")
+	}
+	if len(policies) == 0 {
+		return errors.New("invalid reader_mode")
 	}
 	questions := report.ExpectedAnswers / len(policies)
 	if report.Identity.Condition != scoringCondition {
@@ -499,7 +508,7 @@ func FinalizeReport(report *Report) error {
 		} else if score.Hop != nil || score.TrialOutcome != nil || score.WeightReplay != nil || score.Membership != nil || score.Timing != nil || score.FirstReaderDigest != "" || score.FirstReaderVersion != "" {
 			return errors.New("trial measurement in shared score")
 		}
-		if score.Condition != scoringCondition || (score.Policy != "single" && score.Policy != "multi_turn") {
+		if score.Condition != scoringCondition || !slices.Contains(policies, score.Policy) || score.QuestionID == "" {
 			return errors.New("invalid scored condition or policy")
 		}
 		key := score.Condition + ":" + score.Policy + ":" + score.QuestionID

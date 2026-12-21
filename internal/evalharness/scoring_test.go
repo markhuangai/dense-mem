@@ -223,7 +223,7 @@ func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
 		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
 		return modelprovider.StructuredResult{Content: string(body)}, err
 	})
-	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers"}
+	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers", Mode: "live", ReaderMode: readerBoth}
 	scores, err := runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, recalls.Load())
@@ -233,6 +233,15 @@ func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
 		rows = append(rows, score.QuestionID+"/"+score.Policy)
 	}
 	require.ElementsMatch(t, []string{"musique:0/single", "musique:0/multi_turn", "musique:1/single", "musique:1/multi_turn"}, rows)
+	m.ReaderMode = ""
+	scores, err = runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, recalls.Load())
+	require.Len(t, scores, 2)
+	for _, score := range scores {
+		require.True(t, score.Completed)
+		require.Equal(t, "single", score.Policy)
+	}
 }
 
 func TestAnswerNormalizationRules(t *testing.T) {

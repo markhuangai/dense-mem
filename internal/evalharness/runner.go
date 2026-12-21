@@ -232,7 +232,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			if err := client.Capture.EmitContext(work, "server_settings", report.ServerSettings); err != nil {
 				return report, err
 			}
-			if err := report.ServerSettings.validateLive(); err != nil {
+			if err := report.ServerSettings.validateLive(manifest.MultiHopEnabled()); err != nil {
 				stage = "live server settings"
 				return report, err
 			}
@@ -284,12 +284,15 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	if err := client.Capture.EmitContext(ctx, "condition_started", map[string]string{"condition": condition}); err != nil {
 		return nil, err
 	}
-	policies := []string{"single", "multi_turn"}
+	policies := readerPolicies(manifest.readerMode())
 	if manifest.RecallTrial != "" || manifest.ReaderPolicy != "" {
 		if err := manifest.validateTrial(); err != nil {
 			return nil, err
 		}
 		policies = []string{manifest.ReaderPolicy}
+	}
+	if len(policies) == 0 {
+		return nil, errors.New("invalid reader_mode")
 	}
 	progress := captureProgress{Stage: "questions", Condition: condition, Unit: "answers", Total: len(questions) * len(policies)}
 	retrieval := manifest.Phase == "retrieval"
