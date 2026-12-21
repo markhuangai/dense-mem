@@ -54,6 +54,26 @@ scripts/e2e.sh ontology_management
 
 The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
 
+### Guided Onboarding Proof
+
+The [#222 guided setup preview](https://github.com/markhuangai/dense-mem/issues/222) registers `onboarding` as an exclusive production scenario in `scripts/e2e-scenarios.json`. This deterministic integration check uses a disposable Docker controller and an approved private test environment. Keep production data and real provider credentials out of the test. Run these commands from a checkout of [application candidate `1ac4624f`](https://github.com/markhuangai/dense-mem/commit/1ac4624ff62b3126f8e9b06f84dc6667e611770d). The [Quick Start Compose baseline]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}) predates this scenario.
+
+```bash
+node scripts/e2e-scenario-registry.mjs --scenario onboarding
+DENSE_MEM_E2E_ENV_FILE="${verified_test_env:?select the private test environment}" scripts/e2e.sh onboarding
+```
+
+When container checks run in GitHub instead, use the authorized production-image E2E on the reviewed head and record its run URL, exact source SHA, immutable candidate image digest, scenario selection, and teardown result. A green parent job without the named assertions is not proof.
+
+| Gate | Evidence to look for |
+| --- | --- |
+| Fresh start and repair | The server rejects missing mandatory settings separately. A valid startup has no seeded team or keys. On a deliberately incompatible structured reply the real validator exhausts its bounded repair; the operator corrects the test provider fixture, retests explicitly, and structural readiness stays unchanged. No provider request on a checklist read. |
+| Authenticated setup | Existing Control, manager, member and employee paths behave as their roles allow; the correct key/grant/resource works and a mismatched one does not. Require the registered `http/TestOnboardingIsolationIntegration` PostgreSQL case, including isolation between owners within a team. |
+| Real clients and browsers | A single wheel from that source supplies three clean Python environments; a fresh Node directory has the pinned official SDK. Desktop Chromium copies and executes eight actual clipboard programs unchanged; Pixel 7 checks the mounted mobile flow. Verify both default and named resources, permitted private writes, terminal results, and actual Recall/Trace IDs. |
+| Diagnostics and cleanup | Use isolated deterministic structured/embedding transport, test identity provider and loopback OAuth. Correlate protected logs from failure through the separate successful retest. Keep credentials and private bodies out of public outputs, screenshots, videos and traces. Check run-owned files and containers are removed, including on failure. |
+
+Passing the selected scenario is not the release gate. Require applicable current-head review, CodeQL, Repository CI and Production image E2E; verify the separate docs-source PR’s **Documentation site** check. After the app merges, verify a fresh exact-source run, the containing release/image and package provenance, then the docs sync receipt and live guide links before claiming availability. This guide states what to verify, not that a candidate has passed, shipped, or been deployed. See [documentation publication]({{ '/Documentation-Maintenance/#publish-and-recover' | relative_url }}).
+
 ### Evidence-led Recall proof
 
 For [#1080](https://github.com/markhuangai/dense-mem/issues/1080), run the

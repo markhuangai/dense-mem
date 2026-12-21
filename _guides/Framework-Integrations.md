@@ -17,6 +17,26 @@ The core installs neither framework. Use the `adk` or `langchain` extra shown be
 
 For an unpublished revision, build and verify its wheel using the [development checks]({{ '/Development-And-Testing/#python-package-and-frameworks' | relative_url }}), then run `python -m pip install /path/to/densemem-VERSION-py3-none-any.whl`.
 
+### Run The Copied Python Examples
+
+A build containing guided setup offers **Python**, **Google ADK**, and **LangChain**, each with a **Static API key** or **Caller OAuth access token**. Select and copy one complete program from [Connect]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}). Start in an empty directory with Python 3.11–3.14 and save the copy unchanged as `connect.py`. For source previews, use **one verified wheel from the same application source** rather than assuming the latest public package matches. Set `WHEEL` to its absolute filename.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install "${WHEEL:?set the absolute wheel filename}"
+python -m pip check
+python connect.py
+```
+
+That installs the **Python** core example. For **Google ADK** or **LangChain**, start in a separate empty directory and fresh virtual environment; replace only the install line with `python -m pip install "${WHEEL}[adk]"` or `python -m pip install "${WHEEL}[langchain]"`. Prepare the selected credential and operation keys privately **before** running any copy. The core requires `mcp>=1.30.0,<2`; the ADK extra pins `google-adk==2.14.1`; the LangChain extra supports `langchain-core>=1.5.4,<2`. A core install does not install either framework.
+
+For ADK, resolve the credential for the actual **(app name, user ID)** pair, not one global token shared across arbitrary callers. The copy runs Recall and Trace even when session ingest is disabled or not granted. Before running it, make sure its Recall query has matching Evidence visible to the same API key or OAuth access token the copy uses. If needed, have an already authorized writer add it in a space that credential can read rather than adding write scopes to the reader.
+
+The optional session write runs only when the copied requests include it and the server advertises `ingest_session` to that bearer. On success, the ADK example prints `Trace evidence:` followed by the recalled Evidence ID. This confirms that Trace returned the same ID. It does not confirm that the optional session write stored new Evidence. For replay, retain the immutable events and session ID.
+
+For LangChain, create matching visible Evidence beforehand: the retriever does not add a memory when nothing is found. The server, not the examples, controls which tools and spaces the actual bearer can use.
+
 ## Authentication And Operations
 
 ```python

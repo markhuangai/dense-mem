@@ -47,6 +47,19 @@ The API-key login can opt into **Keep me signed in for 7 days**. The portal exch
 
 The `<base>/mcp` address comes from the shared public base. With no configured base, the dialog labels the browser address for direct API-key clients. Switching workspaces updates the portal team and leaves the copied MCP URL unchanged. [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
 
+### Guided Setup By Role
+
+Builds with guided setup show a read-only checklist in **All teams** or the selected team in Control and in **Connect** after user sign-in. No checklist creates a team, issues a key, or links an identity. If a read fails, retry the checklist or go straight to the existing administration screen. An optional step marked missing is not a failed installation.
+
+| Who is signed in? | Where the next action belongs |
+| --- | --- |
+| Private Control operator | Select an active team to inspect credential inventory. Use the team directory and **Credentials** for initial setup. A count of active keys does not verify scopes, current grants, rate policy, or client connectivity. |
+| API-key manager | Use **Team** for ordinary member credentials in the current team. This does not grant SSO-owned personal credential creation. An ordinary API-key member cannot issue team credentials. |
+| Employee using SSO | Sign in with an enabled provider and select an entitled team. An eligible member uses **My credentials**; a manager uses **Team**, not a personal issuance shortcut. Employee sign-in verifies this portal session, not MCP access. |
+| No key and no employee SSO | Ask the private Control operator for a team credential through your usual approved channel. The public portal cannot infer an administrative URL or issue the first key. |
+
+Employee SSO, Control SSO, typed Decisions, and installing a particular client are optional. A configured provider is not a successful sign-in. For the MCP authority, access-token audience, and consent policy see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) and [Browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
+
 ## Credentials And API Keys
 
 | Concept | Behavior |
