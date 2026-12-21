@@ -61,7 +61,7 @@ var inventory = func() []relation {
 	}
 	for index := range result {
 		if result[index].Name == "remember_headings" {
-			result[index].Projection = "to_jsonb(t)-'local_heading_intake'"
+			result[index].Projection = "to_jsonb(t)-'local_heading_intake'-'checked_at'"
 		}
 		if result[index].Name == "credentials" {
 			result[index].Scope += " AND t.kind='api_key'"

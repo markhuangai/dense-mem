@@ -1385,6 +1385,47 @@ func TestTeamTransferActiveTransactionKeepsLeaseRenewalAndRejectsExpiredCommit(t
 }
 
 func TestHeadingTransferConsent(t *testing.T) {
+	t.Run("review_freshness", func(t *testing.T) {
+		ctx := t.Context()
+		a, b := newTransferDatabase(t), newTransferDatabase(t)
+		for _, changed := range []bool{false, true} {
+			team, key := a.team(t, "heading-review-"+uuid.NewString())
+			a.rememberParts(t, key, domain.MemorySpacePrivate, "Atlas\n", "Storage moved.")
+			require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+				return tx.Exec("UPDATE remember_headings SET checked_at=now()-interval '2 days' WHERE team_id=?", team).Error
+			}))
+			job := confirmTransfer(t, a, b, team)
+			pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+			require.NoError(t, err)
+			_, err = a.Store.ReceiveConfirmation(ctx, *pairing, transfer.PeerJob(*job))
+			require.NoError(t, err)
+			n, _, err := a.Knowledge.WithHeadingPass(ctx, "fixture", func(context.Context, knowledgecontract.HeadingWork, knowledgecontract.HeadingItem) error {
+				t.Fatal("healthy heading unexpectedly required provider work")
+				return nil
+			})
+			require.NoError(t, err)
+			require.Zero(t, n)
+			require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+				var checked bool
+				if err := tx.Raw("SELECT checked_at>now()-interval '1 day' FROM remember_headings WHERE team_id=?", team).Row().Scan(&checked); err != nil {
+					return err
+				}
+				require.True(t, checked)
+				if changed {
+					return tx.Exec("DELETE FROM recall_heading_vectors WHERE team_id=?", team).Error
+				}
+				return nil
+			}))
+			paused, err := a.Store.ApprovePause(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			if changed {
+				require.Equal(t, transfer.ReviewRequired, paused.Phase)
+				require.Equal(t, "source_changed", paused.LastReason)
+			} else {
+				require.Equal(t, transfer.Snapshotting, paused.Phase)
+			}
+		}
+	})
 	t.Run("restart_and_provider_change", func(t *testing.T) { testRebuildRestartAndChangedContract(t, true) })
 	t.Run("private_erasure", headingTransferErasure)
 	t.Run("declined", func(t *testing.T) {

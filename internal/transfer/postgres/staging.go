@@ -411,6 +411,7 @@ func insertRecordTx(tx *gorm.DB, name string, row json.RawMessage) error {
 	// A source can never grant the destination permission to generate headings.
 	if name == "remember_headings" {
 		delete(fields, "local_heading_intake")
+		delete(fields, "checked_at")
 	}
 	selected := []string{}
 	for _, column := range columns {
