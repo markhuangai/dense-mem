@@ -110,7 +110,10 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity$",
       "phase": "precheck",
-      "source": "cmd/internal/serverapp/runner_seed_integration_test.go"
+      "source": "cmd/internal/serverapp/runner_seed_integration_test.go",
+      "required_subtests": [
+        "untitled_seed_restore"
+      ]
     },
     {
       "id": "server/TestOAuthASServerCompositionIntegration",

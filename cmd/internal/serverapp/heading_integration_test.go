@@ -78,7 +78,7 @@ func (p *headingProvider) Complete(ctx context.Context, r modelprovider.Structur
 		reuse := strings.Contains(r.Messages[1].Content, "Reused ordinary input")
 		result, err := partitionFixtureCompleteWithCuts(r, func(i assessor.PartitionItem) []string {
 			var refs []string
-			for _, match := range regexp.MustCompile("\\n⟦([^⟧]+)⟧").FindAllStringSubmatch(i.BoundaryText, -1) {
+			for _, match := range regexp.MustCompile(`\n⟦([^⟧]+)⟧`).FindAllStringSubmatch(i.BoundaryText, -1) {
 				refs = append(refs, match[1])
 			}
 			if reuse {
@@ -596,7 +596,9 @@ func TestHeadingLifecycleAndErasure(t *testing.T) {
 	})
 }
 func TestHeadingRestoredSeedReadiness(t *testing.T) {
-	t.Run("startup_to_freeze", headingStartupToFreeze)
+	t.Run("startup_to_freeze", func(t *testing.T) {
+		headingStartupToFreeze(t, []string{"Atlas", "Boreal"}, 2, 0)
+	})
 	t.Run("lost_guard", headingGuardLoss)
 	f := newHeadingFixture(t)
 	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
@@ -625,6 +627,8 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 			require.NoError(t, err)
 		}
 		lock()
+		// One saved link remains, but the other eligible items are undecided.
+		require.EqualValues(t, 1, f.count(t, "recall_heading_vectors"))
 		_, err = evalharness.MeasureFrozenHeadings(t.Context(), conn)
 		require.Error(t, err)
 		_, err = f.worker.Run(t.Context())
@@ -1328,11 +1332,11 @@ func headingGuardLoss(t *testing.T) {
 	require.Zero(t, f.provider.calls)
 }
 
-func headingStartupToFreeze(t *testing.T) {
+func headingStartupToFreeze(t *testing.T, openings []string, titles, generated int) {
 	f := newHeadingFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	for i, title := range []string{"Atlas", "Boreal"} {
+	for i, title := range openings {
 		req := headingRequest(title, domain.MemorySpaceTeamShared)
 		req.Evidence[0].Content = fmt.Sprintf("%s\nStorage moved %d.\nVersion shipped %d.", title, i, i)
 		_, err := f.service.Remember(f.ctx, req)
@@ -1344,6 +1348,8 @@ func headingStartupToFreeze(t *testing.T) {
 	require.NoError(t, err)
 	n := evalharness.Native{DB: db}
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT team_id,owner_profile_id,space_id,space_generation FROM remember_submitted_items WHERE team_id=$1 LIMIT 1", f.actor.TeamID).Scan(&n.Scope.TeamID, &n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation))
+	ordinary, err := n.SearchFingerprint(ctx)
+	require.NoError(t, err)
 	// Use a separate restricted login, including FORCE RLS on tables it owns.
 	dsn, err := url.Parse(f.admin.Dialector.(*pgdriver.Dialector).Config.DSN)
 	require.NoError(t, err)
@@ -1397,6 +1403,17 @@ func headingStartupToFreeze(t *testing.T) {
 			return
 		}
 		require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
+		repo, contract, input := f.sharedSearch(t)
+		hits, err := repo.ReadEvidenceCandidates(f.ctx, input, contract, 6)
+		require.NoError(t, err)
+		require.Len(t, hits.VectorHits, 6)
+		contextual := 0
+		for _, hit := range hits.VectorHits {
+			if hit.HeadingVersion != "" {
+				contextual++
+			}
+		}
+		require.Equal(t, 2, contextual)
 		require.Empty(t, result, "scoring must remain blocked until both items publish")
 	}
 	count, err := f.worker.Run(ctx)
@@ -1413,7 +1430,11 @@ func headingStartupToFreeze(t *testing.T) {
 	require.Zero(t, r.measurement.InputTokens)
 	require.Zero(t, r.measurement.OutputTokens)
 	require.Equal(t, 4, r.measurement.Vectors)
-	require.Equal(t, 2, r.measurement.Titles)
+	require.Equal(t, titles, r.measurement.Titles)
+	require.Equal(t, generated, r.measurement.Generated)
+	after, err := n.SearchFingerprint(ctx)
+	require.NoError(t, err)
+	require.Equal(t, ordinary, after)
 	again, err := evalharness.MeasureFrozenHeadings(ctx, r.lock)
 	require.NoError(t, err)
 	require.Equal(t, r.measurement, again)

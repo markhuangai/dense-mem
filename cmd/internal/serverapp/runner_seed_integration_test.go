@@ -44,6 +44,9 @@ import (
 )
 
 func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
+	t.Run("untitled_seed_restore", func(t *testing.T) {
+		headingStartupToFreeze(t, []string{"Orion moved east.", "Orion moved west."}, 0, 2)
+	})
 	const legacyOperationLogVersion int64 = 20261201010001
 	f := newRunnerServiceFixtureAtMigration(t, legacyOperationLogVersion)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)

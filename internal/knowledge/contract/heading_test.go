@@ -45,3 +45,29 @@ func TestHeadingUnitDecisionCompoundIdentifiers(t *testing.T) {
 	_, err := ResolveHeading(HeadingGenerated, "Atlas 2.8 DB-17", original, 23, true)
 	require.NoError(t, err)
 }
+
+func TestHeadingUnitDecisionReconstruction(t *testing.T) {
+	const original = "東京\n移転"
+	item := HeadingItem{
+		Original: original, Hash: EvidenceContentHash(original),
+		Parts:    []HeadingPart{{End: 3, Body: "東京\n"}, {Index: 1, Start: 3, End: 5, Body: "移転"}},
+		Decision: Heading{Kind: HeadingTitle, Text: "東京", Model: "fixture"},
+	}
+	require.NoError(t, item.Validate())
+	for name, corrupt := range map[string]func(*HeadingItem){
+		"changed original":     func(i *HeadingItem) { i.Original += "!" },
+		"missing tail":         func(i *HeadingItem) { i.Parts = i.Parts[:1] },
+		"overlap":              func(i *HeadingItem) { i.Parts[1].Start-- },
+		"wrong passage":        func(i *HeadingItem) { i.Parts[1].Body = "別件" },
+		"unrelated title":      func(i *HeadingItem) { i.Decision.Text = "大阪" },
+		"unknown model":        func(i *HeadingItem) { i.Decision.Model = "" },
+		"unsupported decision": func(i *HeadingItem) { i.Decision.Kind = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			broken := item
+			broken.Parts = append([]HeadingPart(nil), item.Parts...)
+			corrupt(&broken)
+			require.Error(t, broken.Validate())
+		})
+	}
+}

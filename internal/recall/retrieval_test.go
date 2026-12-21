@@ -363,3 +363,58 @@ func TestHeadingUnitRanking(t *testing.T) {
 	batch.VectorHits = batch.VectorHits[1:]
 	require.Contains(t, recallCandidateIDs(fuseRecallCandidates(batch, input)), "a")
 }
+
+// A replacement heading changes which evidence wins between selection and
+// response. Each read gets a distinct evidence ID from spaceRecallStub.
+type changingHeadingSearch struct {
+	spaceRecallStub
+	revision int
+	changes  int
+}
+
+func (s *changingHeadingSearch) ReadEvidenceCandidates(ctx context.Context, in recallcontract.RecallEvidenceInput, c *searchcontract.ActiveSearchContract, limit int) (*recallcontract.RecallCandidateBatch, error) {
+	batch, err := s.spaceRecallStub.ReadEvidenceCandidates(ctx, in, c, limit)
+	if err != nil {
+		return nil, err
+	}
+	batch.VectorHits, batch.TextHits = batch.TextHits, nil
+	batch.VectorHits[0].HeadingVersion = fmt.Sprint(s.revision)
+	if s.revision < s.changes {
+		s.revision++
+	}
+	return batch, nil
+}
+
+func (s *changingHeadingSearch) HeadingsCurrent(_ context.Context, _ recallcontract.RecallEvidenceInput, _ searchcontract.ActiveSearchContract, versions []string) (bool, error) {
+	return len(versions) == 1 && versions[0] == fmt.Sprint(s.revision), nil
+}
+
+func TestHeadingUnitRankingRevisionChange(t *testing.T) {
+	for changes := range 3 {
+		t.Run(fmt.Sprintf("changes_%d", changes), func(t *testing.T) {
+			search := &changingHeadingSearch{changes: changes}
+			search.contract = &searchcontract.ActiveSearchContract{EmbeddingDimensions: 3, EmbeddingModel: "recall-model"}
+			provider := &recallEmbeddingProviderStub{}
+			svc := NewRecallService(RecallDependencies{Search: search, Provider: provider})
+			ctx := hopFixtureContext(t.Context(), hopFixtureActor(hopFixtureSpace(domain.MemorySpacePrivate)), nil)
+			result, err := svc.Recall(ctx, RecallRequest{Query: "release", TopicLimit: intPtr(0)})
+			require.Equal(t, 1, provider.calls)
+			require.Len(t, search.inputs, min(changes+1, 2))
+			if changes == 2 {
+				require.ErrorIs(t, err, errHeadingChanged)
+				require.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.Results, 1)
+			require.Equal(t, search.lastEvidenceID, result.Results[0].EvidenceID)
+			if changes == 1 {
+				require.Equal(t, search.inputs[0].QueryEmbedding, search.inputs[1].QueryEmbedding)
+				require.NotNil(t, result.Degradation)
+				require.Equal(t, "decision_reranking_stale", result.Degradation.Code)
+			} else {
+				require.Nil(t, result.Degradation)
+			}
+		})
+	}
+}

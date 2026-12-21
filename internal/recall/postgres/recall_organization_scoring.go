@@ -59,11 +59,6 @@ func augmentRecallVectorChannel(existing, topicStore []SearchHit, limit int, sco
 	return pooled[:min(len(pooled), limit)], nil
 }
 
-func recallBoundedVectorQuery(query string) string {
-	// Materialization keeps HNSW from approximating the explicitly bounded cosine scoring pool.
-	return "WITH scored AS MATERIALIZED (" + query + ") SELECT * FROM scored ORDER BY distance ASC, search_document_id ASC LIMIT ?"
-}
-
 func recallEvidenceSourceJoin(bounded bool) string {
 	if !bounded {
 		return `JOIN evidence_fragments AS source_fragment
