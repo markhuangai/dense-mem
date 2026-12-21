@@ -60,7 +60,7 @@ Evidence does not need a factual Relationship or support edge to be recalled. [E
 ## Optional Evidence-Led Multi-Hop
 
 The [private Control Portal switch]({{ '/Configuration/#evidence-led-follow-up-searches' | relative_url }})
-is off by default. When enabled, Recall can look for a missing connection
+is off by default in production. The evaluation workflow sets its own value on a disposable server. When enabled, Recall can look for a missing connection
 before returning its results. If a question asks where a project's owner works,
 the first search might identify the owner. A follow-up can use that exact name
 to find a separate passage about the office. The server returns Evidence; the
@@ -97,7 +97,9 @@ Recall rechecks the current read grant, original space generation and exact
 Evidence before provider work, after waits and before returning. If a clue
 becomes ineligible, discard discoveries that depend on it. A failed optional
 assessment retains only revalidated results and reports a degradation. A lost
-required grant or required read failure produces a typed error. Final conflicts,
+required grant or required read failure produces a typed error. Each new
+client call authenticates again. Protected DEBUG logging uses the eligible
+ranks from each lookup without fetching unselected candidates again. Final conflicts,
 topics, provenance and feedback reflect only the final selection. Clues are not
 stored as memory or feedback.
 
@@ -109,12 +111,12 @@ Check the omission counters before comparing timing breakdowns. Keep exact
 text and provider exchanges out of public logs and reports.
 
 An ordinary production request [samples the service-wide switch once](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L118-L127), after authentication and
-request validation. If the setting cannot be read or is invalid, ordinary
+request validation. Each authorized Recall reads PostgreSQL directly, so a new request sees a committed change without waiting for a local cache. A running request keeps its original switch value. If the setting cannot be read or is invalid, ordinary
 Recall skips multi-hop, reports degradation and keeps its normal authorized
 retrieval path. Neither a query nor a client option can turn it on.
 
 **中文说明：** 多跳召回使用管理员在私有控制门户保存的设置，而不是请求参数。
-未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，
+每次通过授权的请求直接从 PostgreSQL 读取一次设置。已开始的请求继续使用原值。生产环境未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，
 并保留原有授权范围内的检索。
 
 ## Topics And Equivalence
