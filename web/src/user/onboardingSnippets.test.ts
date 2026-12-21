@@ -120,8 +120,8 @@ describe("onboarding connection examples", () => {
     const host = "b%C3%BCcher.example";
     const resource = `https://${host}/lab/mcp`;
     for (const refused of [
-      resource.replace("b%C3%BC", "%62%C3%BC"), resource.replace("%C3%BC", "%c3%bc"),
-      resource.replace("%C3%BC", "ü"), resource.replace("cher", "ch%EF%BD%85r"), // Fullwidth e.
+      "https://%62%C3%BCcher.example/lab/mcp", "https://b%c3%bccher.example/lab/mcp",
+      "https://bücher.example/lab/mcp", resource.replace("cher", "ch%EF%BD%85r"), // Fullwidth e.
       resource.replace("cher", "%C2%ADcher"), resource.replace("cher", "%CD%8Fcher"), // U+00AD and U+034F.
       resource.replace(".example", "%2Eexample"), resource.replace(".example", "%E3%80%82example"),
       `https://${host}%2E/lab/mcp`, `https://${host}%E3%80%82/lab/mcp`, `https://${host}../lab/mcp`,

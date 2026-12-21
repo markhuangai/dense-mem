@@ -195,7 +195,9 @@ describe("UserPortalApp MCP context", () => {
       .mockImplementation(() => new Promise<Response>((resolve) => { finishRetry = resolve; }));
     const freshResponse = () => jsonResponse({ data: {
         viewer: "key", memory_access: freshAccess,
-        can_manage_team: false, can_manage_personal: false, can_rotate_key: false, steps: [],
+        can_manage_team: false, can_manage_personal: false, can_rotate_key: false,
+        steps: [{ id: "ingress", required: true, state: "unavailable", reason: "settings_unavailable",
+          next_action: "Cannot verify current public settings. Ask the Control operator to check configuration and retry." }],
         connection: { contract: "dense-mem.v2.8.0", requests: {}, allow_browser_key_fallback: false,
           allow_oauth: false, oauth_mode: "unavailable" },
       } });
