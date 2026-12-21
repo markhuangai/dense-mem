@@ -1,9 +1,34 @@
 package registry
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
+
+// ConnectionExampleRequests is a narrow, read-only view of the canonical
+// examples. The connected client's tools/list is still authoritative.
+func ConnectionExampleRequests(ctx context.Context, reg Registry, policy RuntimeToolPolicy, grants []string, privateWrite bool) map[string]map[string]any {
+	result := make(map[string]map[string]any, 4)
+	examples := contractToolExamples()
+	tools := reg.List()
+	policy = ResolveRuntimeToolPolicy(ctx, policy, tools...)
+	for _, tool := range tools {
+		switch tool.Name {
+		case ToolRemember, ToolIngestSession:
+			if !privateWrite {
+				continue
+			}
+		case ToolRecallMemory, ToolTraceMemory:
+		default:
+			continue
+		}
+		if IsContractTool(tool) && ToolVisible(ctx, tool, policy) && ToolScopesSatisfied(tool, grants) {
+			result[tool.Name] = examples[tool.Name].Request
+		}
+	}
+	return result
+}
 
 const (
 	returnedEvidenceID        = "<returned_evidence_id>"

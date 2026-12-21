@@ -194,7 +194,10 @@ it.each(["unchanged", "changed", "failed"])("discards a confirmed Control team d
   finish(new Response(JSON.stringify(outcome === "failed" ? { message: "refresh unavailable" } : { data: [team], pagination: { limit: 20, offset: 0, total: 1 } }), { status: outcome === "failed" ? 503 : 200, headers: { "Content-Type": "application/json" } }));
   await waitFor(() => expect(name).toBeEnabled());
   await waitFor(() => expect(name).toHaveValue(team.name));
-  if (outcome === "failed") expect(await screen.findByRole("alert")).toHaveTextContent("refresh unavailable");
+  if (outcome === "failed") {
+    const refreshUnavailable = await screen.findByText("refresh unavailable", { exact: true });
+    expect(refreshUnavailable.closest('[role="alert"]')).toBeInTheDocument();
+  }
   await userEvent.click(screen.getByRole("link", { name: "Logs" }));
   expect(await screen.findByRole("heading", { name: "Operation Logs" })).toBeInTheDocument();
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();

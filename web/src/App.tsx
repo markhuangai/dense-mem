@@ -33,6 +33,7 @@ import type { TeamWorkspaceTab } from "./control/TeamWorkspace";
 import { readError } from "./control/utils";
 import { isAbortError } from "./http";
 import { TeamDirectory } from "./control/TeamDirectory";
+import { OnboardingPanel } from "./control/OnboardingPanel";
 import type { LogReturn } from "./control/LogsPanel";
 import type { ConfigTab } from "./control/ConfigPanel";
 import { ApiError } from "./http";
@@ -331,6 +332,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
+      {(activeTab === "all-teams" || (activeTab === "teams" && selectedTeam)) && <OnboardingPanel key={activeTab + ":" + (selectedTeam?.id ?? "all")} api={api} teamID={activeTab === "teams" ? selectedTeam?.id : undefined} onOpen={(section) => void openSection(section)} />}
       {activeTab === "all-teams" && loadState === "error" ? <Button variant="outline" onClick={() => void loadTeams()}>Retry loading teams</Button> : activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
       {activeTab === "transfers" && <TeamTransferPanel api={api} teams={teams} />}
       {activeTab === "teams" && (selectedTeam ? <><nav aria-label="Team sections" className="team-pages">{teamPages.map(([id, name, Icon]) =>

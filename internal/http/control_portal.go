@@ -150,6 +150,7 @@ func NewControlPortalServerWithServices(
 		api.GET("/diagnostics/bundle", diagnostics.diagnosticBundle)
 	}
 	api.GET("/session", identity.session)
+	registerControlOnboarding(api, telemetry.Onboarding, telemetry.ProviderTest)
 	api.GET("/metrics", diagnostics.getMetrics)
 	api.GET("/telemetry", diagnostics.getTelemetry)
 	if telemetry.Convergence != nil {

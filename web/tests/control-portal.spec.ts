@@ -590,7 +590,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expectPageContained(page);
     await page.keyboard.press("Escape");
     await expect(navigation).toBeHidden();
-    await expect(page.getByRole("alert")).toHaveText("Team directory unavailable");
+    await expect(page.getByRole("alert").filter({ hasText: /^Team directory unavailable$/ })).toBeVisible();
   });
 }
 

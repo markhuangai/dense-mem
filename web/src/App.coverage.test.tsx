@@ -10,6 +10,7 @@ import {
   profileA,
   telemetrySnapshot,
 } from "./App.test-helpers";
+import type { ControlOnboarding } from "./onboarding-types";
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -43,6 +44,12 @@ describe("App coverage additions", () => {
       if (url.endsWith("/session")) return jsonResponse({ data: { authenticated: true } });
       if (new URL(url, location.origin).pathname.endsWith("/teams") && (init?.method ?? "GET") === "GET") return jsonResponse(page([]));
       if (url === "/control/auth/logout") return jsonResponse({});
+      if (url === "/control/api/onboarding" && (init?.method ?? "GET") === "GET") {
+        return jsonResponse({ data: {
+          viewer: "sso", selection: "none",
+          steps: [{ id: "team", required: true, state: "missing", reason: "no_teams", next_action: "Create a team in the team directory." }],
+        } satisfies ControlOnboarding });
+      }
       return jsonResponse({ data: {} });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -88,7 +95,8 @@ describe("App coverage additions", () => {
     await userEvent.clear(teamName);
     await userEvent.type(teamName, "ab");
     await userEvent.click(screen.getByRole("button", { name: /^Save$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("at least 3");
+    const validationError = await screen.findByText("Name must be at least 3 characters.", { exact: true });
+    expect(screen.getAllByRole("alert")).toContain(validationError);
     await userEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   }, 15000);
@@ -105,6 +113,14 @@ describe("App coverage additions", () => {
       if (url.startsWith("/control/api/telemetry?") && method === "GET") return jsonResponse({ data: telemetrySnapshot });
       if (method === "PATCH") return jsonResponse({ message: "team update failed" }, 500);
       if (method === "DELETE") return jsonResponse({ message: "team delete failed" }, 500);
+      const onboardingPath = "/control/api/onboarding";
+      const selectedOnboardingPath = onboardingPath + "?team_id=" + profileA.id;
+      if (method === "GET" && (url === onboardingPath || url === selectedOnboardingPath)) {
+        return jsonResponse({ data: {
+          viewer: "token_session", selection: url === selectedOnboardingPath ? "active" : "none",
+          steps: [{ id: "team", required: true, state: "configured", reason: "teams_present", next_action: "Select the team you intend to connect." }],
+        } satisfies ControlOnboarding });
+      }
       return jsonResponse({ data: {} });
     });
     vi.stubGlobal("fetch", fetchMock);

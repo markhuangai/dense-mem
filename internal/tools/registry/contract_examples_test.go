@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -8,7 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/markhuangai/dense-mem/internal/domain"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	session "github.com/markhuangai/dense-mem/internal/session/contract"
 )
 
 func TestContractToolExamplesValidateAgainstCurrentSchemas(t *testing.T) {
@@ -172,4 +176,45 @@ func cloneContractExampleRequest(t *testing.T, request map[string]any) map[strin
 		t.Fatal(err)
 	}
 	return cloned
+}
+
+type connectionExampleSessionStub struct {
+	session.API
+	enabled bool
+}
+
+func (s connectionExampleSessionStub) Available(context.Context) bool { return s.enabled }
+
+func TestContractToolExamplesRespectConnectionCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		privateWrite, intakeEnabled bool
+		want                        []string
+	}{
+		{"private-write connection", true, true, []string{ToolRecallMemory, ToolTraceMemory, ToolRemember, ToolIngestSession}},
+		{"intake disabled", true, false, []string{ToolRecallMemory, ToolTraceMemory, ToolRemember}},
+		{"read-only connection", false, true, []string{ToolRecallMemory, ToolTraceMemory}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, err := BuildActive(Dependencies{SessionBindings: SessionBindings{Service: connectionExampleSessionStub{enabled: tc.intakeEnabled}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := requestctx.Actor{TeamID: uuid.New(), OwnerID: uuid.New(), Grants: []string{"read"},
+				AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpaceTeamShared, Generation: 1}}}
+			if tc.privateWrite {
+				actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1})
+			}
+			got := ConnectionExampleRequests(requestctx.WithActor(t.Context(), actor), reg, RuntimeToolPolicy{}, actor.Grants, tc.privateWrite)
+			if len(got) != len(tc.want) {
+				t.Fatalf("example count = %d, want %d", len(got), len(tc.want))
+			}
+			examples := contractToolExamples()
+			for _, name := range tc.want {
+				if !reflect.DeepEqual(got[name], examples[name].Request) {
+					t.Errorf("missing or changed canonical request for %q", name)
+				}
+			}
+		})
+	}
 }

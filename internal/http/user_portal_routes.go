@@ -56,6 +56,7 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 
 	api := e.Group("/ui/api")
 	useUserPortalMiddleware(api, deps, authOpts)
+	registerUserOnboarding(api, deps.Onboarding)
 	registerTopicManagementRoutes(api, deps.TopicManagement)
 	api.POST("/session", portal.createPortalSession, httpmw.BindAndValidateStrict[dto.CreateUserPortalSessionRequest](userPortalCreateSessionBodyKey))
 

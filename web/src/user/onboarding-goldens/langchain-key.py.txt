@@ -1,0 +1,39 @@
+import asyncio
+import os
+from densemem import DenseMemClient
+
+from densemem.langchain import DenseMemRetriever
+
+endpoint = "https://memory.example.test/lab/mcp"
+query = "Where does Dense-Mem store durable knowledge?"
+trace_options = {
+    "include_evidence_content": True,
+    "include_transitions": True,
+    "max_events": 100,
+    "max_fragment_content_runes": 2000,
+}
+
+async def main():
+    auth = {"token": os.environ["DENSEMEM_API_KEY"]}
+    client = DenseMemClient(endpoint, **auth)
+    tools = {tool.name for tool in (await client.list_tools()).tools}
+    if not {"recall_memory", "trace_memory"} <= tools:
+        raise SystemExit("This credential must allow Recall and Trace.")
+
+    # Read-only: this query needs matching Evidence visible to this credential.
+    retriever = DenseMemRetriever(endpoint, k=5, **auth)
+    documents = await retriever.ainvoke(query)
+    evidence_id = documents[0].metadata["densemem"]["evidence_id"] if documents else None
+    if not evidence_id:
+        raise SystemExit("No matching Evidence is visible to this credential. Add it with a permitted writer and try again.")
+    trace = await client.trace_memory({**trace_options, "evidence_id": evidence_id})
+    if not trace["evidence"] or trace["evidence"]["evidence_id"] != evidence_id:
+        raise SystemExit("Trace did not return the recalled Evidence.")
+    print("Trace evidence:", evidence_id)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Exception:
+        raise SystemExit("Dense-Mem connection or operation failed. Check the resource, credential scopes and server availability.") from None

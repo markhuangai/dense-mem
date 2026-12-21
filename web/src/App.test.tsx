@@ -97,7 +97,8 @@ describe("App", () => {
     });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out could not be confirmed. Please retry.");
+    const signOutError = await screen.findByText("Sign-out could not be confirmed. Please retry.", { exact: true });
+    expect(screen.getAllByRole("alert")).toContain(signOutError);
     expect(screen.getByRole("button", { name: "Sign out" })).toBeVisible();
     expect(screen.queryByLabelText(/control token/i)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));

@@ -305,18 +305,24 @@ if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", 
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
 }
-if (["oauth_provider_compatibility", "user_portal_prefix"].includes(scenario)) {
+if (["oauth_provider_compatibility", "user_portal_prefix", "onboarding"].includes(scenario)) {
   serverEnvironment.set("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", "entra-claims-fixture-secret");
 }
-if (scenario === "user_portal_prefix") serverEnvironment.set("USER_PORTAL_BASE_PATH", "/lab");
+if (scenario === "user_portal_prefix" || scenario === "onboarding") serverEnvironment.set("USER_PORTAL_BASE_PATH", "/lab");
+if (scenario === "onboarding") {
+  serverEnvironment.set("TELEMETRY_ENABLED", "false");
+  serverEnvironment.set("OTLP_ENABLED", "false");
+}
 if (scenario === "full") {
   for (const [key, value] of Object.entries({
     AI_API_URL: "http://synchronous-write-provider:8787/v1",
     AI_API_KEY: "dense-mem-grafana-e2e-key",
   })) serverEnvironment.set(key, value);
 }
-if (scenario === "google_adk_memory" || scenario === "session_ingest" || scenario === "python_client" || scenario === "full" || scenario === "synchronous_write" || scenario === "synchronous_write_telemetry_disabled") serverEnvironment.set("SESSION_INGEST_ENABLED", "true");
-if (["google_adk_memory", "langchain_retriever", "python_client"].includes(scenario)) serverEnvironment.set("RATE_LIMIT_PER_MINUTE", "1000");
+if (["google_adk_memory", "session_ingest", "python_client", "full", "synchronous_write", "synchronous_write_telemetry_disabled", "onboarding"].includes(scenario)) {
+  serverEnvironment.set("SESSION_INGEST_ENABLED", "true");
+}
+if (["google_adk_memory", "langchain_retriever", "python_client", "onboarding"].includes(scenario)) serverEnvironment.set("RATE_LIMIT_PER_MINUTE", "1000");
 if (has("synchronous_write")) {
   for (const [key, value] of Object.entries({
     AI_API_URL: "http://synchronous-write-provider:8787/v1",
@@ -329,7 +335,7 @@ if (has("synchronous_write")) {
     AI_VERIFIER_DISABLE_TEMPERATURE: "true",
   })) serverEnvironment.set(key, value);
 }
-if (["synchronous_write", "session_ingest", "python_client", "memory_space_isolation", "mcp_transport_cancellation"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
+if (["synchronous_write", "session_ingest", "python_client", "memory_space_isolation", "mcp_transport_cancellation", "onboarding"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
 if (scenario === "synchronous_write") {
   serverEnvironment.set("AI_VERIFIER_HEADERS_FILE", "/e2e/gateway/headers.json");
   serverVolumes.push("gateway-headers:/e2e/gateway:ro");
@@ -352,8 +358,10 @@ if (fixtureEmbeddingProvider) {
   const providerService = [
     "    command: [\"sh\", \"-c\", \"sleep infinity\"]",
     "    environment:",
-    `      DENSE_MEM_E2E_EMBEDDING_BASE_URL: ${fromEnv("AI_API_URL")}`,
-    `      DENSE_MEM_E2E_EMBEDDING_API_KEY: ${fromEnv("AI_API_KEY")}`,
+    ...(scenario === "onboarding" ? [] : [
+      `      DENSE_MEM_E2E_EMBEDDING_BASE_URL: ${fromEnv("AI_API_URL")}`,
+      `      DENSE_MEM_E2E_EMBEDDING_API_KEY: ${fromEnv("AI_API_KEY")}`,
+    ]),
     `      DENSE_MEM_E2E_EMBEDDING_MODEL: ${fromEnv("AI_API_EMBEDDING_MODEL")}`,
     `      DENSE_MEM_E2E_EMBEDDING_DIMENSIONS: ${fromEnv("AI_API_EMBEDDING_DIMENSIONS")}`,
     `      DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "${scenario === "synchronous_write_telemetry_disabled"}"`,
@@ -365,6 +373,7 @@ if (fixtureEmbeddingProvider) {
     providerService.push(`      DENSE_MEM_E2E_PROVIDER_TIMEOUT_DELAY_MS: "${(Math.max(timeoutSeconds, 30) + 5) * 1000}"`);
   }
   if (scenario === "synchronous_write") providerService.push('      DENSE_MEM_E2E_GATEWAY_HEADERS: "1"');
+  if (scenario === "onboarding") providerService.push('      DENSE_MEM_E2E_ONBOARDING_FIXTURE: "1"');
   helperServices.push(["synchronous-write-provider", providerService]);
 }
 if (has("oauth") || has("oauth_compatibility")) {
@@ -701,6 +710,31 @@ run_mcp_sdk_parity_driver() {
     go test ./internal/mcp -run '^TestConformanceHarness$' -count=1
 }
 
+verify_onboarding_required_startup() {
+  local scenario="$1" project="$2"
+  shift 2
+  [[ "$scenario" == "onboarding" ]] || return 0
+  # One-shot server must reject missing mandatory inputs before first boot.
+  # Capture diagnostics privately without printing provider or tenant data.
+  local name missing status container_name owned
+  for name in CONTROL_PORTAL_TOKEN AI_API_URL; do
+    container_name="${project}-onboarding-missing-${name,,}"
+    ! docker inspect "$container_name" >/dev/null 2>&1 || fail "onboarding startup fixture name is already in use"
+    status=0
+    missing="$(timeout 30s docker compose --env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" \
+      --file "$COMPOSE_FILE" --file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$@" \
+      run --rm --no-deps -T --name "$container_name" -e "$name=" server 2>&1)" || status=$?
+    if owned="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container_name" 2>/dev/null)"; then
+      [[ "$owned" == "$project" ]] || fail "onboarding startup fixture ownership is unverified"
+      docker rm -f "$container_name" >/dev/null || fail "onboarding startup fixture cleanup failed"
+      fail "onboarding startup fixture left a container"
+    fi
+    [[ "$status" == 1 && "$missing" == *"$name"* && "$missing" == *"required"* ]] || fail "onboarding startup did not report missing $name"
+    # Stdout is reserved for the final Compose project name.
+    printf 'onboarding required startup setting rejected: %s\n' "$name" >&2
+  done
+}
+
 start_stack() (
   local run_id="$1" attempt="$2" phase="$3" scenario="$4" image_ref="$5" source_dir="${6:-${PWD}}"
   validate_decimal "$run_id"
@@ -725,7 +759,7 @@ start_stack() (
   [[ "$helpers" =~ ^[a-z0-9_,]*$ ]] || fail "invalid helper profile list"
   local created_at
   created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [[ "$scenario" == "synchronous_write_telemetry_disabled" ]]; then
+  if [[ "$scenario" == "synchronous_write_telemetry_disabled" || "$scenario" == "onboarding" ]]; then
     export DENSE_MEM_E2E_TELEMETRY_DISABLED=1
     export DENSE_MEM_CI_TELEMETRY_ENABLED=false
   fi
@@ -755,12 +789,16 @@ start_stack() (
       done
       if ((transfer_secrets_available)); then startup_servers+=(server-b postgres-b redis-b); else cleanup_status=1; fi
     fi
+    if [[ "$scenario" == "onboarding" ]]; then
+      printf '%s\n' 'onboarding startup details are private; shared output omits raw server logs' >&2
+    else
     ci_compose logs --no-color --timestamps "${startup_servers[@]}" 2>&1 |
       redact_diagnostics "$ENV_FILE" "${DENSE_MEM_CI_TELEMETRY_SCRAPE_TOKEN:-}" "${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD:-}" "${startup_secrets[@]}" >&2
     local -a diagnostics_pipeline_status=("${PIPESTATUS[@]}")
     if ((diagnostics_pipeline_status[0] != 0 || diagnostics_pipeline_status[1] != 0)); then
       printf 'dense-mem CI controller: startup diagnostic capture incomplete for %s\n' "$project" >&2
       cleanup_status=1
+    fi
     fi
     cleanup_identity_cleanup_lock || cleanup_status=1
     stop_stack "$project" || cleanup_status=1
@@ -822,6 +860,7 @@ start_stack() (
   fi
   wait_for_postgres_service
   provision_postgres_runtime_role
+  verify_onboarding_required_startup "$scenario" "$project" "${profiles[@]}"
   if [[ "$scenario" == "team_transfer" ]]; then
     ci_compose "${profiles[@]}" up -d --wait --wait-timeout 120 postgres-b redis-b >/dev/null || fail "destination dependencies failed to start"
     wait_for_postgres_service postgres-b

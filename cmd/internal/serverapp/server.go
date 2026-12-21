@@ -27,6 +27,9 @@ import (
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallpostgres "github.com/markhuangai/dense-mem/internal/recall/postgres"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/service/onboarding"
+	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/lockadmission"
@@ -364,6 +367,21 @@ func RunActiveServer(
 			return fmt.Errorf("failed to configure runtime tool registry: %w", err)
 		}
 	}
+	onboardingStatus := &accessservice.OnboardingService{
+		Teams: teamService, Keys: teamRepo, Settings: appConfigService, EmployeeSSO: ssoService, ControlSSO: controlIdentityService,
+		PortalMount: cfg.UserPortalBasePath, TypedDecisionsConfigured: decisions != nil, Logger: rootLogger,
+		Examples: func(ctx context.Context, grants []string, privateWrite bool) map[string]map[string]any {
+			return registry.ConnectionExampleRequests(ctx, toolRegistry, registry.RuntimeToolPolicy{RecallFeedback: appConfigService}, grants, privateWrite)
+		},
+	}
+	var providerTest *onboarding.Probe
+	if !options.DisableControlPortal {
+		providerTest = &onboarding.Probe{
+			Structured: assessorProvider, Embedding: semanticwrite.NewProviderExecutor(openaiProvider), ActiveSearch: searchRepo.GetActiveSearchContract,
+			Limits: assessmentLimits, StructuredTimeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
+			EmbeddingTimeout: time.Duration(cfg.GetAIEmbeddingTimeoutSeconds()) * time.Second, Logger: rootLogger,
+		}
+	}
 	transport, err := buildTransportComposition(transportCompositionInputs{
 		startupCtx:               startupCtx,
 		cfg:                      cfg,
@@ -392,6 +410,8 @@ func RunActiveServer(
 		directoryIdentity:        directoryIdentityService,
 		controlIdentity:          controlIdentityService,
 		teamTransfer:             teamTransfer,
+		onboarding:               onboardingStatus,
+		providerTest:             providerTest,
 		privateMemory:            privateMemoryService,
 		auditService:             auditService,
 		securityService:          securityService,

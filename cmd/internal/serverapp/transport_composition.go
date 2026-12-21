@@ -23,6 +23,7 @@ import (
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/service/onboarding"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -76,6 +77,8 @@ type transportCompositionInputs struct {
 	topicMaintenance   *topics.MaintenanceService
 	topicManagement    *topics.ManagementService
 	recall             recall.RecallService
+	onboarding         *accessservice.OnboardingService
+	providerTest       *onboarding.Probe
 }
 
 type transportComposition struct {
@@ -223,6 +226,7 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		SecuritySvc:              deps.securityService,
 		SSOService:               deps.ssoService,
 		PortalSession:            deps.portalSession,
+		Onboarding:               deps.onboarding,
 		AppConfig:                deps.appConfig,
 		Config:                   &deps.cfg,
 		CredentialVerifier:       deps.credentialVerifier,
@@ -270,42 +274,38 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		if deps.oauthAS != nil {
 			controlOAuth = deps.oauthAS
 		}
-		controlServer, err := densehttp.NewControlPortalServerWithServices(
-			&deps.cfg,
-			deps.teamService,
-			deps.credentialService,
-			deps.usageMetrics,
-			densehttp.ControlPortalServices{
-				OAuth:               controlOAuth,
-				AuditExport:         auditExport,
-				Diagnostics:         diagnostics,
-				Reader:              deps.telemetry.Reader,
-				HTTPMetrics:         deps.telemetry.HTTPMetrics,
-				ScrapeHandler:       deps.telemetry.ScrapeHandler,
-				ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),
-				SSO:                 deps.ssoService,
-				Directory:           deps.directoryIdentity,
-				ControlIdentity:     deps.controlIdentity,
-				TeamTransfer:        deps.teamTransfer,
-				Config:              deps.appConfig,
-				Decisions:           deps.decisionConfig,
-				Logs:                deps.operationLogs,
-				RecallFeedback:      deps.recallFeedback,
-				TopicMaintenance:    deps.topicMaintenance,
-				EvidenceConflicts:   deps.evidenceConflicts,
-				Convergence:         deps.convergence,
-				RememberAttempts:    deps.rememberAttempts,
-				RememberInvocations: deps.rememberInvocations,
-				PrivateMemory:       deps.privateMemory,
-				PostgresPool: func() densehttp.PostgresPoolMetrics {
-					stats := pool.Stats()
-					return densehttp.PostgresPoolMetrics{ProcessStartedAt: poolObservedSince, WaitCount: stats.WaitCount, WaitDurationNS: stats.WaitDuration.Nanoseconds()}
-				},
+		controlServices := densehttp.ControlPortalServices{
+			Onboarding:          deps.onboarding,
+			OAuth:               controlOAuth,
+			AuditExport:         auditExport,
+			Diagnostics:         diagnostics,
+			Reader:              deps.telemetry.Reader,
+			HTTPMetrics:         deps.telemetry.HTTPMetrics,
+			ScrapeHandler:       deps.telemetry.ScrapeHandler,
+			ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),
+			SSO:                 deps.ssoService,
+			Directory:           deps.directoryIdentity,
+			ControlIdentity:     deps.controlIdentity,
+			TeamTransfer:        deps.teamTransfer,
+			Config:              deps.appConfig,
+			Decisions:           deps.decisionConfig,
+			Logs:                deps.operationLogs,
+			RecallFeedback:      deps.recallFeedback,
+			TopicMaintenance:    deps.topicMaintenance,
+			EvidenceConflicts:   deps.evidenceConflicts,
+			Convergence:         deps.convergence,
+			RememberAttempts:    deps.rememberAttempts,
+			RememberInvocations: deps.rememberInvocations,
+			PrivateMemory:       deps.privateMemory,
+			PostgresPool: func() densehttp.PostgresPoolMetrics {
+				stats := pool.Stats()
+				return densehttp.PostgresPoolMetrics{ProcessStartedAt: poolObservedSince, WaitCount: stats.WaitCount, WaitDurationNS: stats.WaitDuration.Nanoseconds()}
 			},
-			healthConfig,
-			deps.logger,
-			deps.securityService,
-		)
+		}
+		if deps.providerTest != nil {
+			controlServices.ProviderTest = deps.providerTest
+		}
+		controlServer, err := densehttp.NewControlPortalServerWithServices(&deps.cfg, deps.teamService, deps.credentialService, deps.usageMetrics, controlServices, healthConfig, deps.logger, deps.securityService)
 		if err != nil {
 			return nil, fmt.Errorf("build control portal server: %w", err)
 		}

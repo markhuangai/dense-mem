@@ -1,3 +1,4 @@
+import type { UserOnboarding } from "../onboarding-types";
 import type { MemoryAccess } from "../credentialPermissions";
 import { ApiError, collectAllPages, requestJson } from "../http";
 import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
@@ -317,6 +318,10 @@ export class UserApi {
   async session(): Promise<UserSession> {
     const payload = await this.request<Envelope<UserSession>>("/ui/api/session");
     return payload.data;
+  }
+
+  async onboarding(signal: AbortSignal): Promise<UserOnboarding> {
+    return (await this.request<Envelope<UserOnboarding>>("/ui/api/onboarding", { cache: "no-store", signal })).data;
   }
 
   async ssoProviders(): Promise<SSOProvider[]> {

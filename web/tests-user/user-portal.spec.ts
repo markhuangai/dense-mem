@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { checkWorkspaceNavigation, navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
 import { expect, type Page, test } from "@playwright/test";
+import type { UserOnboarding } from "../src/onboarding-types";
 import type { SaveTopicEdits, TopicDraft } from "../src/user/topic-types";
 
 const team = {
@@ -513,6 +514,25 @@ function rectanglesOverlap(
   return first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top;
 }
 
+async function mockOnboarding(page: Page, viewer: UserOnboarding["viewer"], actor: Pick<TestKey, "role" | "memory_access" | "scopes">) {
+  const data: UserOnboarding = {
+    viewer,
+    memory_access: actor.memory_access,
+    can_manage_team: actor.role === "manager",
+    can_manage_personal: viewer === "sso" && actor.role === "member",
+    can_rotate_key: viewer === "key" && actor.scopes.includes("write"),
+    steps: [],
+    connection: {
+      contract: "dense-mem.v2.8.0",
+      requests: {},
+      allow_browser_key_fallback: true,
+      oauth_mode: "builtin",
+      allow_oauth: false,
+    },
+  };
+  await page.route("**/ui/api/onboarding", (route) => route.fulfill({ json: { data } }));
+}
+
 async function mockUserApi(
   page: Page,
   state: {
@@ -530,6 +550,8 @@ async function mockUserApi(
   let currentKey = { ...state.key };
   let currentCredentials = (state.credentials ?? []).map((credential) => ({ ...credential }));
   let portalSessionCreated = false;
+
+  await mockOnboarding(page, "key", currentKey);
 
   await page.route("**/ui/api/sso/providers", async (route) => {
     await route.fulfill({
@@ -685,6 +707,10 @@ async function mockSSOUserApi(page: Page, credentials: SSOTestCredential[], role
   };
   let currentCredentials = credentials.map((credential) => ({ ...credential }));
 
+  const memoryAccess = { private: { read: true, write: true }, team_shared: { read: true, write: true } };
+  const grants = ["read", "write"];
+  await mockOnboarding(page, "sso", { role, memory_access: memoryAccess, scopes: grants });
+
   await page.route("**/ui/api/sso/providers", async (route) => {
     await route.fulfill({
       status: 200,
@@ -704,11 +730,11 @@ async function mockSSOUserApi(page: Page, credentials: SSOTestCredential[], role
       body: JSON.stringify({
         data: {
           team,
-          membership: { team_id: team.id, name: "SSO member", grants: ["read", "write"], role },
+          membership: { team_id: team.id, name: "SSO member", grants, role },
           credential: null,
-          teams: [{ team, membership: { team_id: team.id, name: "SSO member", grants: ["read", "write"], role } }],
+          teams: [{ team, membership: { team_id: team.id, name: "SSO member", grants, role } }],
           personal_credentials: currentCredentials,
-          memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: true } },
+          memory_access: memoryAccess,
           public_base_url: "",
         },
       }),

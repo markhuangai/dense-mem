@@ -38,6 +38,8 @@ const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
 const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
 let invalidTransferEmbeddings = false;
+const onboardingFixture = process.env.DENSE_MEM_E2E_ONBOARDING_FIXTURE === "1";
+let onboardingMode = "incompatible";
 const gatewayCredential = "Bearer synthetic-gateway-acceptance-credential";
 const gateway = { enabled: gatewayEnabled, accepted_chat: 0, refused_chat: 0, rejected_embedding: 0, clean_embedding: 0 };
 
@@ -99,6 +101,16 @@ const server = createServer(async (request, response) => {
     payload = body ? JSON.parse(body) : {};
   } catch {
     sendJSON(response, 400, { error: { message: "invalid fixture request" } });
+    return;
+  }
+
+  if (onboardingFixture && request.method === "POST" && request.url === "/onboarding-fixture") {
+    if (payload.mode !== "compatible") {
+      sendJSON(response, 400, { error: "unsupported onboarding fixture mode" });
+      return;
+    }
+    onboardingMode = payload.mode;
+    sendJSON(response, 200, { mode: onboardingMode });
     return;
   }
 
@@ -271,7 +283,7 @@ const server = createServer(async (request, response) => {
       if (response.destroyed) return;
     }
     const embeddingStarted = performance.now();
-    if (transferEmbeddings) {
+    if (transferEmbeddings || onboardingFixture) {
       if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 4096 || inputs.some((input) => typeof input !== "string")) {
         sendJSON(response, 400, { error: { message: "invalid deterministic transfer embedding request" } });
         return;
@@ -313,7 +325,7 @@ const server = createServer(async (request, response) => {
       }
     }
     const assessmentRequest = assessmentInput(payload);
-    const assessmentFault = routeFault;
+    const assessmentFault = onboardingFixture && onboardingMode === "incompatible" && assessmentRequest.request_id?.startsWith("onboarding-partition:") ? "partition-security-invalid" : routeFault;
     const attemptKey = assessmentRequest.request_id || "fixture";
     const attempt = (assessmentAttempts.get(attemptKey) || 0) + 1;
     assessmentAttempts.set(attemptKey, attempt);
@@ -338,9 +350,12 @@ const server = createServer(async (request, response) => {
     const properties = payload.response_format?.json_schema?.schema?.properties;
     if (properties && !Object.hasOwn(properties, "evidence_security_results")) delete assessment.evidence_security_results;
     if (properties && !Object.hasOwn(properties, "evidence_equivalence_results")) delete assessment.evidence_equivalence_results;
+    const message = { content: JSON.stringify(assessment) };
+    if (onboardingFixture) message.role = "assistant";
     sendJSON(response, 200, {
-      choices: [{ message: { content: JSON.stringify(assessment) } }],
+      choices: [onboardingFixture ? { index: 0, message, finish_reason: "stop" } : { message }],
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      ...(onboardingFixture && assessmentRequest.request_id?.startsWith("onboarding-partition:") ? { secret: "admitted diagnostic label" } : {}),
     });
     return;
   }

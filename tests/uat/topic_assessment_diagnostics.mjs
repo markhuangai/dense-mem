@@ -21,10 +21,11 @@ export function maintenanceRecords(window, teamID) {
   return structuredLogRecords(window).filter((record) => record.team_id === teamID && /^topic_maintenance\./.test(record.msg));
 }
 
-export function reconstructDiagnosticBody(records) {
+export function reconstructDiagnosticText(records, maximumBytes = Infinity) {
   assert(records.length > 0, "required diagnostic body is missing");
   const first = records[0].payload_chunk;
   assert.equal(records.length, first.count, "diagnostic body is incomplete");
+  let totalBytes = 0;
   const body = records.map((record, index) => {
     const chunk = record.payload_chunk;
     assert.equal(record.level, "DEBUG");
@@ -32,11 +33,18 @@ export function reconstructDiagnosticBody(records) {
     assert.equal(chunk.index, index, "diagnostic chunks are missing, duplicated or reordered");
     assert.equal(chunk.count, first.count);
     assert.equal(chunk.sha256, first.sha256);
-    assert(Buffer.byteLength(chunk.body) <= 2048);
+    const bytes = Buffer.byteLength(chunk.body);
+    assert(bytes <= 2048, "diagnostic chunk exceeds the byte budget");
+    totalBytes += bytes;
+    assert(totalBytes <= maximumBytes, "joined diagnostic body exceeds the byte budget");
     return chunk.body;
   }).join("");
   assert.equal(createHash("sha256").update(body).digest("hex"), first.sha256, "diagnostic hash mismatch");
-  return JSON.parse(body);
+  return body;
+}
+
+export function reconstructDiagnosticBody(records) {
+  return JSON.parse(reconstructDiagnosticText(records));
 }
 
 export function verifySemanticAssessment(window, expected) {

@@ -1,4 +1,5 @@
 import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, RecallConfig, SSOConfigInput } from "./configuration-api-types";
+import type { ControlOnboarding, ProviderTestResult } from "./onboarding-types";
 import type { MemoryAccess } from "./credentialPermissions";
 import type { TransferConfirmation, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview } from "./team-transfer-api-types";
 export type { TransferChoice, TransferConfirmation, TransferFinding, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview, TransferSearch } from "./team-transfer-api-types";
@@ -506,14 +507,6 @@ export type RecallFeedbackEventQuery = {
   to?: string;
 };
 
-
-
-
-
-
-
-
-
 type RequestOptions = {
   method?: string;
   body?: unknown;
@@ -531,6 +524,15 @@ export class ControlApi {
 
   session(): Promise<ControlSession> {
     return this.requestEnvelope<ControlSession>("/session");
+  }
+
+  onboarding(teamID: string | undefined, signal: AbortSignal): Promise<ControlOnboarding> {
+    const query = teamID ? "?" + new URLSearchParams({ team_id: teamID }) : "";
+    return this.requestEnvelope<ControlOnboarding>("/onboarding" + query, { signal });
+  }
+
+  testOnboardingProvider(signal: AbortSignal): Promise<ProviderTestResult> {
+    return this.requestEnvelope<ProviderTestResult>("/onboarding/provider-test", { method: "POST", body: {}, signal });
   }
 
   connectTeamTransfer(sourceBase: string, signal?: AbortSignal): Promise<TransferPairing> {
