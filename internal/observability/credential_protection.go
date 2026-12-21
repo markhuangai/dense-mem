@@ -2,6 +2,7 @@ package observability
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"math"
@@ -635,12 +636,16 @@ type credentialVariant struct {
 }
 
 func credentialVariants(secrets []string) []credentialVariant {
-	variants := make([]credentialVariant, 0, len(secrets)*7)
-	seen := make(map[credentialVariant]struct{}, len(secrets)*7)
+	variants := make([]credentialVariant, 0, len(secrets)*11)
+	seen := make(map[credentialVariant]struct{}, len(secrets)*11)
 	for _, secret := range secrets {
 		addCredentialVariant(seen, &variants, secret, false, false, true, true)
 		if secret == "" {
 			continue
+		}
+		// Index exact encodings of registered credentials, not arbitrary diagnostic text.
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			addCredentialVariant(seen, &variants, encoding.EncodeToString([]byte(secret)), false, false, true, true)
 		}
 		if encoded, err := json.Marshal(secret); err == nil && len(encoded) >= 2 {
 			addCredentialVariant(seen, &variants, string(encoded[1:len(encoded)-1]), false, true, false, false)

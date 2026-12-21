@@ -7,7 +7,7 @@
 | Validate changes | `ci-pr.yml` for PRs, `ci-push.yml` for pushes to `main`, and `codeql.yml` for code scanning. The PR review process follows the code review rules in [AGENTS.md](../../AGENTS.md#code-review-rules). | `ci-shared.yml` owns the repository and browser checks. |
 | Validate a preview or a pushed development commit | `pr-test-image.yml` owns the admin preview request, publishes `test-<PR>` previews to `ghcr.io/markhuangai/dense-mem-preview`, and reports merge checks. Use `development-e2e.yml` for selected tests on a pushed SHA. Contributors run `fork-e2e-request.yml` in their forks. | `production-image-e2e.yml` runs the full matrix or an authorized manual trial. `fork-e2e.yml` verifies contributor approval and signs the fork receipt. Both and Development E2E call `production-e2e-scenario.yml`. |
 | Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
-| Run evaluation | On explicit request, manually dispatch [Run evaluation](../../tests/eval/README.md#run-an-evaluation) (`run-evaluation.yml`) on `main` for an image tag or digest, or on your PR branch with `image=test-<PR>` for its published preview. | Repository admins can run live or fixture evaluations independently of CI and E2E. Results appear in Actions. For independent readers, select `recall_trial=split` on a fully validated own-PR live preview; the shared-search default is unchanged. |
+| Run evaluation | On explicit request, manually dispatch [Run evaluation](../../tests/eval/README.md#run-an-evaluation) with a Dense-Mem preview, prerelease or release tag. | Both answer modes share the first Recall on every image. Fixtures remain synthetic. |
 | Refresh evaluation seeds | `refresh-evaluation-seeds.yml` follows stable image promotion and GitHub Release creation on main. | The [seed publisher](../../tests/eval/README.md#stable-seed-refresh) shares a queue with stable image promotion and GitHub Release creation. Migrations run outside the queue. |
 | Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
 | Publish documentation | Merge a checked documentation PR to `docs-source`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
@@ -27,7 +27,7 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 |---|---|---|
 | `development-e2e` | Admins, fresh dispatch only | Main policy resolves a pushed branch or commit in this repository. |
 | `production-image-e2e` | Admins, including selective retries | Own open PR branch at the current head, matching preview receipt and trusted base. Automatic PR and release callers keep their provenance checks. |
-| `run-evaluation` | Admins, fresh dispatch only | Main for a production reference or own PR branch for its verified preview. Split additionally requires full validation. |
+| `run-evaluation` | Both actors must be admins, first attempt on GitHub-hosted runners | Use `main` or the current branch of your own open non-draft PR in this repository targeting `main`. Any supported Dense-Mem image can be selected from either source. |
 | `refresh-evaluation-seeds` | Admins, fresh dispatch only | Main rechecks queued publication. Local builds check the signed-in admin and main or own PR. Automatic refresh follows successful stable promotion and GitHub Release creation. |
 | `pr-image-cleanup-request` | Writers can record a request. Cleanup checks upstream initiator, upstream rerunner and downstream trigger as admins. | Only successful same-repository main requests reach the main cleanup helper. Automatic cleanup keeps separate ownership checks. |
 | `deploy-stage` | Both actors must be Z-M-Huang | Main resolves a tag or preview PR head before entering staging-migration. |
@@ -37,6 +37,14 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 | `publish-image` | Writers, including rerunners | Use main for the workflow. The manual build checks out the specified existing prerelease tag. |
 | `publish-python` | Writers, including rerunners | Main verifies the release tag against merged history before publication through pypi. |
 | `fork-e2e-request` | Fork writers, including rerunners | The fork calls the upstream main workflow with an admin-approved preview, exact head and trusted harness revision. |
+
+The manual evaluator pins the requested image by digest and records its
+revision separately from the workflow source. It never waits for PR checks.
+The workflow verifies the source and both administrators. Live scoring uses
+OpenAI Decisions and enables multi-hop Recall on each disposable server.
+See the [evaluation guide](../../tests/eval/README.md#run-an-evaluation)
+for seed defaults, image selection and failure diagnostics. PR review, CI and
+production E2E remain separate. They never authorize or trigger evaluation.
 
 Only the staging and PyPI paths above use deployment environments. Environment protection applies when the respective job is scheduled. At the December 2026 review, `pypi` allowed main only and `staging-migration` had no branch restriction or required reviewer. The main ruleset required one review and up-to-date Repository CI, CodeQL, CodeQL analysis and Production image E2E. Check live settings for changes and administrator bypasses. Main merge rules do not restrict which ref a writer can select for dispatch.
 
@@ -147,14 +155,14 @@ from freshly fetched `origin/docs-source`. Keep application changes in their own
 worktree from `origin/main` and synchronize each PR with its matching base.
 
 For documented behavior changes, link the non-draft site PR and feature PR to
-each other. Cite the application revision the site explains and distinguish
+each other. Link to current `main` and distinguish
 implemented behavior from release or deployment availability. A documentation
 change by itself can ship in a single site PR. The feature PR retains the
 applicable product review, CI and E2E gates.
 
 Use the `docs-source` contributor README and **Documentation site** check in
 `docs-check.yml`. It validates the structured source and runs `tests/contracts.py`
-against the application checkout pinned by `lesson_source_revision`; it does not
+against the same current `main` checkout used for source links. It does not
 build Jekyll. Verify source references, examples, and affected routes for the
 final PR head. Keep one explanation per subject and reuse shared data.
 

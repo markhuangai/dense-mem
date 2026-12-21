@@ -172,24 +172,22 @@ func (s *OnboardingService) User(ctx context.Context) (UserOnboarding, error) {
 		result.CanManagePersonal = actor.Role == CredentialRoleMember
 	case "api_key", "credential_session":
 		result.Viewer = "key"
-		for _, scope := range actor.Grants {
-			if scope == "write" {
-				result.CanRotateKey = actor.CredentialID != nil
-			}
-		}
+		result.CanRotateKey = actor.CredentialID != nil && hasCredentialScope(actor.Grants, CredentialScopeWrite)
 	default:
 		return UserOnboarding{}, httperr.New(httperr.FORBIDDEN, "portal credential or employee sign-in required")
 	}
-	key := onboardingStep("credential", true, "configured", "portal_key_authorized", "A valid portal key does not prove an MCP connection. Manage rotation in the existing credentials screen.")
+	key := onboardingStep("credential", true, "configured", "portal_key_authorized", "A valid portal key does not prove an MCP connection. Ask the administrator who issued your key about rotation.")
 	if result.Viewer == "sso" {
 		action := "Ask your private Control operator which credential actions your current role allows."
 		switch {
 		case result.CanManageTeam:
-			action = "Use team administration for credentials, or authorize an exact MCP resource."
+			action = "Use team administration to manage ordinary member credentials."
 		case result.CanManagePersonal:
-			action = "Use My credentials for personal credentials, or authorize an exact MCP resource."
+			action = "Use My credentials to manage your personal credentials."
 		}
 		key = onboardingStep("credential", true, "unverified", "signed_in_with_sso", action)
+	} else if result.CanRotateKey {
+		key.NextAction = "A valid portal key does not prove an MCP connection. Manage rotation in the existing credentials screen."
 	}
 	settings, connection, steps := s.connection(ctx)
 	if s.Examples != nil {
@@ -217,6 +215,8 @@ func (s *OnboardingService) employeeSignup(ctx context.Context, settings Onboard
 		return onboardingStep("employee_sso", false, "unavailable", "provider_list_unavailable", "Ask your private Control operator to check employee sign-in settings.")
 	case len(providers) == 0:
 		return onboardingStep("employee_sso", false, "missing", "no_employee_provider", "If you do not have SSO, ask your private Control operator for a team credential.")
+	case !s.EmployeeSSO.PortalBaseMatches(settings.PublicBaseURL):
+		return onboardingStep("employee_sso", false, "unavailable", "portal_prefix_mismatch", "Ask your private Control operator to align the public base URL with the mounted user portal.")
 	default:
 		return onboardingStep("employee_sso", false, "configured", "employee_provider_available", "Employee sign-in is available but has not been established by this session.")
 	}
@@ -234,6 +234,7 @@ func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings,
 		return OnboardingSettings{}, c, []OnboardingStep{ingress, oauth}
 	}
 	base, baseErr := domain.NormalizePublicBaseURL(settings.PublicBaseURL)
+	mountMatches := false
 	switch {
 	case baseErr != nil:
 		ingress = onboardingStep("ingress", true, "failed", "public_base_invalid", "Correct the public base URL in audited Control settings.")
@@ -242,12 +243,19 @@ func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings,
 		c.AllowBrowserKeyFallback = true
 	default:
 		parsed, _ := url.Parse(base) // NormalizePublicBaseURL has already parsed it.
-		if parsed.Path != strings.TrimSuffix(s.PortalMount, "/") {
-			ingress = onboardingStep("ingress", true, "failed", "portal_prefix_mismatch", "Align the public base prefix and the mounted user portal; copying is disabled.")
-		} else {
+		mount := strings.TrimSuffix(s.PortalMount, "/")
+		mountMatches = parsed.Path == mount
+		switch {
+		case mountMatches:
 			ingress = onboardingStep("ingress", true, "configured", "public_target_configured", "Verify that the client reaches this resource. Configuration does not prove external reachability.")
 			c.Resource = OAuthCanonicalResource(base, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
 			c.NamedResource = OAuthCanonicalResource(base, domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: OnboardingConnectionAlias})
+		case mount == "":
+			// A reverse proxy may strip the configured prefix before reaching a root-mounted server.
+			c.Resource = OAuthCanonicalResource(base, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
+			ingress = onboardingStep("ingress", true, "unverified", "public_prefix_copy_only", "Use the configured MCP URL for manual setup. Verify that the reverse proxy removes the public prefix. Reachability is not verified.")
+		default:
+			ingress = onboardingStep("ingress", true, "failed", "portal_prefix_mismatch", "Align the public base prefix and the mounted user portal; copying is disabled.")
 		}
 	}
 	if s.EmployeeSSO != nil {
@@ -257,7 +265,7 @@ func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings,
 		case domain.OAuthAuthorityDormant:
 			oauth = onboardingStep("oauth", false, "missing", OAuthAuthorityReasonPublicBaseURLMissing, "Configure the public base URL to enable built-in OAuth, or use a key.")
 		case domain.OAuthAuthorityBuiltin, domain.OAuthAuthorityExternal:
-			if c.Resource == "" || base != authority.BaseURL {
+			if !mountMatches || c.Resource == "" || base != authority.BaseURL {
 				oauth = onboardingStep("oauth", false, "unavailable", "oauth_resource_unverified", "Configure and verify the public base and mount before using OAuth.")
 			} else if authority.Mode == domain.OAuthAuthorityExternal {
 				metadata, err := s.EmployeeSSO.OAuthProtectedResourceMetadata(ctx)
@@ -265,7 +273,7 @@ func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings,
 					oauth = onboardingStep("oauth", false, "unavailable", "oauth_discovery_unavailable", "Ask the Control operator to check protected-resource metadata before using OAuth.")
 				} else {
 					c.AllowOAuth = true
-					oauth = onboardingStep("oauth", false, "configured", "external_authority_configured", "Supply an access token issued for this exact resource. Confirm its real client scopes.")
+					oauth = onboardingStep("oauth", false, "configured", "external_authority_configured", "Use an access token from a configured issuer with the audience and scopes required by its Dense-Mem provider settings.")
 				}
 			} else {
 				c.AllowOAuth = true

@@ -38,7 +38,12 @@ export function OnboardingPanel({ api, teamID, onOpen }: {
   return <section aria-label="Guided setup" className="mb-5 min-w-0 rounded-md border p-4">
     <h2 className="font-semibold">Guided setup</h2>
     <p className="form-meta">Use the existing team and credential screens. This checklist cannot create or link credentials.</p>
-    {value ? <OnboardingSteps steps={value.steps} /> : failed
+    {value ? <>
+      <p className="form-meta">Control access: {value.viewer === "sso" ? "Administrator SSO session"
+        : value.viewer === "token_session" ? "Control token session"
+        : value.viewer === "control_token" ? "Direct Control token" : "Unknown"}</p>
+      <OnboardingSteps steps={value.steps} />
+    </> : failed
       ? <p role="alert">Setup status unavailable. You can still use Control administration.</p>
       : <p role="status">Checking setup…</p>}
     <div className="mt-3 flex flex-wrap gap-2">

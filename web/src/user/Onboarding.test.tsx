@@ -53,6 +53,44 @@ describe("user onboarding connection",()=>{
     expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
   });
 
+  it("copies the exact named resource and distinguishes the external OAuth audience", async () => {
+    const configured = "https://Memory.Example.test:443";
+    const resource = configured + "/mcp";
+    const named = resource + "/c/dense-mem-setup";
+    const api = { onboarding: vi.fn().mockResolvedValue({
+      ...view,
+      connection: { ...view.connection, resource, named_resource: named, allow_oauth: true, oauth_mode: "external" },
+    }) } as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase={configured} canShowCredential onClose={vi.fn()} />);
+
+    expect(await screen.findByText(/A named path does not create a separate audience/)).toHaveTextContent("configured issuer");
+    expect(screen.queryByText(/Each alias signs in separately/)).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Integration authorization"), "oauth");
+    await userEvent.selectOptions(screen.getByLabelText("Integration resource"), "named");
+    const copy = screen.getByTestId("onboarding-copy-text").textContent;
+    expect(copy).toContain(`const endpoint = new URL("${named}");`);
+    await userEvent.click(screen.getByRole("button", { name: "Copy client example" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(copy);
+  });
+
+  it("only prompts for keys that the selected example can use", async () => {
+    const requests = {
+      ...view.connection.requests,
+      remember: { target_space: "private" },
+      ingest_session: { events: [{ text: "Ari uses Go." }] },
+    };
+    const api = { onboarding: vi.fn().mockResolvedValue({
+      ...view, connection: { ...view.connection, requests },
+    }) } as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()} />);
+
+    expect(await screen.findByText(/set and retain DENSEMEM_REMEMBER_KEY/)).toHaveTextContent("DENSEMEM_SESSION_KEY");
+    await userEvent.selectOptions(screen.getByLabelText("Integration client"), "adk");
+    expect(screen.getByText(/set and retain DENSEMEM_SESSION_KEY/)).not.toHaveTextContent("DENSEMEM_REMEMBER_KEY");
+    await userEvent.selectOptions(screen.getByLabelText("Integration client"), "langchain");
+    expect(screen.getByText(/This example only reads/)).not.toHaveTextContent(/DENSEMEM_(REMEMBER|SESSION)_KEY/);
+  });
+
   it("copies a configured HTTP localhost URL but hides aliases and runnable auth choices", async () => {
     const local = "http://localhost:80/mcp";
     const api = { onboarding: vi.fn().mockResolvedValue({
@@ -67,6 +105,17 @@ describe("user onboarding connection",()=>{
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(local);
     expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
+  });
+
+  it("copies the exact escaped hostname from the signed-in session when the setup read fails", async () => {
+    const configured = "https://b%C3%BCcher.example";
+    const api = { onboarding: vi.fn().mockRejectedValue(new Error("status unavailable")) } as unknown as UserApi;
+    render(<OnboardingConnection api={api} ordinaryBase={configured} canShowCredential onClose={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Setup status unavailable");
+    expect(screen.getByLabelText("MCP URL")).toHaveTextContent(configured + "/mcp");
+    await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(configured + "/mcp");
     expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
   });
 
@@ -101,7 +150,7 @@ describe("user onboarding connection",()=>{
       const displayed = await screen.findByTestId("onboarding-copy-text");
       const example = displayed.textContent ?? "";
       expect(example).toContain("\n\nconst endpoint");
-      expect(example).toContain("\n  await client.connect");
+      expect(example).toMatch(/\n +await client\.connect\(/);
       const button = screen.getByRole("button", { name: "Copy client example" });
 
       fireEvent.click(button);

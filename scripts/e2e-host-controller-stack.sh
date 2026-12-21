@@ -305,16 +305,13 @@ if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", 
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
 }
-if (["oauth_provider_compatibility", "user_portal_prefix"].includes(scenario)) {
+if (["oauth_provider_compatibility", "user_portal_prefix", "onboarding"].includes(scenario)) {
   serverEnvironment.set("DENSE_MEM_E2E_ENTRA_CLIENT_SECRET", "entra-claims-fixture-secret");
 }
 if (scenario === "user_portal_prefix" || scenario === "onboarding") serverEnvironment.set("USER_PORTAL_BASE_PATH", "/lab");
 if (scenario === "onboarding") {
-  for (const [key,value] of Object.entries({
-    LOG_LEVEL: "debug", TELEMETRY_ENABLED: "false", OTLP_ENABLED: "false",
-    SESSION_INGEST_ENABLED: "true", RATE_LIMIT_PER_MINUTE: "1000",
-    DENSE_MEM_E2E_ENTRA_CLIENT_SECRET: "entra-claims-fixture-secret",
-  })) serverEnvironment.set(key,value);
+  serverEnvironment.set("TELEMETRY_ENABLED", "false");
+  serverEnvironment.set("OTLP_ENABLED", "false");
 }
 if (scenario === "full") {
   for (const [key, value] of Object.entries({
@@ -322,8 +319,10 @@ if (scenario === "full") {
     AI_API_KEY: "dense-mem-grafana-e2e-key",
   })) serverEnvironment.set(key, value);
 }
-if (scenario === "google_adk_memory" || scenario === "session_ingest" || scenario === "python_client" || scenario === "full" || scenario === "synchronous_write" || scenario === "synchronous_write_telemetry_disabled") serverEnvironment.set("SESSION_INGEST_ENABLED", "true");
-if (["google_adk_memory", "langchain_retriever", "python_client"].includes(scenario)) serverEnvironment.set("RATE_LIMIT_PER_MINUTE", "1000");
+if (["google_adk_memory", "session_ingest", "python_client", "full", "synchronous_write", "synchronous_write_telemetry_disabled", "onboarding"].includes(scenario)) {
+  serverEnvironment.set("SESSION_INGEST_ENABLED", "true");
+}
+if (["google_adk_memory", "langchain_retriever", "python_client", "onboarding"].includes(scenario)) serverEnvironment.set("RATE_LIMIT_PER_MINUTE", "1000");
 if (has("synchronous_write")) {
   for (const [key, value] of Object.entries({
     AI_API_URL: "http://synchronous-write-provider:8787/v1",
@@ -336,7 +335,7 @@ if (has("synchronous_write")) {
     AI_VERIFIER_DISABLE_TEMPERATURE: "true",
   })) serverEnvironment.set(key, value);
 }
-if (["synchronous_write", "session_ingest", "python_client", "memory_space_isolation", "mcp_transport_cancellation"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
+if (["synchronous_write", "session_ingest", "python_client", "memory_space_isolation", "mcp_transport_cancellation", "onboarding"].includes(scenario)) serverEnvironment.set("LOG_LEVEL", "debug");
 if (scenario === "synchronous_write") {
   serverEnvironment.set("AI_VERIFIER_HEADERS_FILE", "/e2e/gateway/headers.json");
   serverVolumes.push("gateway-headers:/e2e/gateway:ro");
@@ -711,6 +710,31 @@ run_mcp_sdk_parity_driver() {
     go test ./internal/mcp -run '^TestConformanceHarness$' -count=1
 }
 
+verify_onboarding_required_startup() {
+  local scenario="$1" project="$2"
+  shift 2
+  [[ "$scenario" == "onboarding" ]] || return 0
+  # One-shot server must reject missing mandatory inputs before first boot.
+  # Capture diagnostics privately without printing provider or tenant data.
+  local name missing status container_name owned
+  for name in CONTROL_PORTAL_TOKEN AI_API_URL; do
+    container_name="${project}-onboarding-missing-${name,,}"
+    ! docker inspect "$container_name" >/dev/null 2>&1 || fail "onboarding startup fixture name is already in use"
+    status=0
+    missing="$(timeout 30s docker compose --env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" \
+      --file "$COMPOSE_FILE" --file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$@" \
+      run --rm --no-deps -T --name "$container_name" -e "$name=" server 2>&1)" || status=$?
+    if owned="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container_name" 2>/dev/null)"; then
+      [[ "$owned" == "$project" ]] || fail "onboarding startup fixture ownership is unverified"
+      docker rm -f "$container_name" >/dev/null || fail "onboarding startup fixture cleanup failed"
+      fail "onboarding startup fixture left a container"
+    fi
+    [[ "$status" == 1 && "$missing" == *"$name"* && "$missing" == *"required"* ]] || fail "onboarding startup did not report missing $name"
+    # Stdout is reserved for the final Compose project name.
+    printf 'onboarding required startup setting rejected: %s\n' "$name" >&2
+  done
+}
+
 start_stack() (
   local run_id="$1" attempt="$2" phase="$3" scenario="$4" image_ref="$5" source_dir="${6:-${PWD}}"
   validate_decimal "$run_id"
@@ -836,28 +860,7 @@ start_stack() (
   fi
   wait_for_postgres_service
   provision_postgres_runtime_role
-  if [[ "$scenario" == "onboarding" ]]; then
-    # One-shot server must reject missing mandatory inputs before first boot.
-    # Capture diagnostics privately without printing provider or tenant data.
-    local name missing status container_name owned
-    for name in CONTROL_PORTAL_TOKEN AI_API_URL; do
-      container_name="${project}-onboarding-missing-${name,,}"
-      ! docker inspect "$container_name" >/dev/null 2>&1 || fail "onboarding startup fixture name is already in use"
-      status=0
-      missing="$(timeout 30s docker compose --env-file "$ENV_FILE" --project-name "$COMPOSE_PROJECT_NAME" \
-        --file "$COMPOSE_FILE" --file "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "${profiles[@]}" \
-        run --rm --no-deps -T --name "$container_name" -e "$name=" server 2>&1)" || status=$?
-      if owned="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container_name" 2>/dev/null)"; then
-        [[ "$owned" == "$project" ]] || fail "onboarding startup fixture ownership is unverified"
-        docker rm -f "$container_name" >/dev/null || fail "onboarding startup fixture cleanup failed"
-        fail "onboarding startup fixture left a container"
-      fi
-      [[ "$status" == 1 && "$missing" == *"$name"* && "$missing" == *"required"* ]] || fail "onboarding startup did not report missing $name"
-      # Stdout is reserved for the final Compose project name.
-      printf 'onboarding required startup setting rejected: %s\n' "$name" >&2
-    done
-    unset missing
-  fi
+  verify_onboarding_required_startup "$scenario" "$project" "${profiles[@]}"
   if [[ "$scenario" == "team_transfer" ]]; then
     ci_compose "${profiles[@]}" up -d --wait --wait-timeout 120 postgres-b redis-b >/dev/null || fail "destination dependencies failed to start"
     wait_for_postgres_service postgres-b

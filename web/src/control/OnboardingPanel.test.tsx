@@ -29,6 +29,19 @@ describe("Control onboarding panel",()=>{
     expect(api.testOnboardingProvider).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["sso", "Administrator SSO session"],
+    ["token_session", "Control token session"],
+    ["control_token", "Direct Control token"],
+  ])("shows authenticated %s access separately from configured identity providers", async (viewer, label) => {
+    const api = { onboarding: vi.fn().mockResolvedValue({ ...ready, viewer, steps: [{
+      id: "admin_sso", required: false, state: "configured", reason: "configured", next_action: "SSO is configured.",
+    }] }) } as unknown as ControlApi;
+    render(<OnboardingPanel api={api} onOpen={vi.fn()} />);
+    expect(await screen.findByText(`Control access: ${label}`)).toBeVisible();
+    expect(screen.getByText("SSO is configured.")).toBeVisible();
+  });
+
   it("aborts an in-flight result when leaving that team and never paints it into another",async()=>{
     let release:(value:ProviderTestResult)=>void=()=>{};
     const probe=vi.fn((_signal:AbortSignal)=>new Promise<ProviderTestResult>((resolve)=>{release=resolve;}));

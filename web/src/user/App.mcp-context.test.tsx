@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryAccessSummary } from "../credentialPermissions";
 import { UserPortalApp } from "./App";
 import { expectCurrentWorkspace, jsonResponse } from "./App.test-helpers";
 import type { UserSession } from "./api";
@@ -106,19 +107,77 @@ describe("UserPortalApp MCP context", () => {
     expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
   });
 
-  it("preserves the checked mounted public base when rendering and copying", async () => {
+  it.each([
+    { mount: "", copyOnly: true, name: "copies the exact checked public prefix at the root without guided examples" },
+    { mount: "/other", copyOnly: false, name: "withholds Copy when an explicit portal mount does not match the public prefix" },
+  ])("$name", async ({ mount, copyOnly }) => {
+    const meta = document.createElement("meta");
+    meta.name = "dense-mem-portal-base";
+    meta.content = mount;
+    if (mount) document.head.append(meta);
+    try {
+      const expectedURL = "https://memory.example.test/lab/mcp";
+      const staleBase = "https://previous.example.test" + mount;
+      mockUserSession({ ...baseSession, public_base_url: staleBase }, mount, () => jsonResponse({ data: {
+        viewer: "key", memory_access: baseSession.memory_access,
+        can_manage_team: false, can_manage_personal: false, can_rotate_key: false,
+        steps: [{
+          id: "ingress", required: true,
+          state: copyOnly ? "unverified" : "failed",
+          reason: copyOnly ? "public_prefix_copy_only" : "portal_prefix_mismatch",
+          next_action: copyOnly ? "Verify that the reverse proxy removes the public prefix. Reachability is not verified."
+            : "Align the public base prefix and the mounted user portal; copying is disabled.",
+        }],
+        connection: {
+          contract: "dense-mem.v2.8.0", requests: {},
+          resource: copyOnly ? expectedURL : undefined,
+          allow_browser_key_fallback: false, allow_oauth: false, oauth_mode: "builtin",
+        },
+      } }));
+      render(<UserPortalApp />);
+      await expectCurrentWorkspace("Research Team");
+      await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Connect to Dense-Mem" }));
+      await dialog.findByRole("list", { name: "Setup checklist" });
+      expect(dialog.queryByText(staleBase + "/mcp")).not.toBeInTheDocument();
+      if (copyOnly) {
+        expect(dialog.getByLabelText("MCP URL")).toHaveTextContent(expectedURL);
+        expect(dialog.getByText(/Reachability is not verified/)).toBeVisible();
+        const copy = dialog.getByRole("button", { name: "Copy MCP URL" });
+        expect(copy).toBeEnabled();
+        await userEvent.click(copy);
+        expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedURL);
+      } else {
+        expect(dialog.getByText(/No verified configuration to copy/)).toBeVisible();
+        expect(dialog.queryByLabelText("MCP URL")).not.toBeInTheDocument();
+        expect(dialog.queryByRole("button", { name: "Copy MCP URL" })).not.toBeInTheDocument();
+        expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+      }
+      expect(dialog.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
+      expect(dialog.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
+      expect(dialog.queryByRole("heading", { name: "Runnable client examples" })).not.toBeInTheDocument();
+      expect(dialog.queryByText(/This browser address supports/)).not.toBeInTheDocument();
+    } finally {
+      meta.remove();
+    }
+  });
+
+  it("preserves a mixed-case mounted public base and explicit default port when rendering and copying", async () => {
     const meta = document.createElement("meta");
     meta.name = "dense-mem-portal-base";
     meta.content = "/lab";
     document.head.append(meta);
     try {
-      mockUserSession({ ...baseSession, public_base_url: "https://memory.example.test:443/lab" }, "/lab");
+      const configured = "https://Memory.Example.test:443/lab";
+      mockUserSession({ ...baseSession, public_base_url: configured }, "/lab");
       render(<UserPortalApp />);
       await expectCurrentWorkspace("Research Team");
       await userEvent.click(screen.getByRole("button", { name: "Connect" }));
-      const expectedURL = "https://memory.example.test:443/lab/mcp";
+      const expectedURL = configured + "/mcp";
       expect(screen.getByText(expectedURL)).toBeInTheDocument();
       expect(await screen.findByLabelText("MCP connection alias URL")).toHaveTextContent(expectedURL + "/c/<alias>");
+      expect(screen.getByRole("option", { name: "Caller OAuth access token" })).toBeEnabled();
       const copy = await screen.findByRole("button", { name: "Copy MCP URL" });
       await waitFor(() => expect(copy).toBeEnabled());
       await userEvent.click(copy);
@@ -130,21 +189,26 @@ describe("UserPortalApp MCP context", () => {
 
   it("copies only the signed-in session URL on a failed read and obeys fresh withholding after retry", async () => {
     const configured = "https://memory.example.test:443";
+    const freshAccess = { private: { read: true, write: false }, team_shared: { read: true, write: false } };
+    let finishRetry: (response: Response) => void = () => {};
     const onboarding = vi.fn()
       .mockImplementationOnce(() => jsonResponse({ message: "Setup unavailable" }, 503))
-      .mockImplementation(() => jsonResponse({ data: {
-        viewer: "key", memory_access: baseSession.memory_access,
+      .mockImplementation(() => new Promise<Response>((resolve) => { finishRetry = resolve; }));
+    const freshResponse = () => jsonResponse({ data: {
+        viewer: "key", memory_access: freshAccess,
         can_manage_team: false, can_manage_personal: false, can_rotate_key: false, steps: [],
         connection: { contract: "dense-mem.v2.8.0", requests: {}, allow_browser_key_fallback: false,
           allow_oauth: false, oauth_mode: "unavailable" },
-      } }));
-    mockUserSession({ ...baseSession, public_base_url: configured }, "", onboarding);
+      } });
+    mockUserSession({ ...baseSession, public_base_url: configured, memory_access: { ...freshAccess, private: { read: true, write: true } } }, "", onboarding);
     render(<UserPortalApp />);
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
     const dialog = within(screen.getByRole("dialog", { name: "Connect to Dense-Mem" }));
 
+    const access = dialog.getByRole("group", { name: "Your memory access" });
     expect(await dialog.findByRole("alert")).toHaveTextContent("Setup status unavailable");
+    expect(access).toHaveTextContent("Current memory access unavailable.");
     expect(dialog.getByText(/Current connection settings could not be verified/)).toBeVisible();
     expect(dialog.getByLabelText("MCP URL")).toHaveTextContent(configured + "/mcp");
     await userEvent.click(dialog.getByRole("button", { name: "Copy MCP URL" }));
@@ -156,7 +220,12 @@ describe("UserPortalApp MCP context", () => {
     expect(dialog.queryByText(/This browser address supports/)).not.toBeInTheDocument();
 
     await userEvent.click(dialog.getByRole("button", { name: "Retry setup status" }));
+    expect(access).toHaveTextContent("Checking current memory access…");
+    finishRetry(freshResponse());
     expect(await dialog.findByText(/No verified configuration to copy/)).toBeVisible();
+    const summary = render(<MemoryAccessSummary access={freshAccess} />);
+    expect(summary.container.textContent).not.toBe("");
+    expect(access.textContent).toBe("Your memory access" + summary.container.textContent);
     expect(onboarding).toHaveBeenCalledTimes(2);
     expect(dialog.queryByLabelText("MCP URL")).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: /MCP URL/ })).not.toBeInTheDocument();
@@ -164,7 +233,7 @@ describe("UserPortalApp MCP context", () => {
   });
 });
 
-function mockUserSession(session: UserSession, mount = "", onboarding?: () => Response) {
+function mockUserSession(session: UserSession, mount = "", onboarding?: () => Response | Promise<Response>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";

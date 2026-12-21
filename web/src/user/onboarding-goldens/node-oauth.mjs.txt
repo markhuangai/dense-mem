@@ -2,12 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const endpoint = new URL("https://memory.example.test/lab/mcp/c/dense-mem-setup");
-const token = process.env.DENSEMEM_OAUTH_ACCESS_TOKEN;
-if (!token) throw new Error("Supply the credential for this exact MCP resource.");
+// Use an access token issued for this exact MCP resource.
+// Never use a refresh token.
 const requests = {
   "remember": {
     "target_space": "private",
-    "idempotency_key": "<new_retained_operation_key>",
     "evidence": [
       {
         "content": "Dense-Mem stores durable knowledge in PostgreSQL.",
@@ -19,11 +18,9 @@ const requests = {
     ]
   },
   "ingest_session": {
-    "idempotency_key": "<new_retained_operation_key>",
     "framework": "generic",
     "app_name": "notes",
     "user_id": "external-user",
-    "session_id": "external-session",
     "events": [
       {
         "event_id": "user-event-1",
@@ -38,7 +35,6 @@ const requests = {
     "topic_limit": 3
   },
   "trace_memory": {
-    "evidence_id": "<returned_evidence_id>",
     "include_evidence_content": true,
     "include_transitions": true,
     "max_events": 100,
@@ -46,54 +42,67 @@ const requests = {
   }
 };
 const client = new Client({ name: "dense-mem-setup", version: "1.0.0" });
-const transport = new StreamableHTTPClientTransport(endpoint, {
-  requestInit: { headers: { Authorization: "Bearer " + token } },
-});
-function requireEnv(name) {
-  const value = process.env[name];
-  if (!value) throw new Error("Retain the required operation key before writing.");
-  return value;
+
+function fail(message) {
+  console.error(message);
+  process.exitCode = 1;
 }
+
 async function call(name, args) {
   const params = { name, arguments: args };
-  // Leave the SDK default on reads; allow the bounded server write to finish.
+  // The SDK's read timeout is unchanged; synchronous writes can take longer.
   const result = name === "remember" || name === "ingest_session"
     ? await client.callTool(params, undefined, { timeout: 200_000 })
     : await client.callTool(params);
   if (result.isError || !result.structuredContent) throw new Error("The MCP operation did not complete.");
   return result.structuredContent;
 }
-try {
-  await client.connect(transport);
-  const { tools } = await client.listTools();
-  const listed = new Set(tools.map((tool) => tool.name));
-  if (!listed.has("recall_memory") || !listed.has("trace_memory")) throw new Error("Read access required.");
-  if (requests.remember && listed.has("remember")) {
-    const request = { ...requests.remember, idempotency_key: requireEnv("DENSEMEM_REMEMBER_KEY") };
-    // Retain the exact request and this key if a retry is needed.
-    const receipt = await call("remember", request);
-    if (receipt.processing_state !== "completed" || receipt.space_kind !== "private"
-        || !receipt.evidence.some((item) => item.evidence_id)) throw new Error("Private Remember did not complete.");
-    console.log("Remember verified");
-  }
-  if (requests.ingest_session && listed.has("ingest_session")) {
-    const key = requireEnv("DENSEMEM_SESSION_KEY");
-    const request = { ...requests.ingest_session, idempotency_key: key, session_id: key };
-    const receipt = await call("ingest_session", request);
-    if (receipt.processing_state !== "completed" || !["stored", "no_memory"].includes(receipt.memory_outcome)) {
-      throw new Error("Session intake did not complete.");
+
+async function main() {
+  const token = process.env.DENSEMEM_OAUTH_ACCESS_TOKEN;
+  if (!token) return fail("Set DENSEMEM_OAUTH_ACCESS_TOKEN before running.");
+  const transport = new StreamableHTTPClientTransport(endpoint, {
+    requestInit: { headers: { Authorization: "Bearer " + token } },
+  });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    const listed = new Set(tools.map((tool) => tool.name));
+    if (!listed.has("recall_memory") || !listed.has("trace_memory")) return fail("This credential must allow Recall and Trace.");
+
+    const remember = listed.has("remember") && requests.remember;
+    const intake = listed.has("ingest_session") && requests.ingest_session;
+    const rememberKey = remember ? process.env.DENSEMEM_REMEMBER_KEY : undefined;
+    const sessionKey = intake ? process.env.DENSEMEM_SESSION_KEY : undefined;
+    if ((remember && !rememberKey) || (intake && !sessionKey) || (rememberKey && rememberKey === sessionKey)) {
+      return fail("Set distinct retained operation keys for the writes you are allowed to run.");
     }
-    console.log("Session verified: " + receipt.memory_outcome);
+    // For a retry, keep the original request and its operation key.
+    if (remember) {
+      const receipt = await call("remember", { ...remember, idempotency_key: rememberKey });
+      const id = receipt.evidence?.find((entry) => entry.evidence_id)?.evidence_id;
+      if (receipt.processing_state !== "completed" || receipt.space_kind !== "private" || !id) {
+        return fail("Remember did not return completed private Evidence.");
+      }
+      console.log("Remember evidence:", id);
+    }
+    if (intake) {
+      const receipt = await call("ingest_session", { ...intake, idempotency_key: sessionKey, session_id: sessionKey });
+      if (receipt.processing_state !== "completed" || !["stored", "no_memory"].includes(receipt.memory_outcome)) {
+        return fail("Session intake did not return a terminal outcome.");
+      }
+      console.log("Session intake:", receipt.memory_outcome);
+    }
+
+    const recall = await call("recall_memory", requests.recall_memory);
+    const id = recall.results[0]?.evidence_id;
+    if (!id) return fail("No matching Evidence is visible to this credential. Add it with a permitted writer and try again.");
+    const trace = await call("trace_memory", { ...requests.trace_memory, evidence_id: id });
+    if (trace.evidence?.evidence_id !== id) return fail("Trace did not return the recalled Evidence.");
+    console.log("Trace evidence:", id);
+  } finally {
+    await client.close();
   }
-  const recall = await call("recall_memory", requests.recall_memory);
-  const id = recall.results[0]?.evidence_id;
-  if (!id) throw new Error("Write or select visible Evidence before trying this Recall.");
-  const trace = await call("trace_memory", { ...requests.trace_memory, evidence_id: id });
-  if (trace.evidence?.evidence_id !== id) throw new Error("Trace did not return the recalled Evidence.");
-  console.log("Recall and Trace verified");
-} catch {
-  console.error("Dense-Mem client verification failed.");
-  process.exitCode = 1;
-} finally {
-  await client.close();
 }
+
+await main().catch(() => fail("Dense-Mem connection or operation failed. Check the resource, credential scopes and server availability."));

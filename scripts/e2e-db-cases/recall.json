@@ -3,6 +3,14 @@
   "capability": "recall",
   "cases": [
     {
+      "id": "recall/TestRecallRerankDepthAndIsolation",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallRerankDepthAndIsolation$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/rerank_depth_integration_test.go",
+      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_topics_and_feedback"]
+    },
+    {
       "id": "recall/TestRecallHopAuthorizationAndFreshness",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopAuthorizationAndFreshness$",

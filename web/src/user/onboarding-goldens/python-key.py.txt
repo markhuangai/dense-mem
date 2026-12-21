@@ -1,45 +1,85 @@
 import asyncio
-import json
 import os
 from densemem import DenseMemClient
 
 endpoint = "https://memory.example.test/lab/mcp"
-requests = json.loads("{\"remember\":{\"target_space\":\"private\",\"idempotency_key\":\"<new_retained_operation_key>\",\"evidence\":[{\"content\":\"Dense-Mem stores durable knowledge in PostgreSQL.\",\"source_type\":\"manual\",\"source\":\"architecture note\",\"source_key\":\"example:durable-knowledge\",\"source_revision\":\"1\"}]},\"ingest_session\":{\"idempotency_key\":\"<new_retained_operation_key>\",\"framework\":\"generic\",\"app_name\":\"notes\",\"user_id\":\"external-user\",\"session_id\":\"external-session\",\"events\":[{\"event_id\":\"user-event-1\",\"text\":\"Ari uses Go.\",\"occurred_at\":\"2026-10-10T10:00:00Z\"}]},\"recall_memory\":{\"query\":\"Where does Dense-Mem store durable knowledge?\",\"limit\":5,\"topic_limit\":3},\"trace_memory\":{\"evidence_id\":\"<returned_evidence_id>\",\"include_evidence_content\":true,\"include_transitions\":true,\"max_events\":100,\"max_fragment_content_runes\":2000}}")
-options = {"token": os.environ["DENSEMEM_API_KEY"]}
+requests = {
+    "remember": {
+        "target_space": "private",
+        "evidence": [
+            {
+                "content": "Dense-Mem stores durable knowledge in PostgreSQL.",
+                "source_type": "manual",
+                "source": "architecture note",
+                "source_key": "example:durable-knowledge",
+                "source_revision": "1",
+            },
+        ],
+    },
+    "ingest_session": {
+        "framework": "generic",
+        "app_name": "notes",
+        "user_id": "external-user",
+        "events": [
+            {
+                "event_id": "user-event-1",
+                "text": "Ari uses Go.",
+                "occurred_at": "2026-10-10T10:00:00Z",
+            },
+        ],
+    },
+    "recall_memory": {
+        "query": "Where does Dense-Mem store durable knowledge?",
+        "limit": 5,
+        "topic_limit": 3,
+    },
+    "trace_memory": {
+        "include_evidence_content": True,
+        "include_transitions": True,
+        "max_events": 100,
+        "max_fragment_content_runes": 2000,
+    },
+}
 
 async def main():
-    client = DenseMemClient(endpoint, **options)
+    auth = {"token": os.environ["DENSEMEM_API_KEY"]}
+    client = DenseMemClient(endpoint, **auth)
     tools = {tool.name for tool in (await client.list_tools()).tools}
     if not {"recall_memory", "trace_memory"} <= tools:
-        raise ValueError("Read access required.")
-    if "remember" in tools and "remember" in requests:
-        request = {**requests["remember"], "idempotency_key": os.environ["DENSEMEM_REMEMBER_KEY"]}
-        # Keep the exact request and its key for any retry.
-        receipt = await client.remember(request)
-        if receipt["processing_state"] != "completed" or receipt["space_kind"] != "private" or not any(
-            item.get("evidence_id") for item in receipt["evidence"]
-        ):
-            raise ValueError("Private Remember did not complete.")
-        print("Remember verified")
-    if "ingest_session" in tools and "ingest_session" in requests:
-        key = os.environ["DENSEMEM_SESSION_KEY"]
-        request = {**requests["ingest_session"], "idempotency_key": key, "session_id": key}
-        receipt = await client.ingest_session(request)
+        raise SystemExit("This credential must allow Recall and Trace.")
+
+    remember = requests.get("remember") if "remember" in tools else None
+    intake = requests.get("ingest_session") if "ingest_session" in tools else None
+    remember_key = os.getenv("DENSEMEM_REMEMBER_KEY") if remember else None
+    session_key = os.getenv("DENSEMEM_SESSION_KEY") if intake else None
+    if ((remember and not remember_key) or (intake and not session_key)
+            or (remember_key and remember_key == session_key)):
+        raise SystemExit("Set distinct retained operation keys for the writes you are allowed to run.")
+    # For a retry, keep the original request and its operation key.
+    if remember:
+        receipt = await client.remember({**remember, "idempotency_key": remember_key})
+        evidence_id = next((item["evidence_id"] for item in receipt["evidence"] if item.get("evidence_id")), None)
+        if receipt["processing_state"] != "completed" or receipt["space_kind"] != "private" or not evidence_id:
+            raise SystemExit("Remember did not return completed private Evidence.")
+        print("Remember evidence:", evidence_id)
+    if intake:
+        receipt = await client.ingest_session({**intake, "idempotency_key": session_key, "session_id": session_key})
         if receipt["processing_state"] != "completed" or receipt["memory_outcome"] not in ("stored", "no_memory"):
-            raise ValueError("Session intake did not complete.")
-        print("Session verified: " + receipt["memory_outcome"])
+            raise SystemExit("Session intake did not return a terminal outcome.")
+        print("Session intake:", receipt["memory_outcome"])
+
     recall = await client.recall_memory(requests["recall_memory"])
-    results = [entry["evidence_id"] for entry in recall["results"]]
-    if not results:
-        raise ValueError("Write or select visible Evidence before trying this Recall.")
-    evidence_id = results[0]
-    traced = await client.trace_memory({**requests["trace_memory"], "evidence_id": evidence_id})
-    if not traced["evidence"] or traced["evidence"]["evidence_id"] != evidence_id:
-        raise ValueError("Trace did not return the recalled Evidence.")
-    print("Recall and Trace verified")
+    evidence_id = recall["results"][0]["evidence_id"] if recall["results"] else None
+    if not evidence_id:
+        raise SystemExit("No matching Evidence is visible to this credential. Add it with a permitted writer and try again.")
+    trace = await client.trace_memory({**requests["trace_memory"], "evidence_id": evidence_id})
+    if not trace["evidence"] or trace["evidence"]["evidence_id"] != evidence_id:
+        raise SystemExit("Trace did not return the recalled Evidence.")
+    print("Trace evidence:", evidence_id)
+
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except Exception:
-        raise SystemExit("Dense-Mem client verification failed.") from None
+        raise SystemExit("Dense-Mem connection or operation failed. Check the resource, credential scopes and server availability.") from None

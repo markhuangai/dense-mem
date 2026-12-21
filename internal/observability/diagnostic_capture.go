@@ -78,13 +78,11 @@ func (p *CredentialProtector) CheckDiagnosticChunkSerialization(chunks []Diagnos
 	if p == nil {
 		return CredentialProtectionUnsupported
 	}
-	if p.configurationErr != CredentialProtectionAvailable {
-		return p.configurationErr
+	snapshotter := p.snapshotter(authenticatedSecrets)
+	if reason := snapshotter.logRegistryStatus(); reason != CredentialProtectionAvailable {
+		return reason
 	}
-	if credentialSecretTooLong(authenticatedSecrets) {
-		return CredentialProtectionSecretTooLong
-	}
-	index := p.variantIndex(authenticatedSecrets)
+	index := snapshotter.index
 	if len(index.variants) == 0 {
 		return CredentialProtectionAvailable
 	}
@@ -168,13 +166,83 @@ func LogDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Diagn
 	logDiagnosticBody(ctx, logger, protector, event, body, maxBytes, nil, attrs...)
 }
 
+// DiagnosticBodyProof describes only what the protected console received, not
+// the original content or a provider charge. Exact is false on any replacement.
+type DiagnosticBodyProof struct {
+	SHA256, Reason string
+	Exact          bool
+}
+
+// Compare the final protected chunks in order without deriving a digest
+// or making another copy of the potentially credential-bearing input.
+func exactDiagnosticBodyMatch(body []byte, chunks []DiagnosticBodyChunk) bool {
+	if len(chunks) == 0 {
+		return false
+	}
+	offset := 0
+	var different byte
+	for i, chunk := range chunks {
+		if chunk.State != "captured" || chunk.Index != i || chunk.Count != len(chunks) ||
+			chunk.OriginalBytes != len(body) || chunk.SHA256 != chunks[0].SHA256 || len(chunk.Body) > len(body)-offset {
+			return false
+		}
+		for j := 0; j < len(chunk.Body); j++ {
+			different |= body[offset+j] ^ chunk.Body[j]
+		}
+		offset += len(chunk.Body)
+	}
+	return offset == len(body) && different == 0
+}
+
+// LogDiagnosticBodyProof uses the same size limits, redaction and chunk writer
+// as ordinary protected captures. Consumers can bind a numeric receipt to
+// those exact chunks without protecting the 16 MiB body a second time.
+func LogDiagnosticBodyProof(ctx context.Context, logger *slog.Logger, protector DiagnosticProtector, event string, body []byte, maxBytes int, attrs ...slog.Attr) DiagnosticBodyProof {
+	return writeDiagnosticBody(ctx, logger, protector, event, body, maxBytes, true, nil, attrs...)
+}
+
 func logDiagnosticBody(ctx context.Context, logger *slog.Logger, protector DiagnosticProtector, event string, body []byte, maxBytes int, eventAttrs []slog.Attr, attrs ...slog.Attr) {
+	writeDiagnosticBody(ctx, logger, protector, event, body, maxBytes, false, eventAttrs, attrs...)
+}
+
+func writeDiagnosticBody(ctx context.Context, logger *slog.Logger, protector DiagnosticProtector, event string, body []byte, maxBytes int, wantProof bool, eventAttrs []slog.Attr, attrs ...slog.Attr) DiagnosticBodyProof {
 	if logger == nil || !logger.Enabled(ctx, slog.LevelDebug) {
-		return
+		return DiagnosticBodyProof{Reason: "debug_unavailable"}
 	}
 	ctx = WithSinkSuppressed(ctx)
+	if handler, ok := logger.Handler().(credentialRedactingHandler); wantProof && ok {
+		// A proof depends on the actual root logger being able to emit the
+		// original event identity, not on its fallback or on the body alone.
+		snapshotter := handler.protector.snapshotter(AuthenticationSecretsFromContext(ctx))
+		if reason := snapshotter.logRegistryStatus(); reason != CredentialProtectionAvailable {
+			return DiagnosticBodyProof{Reason: reason.Code()}
+		}
+		if !snapshotter.permitsFixedLogText(event) {
+			return DiagnosticBodyProof{Reason: CredentialProtectionFormattingFailed.Code()}
+		}
+	}
 	started := time.Now()
 	chunks := CaptureDiagnosticBody(ctx, protector, body, maxBytes)
+	proof := DiagnosticBodyProof{}
+	if wantProof {
+		// Newly serialized chunk boundaries must remain safe independently of
+		// the full-body protection pass (in particular for escaped forms).
+		if checker, ok := protector.(interface {
+			CheckDiagnosticChunkSerialization([]DiagnosticBodyChunk, int, ...string) CredentialProtectionUnavailableReason
+		}); ok && chunks[0].State == "captured" {
+			if why := checker.CheckDiagnosticChunkSerialization(chunks, maxBytes, AuthenticationSecretsFromContext(ctx)...); why != CredentialProtectionAvailable {
+				chunks = []DiagnosticBodyChunk{{Count: 1, OriginalBytes: len(body), State: "unavailable", Reason: int(why), ReasonCode: why.Code()}}
+			}
+		}
+		proof.Reason = chunks[0].ReasonCode
+		if chunks[0].State == "captured" {
+			proof.SHA256 = chunks[0].SHA256
+			proof.Exact = exactDiagnosticBodyMatch(body, chunks)
+			if !proof.Exact {
+				proof.Reason = "protected_replacement"
+			}
+		}
+	}
 	protectedBytes := 0
 	for _, chunk := range chunks {
 		protectedBytes += len(chunk.Body)
@@ -192,6 +260,7 @@ func logDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Diagn
 			logger.LogAttrs(ctx, slog.LevelWarn, "diagnostic_body_unavailable", fields...)
 		}
 	}
+	return proof
 }
 
 // ProtectDiagnosticBytes returns a detached, bounded JSON representation of an

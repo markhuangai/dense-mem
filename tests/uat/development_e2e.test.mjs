@@ -217,7 +217,7 @@ test("manual jobs authorize from the workflow revision before using cached outpu
   for (const [file, jobs] of [
     ["production-image-e2e", ["prechecks", "database-prechecks"]],
     ["production-e2e-scenario", ["scenario"]],
-    ["evaluation", ["registry", "capture-benchmarks", "datasets", "aggregate"]],
+    ["evaluation", ["registry", "datasets", "aggregate"]],
     ["refresh-evaluation-seeds", ["admit", "migrate", "publish"]],
     ["pr-image-cleanup", ["cleanup"]],
   ]) {

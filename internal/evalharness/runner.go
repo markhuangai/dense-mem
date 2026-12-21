@@ -112,6 +112,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 			report.Timings["runtime_log_capture"] = elapsedMS(captureStarted)
 		}
+		if logsComplete {
+			report.InitialHops = client.Capture.initialHops()
+			if report.ServerSettings != nil {
+				report.ServerSettings.Expansion = client.Capture.ExpansionEnabled
+			}
+		}
 		report.ServerUsage = native.ServerUsage
 		report.RetrievalCounters = native.RetrievalCounters
 		report.ElapsedMS = elapsedMS(started)
@@ -220,6 +226,18 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	initial.ProviderAttempts = nil
 	report.NativeMeasurements = append(report.NativeMeasurements, initial)
 	pausedAndDrained = true
+	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+		report.ServerSettings = native.serverSettings(work)
+		if manifest.Mode == "live" {
+			if err := client.Capture.EmitContext(work, "server_settings", report.ServerSettings); err != nil {
+				return report, err
+			}
+			if err := report.ServerSettings.validateLive(); err != nil {
+				stage = "live server settings"
+				return report, err
+			}
+		}
+	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {
 		stage = "score checkpoint"
@@ -229,6 +247,10 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	client.Capture.saveCheckpointFailure(client.Capture.FirstFailure())
 	advance("ontology off", "ontology_off_scoring")
 	scoringStarted = phaseStarted
+	if manifest.Phase == "answers" && manifest.RecallTrial == "" {
+		client.Capture.InitialRecalls = make(map[string]*InitialHops)
+		client.Capture.HopEvidence = canonical
+	}
 	report.Scores, err = runCondition(work, manifest, corpus, questions, mapping, canonical, client, transport, checkpoint)
 	native.RequireRuntimeUsage = len(report.Scores) != 0
 	if err != nil {
@@ -315,6 +337,11 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
 			if err := validateInitial(initial); err != nil {
 				initial.Error = err.Error()
+			}
+			if initial.Error == "" {
+				mu.Lock()
+				client.Capture.RegisterInitial(stringValue(initial.Result["recall_id"]), question)
+				mu.Unlock()
 			}
 			observation := Observation{QuestionID: question.ID, Condition: condition, Initial: initial, Hosts: []HostResult{}}
 			if err := client.Capture.EmitContext(ctx, "initial_recall", map[string]any{"question_id": question.ID, "condition": condition, "correlation_id": initial.CorrelationID, "call": initial}); err != nil {

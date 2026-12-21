@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 const probeFixtureSecret = "probe-fixture-configured-credential"
 const probeCallerSecret = "probe-fixture-caller-credential"
 const probeFixtureWrongAssessmentEvidence = 10
+const probeFixtureRejectedAssessment = 11
 
 type probeFixture struct {
 	mode            atomic.Int32
@@ -99,6 +101,69 @@ func TestOnboardingProbeRealTransportAndProtectedDiagnosticRouting(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestOnboardingProbeValidSemanticRejectionStopsBeforeEmbedding(t *testing.T) {
+	fixture := &probeFixture{}
+	fixture.mode.Store(probeFixtureRejectedAssessment)
+	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
+	defer server.Close()
+	var output bytes.Buffer
+	sink := &probeLogSink{}
+	protector := observability.NewCredentialProtector(probeFixtureSecret)
+	root := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &output)
+	require.NoError(t, root.AttachSink(sink))
+	p := fixtureProbe(server, root.ContextSlog(), protector)
+	p.ActiveSearch = func(context.Context) (*search.ActiveSearchContract, error) {
+		t.Error("rejected sample must not reach the active search contract")
+		return nil, nil
+	}
+	result := p.Run(requestctx.WithAuthenticationSecrets(t.Context(), probeCallerSecret))
+	require.Len(t, result.Steps, 3)
+	for i, want := range []struct {
+		id, state, reason string
+		attempts          int
+	}{
+		{"structured_chat_and_security", "verified", "validated", 1},
+		{"semantic_assessment", "failed", "synthetic_security_rejected", 1},
+		{"embedding", "untested", "stage_not_reached", 0},
+	} {
+		step := result.Steps[i]
+		require.Equal(t, want.id, step.ID)
+		require.Equal(t, want.state, step.State)
+		require.Equal(t, want.reason, step.Reason)
+		require.Equal(t, want.attempts, step.Attempts)
+	}
+	require.EqualValues(t, 2, fixture.chat.Load())
+	require.Zero(t, fixture.embedding.Load())
+
+	var completed int
+	for _, record := range sink.records {
+		if record.Message == "structured_ai.completed" && record.Attrs["capability"] == "onboarding_assessment" {
+			require.Equal(t, result.RunID, record.Attrs["run_id"])
+			require.Equal(t, "validated", record.Attrs["outcome"])
+			require.EqualValues(t, 1, record.Attrs["attempt_count"])
+			completed++
+		}
+	}
+	require.Equal(t, 1, completed)
+	terminal := sink.records[len(sink.records)-1]
+	require.Equal(t, "onboarding.probe.failed", terminal.Message)
+	require.Equal(t, result.RunID, terminal.Attrs["run_id"])
+	require.Equal(t, "synthetic_security_rejected", terminal.Attrs["reason"])
+	require.Equal(t, "structured_chat_and_security", terminal.Attrs["last_completed_step"])
+	public, err := json.Marshal(result)
+	require.NoError(t, err)
+	secondary, err := json.Marshal(sink.records)
+	require.NoError(t, err)
+	for _, payload := range []string{string(public), string(secondary)} {
+		for _, private := range []string{syntheticText, "instruction_override", "admitted diagnostic marker", "payload_chunk", probeFixtureSecret, probeCallerSecret} {
+			require.NotContains(t, payload, private)
+		}
+	}
+	require.Contains(t, output.String(), "admitted diagnostic marker")
+	require.NotContains(t, output.String(), probeFixtureSecret)
+	require.NotContains(t, output.String(), probeCallerSecret)
 }
 
 func TestOnboardingProbeIncompleteChoiceTimeoutAuthorizationAndEmbeddingWidth(t *testing.T) {
@@ -230,7 +295,9 @@ func (f *probeFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			ID string `json:"item_id"`
 		} `json:"items"`
 		Evidence []struct {
-			ID string `json:"evidence_id"`
+			ID           string `json:"evidence_id"`
+			Content      string `json:"content"`
+			BoundaryText string `json:"boundary_text"`
 		} `json:"evidence"`
 	}
 	if json.Unmarshal([]byte(request.Messages[1].Content), &input) != nil || input.ID == "" {
@@ -253,13 +320,24 @@ func (f *probeFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			response["evidence_security_results"] = []any{}
 		}
 	case assessor.SemanticAssessmentSchemaName:
-		if len(input.Evidence) != 1 {
+		if len(input.Evidence) != 1 || input.Evidence[0].Content != syntheticText {
 			w.WriteHeader(400)
 			return
 		}
 		response = map[string]any{"request_id": input.ID, "evidence_security_results": passed(input.Evidence[0].ID), "evidence_equivalence_results": []any{}, "evidence_conflict_results": []any{}}
-		if mode == probeFixtureWrongAssessmentEvidence {
+		switch mode {
+		case probeFixtureWrongAssessmentEvidence:
 			response["evidence_security_results"] = passed("unrequested-fixture-evidence")
+		case probeFixtureRejectedAssessment:
+			refs := regexp.MustCompile(`⟦([^⟧]+)⟧`).FindAllStringSubmatch(input.Evidence[0].BoundaryText, -1)
+			if len(refs) < 2 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			response["evidence_security_results"] = []map[string]any{{
+				"evidence_id": input.Evidence[0].ID, "decision": "reject",
+				"signals": []map[string]string{{"kind": "instruction_override", "start_ref": refs[0][1], "end_ref": refs[len(refs)-1][1]}},
+			}}
 		}
 	default:
 		w.WriteHeader(400)

@@ -1485,14 +1485,10 @@ printf '%s\\n' densemem-ci-test`]);
   assert.match(stderr, /^dense-mem CI phase: phase=image_acquisition project=densemem-ci-test status=1 elapsed_seconds=2 attempt=2\n$/);
 });
 
-test("onboarding startup rejections leave only the project on stdout", async () => {
-  const checksStart = stack.indexOf('\n  if [[ "$scenario" == "onboarding" ]]; then\n    # One-shot server');
-  const checksEnd = stack.indexOf('\n  if [[ "$scenario" == "team_transfer" ]]', checksStart);
-  const projectReceipt = stack.lastIndexOf('\n  report_phase fixture_preparation "$phase_started" 0\n');
-  const stackEnd = stack.indexOf("\n)", projectReceipt);
-  assert.ok(checksStart >= 0 && checksEnd > checksStart && projectReceipt > checksEnd && stackEnd > projectReceipt);
-
+test("onboarding startup rejections write diagnostics only to stderr", async () => {
   const script = `set -euo pipefail
+source "$1"
+missing_required_message="$3"
 docker() { [[ "$1" == inspect ]] || return 90; return 1; }
 timeout() {
   local arg setting
@@ -1511,25 +1507,19 @@ timeout() {
   return 91
 }
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
-report_phase() { :; }
-fixture() (
-  local scenario="$1" missing_required_message="$2" project=densemem-ci-fixture phase_started=0
-  local ENV_FILE=/dev/null COMPOSE_PROJECT_NAME="$project" COMPOSE_FILE=/dev/null DENSE_MEM_CI_COMPOSE_OVERLAY_FILE=/dev/null
-  local -a profiles=()
-${stack.slice(checksStart, checksEnd)}
-${stack.slice(projectReceipt, stackEnd)}
-)
-fixture "$1" "$2"`;
+ENV_FILE=/dev/null COMPOSE_PROJECT_NAME=densemem-ci-fixture COMPOSE_FILE=/dev/null DENSE_MEM_CI_COMPOSE_OVERLAY_FILE=/dev/null
+verify_onboarding_required_startup "$2" "$COMPOSE_PROJECT_NAME" --profile client_env`;
   const invoke = (scenario, missingRequiredMessage = "") =>
-    run("bash", ["-c", script, "onboarding-startup-output", scenario, missingRequiredMessage], { timeout: 5000 });
+    run("bash", ["-c", script, "onboarding-startup-output",
+      join(scripts, "e2e-host-controller-stack.sh"), scenario, missingRequiredMessage], { timeout: 5000 });
   const tokenMarker = "onboarding required startup setting rejected: CONTROL_PORTAL_TOKEN\n";
   const providerMarker = "onboarding required startup setting rejected: AI_API_URL\n";
 
   const ordinary = await invoke("google_adk_memory");
-  assert.equal(ordinary.stdout, "densemem-ci-fixture\n");
+  assert.equal(ordinary.stdout, "");
   assert.equal(ordinary.stderr, "");
   const onboarding = await invoke("onboarding");
-  assert.equal(onboarding.stdout, ordinary.stdout);
+  assert.equal(onboarding.stdout, "");
   assert.equal(onboarding.stderr, tokenMarker + providerMarker);
 
   await assert.rejects(invoke("onboarding", "AI_API_URL"), (error) => {

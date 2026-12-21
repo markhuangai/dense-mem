@@ -35,9 +35,6 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	req.recallContract = contract
 	req.prepared = make(map[string]preparedBranch)
 	limit := req.Limit
-	if _, enabled := recallDecisions(ctx); enabled {
-		limit = maxRecallResultLimit
-	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})

@@ -30,7 +30,14 @@ type hopTargetFixture struct {
 
 func hopTarget(t *testing.T, policy, origin string) *hopTargetFixture {
 	t.Helper()
-	m, app, _ := syntheticHopRuntime(t, policy)
+	var m evalharness.Manifest
+	var app runtimeContainer
+	if policy == "" {
+		m = evalharness.Manifest{Mode: "live", Phase: "answers", Dataset: "hotpotqa", RunID: "42-hotpotqa-off",
+			Image: "pinned-image", SeedImage: "pinned-seed"}
+	} else {
+		m, app, _ = syntheticHopRuntime(t, policy)
+	}
 	m.Operation, m.WorkflowRunID, m.Condition = "run", "42", "off"
 	prefix := "densemem-eval-" + m.RunID
 	token := strings.Repeat("A", 43) // synthetic 32-byte base64url workflow credential
@@ -171,12 +178,35 @@ func TestHopControlNotPartOfHistoricalOrNonscoringCommands(t *testing.T) {
 		f.m.RecallTrial = trial
 		require.NoError(t, prepareHopControl(t.Context(), "run", f.m, target))
 	}
+	shared := hopTarget(t, "", srv.URL)
+	for _, command := range []string{"validate", "recover", "prepare", "bootstrap", "verify-seed"} {
+		require.NoError(t, prepareHopControl(t.Context(), command, shared.m, nil))
+	}
+	shared.m.Mode = "fixtures"
+	require.NoError(t, prepareHopControl(t.Context(), "run", shared.m, nil))
 }
 
-func TestHopControlWritesAndIndependentlyVerifiesBothAdmittedCells(t *testing.T) {
-	for _, policy := range []string{"single", "multi_turn"} {
-		t.Run(policy, func(t *testing.T) {
-			expected := policy == "single"
+func TestSharedHopControlRequiresOwnedDisposableServer(t *testing.T) {
+	for name, change := range map[string]func(*hopTargetFixture){
+		"unexpected mount": func(f *hopTargetFixture) { f.app.Mounts = []runtimeMount{{Destination: "/run/dense-mem-recall.json"}} },
+		"foreign volume":   func(f *hopTargetFixture) { f.volume.Labels = nil },
+		"unbound port":     func(f *hopTargetFixture) { f.app.NetworkSettings.Ports["8090/tcp"][0].HostIP = "0.0.0.0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := hopTarget(t, "", "http://127.0.0.1:10090")
+			change(f)
+			target, err := f.verify()
+			require.Error(t, err)
+			require.Nil(t, target)
+			require.Error(t, prepareHopControl(t.Context(), "run", f.m, target))
+		})
+	}
+}
+
+func TestHopControlWritesAndIndependentlyVerifiesScoringSettings(t *testing.T) {
+	for name, policy := range map[string]string{"shared": "", "legacy single": "single", "legacy multi_turn": "multi_turn"} {
+		t.Run(name, func(t *testing.T) {
+			expected := policy != "multi_turn"
 			value := strconv.FormatBool(expected)
 			events := make(chan string, 3)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +322,35 @@ func TestHopControlRejectsUnconfirmedReadbacksWithoutRetry(t *testing.T) {
 			} else {
 				require.Len(t, calls, 1)
 			}
+		})
+	}
+}
+
+func TestSharedHopControlRequiresCurrentEndpointAndCommittedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		patchStatus int
+		readback    bool
+	}{
+		{"missing endpoint", http.StatusNotFound, true},
+		{"setting still off", http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPatch {
+					w.WriteHeader(tc.patchStatus)
+					_, _ = io.WriteString(w, syntheticRecallProjection(true))
+					return
+				}
+				_, _ = io.WriteString(w, syntheticRecallProjection(tc.readback))
+			}))
+			defer srv.Close()
+			f := hopTarget(t, "", srv.URL)
+			target, err := f.verify()
+			require.NoError(t, err)
+			err = prepareHopControl(t.Context(), "run", f.m, target)
+			require.ErrorContains(t, err, "did not confirm")
+			require.ErrorContains(t, err, strconv.Itoa(tc.patchStatus))
 		})
 	}
 }

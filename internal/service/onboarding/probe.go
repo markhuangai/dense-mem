@@ -157,7 +157,7 @@ func (p *Probe) assessment(ctx context.Context) (int, error) {
 	}
 	service := generation.Service[assessor.SemanticAssessmentResponse]{Transport: p.Structured, Logger: p.Logger}
 	ctx, attempts := countAdmissions(ctx)
-	_, err = service.Run(ctx, generation.Task[assessor.SemanticAssessmentResponse]{
+	result, err := service.Run(ctx, generation.Task[assessor.SemanticAssessmentResponse]{
 		ID: id, Capability: "onboarding_assessment", Tokenizer: limits.Tokenizer,
 		Correction: "Return one complete replacement for the unchanged request. " + assessor.SemanticAssessmentGenerationInstruction(request),
 		Request: modelprovider.StructuredRequest{
@@ -178,6 +178,10 @@ func (p *Probe) assessment(ctx context.Context) (int, error) {
 			return validated, nil
 		},
 	})
+	// Validation guarantees one decision for the fixed sample. A valid rejection is not a repairable reply.
+	if err == nil && result.Value.EvidenceSecurityResults[0].Decision == "reject" {
+		return *attempts, errProbeSemanticRejection
+	}
 	return *attempts, err
 }
 
@@ -222,6 +226,7 @@ func countAdmissions(ctx context.Context) (context.Context, *int) {
 
 var (
 	errProbeConfiguration     = errors.New("onboarding probe configuration mismatch")
+	errProbeSemanticRejection = errors.New("onboarding semantic assessment rejected the sample")
 	errProbeSearchUnavailable = errors.New("onboarding probe search contract unavailable")
 )
 
@@ -246,7 +251,7 @@ func probeFailure(err error) string {
 		return "search_contract_unavailable"
 	case errors.Is(err, semanticwrite.ErrProviderResponseInvalid):
 		return "embedding_response_invalid"
-	case errors.As(err, &rejected):
+	case errors.As(err, &rejected), errors.Is(err, errProbeSemanticRejection):
 		return "synthetic_security_rejected"
 	case errors.As(err, &invalid):
 		switch invalid.FailureClass {

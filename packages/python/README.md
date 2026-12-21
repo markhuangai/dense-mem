@@ -29,7 +29,10 @@ tools = await client.list_tools()
 Pass exactly one of token or token_provider. A provider is an async callable
 returning a caller-owned access token. The client resolves it once per operation;
 it does not acquire or refresh OAuth credentials. Use the URL from the portal’s
-**Connect** dialog. An OAuth token must match the exact URL approved by the user.
+**Connect** dialog. For built-in OAuth, use an access token bound to the exact
+MCP resource URL, including its mount path and any named target. For external
+OAuth, use a trusted issuer’s access token with the audience and scopes configured
+for that issuer in Dense-Mem. The audience need not be the endpoint URL.
 In source versions with guided setup, choose **Connect** and copy a Python,
 Google ADK or LangChain example for the default or named MCP resource.
 Supply `DENSEMEM_API_KEY` or `DENSEMEM_OAUTH_ACCESS_TOKEN` privately in the

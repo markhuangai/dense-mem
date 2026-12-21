@@ -10,16 +10,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -546,6 +551,96 @@ func runtimeProviderLogFixture(t *testing.T) string {
 	return logs.String()
 }
 
+func TestRuntimeLogCollectorDecisionAttempts(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-Id", runtimeLogKeyCanary)
+		switch calls.Add(1) {
+		case 1:
+			io.WriteString(w, `{"model":"resolved","answers":[],"usage":{"input_tokens":3,"output_tokens":0}}`)
+		case 2:
+			io.WriteString(w, `{"model":"resolved","answers":[{"name":"match","type":"predicate","probability":0.9}],"usage":{"input_tokens":5,"output_tokens":1}}`)
+		default:
+			io.WriteString(w, `{"model":"resolved","answers":[{"name":"match","type":"predicate","probability":0.5}]}`)
+		}
+	}))
+	defer server.Close()
+	var logs, output bytes.Buffer
+	protector := observability.NewCredentialProtector(runtimeLogKeyCanary)
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+	provider, err := decisionprovider.New(config.DecisionProviderConfig{
+		Provider: "openai", APIURL: server.URL + "/v1", APIKey: runtimeLogKeyCanary, Model: "configured",
+		MaxInputTokens: 32000, MaxQuestionInputTokens: 32000, TimeoutSeconds: 10, MaxConcurrency: 1,
+	}, "cl100k_base", nil, logger, protector, nil)
+	require.NoError(t, err)
+	request := modelprovider.DecisionRequest{OperationID: uuid.NewString(), Workload: observability.AIOperationRecallReranking,
+		Groups: []modelprovider.DecisionGroup{{ID: "item", Input: "private fixture input", Questions: []modelprovider.DecisionQuestion{
+			{Name: "match", Type: modelprovider.DecisionPredicate, Instructions: "Does the item match?"},
+		}}},
+	}
+	result, err := provider.Decide(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, result.Receipts, 2)
+	request.Workload = observability.AIOperationRecallAssessment
+	_, err = provider.Decide(t.Context(), request)
+	require.NoError(t, err)
+	rejected := modelprovider.WithAdmissionCallback(t.Context(), func(context.Context) error { return context.Canceled })
+	_, err = provider.Decide(rejected, request)
+	require.Error(t, err)
+	require.EqualValues(t, 3, calls.Load())
+	server.Close()
+	_, err = provider.Decide(t.Context(), request)
+	require.Error(t, err)
+
+	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
+	capture := evalharness.NewConsoleCapture(&output, nil, evalharness.NewRunnerCredentialProtector(server.URL), "collector")
+	usage := map[string]evalharness.UsageTotals{}
+	require.NoError(t, logReader(ctx, io.MultiReader(&logs, strings.NewReader(runtimeProviderLogFixture(t))), capture, usage))
+	require.Equal(t, evalharness.UsageTotals{Attempts: 2, Available: 2, Input: 8, Output: 1, Total: 9}, usage[observability.AIOperationRecallReranking])
+	require.Equal(t, evalharness.UsageTotals{Attempts: 2, Unavailable: 2}, usage[observability.AIOperationRecallAssessment])
+	require.Equal(t, 1, usage["embedding"].Available)
+	var completions, dispatched int
+	for _, event := range runtimeCaptureEvents(t, output.Bytes()) {
+		if event.Kind != "runtime_log" {
+			continue
+		}
+		var log struct{ Line string }
+		require.NoError(t, json.Unmarshal(event.Payload, &log))
+		var entry struct {
+			Msg         string
+			Diagnostics modelprovider.CallDiagnostics
+		}
+		require.NoError(t, json.Unmarshal([]byte(log.Line), &entry))
+		if entry.Msg == "decision.exchange.completed" {
+			completions++
+			if entry.Diagnostics.HTTPMS != nil {
+				dispatched++
+			}
+		}
+	}
+	require.Equal(t, 5, completions)
+	require.Equal(t, 4, dispatched)
+	require.NotContains(t, output.String(), runtimeLogKeyCanary)
+	require.NotContains(t, output.String(), "private fixture input")
+}
+
+func TestRuntimeLogCollectorRejectsIncompleteDecisionEvidence(t *testing.T) {
+	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
+	for _, tc := range []struct{ fields, reason string }{
+		{`"diagnostics":null`, "invalid_decision_completion"},
+		{`"diagnostics":{"http_ms":0},"capture_reason":"not_admitted","capture_state":"unavailable"`, "runtime_unavailable"},
+		{`"diagnostics":{"http_ms":1},"capture_state":"interrupted"`, "runtime_interrupted"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			line := `{"msg":"decision.exchange.completed","workload":"recall_reranking",` + tc.fields + "}"
+			capture := evalharness.NewConsoleCapture(io.Discard, nil, evalharness.NewRunnerCredentialProtector(), "collector")
+			usage := map[string]evalharness.UsageTotals{}
+			require.ErrorContains(t, logReader(ctx, strings.NewReader(line), capture, usage), tc.reason)
+			require.Empty(t, usage)
+		})
+	}
+}
+
 func TestRuntimeLogCollectorReconstructsProtectedExchangesAndUsage(t *testing.T) {
 	sql := strings.Repeat("\n\t\tSELECT source_id FROM memory_sources WHERE team_id = $1 ", 64)
 	line, err := json.Marshal(map[string]string{"level": "WARN", "msg": "slow postgres query", "sql": sql})
@@ -912,4 +1007,70 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{collect: true})
 	require.Error(t, logReader(ctx, strings.NewReader(strings.Replace(raw.String(), "original\"", "tampered\"", 1)), c, map[string]evalharness.UsageTotals{}))
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
+}
+
+func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
+	first, second := 1, 2
+	hit := hopItem{ID: "gold", Rank: 1}
+	valid := hopRankLookup{Lookup: &second, Eligible: []hopItem{hit}}
+	earlier := hopRankLookup{Lookup: &first, Eligible: []hopItem{hit}}
+	for _, tc := range []struct {
+		name    string
+		phase   string
+		lookups []hopRankLookup
+		want    *[3]float64
+	}{
+		{"empty second lookup", "lookup", []hopRankLookup{earlier, {Lookup: &second, Eligible: []hopItem{}}}, &[3]float64{}},
+		{"missing ranks", "lookup", []hopRankLookup{{Lookup: &second}}, nil},
+		{"duplicate lookup", "lookup", []hopRankLookup{valid, valid}, nil},
+		{"duplicate rank", "lookup", []hopRankLookup{{Lookup: &second, Eligible: []hopItem{hit, {ID: "other", Rank: 1}}}}, nil},
+		{"fused result", "final", []hopRankLookup{valid}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &evalharness.Capture{
+				InitialRecalls: map[string]*evalharness.InitialHops{},
+				HopEvidence:    map[string]evalharness.CanonicalEvidence{"gold": {SourceID: "a"}, "other": {SourceID: "b"}},
+			}
+			c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"a"}})
+			body, err := json.Marshal(hopRank{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
+				Spaces: []hopRankSpace{{Lookups: tc.lookups}}, Items: []hopItem{hit}})
+			require.NoError(t, err)
+			measureInitialLookup(c, body)
+			require.Equal(t, tc.want, c.InitialRecalls["initial"].Recall[1])
+		})
+	}
+}
+
+func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
+	c := &evalharness.Capture{InitialRecalls: map[string]*evalharness.InitialHops{}, HopEvidence: map[string]evalharness.CanonicalEvidence{"a": {SourceID: "one"}, "b": {SourceID: "two"}}}
+	c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"one", "two"}})
+	var logs bytes.Buffer
+	protector := observability.NewCredentialProtector()
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs).ContextSlog()
+	body := func(event string, v any) {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		observability.LogDiagnosticBody(t.Context(), logger, protector, event, data, 1<<20, slog.String("diagnostic_capture_id", uuid.NewString()))
+	}
+	body("recall_ranked_candidates", map[string]bool{"TextRun": true, "ExpansionEnabled": false})
+	for _, id := range []string{"initial", "follow-up"} {
+		for i := 1; i <= 2; i++ {
+			hits := []hopItem{{ID: "a", Rank: i}, {ID: "b", Rank: 6}}
+			if id == "follow-up" {
+				hits = nil
+			}
+			body("recall_hop_ranking", hopRank{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
+				Spaces: []hopRankSpace{{Lookups: []hopRankLookup{{Lookup: &i, Eligible: hits}}}},
+				Items:  []hopItem{{ID: "b", Rank: 1}, {ID: "a", Rank: 2}}, Reason: strings.Repeat("x", 3000)})
+		}
+		logger.Info("recall_hop_finished", "recall_id", id, "reason", "sufficient", "attempted_lookups", 2, "hop_operation", "op")
+	}
+	require.NoError(t, logReader(t.Context(), &logs, c, nil))
+	require.Len(t, c.InitialRecalls, 1)
+	h := c.InitialRecalls["initial"]
+	require.Equal(t, 2, h.Attempted)
+	require.Equal(t, &[3]float64{.5, .5, 1}, h.Recall[0])
+	require.Equal(t, &[3]float64{0, .5, 1}, h.Recall[1])
+	require.NotNil(t, c.ExpansionEnabled)
+	require.False(t, *c.ExpansionEnabled)
 }

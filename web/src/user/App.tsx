@@ -518,7 +518,6 @@ function UserContextBar({ api, session }: { api: UserApi; session: UserSession }
     <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Check setup and copy a runnable client configuration.</DialogDescription></DialogHeader>
       <div className="connection-details min-w-0">
         <div><h3>Current portal team</h3><strong>{session.team.name}</strong><code aria-label="Team ID">{session.team.id}</code></div>
-        <div><h3>Your memory access</h3><MemoryAccessSummary access={session.memory_access} /></div>
         {open && <OnboardingConnection api={api} ordinaryBase={session.public_base_url} canShowCredential={canShowMyCredential(session)} onClose={() => setOpen(false)} />}
       </div>
     </DialogContent>

@@ -9,6 +9,12 @@ export function resolveEvaluationImage(reference, repository, inspected) {
       labels["org.opencontainers.image.variant"] !== "production" ||
       labels["org.opencontainers.image.source"] !== `https://github.com/${repository}` ||
       !/^[0-9a-f]{40}$/.test(labels["org.opencontainers.image.revision"] || "")) throw new Error("Evaluation requires a Linux amd64 Dense-Mem production image with source metadata");
+  if (decision.repository === imagePolicy.previewImageName(repository)) {
+    const number = labels["io.dense-mem.preview.pr"];
+    const tag = reference.split("@")[0];
+    if (!/^[1-9][0-9]*$/.test(number || "") || labels["io.dense-mem.preview.head"] !== labels["org.opencontainers.image.revision"] ||
+        (tag !== decision.repository && tag !== decision.repository + ":test-" + number)) throw new Error("Preview identity differs from the selected image");
+  }
   const requestedDigest = reference.includes("@") ? reference.split("@")[1] : undefined;
   const matches = [...new Set(inspected.RepoDigests || [])].filter((candidate) => {
     return candidate.startsWith(`${decision.repository}@`) &&
@@ -162,6 +168,33 @@ function trialMetrics(observed, eligible, expected, cellIdentity) {
   return metrics;
 }
 
+function initialHopMetrics(rows, ids) {
+  if (!Array.isArray(rows) || !rows.length) return {};
+  const seen = new Set();
+  const hops = [0, 1].map(() => ({ attempted: 0, measured: 0, recall: [0, 0, 0] }));
+  for (const row of rows) {
+    if (!ids.has(row?.question_id) || seen.has(row.question_id) || typeof row.disabled !== "boolean" ||
+        ![0, 1, 2].includes(row.attempted) || (row.disabled && row.attempted) ||
+        !Array.isArray(row.recall) || row.recall.length !== 2) return {};
+    seen.add(row.question_id);
+    for (const [i, rates] of row.recall.entries()) {
+      const hop = hops[i];
+      if (i < row.attempted) hop.attempted++;
+      if (rates === null) continue;
+      if (i >= row.attempted || !Array.isArray(rates) || rates.length !== 3 ||
+          !rates.every((v, j) => Number.isFinite(v) && v >= 0 && v <= 1 && (!j || v >= rates[j - 1]))) return {};
+      hop.measured++;
+      rates.forEach((v, j) => { hop.recall[j] += v; });
+    }
+  }
+  for (const hop of hops) {
+    hop.recall = hop.measured ? hop.recall.map(sum => sum / hop.measured) : null;
+    hop.status = seen.size !== ids.size || hop.measured !== hop.attempted ? "Partial" :
+      rows.every(row => row.disabled) ? "Disabled" : hop.attempted ? "Measured" : "No attempts";
+  }
+  return { hop_1: hops[0], hop_2: hops[1] };
+}
+
 function sourceMetrics(dataset, report, pass = "", trialCells = null) {
   const split = trialCells !== null;
   const expected = dataset.questions.rows;
@@ -196,31 +229,38 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null) {
   }
 
   const result = {};
-  if (!pass) {
+  if (!pass && !split) {
+    let incomplete = expected;
+    for (const [id, single] of groups.get("single")) {
+      const multi = groups.get("multi_turn").get(id);
+      if (single.completed && multi?.completed && single.initial_sha256 === multi.initial_sha256) incomplete--;
+    }
+    result.incomplete_questions = incomplete;
+    Object.assign(result, initialHopMetrics(report.initial_hops, ids));
+  }
+  if (split) {
     const pairs = { wins: 0, losses: 0, ties: 0, unpaired: expected };
-    if (split) Object.assign(pairs, { mismatched: 0, unavailable: 0 });
+    Object.assign(pairs, { mismatched: 0, unavailable: 0 });
     let ordinalConflicts = 0;
     for (const [id, single] of groups.get("single")) {
       const multi = groups.get("multi_turn").get(id);
       if (!single.completed || !multi?.completed) continue;
-      if (split) {
-        const a = single.membership, b = multi.membership;
-        const invalid = (a !== undefined && !validSourceMembership(a)) || (b !== undefined && !validSourceMembership(b));
-        const incompatible = a && b && (a.ordinal_sha256 !== b.ordinal_sha256 || a.gold_count !== b.gold_count);
-        if (invalid || incompatible) ordinalConflicts++;
-        if (!a || !b || invalid || incompatible) {
-          pairs.unavailable++;
-          continue;
-        }
-        if (![single, multi].every(row => row.first_reader_version === "first-reader-v1" && isHash(row.first_reader_sha256))) {
-          pairs.unavailable++;
-          continue;
-        }
-        if (single.first_reader_sha256 !== multi.first_reader_sha256) {
-          pairs.mismatched++;
-          continue;
-        }
-      } else if (single.initial_sha256 !== multi.initial_sha256) continue;
+      const a = single.membership, b = multi.membership;
+      const invalid = (a !== undefined && !validSourceMembership(a)) || (b !== undefined && !validSourceMembership(b));
+      const incompatible = a && b && (a.ordinal_sha256 !== b.ordinal_sha256 || a.gold_count !== b.gold_count);
+      if (invalid || incompatible) ordinalConflicts++;
+      if (!a || !b || invalid || incompatible) {
+        pairs.unavailable++;
+        continue;
+      }
+      if (![single, multi].every(row => row.first_reader_version === "first-reader-v1" && isHash(row.first_reader_sha256))) {
+        pairs.unavailable++;
+        continue;
+      }
+      if (single.first_reader_sha256 !== multi.first_reader_sha256) {
+        pairs.mismatched++;
+        continue;
+      }
       const delta = multi.exact_match - single.exact_match;
       pairs[delta > 0 ? "wins" : delta < 0 ? "losses" : "ties"]++;
       pairs.unpaired--;
@@ -250,7 +290,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null) {
       metrics[`hit_at_${k}`] = hits / expected;
       metrics[`recall_at_${k}`] = recall_sum / expected;
       if (split || k > 1) metrics[`all_at_${k}`] = all / expected;
-      console.info("source_metric_summary", JSON.stringify({ ...scope, axis, k, ...counts, hits, all, recall_sum, unpaired: result.paired_em?.unpaired }));
+      console.info("source_metric_summary", JSON.stringify({ ...scope, axis, k, ...counts, hits, all, recall_sum, incomplete_questions: result.incomplete_questions }));
     }
     if (pass) return metrics;
     result[axis] = metrics;
@@ -292,17 +332,19 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");
     const scored = report.completed_answers === expected;
     const metrics = sourceMetrics(dataset, report);
-    const complete = report.complete === true && !report.failure && verified && scored && metrics.paired_em?.unpaired === 0;
+    const complete = report.complete === true && !report.failure && verified && scored && metrics.incomplete_questions === 0;
     let failure = report.failure || "";
     if (!complete && !failure) {
       if (!verified) failure = "verification, capture or cleanup incomplete";
       else if (!scored) failure = "policy answers failed or missing";
-      else if (metrics.paired_em?.unpaired !== 0) failure = "missing or inconsistent current answer rows";
+      else if (metrics.incomplete_questions !== 0) failure = "missing or inconsistent current answer rows";
       else failure = "terminal report incomplete";
     }
     configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
       dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
+      server_settings: Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
+        [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])),
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
       capture_failure: report.capture_failure, failure,
     };

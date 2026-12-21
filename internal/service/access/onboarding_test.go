@@ -44,6 +44,9 @@ func TestOnboardingCheckedIngressAndAuthority(t *testing.T) {
 	}{
 		{"dormant", "", "", "/lab", "public_base_missing", false, true, false},
 		{"valid built-in", "https://example.test/lab", "https://example.test/lab", "/lab", "public_target_configured", false, false, true},
+		{"root with proxy prefix", "https://example.test/lab/", "https://example.test/lab", "", "public_prefix_copy_only", false, false, false},
+		{"root with invalid prefix", "https://example.test/lab//other", "https://example.test/lab", "", "public_base_invalid", false, false, false},
+		{"root with stale prefix", "https://example.test/lab", "https://example.test/lab", "", "settings_unavailable", true, false, false},
 		{"mismatch", "https://example.test/lab", "https://example.test/lab", "/other", "portal_prefix_mismatch", false, false, false},
 		{"changed authority", "https://example.test/lab", "https://example.test/old", "/lab", "public_target_configured", false, false, false},
 		{"bad base", "https://some:credential@example.test/lab", "https://example.test/lab", "/lab", "public_base_invalid", false, false, false},
@@ -65,6 +68,13 @@ func TestOnboardingCheckedIngressAndAuthority(t *testing.T) {
 			if tc.allowOAuth {
 				require.Equal(t, "https://example.test/lab/mcp", c.Resource)
 				require.Equal(t, "https://example.test/lab/mcp/c/dense-mem-setup", c.NamedResource)
+			}
+			if tc.reason == "public_prefix_copy_only" {
+				require.Equal(t, "unverified", steps[0].State)
+				require.Equal(t, "https://example.test/lab/mcp", c.Resource)
+				require.Empty(t, c.NamedResource)
+				require.Equal(t, "unavailable", steps[1].State)
+				require.Equal(t, "oauth_resource_unverified", steps[1].Reason)
 			}
 			if tc.stale || tc.reason == "portal_prefix_mismatch" || tc.reason == "public_base_invalid" {
 				require.Empty(t, c.Resource)
@@ -121,6 +131,8 @@ func TestOnboardingSeparatesInventorySelectionAndSessionType(t *testing.T) {
 		if auth == "sso_session" {
 			require.Equal(t, "sso", user.Viewer)
 			require.Contains(t, user.Steps[0].NextAction, "team administration")
+			require.NotContains(t, user.Steps[0].NextAction, "authorize")
+			require.Equal(t, "unavailable", onboardingStepByID(t, user.Steps, "oauth").State)
 			require.Equal(t, "signed_in", onboardingStepByID(t, user.Steps, "employee_sso").Reason)
 		}
 		require.False(t, user.CanRotateKey)
@@ -133,6 +145,8 @@ func TestOnboardingSeparatesInventorySelectionAndSessionType(t *testing.T) {
 	require.True(t, member.CanManagePersonal)
 	require.False(t, member.CanManageTeam)
 	require.Contains(t, member.Steps[0].NextAction, "My credentials")
+	require.NotContains(t, member.Steps[0].NextAction, "authorize")
+	require.Equal(t, "unavailable", onboardingStepByID(t, member.Steps, "oauth").State)
 	install := onboardingStepByID(t, member.Steps, "client_installation")
 	require.False(t, install.Required)
 	require.Equal(t, "unverified", install.State)
@@ -270,9 +284,92 @@ func TestOnboardingSeparatesKeyRotationFromPrivateExamplePermission(t *testing.T
 			view, err := s.User(requestctx.WithActor(t.Context(), actor))
 			require.NoError(t, err)
 			require.Equal(t, tc.rotate, view.CanRotateKey)
+			credential := onboardingStepByID(t, view.Steps, "credential")
+			if tc.rotate {
+				require.Equal(t, "A valid portal key does not prove an MCP connection. Manage rotation in the existing credentials screen.", credential.NextAction)
+			} else {
+				require.Equal(t, "A valid portal key does not prove an MCP connection. Ask the administrator who issued your key about rotation.", credential.NextAction)
+			}
 			require.Equal(t, tc.privateWrite, view.MemoryAccess.Private.Write)
 			require.Equal(t, examples, view.Connection.Requests)
 			require.Equal(t, 1, reads)
 		})
 	}
+}
+
+func TestOnboardingEmployeeSSOAvailabilityMatchesPortalMount(t *testing.T) {
+	const base = "https://memory.example.test/lab"
+	provider := &domain.SSOProvider{ID: uuid.New(), Name: "Employee fixture", Kind: domain.SSOProviderKindGenericOIDC,
+		IssuerURL: "https://issuer.example.test", ClientID: "fixture-client", Enabled: true}
+	for _, tc := range []struct {
+		name, mount, auth, state, reason string
+		hasResource                      bool
+	}{
+		{"matching mount", "/lab", "credential_session", "configured", "employee_provider_available", true},
+		{"mismatched mount", "/other", "credential_session", "unavailable", "portal_prefix_mismatch", false},
+		{"already signed in", "/other", "sso_session", "verified", "signed_in", false},
+		{"root portal with copy-only resource", "", "credential_session", "configured", "employee_provider_available", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &ssoRepositoryStub{t: t, providerList: []*domain.SSOProvider{provider}}
+			status := &OnboardingService{
+				EmployeeSSO: NewSSOService(repo, SSOConfig{PublicBaseURL: base, UserPortalBasePath: tc.mount}),
+				PortalMount: tc.mount,
+				Settings: onboardingSettingsFunc(func(context.Context) (OnboardingSettings, error) {
+					return OnboardingSettings{PublicBaseURL: base, VerifiedAt: time.Now()}, nil
+				}),
+			}
+			ctx := requestctx.WithActor(t.Context(), requestctx.Actor{
+				TeamID: uuid.New(), OwnerID: uuid.New(), Role: CredentialRoleMember,
+				AuthMethod: tc.auth, Grants: []string{CredentialScopeRead},
+			})
+			view, err := status.User(ctx)
+			require.NoError(t, err)
+			step := onboardingStepByID(t, view.Steps, "employee_sso")
+			require.Equal(t, tc.state, step.State)
+			require.Equal(t, tc.reason, step.Reason)
+			require.Equal(t, tc.hasResource, view.Connection.Resource != "")
+		})
+	}
+}
+
+func TestOnboardingExternalOAuthGuidanceUsesConfiguredAudience(t *testing.T) {
+	const base = "https://memory.example.test"
+	const audience = "fixture-resource-audience"
+	provider := &domain.SSOProvider{
+		ID: uuid.New(), Name: "External fixture", Kind: domain.SSOProviderKindGenericOIDC,
+		IssuerURL: "https://issuer.example.test", ClientID: "fixture-client", Enabled: true,
+		ProtectedResource: domain.SSOProtectedResourceConfig{
+			Enabled: true,
+			OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{
+				Audiences: []string{audience},
+				ScopeMappings: []domain.OAuthScopeMapping{
+					{ExternalScope: "memory.read", InternalScopes: []string{CredentialScopeRead}},
+				},
+			},
+		},
+	}
+	status := &OnboardingService{
+		EmployeeSSO: NewSSOService(&ssoRepositoryStub{t: t, providerList: []*domain.SSOProvider{provider}}, SSOConfig{PublicBaseURL: base}),
+		Settings: onboardingSettingsFunc(func(context.Context) (OnboardingSettings, error) {
+			return OnboardingSettings{PublicBaseURL: base, VerifiedAt: time.Now()}, nil
+		}),
+	}
+	ctx := requestctx.WithActor(t.Context(), requestctx.Actor{
+		TeamID: uuid.New(), OwnerID: uuid.New(), Role: CredentialRoleMember,
+		AuthMethod: "sso_session", Grants: []string{CredentialScopeRead},
+	})
+	view, err := status.User(ctx)
+	require.NoError(t, err)
+	require.True(t, view.Connection.AllowOAuth)
+	require.Equal(t, domain.OAuthAuthorityExternal, view.Connection.OAuthMode)
+	require.Equal(t, base+"/mcp/c/dense-mem-setup", view.Connection.NamedResource)
+	credential := onboardingStepByID(t, view.Steps, "credential")
+	require.Contains(t, credential.NextAction, "My credentials")
+	require.NotContains(t, credential.NextAction, "authorize")
+	step := onboardingStepByID(t, view.Steps, "oauth")
+	require.Equal(t, "external_authority_configured", step.Reason)
+	require.Contains(t, step.NextAction, "audience and scopes")
+	require.NotContains(t, step.NextAction, "exact resource")
+	require.NotContains(t, step.NextAction, audience)
 }

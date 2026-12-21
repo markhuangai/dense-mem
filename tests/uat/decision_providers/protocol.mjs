@@ -1,12 +1,22 @@
+import { createHash } from "node:crypto";
+
 let mode = "normal";
 let attempts = 0;
 let preferredIDs = [];
 const exchanges = [];
+// Opt-in and reset between individual synthetic calls. Never retain text,
+// model bodies, credentials, or readable Evidence IDs in this fixture receipt.
+let scoredBatches = null;
+const fingerprint = value => typeof value === "string" && value.length
+  ? createHash("sha256").update(value).digest("hex") : null;
 
 export function handleDecisionFixture(request, response, payload, topicAssignment, communityParent) {
   if (request.url === "/decision-fixture") {
-    if (request.method === "POST") { mode = payload.mode || "normal"; attempts = 0; preferredIDs = payload.preferred_ids || []; }
-    send(response, 200, { mode, exchanges });
+    if (request.method === "POST") {
+      mode = payload.mode || "normal"; attempts = 0; preferredIDs = payload.preferred_ids || [];
+      scoredBatches = payload.capture_scored_groups === true ? [] : null;
+    }
+    send(response, 200, { mode, exchanges, ...(scoredBatches && { scored_batches: scoredBatches }) });
     return true;
   }
   const vendor = request.url === "/foundry/v1/systemone" ? "microsoft" : request.url === "/v1beta/decisions" ? "gemini" : request.url === "/v1/decisions" ? "openai" : request.url === "/v1/systemone" ? "typesafe" : "";
@@ -26,6 +36,12 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
   attempts += 1;
   const state = microsoft || vendor === "typesafe" ? payload.state : JSON.parse(payload.input);
   const questions = vendor === "openai" ? payload.questions : Object.entries(payload.questions).map(([name, question]) => ({ ...question, name }));
+  if (scoredBatches && questions.some(q => q.type === "score")) {
+    scoredBatches.push({vendor, groups: questions.map(q => ({
+      name: q.name, type: q.type, id_hash: fingerprint(state[q.name]?.evidence?.EvidenceID),
+      query_hash: fingerprint(state[q.name]?.query),
+    }))});
+  }
   exchanges.push({ vendor, mode, question_count: questions.length, names: questions.map((question) => question.name), types: questions.map((question) => question.type) });
   if (mode === "hold-score" && questions.some(question => question.type === "score")) {
     const exchange = exchanges.at(-1);
@@ -91,10 +107,21 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     const top = levels.length - 1;
     const candidate = state[question.name];
     const candidateID = candidate?.evidence?.EvidenceID;
-    const score = mode === "ranking" && !preferredIDs.includes(candidateID) ? 0 : top;
+    const score = ["ranking", "partial-rerank"].includes(mode) && !preferredIDs.includes(candidateID) ? 0 : top;
     const probabilities = levels.map((level, value) => ({ value, label: level.label, probability: value === score ? 1 : 0 }));
     return { ...base, score, confidence: 1, probabilities: vendor === "openai" ? probabilities : Object.fromEntries(probabilities.map((item) => [String(item.value), item.probability])), ...(vendor !== "openai" ? { legend: Object.fromEntries(question.criteria.map((description, index) => [String(index), description])) } : {}) };
   });
+  if (mode === "partial-rerank" && vendor === "openai" && questions.every(q=>q.type==="score")) {
+    // All returned scores are well-typed, but one answer is absent. Keep the
+    // promoted candidate's high score when possible so partial application
+    // would leave a visible mark. Every retry gets the same incomplete shape.
+    let omit=questions.findIndex(q=>!preferredIDs.includes(state[q.name]?.evidence?.EvidenceID));
+    if (omit<0) omit=0;
+    const partial=answers.filter((_,i)=>i!==omit);
+    if (scoredBatches) scoredBatches.at(-1).partial_answers=partial.length;
+    send(response,200,{model:payload.model,answers:partial,usage:{input_tokens:122,output_tokens:3}});
+    return true;
+  }
   const mapped = vendor === "openai" ? answers : Object.fromEntries(answers.map(({ name, ...answer }) => [name, answer]));
   if (microsoft) {
     for (const answer of Object.values(mapped)) {

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 from densemem import DenseMemClient
 
@@ -9,45 +8,66 @@ from google.genai import types
 from densemem.adk import DenseMemMemoryService
 
 endpoint = "https://memory.example.test/lab/mcp/c/dense-mem-setup"
-requests = json.loads("{\"remember\":{\"target_space\":\"private\",\"idempotency_key\":\"<new_retained_operation_key>\",\"evidence\":[{\"content\":\"Dense-Mem stores durable knowledge in PostgreSQL.\",\"source_type\":\"manual\",\"source\":\"architecture note\",\"source_key\":\"example:durable-knowledge\",\"source_revision\":\"1\"}]},\"ingest_session\":{\"idempotency_key\":\"<new_retained_operation_key>\",\"framework\":\"generic\",\"app_name\":\"notes\",\"user_id\":\"external-user\",\"session_id\":\"external-session\",\"events\":[{\"event_id\":\"user-event-1\",\"text\":\"Ari uses Go.\",\"occurred_at\":\"2026-10-10T10:00:00Z\"}]},\"recall_memory\":{\"query\":\"Where does Dense-Mem store durable knowledge?\",\"limit\":5,\"topic_limit\":3},\"trace_memory\":{\"evidence_id\":\"<returned_evidence_id>\",\"include_evidence_content\":true,\"include_transitions\":true,\"max_events\":100,\"max_fragment_content_runes\":2000}}")
-# Obtain the access token separately for this exact resource. Never use a refresh token.
+query = "Where does Dense-Mem store durable knowledge?"
+trace_options = {
+    "include_evidence_content": True,
+    "include_transitions": True,
+    "max_events": 100,
+    "max_fragment_content_runes": 2000,
+}
+
+# Use an access token issued for this exact MCP resource.
+# Never use a refresh token.
 async def access_token():
     return os.environ["DENSEMEM_OAUTH_ACCESS_TOKEN"]
 
-options = {"token_provider": access_token}
+app_name, user_id = "dense-mem-setup", "example-user"
 
-async def credential_for(app_name, user_id):
-    if (app_name, user_id) != ("dense-mem-setup", "example-user"):
+async def credential_for(requested_app, requested_user):
+    if (requested_app, requested_user) != (app_name, user_id):
         raise ValueError("This access token belongs to a different ADK context.")
     return await access_token()
 
-
 async def main():
-    client = DenseMemClient(endpoint, **options)
+    auth = {"token_provider": access_token}
+    client = DenseMemClient(endpoint, **auth)
     tools = {tool.name for tool in (await client.list_tools()).tools}
     if not {"recall_memory", "trace_memory"} <= tools:
-        raise ValueError("Read access required.")
-    app_name, user_id = "dense-mem-setup", "example-user"
+        raise SystemExit("This credential must allow Recall and Trace.")
+
     memory = DenseMemMemoryService(endpoint, credential_provider=credential_for)
-    if "ingest_session" in tools and "ingest_session" in requests:
-        # Retain this session ID and its immutable events for any retry.
-        session = Session(app_name=app_name, user_id=user_id, id=os.environ["DENSEMEM_SESSION_KEY"],
-                          events=[Event(id="setup-user-event", author="user", timestamp=1792497600,
-                                        content=types.Content(role="user", parts=[types.Part(text="Ari uses Go.")]))])
+    search_query = query
+    if "ingest_session" in tools:
+        session_id = os.getenv("DENSEMEM_SESSION_KEY")
+        if not session_id:
+            raise SystemExit("Set DENSEMEM_SESSION_KEY before submitting the example event.")
+        event_text = "Ari uses Go."
+        # For a retry, retain this session ID and the exact immutable events.
+        session = Session(
+            app_name=app_name,
+            user_id=user_id,
+            id=session_id,
+            events=[Event(
+                id="setup-user-event",
+                author="user",
+                timestamp=1792497600,
+                content=types.Content(role="user", parts=[types.Part(text=event_text)]),
+            )],
+        )
         await memory.add_session_to_memory(session)
-        print("ADK session verified")
-    response = await memory.search_memory(app_name=app_name, user_id=user_id, query=requests["recall_memory"]["query"])
-    results = [entry.id for entry in response.memories]
-    if not results:
-        raise ValueError("Write or select visible Evidence before trying this Recall.")
-    evidence_id = results[0]
-    traced = await client.trace_memory({**requests["trace_memory"], "evidence_id": evidence_id})
-    if not traced["evidence"] or traced["evidence"]["evidence_id"] != evidence_id:
-        raise ValueError("Trace did not return the recalled Evidence.")
-    print("Recall and Trace verified")
+        search_query = event_text
+    response = await memory.search_memory(app_name=app_name, user_id=user_id, query=search_query)
+    evidence_id = response.memories[0].id if response.memories else None
+    if not evidence_id:
+        raise SystemExit("No matching Evidence is visible to this credential. Add it with a permitted writer and try again.")
+    trace = await client.trace_memory({**trace_options, "evidence_id": evidence_id})
+    if not trace["evidence"] or trace["evidence"]["evidence_id"] != evidence_id:
+        raise SystemExit("Trace did not return the recalled Evidence.")
+    print("Trace evidence:", evidence_id)
+
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except Exception:
-        raise SystemExit("Dense-Mem client verification failed.") from None
+        raise SystemExit("Dense-Mem connection or operation failed. Check the resource, credential scopes and server availability.") from None
