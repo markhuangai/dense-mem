@@ -72,3 +72,18 @@ Per-space results use equal-weight RRF with constant 60. Equal scores prefer pri
 There is no public ranking mode, RRF toggle, or mutable ranking-contract API. Policy changes require code review and the applicable deterministic evaluation. Observational feedback does not automatically train ranking or alter weights.
 
 Measure candidate recall against an exact scoped oracle when changing approximation. Full-precision reranking cannot recover a useful row absent from the candidate pool. Compare quality, latency, resource use, and explicit degradations under identical seed/suite and provider identities; see [Evaluation]({{ '/Evaluation/' | relative_url }}).
+
+## Search headings
+
+The proposed heading feature requires a server build that includes it. Check the deployed revision before relying on it.
+
+Imagine a note about the Atlas migration. A later passage says “Version eight completed the move.” A search for “When did Atlas migrate?” may miss that passage because it never names Atlas. Remember can embed this additional input for search.
+
+```text
+Atlas migration
+Version eight completed the move.
+```
+
+Recall can rank the passage using that vector and still return only the exact sentence. The passage gets one vector score. If a query filter excludes the passage that supplied the subject, the independent ordinary vector remains available. Keyword matching stays unchanged. The extra index costs storage and embedding time. It offers no guarantee of a higher rank or faster search.
+
+The existing partition model can select a title, propose a short subject from the item or abstain. Only multi-part items with one subject qualify. The first passage, ambiguous occurrences and passages already prefixed with the heading keep ordinary search. Remember saves required embeddings with the original. A required failure prevents the save. A successful save is available to the next authorized Recall.

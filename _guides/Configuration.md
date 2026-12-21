@@ -727,3 +727,7 @@ Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELE
 | `exports.audit_enabled`, `exports.diagnostic_bundle_enabled` | `false`; gate private administrative downloads. |
 
 Destination URLs reject credentials, queries, and fragments. Header files allow at most 16 valid headers within 8192 bytes. Values participate in operational credential protection and are not exposed in config serialization. Export bounds and content contracts belong to [Telemetry]({{ '/Telemetry/#enterprise-exports' | relative_url }}).
+
+## Memory housekeeping
+
+In builds with [search headings]({{ '/Vector-Search-And-Ranking/#search-headings' | relative_url }}), open **Memory housekeeping** for progress. Heading processing is built in. The enable, pause and schedule controls apply only to Topics. Review provider access and cost before upgrading because historical processing includes eligible private items.

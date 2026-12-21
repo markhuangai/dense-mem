@@ -10,7 +10,7 @@ frames:
   - id: drift
     title: "Find an outdated record"
     behavior: "The operator sees one search record that needs attention in Search readiness."
-    mechanics: "The maintenance pass compares expected and current documents and selects bounded work for the active search contract."
+    mechanics: "The maintenance pass compares expected and current documents and selects bounded work for the active search contract. Heading-capable builds also repair passage links independently in Memory housekeeping."
     story:
       - ["room", "Saved source", "$room", ""]
       - ["index", "Search readiness", "One outdated record", "quiet"]

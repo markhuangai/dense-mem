@@ -241,3 +241,9 @@ ignored storage. Replace the [committed overall baseline](https://github.com/mar
 only after a newer verified shared-search campaign across all five datasets
 with `full_public_campaign=true`, never from an independent split, generation-hop or Decision-reranking trial.
 The current baseline describes the recorded source revisions and limitations.
+
+## Heading coverage
+
+For a live answer run with a heading-capable preview, select the matching workflow source. The runner validates the disposable database and waits for the production Memory housekeeping job to finish. It freezes the verified links for scoring and checks their digest again afterward. An empty or incomplete build cannot measure heading retrieval.
+
+Read preparation time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.
