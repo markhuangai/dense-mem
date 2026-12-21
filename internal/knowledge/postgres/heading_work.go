@@ -304,7 +304,7 @@ func loadHeadingWork(ctx context.Context, tx *gorm.DB, item *knowledge.HeadingIt
 	actor.Grants = []string{"read", "write"}
 	if err := storage.AuthorizeMemoryMutationTx(requestctx.WithActor(ctx, actor), tx, item.TeamID, item.OwnerID, item.SpaceID, item.Generation); err != nil {
 		if errors.Is(err, domain.ErrMemoryWriteDenied) {
-			return errHeadingIneligible
+			return errors.Join(errHeadingIneligible, knowledge.ErrHeadingAccess)
 		}
 		return err
 	}
@@ -326,10 +326,14 @@ func (p *headingPass) current(ctx context.Context, item knowledge.HeadingItem, f
 			return err
 		}
 		if !active || item.RunID != p.runID {
-			return errHeadingIneligible
+			return knowledge.ErrHeadingLeaseLost
 		}
 		current := knowledge.HeadingItem{TeamID: item.TeamID, ID: item.ID, RunID: p.runID}
 		if err := loadHeadingWork(ctx, tx, &current); err != nil {
+			// The admission query no longer exposes this original to the worker.
+			if errors.Is(err, sql.ErrNoRows) && current.DecisionID == "" {
+				return knowledge.ErrHeadingAccess
+			}
 			return err
 		}
 		if !reflect.DeepEqual(item, current) {

@@ -363,6 +363,10 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	}
 	before := copies()
 	require.Positive(t, before)
+	// Only the migration owner can remove the empty heading schema above transfer.
+	owner, err := storage.NewMigrator(a.Admin)
+	require.NoError(t, err)
+	require.NoError(t, owner.RunDown(t.Context()))
 	migrator, err := storage.NewMigrator(a.App)
 	require.NoError(t, err)
 	require.ErrorContains(t, migrator.RunDown(t.Context()), "team transfer requires forward recovery for state and copy lineage")

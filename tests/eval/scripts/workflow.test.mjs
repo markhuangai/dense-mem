@@ -1067,6 +1067,7 @@ test("source metrics keep canonical fractions, shared input integrity and full p
     report.scores = ["single", "multi_turn"].flatMap(policy => Array.from({ length: 1000 }, (_, i) => ({
       question_id: `${dataset.adapter}:${i}`, condition: "off", policy, completed: true, degraded: false,
       initial_sha256: "a".repeat(64), exact_match: Number(i === (policy === "single" ? 0 : 1)),
+      initial_ms: i + 1, full_ms: 1001 + i, valid_citations: 1, citations: 2, cited_gold_source_coverage: 1,
       // An alternative passage or multiple fragments from one of two sources still earns half.
       recall_at_1: i < 987 ? 0.5 : 0, recall_at_5: i < 987 ? 0.5 : 0,
       recall_at_10: i < 976 ? 0.5 : i < 987 ? 1 : 0,
@@ -1083,7 +1084,7 @@ test("source metrics keep canonical fractions, shared input integrity and full p
   assert.deepEqual([single.hit_at_1, single.recall_at_5, single.all_at_5], [0.987, 0.4935, 0]);
   assert.equal(incomplete_questions, 0);
   const markdown = evaluationSummary(full, { heading: "QA", source: revision, image: pinnedImage, workers: 10 });
-  for (const term of ["Hit@1", "Recall@1", "All@5", "98.70%", "49.90%", "1.10%", "hop_1", "hop_2"]) assert.ok(markdown.includes(term));
+  for (const term of ["Hit@1", "Recall@1", "All@1 / 5 / 10", "98.70%", "49.90%", "1.10%", "hop_1", "hop_2"]) assert.ok(markdown.includes(term));
   assert.ok(Buffer.byteLength(JSON.stringify({ run_id: "42", source: revision, image: pinnedImage, datasets: 5, answers: 10000, markdown })) <= 48_000);
   assert.doesNotMatch(markdown, /later_recall|Wins|Losses|Before R@|After R@/);
   assert.equal(markdown.match(/\| hop_1 \|/g).length, 5);
@@ -1092,6 +1093,23 @@ test("source metrics keep canonical fractions, shared input integrity and full p
   for (const report of reports) report.server_settings = { decision_configured: false, recall_reranking: false, multi_hop: true, expansion: false, private_field: "unsafe-canary" };
   assert.match(render(), /Decision provider off, Recall reranking off, multi-hop on, expansion off/);
   assert.ok(!JSON.stringify(run()).includes("unsafe-canary"));
+  assert.deepEqual(single.returned_recall_ms, [500, 950, 990]);
+  assert.deepEqual(single.time_to_answer_ms, [1500, 1950, 1990]);
+  assert.equal(single.valid_quote_rate, 0.5);
+  assert.equal(single.em_with_all_gold_quotes, 0.001);
+  assert.equal(single.all_at_1, 0);
+  assert.match(markdown, /Five datasets \| 49\.35%/);
+  assert.match(markdown, /Unavailable measurements include server initial search/);
+  assert.match(markdown, /500.00 \/ 950.00 \/ 990.00/);
+  const failed = pop.scores.find(row => row.policy === "single" && row.initial_ms === 1000);
+  failed.completed = false;
+  failed.full_ms = 99000;
+  assert.deepEqual(metrics().single.time_to_failure_ms, [99000, 99000, 99000]);
+  assert.deepEqual(metrics().single.time_to_answer_ms, [1500, 1950, 1990]);
+  failed.completed = true;
+  delete failed.full_ms;
+  assert.equal(metrics().single.time_to_answer_ms, null);
+  failed.full_ms = 2000;
   const other = pop.scores.find(row => row.policy === pop.scores[0].policy && row.question_id !== pop.scores[0].question_id);
   const originalID = other.question_id;
   other.question_id = pop.scores[0].question_id;

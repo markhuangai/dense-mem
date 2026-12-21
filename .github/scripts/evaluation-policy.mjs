@@ -195,6 +195,28 @@ function initialHopMetrics(rows, ids) {
   return { hop_1: hops[0], hop_2: hops[1] };
 }
 
+function sharedReaderMetrics(rows, completed, expected) {
+  function percentiles(samples, key) {
+    const times = samples.map(row => row[key]);
+    if (!times.length || !times.every(ms => Number.isFinite(ms) && ms >= 0)) return null;
+    times.sort((a, b) => a - b);
+    return [50, 95, 99].map(p => times[Math.ceil(times.length * p / 100) - 1]);
+  }
+  const quotes = rows.every(row => Number.isSafeInteger(row.citations) && Number.isSafeInteger(row.valid_citations) &&
+    row.valid_citations >= 0 && row.valid_citations <= row.citations);
+  const citations = quotes && rows.reduce((n, row) => n + row.citations, 0);
+  const covered = completed.every(row => Number.isFinite(row.cited_gold_source_coverage) &&
+    row.cited_gold_source_coverage >= 0 && row.cited_gold_source_coverage <= 1);
+  return {
+    valid_quote_rate: citations ? rows.reduce((n, row) => n + row.valid_citations, 0) / citations : null,
+    em_with_all_gold_quotes: rows.length && quotes && covered ?
+      completed.filter(row => row.exact_match === 1 && row.cited_gold_source_coverage === 1 && row.valid_citations > 0).length / expected : null,
+    returned_recall_ms: percentiles(completed, "initial_ms"),
+    time_to_answer_ms: percentiles(completed, "full_ms"),
+    time_to_failure_ms: percentiles(rows.filter(row => !row.completed), "full_ms"),
+  };
+}
+
 function sourceMetrics(dataset, report, pass = "", trialCells = null, selected = readers) {
   const split = trialCells !== null;
   const expected = dataset.questions.rows;
@@ -307,6 +329,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
       continue;
     }
     const metrics = split ? { ...counts, ...trialMetrics(observed, eligible, expected, trialCells.get(axis)) } : { ...counts };
+    if (!pass && !split) Object.assign(metrics, sharedReaderMetrics(observed, eligible, expected));
     for (const k of [1, 5, 10]) {
       const values = credited.map(row => row[`recall_at_${k}`]);
       const hits = values.filter(v => v > 0).length;
@@ -314,7 +337,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
       const recall_sum = values.reduce((sum, v) => sum + v, 0);
       metrics[`hit_at_${k}`] = hits / expected;
       metrics[`recall_at_${k}`] = recall_sum / expected;
-      if (split || k > 1) metrics[`all_at_${k}`] = all / expected;
+      if (!pass || k > 1) metrics[`all_at_${k}`] = all / expected;
       console.info("source_metric_summary", JSON.stringify({ ...scope, axis, k, ...counts, hits, all, recall_sum, incomplete_questions: result.incomplete_questions }));
     }
     if (pass) return metrics;

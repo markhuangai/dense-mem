@@ -115,6 +115,16 @@ func logFile(ctx context.Context, path string, capture *evalharness.Capture) err
 	return logReader(ctx, file, capture, map[string]evalharness.UsageTotals{})
 }
 
+func headingEvent(message string) bool {
+	switch message {
+	case "heading_pass_started", "heading_pass_completed", "heading_attempt",
+		"heading_link_planned", "heading_link_excluded", "heading_publication",
+		"heading_publication_committed", "recall_heading_candidate", "remember_heading_decision":
+		return true
+	}
+	return false
+}
+
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
 	search, _ := ctx.Value(searchLogKey{}).(*searchLogs)
 	timings := search
@@ -264,6 +274,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		} else if !decision {
 			switch strings.ToUpper(record.Level) {
+			case "INFO", "DEBUG":
+				if chunk == nil && headingEvent(record.Message) {
+					if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
+						return errors.Join(payloadErr, err)
+					}
+				}
 			case "WARN", "ERROR", "FATAL":
 				if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
 					return errors.Join(payloadErr, err)
@@ -325,6 +341,15 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			delete(groups, key)
 			if !wire {
+				// Forward only complete, verified payloads to the protected answer log.
+				if search == nil || search.answers {
+					switch record.Message {
+					case "heading_source", "heading_embedding_inputs", "heading_request", "heading_response", "remember_heading_request", "remember_heading_response":
+						if err := capture.EmitContext(ctx, "runtime_heading", map[string]any{"identity": identity, "body": string(body)}); err != nil {
+							return errors.Join(payloadErr, err)
+						}
+					}
+				}
 				if capture != nil && capture.InitialRecalls != nil && capture.ExpansionEnabled == nil && record.Message == "recall_ranked_candidates" {
 					var packet struct {
 						TextRun          bool

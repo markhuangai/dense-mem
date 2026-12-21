@@ -9,6 +9,7 @@
       "phase": "precheck",
       "source": "internal/transfer/postgres/transfer_integration_test.go",
       "required_subtests": [
+        "restart_and_provider_change", "declined", "private_erasure",
         "compatible", "changed_model", "expired_while_draining", "unrelated_team"
       ]
     },

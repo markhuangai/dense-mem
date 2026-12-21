@@ -904,9 +904,18 @@ func TestTeamTransferDirectoryAndOAuthCompatibility(t *testing.T) {
 }
 
 func TestTeamTransferRebuildRestartAndChangedContract(t *testing.T) {
+	testRebuildRestartAndChangedContract(t, false)
+}
+func testRebuildRestartAndChangedContract(t *testing.T, heading bool) {
+	t.Helper()
 	a, b := newTransferDatabase(t), newTransferDatabaseWithSearch(t, "transfer-second-model", 3)
 	team, key := a.team(t, "rebuild-source")
-	for index := range 10 {
+	ordinary := 10
+	if heading {
+		a.rememberParts(t, key, domain.MemorySpacePrivate, "Atlas\n", "Storage moved.")
+		ordinary -= 3 // Two ordinary documents plus one heading vector.
+	}
+	for index := range ordinary {
 		a.remember(t, key, domain.MemorySpacePrivate, fmt.Sprintf("Exact document %d retained through approved rebuild", index))
 	}
 	job := confirmTransfer(t, a, b, team)
@@ -960,6 +969,8 @@ func TestTeamTransferRebuildRestartAndChangedContract(t *testing.T) {
 	require.EqualValues(t, 8, refreshed.RebuildReview.CompletedResultsToRebuild)
 	require.EqualValues(t, 10, refreshed.RebuildReview.PrivateDocuments)
 	require.True(t, refreshed.RebuildReview.ContractChanged)
+	_, err = b.Service.Rebuild(t.Context(), b.Actor, job.ID, staged.RebuildReview.Version)
+	require.Error(t, err)
 	require.EqualValues(t, 1, b.Provider.calls.Load())
 	require.NoError(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
 		var archived int64
@@ -1374,6 +1385,21 @@ func TestTeamTransferActiveTransactionKeepsLeaseRenewalAndRejectsExpiredCommit(t
 }
 
 func TestHeadingTransferConsent(t *testing.T) {
+	t.Run("restart_and_provider_change", func(t *testing.T) { testRebuildRestartAndChangedContract(t, true) })
+	t.Run("private_erasure", headingTransferErasure)
+	t.Run("declined", func(t *testing.T) {
+		a, b := newTransferDatabase(t), newTransferDatabaseWithSearch(t, "declined-model", 4)
+		team, key := a.team(t, "heading-declined")
+		a.rememberParts(t, key, domain.MemorySpacePrivate, "Atlas\n", "Storage moved.")
+		job := confirmTransfer(t, a, b, team)
+		staged := stageTransferManually(t, a, b, job)
+		require.Equal(t, transfer.AwaitingRebuild, staged.Phase)
+		declined, err := b.Service.Cancel(t.Context(), b.Actor, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "destination_declined", declined.LastReason)
+		require.False(t, declined.Activated)
+		require.Zero(t, b.Provider.calls.Load())
+	})
 	t.Run("unrelated_team", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()

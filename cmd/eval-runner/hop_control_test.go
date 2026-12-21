@@ -422,3 +422,13 @@ func TestHeadingUnitEvaluationBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadingUnitRuntimePasswordProtection(t *testing.T) {
+	const password = "synthetic-runtime/+canary"
+	t.Setenv("EVAL_RUNTIME_PASSWORD", password)
+	message, reason := runnerCredentialProtector().ProtectErrorText(fmt.Errorf("runtime error %s %s", password, url.QueryEscape(password)), 1024)
+	require.Empty(t, reason)
+	require.Contains(t, message, "runtime error")
+	require.NotContains(t, message, password)
+	require.NotContains(t, message, url.QueryEscape(password))
+}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -54,7 +53,7 @@ func TestHeadingUnitMaintenance(t *testing.T) {
 func TestHeadingUnitDiagnostics(t *testing.T) {
 	var buf bytes.Buffer
 	worker := HeadingMaintenance{Logger: slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), Protector: observability.NewCredentialProtector("private-key-123456789")}
-	w := &headingWorkTest{failure: errors.New("revoked")}
+	w := &headingWorkTest{failure: knowledge.ErrHeadingAccess}
 	item := knowledge.HeadingItem{ID: uuid.NewString(), Original: "Original private-key-123456789", Decision: knowledge.Heading{Kind: "skip", Model: "configured"}}
 	require.ErrorIs(t, worker.prepare(t.Context(), w, item), w.failure)
 	require.Contains(t, buf.String(), "heading_publication_discarded")
@@ -80,12 +79,12 @@ func TestHeadingUnitDiagnosticsRecovery(t *testing.T) {
 	s := HeadingMaintenance{Logger: slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: level})), Executor: semanticwrite.NewProviderExecutor(provider), Protector: observability.NewCredentialProtector(secret)}
 	item := knowledge.HeadingItem{ID: uuid.NewString(), DecisionID: uuid.NewString(), Original: strings.Repeat("東京", 1400) + secret, Decision: knowledge.Heading{Kind: "title", Text: "Atlas", Model: "m"}, Parts: []knowledge.HeadingPart{{Body: "Atlas\n"}, {Index: 1, Body: "Tail", CurrentInputHash: "incorrect"}}}
 	item.Contract = knowledge.ActiveSearchContract{EmbeddingContractID: uuid.NewString(), EmbeddingDimensions: 2, EmbeddingModel: "m", SearchIndexGenerationID: uuid.NewString(), IndexGeneration: 1}
-	w := &headingWorkTest{failure: errors.New("revoked")}
+	w := &headingWorkTest{failure: knowledge.ErrHeadingAccess}
 	require.ErrorIs(t, s.prepare(t.Context(), w, item), w.failure)
 	require.Nil(t, w.saved)
 	require.Equal(t, 1, provider.batchCalls)
 	captured := log.String()
-	for _, field := range []string{"heading_publication_discarded", "incorrect", knowledge.HeadingInputHash("Atlas\nTail"), item.DecisionID, "heading_link_excluded"} {
+	for _, field := range []string{"heading_publication_discarded", "access_unavailable", "incorrect", knowledge.HeadingInputHash("Atlas\nTail"), item.DecisionID, "heading_link_excluded"} {
 		require.Contains(t, captured, field)
 	}
 	require.NotContains(t, captured, secret)
@@ -120,8 +119,8 @@ func TestHeadingUnitDiagnosticsRecovery(t *testing.T) {
 	require.ErrorIs(t, s.prepare(cancelled, w, item), context.Canceled)
 	require.NotContains(t, log.String(), "heading_publication_committed")
 	require.Equal(t, 1, provider.batchCalls)
+	require.Contains(t, log.String(), "worker_interrupted")
 	w.failure = nil
-	log.Reset()
 	require.NoError(t, s.prepare(t.Context(), w, item))
 	require.Contains(t, log.String(), "heading_publication_committed")
 	level.Set(slog.LevelInfo)

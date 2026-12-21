@@ -3,6 +3,7 @@
 package serverapp
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -102,6 +103,7 @@ func (p *headingProvider) Complete(ctx context.Context, r modelprovider.Structur
 }
 
 type headingEmbedder struct {
+	afterEmbedding func()
 	rememberProcessorIntegrationSearchEmbedder
 	fail   bool
 	inputs []string
@@ -120,6 +122,9 @@ func (e *headingEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]f
 			}
 			vectors[i][0] = -1
 		}
+	}
+	if e.afterEmbedding != nil {
+		e.afterEmbedding()
 	}
 	return vectors, model, err
 }
@@ -221,17 +226,37 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		require.Zero(t, f.provider.calls)
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
-		admin, _, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, 20261213030000)
-		t.Cleanup(cleanup)
-		team := uuid.New()
-		require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "upgrade-" + team.String()}))
-		require.NoError(t, storage.RunUp(t.Context(), admin))
-		require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
-			var preserved bool
-			err := tx.Raw("SELECT EXISTS(SELECT FROM teams WHERE id=?) AND NOT EXISTS(SELECT FROM remember_headings) AND NOT EXISTS(SELECT FROM recall_heading_vectors)", team).Row().Scan(&preserved)
-			require.True(t, preserved)
-			return err
-		}))
+		f := newHeadingFixture(t)
+		req := headingRequest("Atlas", domain.MemorySpacePrivate)
+		_, err := f.service.Remember(f.ctx, req)
+		require.NoError(t, err)
+		// Return the populated fixture to the schema immediately before headings.
+		f.historical(t)
+		require.NoError(t, storage.RunDown(t.Context(), f.admin))
+		snapshot := func() string {
+			var state string
+			require.NoError(t, f.rls.WithSystemTx(t.Context(), f.app, func(tx *gorm.DB) error {
+				return tx.Raw(`SELECT jsonb_agg(jsonb_build_array(i.content,i.content_hash,p.span_start,p.span_end,
+        o.occurrence_id,o.content,d.document_hash,d.embedding::text) ORDER BY p.partition_index)::text
+        FROM remember_submitted_items i JOIN remember_item_partitions p USING(team_id,source_item_id)
+        JOIN evidence_occurrences o USING(team_id,occurrence_id)
+        JOIN search_documents d ON d.team_id=o.team_id AND d.source_id=o.canonical_fragment_id
+        WHERE i.team_id=? AND d.search_state='current'`, f.actor.TeamID).Row().Scan(&state)
+			}))
+			return state
+		}
+		before := snapshot()
+		require.Contains(t, before, knowledge.EvidenceContentHash(req.Evidence[0].Content))
+		require.NoError(t, storage.RunUp(t.Context(), f.admin))
+		require.NoError(t, f.admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
+		require.Zero(t, f.count(t, "remember_headings"))
+		require.Equal(t, before, snapshot())
+		n, err := f.worker.Run(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Equal(t, 1, f.provider.calls)
+		require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
+		require.Equal(t, before, snapshot())
 	})
 	f := newHeadingFixture(t)
 	t.Run("late_failure", func(t *testing.T) {
@@ -293,7 +318,51 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		require.Len(t, f.embed.inputs, inputs)
 	})
 }
+func headingModelChange(t *testing.T) {
+	f := newHeadingFixture(t)
+	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpacePrivate))
+	require.NoError(t, err)
+	f.historical(t)
+	_, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, f.provider.calls)
+	f.worker.Limits.ProviderModel = "replacement-text"
+	f.embed.inputs = nil
+	generation := uuid.New()
+	require.NoError(t, f.rls.WithSystemTx(t.Context(), f.admin, func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE search_index_generations SET activation_state='deprecated' WHERE activation_state='active'").Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO search_index_generations(search_index_generation_id,generation,embedding_contract_id,
+ embedding_dimensions,ann_strategy,operator_class,indexed_expression,physical_index_name,exact_max_rows,allow_exact_fallback,activation_state,activated_at)
+ SELECT ?,2,embedding_contract_id,dimensions,'exact','','','',10000,false,'active',now() FROM embedding_contracts WHERE lifecycle_state='active'`, generation).Error
+	}))
+	original := f.embed.model
+	f.embed.model = "replacement-embedding"
+	_, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, f.embed.inputs)
+	require.NoError(t, f.rls.WithSystemTx(t.Context(), f.admin, func(tx *gorm.DB) error {
+		retry := tx.Exec("UPDATE remember_headings SET retry_at=now() WHERE team_id=? AND status='failed' AND reason='embedding_failed'", f.actor.TeamID)
+		require.EqualValues(t, 1, retry.RowsAffected)
+		return retry.Error
+	}))
+	f.embed.model = original
+	_, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, f.provider.calls)
+	require.Len(t, f.embed.inputs, 2)
+	var rebuilt int
+	require.NoError(t, f.rls.WithSystemTx(t.Context(), f.admin, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT count(*) FROM recall_heading_vectors v JOIN remember_headings h USING(team_id,decision_id)
+ WHERE v.team_id=? AND v.search_index_generation_id=? AND h.model=?`, f.actor.TeamID, generation, f.provider.ModelName()).Row().Scan(&rebuilt)
+	}))
+	require.Equal(t, 2, rebuilt)
+}
+
 func TestHeadingMaintenancePublication(t *testing.T) {
+	t.Run("model_change", headingModelChange)
+	t.Run("publication_diagnostics", headingPublicationDiagnostics)
 	t.Run("revoked_before_publication", headingRevocation)
 	t.Run("independent_commits", headingIndependentCommits)
 	t.Run("interrupted_lease", headingLostLease)
@@ -426,7 +495,56 @@ func TestHeadingRecallAccessPaths(t *testing.T) {
 		})
 	}
 }
+func headingAccessLoss(t *testing.T, erase bool) {
+	f := newHeadingFixture(t)
+	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpacePrivate))
+	require.NoError(t, err)
+	f.historical(t)
+	repo := privacy.NewPrivateMemoryRepository(f.app, f.rls)
+	require.NoError(t, repo.Prepare(t.Context()))
+	called := false
+	var finishErasure func()
+	_, _, err = f.worker.Repository.WithHeadingPass(t.Context(), f.provider.ModelName(), func(ctx context.Context, w knowledge.HeadingWork, item knowledge.HeadingItem) error {
+		called = true
+		require.NoError(t, w.Check(ctx, item))
+		if erase {
+			_, _, err := repo.RequestCredentialErasure(f.ctx, privacy.PrivateMemoryErasureRequest{TeamID: f.actor.TeamID, OwnerID: f.actor.OwnerID, CredentialID: *f.actor.CredentialID, IdempotencyScopeHash: strings.Repeat("c", 64), RequestHash: strings.Repeat("b", 64), ReasonCode: "owner_requested"})
+			require.NoError(t, err)
+			require.Error(t, w.Check(ctx, item))
+			claim, err := repo.ClaimNext(ctx, "heading", time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, claim)
+			// The purge needs the exclusive team lock held shared during this pass.
+			finishErasure = func() {
+				result, err := repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
+				require.NoError(t, err)
+				require.Equal(t, domain.PrivateMemoryErasureCompleted, result.Status)
+			}
+		} else {
+			n, err := access.NewCredentialRepository(f.admin, f.rls, nil).RevokeForTeam(ctx, f.actor.TeamID, *f.actor.CredentialID)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+		}
+		require.Error(t, w.Check(ctx, item))
+		require.Error(t, w.Checkpoint(ctx, item, knowledge.Heading{Kind: "skip", Model: f.provider.ModelName()}))
+		require.Error(t, w.Publish(ctx, item, nil))
+		return errors.New("access withdrawn")
+	})
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Zero(t, f.count(t, "recall_heading_vectors"))
+	if erase {
+		finishErasure()
+		_, err = f.worker.Run(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, f.count(t, "recall_heading_vectors"))
+		require.Zero(t, f.count(t, "remember_headings"))
+	}
+}
+
 func TestHeadingLifecycleAndErasure(t *testing.T) {
+	t.Run("credential_revoked", func(t *testing.T) { headingAccessLoss(t, false) })
+	t.Run("sealed_and_erased", func(t *testing.T) { headingAccessLoss(t, true) })
 	for _, action := range []string{"quarantine", "supersede", "retract"} {
 		t.Run(action, func(t *testing.T) { headingLifecycle(t, action) })
 	}
@@ -456,6 +574,13 @@ func TestHeadingLifecycleAndErasure(t *testing.T) {
 		claim, err := repo.ClaimNext(t.Context(), "heading", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
+		_, _, err = repo.PlaceLegalHold(t.Context(), space, "late")
+		require.NoError(t, err)
+		_, err = repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
+		require.ErrorIs(t, err, privacy.ErrPrivateMemoryLegalHold)
+		require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
+		_, _, err = repo.ReleaseLegalHold(t.Context(), space)
+		require.NoError(t, err)
 		erased, err := repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
 		require.NoError(t, err)
 		require.Equal(t, domain.PrivateMemoryErasureCompleted, erased.Status)
@@ -520,17 +645,69 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 		require.Equal(t, 1, ready.Generated)
 		require.Equal(t, 1, ready.Skipped)
 		require.Equal(t, 6, ready.Vectors)
+		unlock()
+		f.exec(t, "UPDATE remember_headings SET checked_at=now()-interval '2 days' WHERE team_id=? AND status='skipped'")
 		_, err = f.worker.Run(t.Context())
+		lock()
 		require.NoError(t, err)
 		require.Equal(t, 3, f.provider.calls)
 		again, err := evalharness.MeasureFrozenHeadings(t.Context(), conn)
 		require.NoError(t, err)
+		ready.Scans++
+		ready.Inspected += 4
 		require.Equal(t, ready, again)
 		f.exec(t, "UPDATE recall_heading_vectors SET input_hash=repeat('0',64) WHERE team_id=? AND partition_index=1")
 		_, err = evalharness.MeasureFrozenHeadings(t.Context(), conn)
 		require.ErrorContains(t, err, "stale or missing")
 	})
 }
+func headingPublicationDiagnostics(t *testing.T) {
+	f := newHeadingFixture(t)
+	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpacePrivate))
+	require.NoError(t, err)
+	f.historical(t)
+	var logs bytes.Buffer
+	f.worker.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	f.embed.afterEmbedding = func() {
+		f.exec(t, "UPDATE credentials SET scopes=ARRAY['write'] WHERE team_id=?")
+	}
+	_, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, f.count(t, "recall_heading_vectors"))
+	require.Contains(t, logs.String(), "heading_publication_discarded")
+	require.Contains(t, logs.String(), "access_unavailable")
+	f.exec(t, "UPDATE credentials SET scopes=ARRAY['read','write'] WHERE team_id=?")
+	f.exec(t, "UPDATE remember_headings SET retry_at=now() WHERE team_id=?")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.embed.afterEmbedding = cancel
+	_, err = f.worker.Run(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, f.count(t, "recall_heading_vectors"))
+	f.embed.afterEmbedding = nil
+	f.exec(t, "UPDATE remember_headings SET retry_at=now() WHERE team_id=?")
+	_, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, f.provider.calls)
+	require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
+	var decision string
+	require.NoError(t, f.admin.Raw("SELECT decision_id FROM remember_headings WHERE team_id=?", f.actor.TeamID).Row().Scan(&decision))
+	var events []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var event struct {
+			Msg      string
+			Decision string `json:"decision_id"`
+			Attempt  int
+			Reason   json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		if event.Decision == decision && (event.Msg == "heading_preparation_failed" || event.Msg == "heading_publication_committed") {
+			events = append(events, fmt.Sprintf("%s/%d/%s", event.Msg, event.Attempt, event.Reason))
+		}
+	}
+	require.Equal(t, []string{"heading_preparation_failed/1/\"access_unavailable\"", "heading_preparation_failed/2/\"worker_interrupted\"", "heading_publication_committed/3/"}, events)
+}
+
 func headingRevocation(t *testing.T) {
 	f := newHeadingFixture(t)
 	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))

@@ -153,11 +153,22 @@ func HeadingInputHash(text string) string {
 
 type HeadingUsage struct{ Assessments, Embeddings, Retries, Input, Output, Unknown int }
 
+var ErrHeadingLeaseLost = errors.New("heading lease lost")
+var ErrHeadingAccess = errors.New("heading access unavailable")
+var ErrHeadingSourceChanged = errors.New("heading source is not current")
 var ErrHeadingAssessment = errors.New("heading assessment failed")
 var ErrHeadingEmbedding = errors.New("heading embedding failed")
 
 func HeadingFailureReason(err error) string {
 	switch {
+	case errors.Is(err, context.Canceled):
+		return "worker_interrupted"
+	case errors.Is(err, ErrHeadingLeaseLost):
+		return "lease_lost"
+	case errors.Is(err, ErrHeadingAccess):
+		return "access_unavailable"
+	case errors.Is(err, ErrHeadingSourceChanged):
+		return "source_changed"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout_usage_unknown"
 	case errors.Is(err, ErrHeadingAssessment):
@@ -165,7 +176,7 @@ func HeadingFailureReason(err error) string {
 	case errors.Is(err, ErrHeadingEmbedding):
 		return "embedding_failed"
 	default:
-		return "source_or_publication_changed"
+		return "storage_or_validation_failed"
 	}
 }
 

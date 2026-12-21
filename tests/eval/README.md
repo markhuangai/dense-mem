@@ -566,3 +566,13 @@ title lines. They cannot establish performance on untitled private notes.
 Both readers share the initial Recall. Comparing their scores cannot isolate
 the heading effect. Withhold source gains and losses when the reference
 lacks equivalent source membership.
+
+Shared-reader reports use nearest-rank p50, p95 and p99 from completed
+answers for client first Recall and total answer time (including that Recall).
+Failed answers have a separate elapsed-time distribution. Missing rows have
+no timing. A missing or invalid duration makes its distribution unavailable.
+These client measurements cannot identify server search, SQL, provider,
+queue, backoff or overlapping time. Timeout counts are also unavailable.
+Quote validity uses observed citations. Exact matches citing every gold
+source use all expected answers as the denominator. Equal-weight single-turn
+means require every dataset in the group to be complete with verified cleanup.

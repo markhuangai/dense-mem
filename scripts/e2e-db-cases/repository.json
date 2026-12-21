@@ -12,6 +12,8 @@
         "quarantine",
         "supersede",
         "retract",
+        "credential_revoked",
+        "sealed_and_erased",
         "hold_and_erase"
       ]
     },
@@ -49,6 +51,8 @@
         "backend_loss",
         "timeout_exhaustion",
         "bounded_discovery",
+        "model_change",
+        "publication_diagnostics",
         "healthy_recheck"
       ]
     },

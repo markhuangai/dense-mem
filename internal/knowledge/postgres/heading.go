@@ -57,7 +57,7 @@ func loadHeadingParts(ctx context.Context, tx *gorm.DB, item *knowledge.HeadingI
 	return item.Validate()
 }
 
-var errHeadingIneligible = fmt.Errorf("heading source is not current")
+var errHeadingIneligible = knowledge.ErrHeadingSourceChanged
 
 func saveHeading(ctx context.Context, tx *gorm.DB, item knowledge.HeadingItem, vectors map[string]string, repair bool) error {
 	decision := item.Decision

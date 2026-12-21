@@ -50,22 +50,23 @@ export function replayLines(entries) {
   return [...lines, "", "Exclusions by dataset — " + exclusions.join(" · "), ""];
 }
 
-function singleReaderLines(rows) {
+function singleReaderLines(rows, shared) {
   const datasets = ["hotpotqa", "2wikimultihopqa", "musique", "nq_rear", "popqa"];
-  const lines = ["| Equal-weight single-turn mean | R@5 | R@1 | R@10 | All@10 | EM | Initial text coverage |",
-    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"];
+  const lines = ["| Equal-weight single-turn mean | R@5 | R@1 | R@10 | All@10 | EM | F1 | Initial text coverage |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"];
   for (const n of [3, 5]) {
     const group = datasets.slice(0,n).map(d => rows.find(row => row.dataset === d));
     const mean = key => {
       const values = group.map(row => {
         const axis = row?.matrix?.find(a => a.policy === "single");
-        if (!row?.cells?.some(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)) return;
+        if (shared ? !row?.complete || !row.owned_cleanup : !row?.cells?.some(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)) return;
         return row.source_metrics?.single?.[key] ?? axis?.mean?.[key];
       });
       return values.every(Number.isFinite) ? fraction(values.reduce((a,b) => a+b,0)/n) : unavailable;
     };
-    lines.push(`| ${n === 3 ? "HotpotQA, 2WikiMultiHopQA, MuSiQue" : "Five datasets"} | ${["recall_at_5","recall_at_1","recall_at_10","all_at_10","exact_match","initial_supporting_text_coverage"].map(mean).join(" | ")} |`);
+    lines.push(`| ${n === 3 ? "HotpotQA, 2WikiMultiHopQA, MuSiQue" : "Five datasets"} | ${["recall_at_5","recall_at_1","recall_at_10","all_at_10","exact_match","f1","initial_supporting_text_coverage"].map(mean).join(" | ")} |`);
   }
+  if (shared) return [...lines, ""];
   return [...lines, ...replayLines(rows.map(row => [row.dataset, row.cells?.find(c => c.reader_policy === "single" && c.complete && c.owned_cleanup)?.weight_replay]))];
 }
 
@@ -106,7 +107,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     ...selectionLines(report),
     ...(report.reader_mode && report.seed_version ? [`- Requested seed version: ${label(report.seed_version)}`] : []),
     ...(report.reader_mode ? [`- Readers: ${["single", "single+multiple"].includes(report.reader_mode) ? report.reader_mode : unavailable}. Requested multi-hop: ${report.multi_hop ? "on" : "off"}.`] : []), "",
-    ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
+    ...singleReaderLines(report.datasets, !report.recall_trial),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
     "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
@@ -186,17 +187,27 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   }
   lines.push("", "### Initial canonical sources", "",
     "Hit counts questions with any labeled source. Recall averages the fraction of distinct labeled sources found. All requires every label, even when passages are alternatives. Each uses all expected questions and the first k Evidence slots. Multiple fragments of one source count once.",
-    "", `| Dataset | Policy | Available / expected | Failed / missing / degraded | Hit@1 / 5 / 10 | Recall@1 / 5 / 10 | ${split ? "All@1 / 5 / 10" : "All@5 / 10"} | Delivered text (initial / final) |`,
+    "", `| Dataset | Policy | Available / expected | Failed / missing / degraded | Hit@1 / 5 / 10 | Recall@1 / 5 / 10 | All@1 / 5 / 10 | Delivered text (initial / final) |`,
     "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const row of report.datasets) {
     for (const policy of policies) {
       const metric = row.source_metrics?.[policy];
       const mean = row.matrix?.find(axis => axis.policy === policy)?.mean;
       const rates = (name, ranks) => ranks.map(k => fraction(metric?.[`${name}_at_${k}`])).join(" / ");
-      lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / policies.length)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", split ? [1, 5, 10] : [5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${number(metric?.available)} / ${number(row.expected / policies.length)} | ${number(metric?.failed)} / ${number(metric?.missing)} / ${number(metric?.degraded)} | ${rates("hit", [1, 5, 10])} | ${rates("recall", [1, 5, 10])} | ${rates("all", [1, 5, 10])} | ${fraction(mean?.initial_supporting_text_coverage)} / ${fraction(mean?.final_supporting_text_coverage)} |`);
     }
   }
   if (!split) {
+    lines.push("", "### Shared first Recall and reader outcomes", "",
+      "Client elapsed times show p50 / p95 / p99 in milliseconds. Recall and answer times cover completed answers only. Failure times cover failed answers separately. Missing answers have no timing.",
+      "Unavailable measurements include server initial search, SQL, embedding, assessment, reranking, reader HTTP, queue, backoff, overlap, unattributed time and timeout counts.", "",
+      "| Dataset | Reader | Valid quotes | EM with all gold quotes | First Recall (ms) | Answer including Recall (ms) | Failure (ms) |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: |");
+    const times = values => values?.map(ms => ms.toFixed(2)).join(" / ") ?? unavailable;
+    for (const row of report.datasets) for (const policy of policies) {
+      const m = row.source_metrics?.[policy];
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${fraction(m?.valid_quote_rate)} | ${fraction(m?.em_with_all_gold_quotes)} | ${times(m?.returned_recall_ms)} | ${times(m?.time_to_answer_ms)} | ${times(m?.time_to_failure_ms)} |`);
+    }
     lines.push("", "### Server lookups inside the shared initial Recall", "",
       "Recall averages distinct gold source coverage over measured lookups only. Counts exclude subsequent reader calls.", "",
       "| Dataset | Lookup | Status | Attempted / measured | R@1 / 5 / 10 |",

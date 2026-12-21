@@ -149,7 +149,7 @@ func (s HeadingMaintenance) prepare(ctx context.Context, w knowledge.HeadingWork
 	logger.DebugContext(ctx, "heading_publication", "kind", item.Decision.Kind, "model", item.Decision.Model, "new_vectors", len(vectors), "contract", c.EmbeddingContractID)
 	err = w.Publish(ctx, item, vectors)
 	if err != nil {
-		logger.WarnContext(ctx, "heading_publication_discarded", "reason", "source_or_write_fence")
+		logger.WarnContext(ctx, "heading_publication_discarded", "reason", knowledge.HeadingFailureReason(err))
 		return err
 	}
 	logger.DebugContext(ctx, "heading_publication_committed", "vectors", len(vectors))
