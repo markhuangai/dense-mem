@@ -37,6 +37,9 @@ test("standalone evaluation pins any supported image without consulting PR valid
       { env: { TRIGGERING_ACTOR: "owner", INPUT_MODE: "live", INPUT_IMAGE: tag } });
     return outputs;
   };
+  for (const inputs of [{ reader_mode: "both" }, { reader_mode: "single multiple" }, { multi_hop: "0" }]) {
+    await assert.rejects(run("test-42", { ...context, payload: { inputs } }), /Invalid reader_mode|Invalid multi_hop/);
+  }
   const accepted = await run("test-42");
   assert.deepEqual(accepted, { pr_number: "42", source_revision: head, image: image.split("@")[0] });
   for (const pulls of [[], [pull,pull], [{...pull, draft:true}], [{...pull, user:{login:"other"}}],

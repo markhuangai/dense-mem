@@ -51,21 +51,9 @@ type HostQuestion struct {
 	Query string `json:"question"`
 }
 
-type TrialIdentity struct {
-	RecallTrial      string `json:"recall_trial,omitempty"`
-	ReaderPolicy     string `json:"reader_policy,omitempty"`
-	BaseRevision     string `json:"base_revision,omitempty"`
-	SourceRepository string `json:"source_repository,omitempty"`
-	RunAttempt       int    `json:"run_attempt,omitempty"`
-	SeedVersion      string `json:"seed_version,omitempty"`
-	ManifestHash     string `json:"manifest_sha256,omitempty"`
-}
-
 type Manifest struct {
-	TrialIdentity
-	HopMappingHash       string             `json:"hop_mapping_sha256,omitempty"`
-	HopCanonicalHash     string             `json:"hop_canonical_sha256,omitempty"`
-	Strategy             string             `json:"retrieval_strategy,omitempty"`
+	MultiHop             *bool              `json:"multi_hop,omitempty"`
+	ReaderMode           string             `json:"reader_mode,omitempty"`
 	Phase                string             `json:"evaluation_phase,omitempty"`
 	Pass                 string             `json:"retrieval_pass,omitempty"`
 	PR                   string             `json:"pr_number,omitempty"`
@@ -122,18 +110,55 @@ type ProviderAttempt struct {
 	Error      string  `json:"error,omitempty"`
 }
 
+type ReaderWaitTiming struct {
+	HTTPUS    int64 `json:"reader_http_us"`
+	QueueUS   int64 `json:"reader_queue_us"`
+	BackoffUS int64 `json:"reader_backoff_us"`
+	Attempts  int   `json:"reader_attempts"`
+	Retries   int   `json:"reader_retries"`
+	Timeouts  int   `json:"reader_timeouts"`
+}
+
+func (r *ReaderWaitTiming) observeHTTP(d time.Duration) {
+	if r != nil {
+		r.Attempts++
+		r.HTTPUS += d.Microseconds()
+	}
+}
+
+type CallTiming struct {
+	Tool             string `json:"tool"`
+	Successful       bool   `json:"successful"`
+	ClientUS         int64  `json:"client_us"`
+	ServerUS         int64  `json:"server_us"`
+	SQLOnly          int64  `json:"sql_only_us"`
+	ProviderOnly     int64  `json:"provider_only_us"`
+	Overlap          int64  `json:"overlap_us"`
+	Application      int64  `json:"application_us"`
+	Queue            int64  `json:"queue_us"`
+	Backoff          int64  `json:"backoff_us"`
+	Residual         int64  `json:"residual_us"`
+	Statements       int    `json:"statements"`
+	ProviderAttempts int    `json:"provider_attempts"`
+	Embedding        int64  `json:"embedding_http_us"`
+	Assessment       int64  `json:"assessment_http_us"`
+	Rerank           int64  `json:"rerank_http_us"`
+	Fusion           int64  `json:"fusion_us"`
+	Selection        int64  `json:"selection_us"`
+	Merge            int64  `json:"space_merge_us"`
+}
+
 type HostResult struct {
-	FirstReaderDigest string            `json:"-"`
-	ReaderWait        ReaderWaitTiming  `json:"-"`
-	ReaderVersion     string            `json:"-"`
-	ReaderDigest      string            `json:"-"`
-	Policy            string            `json:"policy"`
-	Answer            string            `json:"answer"`
-	Citations         []Citation        `json:"citations"`
-	Calls             []MemoryCall      `json:"calls"`
-	Attempts          []ProviderAttempt `json:"attempts"`
-	ElapsedMS         float64           `json:"elapsed_ms"`
-	Error             string            `json:"error,omitempty"`
+	ReaderWait    ReaderWaitTiming  `json:"-"`
+	ReaderVersion string            `json:"-"`
+	ReaderDigest  string            `json:"-"`
+	Policy        string            `json:"policy"`
+	Answer        string            `json:"answer"`
+	Citations     []Citation        `json:"citations"`
+	Calls         []MemoryCall      `json:"calls"`
+	Attempts      []ProviderAttempt `json:"attempts"`
+	ElapsedMS     float64           `json:"elapsed_ms"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type Observation struct {
@@ -156,9 +181,4 @@ type UsageTotals struct {
 	Input       int64 `json:"reported_input_tokens"`
 	Output      int64 `json:"reported_output_tokens"`
 	Total       int64 `json:"reported_total_tokens"`
-	// Split trials record how many attempts actually reported each field,
-	// including explicit zeros. Omission means that the field was not observed.
-	InputAttempts  int `json:"reported_input_attempts,omitempty"`
-	OutputAttempts int `json:"reported_output_attempts,omitempty"`
-	TotalAttempts  int `json:"reported_total_attempts,omitempty"`
 }

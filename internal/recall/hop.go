@@ -97,7 +97,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		return nil, e
 	}
 	if s.hopLogger(ctx) != nil {
-		s.logHopRanking(ctx, h, "initial", "", initial, h.existingSpaces(), h.initialReceipt(s.expansionEnabled))
+		s.logHopRanking(ctx, h, "initial", "", initial, h.existingSpaces(), h.initialReceipt())
 	}
 	if reason != "" {
 		// Skipping assessments does not skip the required final read. Initial
@@ -126,7 +126,6 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 	optional, cancel := hopDeadline(ctx, s.hop.Timeout)
 	defer cancel()
 	used := map[string]bool{}
-	seenQueries := map[string]bool{normalizedHopQuery(h.request.Query): true}
 	for round := 1; round <= maxHopRounds; round++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -151,7 +150,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		for space := range h.spaces {
 			exclusions[space] = len(h.seen(space))
 		}
-		p, skip := newHopPacket(round, h.request.Query, fresh.result.Results, fresh.spaces, used, seenQueries, exclusions)
+		p, skip := newHopPacket(round, h.request.Query, fresh.result.Results, fresh.spaces, used, exclusions)
 		if skip != "" {
 			reason = skip
 			// Exact already-authorized basis for a server-side stop. Unlike
@@ -235,7 +234,6 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		}
 		query := h.request.Query + " " + opt.Text
 		used[normalizedHopQuery(opt.Text)] = true
-		seenQueries[normalizedHopQuery(query)] = true
 		b := h.spaces[parent.SpaceID]
 		target := h.request
 		target.Query = query
@@ -271,7 +269,7 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		originalLists := len(b.lists)
 		if searchErr == nil && ctx.Err() == nil {
 			b.lists = append(b.lists, hopList{lookup: attempt, parent: &parent, hits: slices.Clone(searched.Results), searchState: searched.SearchState})
-			after, searchErr = s.refreshObservedHop(optional, h, false)
+			after, searchErr = s.refreshHop(optional, h, false, hopOrderOnly)
 			if searchErr == nil && after.parent[parent.EvidenceID] != parent {
 				searchErr = errStaleHopEvidence
 			}
@@ -347,21 +345,10 @@ func (s *recallService) finishHop(ctx context.Context, h *hopRun, initial *Recal
 		s.logHopLookupTerminal(searchCtx, h, parent.SpaceID, target, true, "completed")
 		reason = "exhausted"
 	}
-	var finalFresh *hopFresh
-	if optional.Err() == nil && s.hopLogger(ctx) != nil && !s.expansionEnabled {
-		finalFresh, err = s.refreshObservedHop(optional, h, true)
-		if err != nil && !hopChildExpired(ctx, optional, err) {
-			return nil, err
-		}
-	}
-	if finalFresh == nil {
-		// Required selection and authorization continue on the original
-		// request, not the expired optional deadline. No candidate proof
-		// read runs here or can delay the required selection.
-		finalFresh, err = s.refreshHop(ctx, h, true, hopOrderOnly)
-		if err != nil {
-			return nil, err
-		}
+	// Final authorization and selection must outlive the optional lookup budget.
+	finalFresh, err := s.refreshHop(ctx, h, true, hopOrderOnly)
+	if err != nil {
+		return nil, err
 	}
 	finalFresh.result.RankingMethod = initial.RankingMethod
 	h.fresh = finalFresh

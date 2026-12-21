@@ -3,18 +3,14 @@ package recall
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
-	search "github.com/markhuangai/dense-mem/internal/search/contract"
 )
 
 func (h *hopRun) summary(reason string) []observability.LogAttr {
@@ -76,18 +72,16 @@ type hopLookupOrder struct {
 }
 
 type hopSpaceOrder struct {
-	SpaceID                string           `json:"space_id"`
-	SpaceKind              string           `json:"space_kind"`
-	SearchState            string           `json:"search_state"`
-	RetainedSearchState    string           `json:"retained_search_state"`
-	Lookups                []hopLookupOrder `json:"lookups"`
-	Selected               []hopRank        `json:"selected"`
-	CandidateUnionVerified bool             `json:"candidate_union_verified"`
-	CandidateIDs           []string         `json:"candidate_ids"`
+	SpaceID             string           `json:"space_id"`
+	SpaceKind           string           `json:"space_kind"`
+	SearchState         string           `json:"search_state"`
+	RetainedSearchState string           `json:"retained_search_state"`
+	Lookups             []hopLookupOrder `json:"lookups"`
+	Selected            []hopRank        `json:"selected"`
 }
 
 func newHopSpaceOrder(id, kind string) hopSpaceOrder {
-	return hopSpaceOrder{SpaceID: id, SpaceKind: kind, SearchState: "unavailable", RetainedSearchState: "unavailable", Lookups: []hopLookupOrder{}, Selected: []hopRank{}, CandidateIDs: []string{}}
+	return hopSpaceOrder{SpaceID: id, SpaceKind: kind, SearchState: "unavailable", RetainedSearchState: "unavailable", Lookups: []hopLookupOrder{}, Selected: []hopRank{}}
 }
 func commitHopRank(space string, r RecallResultItem) hopRank {
 	return hopRank{space, r.EvidenceID, hashHopText(r.Context), r.Rank, r.ContextTruncated}
@@ -99,21 +93,7 @@ func commitHopRanks(space string, r []RecallResultItem) []hopRank {
 	}
 	return committed
 }
-func (f *hopFresh) finishUnion(expected int) {
-	if len(f.order) != expected || expected == 0 {
-		return
-	}
-	all := []string{}
-	for _, space := range f.order {
-		if !space.CandidateUnionVerified {
-			return
-		}
-		all = append(all, space.CandidateIDs...)
-	}
-	sort.Strings(all)
-	f.candidateIDs, f.candidateVerified = slices.Compact(all), true
-}
-func (h *hopRun) initialReceipt(expansion bool) *hopFresh {
+func (h *hopRun) initialReceipt() *hopFresh {
 	f := &hopFresh{order: []hopSpaceOrder{}}
 	for _, id := range h.orderedSpaces() {
 		b := h.spaces[id]
@@ -121,25 +101,8 @@ func (h *hopRun) initialReceipt(expansion bool) *hopFresh {
 		o.Selected = commitHopRanks(id, b.initial.Results)
 		o.SearchState = closedHopSearchState(b.initial.SearchState)
 		o.Lookups = append(o.Lookups, hopLookupOrder{Lookup: 0, EligibleRanks: o.Selected, SearchState: o.SearchState})
-		if pool, ok := h.pools[id][0]; ok && !b.organization && !expansion && h.request.ValidAt == nil && h.request.KnownAt == nil {
-			o.CandidateUnionVerified = true
-			for eid := range pool.hydrated {
-				o.CandidateIDs = append(o.CandidateIDs, eid)
-			}
-			sort.Strings(o.CandidateIDs)
-		}
 		f.order = append(f.order, o)
 	}
-	expected := len(h.actor.AllowedSpaces)
-	if h.request.TopicIDs != nil {
-		expected = 0
-		for _, sp := range h.actor.AllowedSpaces {
-			if branchKind(sp) == "team_shared" {
-				expected++
-			}
-		}
-	}
-	f.finishUnion(expected)
 	return f
 }
 
@@ -170,23 +133,21 @@ func (h *hopRun) observeProjectionStop(phase string, r *RecallResult) error {
 }
 
 type hopRanking struct {
-	Version                int                `json:"version"`
-	OperationID            string             `json:"operation_id"`
-	RecallID               string             `json:"recall_id"`
-	Phase                  string             `json:"phase"`
-	Round                  int                `json:"round"`
-	Lookup                 int                `json:"lookup"`
-	AttemptedLookups       int                `json:"attempted_lookups"`
-	InitialUS              int64              `json:"initial_us"`
-	Limit                  int                `json:"limit"`
-	SearchState            string             `json:"search_state"`
-	SearchDegraded         bool               `json:"search_degraded"`
-	ProjectionStop         *hopProjectionStop `json:"projection_stop,omitempty"`
-	Spaces                 []hopSpaceOrder    `json:"spaces"`
-	Items                  []hopRank          `json:"items"`
-	Reason                 string             `json:"reason"`
-	CandidateUnionVerified bool               `json:"candidate_union_verified"`
-	CandidateIDs           []string           `json:"candidate_ids"`
+	Version          int                `json:"version"`
+	OperationID      string             `json:"operation_id"`
+	RecallID         string             `json:"recall_id"`
+	Phase            string             `json:"phase"`
+	Round            int                `json:"round"`
+	Lookup           int                `json:"lookup"`
+	AttemptedLookups int                `json:"attempted_lookups"`
+	InitialUS        int64              `json:"initial_us"`
+	Limit            int                `json:"limit"`
+	SearchState      string             `json:"search_state"`
+	SearchDegraded   bool               `json:"search_degraded"`
+	ProjectionStop   *hopProjectionStop `json:"projection_stop,omitempty"`
+	Spaces           []hopSpaceOrder    `json:"spaces"`
+	Items            []hopRank          `json:"items"`
+	Reason           string             `json:"reason"`
 }
 
 func (s *recallService) logHopRanking(ctx context.Context, h *hopRun, phase, reason string, r *RecallResult, spaces map[string]string, f *hopFresh) {
@@ -195,20 +156,15 @@ func (s *recallService) logHopRanking(ctx context.Context, h *hopRun, phase, rea
 		return
 	}
 	ctx = context.WithValue(ctx, hopTraceKey{}, hopTrace{h, h.round, h.lookup})
-	v := hopRanking{Version: 1, OperationID: h.id, RecallID: h.recallID, Phase: phase, Round: h.round, Lookup: h.lookup, AttemptedLookups: h.attemptedLookups, InitialUS: h.initialTime.Microseconds(), Limit: h.request.Limit, SearchState: closedHopSearchState(r.SearchState), SearchDegraded: len(r.Degradations) > 0, Spaces: []hopSpaceOrder{}, Items: []hopRank{}, Reason: reason, CandidateIDs: []string{}}
+	v := hopRanking{Version: 1, OperationID: h.id, RecallID: h.recallID, Phase: phase, Round: h.round, Lookup: h.lookup, AttemptedLookups: h.attemptedLookups, InitialUS: h.initialTime.Microseconds(), Limit: h.request.Limit, SearchState: closedHopSearchState(r.SearchState), SearchDegraded: len(r.Degradations) > 0, Spaces: []hopSpaceOrder{}, Items: []hopRank{}, Reason: reason}
 	if phase == "final" {
 		v.ProjectionStop = h.projectionStop
 	}
 	for _, item := range r.Results[:min(len(r.Results), maxHopItems)] {
 		v.Items = append(v.Items, commitHopRank(spaces[item.EvidenceID], item))
 	}
-	if f != nil {
-		if f.order != nil {
-			v.Spaces = f.order
-		}
-		if f.candidateVerified {
-			v.CandidateIDs, v.CandidateUnionVerified = f.candidateIDs, true
-		}
+	if f != nil && f.order != nil {
+		v.Spaces = f.order
 	}
 	s.hopBody(ctx, log, "recall_hop_ranking", "", v)
 }
@@ -284,71 +240,4 @@ func (s *recallService) logHopDiscards(ctx context.Context, h *hopRun, f *hopFre
 			s.hopBody(ctx, log, "recall_hop_discarded", space, map[string]any{"lookup": l.lookup, "parent_evidence_id": l.parent.EvidenceID, "reason": "lineage_no_longer_eligible", "discarded_ids": recallResultEvidenceIDs(l.hits), "final_ids": recallResultEvidenceIDs(f.result.Results)})
 		}
 	}
-}
-
-var errHopCandidateCapture = errors.New("recall: optional candidate proof unavailable")
-
-// Read and prove the current union within the same short per-space snapshot as
-// selection. Only an optional-budget caller may request this extra capture.
-func (h *hopRun) proveHopCandidates(ctx context.Context, repo rc.SearchRepository, in rc.RecallEvidenceInput, contract *search.ActiveSearchContract, active []int) ([]string, bool, error) {
-	unavailable := []string{}
-	// The historical candidate reservoirs alone cannot prove a present
-	// union. Keep verified ranked receipts, but withhold the unproved union.
-	if in.OrganizationEnabled || in.ValidAt != nil || in.KnownAt != nil || len(active) == 0 {
-		return unavailable, false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return unavailable, false, err
-	}
-	expected := map[string]string{}
-	for _, lookup := range active {
-		pool, ok := h.pools[in.SpaceID][lookup]
-		if !ok || pool.index != contract.SearchIndexGenerationID || pool.generation != contract.IndexGeneration {
-			return unavailable, false, nil
-		}
-		for id, hash := range pool.hydrated {
-			if previous, exists := expected[id]; exists && previous != hash {
-				return unavailable, false, nil
-			}
-			expected[id] = hash
-		}
-	}
-	ids := make([]string, 0, len(expected))
-	for id := range expected {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := []string{}
-	for batch := range slices.Chunk(ids, rc.MaxRecallCandidateCount) {
-		hits, e := repo.HydrateEvidence(ctx, in, contract, batch)
-		if e != nil {
-			if ctx.Err() != nil && errors.Is(e, ctx.Err()) {
-				return unavailable, false, e
-			}
-			// Do not publish a partial union or continue a possibly aborted
-			// snapshot. The caller can retry just the required read.
-			return unavailable, false, errHopCandidateCapture
-		}
-		for _, id := range batch {
-			if hit, ok := hits[id]; ok && !slices.Contains(in.KnownEvidenceIDs, id) && hashHopText(hit.Context) == expected[id] {
-				out = append(out, id)
-			}
-		}
-	}
-	return out, true, nil
-}
-
-func (s *recallService) refreshObservedHop(ctx context.Context, h *hopRun, final bool) (*hopFresh, error) {
-	mode := hopOrderOnly
-	if s.hopLogger(ctx) != nil && !s.expansionEnabled {
-		mode = hopWithCandidates
-	}
-	f, err := s.refreshHop(ctx, h, final, mode)
-	if errors.Is(err, errHopCandidateCapture) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return s.refreshHop(ctx, h, final, hopOrderOnly)
-	}
-	return f, err
 }

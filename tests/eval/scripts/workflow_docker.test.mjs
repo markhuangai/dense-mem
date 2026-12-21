@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { requireRunner, splitManifest, sha256, aggregateSplit } from "../../../.github/scripts/evaluation-policy.mjs";
+import { requireRunner } from "../../../.github/scripts/evaluation-policy.mjs";
 import { cleanup, location, main, prepareFixtureSeed, runBinary, saveRuntimeJSON, setup } from "./workflow.mjs";
 
 const image = "busybox:1.37.0-musl";
@@ -140,52 +140,6 @@ test("hosted cutoff stops the owned server before capture and preserves verified
     fs.rmSync(fixture, { recursive: true });
   });
   seed = await prepareFixtureSeed(preparedEnv);
-  if (env.EVAL_PR_NUMBER) await t.test("independent synthetic readers recover only their own checkpoints, never a live-size result", async () => {
-    const registry = JSON.parse(fs.readFileSync("tests/eval/fixtures/datasets.json"));
-    const matrix = splitManifest(registry.datasets);
-    const wire = JSON.stringify(matrix);
-    const job = { ...env, GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}02`, EVAL_PHASE: "answers",
-      EVAL_ANSWER_WORKERS: "6", EVAL_RECALL_TRIAL: "split", EVAL_SEED_IMAGE: seed.seedImage,
-      EVAL_SEED_VERSION: "20261217T022244000Z-v0.0.0", EVAL_TRIAL_MANIFEST: wire, EVAL_MANIFEST_SHA256: sha256(wire) };
-    const reports = [];
-    const load = file => JSON.parse(fs.readFileSync(file, "utf8"));
-    for (const { reader_policy } of matrix.cells) {
-      const cell = { ...job, EVAL_READER_POLICY: reader_policy };
-      teardownEnvs.push(cell);
-      const runtime = await setup(cell, seed);
-      const { runID, directory, manifestFile } = runtime.paths;
-      const scores = path.join(directory, "public/scores.json");
-      assert.equal(runID, `${job.GITHUB_RUN_ID}-hotpotqa-off-${reader_policy}`);
-      await runBinary("run", runtime, cell);
-      const report = load(scores);
-      reports.push(report);
-      assert.ok(report.complete && report.capture_complete);
-      assert.equal(report.expected_answers, questionCount);
-      assert.equal(report.completed_answers, questionCount);
-      assert.equal(report.identity.reader_policy, reader_policy);
-      assert.ok(report.scores.every(row => row.policy === reader_policy && row.membership?.version === 1 && row.timing?.version === 1));
-      assert.equal(report.successful_timings.version, "split-timing-v1");
-      fs.renameSync(scores, path.join(directory, "completed-fixture.json"));
-      const recover = overrides => spawnSync(cell.EVAL_RUNNER_BINARY, ["recover", manifestFile], { env: { ...cell, ...overrides } });
-      assert.notEqual(recover({ EVAL_READER_POLICY: reader_policy === "single" ? "multi_turn" : "single" }).status, 0);
-      assert.notEqual(recover({ GITHUB_RUN_ATTEMPT: "2" }).status, 0);
-      assert.equal(fs.existsSync(scores), false);
-      assert.equal(recover({}).status, 0);
-      const recovered = load(scores);
-      assert.equal(recovered.complete, false);
-      assert.deepEqual(recovered.identity, report.identity);
-      assert.equal(recovered.completed_answers, questionCount);
-      await cleanup(cell, { scoring: true });
-      const receipt = load(path.join(directory, "public/cleanup.json"));
-      assert.deepEqual(receipt, { run_id: runID, complete: true, version: 1, run_attempt: 1,
-        manifest_sha256: sha256(wire), scores_sha256: sha256(fs.readFileSync(scores)) });
-      assert.equal(exists("volume", runtime.state.volume), false);
-    }
-    const live = JSON.parse(fs.readFileSync("tests/eval/datasets.json"));
-    const result = aggregateSplit(live, reports, { runID: job.GITHUB_RUN_ID, pins: {}, manifestHash: sha256(wire) });
-    assert.equal(result.expected_answers, 10000);
-    assert.equal(result.split_complete, false);
-  });
   if (env.EVAL_PR_NUMBER) {
     const job = { ...env, EVAL_PHASE: "retrieval", GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}01` };
     const passes = ["b-live-1", "l-fixed-1", "default-fixed-1"].map(pass => ({ ...job, EVAL_RETRIEVAL_PASS: pass }));

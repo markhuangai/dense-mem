@@ -181,6 +181,12 @@ func TestConsoleReportsAnUnavailableOutputDescriptor(t *testing.T) {
 }
 
 func TestCLIRecoversOnlyTheCurrentHostedDataset(t *testing.T) {
+	for _, mode := range []string{"fixtures", "single", "single+multiple"} {
+		t.Run(mode, func(t *testing.T) { testRecoverCurrentDataset(t, mode) })
+	}
+}
+
+func testRecoverCurrentDataset(t *testing.T, mode string) {
 	root, err := filepath.Abs("../..")
 	require.NoError(t, err)
 	t.Chdir(root)
@@ -213,6 +219,25 @@ func TestCLIRecoversOnlyTheCurrentHostedDataset(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(manifest.DataDir, name), bytes, 0o600))
 	}
+	readers := 2
+	if mode != "fixtures" {
+		// Exercise live manifest binding against locked synthetic data only.
+		checkout := t.TempDir()
+		file := filepath.Join(checkout, "tests/eval/datasets.json")
+		body, err := os.ReadFile(filepath.Join(fixture, "datasets.json"))
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, body, 0600))
+		t.Chdir(checkout)
+		manifest.Mode, manifest.Phase, manifest.ReaderMode = "live", "answers", mode
+		manifest.MultiHop = new(false)
+		manifest.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@" + manifest.SeedImage
+		t.Setenv("EVAL_READER_MODE", mode)
+		t.Setenv("EVAL_MULTI_HOP", "false")
+		if mode == "single" {
+			readers = 1
+		}
+	}
 	corpus, questions, err := evalharness.LoadDataset(dataset, manifest.DataDir)
 	require.NoError(t, err)
 	writeFixture := func(path string, value any) {
@@ -242,14 +267,42 @@ func TestCLIRecoversOnlyTheCurrentHostedDataset(t *testing.T) {
 	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &output)
 	require.ErrorContains(t, execute(t.Context(), []string{"recover", foreign}, logger, protector, &output), "current hosted dataset directory")
 	require.NoFileExists(t, filepath.Join(manifest.OutputDir, "scores.json"))
-	require.NoError(t, execute(t.Context(), []string{"recover", path}, logger, protector, &output))
+	recoverCurrent := func() error { return execute(t.Context(), []string{"recover", path}, logger, protector, &output) }
+	outputPath := filepath.Join(manifest.OutputDir, "scores.json")
+	if mode != "fixtures" {
+		other := "single"
+		if mode == "single" {
+			other = "single+multiple"
+		}
+		t.Setenv("EVAL_READER_MODE", other)
+		require.ErrorContains(t, recoverCurrent(), "reader_mode")
+		require.NoFileExists(t, outputPath)
+		t.Setenv("EVAL_READER_MODE", mode)
+		t.Setenv("EVAL_MULTI_HOP", "true")
+		require.ErrorContains(t, recoverCurrent(), "multi_hop")
+		require.NoFileExists(t, outputPath)
+		t.Setenv("EVAL_MULTI_HOP", "false")
+	}
+	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
+	require.ErrorContains(t, recoverCurrent(), "fresh GitHub-hosted")
+	require.NoFileExists(t, outputPath)
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	questionPath := filepath.Join(manifest.DataDir, dataset.Questions.Path)
+	original, err := os.ReadFile(questionPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(questionPath, append(original, '\n'), 0600))
+	require.Error(t, recoverCurrent())
+	require.NoFileExists(t, outputPath)
+	require.NoError(t, os.WriteFile(questionPath, original, 0600))
+	require.NoError(t, recoverCurrent())
 	require.Contains(t, output.String(), `"msg":"eval_scores_recovered"`)
 	data, err := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
 	require.NoError(t, err)
 	var recovered evalharness.Report
 	require.NoError(t, json.Unmarshal(data, &recovered))
-	require.Equal(t, 2*len(questions), recovered.ExpectedAnswers)
+	require.Equal(t, readers*len(questions), recovered.ExpectedAnswers)
 	require.Equal(t, 1, recovered.CompletedAnswers)
+	require.Equal(t, []evalharness.CaseScore{score}, recovered.Scores)
 	require.False(t, recovered.Complete)
 	require.False(t, recovered.CaptureComplete)
 }
@@ -1009,6 +1062,17 @@ func TestRuntimeLogCollectorRetrievalCorrupt(t *testing.T) {
 	require.Equal(t, "chunk_hash_mismatch", c.FirstFailure().Reason)
 }
 
+// Include misleading fused ranks and a long reason to exercise chunk reassembly.
+type lookupFixture struct {
+	Version int            `json:"version"`
+	Phase   string         `json:"phase"`
+	Recall  string         `json:"recall_id"`
+	Lookup  *int           `json:"lookup"`
+	Spaces  []hopRankSpace `json:"spaces"`
+	Items   []hopItem      `json:"items"`
+	Reason  string         `json:"reason"`
+}
+
 func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
 	first, second := 1, 2
 	hit := hopItem{ID: "gold", Rank: 1}
@@ -1032,7 +1096,7 @@ func TestInitialLookupRequiresUnambiguousRanks(t *testing.T) {
 				HopEvidence:    map[string]evalharness.CanonicalEvidence{"gold": {SourceID: "a"}, "other": {SourceID: "b"}},
 			}
 			c.RegisterInitial("initial", evalharness.Question{ID: "test:0", GoldSources: []string{"a"}})
-			body, err := json.Marshal(hopRank{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
+			body, err := json.Marshal(lookupFixture{Version: 1, Phase: tc.phase, Recall: "initial", Lookup: &second,
 				Spaces: []hopRankSpace{{Lookups: tc.lookups}}, Items: []hopItem{hit}})
 			require.NoError(t, err)
 			measureInitialLookup(c, body)
@@ -1059,7 +1123,7 @@ func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
 			if id == "follow-up" {
 				hits = nil
 			}
-			body("recall_hop_ranking", hopRank{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
+			body("recall_hop_ranking", lookupFixture{Version: 1, Phase: "lookup", Recall: id, Lookup: &i,
 				Spaces: []hopRankSpace{{Lookups: []hopRankLookup{{Lookup: &i, Eligible: hits}}}},
 				Items:  []hopItem{{ID: "b", Rank: 1}, {ID: "a", Rank: 2}}, Reason: strings.Repeat("x", 3000)})
 		}
@@ -1073,4 +1137,15 @@ func TestRuntimeLogCollectorSharedLookup(t *testing.T) {
 	require.Equal(t, &[3]float64{0, .5, 1}, h.Recall[1])
 	require.NotNil(t, c.ExpansionEnabled)
 	require.False(t, *c.ExpansionEnabled)
+}
+
+func TestRuntimeLogCollectorPrivateConsoleBound(t *testing.T) {
+	var out bytes.Buffer
+	bounded := &boundedRuntimeLog{writer: &out, left: 2}
+	_, err := bounded.Write([]byte("OK"))
+	require.NoError(t, err)
+	_, err = bounded.Write([]byte("private"))
+	require.Error(t, err)
+	require.True(t, bounded.exceeded)
+	require.Equal(t, "OK", out.String())
 }

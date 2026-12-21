@@ -25,7 +25,7 @@ func TestRecallTrialTimingUnionAndResidual(t *testing.T) {
 		callIdentity: callIdentity{Statements: 2, Tool: "recall_memory"}, Outcome: "success", Elapsed: 100000,
 		Intervals: []stageInterval{{Stage: "embedding_http", Outcome: "success", Offset: 20000, Duration: 80000}, {Stage: "invoke", Outcome: "success", Duration: 100000}},
 	}}
-	r, err := p.partition(nil, false)
+	r, err := p.partition()
 	require.NoError(t, err)
 	require.EqualValues(t, 20000, r.SQLOnly)
 	require.EqualValues(t, 30000, r.ProviderOnly)
@@ -34,18 +34,18 @@ func TestRecallTrialTimingUnionAndResidual(t *testing.T) {
 	require.Zero(t, r.Application)
 	p.mcp.Elapsed = 130000
 	p.mcp.Intervals = append(p.mcp.Intervals, stageInterval{Stage: "backoff", Outcome: "success", Offset: 97000, Duration: 8000}, stageInterval{Stage: "provider_wait", Outcome: "success", Offset: 104000, Duration: 11000}, stageInterval{Stage: "evidence_recall.selection", Outcome: "success", Offset: 115000, Duration: 10000})
-	r, err = p.partition(nil, false)
+	r, err = p.partition()
 	require.NoError(t, err)
 	require.EqualValues(t, 5000, r.Backoff)
 	require.EqualValues(t, 10000, r.Queue)
 	require.EqualValues(t, 10000, r.Application)
 	require.EqualValues(t, 5000, r.Residual)
 	p.mcp.Omitted = 1
-	_, err = p.partition(nil, false)
+	_, err = p.partition()
 	require.ErrorContains(t, err, "overflow")
 	p.mcp.Omitted = 0
 	p.sql[0][1] = 130001
-	_, err = p.partition(nil, false)
+	_, err = p.partition()
 	require.ErrorContains(t, err, "invalid_sql_interval")
 }
 
@@ -109,41 +109,30 @@ func TestRecallTrialTimingProtectedSinkLateSQLAndLoss(t *testing.T) {
 		} {
 			var output bytes.Buffer
 			logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &output)
-			capture := evalharness.NewConsoleCapture(&output, logger.ContextSlog(), protector, "123-hotpotqa-ordinary-single")
-			s := &searchLogs{answers: true, split: true, capture: capture, scope: evalharness.Scope{TeamID: a.TeamID.String(), OwnerID: a.OwnerID.String(), CredentialID: key.String()}}
+			capture := evalharness.NewConsoleCapture(&output, logger.ContextSlog(), protector, "123-hotpotqa-off")
+			s := &searchLogs{answers: true}
 			err = logReader(context.WithValue(t.Context(), searchLogKey{}, s), strings.NewReader(tc.input), capture, map[string]evalharness.UsageTotals{})
 			require.NotContains(t, output.String(), runtimeLogKeyCanary)
 			if tc.reason != "" {
-				require.ErrorContains(t, err, tc.reason)
-				for _, detail := range []string{"eval_cell_invalid", id, tc.reason, capture.RunID, "do not compare"} {
-					require.Contains(t, output.String(), detail)
-				}
+				require.NoError(t, err)
+				protected := runtimeCapturePayloads(t, output.Bytes())
+				require.Contains(t, protected, tc.reason)
+				require.Contains(t, protected, `"state":"unavailable"`)
+				require.NotContains(t, protected, `"timing":`)
 				continue
 			}
 			require.NoError(t, err)
 			require.Contains(t, output.String(), admitted)
-			initial := evalharness.MemoryCall{Tool: "recall_memory", CorrelationID: id, ElapsedMS: 105}
-			obs := evalharness.Observation{QuestionID: "q1", Initial: initial, Hosts: []evalharness.HostResult{{Policy: "single", Calls: []evalharness.MemoryCall{initial}}}}
-			timing, err := s.scoreTiming(obs)
-			require.NoError(t, err)
-			row := timing.Calls[0]
-			require.EqualValues(t, 50000, row.Overlap)
-			require.EqualValues(t, 80000, row.Embedding)
-			require.EqualValues(t, 3000, row.Residual)
-			require.EqualValues(t, 105000, row.ClientUS)
-			data, err := json.Marshal(timing)
-			require.NoError(t, err)
-			for _, value := range []string{id, admitted, a.TeamID.String(), key.String()} {
-				require.NotContains(t, string(data), value)
-			}
-			_, err = s.scoreTiming(obs)
-			require.ErrorContains(t, err, "missing_or_reused_call")
+			protected := runtimeCapturePayloads(t, output.Bytes())
+			require.Contains(t, protected, `"overlap_us":50000`)
+			require.Contains(t, protected, `"embedding_http_us":80000`)
+			require.Contains(t, protected, `"residual_us":3000`)
 		}
 
 		// A shared run still needs the provider exchange following a rejected timing group.
 		var output bytes.Buffer
 		capture := evalharness.NewConsoleCapture(&output, nil, protector, "123-hotpotqa-shared")
-		shared := &searchLogs{answers: true, capture: capture}
+		shared := &searchLogs{answers: true}
 		usage := map[string]evalharness.UsageTotals{}
 		err = logReader(context.WithValue(t.Context(), searchLogKey{}, shared), strings.NewReader(sql+sql+ordered), capture, usage)
 		require.NoError(t, err)
@@ -155,4 +144,52 @@ func TestRecallTrialTimingProtectedSinkLateSQLAndLoss(t *testing.T) {
 		require.NotContains(t, protected, `"timing":`)
 		require.NotContains(t, protected, runtimeLogKeyCanary)
 	})
+}
+
+func TestRecallTrialTimingLiveBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool         string
+		hop                bool
+		stages, statements int
+		valid              bool
+	}{
+		{"multi-hop at maximum", "recall_memory", true, observability.MaxRecallHopIntervals, observability.MaxRecallHopSQLIntervals, true},
+		{"multi-hop excess stages", "recall_memory", true, observability.MaxRecallHopIntervals + 1, 1, false},
+		{"multi-hop excess SQL", "recall_memory", true, 1, observability.MaxRecallHopSQLIntervals + 1, false},
+		{"ordinary at maximum", "recall_memory", false, 64, observability.MaxSQLIntervals, true},
+		{"ordinary excess stages", "recall_memory", false, 65, 1, false},
+		{"ordinary excess SQL", "recall_memory", false, 1, observability.MaxSQLIntervals + 1, false},
+		{"trace at maximum", "trace_memory", true, 64, observability.MaxSQLIntervals, true},
+		{"trace excess stages", "trace_memory", true, 65, 1, false},
+		{"trace excess SQL", "trace_memory", true, 1, observability.MaxSQLIntervals + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			capture := evalharness.NewConsoleCapture(&output, nil, evalharness.NewRunnerCredentialProtector(), "42-hotpotqa-off")
+			s := &searchLogs{answers: true, multiHop: tc.hop}
+			id := callIdentity{Tool: tc.tool, Correlation: uuid.NewString(), Version: 1, Clock: "server_monotonic", Statements: tc.statements}
+			sql := timingRecord{callIdentity: id, SQL: make([][]int64, tc.statements)}
+			for i := range sql.SQL {
+				sql.SQL[i] = []int64{0, 1}
+			}
+			mcp := timingRecord{callIdentity: id, Count: tc.stages, Intervals: make([]stageInterval, tc.stages), Elapsed: 1, Outcome: "success"}
+			for i := range mcp.Intervals {
+				mcp.Intervals[i] = stageInterval{Stage: "invoke", Outcome: "success", Duration: 1}
+			}
+			for event, record := range map[string]timingRecord{"eval_sql_intervals": sql, "mcp_tool_timing": mcp} {
+				body, err := json.Marshal(record)
+				require.NoError(t, err)
+				require.NoError(t, s.captureTiming(t.Context(), capture, event, body))
+			}
+			require.NoError(t, s.joinTimings(t.Context(), capture))
+			events := runtimeCaptureEvents(t, output.Bytes())
+			last := events[len(events)-1]
+			require.Equal(t, "eval_call_timing", last.Kind)
+			if tc.valid {
+				require.Contains(t, string(last.Payload), `"timing":`)
+			} else {
+				require.Contains(t, string(last.Payload), "invalid_timing_identity_or_bounds")
+			}
+		})
+	}
 }

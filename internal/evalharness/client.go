@@ -2,15 +2,22 @@ package evalharness
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,18 +38,19 @@ type HTTPClient struct {
 	contractMu      sync.Mutex
 	contractMode    contractMode
 	answerAdmission answerAdmission
-	answerProvider  bool
 }
 
 type HTTPStatusError struct {
 	StatusCode    int
 	retryAt       time.Time
-	held          bool
 	hintSource    string
 	ignoredHeader bool
 }
 
-type httpNetworkError struct{ kind string }
+type httpNetworkError struct {
+	kind    string
+	retryAt time.Time
+}
 
 func (e *httpNetworkError) Error() string { return "HTTP transport failed: " + e.kind }
 
@@ -100,10 +108,28 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
+	var h2 atomic.Bool
+	reader, _ := ctx.Value(readerHTTPKey{}).(*ReaderWaitTiming)
+	if reader != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if req.URL.Hostname() == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || strings.ContainsAny(bearer, "\r\n\x00") {
+			return errors.New("invalid request configuration")
+		}
+		// Go keeps HTTP/2 stream reset and GOAWAY errors private. Track
+		// negotiated connections without matching text from an upstream.
+		if req.URL.Scheme == "https" {
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+				conn, ok := info.Conn.(*tls.Conn)
+				h2.Store(ok && conn.ConnectionState().NegotiatedProtocol == "h2")
+			}}
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		}
+	}
 	httpStarted := time.Now()
 	response, err := client.Do(req)
 	received := time.Now()
-	reader, _ := ctx.Value(readerHTTPKey{}).(*ReaderWaitTiming)
 	if err != nil {
 		reader.observeHTTP(received.Sub(httpStarted))
 		c.ExchangeCapture.recordHTTP(httpStarted)
@@ -117,6 +143,9 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
 			return &httpNetworkError{kind: kind}
 		}
+		if reader != nil && ctx.Err() == nil && response == nil && !errors.Is(err, context.Canceled) && (h2.Load() || scoringConnectionFailure(err)) {
+			return &httpNetworkError{kind: "connection_failed"}
+		}
 		return errors.New("HTTP transport failed or cancelled: " + safeContextError(ctx))
 	}
 	defer response.Body.Close()
@@ -128,23 +157,19 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		}
 	}
 	var statusErr *HTTPStatusError
+	values := response.Header.Values("Retry-After")
+	var retryAt time.Time
+	if len(values) == 1 {
+		retryAt = answerRetryAfter(values[0], received)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		statusErr = &HTTPStatusError{StatusCode: response.StatusCode}
-		if c.answerProvider && response.StatusCode == 524 {
-			values := response.Header.Values("Retry-After")
-			if len(values) == 1 {
-				statusErr.retryAt = answerRetryAfter(values[0], received)
-			}
-			statusErr.ignoredHeader = len(values) > 0 && statusErr.retryAt.IsZero()
-			if !statusErr.retryAt.IsZero() {
-				statusErr.hintSource = "header"
-			}
+		statusErr = &HTTPStatusError{StatusCode: response.StatusCode, retryAt: retryAt, ignoredHeader: len(values) > 0 && retryAt.IsZero()}
+		if !retryAt.IsZero() {
+			statusErr.hintSource = "header"
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
-			statusErr.retryAt = answerRetryAfter(response.Header.Get("Retry-After"), time.Now())
 			if hold, ok := ctx.Value(answerRateLimitKey{}).(func(time.Time) time.Time); ok {
-				statusErr.retryAt = hold(statusErr.retryAt)
-				statusErr.held = true
+				statusErr.retryAt = hold(retryAt)
 			}
 		}
 	}
@@ -152,12 +177,6 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 	finished := time.Now()
 	reader.observeHTTP(finished.Sub(httpStarted))
 	c.ExchangeCapture.recordHTTP(httpStarted)
-	if c.answerProvider && response.StatusCode == 524 && statusErr.retryAt.IsZero() {
-		statusErr.hintSource = "incomplete_body"
-		if err == nil && len(data) <= 16<<20 {
-			statusErr.retryAt, statusErr.hintSource = cloudflareRetry(data, received)
-		}
-	}
 	if c.ExchangeCapture != nil {
 		state := "captured"
 		if err != nil {
@@ -179,10 +198,22 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		if statusErr != nil {
 			return fmt.Errorf("HTTP response body interrupted: %w", statusErr)
 		}
-		if kind := modelprovider.TransientNetworkFailure(err); kind != "" {
-			return &httpNetworkError{kind: kind}
+		kind := modelprovider.TransientNetworkFailure(err)
+		if reader != nil && kind == "" && !errors.Is(err, context.Canceled) {
+			// The response started. A stream reset may be opaque, while a
+			// confirmed decoding error is a response validation failure.
+			var corrupt flate.CorruptInputError
+			if !errors.Is(err, gzip.ErrChecksum) && !errors.Is(err, gzip.ErrHeader) && !errors.As(err, &corrupt) {
+				kind = modelprovider.NetworkInterruptedResponse
+			}
+		}
+		if kind != "" {
+			return &httpNetworkError{kind: kind, retryAt: retryAt}
 		}
 		return errors.New("HTTP response body interrupted")
+	}
+	if reader != nil && statusErr != nil {
+		return statusErr
 	}
 	if len(data) > 16<<20 {
 		return errors.New("HTTP response exceeds capture bound")
@@ -203,6 +234,15 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		return errMalformedHTTPJSON
 	}
 	return nil
+}
+
+func scoringConnectionFailure(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	var alert tls.AlertError
+	var record tls.RecordHeaderError
+	return errors.As(err, &op) || errors.As(err, &dns) || errors.As(err, &alert) || errors.As(err, &record) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH)
 }
 
 func (c *HTTPClient) logServiceTransportFailure(req *http.Request, exchange, stage string, status int, cause error) error {

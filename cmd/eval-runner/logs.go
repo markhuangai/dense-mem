@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
-	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
@@ -59,8 +58,6 @@ func stopRuntime(ctx context.Context, runID string, cutoff bool) error {
 	return nil
 }
 
-const maxHopRuntimeLogBytes = 2 << 30
-
 type boundedRuntimeLog struct {
 	writer   io.Writer
 	left     int64
@@ -70,7 +67,7 @@ type boundedRuntimeLog struct {
 func (w *boundedRuntimeLog) Write(p []byte) (int, error) {
 	if int64(len(p)) > w.left {
 		w.exceeded = true
-		return 0, errors.New("owned hop runtime log exceeds capture budget")
+		return 0, errors.New("private evaluation console exceeds capture budget")
 	}
 	n, err := w.writer.Write(p)
 	w.left -= int64(n)
@@ -92,16 +89,8 @@ func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture
 	defer os.Remove(file.Name())
 	defer file.Close()
 	command := exec.CommandContext(ctx, "docker", "container", "logs", id)
-	var output io.Writer = file
-	if search, _ := ctx.Value(searchLogKey{}).(*searchLogs); search != nil && search.hop {
-		output = &boundedRuntimeLog{writer: file, left: maxHopRuntimeLogBytes}
-	}
-	command.Stdout, command.Stderr = output, output
+	command.Stdout, command.Stderr = file, file
 	err = command.Run()
-	if bounded, ok := output.(*boundedRuntimeLog); ok && bounded.exceeded {
-		capture.RecordRuntimeLogFailure(evalharness.CaptureFailure{Kind: "hop_runtime_log", Reason: "log_bytes_exceeded"})
-		return errors.New("owned hop runtime log exceeds capture budget")
-	}
 	if err != nil {
 		return errors.New("server log collection failed")
 	}
@@ -126,7 +115,7 @@ func logFile(ctx context.Context, path string, capture *evalharness.Capture) err
 	return logReader(ctx, file, capture, map[string]evalharness.UsageTotals{})
 }
 
-func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) (captureErr error) {
+func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
 	search, _ := ctx.Value(searchLogKey{}).(*searchLogs)
 	timings := search
 	if timings == nil {
@@ -135,23 +124,19 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	type captured struct {
-		Count           int
-		Seen            map[int]bool
-		Parts           []string
-		Hash            string
-		Bytes           int
-		First           evalharness.CaptureFailure
-		WireCorrelation string
+		Count int
+		Seen  map[int]bool
+		Parts []string
+		Hash  string
+		Bytes int
+		First evalharness.CaptureFailure
 	}
 	groups := map[string]*captured{}
-	var chunkBytes, repairBytes int
 	type exchange struct {
 		Phase    string
 		Request  bool
 		Response bool
 		First    evalharness.CaptureFailure
-		Choice   hopWireReply
-		terminal bool
 		Usage    *struct {
 			Input  *int64 `json:"prompt_tokens"`
 			Output *int64 `json:"completion_tokens"`
@@ -160,31 +145,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	}
 	exchanges := map[string]*exchange{}
 	decisions := map[string]evalharness.UsageTotals{}
-	discardRepair := func(e *exchange) {
-		repairBytes -= len(e.Choice.repairText)
-		e.Choice.repairText = ""
-	}
-	badWireCalls := map[string]bool{}
-	if timings.hop {
-		defer func() {
-			for _, g := range groups {
-				if g.WireCorrelation != "" {
-					badWireCalls[g.WireCorrelation] = true
-				}
-			}
-			// A valid interval alone cannot attest a partially captured HTTP attempt.
-			for id, call := range timings.wires {
-				e := exchanges[id]
-				if badWireCalls[call] || e == nil || !e.Request || !e.Response {
-					delete(timings.wires, id)
-				}
-			}
-			captureErr = errors.Join(captureErr, timings.joinTimings(ctx, capture))
-		}()
-	}
 	finished := map[string]bool{}
 	var payloadErr error
-	rejectPayload := func(failure evalharness.CaptureFailure, reason, message string) {
+	reject := func(failure evalharness.CaptureFailure, reason, message string) {
 		if payloadErr == nil {
 			failure.Reason = reason
 			capture.RecordRuntimeLogFailure(failure)
@@ -240,24 +203,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		}
 		wire := record.Message == "ai_exchange_payload"
-		reject := func(f evalharness.CaptureFailure, reason, message string) {
-			if timings.hop && wire && timingCorrelation(record.Correlation) != "" && len(badWireCalls) < maxTimingCalls {
-				badWireCalls[record.Correlation] = true
-			}
-			rejectPayload(f, reason, message)
-		}
-		hopRecord := timings.hop && strings.HasPrefix(record.Message, "recall_hop_")
-		if hopRecord && jsonstrict.RejectDuplicateFields([]byte(line)) != nil {
-			reject(failure, "ambiguous_hop_record", "required hop diagnostic fields are ambiguous")
-			continue
-		}
 		if wire {
 			failure.Kind = "ai_exchange_payload"
-			if exchange, err := uuid.Parse(record.Exchange); err == nil && !timings.hop {
+			if exchange, err := uuid.Parse(record.Exchange); err == nil {
 				failure.ExchangeID = exchange.String()
 			}
 		}
-		decision := record.Message == "decision.exchange.completed" && timings.answers && !timings.split
+		decision := record.Message == "decision.exchange.completed" && timings.answers
 		if decision {
 			var attempt decisionAttempt
 			if json.Unmarshal([]byte(line), &attempt) != nil || attempt.Diagnostics == nil || attempt.Workload == "" {
@@ -293,23 +245,10 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			reject(failure, "runtime_transport_"+record.TransportState, "required runtime payload capture is unavailable or interrupted")
 			continue
 		}
-		if timings.replay != nil && (record.Message == "recall_decision_order" || record.Message == "recall_selected" || record.Message == "recall_ranking" ||
-			hopRecord && (record.Message == "recall_hop_finished" || record.Message == "recall_hop_assessment_attempt" || record.Message == "recall_hop_lookup_terminal")) {
+		if timings.replay != nil && (record.Message == "recall_decision_order" || record.Message == "recall_selected" || record.Message == "recall_ranking") {
 			if err := timings.replay.observe(record.Message, []byte(line), nil); err != nil {
 				reject(failure, err.Error(), "invalid replay request")
 				continue
-			}
-		}
-		if timings.hop && timings.replay != nil && record.Message == "recall_hop_assessment_attempt" {
-			var a hopAttempt
-			if json.Unmarshal([]byte(line), &a) == nil && (a.Outcome != "invalid" || a.Attempt == modelprovider.StructuredResponseLimit) {
-				e := exchanges[a.Exchange]
-				if e == nil {
-					e = &exchange{First: failure}
-					exchanges[a.Exchange] = e
-				}
-				e.terminal = true
-				discardRepair(e)
 			}
 		}
 		if err := timings.timing(ctx, capture, record.Message, line); err != nil {
@@ -356,35 +295,24 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 		group := groups[key]
 		if group == nil {
-			if timings.hop && len(groups) >= 256 {
-				reject(failure, "chunk_group_budget_exceeded", "too many incomplete protected groups")
-				continue
-			}
 			group = &captured{Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, First: failure}
-			if wire {
-				group.WireCorrelation = timingCorrelation(record.Correlation)
-			}
 			groups[key] = group
 		}
 		if len(chunk.Body) > 2048 || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
 			reject(failure, "inconsistent_chunks", "runtime payload chunks are inconsistent")
 			continue
 		}
-		if group.Bytes+len(chunk.Body) > modelprovider.MaxProviderDiagnosticBodyBytes ||
-			timings.hop && chunkBytes+len(chunk.Body) > 128<<20 {
+		if group.Bytes+len(chunk.Body) > modelprovider.MaxProviderDiagnosticBodyBytes {
 			reject(failure, "body_bytes_exceeded", "runtime payload exceeds capture bounds")
-			chunkBytes -= group.Bytes
 			delete(groups, key)
 			continue
 		}
 		group.Bytes += len(chunk.Body)
-		chunkBytes += len(chunk.Body)
 		group.Seen[chunk.Index] = true
 		group.Parts[chunk.Index] = chunk.Body
 		if len(group.Seen) == group.Count {
 			body := []byte(strings.Join(group.Parts, ""))
-			chunkBytes -= group.Bytes
-			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) || timings.split && record.ProtectedBytes == nil && (wire || record.Message == "recall_ranked_candidates" || hopRecord) {
+			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) {
 				reject(failure, "chunk_length_mismatch", "runtime payload length mismatch")
 				delete(groups, key)
 				continue
@@ -408,8 +336,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				if capture != nil && capture.InitialRecalls != nil && record.Message == "recall_hop_ranking" {
 					measureInitialLookup(capture, body)
 				}
-				if timings.replay != nil && (record.Message == "recall_ranked_candidates" || hopRecord &&
-					(record.Message == "recall_hop_ranking" || record.Message == "recall_hop_search" || record.Message == "recall_hop_assessment")) {
+				if timings.replay != nil && record.Message == "recall_ranked_candidates" {
 					if err := timings.replay.observe(record.Message, []byte(line), body); err != nil {
 						reject(failure, err.Error(), "invalid replay packet")
 					}
@@ -424,19 +351,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			if record.Direction == "transport_error" {
 				kind = "runtime_transport_failure"
 			}
-			if timings.split {
-				if timings.wires == nil {
-					timings.wires = map[string]string{}
-				}
-				if prev, seen := timings.wires[record.Exchange]; seen && prev != record.Correlation || !seen && len(timings.wires) >= 8*1000*64 {
-					if timings.hop {
-						badWireCalls[prev], badWireCalls[record.Correlation] = true, true
-					}
-					reject(failure, "mixed_exchange_scope", "runtime exchange correlation mismatch or limit")
-					continue
-				}
-				timings.wires[record.Exchange] = record.Correlation
-			}
 			if search != nil && !search.answers {
 				if err := search.exchange(ctx, capture, record.Exchange, record.Direction, identity, body); err != nil {
 					return err
@@ -450,9 +364,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				exchanges[record.Exchange] = item
 			}
 			if (record.Direction == "request" && item.Request) || (record.Direction == "response" && item.Response) {
-				if timings.hop {
-					badWireCalls[record.Correlation] = true
-				}
 				reject(failure, "duplicate_exchange_direction", "runtime exchange direction duplicated")
 				continue
 			}
@@ -483,17 +394,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 						item.Phase = "intake_assessment"
 					case "recall_evidence_assessment":
 						item.Phase = "recall_assessment"
-						if timings.hop {
-							proof, err := readHopWire([]byte(line), body)
-							if err != nil || len(timings.hopWires) >= 6000 {
-								reject(failure, "invalid_hop_assessment_wire", "required assessment transport receipt is incomplete")
-								continue
-							}
-							if timings.hopWires == nil {
-								timings.hopWires = map[string]hopWireAttempt{}
-							}
-							timings.hopWires[record.Exchange] = proof
-						}
 					case "ontology_evidence_organization_v3", "ontology_evidence_organization_v4":
 						item.Phase = "ontology"
 					default:
@@ -507,21 +407,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			if record.Direction == "response" {
 				item.Response = true
-				if timings.hop {
-					if wire, ok := hopPhysicalIdentity([]byte(line)); ok {
-						item.Choice = readWireChoice(record.Status, record.TransportState, body)
-						item.Choice.identity = wire.hopWireIdentity
-					}
-					if item.terminal || item.Request && item.Phase != "recall_assessment" {
-						item.Choice.repairText = ""
-					}
-					if len(item.Choice.repairText) > (64<<20)-repairBytes {
-						item.Choice.repairText = ""
-						reject(failure, "hop_repair_history_limit", "protected assessment repair history exceeds capture bounds")
-						continue
-					}
-					repairBytes += len(item.Choice.repairText)
-				}
 				var response struct {
 					Usage *struct {
 						Input  *int64 `json:"prompt_tokens"`
@@ -532,9 +417,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				if json.Unmarshal(body, &response) == nil {
 					item.Usage = response.Usage
 				}
-			}
-			if item.Request && item.Response && item.Phase != "recall_assessment" {
-				discardRepair(item)
 			}
 			finished[key] = true
 		}
@@ -555,7 +437,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	if incomplete.Sequence != 0 {
-		rejectPayload(incomplete, "missing_chunks", "runtime payload chunks are incomplete")
+		reject(incomplete, "missing_chunks", "runtime payload chunks are incomplete")
 		return payloadErr
 	}
 	for _, item := range exchanges {
@@ -564,17 +446,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	if incomplete.Sequence != 0 {
-		rejectPayload(incomplete, "incomplete_exchange", "runtime provider exchange is incomplete")
+		reject(incomplete, "incomplete_exchange", "runtime provider exchange is incomplete")
 		return payloadErr
 	}
 	maps.Copy(usage, decisions)
-	for id, item := range exchanges {
-		if timings.hop && item.Phase == "recall_assessment" {
-			if timings.hopChoices == nil {
-				timings.hopChoices = map[string]hopWireReply{}
-			}
-			timings.hopChoices[id] = item.Choice
-		}
+	for _, item := range exchanges {
 		if item.Phase == "" {
 			item.Phase = "other"
 		}
@@ -586,21 +462,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			measured := item.Usage
 			if measured.Input != nil {
 				total.Input += *measured.Input
-				if timings.split {
-					total.InputAttempts++
-				}
 			}
 			if measured.Output != nil {
 				total.Output += *measured.Output
-				if timings.split {
-					total.OutputAttempts++
-				}
 			}
 			if measured.Total != nil {
 				total.Total += *measured.Total
-				if timings.split {
-					total.TotalAttempts++
-				}
 			}
 			if measured.Input == nil || measured.Output == nil || measured.Total == nil || *measured.Input+*measured.Output != *measured.Total {
 				total.Partial++
@@ -609,9 +476,6 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		}
 		usage[item.Phase] = total
-	}
-	if timings.hop {
-		return nil
 	}
 	return timings.joinTimings(ctx, capture)
 }
@@ -642,6 +506,28 @@ func (a decisionAttempt) record(totals map[string]evalharness.UsageTotals) {
 }
 
 func hashBytes(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
+
+type hopItem struct {
+	ID   string `json:"evidence_id"`
+	Rank int    `json:"rank"`
+}
+
+type hopRank struct {
+	Version int            `json:"version"`
+	Recall  string         `json:"recall_id"`
+	Phase   string         `json:"phase"`
+	Lookup  *int           `json:"lookup"`
+	Spaces  []hopRankSpace `json:"spaces"`
+}
+
+type hopRankSpace struct {
+	Lookups []hopRankLookup `json:"lookups"`
+}
+
+type hopRankLookup struct {
+	Lookup   *int      `json:"lookup"`
+	Eligible []hopItem `json:"eligible_ranks"`
+}
 
 // Only the new lookup's eligible ranks belong to this measurement. Items
 // contains the fused result, which can include hits from earlier lookups.

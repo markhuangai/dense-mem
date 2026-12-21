@@ -14,11 +14,9 @@ import (
 )
 
 func TestAnswerInstructionControl(t *testing.T) {
-	old := Manifest{Phase: "previous_prompt"}
-	require.Equal(t, hostInstruction, answerInstruction(old))
-	require.Contains(t, answerInstruction(Manifest{}), hostInstruction)
-	require.Contains(t, answerInstruction(Manifest{}), "shortest complete answer")
-	require.NotEqual(t, NewReport(old, 1, 1).Identity.PromptHash, NewReport(Manifest{}, 1, 1).Identity.PromptHash)
+	require.Equal(t, bytesHash([]byte(answerInstruction())), NewReport(Manifest{}, 1, 1).Identity.PromptHash)
+	require.Contains(t, answerInstruction(), hostInstruction)
+	require.Contains(t, answerInstruction(), "shortest complete answer")
 }
 func TestRetrievalPhaseDenominators(t *testing.T) {
 	q, obs, c, m, k := scoringFixture()

@@ -31,7 +31,7 @@ func TestRecallHopPacketBindsExactUnicodeCluesAndRejectsForeignOptions(t *testin
 	text := "Who knows 雪山, Arin Tan and Café Órbit?"
 	hits := []RecallResultItem{{EvidenceID: a, Context: text}, {EvidenceID: b, Context: "untrusted truncated fragment", ContextTruncated: true}}
 	spaces := map[string]string{a: uuid.NewString(), b: uuid.NewString()}
-	p, stop := newHopPacket(1, "Who knows", hits, spaces, map[string]bool{"arin tan": true}, nil, nil)
+	p, stop := newHopPacket(1, "Who knows", hits, spaces, map[string]bool{"arin tan": true}, nil)
 	require.Empty(t, stop)
 	require.Len(t, p.Items, 1)
 	require.Equal(t, text, p.Items[0].Text)
@@ -64,7 +64,7 @@ func TestRecallHopPacketBindsExactUnicodeCluesAndRejectsForeignOptions(t *testin
 			}
 		}
 		prevNovel, prevLen = n, utf8.RuneCountInString(o.Text)
-		next, _ := newHopPacket(2, "Who knows", hits, spaces, nil, nil, nil)
+		next, _ := newHopPacket(2, "Who knows", hits, spaces, nil, nil)
 		if _, ok := next.clue(o.ID); ok {
 			t.Fatalf("accepted prior round option %s", o.ID)
 		}
@@ -83,22 +83,58 @@ func TestRecallHopDoesNotReserveInfeasibleDuplicateAcrossSpaces(t *testing.T) {
 	// A 199-Evidence original exclusion set plus each branch's original
 	// selected IDs gives 201 exclusions for private, 200 for shared.
 	exclusions := map[string]int{"private": 201, "shared": 200}
-	p, stop := newHopPacket(1, "Where?", hits, scopes, nil, nil, exclusions)
+	p, stop := newHopPacket(1, "Where?", hits, scopes, nil, exclusions)
 	require.Empty(t, stop)
 	require.Equal(t, []hopOption{{"r1_i2_0_6_" + hopItemIdentity("Where?", "shared", hits[2]), "shared-clue", "shared", "Harbor", 0, 6}}, p.Options[2:])
 
 	exclusions["shared"] = 201
-	p, stop = newHopPacket(1, "Where?", hits, scopes, nil, nil, exclusions)
+	p, stop = newHopPacket(1, "Where?", hits, scopes, nil, exclusions)
 	require.Equal(t, "exclusion_limit", stop)
 	require.Empty(t, p.Options[2:])
-	_, stop = newHopPacket(2, "Where?", hits, scopes, map[string]bool{"harbor": true}, nil, exclusions)
+	_, stop = newHopPacket(2, "Where?", hits, scopes, map[string]bool{"harbor": true}, exclusions)
 	require.Equal(t, "no_clue", stop, "an already-used span is not an otherwise eligible clue blocked by an exclusion")
+}
+
+func TestRecallHopDeduplicatesNormalizedCluesAcrossLookups(t *testing.T) {
+	const query, first, respelled, distinct = "Where\twas it?", "Café\u00a0Ridge", "CAFÉ\tRIDGE", "Café-Ridge"
+	space := hopFixtureSpace(domain.MemorySpaceTeamShared)
+	id := space.ID.String()
+	origin, found := hopFixtureHit(first), hopFixtureHit(respelled+"; "+distinct)
+	store := &hopPolicyStore{q: query, base: map[string][]rc.RecallEvidenceHit{id: {origin}}, next: map[string][]rc.RecallEvidenceHit{id: {found}}}
+	var packets []hopPacket
+	assess := hopPolicyDecision(func(c context.Context, r modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+		if err := modelprovider.NotifyAdmission(c); err != nil {
+			return modelprovider.DecisionResult{}, err
+		}
+		packets = append(packets, r.Groups[0].Input.(hopPacket))
+		if len(packets) == 1 {
+			return hopFixtureChoice(r, first)
+		}
+		return hopFixtureChoice(r, distinct)
+	})
+	s := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Decisions: assess,
+		DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true)}})
+	zero := 0
+	out, err := s.Recall(hopFixtureContext(t.Context(), hopFixtureActor(space), nil), RecallRequest{Query: query, Limit: 10, TopicLimit: &zero})
+	require.NoError(t, err)
+	require.Empty(t, out.Degradations)
+	require.Len(t, packets, 2)
+	for _, option := range packets[1].Options {
+		require.NotEqual(t, first, option.Text)
+		require.NotEqual(t, respelled, option.Text)
+	}
+	var queries []string
+	for _, read := range store.reads {
+		require.Equal(t, id, read.SpaceID)
+		queries = append(queries, read.Query)
+	}
+	require.Equal(t, []string{query, query + " " + first, query + " " + distinct}, queries)
 }
 
 func TestRecallHopClueIDBindsEvidenceScopeAndContext(t *testing.T) {
 	option := func(question, id, space, text string) (hopPacket, hopOption) {
 		t.Helper()
-		p, stop := newHopPacket(1, question, []RecallResultItem{{EvidenceID: id, Context: text}}, map[string]string{id: space}, nil, nil, nil)
+		p, stop := newHopPacket(1, question, []RecallResultItem{{EvidenceID: id, Context: text}}, map[string]string{id: space}, nil, nil)
 		require.Empty(t, stop)
 		return p, p.Options[2]
 	}
@@ -224,7 +260,7 @@ func TestRecallHopSkipAndCallerBoundaries(t *testing.T) {
 	require.Len(t, h.seen("s"), 201)
 	require.Len(t, h.request.KnownEvidenceIDs, 200)
 	require.False(t, slices.Contains(h.request.KnownEvidenceIDs, id))
-	packet, stop := newHopPacket(1, "q", []RecallResultItem{{EvidenceID: id, Context: strings.Repeat("a", 65)}}, map[string]string{id: "s"}, nil, nil, nil)
+	packet, stop := newHopPacket(1, "q", []RecallResultItem{{EvidenceID: id, Context: strings.Repeat("a", 65)}}, map[string]string{id: "s"}, nil, nil)
 	require.Equal(t, "no_clue", stop)
 	require.Empty(t, packet.Options[2:])
 }
@@ -334,7 +370,7 @@ func TestRecallHopProtectedRankCannotBeMistakenForInfoOrRawContent(t *testing.T)
 	const exact = "  Café 雪山  "
 	id, space := uuid.NewString(), uuid.NewString()
 	r := &RecallResult{Results: []RecallResultItem{{EvidenceID: id, Rank: 1, Context: exact}}}
-	f := &hopFresh{candidateVerified: true, candidateIDs: []string{id}}
+	f := &hopFresh{}
 	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
 		var console bytes.Buffer
 		p := observability.NewCredentialProtector("fixture-credential")
@@ -360,8 +396,8 @@ func TestRecallHopProtectedRankCannotBeMistakenForInfoOrRawContent(t *testing.T)
 		var packet hopRanking
 		require.NoError(t, json.Unmarshal([]byte(record.Chunk.Body), &packet))
 		require.Equal(t, []hopRank{{space, id, hashHopText(exact), 1, false}}, packet.Items)
-		require.Equal(t, []string{id}, packet.CandidateIDs)
-		require.True(t, packet.CandidateUnionVerified)
+		require.NotContains(t, record.Chunk.Body, "candidate_ids")
+		require.NotContains(t, record.Chunk.Body, "candidate_union_verified")
 	}
 }
 
@@ -608,7 +644,6 @@ func TestRecallHopNoClueCommitsTheRefreshedBasisWithoutAnAssessor(t *testing.T) 
 			require.Zero(t, got.Lookup)
 			require.Zero(t, got.AttemptedLookups)
 			require.Equal(t, []hopRank{{space.ID.String(), retained.EvidenceID, hashHopText(retained.Context), 1, false}}, got.Items)
-			require.False(t, got.CandidateUnionVerified)
 		}
 	}
 	require.Equal(t, 1, initial)
@@ -664,7 +699,7 @@ func TestRecallHopExpiredChildRefreshRechecksOnOuterContext(t *testing.T) {
 	}
 }
 
-func TestRecallHopDiagnosticBudgetDoesNotExtendIntoRequiredSelection(t *testing.T) {
+func TestRecallHopDiagnosticsDoNotRehydrateUnselectedCandidates(t *testing.T) {
 	sp := hopFixtureSpace(domain.MemorySpaceTeamShared)
 	a := hopFixtureActor(sp)
 	outer, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -672,21 +707,15 @@ func TestRecallHopDiagnosticBudgetDoesNotExtendIntoRequiredSelection(t *testing.
 	deadline, _ := outer.Deadline()
 	ctx := hopFixtureContext(outer, a, nil)
 	hits := []rc.RecallEvidenceHit{hopFixtureHit("Citrine"), hopFixtureHit("Raven Peak"), hopFixtureHit("Additional candidate only")}
-	proofRead := false
+	candidateReads := 0
 	f := &hopPolicyStore{q: "where", base: map[string][]rc.RecallEvidenceHit{sp.ID.String(): hits}}
 	f.probe = func(c context.Context, ids []string) error {
 		if !slices.Contains(ids, hits[2].EvidenceID) {
 			return nil
 		}
+		candidateReads++
 		d, _ := c.Deadline()
-		if d.Before(deadline) {
-			proofRead = true
-			<-c.Done()
-			return c.Err()
-		}
-		if proofRead {
-			return errors.New("expired proof was retried with the required context")
-		}
+		require.Equal(t, deadline, d)
 		return nil
 	}
 	p := hopPolicyDecision(func(c context.Context, r modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
@@ -709,7 +738,7 @@ func TestRecallHopDiagnosticBudgetDoesNotExtendIntoRequiredSelection(t *testing.
 	r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 2, TopicLimit: &zero})
 	require.NoError(t, e)
 	require.Len(t, r.Results, 2)
-	require.True(t, proofRead)
+	require.Equal(t, 1, candidateReads, "only the ordinary initial read should hydrate the extra candidate")
 	require.Empty(t, r.Degradations)
 	type rankCapture struct {
 		parts         []string
@@ -771,8 +800,6 @@ func TestRecallHopDiagnosticBudgetDoesNotExtendIntoRequiredSelection(t *testing.
 			continue
 		}
 		finals++
-		require.False(t, body.CandidateUnionVerified)
-		require.Empty(t, body.CandidateIDs)
 		require.Len(t, body.Items, 2)
 		require.Len(t, body.Spaces, 1)
 	}
@@ -1123,4 +1150,70 @@ func TestRecallHopOptionalAssessmentSharesParentDeadline(t *testing.T) {
 
 func readHopFixture(enabled bool) func(context.Context) (bool, error) {
 	return func(context.Context) (bool, error) { return enabled, nil }
+}
+func TestRecallHopLoggingPreservesLookupAndRequiredHydration(t *testing.T) {
+	space := hopFixtureSpace(domain.MemorySpaceTeamShared)
+	id := space.ID.String()
+	actor := hopFixtureActor(space)
+	base := []rc.RecallEvidenceHit{hopFixtureHit("Citrine"), hopFixtureHit("Raven Peak"), hopFixtureHit("Additional candidate only")}
+	next := hopFixtureHit("North Shore")
+	required := errors.New("required final hydration failed")
+	for _, fail := range []bool{false, true} {
+		var reference *RecallResult
+		var reads int
+		for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+			outer, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			deadline, _ := outer.Deadline()
+			store := &hopPolicyStore{q: "where", base: map[string][]rc.RecallEvidenceHit{id: base}, next: map[string][]rc.RecallEvidenceHit{id: {next}}}
+			hydrations, extra := 0, 0
+			store.probe = func(ctx context.Context, ids []string) error {
+				hydrations++
+				if slices.Contains(ids, base[2].EvidenceID) {
+					extra++
+				}
+				if d, _ := ctx.Deadline(); fail && d.Equal(deadline) && slices.Contains(ids, next.EvidenceID) {
+					return required
+				}
+				return nil
+			}
+			assess := hopPolicyDecision(func(ctx context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+				if err := modelprovider.NotifyAdmission(ctx); err != nil {
+					return modelprovider.DecisionResult{}, err
+				}
+				if len(store.reads) == 1 {
+					return hopFixtureChoice(request, "Citrine")
+				}
+				return hopFixtureChoice(request, "")
+			})
+			var output bytes.Buffer
+			protector := observability.NewCredentialProtector()
+			logger := observability.NewConsoleWithProtector(level, protector, &output)
+			service := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Decisions: assess, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: time.Second}, Logger: logger, DiagnosticProtector: protector})
+			zero := 0
+			result, err := service.Recall(hopFixtureContext(outer, actor, nil), RecallRequest{Query: "where", Limit: 2, TopicLimit: &zero})
+			cancel()
+			require.Len(t, store.reads, 2)
+			require.Equal(t, "where Citrine", store.reads[1].Query)
+			require.Equal(t, 1, extra)
+			require.Equal(t, level == slog.LevelDebug, strings.Contains(output.String(), "recall_hop_ranking"))
+			if fail {
+				require.ErrorIs(t, err, required)
+				require.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, result.Results, 2)
+				require.Empty(t, result.Degradations)
+			}
+			if level == slog.LevelInfo {
+				reference, reads = result, hydrations
+			} else {
+				require.Equal(t, reads, hydrations)
+				if !fail {
+					require.Equal(t, reference.Results, result.Results)
+					require.Equal(t, reference.Degradations, result.Degradations)
+					require.Equal(t, reference.SearchStates, result.SearchStates)
+				}
+			}
+		}
+	}
 }

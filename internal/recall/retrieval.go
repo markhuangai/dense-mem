@@ -408,12 +408,8 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		p.Selected[i] = h.EvidenceID
 		p.Scores = append(p.Scores, h.Score)
 	}
-	if t, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok {
+	if _, ok := ctx.Value(hopTraceKey{}).(hopTrace); ok {
 		p.SearchState = closedHopSearchState(foldRecallProjection(batch.SearchState, results))
-		if t.run.pools[p.Space] == nil {
-			t.run.pools[p.Space] = map[int]hopPool{}
-		}
-		t.run.pools[p.Space][t.lookup] = hopPool{p.Hydrated, p.IndexID, p.IndexGeneration}
 		logger = logger.With(appendHopAttrs(ctx)...)
 	}
 	summary := logger

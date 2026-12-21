@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
@@ -35,23 +34,15 @@ func (s *searchLogs) diagnostic(ctx context.Context, c *evalharness.Capture, lev
 
 type searchLogKey struct{}
 type searchLogs struct {
-	scope      evalharness.Scope
-	wires      map[string]string
-	answers    bool
-	split      bool
-	hop        bool
-	hopWires   map[string]hopWireAttempt
-	hopChoices map[string]hopWireReply
-	hopHTTP    map[string]map[string]hopHTTPReceipt
-	capture    *evalharness.Capture
-	calls      map[string]*callRecords
-	preserved  map[string]*callRecords
-	replay     *retrievalReplay
-	collect    bool
-	pass       string
-	counts     map[string]int64
-	requests   map[string]string
-	responses  map[string][]float32
+	multiHop  bool
+	answers   bool
+	calls     map[string]*callRecords
+	replay    *retrievalReplay
+	collect   bool
+	pass      string
+	counts    map[string]int64
+	requests  map[string]string
+	responses map[string][]float32
 }
 
 func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, line string) error {
@@ -79,13 +70,6 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 			return errors.New("unknown retrieval route")
 		}
 		receipt := map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))}
-		if s.split {
-			id, err := uuid.Parse(route.Correlation)
-			if err != nil || id == uuid.Nil || id.String() != route.Correlation {
-				return errors.New("invalid split routing correlation")
-			}
-			receipt["correlation_sha256"] = hashBytes([]byte(route.Correlation))
-		}
 		return c.EmitContext(ctx, event, receipt)
 	}
 	type timingRow struct {

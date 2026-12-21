@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -170,7 +170,7 @@ func TestCanceledHostStartsNoFurtherProviderAttempts(t *testing.T) {
 const completeFixtureAnswer = `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"topic_id\":\"\",\"evidence_id\":\"\",\"answer\":\"Postgres\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`
 
 func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
-	for _, scenario := range []string{"reset and gateway timeout", "budget across regeneration", "permanent status"} {
+	for _, scenario := range []string{"interrupted body and gateway timeout", "budget across regeneration", "invalid fifth response", "permanent status"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
@@ -185,7 +185,12 @@ func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
 				requests = append(requests, string(body))
 				count := len(requests)
 				mu.Unlock()
+				w.Header().Set("Retry-After", "0")
 				switch {
+				case scenario == "invalid fifth response" && count < 5:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case scenario == "invalid fifth response" && count == 5:
+					_, _ = w.Write([]byte(`{"choices":[]}`))
 				case scenario == "permanent status":
 					w.WriteHeader(http.StatusUnauthorized)
 				case count == 1:
@@ -195,15 +200,9 @@ func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
 				case scenario == "budget across regeneration":
 					w.WriteHeader(http.StatusServiceUnavailable)
 				case count == 2:
-					conn, _, err := w.(http.Hijacker).Hijack()
-					if err != nil {
-						t.Errorf("hijacking fixture connection: %v", err)
-						return
-					}
-					if tcp, ok := conn.(*net.TCPConn); ok {
-						_ = tcp.SetLinger(0)
-					}
-					_ = conn.Close()
+					w.Header().Set("Content-Length", "999")
+					w.WriteHeader(200)
+					io.WriteString(w, "{")
 				default:
 					_, _ = w.Write([]byte(completeFixtureAnswer))
 				}
@@ -212,14 +211,13 @@ func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
 			question, observation, _, _, _ := scoringFixture()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			started := time.Now()
 			client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
 			result := RunHost(ctx, client, AnswerTransport{URL: upstream.URL, Client: upstream.Client()},
-				Manifest{Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: question.ID, Query: question.Query}, observation.Initial, "single", "off")
+				Manifest{Mode: "live", Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: question.ID, Query: question.Query}, observation.Initial, "single", "off")
 			mu.Lock()
 			defer mu.Unlock()
 			switch scenario {
-			case "reset and gateway timeout":
+			case "interrupted body and gateway timeout":
 				require.Empty(t, result.Error)
 				require.Equal(t, "Postgres", result.Answer)
 				require.Len(t, result.Attempts, 3)
@@ -228,16 +226,20 @@ func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
 				require.Equal(t, "unavailable", result.Attempts[0].UsageState)
 				require.Contains(t, result.Attempts[1].Error, "HTTP transport failed")
 				require.Equal(t, "observed", result.Attempts[2].UsageState)
-				require.GreaterOrEqual(t, time.Since(started), 3*time.Second)
+
+			case "invalid fifth response":
+				require.Contains(t, result.Error, "answer turn transport budget exhausted")
+				require.Len(t, result.Attempts, 5)
+				require.EqualValues(t, 4, result.ReaderWait.Retries)
 			case "budget across regeneration":
 				require.Contains(t, result.Error, "503")
-				require.Len(t, result.Attempts, 4)
+				require.Len(t, result.Attempts, 5)
 				require.Equal(t, requests[0], requests[1])
 				require.Equal(t, requests[2], requests[3])
 				require.NotEqual(t, requests[1], requests[2])
 			case "permanent status":
 				require.Contains(t, result.Error, "401")
-				require.Len(t, result.Attempts, 1)
+				require.Len(t, result.Attempts, 5)
 			}
 			require.Len(t, result.Calls, 1)
 			require.Len(t, requests, len(result.Attempts))
@@ -282,7 +284,7 @@ func TestAnswer429HoldsOtherWorkersAndCancellationInterruptsTheHold(t *testing.T
 	question, observation, _, _, _ := scoringFixture()
 	client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
 	transport := AnswerTransport{URL: upstream.URL, Client: upstream.Client()}
-	manifest := Manifest{Model: "fixture", ContextWindowTokens: 300000}
+	manifest := Manifest{Mode: "live", Model: "fixture", ContextWindowTokens: 300000}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	run := func(ctx context.Context) HostResult {
@@ -360,17 +362,13 @@ func TestHTTPAnswer524Hints(t *testing.T) {
 			delay   time.Duration
 			source  string
 		}{
-			{nil, cloudflareTimeout, 120 * time.Second, "body"},
+			{nil, cloudflareTimeout, 0, ""},
+			{[]string{"0"}, cloudflareTimeout, 0, "header"},
 			{[]string{"5"}, cloudflareTimeout, 5 * time.Second, "header"},
 			{[]string{now.Add(time.Minute).UTC().Format(http.TimeFormat)}, "", time.Minute, "header"},
-			{[]string{"5", "6"}, cloudflareTimeout, 120 * time.Second, "body"},
-			{[]string{"bogus"}, cloudflareTimeout, 120 * time.Second, "body"},
-			{nil, "", 0, "absent"},
-			{nil, cloudflareTimeout + "{}", 0, "invalid_body"},
-			{nil, strings.Replace(cloudflareTimeout, "120", `120,"retry_after":1`, 1), 0, "invalid_body"},
-			{nil, strings.Replace(cloudflareTimeout, "true", "false", 1), 0, "invalid_body"},
-			{nil, strings.Replace(cloudflareTimeout, "524", "429", 1), 0, "invalid_body"},
-			{nil, strings.Replace(cloudflareTimeout, "120", strings.Repeat("9", 40), 1), time.Duration(1<<63 - 1), "body"},
+			{[]string{now.Add(-time.Minute).UTC().Format(http.TimeFormat)}, "", -time.Minute, "header"},
+			{[]string{"5", "6"}, cloudflareTimeout, 0, ""},
+			{[]string{"bogus"}, cloudflareTimeout, 0, ""},
 		} {
 			client := &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 524, Header: http.Header{"Retry-After": tc.headers}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
@@ -380,16 +378,13 @@ func TestHTTPAnswer524Hints(t *testing.T) {
 			require.ErrorAs(t, err, &status)
 			require.Equal(t, tc.source, status.hintSource)
 			require.Equal(t, len(tc.headers) > 0 && tc.source != "header", status.ignoredHeader)
-			if tc.delay == 0 {
-				require.True(t, status.retryAt.IsZero())
+			if tc.source == "" {
+				require.Equal(t, time.Minute, scoringDue(status.retryAt).Sub(now))
 			} else {
 				require.Equal(t, tc.delay, status.retryAt.Sub(now))
 			}
 		}
-		for _, value := range []string{"-1", "1.5", "1e2", `"120"`, "null", "true"} {
-			due, _ := cloudflareRetry([]byte(strings.Replace(cloudflareTimeout, "120", value, 1)), now)
-			require.True(t, due.IsZero())
-		}
+
 	})
 }
 
@@ -431,15 +426,15 @@ func TestAnswer524DeadlineAndSharedHold(t *testing.T) {
 				calls++
 				if calls == 1 {
 					time.AfterFunc(time.Minute, func() { client.answerAdmission.hold(start.Add(140 * time.Second)) })
-					return &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
+					return &http.Response{StatusCode: 524, Header: http.Header{"Retry-After": {"120"}}, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completeFixtureAnswer))}, nil
 			})}}
 			result := HostResult{Policy: "single"}
 			retries := 0
-			_, err := (answerExchange{client: client, transport: transport}).complete(ctx, modelprovider.StructuredRequest{}, &result, 0, &retries)
+			_, err := (answerExchange{live: true, client: client, transport: transport}).complete(ctx, modelprovider.StructuredRequest{}, &result, 0, &retries)
 			if limit == 120*time.Second {
-				require.ErrorContains(t, err, "524")
+				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.Equal(t, 1, calls)
 				require.Zero(t, time.Since(start))
 			} else {
@@ -460,38 +455,38 @@ func TestAnswer524Exhaustion(t *testing.T) {
 			calls++
 			return &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader(cloudflareTimeout))}, nil
 		})}}
-		exchange := answerExchange{client: &HTTPClient{Capture: capture}, transport: transport, questionID: "one", condition: "off"}
+		exchange := answerExchange{live: true, client: &HTTPClient{Capture: capture}, transport: transport, questionID: "one", condition: "off"}
 		result := HostResult{Policy: "single"}
 		retries := 0
 		start := time.Now()
 		_, err := exchange.complete(t.Context(), modelprovider.StructuredRequest{}, &result, 0, &retries)
 		require.ErrorContains(t, err, "524")
-		require.Equal(t, 4, calls)
-		require.Equal(t, 360*time.Second, time.Since(start))
-		require.Len(t, result.Attempts, 4)
+		require.Equal(t, 5, calls)
+		require.Equal(t, 240*time.Second, time.Since(start))
+		require.Len(t, result.Attempts, 5)
 		waits, decisions := 0, 0
 		for _, event := range capturedEvents(t, logs.Bytes()) {
 			switch event.Kind {
 			case "answer_retry_wait":
 				waits++
-				require.Contains(t, string(event.Payload), `"actual_wait_ms":120000`)
+				require.Contains(t, string(event.Payload), `"actual_wait_ms":60000`)
 			case "answer_transport_retry":
 				decisions++
 				var decision map[string]any
 				require.NoError(t, json.Unmarshal(event.Payload, &decision))
 				require.EqualValues(t, decisions, decision["attempt"])
-				require.EqualValues(t, 3, decision["retry_limit"])
-				require.EqualValues(t, 4-decisions, decision["retries_remaining"])
-				if decisions == 4 {
+				require.EqualValues(t, 4, decision["retry_limit"])
+				require.EqualValues(t, 5-decisions, decision["retries_remaining"])
+				if decisions == 5 {
 					require.Equal(t, "exhausted", decision["reason"])
 					require.Zero(t, decision["wait_ms"])
 					require.Equal(t, false, decision["retrying"])
 				}
 			}
 		}
-		require.Equal(t, 4, decisions)
-		require.Equal(t, 4, strings.Count(logs.String(), `"level":"WARN"`))
-		require.Equal(t, 3, waits)
+		require.Equal(t, 5, decisions)
+		require.Equal(t, 5, strings.Count(logs.String(), `"level":"WARN"`))
+		require.Equal(t, 4, waits)
 	})
 }
 
@@ -502,11 +497,11 @@ func TestAnswer524ConditionalRetry(t *testing.T) {
 		wait     time.Duration
 		failure  string
 	}{
-		{"gateway recovery", []int{503, 503, 524, 200}, 5 * time.Second, ""},
-		{"deadline on extra retry", []int{524, 524, 524}, 3 * time.Second, "524"},
-		{"other status exhausted", []int{524, 524, 503}, 3 * time.Second, "503"},
-		{"exhausted shared hold", []int{524, 524, 524, 429}, 5 * time.Second, "429"},
-		{"shared across regeneration", []int{524, 200, 503, 200, 524, 503}, 5 * time.Second, "503"},
+		{"gateway recovery", []int{503, 503, 524, 200}, 3 * time.Minute, ""},
+		{"deadline", []int{524}, 0, "context deadline exceeded"},
+		{"other status exhausted", []int{524, 524, 524, 524, 503}, 4 * time.Minute, "503"},
+		{"exhausted shared hold", []int{524, 524, 524, 524, 429}, 4 * time.Minute, "429"},
+		{"shared across regeneration", []int{524, 200, 503, 200, 503}, 2 * time.Minute, "503"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -534,13 +529,13 @@ func TestAnswer524ConditionalRetry(t *testing.T) {
 				start := time.Now()
 				ctx := t.Context()
 				reason := "exhausted"
-				if tc.failure == "524" {
+				if tc.name == "deadline" {
 					var cancel context.CancelFunc
 					ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 					defer cancel()
 					reason = "deadline"
 				}
-				result := RunHost(ctx, client, transport, Manifest{Model: "fixture", ContextWindowTokens: 300000},
+				result := RunHost(ctx, client, transport, Manifest{Mode: "live", Model: "fixture", ContextWindowTokens: 300000},
 					HostQuestion{ID: q.ID, Query: q.Query}, obs.Initial, "single", "off")
 				require.Equal(t, len(tc.statuses), count)
 				require.Len(t, result.Attempts, count)
@@ -560,7 +555,7 @@ func TestAnswer524ConditionalRetry(t *testing.T) {
 					require.Equal(t, false, data["retrying"])
 					require.Zero(t, data["wait_ms"])
 					if reason == "deadline" {
-						require.EqualValues(t, 1, data["retries_remaining"])
+						require.EqualValues(t, 4, data["retries_remaining"])
 					} else {
 						require.Zero(t, data["retries_remaining"])
 					}
@@ -575,28 +570,28 @@ func TestAnswer524ConditionalRetry(t *testing.T) {
 }
 
 func TestAnswer524ReadmissionStages(t *testing.T) {
-	t.Run("non-524 keeps worker", func(t *testing.T) {
+	t.Run("retry releases worker", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			slot := &answerSlot{active: semaphore.NewWeighted(1)}
 			require.NoError(t, slot.acquire(t.Context()))
 			defer slot.release()
-			e := answerExchange{client: &HTTPClient{}, slot: slot}
+			e := answerExchange{live: true, client: &HTTPClient{}, slot: slot}
 			var w retryWait
 			var err error
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				w, err = e.readmit(t.Context(), time.Now().Add(time.Second), http.StatusServiceUnavailable)
+				w, err = e.readmit(t.Context(), time.Now().Add(time.Second))
 			}()
 			synctest.Wait()
-			require.False(t, slot.active.TryAcquire(1))
+			require.True(t, slot.active.TryAcquire(1))
+			slot.active.Release(1)
 			<-done
 			require.NoError(t, err)
 			require.True(t, slot.held)
-			require.Nil(t, w.timer)
-			require.Nil(t, w.slot)
-			require.Equal(t, 1000.0, *w.admission)
-			require.Equal(t, *w.admission, w.total)
+			require.Equal(t, 1000.0, *w.timer)
+			require.Zero(t, *w.slot)
+			require.Equal(t, *w.timer, w.total)
 			require.Empty(t, w.interrupted)
 		})
 	})
@@ -608,12 +603,12 @@ func TestAnswer524ReadmissionStages(t *testing.T) {
 				slot := &answerSlot{active: semaphore.NewWeighted(1)}
 				require.NoError(t, slot.acquire(ctx))
 				defer slot.release()
-				e := answerExchange{client: &HTTPClient{}, slot: slot}
+				e := answerExchange{live: true, client: &HTTPClient{}, slot: slot}
 				start := time.Now()
 				done := make(chan struct{})
 				var w retryWait
 				var err error
-				go func() { defer close(done); w, err = e.readmit(ctx, start.Add(time.Second), 524) }()
+				go func() { defer close(done); w, err = e.readmit(ctx, start.Add(time.Second)) }()
 				synctest.Wait()
 				other := answerSlot{active: slot.active}
 				require.NoError(t, other.acquire(ctx))

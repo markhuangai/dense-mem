@@ -12,6 +12,15 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
+      reader_mode:
+        description: Live readers (single-turn only or single-turn plus multi-turn)
+        type: choice
+        default: single
+        options: [single, single+multiple]
+      multi_hop:
+        description: Enable server-side multi-hop for the live scoring job
+        type: boolean
+        default: true
       seed_version:
         description: Public seed suffix (latest or UTCtimestamp-release)
         type: string
@@ -135,6 +144,8 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
+      reader_mode: ${{ inputs.reader_mode }}
+      multi_hop: ${{ inputs.multi_hop }}
       image_revision: ${{ needs.authorize.outputs.image_revision }}
       requested_image: ${{ inputs.image }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}

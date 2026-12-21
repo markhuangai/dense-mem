@@ -154,6 +154,7 @@ func TestEvaluationManifestRejectsImportCapacityAndUnpinnedSeeds(t *testing.T) {
 	_, manifest := validSeedFixture(t)
 	manifest.Version, manifest.RunID, manifest.WorkflowRunID, manifest.Operation, manifest.Mode = 1, "42-hotpotqa-off", "42", "run", "live"
 	manifest.Condition = "off"
+	manifest.Phase, manifest.ReaderMode, manifest.MultiHop = "answers", readerSingle, new(true)
 	manifest.SourceRevision, manifest.Image = strings.Repeat("a", 40), "ghcr.io/markhuangai/dense-mem@sha256:"+strings.Repeat("b", 64)
 	manifest.Model, manifest.ContextWindowTokens = "dense-mem-testing", 500000
 	manifest.DataDir, manifest.OutputDir, manifest.SeedDir = "data", "public", "seed"

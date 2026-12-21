@@ -172,3 +172,76 @@ func TestScoreCheckpointLegacyReaderFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, bytesHash(raw), bytesHash(encoded))
 }
+
+func TestReaderModeRecovery(t *testing.T) {
+	questions := []Question{{ID: "hotpotqa:0"}, {ID: "hotpotqa:1"}}
+	for _, mode := range []string{readerSingle, readerBoth} {
+		for _, hop := range []bool{false, true} {
+			m := Manifest{RunID: "42-hotpotqa-off", WorkflowRunID: "42", Dataset: "hotpotqa", Condition: "off", Mode: "live", Phase: "answers", ReaderMode: mode, MultiHop: &hop, OutputDir: filepath.Join(t.TempDir(), "public")}
+			require.NoError(t, os.Mkdir(m.OutputDir, 0700))
+			path := filepath.Join(m.OutputDir, "scores.json")
+			_, ok, err := RecoverScores(m, 1, questions)
+			require.NoError(t, err)
+			require.False(t, ok)
+			require.NoFileExists(t, path)
+			header := NewReport(m, 1, len(questions))
+			header.ImportedRows = 1
+			header.Identity.CanonicalHash = strings.Repeat("a", 64)
+			c, err := newScoreCheckpoint(m.OutputDir, header)
+			require.NoError(t, err)
+			row := CaseScore{Condition: "off", QuestionID: questions[0].ID, Policy: "single", Completed: true}
+			require.NoError(t, c.save(0, row))
+			wrong := m
+			if mode == readerSingle {
+				wrong.ReaderMode = readerBoth
+			} else {
+				wrong.ReaderMode = readerSingle
+			}
+			_, _, err = RecoverScores(wrong, 1, questions)
+			require.Error(t, err)
+			wrong = m
+			other := !hop
+			wrong.MultiHop = &other
+			_, _, err = RecoverScores(wrong, 1, questions)
+			require.Error(t, err)
+			_, _, err = RecoverScores(m, 1, []Question{questions[1], questions[0]})
+			require.Error(t, err)
+			require.NoFileExists(t, path)
+			recovered, ok, err := RecoverScores(m, 1, questions)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, []CaseScore{row}, recovered.Scores)
+			require.False(t, recovered.Complete)
+			require.False(t, recovered.CaptureComplete)
+			readers := 1
+			if mode == readerBoth {
+				readers = 2
+			}
+			require.Equal(t, readers*len(questions), recovered.ExpectedAnswers)
+			require.Len(t, recovered.Matrix, readers)
+			require.Equal(t, 1, recovered.Matrix[0].Missing)
+			if mode == readerBoth {
+				require.Equal(t, 2, recovered.Matrix[1].Missing)
+			}
+			require.Equal(t, 1, recovered.CompletedAnswers)
+			_, _, err = RecoverScores(m, 1, questions)
+			require.NoError(t, err)
+			recovered.Scores[0].QuestionID = "foreign"
+			require.NoError(t, writeScoreFile(path, recovered))
+			_, _, err = RecoverScores(m, 1, questions)
+			require.ErrorContains(t, err, "outside locked questions")
+			if mode == readerSingle {
+				row.Policy = "multi_turn"
+				recovered.Scores[0] = row
+				require.NoError(t, writeScoreFile(path, recovered))
+				_, _, err = RecoverScores(m, 1, questions)
+				require.ErrorContains(t, err, "invalid terminal answer report")
+				require.NoError(t, os.Remove(path))
+				require.NoError(t, c.save(0, row))
+				_, _, err = RecoverScores(m, 1, questions)
+				require.ErrorContains(t, err, "checkpoint is corrupt")
+				require.NoFileExists(t, path)
+			}
+		}
+	}
+}

@@ -101,7 +101,7 @@ func hopItemIdentity(question, space string, item RecallResultItem) string {
 	return hashHopText(string(value))
 }
 
-func newHopPacket(round int, question string, hits []RecallResultItem, spaces map[string]string, used, seenQueries map[string]bool, exclusions map[string]int) (hopPacket, string) {
+func newHopPacket(round int, question string, hits []RecallResultItem, spaces map[string]string, used map[string]bool, exclusions map[string]int) (hopPacket, string) {
 	p := hopPacket{Round: round, Question: question, Items: []hopItem{}, Options: []hopOption{{ID: "sufficient"}, {ID: "no_clue"}}}
 	original := map[string]bool{}
 	for _, s := range numericTerms.FindAllString(strings.ToLower(question), -1) {
@@ -122,6 +122,8 @@ func newHopPacket(round int, question string, hits []RecallResultItem, spaces ma
 		count, identity := 0, ""
 		for _, c := range hopClues(hit.Context, original) {
 			key := normalizedHopQuery(c.text)
+			// Every target is the fixed question plus one nonempty grounded span.
+			// Equal normalized targets therefore have equal normalized clues.
 			if seen[key] || used[key] {
 				continue
 			}
@@ -133,9 +135,6 @@ func newHopPacket(round int, question string, hits []RecallResultItem, spaces ma
 				continue
 			case exclusions[space] > 200:
 				stop = "exclusion_limit"
-				continue
-			case seenQueries[normalizedHopQuery(question+" "+c.text)]:
-				stop = "repeat_query"
 				continue
 			}
 			seen[key] = true
@@ -153,24 +152,6 @@ func newHopPacket(round int, question string, hits []RecallResultItem, spaces ma
 		stop = ""
 	}
 	return p, stop
-}
-
-// ReplayHopPolicy reproduces the exact serialized assessment packet or the
-// closed server-side stop. The caller must verify the ranked evidence and
-// earlier completed lookups first. This performs no retrieval or model work.
-func ReplayHopPolicy(round int, question string, hits []RecallResultItem, spaces map[string]string, usedClues []string, exclusions map[string]int) (packet []byte, stop string, err error) {
-	used := map[string]bool{}
-	queries := map[string]bool{normalizedHopQuery(question): true}
-	for _, clue := range usedClues {
-		used[normalizedHopQuery(clue)] = true
-		queries[normalizedHopQuery(question+" "+clue)] = true
-	}
-	p, stop := newHopPacket(round, question, hits, spaces, used, queries, exclusions)
-	if stop != "" {
-		return nil, stop, nil
-	}
-	packet, err = json.Marshal(p)
-	return packet, "", err
 }
 
 func (p hopPacket) clue(id string) (hopOption, bool) {

@@ -219,11 +219,11 @@ func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
 	}
 	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "synthetic", Capture: newRunnerCaptureFixture(io.Discard, "repeated")}
 	transport := scriptedAnswer(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
-		require.Equal(t, answerInstruction(Manifest{}), request.Messages[0].Content)
+		require.Equal(t, answerInstruction(), request.Messages[0].Content)
 		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
 		return modelprovider.StructuredResult{Content: string(body)}, err
 	})
-	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers"}
+	m := Manifest{Model: "synthetic", ContextWindowTokens: 500000, Condition: "off", Phase: "answers", Mode: "live", ReaderMode: readerBoth}
 	scores, err := runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, recalls.Load())
@@ -233,6 +233,15 @@ func TestConditionCurrentAnswersKeepRepeatedQuestionsSeparate(t *testing.T) {
 		rows = append(rows, score.QuestionID+"/"+score.Policy)
 	}
 	require.ElementsMatch(t, []string{"musique:0/single", "musique:0/multi_turn", "musique:1/single", "musique:1/multi_turn"}, rows)
+	m.ReaderMode = ""
+	scores, err = runCondition(t.Context(), m, corpus, []Question{q, repeated}, mapping, canonical, client, transport, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, recalls.Load())
+	require.Len(t, scores, 2)
+	for _, score := range scores {
+		require.True(t, score.Completed)
+		require.Equal(t, "single", score.Policy)
+	}
 }
 
 func TestAnswerNormalizationRules(t *testing.T) {
@@ -249,9 +258,7 @@ func TestAnswerNormalizationRules(t *testing.T) {
 		require.Equal(t, tc.em, em)
 		require.Equal(t, tc.f1, f1)
 	}
-	for _, phase := range []string{"answers", "previous_prompt"} {
-		require.Equal(t, "public-rag-em-f1-canonical-sources-v2", NewReport(Manifest{Phase: phase}, 1, 1).Identity.ScoringPolicy)
-	}
+	require.Equal(t, "public-rag-em-f1-canonical-sources-v2", NewReport(Manifest{Phase: "answers"}, 1, 1).Identity.ScoringPolicy)
 	require.Equal(t, "initial-recall-canonical-sources-v1", NewReport(Manifest{Phase: "retrieval"}, 1, 1).Identity.ScoringPolicy)
 }
 
@@ -380,7 +387,7 @@ func TestReaderInputRoster(t *testing.T) {
 	scores, err := ScoreObservation(q, o, corpus, mapping, canonical)
 	require.NoError(t, err)
 	left := NewReport(Manifest{Dataset: "hotpotqa", Phase: "answer"}, len(corpus), 1)
-	left.Identity.PromptHash = bytesHash([]byte(answerInstruction(Manifest{})))
+	left.Identity.PromptHash = bytesHash([]byte(answerInstruction()))
 	left.Scores = scores
 	right := left
 	right.Scores = []CaseScore{scores[1], scores[0]}
@@ -392,6 +399,21 @@ func TestReaderInputRoster(t *testing.T) {
 		return strings.Join(issues, "\n")
 	}
 	require.Empty(t, check(false))
+	// Archived reports lack a reader mode but still require both policies.
+	right.Identity.ReaderMode = ""
+	require.Empty(t, check(false))
+	left.Identity.ReaderMode = readerSingle
+	require.Contains(t, check(false), "reader selection")
+	right.Identity.ReaderMode = readerSingle
+	require.Contains(t, check(false), "extra")
+	left.Scores = []CaseScore{scores[0]}
+	right.Scores = []CaseScore{scores[0]}
+	require.Empty(t, check(false))
+	right.Scores = nil
+	require.Contains(t, check(false), "missing")
+	left.Identity.ReaderMode, right.Identity.ReaderMode = readerBoth, readerBoth
+	left.Scores = scores
+	right.Scores = []CaseScore{scores[1], scores[0]}
 	right.Identity.PromptHash = bytesHash([]byte(hostInstruction))
 	require.NotEmpty(t, check(false))
 	require.Empty(t, check(true))

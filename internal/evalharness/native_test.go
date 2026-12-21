@@ -219,26 +219,32 @@ func TestServerSettingsReadOnly(t *testing.T) {
 		require.NoError(t, err)
 		if invalid {
 			require.Equal(t, &ServerSettings{}, s)
-			require.Error(t, s.validateLive())
+			require.Error(t, s.validateLive(true))
 			continue
 		}
 		require.JSONEq(t, `{"decision_configured":true,"recall_reranking":false,"multi_hop":true,"expansion":null}`, string(data))
-		require.NoError(t, s.validateLive(), "an explicit reranking opt-out is valid")
+		require.NoError(t, s.validateLive(true), "an explicit reranking opt-out is valid")
 	}
 }
 
 func TestLiveSettingsRequireConfiguredDecisionsAndMultiHop(t *testing.T) {
 	on, off := true, false
 	settings := ServerSettings{DecisionConfigured: &on, RecallReranking: &on, MultiHop: &on}
-	require.NoError(t, settings.validateLive())
+	require.NoError(t, settings.validateLive(true))
+	require.Error(t, settings.validateLive(false))
+	noHop := settings
+	noHop.MultiHop = &off
+	require.NoError(t, noHop.validateLive(false))
+	noHop.DecisionConfigured = &off
+	require.Error(t, noHop.validateLive(false))
 	for _, disabled := range []*bool{nil, &off} {
 		s := settings
 		s.DecisionConfigured = disabled
-		require.Error(t, s.validateLive())
+		require.Error(t, s.validateLive(true))
 		s = settings
 		s.MultiHop = disabled
-		require.Error(t, s.validateLive())
+		require.Error(t, s.validateLive(true))
 	}
 	settings.RecallReranking = nil
-	require.Error(t, settings.validateLive())
+	require.Error(t, settings.validateLive(true))
 }
