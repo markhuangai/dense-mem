@@ -330,7 +330,8 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       return unavailable("invalid report denominator or scoring policies");
     }
     const settings = report.server_settings;
-    const verified = (!live || (settings?.decision_configured === true && typeof settings.recall_reranking === "boolean" &&
+    const verified = (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
+      settings?.decision_configured === true && typeof settings.recall_reranking === "boolean" &&
       settings.multi_hop === multi_hop)) && report.capture_complete === true && !report.capture_failure && report.model_verified_before_cutoff === true &&
       report.owned_cleanup === true && report.restored_rows === corpus.rows &&
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");

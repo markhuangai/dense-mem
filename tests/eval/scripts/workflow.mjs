@@ -552,6 +552,8 @@ export async function main(mode, env = process.env, signal) {
   if (mode === "aggregate") {
     const registry = read(registryPath);
     const datasets = evaluationDatasets(registry, selection);
+    const seedVersion = env.EVAL_SEED_VERSION || "latest";
+    if (live) seedReference(datasets[0].id, seedVersion);
     const root = path.join(env.RUNNER_TEMP, "evaluation-reports");
     const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
@@ -599,6 +601,7 @@ export async function main(mode, env = process.env, signal) {
       report.requested_image = env.EVAL_REQUESTED_IMAGE;
       report.scoring_method = live ? "shared" : "fixtures";
     }
+    if (live) report.seed_version = seedVersion;
     report.full_public_campaign = live && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,

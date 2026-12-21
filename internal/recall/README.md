@@ -53,7 +53,8 @@ from the same handler start: SQL pairs are [begin, end), other stages are
 offset plus duration. GORM Trace stops before formatting. It includes client
 wait and row work where observed, not database CPU. RLS setup statements
 are included; transaction begin/commit outside Trace are not. The channel
-holds 256 statement pairs separately from the 64 MCP stages. Missing groups
+normally holds 256 statement pairs and 64 MCP stages. Multi-hop Recall
+can record 4,096 statement pairs and 512 stages. Missing groups
 or a positive `sql_omitted` or `omitted` make the split result unavailable.
 
 The evaluator partitions SQL-only, HTTP-only, their overlap, backoff,
@@ -69,6 +70,13 @@ capacity waits and actual retry delays are measured on the runner.
 ## Optional evidence-led second searches
 
 The private Control Portal’s **Service settings → Recall → Multi-hop Recall** switch applies to every team and defaults to off. Each authorized Recall reads the saved setting once: a committed change takes effect on the next request without restarting any replica. A missing setting means off; an unreadable or invalid setting skips optional work and reports degradation on ordinary Recall. The portal lets an operator repair an invalid value. When enabled, one Recall can assess its first ten complete items and make at most two extra searches, each grounded in an exact span from an authorized result. The host still gets one ranked list and owns the answer and any further requests. This is independent of peer expansion and optional Decision reranking. A configured Decision provider assesses sufficiency; only a disabled or absent Decision route uses the configured Remember generator. An invalid enabled route degrades without switching providers.
+
+Authentication fixes the allowed spaces at admission. Recall rechecks read
+access during the request, including after provider work. A follow-up or
+retry that reaches the server authenticates again. Before final selection,
+the service checks current Evidence and expansion parents in their original
+spaces under the request deadline. Protected ranking diagnostics use these
+eligible ranks without fetching unselected candidates again.
 
 Each targeted query preserves the original question and filters, uses a fresh lexical plan and embedding, stays in the original space, and excludes prior seen items. Lookups vote within each space before the ordinary cross-space merge. An admission and final read check drops evidence that changed while a provider was working. A lost read grant fails the request rather than returning earlier results. No new client field or stored clue is introduced. The shared optional deadline can only shorten the configured verifier timeout and is capped at 60 seconds. Protected DEBUG records distinguish initial, intermediate and final rankings; no raw passage or provider exchange belongs in a public report.
 

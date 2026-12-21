@@ -654,6 +654,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   const result = JSON.parse(fs.readFileSync(resultPath));
   assert.equal(result.complete, true);
   assert.equal(result.full_public_campaign, false);
+  assert.equal(result.seed_version, "latest");
   assert.equal(result.expected_answers, 2000);
   assert.equal(result.completed_answers, 2000);
   assert.deepEqual(result.datasets.map(({ dataset }) => dataset), ["hotpotqa"]);
@@ -789,6 +790,33 @@ test("aggregate renders and publishes output only for a verified complete public
   assert.equal(numeric().datasets[0].identity.seed_image, seedPin);
   assert.equal(numeric().image, campaign.image);
   assert.equal(numeric().source_revision, campaign.source);
+
+  // The default reader can complete a full campaign on its own.
+  delete inputs.EVAL_READER_MODE;
+  inputs.EVAL_SEED_VERSION = "20261217T022244000Z-v2.9.6";
+  fs.writeFileSync(inputs.GITHUB_OUTPUT, "");
+  fs.writeFileSync(inputs.GITHUB_STEP_SUMMARY, "");
+  fs.writeFileSync(path.join(work, "archived-trial.json"), "{");
+  for (const row of registry.datasets) {
+    const result = frozenReport(row);
+    result.identity.reader_mode = "single";
+    result.scores = result.scores.filter(score => score.policy === "single");
+    result.comparison_matrix = result.comparison_matrix.slice(0, 1);
+    result.expected_answers = result.completed_answers = row.questions.rows;
+    fs.writeFileSync(path.join(work, `evaluation-${row.id}-off`, "scores.json"), JSON.stringify(result));
+  }
+  await main("aggregate", inputs);
+  const current = numeric();
+  assert.equal(current.complete, true);
+  assert.equal(current.full_public_campaign, true);
+  assert.equal(current.seed_version, inputs.EVAL_SEED_VERSION);
+  assert.equal(current.expected_answers, 5000);
+  const single = JSON.parse(fs.readFileSync(inputs.GITHUB_OUTPUT, "utf8").trim().slice("complete_report=".length));
+  assert.equal(single.answers, 5000);
+  assert.ok(single.markdown.includes(inputs.EVAL_SEED_VERSION));
+  assert.doesNotMatch(single.markdown, /multi_turn/);
+  assert.equal(single.markdown, fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8"));
+  await assert.rejects(main("aggregate", { ...inputs, EVAL_SEED_VERSION: "latest,other" }), /Invalid seed version/);
 });
 
 test("only the standalone manual workflow can call evaluation", async () => {
@@ -880,6 +908,10 @@ test("a failed or missing dataset preserves a frozen denominator and other score
     assert.equal(result.completed_answers, 8000);
     assert.equal(result.datasets[1].complete, true);
   }
+
+  const historical = structuredClone(reports);
+  for (const row of historical) row.identity.scoring_policy = "public-rag-em-f1-canonical-sources-v1";
+  assert.equal(all(historical).complete, false);
 
   const mixed = structuredClone(reports);
   mixed[0].identity.model = "other";

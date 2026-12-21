@@ -399,6 +399,21 @@ func TestReaderInputRoster(t *testing.T) {
 		return strings.Join(issues, "\n")
 	}
 	require.Empty(t, check(false))
+	// Archived reports lack a reader mode but still require both policies.
+	right.Identity.ReaderMode = ""
+	require.Empty(t, check(false))
+	left.Identity.ReaderMode = readerSingle
+	require.Contains(t, check(false), "reader selection")
+	right.Identity.ReaderMode = readerSingle
+	require.Contains(t, check(false), "extra")
+	left.Scores = []CaseScore{scores[0]}
+	right.Scores = []CaseScore{scores[0]}
+	require.Empty(t, check(false))
+	right.Scores = nil
+	require.Contains(t, check(false), "missing")
+	left.Identity.ReaderMode, right.Identity.ReaderMode = readerBoth, readerBoth
+	left.Scores = scores
+	right.Scores = []CaseScore{scores[1], scores[0]}
 	right.Identity.PromptHash = bytesHash([]byte(hostInstruction))
 	require.NotEmpty(t, check(false))
 	require.Empty(t, check(true))

@@ -104,6 +104,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     "- This run’s numeric results are in `evaluation-comparison` for two days.",
     "",
     ...selectionLines(report),
+    ...(report.reader_mode && report.seed_version ? [`- Requested seed version: ${label(report.seed_version)}`] : []),
     ...(report.reader_mode ? [`- Readers: ${["single", "single+multiple"].includes(report.reader_mode) ? report.reader_mode : unavailable}. Requested multi-hop: ${report.multi_hop ? "on" : "off"}.`] : []), "",
     ...(["split", "hop"].includes(report.recall_trial) ? singleReaderLines(report.datasets) : []),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",

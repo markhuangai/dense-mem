@@ -183,7 +183,15 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. There is no public `recall_trial` input.
+selects the runtime. Live scoring has two independent controls.
+
+- `reader_mode=single` uses one reader. Select `single+multiple` to add
+  `multi_turn`. Both readers start from copies of the same first Recall.
+- `multi_hop=true` lets the server make up to two grounded lookups inside
+  each Recall. Set it to `false` to disable them for either reader selection.
+
+Fixtures always use both readers with hopping disabled. Archived trials
+remain available for offline analysis only.
 
 | Workflow ref and mode | Selection and behavior |
 | --- | --- |
@@ -196,7 +204,10 @@ The only required input is `image`. Preview tags resolve in
 either package. The workflow pins the selected digest once and reports the
 scoring method, requested image, digest, image revision and runner revision.
 Changing a tag later does not change an active run. Shared scoring uses the
-latest seed for each dataset unless you specify a dated `seed_version`.
+latest seed for each dataset unless you specify a compatible dated
+`seed_version`. All selected datasets use that suffix. Select different
+suffixes in separate dispatches. The aggregate records the requested version
+and each available dataset’s pinned seed digest.
 The concurrency limit is `floor(20 / answer_workers)`.
 
 Use a current image that supports OpenAI Decisions and the multi-hop Recall
@@ -277,8 +288,7 @@ attribution/licensing limitations. QASPER and custom question subsets are
 excluded. Downloaded sources, databases and runtime files stay in private
 temporary directories on the build host or runner.
 
-Every image uses one initial Recall per question with the same server settings
-for both answer policies. Single-call answers use that result. Multi-turn can make
+Each question starts with one accepted initial Recall. Single-call answers use that result. Multi-turn can make
 client follow-up Recall, returned-topic calls and authorized Trace, within
 its eight-call budget including the first Recall. Gold references stay outside
 retrieval, settings and provider inputs.
@@ -294,8 +304,10 @@ outcome, and exhausted retries leave the run incomplete.
 Deterministic scoring keeps answer/alias EM/F1, exact citation validity,
 retrieval R@1/5/10, all-support recovery and delivered supporting text coverage
 separate. Original sources receive credit once; partitions and undelivered
-equivalent IDs cannot inflate retrieval. Expect 2,000 answers per dataset and
-10,000 for all five. Failed and missing answers count toward the selected
+equivalent IDs cannot inflate retrieval. Multiply locked question counts by the selected
+reader count. With 1,000 questions per dataset the default expects 1,000
+answers per dataset and 5,000 across all five. Dual mode expects 2,000
+per dataset and 10,000 across all five. Failed and missing answers count toward the selected
 denominator. Scoring uses the locked references and rubric.
 
 Current answers use `public-rag-em-f1-canonical-sources-v2`. A blank
@@ -316,22 +328,23 @@ Variable, repository Secret, then explicit error; invalid supplied values fail.
 Embedding concurrency is two. The report records the effective answer worker
 count, and the local import builder records its requested import workers.
 
-Each answer turn shares two transport retries across response regenerations.
-Connection interruptions and HTTP 429, 502, 503, 504 and 524 use one- and
-two-second backoffs. Once both retries are spent, only a current HTTP 524
-allows one more retry, with a two-second minimum. For example, two 503s
-followed by a 524 permit a fourth attempt. Two 524s followed by a 503 end
-the turn. Four consecutive 524s fail the turn. Retries reuse the same request
-without repeating Recall. Only a new turn resets the counter.
+Live scoring allows five HTTP attempts per logical memory call and five
+per answer turn, including regenerations. An invalid fifth response ends
+the turn even if schema attempts remain. Network failures, interrupted
+responses, request timeouts and HTTP 400–599 can retry. A single valid
+`Retry-After` in seconds or HTTP date sets the delay. Zero or a past date
+allows an immediate retry. Otherwise a missing or invalid header means
+60 seconds, including for 524. Response bodies cannot change the delay.
+Five failures without headers mean four waits totaling 240 seconds.
+Cancellation and the model deadline take precedence.
 
-On 429, new answer dispatches for that dataset wait
-through the longer of the backoff and a valid `Retry-After`. The model deadline
-bounds every wait. A 524 delays only the affected turn. A single valid
-`Retry-After` (seconds or HTTP date) takes precedence over a complete Cloudflare
-524 JSON body with `retryable: true` and integer `retry_after` seconds.
-The longer of the hint and backoff applies. While waiting, the question
-keeps its conversation and frees a worker slot. At most twice the worker
-count can have questions in progress. Each attempt and any unavailable usage remain visible.
+A 429 pauses new answer dispatches for that dataset. Waiting releases
+worker capacity while preserving the conversation. At most twice the worker
+count can have questions in progress. Retries consume no extra reader turns
+and never repeat a successful Recall to regenerate an answer. Exhausting
+the first Recall fails all selected readers for that question. Independent
+questions can continue. Structured MCP errors inside a successful HTTP
+response end the call. Usage stays unavailable when unobserved.
 
 Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
 Scoring streams protected diagnostics directly to the job log, including
@@ -351,8 +364,9 @@ due time and reason. Compare its planned wait with `answer_retry_wait`
 for actual time through readmission or cancellation. Sum `timer_ms`,
 `slot_ms`, `admission_ms` and `overhead_ms`. Null means skipped. Without
 a parked worker, admission includes the delay. Check `interrupted_stage`
-before interpreting partial intervals. Both policies share one
-`initial_recall` record per question. Initial security rejection stays content-free. For failures,
+before interpreting partial intervals. Check `memory_transport_attempt` and
+`memory_retry_wait` for individual requests and waits. Only the accepted
+first Recall contributes lookup metrics once per question. Initial security rejection stays content-free. For failures,
 `eval_seed_pin_failed` gives the input and reason. Read the first typed capture
 failure in `eval_capture_unavailable` or `eval_capture_failed`, including the
 phase, record kind, sequence when assigned, and budget or sink error.
@@ -399,14 +413,17 @@ The preservation window allows up to two minutes for shutdown and up to twenty
 minutes for capture. A verified pre-cutoff result can finish capture during
 that window. Interrupted model work or incomplete capture fails the dataset.
 Scoring jobs use `fail-fast: false`. The runner checkpoints numeric scores
-after each policy. If the scoring process is interrupted, the workflow can
-recover committed scores before cleanup and upload. Recovered reports are
-incomplete. A runner loss or failed upload can leave a dataset unavailable.
+after each policy. A scoring process failure fails the job immediately.
+The workflow never restarts scoring. It can recover verified scores from
+the same job attempt before cleanup and numeric upload. Recovered reports
+remain incomplete against the full selected denominator. Keep raw
+checkpoints private. A runner loss or failed upload can leave a dataset unavailable.
 
 Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Download the numeric artifacts within
-two days. The shared `evaluation-<dataset>-off` artifact contains both
-reader scores and its cleanup receipt. `evaluation-comparison` contains only the current aggregate.
+two days. The shared `evaluation-<dataset>-off` artifact contains selected
+reader scores and its cleanup receipt. The `-off` suffix refers to topic
+maintenance and says nothing about hopping. `evaluation-comparison` contains only the current aggregate.
 
 If a job fails, inspect the first failed step for that run, attempt and
 dataset. Check authorization, seed verification, scoring, protected capture,
@@ -421,8 +438,8 @@ An explicit off preference in **Service settings → Model decisions → Recall
 reranking** takes precedence. The evaluator leaves Decision preferences intact.
 
 Before scoring, the runner verifies the disposable server and database,
-enables **Multi-hop Recall** through its private Control Portal and reads
-the setting back. The same setting covers the shared first Recall and later
+sets **Multi-hop Recall** through its private Control Portal and independently
+reads it back to confirm the requested boolean. The same setting covers the shared first Recall and later
 multi-turn searches. Production defaults stay unchanged. An incompatible API,
 unconfigured provider or unconfirmed setting stops live scoring. Check the
 `server_settings` event for the effective flags. Expansion is observed later
@@ -442,7 +459,8 @@ allows extra lookups when the initial evidence is insufficient.
 Save the run URL and numeric reports. You can review them alongside a previous
 run later. The workflow never fetches that run, reruns its image or gates CI
 or merge on a score difference. Check the image digest, runner source,
-dataset locks, seed digests, scoring policy, model, worker settings and
+dataset locks, seed digests, reader selection, hop setting, scoring policy,
+model, worker settings and
 coverage before interpreting a change. Report other differences explicitly
 and avoid attributing the result to the image alone when inputs differ.
 
@@ -461,7 +479,9 @@ seed pins and run receipts with any measured result.
 
 ### Comparing reader inputs
 
-For a manual investigation, use the pinned question roster and both policies. Match each
+For a manual investigation, compare reports with the same reader selection.
+Older reports without `reader_mode` require both policies. Use the pinned
+question roster and match each
 row in `scores.json` by question ID, condition and policy. Check these fields
 separately with `evalharness.CompareReaderInputs`.
 

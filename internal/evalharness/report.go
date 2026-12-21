@@ -549,13 +549,24 @@ func FinalizeReport(report *Report) error {
 	return nil
 }
 
-// CompareReaderInputs checks both policy rows against the independent dataset roster.
+// CompareReaderInputs checks the selected policies against the independent dataset roster.
 func CompareReaderInputs(questions []Question, left, right Report, promptControl bool, capture *Capture) ([]string, error) {
 	var issues []string
 	type key struct{ Question, Policy, Condition string }
+	// Reports saved before reader selection always used both policies.
+	mode := func(r Report) string {
+		if r.Identity.ReaderMode == "" {
+			return readerBoth
+		}
+		return r.Identity.ReaderMode
+	}
+	policies := readerPolicies(mode(left))
+	if len(policies) == 0 || mode(left) != mode(right) {
+		issues = append(issues, "reader selection invalid or different")
+	}
 	expected := map[key]bool{}
 	for _, q := range questions {
-		for _, policy := range []string{"single", "multi_turn"} {
+		for _, policy := range policies {
 			k := key{q.ID, policy, scoringCondition}
 			if expected[k] || q.ID == "" {
 				issues = append(issues, fmt.Sprint("invalid roster ", k))
