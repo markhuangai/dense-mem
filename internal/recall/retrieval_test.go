@@ -352,3 +352,14 @@ func TestRelaxedVoteDuplicateAndRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"b"}, removed.Selected)
 }
+
+func TestHeadingUnitRanking(t *testing.T) {
+	batch := &recallcontract.RecallCandidateBatch{StrictTextCount: 2, TextHits: []searchcontract.SearchHit{{SourceKind: "evidence", SourceID: "b"}, {SourceKind: "evidence", SourceID: "a"}}, VectorHits: []searchcontract.SearchHit{{SourceKind: "evidence", SourceID: "a", HeadingVersion: "fresh"}, {SourceKind: "evidence", SourceID: "b"}}}
+	input := recallcontract.RecallEvidenceInput{}
+	ranked := fuseRecallCandidates(batch, input)
+	require.Len(t, ranked, 2)
+	batch.VectorHits[0].HeadingVersion = ""
+	require.Equal(t, ranked, fuseRecallCandidates(batch, input))
+	batch.VectorHits = batch.VectorHits[1:]
+	require.Contains(t, recallCandidateIDs(fuseRecallCandidates(batch, input)), "a")
+}

@@ -75,6 +75,21 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 		return map[string]string{"POSTGRES_USER": "densemem", "POSTGRES_DB": "densemem", "POSTGRES_PASSWORD": password}
 	}
 	required := common()
+	policy := app.Config.Labels["io.dense-mem.heading-policy"]
+	if policy != m.HeadingPolicy || (m.BoundSource && (policy == "" || m.SourceRevision != setting("EVAL_IMAGE_REVISION"))) {
+		return nil, refused
+	}
+	if policy != "" {
+		revision := app.Config.Labels["org.opencontainers.image.revision"]
+		head := app.Config.Labels["io.dense-mem.preview.head"]
+		runtimePassword := setting("EVAL_RUNTIME_PASSWORD")
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(runtimePassword)
+		if policy != "remember.heading.v1" || revision == "" || revision != setting("EVAL_IMAGE_REVISION") || (head != "" && head != revision) || err != nil || len(decoded) != 32 || runtimePassword == password {
+			return nil, refused
+		}
+		required["POSTGRES_USER"] = "eval_runtime"
+		required["POSTGRES_PASSWORD"] = runtimePassword
+	}
 	required["POSTGRES_HOST"], required["POSTGRES_PORT"], required["POSTGRES_SSLMODE"] = "postgres", "5432", "disable"
 	required["CONTROL_PORTAL_TOKEN"], required["CONTROL_HTTP_ADDR"] = token, ":8090"
 	if !exactBoundSettings(app.Config.Env, required) || !exactBoundSettings(pg.Config.Env, common()) {

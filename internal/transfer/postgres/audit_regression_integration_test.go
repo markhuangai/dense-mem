@@ -173,6 +173,8 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 		return tx.Exec("UPDATE actor_identities SET active=false WHERE id=?", identity).Error
 	}))
 	assertTransferPolicies(t, app, f.RLS, team)
+	// The current manifests require all migrations after the transfer upgrade.
+	require.NoError(t, migrator.RunUp(ctx))
 	repository := NewStore(app, f.RLS)
 	privacy := privacypg.NewPrivateMemoryRepository(app, f.RLS)
 	_, err = repository.Schema(ctx)

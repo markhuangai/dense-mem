@@ -257,6 +257,10 @@ const server = createServer(async (request, response) => {
       sendJSON(response, 200, { model: "fixture-wrong-model", data: [{ index: 0, embedding: [0] }] });
       return;
     }
+    if (inputs.some(input => String(input).startsWith("Atlas migration notes\nHeadingFailure762"))) {
+      sendJSON(response, 200, { model: payload.model, data: [] });
+      return;
+    }
     if (["embedding-count", "embedding-dimension", "embedding-non-finite"].includes(routeFault)) {
       const data = inputs.map((_, index) => ({ index, embedding: Array.from({ length: dimensions }, (_, component) => Number(component === 0)) }));
       if (routeFault === "embedding-count") data.pop();
@@ -410,11 +414,22 @@ function assessmentInput(payload) {
 
 function fixtureChatResponse(payload, requestFault = "none", attempt = 1) {
   const schemaName = payload.response_format?.json_schema?.name;
+  if (schemaName === "remember_heading_v1") {
+    const original = structuredInput(payload, (value) => Array.isArray(value.passages));
+    return { item_id: original.item_id, heading: { kind: "skip", text: "" } };
+  }
   if (schemaName === "dense_mem_semantic_partition_response") {
     const input = structuredInput(payload, (value) => Array.isArray(value.items) && value.policy_version);
     const result = { request_id: input.request_id, items: input.items.map((item) => {
       const breakRef = item.boundary_text.match(/[\r\n\u2028\u2029]\s*⟦([^⟧]+)⟧/)?.[1];
-      return { item_id: item.item_id, cut_refs: requestFault === "partition-split" && breakRef ? [breakRef] : [] };
+      const partition = { item_id: item.item_id, cut_refs: requestFault === "partition-split" && breakRef ? [breakRef] : [] };
+      // The standalone evaluation runner also accepts earlier production images.
+      const fields = payload.response_format.json_schema.schema?.properties?.items?.items?.properties;
+      if (Object.hasOwn(fields ?? {}, "heading")) {
+        const original = item.boundary_text.replace(/⟦[^⟧]+⟧/g, "");
+        partition.heading = { kind: partition.cut_refs.length && original.startsWith("Atlas migration notes\n") ? "title" : "skip", text: "" };
+      }
+      return partition;
     }) };
     if (input.review_security) {
       result.evidence_security_results = input.items.map((item) => {

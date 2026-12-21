@@ -231,10 +231,35 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
   const result = {};
   if (!pass && !split) {
     let incomplete = expected;
-    for (const [id, single] of groups.get("single")) {
+    let unions = 0, returned = 0, measured = 0;
+    const headings = report.identity.heading_policy && report.identity.multi_hop;
+    for (const id of ids) {
+      const single = groups.get("single").get(id);
       const multi = groups.get("multi_turn")?.get(id);
-      if (single.completed && (axes.length === 1 || (multi?.completed && single.initial_sha256 === multi.initial_sha256))) incomplete--;
+      if (headings) {
+        // The shared search precedes either reader. A later answer failure
+        // cannot invalidate a verified search or create a second observation.
+        const rows = [single, multi].filter(Boolean);
+        const receipt = rows.find(row => row.membership?.candidate_union !== undefined);
+        const m = receipt?.membership;
+        for (const row of rows) {
+          if (!row.completed && row.membership?.candidate_union === undefined) continue;
+          if (!validSourceMembership(row.membership) || row.initial_sha256 !== receipt.initial_sha256 ||
+              JSON.stringify(row.membership) !== JSON.stringify(m) ||
+              bitCount(m.returned_top10) / m.gold_count !== row.recall_at_10) {
+            return unavailable("unverified_source_membership");
+          }
+        }
+        if (m) {
+          unions += bitCount(m.candidate_union) / m.gold_count;
+          returned += bitCount(m.returned_top10) / m.gold_count;
+          measured++;
+        }
+      }
+      if (single?.completed && (axes.length === 1 || (multi?.completed && single.initial_sha256 === multi.initial_sha256))) incomplete--;
     }
+    if (headings) result.membership = { measured, missing: expected - measured, expected,
+      union_recall: measured ? unions / expected : null, returned_recall: measured ? returned / expected : null };
     result.incomplete_questions = incomplete;
     Object.assign(result, initialHopMetrics(report.initial_hops, ids));
   }
@@ -321,6 +346,13 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         (identity.pr_number || "") !== (pr || "") || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")) {
       return unavailable("answer phase, PR or prompt identity mismatch");
     }
+    if (identity.heading_policy || report.headings) {
+      const proof = report.headings;
+      if (identity.heading_policy !== "remember.heading.v1" || proof?.policy !== identity.heading_policy ||
+          !Number.isSafeInteger(proof.vectors) || proof.vectors < 1 || !/^[a-f0-9]{64}$/.test(proof.digest || "")) {
+        return unavailable("heading preparation or identity incomplete");
+      }
+    }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
         !Array.isArray(matrix) || matrix.length !== selected.length ||
@@ -351,6 +383,9 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       server_settings: Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])),
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
+      ...(report.headings?.policy === "remember.heading.v1" ? { headings: Object.fromEntries(
+        ["titles", "generated", "skipped", "vectors", "scans", "inspected", "assessments", "embedding_batches", "retries", "input_tokens", "output_tokens", "unknown_usage", "storage_bytes"]
+          .map(key => [key, Number.isSafeInteger(report.headings[key]) ? report.headings[key] : 0])) } : {}),
       capture_failure: report.capture_failure, failure,
     };
   });

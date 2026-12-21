@@ -29,11 +29,11 @@ describe("Topic maintenance controls", () => {
     const second = "33333333-3333-4333-8333-333333333333";
     fireEvent.change(await screen.findByLabelText("Team ID"), { target: { value: team } });
     fireEvent.change(screen.getByLabelText("Evidence IDs"), { target: { value: `${first}\n${second}` } });
-    fireEvent.click(screen.getByRole("button", { name: "Reassess selected Evidence" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reassess selected Evidence for Topics" }));
     await waitFor(() => expect(reassess).toHaveBeenCalledWith(team, expect.any(String), [first, second]));
     expect(await screen.findByText(/Reassessment .* accepted/)).toBeVisible();
     fireEvent.change(screen.getByLabelText("Evidence IDs"), { target: { value: `${first}, ${first}` } });
-    expect(screen.getByRole("button", { name: "Reassess selected Evidence" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reassess selected Evidence for Topics" })).toBeDisabled();
   });
 
   it("offers captured exchanges only for runs with a failure", async () => {
@@ -43,7 +43,7 @@ describe("Topic maintenance controls", () => {
     render(<TopicMaintenancePanel api={api} />);
     const buttons = await screen.findAllByRole("button", { name: "View failure diagnostics" });
     expect(buttons).toHaveLength(1);
-    const retryButton = screen.getByRole("button", { name: "Retry failed work" });
+    const retryButton = screen.getByRole("button", { name: "Retry failed Topic work" });
     expect(retryButton.parentElement).toHaveClass("button-row");
     expect(buttons[0].parentElement).toBe(retryButton.parentElement);
     fireEvent.click(buttons[0]);
@@ -57,7 +57,7 @@ describe("Topic maintenance controls", () => {
     await waitFor(() => expect(buttons[0]).toHaveFocus());
   });
 
-  it("keeps Retry failed work enabled during background polling refreshes", async () => {
+  it("keeps Retry failed Topic work enabled during background polling refreshes", async () => {
     const api = fixture();
     let resolvePoll!: (value: TopicMaintenanceStatus) => void;
     let calls = 0;
@@ -73,7 +73,7 @@ describe("Topic maintenance controls", () => {
       return interval(callback, timeout, ...args);
     });
     render(<TopicMaintenancePanel api={api} />);
-    const retry = await screen.findByRole("button", { name: "Retry failed work" });
+    const retry = await screen.findByRole("button", { name: "Retry failed Topic work" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
     act(() => { poll(); });
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeDisabled());
@@ -171,9 +171,9 @@ describe("Topic maintenance controls", () => {
     render(<TopicMaintenancePanel api={api} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Model processing is blocked");
     expect(screen.getByText("Not configured")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Run bounded maintenance" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Pause maintenance" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Run bounded Topic maintenance" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause Topic maintenance" })).toBeEnabled();
   });
 
   it("retains historical allowance amounts without offering a grant action", async () => {
@@ -199,12 +199,12 @@ describe("Topic maintenance controls", () => {
     const api = fixture();
     const command = vi.spyOn(api, "runTopicMaintenance").mockRejectedValueOnce(new Error("accounting unavailable")).mockResolvedValueOnce(run);
     render(<TopicMaintenancePanel api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Run bounded maintenance" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run bounded Topic maintenance" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("accounting unavailable");
     fireEvent.click(screen.getByRole("button", { name: "Refresh topic coverage" }));
     await waitFor(() => expect(api.getTopicMaintenanceStatus).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("alert")).toHaveTextContent("accounting unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Run bounded maintenance" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run bounded Topic maintenance" }));
     await screen.findByRole("status");
     expect(command.mock.calls[1][0]).toBe(command.mock.calls[0][0]);
     expect(command.mock.calls[0][1]).toBe(1);
@@ -217,7 +217,7 @@ describe("Topic maintenance controls", () => {
     const command = vi.spyOn(api, "runTopicMaintenance").mockResolvedValue(run);
     render(<TopicMaintenancePanel api={api} />);
     await screen.findByText("budget_deferred");
-    const buttons = screen.getAllByRole("button", { name: "Retry failed work" });
+    const buttons = screen.getAllByRole("button", { name: "Retry failed Topic work" });
     expect(buttons).toHaveLength(1);
     fireEvent.click(buttons[0]);
     await screen.findByRole("status");
@@ -235,7 +235,7 @@ describe("Topic maintenance controls", () => {
     await waitFor(() => expect(api.listTopicMaintenanceRuns).toHaveBeenCalledTimes(4));
     expect(screen.getByText("lease_lost")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Maximum batches"), { target: { value: "101" } });
-    expect(screen.getByRole("button", { name: "Run bounded maintenance" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Run bounded Topic maintenance" })).toBeDisabled();
   });
 
   it.each(["command", "poll", "manual"])("refreshes older eligibility and pagination after %s", async (trigger) => {
@@ -256,7 +256,7 @@ describe("Topic maintenance controls", () => {
     const command = vi.spyOn(api, "runTopicMaintenance").mockImplementation(async () => { changed = true; return run; });
     render(<TopicMaintenancePanel api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Load older runs" }));
-    const retry = await screen.findByRole("button", { name: "Retry failed work" });
+    const retry = await screen.findByRole("button", { name: "Retry failed Topic work" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled());
     if (trigger === "command") fireEvent.click(retry);
     else {
@@ -264,7 +264,7 @@ describe("Topic maintenance controls", () => {
       if (trigger === "manual") fireEvent.click(screen.getByRole("button", { name: "Refresh topic coverage" }));
       else await act(async () => poll());
     }
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed work" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed Topic work" })).not.toBeInTheDocument());
     expect(screen.getByText("bbbbbbbb")).toBeVisible();
     expect(screen.getByText("cccccccc")).toBeVisible();
     expect(screen.getByText(first[49].id.slice(0, 8))).toBeVisible();
@@ -287,20 +287,20 @@ describe("Topic maintenance controls", () => {
     });
     render(<TopicMaintenancePanel api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Load older runs" }));
-    await screen.findByRole("button", { name: "Retry failed work" });
+    await screen.findByRole("button", { name: "Retry failed Topic work" });
     failure = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh topic coverage" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("older history unavailable");
     expect(screen.getByText("bbbbbbbb")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Load older runs" }));
     await screen.findByText("cccccccc");
     expect(screen.getByRole("alert")).toHaveTextContent("older history unavailable");
-    expect(screen.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
     failure = false;
     recovered = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh topic coverage" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed work" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed Topic work" })).not.toBeInTheDocument());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -357,14 +357,14 @@ describe("Topic maintenance controls", () => {
     const enabled = await screen.findByLabelText("Enable topic maintenance");
     expect(enabled).not.toBeChecked();
     fireEvent.click(enabled);
-    fireEvent.change(screen.getByLabelText("Cadence (hours)"), { target: { value: "24" } });
+    fireEvent.change(screen.getByLabelText("Topic cadence (hours)"), { target: { value: "24" } });
     fireEvent.change(screen.getByLabelText("Maintenance model"), { target: { value: "operator-model" } });
     fireEvent.change(screen.getByLabelText("Model context window (tokens)"), { target: { value: "262144" } });
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Save config" }));
     await screen.findByText("Changes saved");
     expect(enabled).toBeChecked();
-    expect(screen.getByLabelText("Cadence (hours)")).toHaveValue("24");
+    expect(screen.getByLabelText("Topic cadence (hours)")).toHaveValue("24");
     expect(screen.getByLabelText("Maintenance model")).toHaveValue("operator-model");
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
     expect(patch?.[0]).toBe("/control/api/config/topic-maintenance");
@@ -394,16 +394,16 @@ describe("Topic maintenance controls", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     render(<TopicMaintenancePanel api={new ControlApi("synthetic-control", "/control/api")} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Pause maintenance" }));
-    await screen.findByRole("button", { name: "Resume maintenance" });
+    fireEvent.click(await screen.findByRole("button", { name: "Pause Topic maintenance" }));
+    await screen.findByRole("button", { name: "Resume Topic maintenance" });
     expect(screen.getByRole("status")).toHaveTextContent("Maintenance paused; dispatched work will finish.");
-    expect(screen.getByRole("button", { name: "Run bounded maintenance" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Resume maintenance" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Retry failed work" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Run bounded Topic maintenance" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Resume Topic maintenance" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry failed Topic work" })).toBeEnabled());
     expect(screen.getByRole("status")).toHaveTextContent("Maintenance resumed.");
     fireEvent.change(screen.getByLabelText("Maximum batches"), { target: { value: "3" } });
-    fireEvent.click(screen.getByRole("button", { name: "Retry failed work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed Topic work" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(`Run ${run.id.slice(0, 8)} accepted`));
     const commands = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
     expect(commands.map(([url]) => url)).toEqual([

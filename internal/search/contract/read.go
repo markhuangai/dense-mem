@@ -51,6 +51,7 @@ type ExactVectorSearchInput struct {
 }
 
 type SearchHit struct {
+	HeadingVersion      string `json:"-"`
 	TeamID              string
 	SearchDocumentID    string
 	SourceKind          string

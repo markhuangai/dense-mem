@@ -31,7 +31,7 @@ func TestPartitionFixtureExactTextAndOffsets(t *testing.T) {
 				require.NotEmpty(t, found, "expected exact fixture boundary must be available")
 				cuts = append(cuts, found)
 			}
-			encoded, err := json.Marshal(assessor.PartitionResponse{RequestID: request.RequestID, Items: []assessor.PartitionResult{{ItemID: item.ItemID, CutRefs: cuts}}})
+			encoded, err := json.Marshal(assessor.PartitionResponse{RequestID: request.RequestID, Items: []assessor.PartitionResult{{ItemID: item.ItemID, Heading: assessor.HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: cuts}}})
 			require.NoError(t, err)
 			spans, err := assessor.ValidatePartitionResponse(request, encoded)
 			require.NoError(t, err)

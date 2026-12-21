@@ -735,7 +735,7 @@ func sessionFactsProviderResponse(schema string, raw []byte) (any, error) {
 		output := assessor.PartitionResponse{RequestID: input.RequestID, Items: make([]assessor.PartitionResult, len(input.Items))}
 		review := assessor.PartitionSecurityResponse{}
 		for i, item := range input.Items {
-			output.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, CutRefs: []string{}}
+			output.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, Heading: assessor.HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: []string{}}
 			review.SecurityResults = append(review.SecurityResults, assessor.SemanticAssessmentEvidenceSecurityResult{EvidenceID: item.ItemID, Decision: "pass", Signals: []assessor.SemanticAssessmentSecuritySignal{}})
 		}
 		if input.ReviewSecurity {

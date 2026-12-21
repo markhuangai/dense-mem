@@ -26,7 +26,7 @@ func partitionResponseForTest(req PartitionRequest, all bool) PartitionResponse 
 				cuts = append(cuts, byOffset[offset])
 			}
 		}
-		r.Items[i] = PartitionResult{ItemID: item.ItemID, CutRefs: cuts}
+		r.Items[i] = PartitionResult{ItemID: item.ItemID, Heading: HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: cuts}
 	}
 	return r
 }

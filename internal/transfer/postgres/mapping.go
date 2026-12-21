@@ -240,8 +240,17 @@ func mapRecordTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job transfer.J
 			return nil, false, err
 		}
 	}
-	if name == "search_documents" || name == "topic_embeddings" || name == "topic_consolidation_assessments" {
+	if name == "recall_heading_vectors" || name == "search_documents" || name == "topic_embeddings" || name == "topic_consolidation_assessments" {
 		if err := mapSearchRecordTx(tx, job, name, fields); err != nil {
+			return nil, false, err
+		}
+	}
+	if name == "recall_heading_vectors" {
+		var generation uuid.UUID
+		if err := tx.Raw("SELECT COALESCE((SELECT search_index_generation_id FROM search_index_generations WHERE activation_state='active' AND embedding_contract_id=?),?::uuid)", identifier("embedding_contract_id"), identifier("search_index_generation_id")).Row().Scan(&generation); err != nil {
+			return nil, false, err
+		}
+		if err := set("search_index_generation_id", generation); err != nil {
 			return nil, false, err
 		}
 	}

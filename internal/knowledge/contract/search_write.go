@@ -178,6 +178,7 @@ type SearchConvergenceInput struct {
 }
 
 type SearchConvergence struct {
+	Headings          *HeadingStatus
 	ObservedAt        time.Time
 	Status            string
 	Contract          *ActiveSearchContract

@@ -1,0 +1,17 @@
+# Search maintenance
+
+**Memory housekeeping** reports counts for multi-part originals and saved
+passage vectors. A missing status means coverage is unknown. Topic controls
+manage only shared Topic work. Heading maintenance runs independently in both
+private and shared spaces.
+
+Each pass reserves one PostgreSQL session and selects up to 20 items.
+Up to five slots follow a separate retry cursor so inaccessible originals
+cannot occupy every retry slot indefinitely. Historical
+review can send an entire authorized original to the configured Remember model,
+even if it appears to have a title. A completed decision or skip survives
+restart. Missing vectors use the saved decision. Provider calls occur outside
+transactions. Each complete item becomes searchable at commit. Inspect
+protected heading diagnostics for failed preparation and stale publication.
+Ordinary search continues during repair. Automatic retries stop after five
+failed attempts. Verify permissions and the active contract before recovery.

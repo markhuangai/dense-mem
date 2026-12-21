@@ -36,6 +36,7 @@ func (h *controlDiagnosticsHandler) getSearchConvergence(c *echo.Context) error 
 }
 
 type controlSearchConvergenceResponse struct {
+	Headings          *searchapp.HeadingStatus       `json:"headings,omitempty"`
 	ObservedAt        string                         `json:"observed_at"`
 	Status            string                         `json:"status"`
 	Contract          *controlSearchContractResponse `json:"contract,omitempty"`
@@ -81,6 +82,7 @@ func toControlSearchConvergence(value *searchapp.SearchConvergence) controlSearc
 		return result
 	}
 	result.ObservedAt = value.ObservedAt.UTC().Format(time.RFC3339)
+	result.Headings = value.Headings
 	result.Status = value.Status
 	result.ExpectedDocuments = value.ExpectedDocuments
 	result.CurrentDocuments = value.CurrentDocuments

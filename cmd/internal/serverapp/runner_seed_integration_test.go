@@ -280,6 +280,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	beforeCalls := f.provider.calls
 	_, _, _, cleanObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.NoError(t, err)
+	require.Equal(t, seed.CanonicalHash, cleanObservation.CanonicalHash, "heading migration must preserve the populated legacy receipt")
 	require.Empty(t, cleanObservation.TopicMaintenance.ConfigurationError)
 	require.Equal(t, beforeCalls, f.provider.calls, "restoring and verifying a seed performs no Remember provider work")
 	require.Equal(t, seed.Scope, native.Scope)

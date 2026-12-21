@@ -509,6 +509,9 @@ func (a *hopAdmission) in(ctx context.Context, check func(context.Context) error
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.err == nil {
+			if err := checkHeadingReads(c); err != nil {
+				return err
+			}
 			err := check(c)
 			// A shorter transport deadline stops dispatch, not the required recheck on the still-live parent.
 			if err != nil && hopChildExpired(ctx, c, err) {

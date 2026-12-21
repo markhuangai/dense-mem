@@ -38,6 +38,7 @@ type SearchDocumentEmbedding = knowledgecontract.SearchDocumentEmbedding
 
 type SearchConvergenceInput = knowledgecontract.SearchConvergenceInput
 type SearchConvergence = knowledgecontract.SearchConvergence
+type HeadingStatus = knowledgecontract.HeadingStatus
 type SearchDocumentDriftCount = knowledgecontract.SearchDocumentDriftCount
 type SearchReconciliationRun = knowledgecontract.SearchReconciliationRun
 type SearchReconciliationSelectionInput = knowledgecontract.SearchReconciliationSelectionInput

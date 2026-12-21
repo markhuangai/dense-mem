@@ -10,7 +10,7 @@ import (
 
 const EmbeddingTokenEstimateMethod = "cl100k_base"
 
-const RebuildDisclosure = "Approval sends the listed current Evidence and Topic search documents, including private memory, to B's configured embedding provider. Different vectors can change retrieval scores and ranking; accepted Evidence, provenance and Topic organization stay intact. Declining starts no provider calls and keeps the import waiting. Cancellation stops future batches but cannot undo an in-flight request. Cancellation cannot recall disclosed text or reverse charges already incurred. Token counts and configured USD rates are estimates; provider billing and retention terms can differ."
+const RebuildDisclosure = "Approval sends the listed current Evidence and Topic search documents, including private memory and heading-prefixed passages, to B's configured embedding provider. Different vectors can change retrieval scores and ranking; accepted Evidence, provenance and Topic organization stay intact. Declining starts no provider calls and keeps the import waiting. Cancellation stops future batches but cannot undo an in-flight request. Cancellation cannot recall disclosed text or reverse charges already incurred. Token counts and configured USD rates are estimates; provider billing and retention terms can differ."
 
 func EstimateEmbeddingInputTokens(text string) (int64, error) {
 	tokens, err := modelprovider.CountTokens(text, EmbeddingTokenEstimateMethod)

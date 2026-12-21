@@ -2,6 +2,7 @@ package evalharness
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -60,6 +61,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		client.Capture.setPhase(next)
 		_ = client.Capture.EmitContext(work, "phase_started", map[string]any{"stage": stage, "condition": scoringCondition, "answer_workers": manifest.AnswerWorkers})
 	}
+	var frozen *sql.Conn
+	defer func() {
+		if frozen != nil {
+			releaseHeadingLock(frozen)
+		}
+	}()
 	var pausedAndDrained bool
 	defer func() {
 		report.Timings[timing] = elapsedMS(phaseStarted)
@@ -103,6 +110,13 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		}
 		if logsComplete {
 			report.InitialHops = client.Capture.initialHops()
+			if manifest.HeadingPolicy != "" && manifest.MultiHopEnabled() {
+				if err := client.Capture.attachMembership(&report, checkpoint, questions); err != nil {
+					logsComplete = false
+					runErr = errors.Join(runErr, err)
+					stage = "initial source membership"
+				}
+			}
 			if report.ServerSettings != nil {
 				report.ServerSettings.Expansion = client.Capture.ExpansionEnabled
 			}
@@ -201,6 +215,17 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 		}
 	}
+	if manifest.HeadingPolicy != "" {
+		advance("heading maintenance", "heading_maintenance")
+		frozen, report.Headings, err = native.prepareHeadings(work, manifest.HeadingPolicy)
+		if err != nil {
+			return report, err
+		}
+		if _, _, _, _, err = VerifySeed(work, manifest, corpus, client, native); err != nil {
+			return report, err
+		}
+		report.Limitations = append(report.Limitations, "Both readers share the first Recall. Neither is an ordinary-vector control. Historical source membership is unavailable.")
+	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {
 		stage = "score checkpoint"
@@ -220,6 +245,15 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		return report, err
 	}
 	advance("final verification", "final_verification")
+	if frozen != nil {
+		measurement, verifyErr := MeasureFrozenHeadings(work, frozen)
+		if verifyErr != nil {
+			return report, verifyErr
+		}
+		if measurement.Digest != report.Headings.Digest || measurement.Scans != report.Headings.Scans {
+			return report, errors.New("heading membership changed during scoring")
+		}
+	}
 	_, _, _, final, err := VerifySeed(work, manifest, corpus, client, native)
 	if err != nil {
 		return report, err
@@ -341,6 +375,21 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 				if err != nil {
 					fail(err)
 					break
+				}
+				if manifest.HeadingPolicy != "" {
+					gold := map[string]bool{}
+					for _, s := range question.GoldSources {
+						gold[s] = true
+					}
+					var returned []string
+					rows, _ := initial.Result["results"].([]any)
+					if initial.Error == "" {
+						for _, raw := range rows[:min(len(rows), 10)] {
+							row, _ := raw.(map[string]any)
+							returned = append(returned, canonical[stringValue(row["evidence_id"])].SourceID)
+						}
+					}
+					score.Membership = membership(gold, returned)
 				}
 				if checkpoint != nil {
 					if err := checkpoint.save(ordinal, score); err != nil {

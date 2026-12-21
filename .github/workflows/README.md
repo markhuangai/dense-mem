@@ -292,3 +292,11 @@ versions, and actions behind each decision. For an on-demand sweep (or a single
 closed PR via `pr_number`), dispatch **Request PR image cleanup** from `main`.
 Manual requests always execute live against `ghcr.io/markhuangai/dense-mem-preview`,
 require repository-admin permission, and stay within the same 200-version budget.
+
+### Heading preparation during Run evaluation
+
+A live answer run on a matching heading-capable preview uses the production
+worker on the disposable restore. Follow the [measurement procedure](../../tests/eval/README.md#measuring-search-headings).
+Preparation consumes the same hosted deadline as scoring. An incomplete build
+requires a new explicit request before retrying. PR validation never dispatches
+this workflow.

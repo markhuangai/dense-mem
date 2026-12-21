@@ -213,17 +213,17 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
           <p className="form-meta">Reported token totals exclude unavailable usage.</p>
         </>}
         <div className="pending-policy"><h3>Pending policy</h3><dl>
-          <div><dt>Schedule</dt><dd>{status.pending_policy.cadence_hours} hours from {status.pending_policy.start_time_local} ({status.pending_policy.timezone})</dd></div>
+          <div><dt>Topic schedule</dt><dd>{status.pending_policy.cadence_hours} hours from {status.pending_policy.start_time_local} ({status.pending_policy.timezone})</dd></div>
           <div><dt>Processing</dt><dd>{status.pending_policy.model} · {status.pending_policy.max_concurrency} concurrent assessment{status.pending_policy.max_concurrency === 1 ? "" : "s"}</dd></div>
           <div><dt>Team concurrency</dt><dd>Default {status.pending_policy.team_max_concurrency ?? 1} · {status.pending_policy.team_concurrency_overrides?.length ?? 0} overrides · effective ceiling {Math.min(status.pending_policy.team_max_concurrency ?? 1, status.pending_policy.max_concurrency)} at the next window</dd></div>
           <div><dt>Model context window</dt><dd>{status.pending_policy.context_window_tokens ? `${status.pending_policy.context_window_tokens.toLocaleString()} tokens per call` : "Not configured"}</dd></div>
         </dl></div>
       </section>
       <section className="surface topic-manual" aria-label="Manual topic maintenance">
-        <SectionHeading title="Run maintenance now" subtitle="Manual runs and retries share the configured work capacity." />
+        <SectionHeading title="Run Topic maintenance now" subtitle="Manual runs and retries share the configured work capacity." />
         <div className="button-row"><Label htmlFor="topic-batches">Maximum batches</Label><Input id="topic-batches" type="number" min="1" max="100" value={batches} onChange={(event) => setBatches(Number(event.target.value))} />
-          <Button variant="default" className="primary-button" type="button" disabled={busy || !status.enabled || status.paused || Boolean(status.configuration_error) || !Number.isInteger(batches) || batches < 1 || batches > 100} onClick={() => void command("run")}>Run bounded maintenance</Button>
-          <Button variant="outline" className="secondary-button" type="button" disabled={busy} onClick={() => void command(status.paused ? "resume" : "pause")}>{status.paused ? "Resume maintenance" : "Pause maintenance"}</Button>
+          <Button variant="default" className="primary-button" type="button" disabled={busy || !status.enabled || status.paused || Boolean(status.configuration_error) || !Number.isInteger(batches) || batches < 1 || batches > 100} onClick={() => void command("run")}>Run bounded Topic maintenance</Button>
+          <Button variant="outline" className="secondary-button" type="button" disabled={busy} onClick={() => void command(status.paused ? "resume" : "pause")}>{status.paused ? "Resume Topic maintenance" : "Pause Topic maintenance"}</Button>
         </div>
         <form className="topic-reassess" onSubmit={(event) => { event.preventDefault(); void reassess(); }}>
           <h3>Reassess uncategorized Evidence</h3>
@@ -232,7 +232,7 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
           <Label htmlFor="topic-reassess-evidence">Evidence IDs</Label>
           <Textarea id="topic-reassess-evidence" value={reassessEvidence} onChange={(event) => setReassessEvidence(event.target.value)} aria-describedby="topic-reassess-help" />
           <p className="form-meta" id="topic-reassess-help">Enter up to 20 uncategorized Evidence IDs, separated by commas or new lines.</p>
-          <Button variant="outline" type="submit" disabled={busy || !status.enabled || status.paused || Boolean(status.configuration_error) || !validReassessment}>Reassess selected Evidence</Button>
+          <Button variant="outline" type="submit" disabled={busy || !status.enabled || status.paused || Boolean(status.configuration_error) || !validReassessment}>Reassess selected Evidence for Topics</Button>
         </form>
       </section>
       <section className="surface topic-usage" aria-label="Topic maintenance usage">
@@ -245,7 +245,7 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
         <div className="table-wrap"><Table className="data-table"><TableHeader><TableRow><TableHead>Run</TableHead><TableHead>Kind</TableHead><TableHead>Status</TableHead><TableHead>Batches / historical tokens</TableHead><TableHead>Reason</TableHead><TableHead>Action</TableHead></TableRow></TableHeader><TableBody>
           {runs.runs.map((run) => <TableRow key={run.id} className={diagnosticRun === run.id ? "selected-row" : undefined}>
             <TableCell title={run.id}>{run.id.slice(0, 8)}</TableCell><TableCell>{run.kind === "allowance" ? "Historical allowance" : run.kind}</TableCell><TableCell><span className={`status-pill ${run.status === "completed" ? "success" : run.status === "failed" ? "error" : run.retryable ? "warning" : "neutral"}`}>{run.status}</span></TableCell><TableCell>{run.kind === "allowance" ? `${(run.input_tokens ?? 0).toLocaleString()} input / ${(run.output_tokens ?? 0).toLocaleString()} output` : `${run.completed_batches}${run.max_batches ? ` / ${run.max_batches}` : ""}`}</TableCell><TableCell>{run.failure_code ?? "—"}</TableCell>
-            <TableCell><div className="button-row">{run.retryable && <Button variant="outline" type="button" disabled={busy || loadingMore || Boolean(refreshError) || !status.enabled || status.paused || Boolean(status.configuration_error)} onClick={() => void command("run", run.id)}>Retry failed work</Button>}{(run.failure_code || run.status === "failed") && <Button variant="outline" type="button" onClick={(event) => {
+            <TableCell><div className="button-row">{run.retryable && <Button variant="outline" type="button" disabled={busy || loadingMore || Boolean(refreshError) || !status.enabled || status.paused || Boolean(status.configuration_error)} onClick={() => void command("run", run.id)}>Retry failed Topic work</Button>}{(run.failure_code || run.status === "failed") && <Button variant="outline" type="button" onClick={(event) => {
               diagnosticTrigger.current = event.currentTarget;
               setDiagnosticRun(run.id);
             }}>View failure diagnostics</Button>}</div></TableCell>

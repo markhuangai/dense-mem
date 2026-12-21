@@ -1,3 +1,4 @@
+import { guardSeedVerification, headingPolicy, reserveHeadingStartup } from "./heading-admission.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -110,7 +111,7 @@ export function privateEnvironment(state, env) {
 }
 
 export function seedSecrets(state) {
-  return ["EVAL_DATABASE_PASSWORD", "EVAL_API_KEY", "EVAL_CONTROL_TOKEN", "DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY", "DENSE_MEM_EVAL_VERIFIER_URL", "DENSE_MEM_EVAL_EMBED_URL"].map((name) => state.environment[name]).filter(Boolean);
+  return ["EVAL_DATABASE_PASSWORD", "EVAL_RUNTIME_PASSWORD", "EVAL_API_KEY", "EVAL_CONTROL_TOKEN", "DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY", "DENSE_MEM_EVAL_VERIFIER_URL", "DENSE_MEM_EVAL_EMBED_URL"].map((name) => state.environment[name]).filter(Boolean);
 }
 
 export function decisionEnvironment(env, operation) {
@@ -134,7 +135,7 @@ export function serverEnvironment(configured, environment) {
   return {
     ...configured.decisions,
     LOG_LEVEL: "debug", HTTP_ADDR: ":8080", CONTROL_HTTP_ADDR: ":8090", CONTROL_PORTAL_TOKEN: environment.EVAL_CONTROL_TOKEN,
-    POSTGRES_USER: "densemem", POSTGRES_DB: "densemem", POSTGRES_PASSWORD: environment.EVAL_DATABASE_PASSWORD, POSTGRES_HOST: "postgres", POSTGRES_PORT: "5432", POSTGRES_SSLMODE: "disable", POSTGRES_MAX_OPEN_CONNS: String(databaseCapacity(configured.importWorkers).application), POSTGRES_MAX_IDLE_CONNS: "10", ...(configured.importWorkers ? { POSTGRES_ADVISORY_LOCK_CONCURRENCY: String(configured.importWorkers) } : {}),
+    POSTGRES_USER: environment.EVAL_RUNTIME_PASSWORD ? "eval_runtime" : "densemem", POSTGRES_DB: "densemem", POSTGRES_PASSWORD: environment.EVAL_RUNTIME_PASSWORD ?? environment.EVAL_DATABASE_PASSWORD, POSTGRES_HOST: "postgres", POSTGRES_PORT: "5432", POSTGRES_SSLMODE: "disable", POSTGRES_MAX_OPEN_CONNS: String(databaseCapacity(configured.importWorkers).application), POSTGRES_MAX_IDLE_CONNS: "10", ...(configured.importWorkers ? { POSTGRES_ADVISORY_LOCK_CONCURRENCY: String(configured.importWorkers) } : {}),
     RATE_LIMIT_PER_MINUTE: "200000",
     AI_API_URL: configured.embedding, AI_API_KEY: environment.DENSE_MEM_EVAL_EMBED_API_KEY, AI_API_EMBEDDING_MODEL: "text-embedding-3-small", AI_API_EMBEDDING_DIMENSIONS: "1536", AI_API_EMBEDDING_MAX_CONCURRENCY: "2", AI_API_EMBEDDING_MAX_BATCH_ITEMS: "100",
     AI_VERIFIER_API_URL: configured.verifier, AI_VERIFIER_API_KEY: environment.DENSE_MEM_EVAL_API_KEY, AI_VERIFIER_MODEL: configured.model, AI_REMEMBER_MODEL: configured.model, AI_VERIFIER_DISABLE_TEMPERATURE: "true", AI_VERIFIER_MAX_CONCURRENCY: String(Math.max(4, configured.importWorkers || 0)), AI_VERIFIER_MAX_INPUT_TOKENS: String(configured.context - 8192), AI_VERIFIER_MAX_OUTPUT_TOKENS: "8192", AI_VERIFIER_MAX_CANDIDATE_CONTEXT_TOKENS: String(Math.min(50000, Math.floor((configured.context - 8192) / 2))), AI_VERIFIER_TIMEOUT_SECONDS: "300",
@@ -259,6 +260,12 @@ export async function setup(env, options = {}) {
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
+  if (operation === "run" && !fixture && manifest.evaluation_phase === "answers") {
+    const labels = JSON.parse(docker(["image", "inspect", env.EVAL_IMAGE]))[0].Config.Labels;
+    const policy = headingPolicy(labels, manifest, env.EVAL_IMAGE_REVISION, env.EVAL_SOURCE_PR);
+    if (manifest.bound_source && (!policy || env.EVAL_IMAGE_REVISION !== manifest.source_revision)) throw new Error("The authorized heading run requires its own preview");
+    if (policy) manifest.heading_policy = policy;
+  }
   startupStep("manifest_write", () => save(paths.manifestFile, manifest));
   const prefix = `densemem-eval-${paths.runID}`;
   const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
@@ -327,6 +334,12 @@ export async function setup(env, options = {}) {
     await verifySeedCredentialExclusions(docker, `${prefix}-postgres`, inputSeedDir, [password, controlToken, apiKey, state.environment.DENSE_MEM_EVAL_API_KEY, state.environment.DENSE_MEM_EVAL_EMBED_API_KEY]);
   }
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
+  if (operation === "verify-seed") guardSeedVerification(docker, prefix + "-postgres");
+  if (manifest.heading_policy) {
+    state.environment.EVAL_RUNTIME_PASSWORD = secret();
+    mask(state.environment.EVAL_RUNTIME_PASSWORD, env);
+    await reserveHeadingStartup(docker, prefix + "-postgres", state.environment.EVAL_RUNTIME_PASSWORD, signal);
+  }
   if (refreshing) options.beforeStartup?.(prefix + "-postgres");
   let serverVerifier = configured.verifier; let serverEmbedding = configured.embedding;
   if (!refreshing && (fixture || fixed)) {

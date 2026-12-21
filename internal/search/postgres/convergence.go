@@ -66,6 +66,7 @@ func (r *Store) GetSearchConvergence(ctx context.Context, input knowledgecontrac
 	if err != nil {
 		return nil, err
 	}
+	convergence.Headings = r.headingStatus(ctx)
 	return convergence, nil
 }
 
@@ -300,4 +301,26 @@ func validateSearchConvergenceInput(input knowledgecontract.SearchConvergenceInp
 		return errors.New("active search contract is required")
 	}
 	return nil
+}
+
+// Heading coverage is informational. A failed projection must not change
+// ordinary search health or be rendered as zero outstanding work.
+func (r *Store) headingStatus(ctx context.Context) *knowledgecontract.HeadingStatus {
+	var status knowledgecontract.HeadingStatus
+	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		return tx.Raw(`WITH items AS MATERIALIZED (SELECT * FROM heading_maintenance_items)
+ SELECT count(*) FILTER(WHERE invalid_decision OR needs_repair OR status='pending' OR (status='failed' AND retry_at IS NOT NULL)),
+ count(*) FILTER(WHERE status='ready' AND NOT needs_repair AND NOT invalid_decision),
+ (SELECT count(*) FROM recall_heading_vectors v JOIN items q USING(team_id,source_item_id)
+ WHERE q.status='ready' AND NOT q.needs_repair AND NOT q.invalid_decision),
+ count(*) FILTER(WHERE status IN ('skipped','excluded') AND NOT invalid_decision),
+ count(*) FILTER(WHERE status='failed' AND retry_at IS NOT NULL),
+ count(*) FILTER(WHERE status='failed' AND retry_at IS NULL),max(checked_at),
+ (SELECT finished_at FROM heading_maintenance),(SELECT discovered FROM heading_maintenance)
+ FROM items`).Row().Scan(&status.Remaining, &status.Completed, &status.Vectors, &status.Skipped, &status.Retrying, &status.Failed, &status.LastChecked, &status.LastRun, &status.Discovered)
+	})
+	if err != nil {
+		return nil
+	}
+	return &status
 }

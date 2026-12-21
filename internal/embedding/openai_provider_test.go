@@ -1277,3 +1277,20 @@ func TestRecallHopEmbeddingRechecksAfterQueueAndOnRetry(t *testing.T) {
 	require.Equal(t, 2, admissions)
 	require.Equal(t, 1, reached)
 }
+
+func TestHeadingUnitEmbeddingUsage(t *testing.T) {
+	var admissions int
+	var observed []int64
+	ctx := modelprovider.WithAdmissionCallback(t.Context(), func(context.Context) error { admissions++; return nil })
+	ctx = modelprovider.WithEmbeddingUsage(ctx, func(_ context.Context, n int64) error { observed = append(observed, n); return nil })
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		usage := []string{`null`, `{"total_tokens":11}`, `{"prompt_tokens":7,"total_tokens":9}`, `{}`}[admissions-1]
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Request: r, Body: io.NopCloser(strings.NewReader(`{"data":[{"index":0,"embedding":[1]}],"model":"m","usage":` + usage + `}`))}, nil
+	})}
+	provider := NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: "https://fixture.invalid/v1", AIAPIKey: "fixture", AIEmbeddingModel: "m", AIEmbeddingDimensions: 1}, client)
+	for range 4 {
+		_, _, err := provider.Embed(ctx, "fixture")
+		require.NoError(t, err)
+	}
+	require.Equal(t, []int64{11, 7}, observed)
+}

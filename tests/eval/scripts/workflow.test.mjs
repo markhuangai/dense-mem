@@ -1,3 +1,4 @@
+import { headingPolicy } from "./heading-admission.mjs";
 import { readArchivedTrial } from "./archived-trial.mjs";
 import { evaluationSummary } from "./report.mjs";
 import { renderTrialComparison } from "./trial-comparison.mjs";
@@ -180,6 +181,8 @@ test("manual evaluation withholds all live settings and credentials from fixture
   const workflow = await readWorkflow("evaluation.yml");
   assert.equal(workflow.on.workflow_call.secrets["eval-decision-api-key"].required, false);
   const datasets = workflowJob(workflow, "datasets");
+  assert.equal(datasets.env.EVAL_SOURCE_PR, "${{ inputs.pr_number }}");
+  assert.equal(datasets.env.EVAL_PR_NUMBER, undefined);
   const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
   assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}");
   assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
@@ -1669,4 +1672,52 @@ test("live reader selection and server hops are independent, including missing d
     assert.equal(run().complete, false);
     assert.equal(run().expected_answers, expected);
   }
+});
+
+test("heading runs require a supported policy and matching preview revision", () => {
+  const revision = "a".repeat(40);
+  const manifest = { source_revision: revision };
+  const labels = { "io.dense-mem.heading-policy": "remember.heading.v1", "io.dense-mem.preview.head": revision,
+    "org.opencontainers.image.revision": revision };
+  const preview = { ...labels, "io.dense-mem.preview.pr": "1082" };
+  const bound = { ...manifest };
+  headingPolicy(preview, bound, revision, "1082");
+  assert.equal(bound.bound_source, true);
+  const other = { source_revision: "b".repeat(40) };
+  headingPolicy(preview, other, revision, "1083");
+  assert.equal(other.bound_source, undefined);
+  assert.throws(() => headingPolicy(preview, other, revision, "1082"));
+  assert.equal(headingPolicy({}, manifest, revision), "");
+  assert.equal(headingPolicy(labels, manifest, revision), "remember.heading.v1");
+  assert.equal(headingPolicy(labels, { source_revision: "b".repeat(40) }, revision), "remember.heading.v1");
+  assert.throws(() => headingPolicy(labels, { bound_source: true, source_revision: "b".repeat(40) }, revision));
+  assert.throws(() => headingPolicy({ ...labels, "io.dense-mem.heading-policy": "unknown" }, manifest, revision));
+});
+
+test("a reader timeout preserves verified shared initial retrieval credit", t => {
+  t.mock.method(console, "info", () => {});
+  const dataset = { ...registry.datasets[0], questions: { rows: 2 } };
+  const report = frozenReport(dataset);
+  report.identity.heading_policy = "remember.heading.v1";
+  report.headings = { policy: report.identity.heading_policy, digest: "d".repeat(64), vectors: 2 };
+  for (const row of report.scores) {
+    row.recall_at_10 = 1;
+    row.membership = { version: 1, gold_count: 2, ordinal_sha256: "b".repeat(64), candidate_union: [3], returned_top10: [3] };
+  }
+  report.scores[0].completed = false;
+  report.scores[0].exact_match = 0;
+  report.complete = false;
+  report.completed_answers--;
+  report.comparison_matrix[0].completed--;
+  report.comparison_matrix[0].failed++;
+  const metrics = () => aggregate({ datasets: [dataset] }, [report], campaign).datasets[0].source_metrics;
+  assert.deepEqual(metrics().membership, { measured: 2, missing: 0, expected: 2, union_recall: 1, returned_recall: 1 });
+  assert.equal(metrics().single.failed, 1);
+  assert.equal(metrics().incomplete_questions, 1);
+  assert.equal(metrics().single.recall_at_10, 1);
+  delete report.scores[0].membership;
+  assert.equal(metrics().membership.measured, 2);
+  report.scores[2].completed = false;
+  delete report.scores[2].membership;
+  assert.equal(metrics().membership.missing, 1);
 });

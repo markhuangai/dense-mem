@@ -190,6 +190,20 @@ test("provider fixture emits complete Evidence assessment and invalid allowlist 
   assert.equal(fixtureChatResponse(request, "assessment-missing").evidence_security_results.length, 0);
 });
 
+test("partition fixtures honor the selected image's closed item schema", () => {
+  const request = structuredRequest("dense_mem_semantic_partition_response", {
+    request_id: "fixture", policy_version: "fixture",
+    items: [{ item_id: "item:0", boundary_text: "Atlas migration notes\n⟦p1⟧Storage moved." }],
+  });
+  const fields = { item_id: {}, cut_refs: {} };
+  request.response_format.json_schema.schema = { properties: { items: { items: { properties: fields } } } };
+  const legacy = { item_id: "item:0", cut_refs: ["p1"] };
+  assert.deepEqual(fixtureChatResponse(request, "partition-split").items, [legacy]);
+  fields.heading = {};
+  assert.deepEqual(fixtureChatResponse(request, "partition-split").items, [{ ...legacy, heading: { kind: "title", text: "" } }]);
+  assert.deepEqual(fixtureChatResponse(request).items[0].heading, { kind: "skip", text: "" });
+});
+
 test("partition fixture faults survive boundary annotations and exercise complete responses", () => {
   const requestFor = (fault, separator = "\r\n\r\n ") => structuredRequest("dense_mem_semantic_partition_response", {
     request_id: "partition",

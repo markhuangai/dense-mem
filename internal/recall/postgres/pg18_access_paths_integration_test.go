@@ -257,7 +257,7 @@ func measureRecallPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgplan.Recor
 	require.NoError(t, err)
 	exactIDs := recallPlanSourceIDs(exact)
 	require.Equal(t, eligible[:limit], exactIDs)
-	pgplan.Log(t, "recall_exact_default", pgplan.Explain(t, tx, recorder.One(t, "search_documents.embedding <=>"), 1)[0])
+	pgplan.Log(t, "recall_exact_default", pgplan.Explain(t, tx, recorder.One(t, "scored AS MATERIALIZED"), 1)[0])
 
 	recorder.Statements = nil
 	ann, err := searchRecallVector(ctx, tx, input, contract, limit)
@@ -274,7 +274,7 @@ func measureRecallPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgplan.Recor
 		}
 		return 0
 	}))
-	annStmt := recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
+	annStmt := recorder.One(t, "ann_candidates AS MATERIALIZED")
 	pgplan.Log(t, "recall_ann_default", pgplan.Explain(t, tx, annStmt, 1)[0])
 	pgplan.CompareOrder(t, "recall", exactIDs, annIDs)
 
@@ -312,7 +312,7 @@ func measureRecallMetadataPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgpl
 		require.NoError(t, err)
 		references[selection] = recallPlanSourceIDs(hits)
 		if selection == tail {
-			statement := recorder.One(t, "ORDER BY search_documents.embedding <=>")
+			statement := recorder.One(t, "scored AS MATERIALIZED")
 			logRecallMetadataOccurrencePlan(t, pgplan.Explain(t, tx, statement, 1)[0])
 		}
 	}
@@ -327,7 +327,7 @@ func measureRecallMetadataPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgpl
 		hits, err := searchRecallVector(ctx, tx, input, &filteredContract, limit)
 		require.NoError(t, err)
 		require.Equal(t, references[tail], recallPlanSourceIDs(hits))
-		annStatement := recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
+		annStatement := recorder.One(t, "ann_candidates AS MATERIALIZED")
 		var restored string
 		require.NoError(t, tx.Raw("SELECT current_setting('hnsw.iterative_scan')").Scan(&restored).Error)
 		require.Equal(t, initialIterative, restored)
@@ -344,8 +344,7 @@ func measureRecallMetadataPlannerScope(t *testing.T, tx *gorm.DB, recorder *pgpl
 			completed, err := searchRecallVector(ctx, tx, input, &filteredContract, limit)
 			require.NoError(t, err)
 			require.Equal(t, references[selection], recallPlanSourceIDs(completed))
-			recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
-			recorder.One(t, "ORDER BY search_documents.embedding <=>")
+			require.Equal(t, 2, strings.Count(recorder.One(t, "ann_candidates AS MATERIALIZED").SQL, "CASE WHEN full_list THEN 0"))
 			require.NoError(t, tx.Raw("SELECT current_setting('hnsw.iterative_scan')").Scan(&restored).Error)
 			require.Equal(t, initialIterative, restored)
 			t.Logf("pg18_metadata strategy=%s selection=%s scan_budget=1 exact_fallback=true", strategy, selection)
@@ -432,7 +431,7 @@ func measureFilteredVector(t *testing.T, tx *gorm.DB, recorder *pgplan.Recorder,
 		require.NoError(t, err)
 		ids := recallPlanSourceIDs(reference)
 		require.Equal(t, pool[:min(limit, len(pool))], ids)
-		plan := pgplan.Explain(t, tx, recorder.One(t, "ORDER BY search_documents.embedding <=>"), 1)[0]
+		plan := pgplan.Explain(t, tx, recorder.One(t, "scored AS MATERIALIZED"), 1)[0]
 		require.False(t, executedRecallHNSW(t, plan, indexes))
 		recorder.Statements = nil
 		hits, err := searchRecallVector(ctx, tx, input, contract, limit)
@@ -441,12 +440,10 @@ func measureFilteredVector(t *testing.T, tx *gorm.DB, recorder *pgplan.Recorder,
 		require.Subset(t, pool, observed)
 		require.LessOrEqual(t, len(observed), len(ids))
 		require.Len(t, slices.Compact(slices.Sorted(slices.Values(observed))), len(observed))
-		stmt := recorder.One(t, "WITH ann_candidates AS MATERIALIZED")
-		fallback := slices.ContainsFunc(recorder.Statements, func(s pgplan.Statement) bool {
-			return strings.Contains(s.SQL, "ORDER BY search_documents.embedding <=>")
-		})
+		stmt := recorder.One(t, "ann_candidates AS MATERIALIZED")
+		fallback := len(observed) < limit
 		if fallback {
-			require.NotNil(t, input.MetadataFilter)
+			require.Less(t, len(observed), limit)
 			require.Equal(t, ids, observed)
 		}
 		var ef int

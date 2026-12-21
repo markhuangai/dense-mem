@@ -27,6 +27,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallpostgres "github.com/markhuangai/dense-mem/internal/recall/postgres"
+	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/service/onboarding"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
@@ -584,6 +585,8 @@ func RunActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
+	headings := searchapp.HeadingMaintenance{Protector: diagnosticProtector, Repository: knowledgeStore, Transport: assessorProvider, Limits: assessmentLimits, Executor: semanticwrite.NewProviderExecutor(openaiProvider), Logger: rootSlogLogger(logger)}
+	lifecycle.start("memory headings", headings.Start)
 	lifecycle.start("search reconciliation", func(ctx context.Context) {
 		startSearchReconciliation(ctx, searchApplication.Reconciliation, logger)
 	})

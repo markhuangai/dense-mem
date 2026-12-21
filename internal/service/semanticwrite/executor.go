@@ -205,11 +205,16 @@ func validateVector(vector []float32, dimensions int) error {
 	if len(vector) != dimensions {
 		return fmt.Errorf("dimensions %d, expected %d", len(vector), dimensions)
 	}
+	nonzero := false
 	for index, value := range vector {
+		nonzero = nonzero || value != 0
 		f := float64(value)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("non-finite value at index %d", index)
 		}
+	}
+	if !nonzero {
+		return errors.New("zero-norm embedding")
 	}
 	return nil
 }

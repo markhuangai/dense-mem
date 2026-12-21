@@ -53,3 +53,19 @@ func NotifyAdmission(ctx context.Context) error {
 	}
 	return nil
 }
+
+type embeddingUsageKey struct{}
+
+// WithEmbeddingUsage attaches a per-response observer to the admitted batch.
+func WithEmbeddingUsage(ctx context.Context, record func(context.Context, int64) error) context.Context {
+	return context.WithValue(ctx, embeddingUsageKey{}, record)
+}
+
+// NotifyEmbeddingUsage leaves missing or unusable counts unpriced.
+func NotifyEmbeddingUsage(ctx context.Context, tokens int64) error {
+	record, _ := ctx.Value(embeddingUsageKey{}).(func(context.Context, int64) error)
+	if tokens > 0 && record != nil {
+		return record(ctx, tokens)
+	}
+	return nil
+}

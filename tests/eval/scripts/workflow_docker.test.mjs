@@ -1,3 +1,6 @@
+import { guardSeedVerification, reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
+import { postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { docker as workflowDocker } from "./workflow.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -513,4 +516,67 @@ test("a real older PostgreSQL seed migrates once and survives re-export, recover
   for (const kind of ["volume", "network", "container"]) {
     assert.equal(docker(kind, "ls", ...(kind === "container" ? ["--all"] : []), "--filter", "label=" + ownershipLabel + "=" + location(env).runID, "--quiet"), "");
   }
+});
+
+test("heading admission blocks incomplete work and keeps verified decisions across interruption", { timeout: 240_000 }, async t => {
+  requireRunner(process.env);
+  const env = { ...process.env, EVAL_MODE: "fixtures", EVAL_DATASET: "heading_" + randomUUID().replaceAll("-", "") };
+  const { directory, runID, stateFile } = location(env);
+  const container = `densemem-eval-${runID}-postgres`;
+  const volume = container, network = `densemem-eval-${runID}-network`;
+  const label = `${ownershipLabel}=${runID}`;
+  fs.mkdirSync(directory, { mode: 0o700 });
+  saveRuntimeJSON(stateFile, { runID, containers: [container], volume, network, environment: {} });
+  t.after(async () => {
+    await cleanup(env);
+    fs.rmSync(directory, { recursive: true });
+  });
+  docker("network", "create", "--label", label, network);
+  docker("volume", "create", "--label", label, volume);
+  const pgEnv = path.join(directory, "postgres.env");
+  fs.writeFileSync(pgEnv, `POSTGRES_USER=densemem\nPOSTGRES_DB=densemem\nPOSTGRES_PASSWORD=${randomUUID()}\n`, { mode: 0o600 });
+  docker("run", "--detach", "--name", container, "--label", label, "--network", network, "--env-file", pgEnv,
+    "--mount", `type=volume,source=${volume},target=/var/lib/postgresql`, postgresImage);
+  const ready = async () => {
+    const until = Date.now() + 60_000;
+    while (spawnSync("docker", ["exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "densemem"], { timeout: 5000 }).status !== 0) {
+      assert.ok(Date.now() < until);
+      await delay(200);
+    }
+  };
+  await ready();
+  const sql = statement => workflowDocker(["exec", "-i", "--user", "postgres", container,
+    "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"], { input: statement });
+  guardSeedVerification(workflowDocker, container);
+  sql("CREATE TABLE heading_maintenance(attempts int); INSERT INTO heading_maintenance VALUES (2)");
+  assert.throws(() => sql("UPDATE heading_maintenance SET attempts=attempts+1"));
+  assert.equal(sql("SELECT attempts FROM heading_maintenance"), "2");
+  guardSeedVerification(workflowDocker, container, true);
+  assert.equal(sql("SELECT to_regnamespace('eval_guard') IS NULL"), "t");
+  sql("DROP TABLE heading_maintenance");
+  await reserveHeadingStartup(workflowDocker, container, createHash("sha256").update(randomUUID()).digest("base64url"));
+  assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");
+  sql("ALTER ROLE eval_runtime BYPASSRLS");
+  assert.throws(() => verifyHeadingRole(workflowDocker, container), /privileged/);
+  sql("ALTER ROLE eval_runtime NOBYPASSRLS");
+  verifyHeadingRole(workflowDocker, container);
+  sql(`CREATE TABLE heading_maintenance(discovered boolean, backend integer);
+    INSERT INTO heading_maintenance VALUES(true,NULL);
+    CREATE TABLE decisions(id integer PRIMARY KEY, status text, expected text, observed text, retry_at timestamptz);
+    CREATE VIEW heading_maintenance_items AS SELECT status, retry_at, status IS NULL AS invalid_decision,
+      status='ready' AND observed IS DISTINCT FROM expected AS needs_repair FROM decisions;
+    INSERT INTO decisions VALUES (1,'ready','a','a',NULL),(2,'pending','b',NULL,NULL);`);
+  const admission = fs.readFileSync(new URL("../../../internal/evalharness/heading_readiness.sql", import.meta.url), "utf8");
+  assert.equal(sql(admission), "1|0");
+  docker("restart", container);
+  await ready();
+  assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "t");
+  assert.equal(sql("SELECT observed FROM decisions WHERE id=1"), "a");
+  assert.equal(sql(admission), "1|0");
+  sql("UPDATE decisions SET status='ready',observed='wrong' WHERE id=2");
+  assert.equal(sql(admission), "1|0");
+  sql("UPDATE decisions SET observed=expected WHERE id=2");
+  assert.equal(sql(admission), "0|0");
+  await cleanup(env);
+  for (const [kind, name] of [["container", container], ["volume", volume], ["network", network]]) assert.equal(exists(kind, name), false);
 });

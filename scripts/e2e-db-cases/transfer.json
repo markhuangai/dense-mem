@@ -3,6 +3,16 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestHeadingTransferConsent",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestHeadingTransferConsent$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/transfer_integration_test.go",
+      "required_subtests": [
+        "compatible", "changed_model", "expired_while_draining", "unrelated_team"
+      ]
+    },
+    {
       "id": "transfer/TestTeamTransferSnapshotCheckpointRelease",
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferSnapshotCheckpointRelease$",

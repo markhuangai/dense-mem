@@ -283,7 +283,9 @@ func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string
 			RetryAfter: retryAfterDuration(resp.Header.Get("Retry-After")),
 		}
 	}
-	p.recordEmbeddingUsage(ctx, respBody.Usage, len(texts))
+	if err := p.recordEmbeddingUsage(ctx, respBody.Usage, len(texts)); err != nil {
+		return nil, "", err
+	}
 
 	if len(respBody.Data) != len(texts) {
 		return nil, "", &embeddingcontract.ProviderError{
@@ -361,10 +363,10 @@ func recordEmbeddingExchange(ctx context.Context, model string, requestBody, res
 	recorder.RecordProviderExchange(ctx, exchange)
 }
 
-func (p *OpenAIEmbeddingProvider) recordEmbeddingUsage(ctx context.Context, usage *openAIEmbeddingUsage, itemCount int) {
+func (p *OpenAIEmbeddingProvider) recordEmbeddingUsage(ctx context.Context, usage *openAIEmbeddingUsage, itemCount int) error {
 	if usage == nil {
 		observability.RecordAIOperationUnpriced(ctx, p.metrics, observability.AIComponentEmbedding, p.model, "missing_usage")
-		return
+		return nil
 	}
 	inputTokens := usage.PromptTokens
 	if inputTokens == 0 && usage.TotalTokens > 0 {
@@ -382,6 +384,7 @@ func (p *OpenAIEmbeddingProvider) recordEmbeddingUsage(ctx context.Context, usag
 		ItemCount:   itemCount,
 		Source:      observability.AITokenSourceProvider,
 	})
+	return modelprovider.NotifyEmbeddingUsage(ctx, inputTokens)
 }
 
 func providerErrorCode(err *openAIProviderError) string {

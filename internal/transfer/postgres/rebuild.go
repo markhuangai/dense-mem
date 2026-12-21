@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -43,7 +44,11 @@ func (r *store) planTransferSearchTx(ctx context.Context, tx *gorm.DB, config tr
 			if document.Current && reuseCurrent {
 				continue
 			}
-			if document.TeamID != job.Review.Inventory.TeamID.String() || (document.SourceTable != "evidence_fragments" && document.SourceTable != "topics") || document.Text == "" || document.Hash != storage.SearchDocumentHash(document.Text) {
+			hash := storage.SearchDocumentHash(document.Text)
+			if document.SourceTable == "recall_heading_vectors" {
+				hash = knowledge.HeadingInputHash(document.Text)
+			}
+			if document.TeamID != job.Review.Inventory.TeamID.String() || (document.SourceTable != "evidence_fragments" && document.SourceTable != "topics" && document.SourceTable != "recall_heading_vectors") || document.Text == "" || document.Hash != hash {
 				return nil, transfer.ErrIntegrity
 			}
 			columns, err := primaryColumns(tx, document.SourceTable)
@@ -300,42 +305,54 @@ func (r *store) publishTransferSearchTx(ctx context.Context, tx *gorm.DB, identi
 	if err := tx.Raw("SELECT id FROM team_transfer_rebuild_documents WHERE job_id=? ORDER BY id", job.ID).Scan(&ids).Error; err != nil {
 		return err
 	}
-	for _, id := range ids {
-		document, err := readRebuildDocumentTx(tx, identity, job.ID, id)
-		if err != nil {
-			return err
+	// Heading rows bind the published ordinary document version. Process
+	// approved ordinary documents first without retaining a corpus of plaintext.
+	var headings []uuid.UUID
+	for phase := 0; phase < 2; phase++ {
+		if phase == 1 {
+			ids = headings
 		}
-		var ciphertext, state, consent string
-		if err := tx.Raw("SELECT state,consent_version,vector_ciphertext FROM team_transfer_rebuild_documents WHERE job_id=? AND id=?", job.ID, id).Row().Scan(&state, &consent, &ciphertext); err != nil {
-			return err
-		}
-		if state != "complete" {
-			return transfer.ErrIntegrity
-		}
-		var approved bool
-		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM team_transfer_rebuild_consents WHERE job_id=? AND version=? AND contract_fingerprint=?)", job.ID, consent, config.Contract.Fingerprint).Row().Scan(&approved); err != nil {
-			return err
-		}
-		if !approved {
-			return transfer.ErrIntegrity
-		}
-		raw, err := transfer.Decrypt(identity, ciphertext)
-		if err != nil {
-			return err
-		}
-		var vector protectedRebuildVector
-		if json.Unmarshal(raw, &vector) != nil || vector.ID != id || vector.CopyID != document.CopyID || vector.ConsentVersion != consent || len(vector.Vector) != config.Fence.Dimensions {
-			return transfer.ErrIntegrity
-		}
-		index := 0
-		if document.Document.Kind == "topic" {
-			index = 1
-		}
-		if len(r.searchOwners) != 2 {
-			return transfer.ErrBlocked
-		}
-		if err := r.searchOwners[index].PublishTransferSearchTx(ctx, tx, config.ActiveContract, document.Document, vector.Vector); err != nil {
-			return err
+		for _, id := range ids {
+			document, err := readRebuildDocumentTx(tx, identity, job.ID, id)
+			if err != nil {
+				return err
+			}
+			if phase == 0 && document.Document.SourceTable == "recall_heading_vectors" {
+				headings = append(headings, id)
+				continue
+			}
+			var ciphertext, state, consent string
+			if err := tx.Raw("SELECT state,consent_version,vector_ciphertext FROM team_transfer_rebuild_documents WHERE job_id=? AND id=?", job.ID, id).Row().Scan(&state, &consent, &ciphertext); err != nil {
+				return err
+			}
+			if state != "complete" {
+				return transfer.ErrIntegrity
+			}
+			var approved bool
+			if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM team_transfer_rebuild_consents WHERE job_id=? AND version=? AND contract_fingerprint=?)", job.ID, consent, config.Contract.Fingerprint).Row().Scan(&approved); err != nil {
+				return err
+			}
+			if !approved {
+				return transfer.ErrIntegrity
+			}
+			raw, err := transfer.Decrypt(identity, ciphertext)
+			if err != nil {
+				return err
+			}
+			var vector protectedRebuildVector
+			if json.Unmarshal(raw, &vector) != nil || vector.ID != id || vector.CopyID != document.CopyID || vector.ConsentVersion != consent || len(vector.Vector) != config.Fence.Dimensions {
+				return transfer.ErrIntegrity
+			}
+			index := 0
+			if document.Document.Kind == "topic" {
+				index = 1
+			}
+			if len(r.searchOwners) != 2 {
+				return transfer.ErrBlocked
+			}
+			if err := r.searchOwners[index].PublishTransferSearchTx(ctx, tx, config.ActiveContract, document.Document, vector.Vector); err != nil {
+				return err
+			}
 		}
 	}
 	for _, owner := range r.searchOwners {

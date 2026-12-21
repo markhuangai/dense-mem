@@ -74,6 +74,14 @@ func scoreFilename(ordinal int, policy string) string {
 func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Report, bool, error) {
 	expected := NewReport(manifest, corpusCount, len(questions))
 	checkIdentity := func(report Report) bool {
+		if manifest.HeadingPolicy != "" && (report.Complete || len(report.Scores) > 0 || report.Headings != nil) {
+			if report.Headings == nil || report.Headings.Policy != manifest.HeadingPolicy || report.Headings.Vectors < 1 {
+				return false
+			}
+			if digest, err := hex.DecodeString(report.Headings.Digest); err != nil || len(digest) != 32 {
+				return false
+			}
+		}
 		identity := report.Identity
 		identity.CanonicalHash, identity.SeedRelease, identity.SeedPreparationWorkers = "", "", 0
 		return reflect.DeepEqual(identity, expected.Identity) && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers && report.ExpectedSearches == expected.ExpectedSearches
@@ -85,12 +93,12 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 			return Report{}, false, errors.New("terminal evaluation report has a different identity")
 		}
 		if report.Identity.Phase == "answers" {
-			locked := make(map[string]bool, len(questions))
+			locked := make(map[string]Question, len(questions))
 			for _, q := range questions {
-				locked[q.ID] = true
+				locked[q.ID] = q
 			}
 			for _, score := range report.Scores {
-				if !locked[score.QuestionID] {
+				if q, ok := locked[score.QuestionID]; !ok || (manifest.HeadingPolicy != "" && !matchesOrdinals(score, q)) {
 					return Report{}, false, errors.New("terminal answer outside locked questions")
 				}
 			}
@@ -112,7 +120,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 		return Report{}, false, err
 	}
 	canonicalHash, hashErr := hex.DecodeString(report.Identity.CanonicalHash)
-	if !checkIdentity(report) || hashErr != nil || len(canonicalHash) != 32 || report.ImportedRows != corpusCount ||
+	if (manifest.HeadingPolicy != "" && report.Headings == nil) || !checkIdentity(report) || hashErr != nil || len(canonicalHash) != 32 || report.ImportedRows != corpusCount ||
 		len(report.Scores) != 0 || len(report.Searches) != 0 || report.SearchSummary != nil || report.ModelVerified || report.CaptureComplete || report.Complete {
 		return Report{}, false, errors.New("evaluation checkpoint seed verification has a different identity")
 	}
@@ -151,7 +159,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 		body, err := json.Marshal(score)
 		if err != nil || record.Hash != bytesHash(body) || record.Seed != hash ||
 			record.Ordinal < 0 || record.Ordinal >= len(questions) || score.QuestionID != questions[record.Ordinal].ID ||
-			name != scoreFilename(record.Ordinal, score.Policy) ||
+			name != scoreFilename(record.Ordinal, score.Policy) || (manifest.HeadingPolicy != "" && !matchesOrdinals(score, questions[record.Ordinal])) ||
 			report.Identity.Phase == "answers" && !slices.Contains(readerPolicies(report.Identity.ReaderMode), score.Policy) {
 			return Report{}, false, errors.New("evaluation score checkpoint is corrupt or belongs to a different run")
 		}

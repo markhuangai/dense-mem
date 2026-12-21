@@ -252,6 +252,10 @@ func (r *Store) commitRememberInTx(ctx context.Context, tx *gorm.DB, input Synch
 			}
 			appendSemanticSearchDocument(semanticResult, document)
 		}
+		stage = "heading_embeddings"
+		if err := commitRememberHeadings(ctx, tx, input, contract, vectors); err != nil {
+			return err
+		}
 		result.SearchDocumentsDuration = time.Since(searchStarted)
 		publicResult := rememberPublicResult(input, evidence, semanticResult)
 		stage = "topic_assignment"
@@ -341,6 +345,13 @@ func inlineEmbeddingVectorsByHash(embeddings []InlineEmbeddingResult, dimensions
 		}
 		if len(embedding.Embedding) != dimensions {
 			return nil, fmt.Errorf("%w: vector dimensions do not match rendered document", ErrInlineEmbeddingPlanMismatch)
+		}
+		nonzero := false
+		for _, v := range embedding.Embedding {
+			nonzero = nonzero || v != 0
+		}
+		if !nonzero {
+			return nil, fmt.Errorf("%w: zero-norm embedding", ErrInlineEmbeddingPlanMismatch)
 		}
 		literal, err := storagepostgres.VectorLiteral(embedding.Embedding)
 		if err != nil {

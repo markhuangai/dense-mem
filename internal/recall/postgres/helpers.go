@@ -57,9 +57,9 @@ type searchHitScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanSearchHit(scanner searchHitScanner) (SearchHit, error) {
+func scanSearchHit(scanner searchHitScanner, vector ...bool) (SearchHit, error) {
 	var hit SearchHit
-	err := scanner.Scan(
+	fields := []any{
 		&hit.TeamID,
 		&hit.SearchDocumentID,
 		&hit.SourceKind,
@@ -70,6 +70,10 @@ func scanSearchHit(scanner searchHitScanner) (SearchHit, error) {
 		&hit.SearchState,
 		&hit.Distance,
 		&hit.TextRank,
-	)
+	}
+	if len(vector) > 0 && vector[0] {
+		fields = append(fields, &hit.HeadingVersion)
+	}
+	err := scanner.Scan(fields...)
 	return hit, err
 }

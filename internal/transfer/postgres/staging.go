@@ -408,6 +408,10 @@ func insertRecordTx(tx *gorm.DB, name string, row json.RawMessage) error {
 	if err := json.Unmarshal(row, &fields); err != nil {
 		return err
 	}
+	// A source can never grant the destination permission to generate headings.
+	if name == "remember_headings" {
+		delete(fields, "local_heading_intake")
+	}
 	selected := []string{}
 	for _, column := range columns {
 		if _, ok := fields[column]; ok {

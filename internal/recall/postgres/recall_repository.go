@@ -256,15 +256,19 @@ func searchRecallExactVectorSources(ctx context.Context, tx *gorm.DB, input Reca
 	}
 	filter, filterArgs := recallEvidenceEligibility(input, "source_fragment", true)
 	sourceClause, _ := recallSourceFilter("search_documents.source_id", sourceIDs, nil)
+	relation, bindings, err := headingRelation(input, contract)
+	if err != nil {
+		return nil, err
+	}
 	query := `
 		SELECT search_documents.team_id::text, search_documents.search_document_id::text,
 		       search_documents.source_kind, search_documents.source_id::text,
 		       search_documents.source_version, search_documents.document_version,
 		       search_documents.embedding_contract_id::text,
 		       search_documents.search_state,
-		       (search_documents.embedding <=> ?::vector)::double precision AS distance,
-		       0::double precision AS text_rank
-		FROM search_documents
+		       (COALESCE(hv.embedding,search_documents.embedding) <=> ?::vector)::double precision AS distance,
+		       0::double precision AS text_rank, COALESCE(` + headingVersion + `,'')
+		FROM search_documents LEFT JOIN eligible_headings hv ON ` + headingMatch + `
 		` + recallEvidenceSourceJoin(sourceIDs != nil) + `
 		WHERE search_documents.team_id = ?::uuid
 		  AND search_documents.source_kind = 'evidence'
@@ -278,19 +282,17 @@ func searchRecallExactVectorSources(ctx context.Context, tx *gorm.DB, input Reca
 	if sourceIDs != nil {
 		args = append(args, pq.Array(sourceIDs))
 	}
-	if sourceIDs != nil {
-		query = recallBoundedVectorQuery(query)
-		args = append(args, limit)
-	} else {
-		query += " ORDER BY search_documents.embedding <=> ?::vector ASC, search_documents.search_document_id ASC LIMIT ?"
-		args = append(args, vectorLiteral, limit)
-	}
+	// The generation lookup is volatile, so the outer source constraint
+	// cannot be pushed through the eligible_headings CTE.
+	headingClause, bindings := recallSourceFilter("v.fragment_id", sourceIDs, bindings)
+	query = "WITH eligible_headings AS (" + relation + headingClause + "), scored AS MATERIALIZED (" + query + ") SELECT * FROM scored ORDER BY distance,search_document_id LIMIT ?"
+	args = append(append(bindings, args...), limit)
 	rows, err := tx.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSearchHits(rows)
+	return scanSearchHits(rows, true)
 }
 
 func searchRecallANNVector(
@@ -319,7 +321,8 @@ func searchRecallANNVector(
 	if err := setRecallANNQueryEFSearch(ctx, tx, contract, candidateLimit); err != nil {
 		return nil, err
 	}
-	if input.MetadataFilter != nil {
+	// Both physical lists can be sparse after excluding the other set.
+	{
 		var previous string
 		if err := tx.WithContext(ctx).Raw("SELECT COALESCE(current_setting('hnsw.iterative_scan', true), 'off')").Scan(&previous).Error; err != nil {
 			return nil, err
@@ -335,24 +338,12 @@ func searchRecallANNVector(
 		}()
 	}
 	filter, filterArgs := recallEvidenceEligibility(input, "source_fragment", true)
-	query := fmt.Sprintf(`
-		WITH ann_candidates AS MATERIALIZED (
-			SELECT search_documents.team_id, search_documents.search_document_id
-			FROM search_documents
-			JOIN evidence_fragments AS source_fragment
-			  ON source_fragment.team_id = search_documents.team_id
-			 AND source_fragment.fragment_id = search_documents.source_id
-			WHERE search_documents.team_id = ?::uuid
-			  AND search_documents.source_kind = 'evidence'
-			  AND search_documents.embedding_contract_id = %s::uuid
-			  AND search_documents.embedding_dimensions = %d
-			  AND search_documents.search_state = 'current'
-			  AND search_documents.embedding IS NOT NULL
-			%s
-			ORDER BY %s ASC, search_documents.search_document_id ASC
-			LIMIT ?
-		)
-		SELECT document.team_id::text,
+	relation, dependencies, err := headingRelation(input, contract)
+	if err != nil {
+		return nil, err
+	}
+	query := "WITH ann_candidates AS MATERIALIZED (" + headingANNQuery(contractLiteral, contract.EmbeddingDimensions, filter, annDistance, relation) + `)
+ SELECT document.team_id::text,
 		       document.search_document_id::text,
 		       document.source_kind,
 		       document.source_id::text,
@@ -360,32 +351,37 @@ func searchRecallANNVector(
 		       document.document_version,
 		       document.embedding_contract_id::text,
 		       document.search_state,
-		       (document.embedding <=> ?::vector)::double precision AS distance,
-		       0::double precision AS text_rank
+		       (candidate.candidate_vector <=> ?::vector)::double precision AS distance,
+		       0::double precision AS text_rank,candidate.heading_version
 		FROM ann_candidates AS candidate
 		JOIN search_documents AS document
 		  ON document.team_id = candidate.team_id
 		 AND document.search_document_id = candidate.search_document_id
-		ORDER BY document.embedding <=> ?::vector ASC, document.search_document_id ASC
+		ORDER BY candidate.candidate_vector <=> ?::vector ASC, document.search_document_id ASC
 		LIMIT ?
-	`, contractLiteral, contract.EmbeddingDimensions, filter, annDistance)
-	args := append([]any{input.TeamID}, filterArgs...)
-	args = append(args, vectorLiteral, candidateLimit, vectorLiteral, vectorLiteral, limit)
+	`
+	var args []any
+	for range 2 {
+		args = append(args, input.TeamID)
+		args = append(args, filterArgs...)
+		args = append(args, dependencies...)
+		args = append(args, vectorLiteral, candidateLimit, candidateLimit, input.TeamID)
+		args = append(args, filterArgs...)
+		args = append(args, dependencies...)
+		args = append(args, vectorLiteral, candidateLimit)
+	}
+	args = append(args, vectorLiteral, vectorLiteral, limit)
 	rows, err := tx.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
-	hits, err = scanSearchHits(rows)
+	hits, err = scanSearchHits(rows, true)
 	closeErr := rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	if closeErr != nil {
 		return nil, closeErr
-	}
-	// Bounded iterative scans can still stop before sparse eligible rows; complete only an observed short shortlist.
-	if input.MetadataFilter != nil && len(hits) < limit {
-		return searchRecallExactVector(ctx, tx, input, contract, limit)
 	}
 	return hits, nil
 }
@@ -555,10 +551,10 @@ func recallEvidenceEligibility(input RecallEvidenceInput, alias string, excludeK
 	return filter, args
 }
 
-func scanSearchHits(rows *sql.Rows) ([]SearchHit, error) {
+func scanSearchHits(rows *sql.Rows, vector ...bool) ([]SearchHit, error) {
 	hits := []SearchHit{}
 	for rows.Next() {
-		hit, err := scanSearchHit(rows)
+		hit, err := scanSearchHit(rows, vector...)
 		if err != nil {
 			return nil, err
 		}

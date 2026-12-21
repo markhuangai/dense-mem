@@ -130,6 +130,24 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     }
   }
   lines.push("", "Reported tokens cover available measurements. Each dataset report records usage limitations.");
+  if (report.datasets.some(row => row.headings)) {
+    lines.push("", "### Heading preparation", "", "Both readers share one first Recall. Their difference cannot isolate the heading effect.",
+      "", "| Dataset | Build (s) | Titles | Generated | Skips | Vectors | Scans | Items inspected | Model calls | Embedding batches | Retries | Reported input tokens | Reported output tokens | Unknown usage | Storage (bytes) |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    for (const row of report.datasets) {
+      const h = row.headings;
+      if (!h) continue;
+      const counts = [h.titles, h.generated, h.skipped, h.vectors, h.scans, h.inspected, h.assessments, h.embedding_batches, h.retries, h.input_tokens, h.output_tokens, h.unknown_usage, h.storage_bytes];
+      lines.push(`| ${label(row.dataset)} | ${seconds(row.timings_ms?.heading_maintenance)} | ${counts.map(value => number(value)).join(" | ")} |`);
+    }
+    lines.push("", "### Shared initial Recall", "", "Union coverage uses the final authorized lookup lists. Returned coverage uses the first ten Evidence slots. Historical source changes require matching membership receipts.",
+      "", "| Dataset | Measured / expected | Union recall | Returned R@10 |", "| --- | ---: | ---: | ---: |");
+    for (const row of report.datasets) {
+      const m = row.source_metrics?.membership;
+      const coverage = value => Number.isFinite(value) ? (100 * value).toFixed(2) + "%" : "Unavailable";
+      if (m) lines.push(`| ${label(row.dataset)} | ${m.measured} / ${m.expected} | ${coverage(m.union_recall)} | ${coverage(m.returned_recall)} |`);
+    }
+  }
   if (!split) {
     lines.push("", "| Dataset | Scoring (s) | Capture sink (s) | Runtime log preservation (s) |", "| --- | ---: | ---: | ---: |");
     for (const { dataset, timings_ms: timings } of report.datasets) {

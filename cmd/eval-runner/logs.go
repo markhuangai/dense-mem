@@ -167,6 +167,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		var record struct {
 			Level          string                             `json:"level"`
 			Message        string                             `json:"msg"`
+			Operation      string                             `json:"operation_id"`
 			Exchange       string                             `json:"exchange_id"`
 			Direction      string                             `json:"direction"`
 			Correlation    string                             `json:"correlation_id"`
@@ -388,6 +389,8 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 						name = request.Text.Format.Name
 					}
 					switch name {
+					case "remember_heading_v1":
+						item.Phase = "heading_assessment"
 					case "dense_mem_semantic_partition_response":
 						item.Phase = "intake_partition"
 					case "dense_mem_evidence_assessment_response":
@@ -397,7 +400,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					case "ontology_evidence_organization_v3", "ontology_evidence_organization_v4":
 						item.Phase = "ontology"
 					default:
-						if request.Input != nil {
+						if record.Operation == "heading_embedding" {
+							item.Phase = "heading_embedding"
+						} else if request.Input != nil {
 							item.Phase = "embedding"
 						} else {
 							item.Phase = "other"
@@ -513,6 +518,7 @@ type hopItem struct {
 }
 
 type hopRank struct {
+	Items   []hopItem      `json:"items"`
 	Version int            `json:"version"`
 	Recall  string         `json:"recall_id"`
 	Phase   string         `json:"phase"`
@@ -533,11 +539,38 @@ type hopRankLookup struct {
 // contains the fused result, which can include hits from earlier lookups.
 func measureInitialLookup(c *evalharness.Capture, body []byte) {
 	var r hopRank
-	if json.Unmarshal(body, &r) != nil || r.Version != 1 || r.Phase != "lookup" || r.Lookup == nil {
+	if json.Unmarshal(body, &r) != nil || r.Version != 1 || (r.Phase != "lookup" && r.Phase != "final") || r.Lookup == nil {
 		return
 	}
 	h := c.InitialRecalls[r.Recall]
 	if h == nil {
+		return
+	}
+	if r.Phase == "final" {
+		if r.Items == nil || len(r.Spaces) == 0 {
+			return
+		}
+		var union, returned []string
+		for _, space := range r.Spaces {
+			for _, lookup := range space.Lookups {
+				if lookup.Lookup == nil || lookup.Eligible == nil {
+					return
+				}
+				for _, hit := range lookup.Eligible {
+					if hit.Rank < 1 {
+						return
+					}
+					union = append(union, hit.ID)
+				}
+			}
+		}
+		for _, hit := range r.Items {
+			if hit.Rank != len(returned)+1 {
+				return
+			}
+			returned = append(returned, hit.ID)
+		}
+		h.MeasureUnion(union, returned, c.HopEvidence)
 		return
 	}
 	var ranks map[int]string

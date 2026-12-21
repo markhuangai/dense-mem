@@ -309,7 +309,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
   const navItems = ([
     ["all-teams", "All teams", "Workspace", Users], ["transfers", "Team transfers", "Workspace", Users],
     ["logs", "Logs", "Operations", ListFilter], ["search", "Search readiness", "Operations", Search],
-    ["recall-feedback", "Recall feedback", "Operations", MessageSquare], ["maintenance", "Topic maintenance", "Operations", Activity],
+    ["recall-feedback", "Recall feedback", "Operations", MessageSquare], ["maintenance", "Memory housekeeping", "Operations", Activity],
     ["sso", "Identity & access", "Administration", ShieldCheck], ["security", "IP bans", "Administration", Ban],
     ["config", "Service settings", "Administration", Settings],
   ] as const).map(([id, label, group, Icon]) => ({ id, label, icon: <Icon size={17} aria-hidden="true" />, group,

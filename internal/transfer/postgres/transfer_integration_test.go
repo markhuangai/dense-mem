@@ -223,6 +223,11 @@ func (f *transferDatabaseFixture) teamWithCredential(t *testing.T, name string) 
 
 func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential, kind domain.MemorySpaceKind, text string) string {
 	t.Helper()
+	return f.rememberParts(t, key, kind, text, "")
+}
+
+func (f *transferDatabaseFixture) rememberParts(t *testing.T, key *domain.Credential, kind domain.MemorySpaceKind, text, tail string) string {
+	t.Helper()
 	owner := key.OwnerID.String()
 	team := key.TeamID.String()
 	space, generation := key.TeamSharedSpaceID.String(), key.TeamSharedSpaceGeneration
@@ -235,6 +240,20 @@ func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential,
 	sourceItem := uuid.NewString()
 	input.SubmittedItems = []knowledgecontract.RememberSubmittedItem{{ID: sourceItem, Content: text, ContentHash: knowledgecontract.EvidenceContentHash(text), PolicyVersion: knowledgecontract.RememberPartitionPolicyVersion}}
 	input.Evidence[0].Partition = &knowledgecontract.EvidencePartition{SourceItemID: sourceItem, End: len([]rune(text))}
+	if tail != "" {
+		source := &input.SubmittedItems[0]
+		source.Content = text + tail
+		source.ContentHash = knowledgecontract.EvidenceContentHash(source.Content)
+		source.Heading = knowledgecontract.Heading{Kind: "title", Text: strings.TrimSuffix(text, "\n"), Model: "transfer-fixture-assessor"}
+		second := input.Evidence[0]
+		second.FragmentID = uuid.NewString()
+		second.Content = tail
+		second.ContentHash = knowledgecontract.EvidenceContentHash(tail)
+		second.Partition = &knowledgecontract.EvidencePartition{SourceItemID: sourceItem, Index: 1, Start: len([]rune(text)), End: len([]rune(source.Content))}
+		input.Evidence = append(input.Evidence, second)
+		input.EvidenceSecurityResults = append(input.EvidenceSecurityResults, knowledge.EvidenceSecurityResult{FragmentID: second.FragmentID, EvidenceID: "evidence:1", EvidenceIndex: 1, Decision: "pass", Safe: true})
+		input.Commit.Items = append(input.Commit.Items, knowledge.SubmissionAssessmentItemInput{FragmentID: second.FragmentID})
+	}
 	plan, err := f.Knowledge.PlanRememberEmbeddings(actor, input)
 	require.NoError(t, err)
 	results := make([]knowledge.InlineEmbeddingResult, len(plan.Documents))
@@ -1352,4 +1371,139 @@ func TestTeamTransferActiveTransactionKeepsLeaseRenewalAndRejectsExpiredCommit(t
 		require.Zero(t, count)
 		return nil
 	}))
+}
+
+func TestHeadingTransferConsent(t *testing.T) {
+	t.Run("unrelated_team", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		a, b := newTransferDatabase(t), newTransferDatabase(t)
+		moving, _ := a.team(t, "moving")
+		other, key := a.team(t, "housekeeping")
+		a.rememberParts(t, key, domain.MemorySpacePrivate, "Atlas\n", "Storage moved.")
+		require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+			return tx.Exec("DELETE FROM recall_heading_vectors WHERE team_id=?", other).Error
+		}))
+		job := confirmTransfer(t, a, b, moving)
+		pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+		require.NoError(t, err)
+		_, err = a.Store.ReceiveConfirmation(ctx, *pairing, transfer.PeerJob(*job))
+		require.NoError(t, err)
+		n, _, err := a.Knowledge.WithHeadingPass(ctx, "fixture", func(ctx context.Context, _ knowledgecontract.HeadingWork, item knowledgecontract.HeadingItem) error {
+			require.Equal(t, other.String(), item.TeamID)
+			var available bool
+			require.NoError(t, a.Admin.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended(?::text,573))", other.String()).Row().Scan(&available))
+			require.False(t, available)
+			paused, err := a.Store.ApprovePause(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			require.Equal(t, transfer.Snapshotting, paused.Phase)
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	})
+	t.Run("expired_while_draining", func(t *testing.T) {
+		ctx := t.Context()
+		a, b := newTransferDatabase(t), newTransferDatabase(t)
+		team, _ := a.team(t, "expiring-pause")
+		job := confirmTransfer(t, a, b, team)
+		pairing, err := a.Store.GetPairing(ctx, job.PairingID)
+		require.NoError(t, err)
+		_, err = a.Store.ReceiveConfirmation(ctx, *pairing, transfer.PeerJob(*job))
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		require.NoError(t, a.Admin.Transaction(func(lock *gorm.DB) error {
+			require.NoError(t, lock.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended(?::text,573))", team.String()).Error)
+			expiry := time.Now().UTC().Add(2 * time.Second)
+			require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+				return tx.Exec("UPDATE team_transfer_jobs SET expires_at=? WHERE id=?", expiry, job.ID).Error
+			}))
+			go func() { _, err := a.Store.ApprovePause(ctx, a.Actor, job.ID, job.Review.Version); done <- err }()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				return lock.Raw(`SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Row().Scan(&waiting) == nil && waiting
+			}, time.Second, 10*time.Millisecond)
+			<-time.After(time.Until(expiry))
+			return nil
+		}))
+		require.ErrorIs(t, <-done, transfer.ErrDenied)
+		active, err := accesspg.NewTeamRepository(a.App, a.RLS).GetByID(ctx, team)
+		require.NoError(t, err)
+		require.Equal(t, "active", active.Status)
+	})
+	a := newTransferDatabase(t)
+	for _, mode := range []string{"compatible", "changed_model"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			model, width := a.Provider.model, a.Provider.dimensions
+			rebuild := mode == "changed_model"
+			if rebuild {
+				model, width = "heading-destination", 4
+			}
+			b := newTransferDatabaseWithSearch(t, model, width)
+			team, key := a.team(t, "heading-"+mode)
+			a.rememberParts(t, key, domain.MemorySpacePrivate, "  Atlas\n", "Storage moved.")
+			if !rebuild {
+				a.rememberParts(t, key, domain.MemorySpacePrivate, "Undecided\n", "Legacy transfer.")
+				require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+					if err := tx.Exec(`DELETE FROM recall_heading_vectors v USING remember_headings h WHERE v.team_id=? AND h.team_id=v.team_id AND h.decision_id=v.decision_id AND h.heading='Undecided'`, team).Error; err != nil {
+						return err
+					}
+					return tx.Exec("DELETE FROM remember_headings WHERE team_id=? AND heading='Undecided'", team).Error
+				}))
+			}
+			job := confirmTransfer(t, a, b, team)
+			staged := stageTransferManually(t, a, b, job)
+			require.Zero(t, b.Provider.calls.Load())
+			if rebuild {
+				require.Equal(t, transfer.AwaitingRebuild, staged.Phase)
+				require.NotNil(t, staged.RebuildReview)
+				require.EqualValues(t, 3, staged.RebuildReview.PrivateDocuments)
+				require.Contains(t, staged.RebuildReview.Disclosure, "heading-prefixed")
+				_, err := b.Service.Rebuild(ctx, b.Actor, job.ID, "stale")
+				require.Error(t, err)
+				require.Zero(t, b.Provider.calls.Load())
+				_, err = b.Service.Rebuild(ctx, b.Actor, job.ID, staged.RebuildReview.Version)
+				require.NoError(t, err)
+			} else {
+				require.Nil(t, staged.RebuildReview)
+			}
+			startTransferWorker(t, b.Service)
+			waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
+			_, err := a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+			require.NoError(t, err)
+			require.True(t, waitTransferPhase(t, b, job.ID, transfer.Completed).Activated)
+			waitTransferPhase(t, a, job.ID, transfer.Completed)
+			require.Equal(t, rebuild, b.Provider.calls.Load() > 0)
+			require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+				var count int
+				err := tx.Raw(`SELECT count(*) FROM recall_heading_vectors v JOIN search_index_generations g USING(search_index_generation_id,embedding_contract_id)
+ JOIN search_documents d ON d.team_id=v.team_id AND d.source_id=v.fragment_id AND d.document_hash=v.document_hash AND d.document_version=v.document_version
+ AND d.embedding_contract_id=v.embedding_contract_id WHERE v.team_id=? AND g.activation_state='active' AND vector_dims(v.embedding)=? AND v.input_hash=?`, team, width, knowledgecontract.HeadingInputHash("  Atlas\nStorage moved.")).Row().Scan(&count)
+				if err != nil {
+					return err
+				}
+				require.Equal(t, 1, count)
+				return nil
+			}))
+			if !rebuild {
+				require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+					var originals int
+					if err := tx.Raw("SELECT count(*) FROM remember_submitted_items i LEFT JOIN remember_headings h USING(team_id,source_item_id) WHERE i.team_id=? AND h.local_heading_intake IS NOT TRUE", team).Row().Scan(&originals); err != nil {
+						return err
+					}
+					require.Equal(t, 2, originals)
+					// Simulate a destination activation clock behind the source.
+					return tx.Exec(`UPDATE team_transfer_fences SET updated_at=(SELECT min(created_at)-interval '1 second' FROM remember_submitted_items WHERE team_id=?) WHERE team_id=?`, team, team).Error
+				}))
+				calls := 0
+				_, _, err := b.Knowledge.WithHeadingPass(ctx, "fixture", func(context.Context, knowledgecontract.HeadingWork, knowledgecontract.HeadingItem) error {
+					calls++
+					return nil
+				})
+				require.NoError(t, err)
+				require.Zero(t, calls)
+			}
+		})
+	}
 }

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"strings"
 
@@ -31,17 +32,25 @@ func (r *Store) PlanRememberEmbeddings(
 		plan.EmbeddingModel = contract.EmbeddingModel
 		plan.SearchIndexGenerationID = contract.SearchIndexGenerationID
 		plan.IndexGeneration = contract.IndexGeneration
-		seenHashes := map[string]struct{}{}
+		seenHashes := map[string]string{}
 		add := func(sourceKind, sourceID, text string) error {
-			text = strings.TrimSpace(text)
+			if sourceKind != "heading" {
+				text = strings.TrimSpace(text)
+			}
 			if text == "" {
 				return fmt.Errorf("%w: empty %s document", ErrInlineEmbeddingPlanMismatch, sourceKind)
 			}
 			hash := storagepostgres.SearchDocumentHash(text)
-			if _, exists := seenHashes[hash]; exists {
+			if sourceKind == "heading" {
+				hash = knowledge.HeadingInputHash(text)
+			}
+			if previous, exists := seenHashes[hash]; exists {
+				if previous != text {
+					return fmt.Errorf("%w: rendered bytes differ for same hash", ErrInlineEmbeddingPlanMismatch)
+				}
 				return nil
 			}
-			seenHashes[hash] = struct{}{}
+			seenHashes[hash] = text
 			plan.Documents = append(plan.Documents, SearchDocumentForEmbedding{
 				SearchDocumentResult: SearchDocumentResult{
 					TeamID: input.TeamID, SearchDocumentID: "plan:" + sourceID,
@@ -60,6 +69,31 @@ func (r *Store) PlanRememberEmbeddings(
 			}
 			if err := add("evidence", evidence.FragmentID, evidence.Content); err != nil {
 				return err
+			}
+		}
+		blocked := blockedHeadingItems(input)
+		reused := make(map[int]bool)
+		for _, resolution := range input.DuplicateResolutions {
+			reused[resolution.EvidenceIndex] = resolution.Disposition == "reuse"
+		}
+		// Commit coalesces new exact bodies within a batch. Neither original
+		// can supply a unique heading for the resulting shared fragment.
+		batch := make(map[string]int)
+		for index, evidence := range input.Evidence {
+			if key := rememberDuplicateBatchCanonicalKey(evidence); key != "" && !reused[index] {
+				batch[key]++
+			}
+		}
+		for index, evidence := range input.Evidence {
+			part := evidence.Partition
+			if part == nil || reused[index] || blocked[part.SubmittedIndex] || batch[rememberDuplicateBatchCanonicalKey(evidence)] > 1 {
+				continue
+			}
+			heading := input.SubmittedItems[part.SubmittedIndex].Heading
+			if rendered, ok := heading.Render(part.Index, evidence.Content); ok {
+				if err := add("heading", evidence.FragmentID, rendered); err != nil {
+					return err
+				}
 			}
 		}
 		if len(plan.Documents) > 256 {

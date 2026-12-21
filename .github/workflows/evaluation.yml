@@ -181,6 +181,7 @@ jobs:
       EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
+      EVAL_SOURCE_PR: ${{ inputs.pr_number }}
       EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
       EVAL_IMAGE: ${{ inputs.image }}
       EVAL_SOURCE_REVISION: ${{ inputs.source_revision }}

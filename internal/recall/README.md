@@ -150,3 +150,15 @@ ten positions, including opposing context, with explicit truncation. The
 protected DEBUG event `recall_conflict_selection` records the decision for
 each candidate case. Join it to `recall_selected` by Recall ID and to
 `mcp_tool_timing` by correlation ID.
+
+## Search headings
+
+The heading belongs to one original item. A later passage can use its contextual
+vector only while that occurrence unambiguously identifies the body and every
+contributing passage remains eligible for this query. A hidden or filtered
+dependency restores the ordinary vector path. The two sets share a single
+distance ordering and vector limit. The lexical list remains independent.
+
+Heading text is search metadata. Hydration, reranking, answers and Trace keep
+the original passage. An additional index increases write and storage cost.
+Measure retrieval quality and latency separately.

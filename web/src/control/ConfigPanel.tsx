@@ -12,6 +12,7 @@ import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAut
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
 import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
+import { HeadingStatusPanel } from "./HeadingStatusPanel";
 import { RecallConfigPanel, recallSettingsCopy } from "./RecallConfigPanel";
 import { TopicTeamConcurrencyField } from "./TopicTeamConcurrencyField";
 import type { TopicMaintenanceStatus } from "../api";
@@ -23,7 +24,7 @@ export type ConfigTab = "general" | "sso" | "operation-logs" | "recall" | "recal
 const CONFIG_LABELS: Record<string, string> = {
   APP_TIMEZONE: "Timezone",
   TOPIC_MAINTENANCE_ENABLED: "Enable topic maintenance",
-  TOPIC_MAINTENANCE_CADENCE_HOURS: "Cadence (hours)",
+  TOPIC_MAINTENANCE_CADENCE_HOURS: "Topic cadence (hours)",
   TOPIC_MAINTENANCE_START_TIME_LOCAL: "Window start time",
   TOPIC_MAINTENANCE_MODEL: "Maintenance model",
   TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Model context window (tokens)",
@@ -166,8 +167,8 @@ type RuntimeConfigInput = {
 export function TopicMaintenanceConfigPanel({ api }: { api: ControlApi }) {
   const load = useCallback(() => api.getTopicMaintenanceConfig(), [api]);
   const [status, setStatus] = useState<TopicMaintenanceStatus | null>(null);
-  return <><div className="page-intro"><h1>Topic maintenance</h1><p>Assign shared Evidence to Topics and place Topics in Communities.</p></div><div className="topic-maintenance-layout"><div className="topic-policy">
-    <RuntimeConfigPanel title="Maintenance policy" refreshLabel="Refresh topic config" load={load} save={(input) => api.updateTopicMaintenanceConfig(input)} detail={() => <p>Policy changes apply at the next window. Disabling stops new work immediately.</p>}
+  return <><div className="page-intro"><h1>Memory housekeeping</h1><p>Search headings run automatically for private and shared memories. Topic settings apply only to shared Evidence.</p></div><HeadingStatusPanel api={api} /><div className="topic-maintenance-layout"><div className="topic-policy">
+    <RuntimeConfigPanel title="Topic maintenance policy" refreshLabel="Refresh topic config" load={load} save={(input) => api.updateTopicMaintenanceConfig(input)} detail={() => <p>Policy changes apply at the next window. Disabling stops new Topic work immediately.</p>}
       renderItem={(item, value, onChange) => item.key === "TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON" ? <TopicTeamConcurrencyField api={api} value={value} onChange={onChange} status={status} /> : undefined} />
     </div><TopicMaintenancePanel api={api} onStatus={setStatus} /></div>
   </>;
@@ -501,7 +502,7 @@ function configGroup(key: string): string {
   if (key.startsWith("TOPIC_MAINTENANCE_")) {
     if (key === "TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON") return "Team overrides";
     if (key.endsWith("_TOKENS")) return "Model capacity";
-    return key.endsWith("_MODEL") || key.endsWith("_CONCURRENCY") ? "Processing" : "Schedule";
+    return key.endsWith("_MODEL") || key.endsWith("_CONCURRENCY") ? "Processing" : "Topic schedule";
   }
   if (key.endsWith("BASE_URL")) return "Public endpoints";
   if (key.startsWith("SSO_")) return "Sessions and security";

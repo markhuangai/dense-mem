@@ -549,3 +549,20 @@ packet emits `retrieval_replay_divergence` and fails the aggregate after
 collection. Missing joins or frozen-vector mismatches invalidate comparison.
 The earlier historical drift remains unexplained. Timing alone cannot
 attribute it to an index or a scheduling decision.
+
+## Measuring search headings
+
+For a live answer run on a heading-capable preview, use the corresponding
+workflow source and pinned image. The disposable PostgreSQL restore uses a
+separate restricted server login. Hold the production worker's reservation
+during seed verification, then release it for normal Memory housekeeping.
+Topics stay off. Wait for complete item decisions and verified passage vectors
+before scoring. Freeze the membership and compare the digest again at the end.
+A failed, empty or changing build cannot establish a heading measurement.
+
+Report heading preparation separately from question latency. Title, generated
+and skipped counts describe the public seed, whose documents already include
+title lines. They cannot establish performance on untitled private notes.
+Both readers share the initial Recall. Comparing their scores cannot isolate
+the heading effect. Withhold source gains and losses when the reference
+lacks equivalent source membership.

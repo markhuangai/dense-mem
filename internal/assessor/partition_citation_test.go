@@ -49,7 +49,7 @@ func TestRememberPartitionTailCitationResolvesExactUnicodeSourceOffsets(t *testi
 		}
 	}
 	require.NotEmpty(t, cut)
-	body, err := json.Marshal(PartitionResponse{RequestID: req.RequestID, Items: []PartitionResult{{ItemID: req.Items[0].ItemID, CutRefs: []string{cut}}}})
+	body, err := json.Marshal(PartitionResponse{RequestID: req.RequestID, Items: []PartitionResult{{ItemID: req.Items[0].ItemID, Heading: HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: []string{cut}}}})
 	require.NoError(t, err)
 	spans, err := ValidatePartitionResponse(req, body)
 	require.NoError(t, err)

@@ -3,6 +3,22 @@
   "capability": "remember",
   "cases": [
     {
+      "id": "remember/TestHeadingAtomicRemember",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestHeadingAtomicRemember$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/heading_integration_test.go",
+      "required_subtests": [
+        "reuse_duplicate_embedding",
+        "same_batch_duplicate",
+        "durable_skip",
+        "populated_upgrade",
+        "late_failure",
+        "required_embedding_failure",
+        "publish_and_replay"
+      ]
+    },
+    {
       "id": "postgres/TestRememberPartitionMigrationValidationAllowsConcurrentAccess",
       "package": "./internal/storage/postgres",
       "run": "^TestRememberPartitionMigrationValidationAllowsConcurrentAccess$",

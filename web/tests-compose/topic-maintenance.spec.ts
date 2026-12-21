@@ -52,7 +52,8 @@ test("operators save per-team concurrency for the next window and retain rejecte
     await page.goto(controlURL);
     await page.getByLabel("Control token").fill(token);
     await page.getByRole("button", { name: "Unlock" }).click();
-    await navigate(page, "Topic maintenance");
+    await navigate(page, "Memory housekeeping");
+    await expect(page.getByRole("region", { name: "Search headings" })).toContainText("passage vectors saved");
     await page.getByLabel("Team for override").selectOption(team.id);
     await page.getByLabel("Concurrency override").fill("9");
     await expect(page.getByRole("button", { name: "Stage team override" })).toBeDisabled();
@@ -90,25 +91,29 @@ test("operators inspect topic coverage and pause or resume durable admission", a
   await page.goto(controlURL);
   await page.getByLabel("Control token").fill(token);
   await page.getByRole("button", { name: "Unlock" }).click();
-  await navigate(page, "Topic maintenance");
+  await navigate(page, "Memory housekeeping");
   await expect(page.getByRole("heading", { name: "Topic assignment coverage" })).toBeVisible();
   await expect(page.getByLabel("Enable topic maintenance")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Pending policy", exact: true })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Schedule", exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Topic schedule", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Processing", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Model capacity", exact: true })).toBeVisible();
-  const cadence = page.getByRole("combobox", { name: "Cadence (hours)", exact: true });
+  const cadence = page.getByRole("combobox", { name: "Topic cadence (hours)", exact: true });
   await expect(cadence).toBeVisible();
   expect(await cadence.locator("option").evaluateAll(options => options.map(option => option.getAttribute("value")))).toEqual(["12", "24"]);
   await expectCompactNumberField(page, "Window start time");
   await expectCompactNumberField(page, "Concurrent assessments");
   await expectPageContained(page);
-  await page.getByRole("button", { name: "Pause maintenance", exact: true }).click();
+  await page.getByRole("button", { name: "Pause Topic maintenance", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Maintenance paused");
-  await page.getByRole("button", { name: "Resume maintenance", exact: true }).click();
+  const headings = page.getByRole("region", { name: "Search headings" });
+  await expect(headings).toBeVisible();
+  await expect(headings.getByText(/passage vectors saved/)).toBeVisible();
+  await expect(headings.getByRole("button")).toHaveCount(0);
+  await page.getByRole("button", { name: "Resume Topic maintenance", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Maintenance resumed");
   await page.getByLabel("Maximum batches").fill("101");
-  await expect(page.getByRole("button", { name: "Run bounded maintenance" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run bounded Topic maintenance" })).toBeDisabled();
 });
 
 test("operators configure context capacity and retired budget controls reject writes", async ({ page, request }) => {
@@ -124,7 +129,7 @@ test("operators configure context capacity and retired budget controls reject wr
     await page.goto(controlURL);
     await page.getByLabel("Control token").fill(token);
     await page.getByRole("button", { name: "Unlock" }).click();
-    await navigate(page, "Topic maintenance");
+    await navigate(page, "Memory housekeeping");
     await page.getByLabel("Model context window (tokens)").fill("262144");
     await page.getByRole("button", { name: "Review changes", exact: true }).click();
     await page.getByRole("button", { name: "Save config", exact: true }).click();
@@ -200,7 +205,7 @@ retryTest("loaded older retry actions follow successful work and server eligibil
     await page.goto(controlURL);
     await page.getByLabel("Control token").fill(token);
     await page.getByRole("button", { name: "Unlock" }).click();
-    await navigate(page, "Topic maintenance");
+    await navigate(page, "Memory housekeeping");
     const row = page.locator("tr").filter({ has: page.locator(`td[title="${failed.id}"]`) });
     await expect(page.getByRole("button", { name: "Load older runs" })).toBeVisible();
     await expect(row).toHaveCount(0);
@@ -209,7 +214,7 @@ retryTest("loaded older retry actions follow successful work and server eligibil
       await expect(page.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled();
     }
     await expect(row).toHaveCount(1);
-    await expect(row.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
+    await expect(row.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
     await expect.poll(async () => (await control(`/logs?event=topic_failure_capture&reference_type=topic_run&reference_id=${failed.id}&team_id=${team.id}`)).length,
       { timeout: 20000, message: "failed topic work must retain a complete diagnostic manifest" }).toBeGreaterThan(0);
     const payloadOffsets: number[] = [];
@@ -265,7 +270,7 @@ retryTest("loaded older retry actions follow successful work and server eligibil
     await expect(diagnosticTrigger).toBeFocused();
     await control("/topic-maintenance/resume", { operation_key: randomUUID() });
     await page.getByRole("button", { name: "Refresh topic coverage" }).click();
-    await expect(row.getByRole("button", { name: "Retry failed work" })).toBeEnabled();
+    await expect(row.getByRole("button", { name: "Retry failed Topic work" })).toBeEnabled();
     const visibleRuns = page.locator("td[title]");
     const visibleIds = await visibleRuns.evaluateAll((cells) => cells.map((cell) => cell.getAttribute("title")));
     const historyRoute = "**/control/api/topic-maintenance/runs?**";
@@ -280,14 +285,14 @@ retryTest("loaded older retry actions follow successful work and server eligibil
     const refreshFailure = page.getByRole("alert").filter({ hasText: "older history refresh unavailable" });
     await expect(refreshFailure).toBeVisible();
     expect(await visibleRuns.evaluateAll((cells) => cells.map((cell) => cell.getAttribute("title")))).toEqual(visibleIds);
-    await expect(row.getByRole("button", { name: "Retry failed work" })).toBeDisabled();
-    for (const retryButton of await page.getByRole("button", { name: "Retry failed work" }).all()) await expect(retryButton).toBeDisabled();
+    await expect(row.getByRole("button", { name: "Retry failed Topic work" })).toBeDisabled();
+    for (const retryButton of await page.getByRole("button", { name: "Retry failed Topic work" }).all()) await expect(retryButton).toBeDisabled();
     await page.unroute(historyRoute);
     await page.getByRole("button", { name: "Refresh topic coverage" }).click();
     await expect(refreshFailure).toHaveCount(0);
-    await expect(row.getByRole("button", { name: "Retry failed work" })).toBeEnabled();
+    await expect(row.getByRole("button", { name: "Retry failed Topic work" })).toBeEnabled();
     const acceptance = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(`/topic-maintenance/runs/${failed.id}/retry`));
-    await row.getByRole("button", { name: "Retry failed work" }).click();
+    await row.getByRole("button", { name: "Retry failed Topic work" }).click();
     const accepted = await acceptance;
     expect(accepted.status()).toBe(200);
     const retry = (await accepted.json()).data;
@@ -295,7 +300,7 @@ retryTest("loaded older retry actions follow successful work and server eligibil
       const page = await control("/topic-maintenance/runs?limit=200");
       return page.runs.find((run: { id: string }) => run.id === retry.id)?.status;
     }, { timeout: 120000 }).toBe("completed");
-    await expect(row.getByRole("button", { name: "Retry failed work" })).toHaveCount(0, { timeout: 20000 });
+    await expect(row.getByRole("button", { name: "Retry failed Topic work" })).toHaveCount(0, { timeout: 20000 });
     await expect(row).toHaveCount(1);
     const updated = await control("/topic-maintenance/runs?limit=200");
     const older = updated.runs.find((run: { id: string }) => run.id === failed.id);
@@ -338,10 +343,10 @@ retryTest("operators reassess selected uncategorized Evidence", async ({ page, t
   await page.goto(controlURL);
   await page.getByLabel("Control token").fill(token);
   await page.getByRole("button", { name: "Unlock" }).click();
-  await navigate(page, "Topic maintenance");
+  await navigate(page, "Memory housekeeping");
   await page.getByLabel("Team ID", { exact: true }).fill(team.id);
   const evidence = page.getByLabel("Evidence IDs");
-  const submit = page.getByRole("button", { name: "Reassess selected Evidence" });
+  const submit = page.getByRole("button", { name: "Reassess selected Evidence for Topics" });
   await evidence.fill(`${evidenceID}, ${evidenceID}`);
   await expect(submit).toBeDisabled();
   await evidence.fill(`${evidenceID}, ${randomUUID()}`);
