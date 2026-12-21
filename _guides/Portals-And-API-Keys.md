@@ -80,7 +80,7 @@ Credentials issued by one SSO user have independent private spaces. The issuing 
 4. Rotate the selected credential when needed, then replace its key in clients.
 5. Verify client access before revoking an unrelated credential.
 
-In Control's team **Credentials** view and an authorized manager's **Team** panel, **Expiration (UTC, optional)** accepts a future UTC date and time when creating a credential. Leave it empty to create a credential without an expiration. The **Expires (UTC)** column shows the stored timestamp or **Never**. These controls require deployment of the [implementing application source](https://github.com/markhuangai/dense-mem/blob/0339955c279be37fcd1ad05783e9de403b9542ca/web/src/credentialExpiry.ts).
+In Control's team **Credentials** view and an authorized manager's **Team** panel, **Expiration (UTC, optional)** accepts a future UTC date and time when creating a credential. Leave it empty to create a credential without an expiration. The **Expires (UTC)** column shows the stored timestamp or **Never**. These controls require deployment of the [implementing application source](https://github.com/markhuangai/dense-mem/blob/main/web/src/credentialExpiry.ts).
 
 Rotation replaces key material in place, preserving identity and private-space ownership. The previous raw key becomes invalid. An existing API-key portal session follows the stable credential ID and survives rotation, subject to current authorization. Built-in OAuth connections approved with the key do not survive: rotation, revocation, deletion, or expiry ends them, and their hosts must sign in again with a current key. See [Connected apps](#connected-apps).
 

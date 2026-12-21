@@ -40,5 +40,5 @@ frames:
       - ["topic", "Selected topic ID", "$topic", ""]
       - ["room", "Authorized direct member", "$room", "result"]
     fields: ["topic-filter", "topic-id"]
-sources: [["User Portal Topic editor", "web/src/user/TopicsPanel.tsx#L215"], ["Topic Save handler", "internal/http/user_portal_topic_management.go#L213"]]
+sources: [["User Portal Topic editor", "web/src/user/TopicsPanel.tsx#L21"], ["Topic Save handler", "internal/http/user_portal_topic_management.go#L213"]]
 ---

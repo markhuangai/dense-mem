@@ -8,12 +8,7 @@ figure: "Run a public QA evaluation"
 caption: "The aggregate includes every selected dataset and the scores it produced."
 guide: "/Evaluation/#change-gate-and-artifacts"
 question: "Inspect this step"
-details: ["Verify 1,000 locked answers per reader and dataset plus restore, capture, cleanup and transfer. An independent trial requires all ten distinct jobs and their cleanup, not just a matching total."]
+details: ["Verify the answer counts, shared initial inputs, capture, cleanup and transfer for each dataset."]
 ---
 
-Read each job artifact and the aggregate. For `hop`, compare the first search
-with the Evidence actually returned, then read single-call and ordinary
-multi-turn answers separately. Report any incompatible comparison as
-unavailable. Keep exact DEBUG diagnostics in the private capture. Only a newer
-verified shared-search result with `full_public_campaign=true` can replace the
-overall baseline. Split and hop results stay separate.
+Read each dataset report and the aggregate. The two hop rows measure extra lookups inside the shared first Recall. Verify the reader count and effective hop setting. Check how many attempts yielded measurements. A measured miss earns zero. If scoring stops, only committed answers can be recovered and the job stays incomplete. Keep missing results visible and compare saved reports in a separate analysis session.

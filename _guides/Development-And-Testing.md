@@ -52,11 +52,11 @@ scripts/e2e.sh session_ingest
 scripts/e2e.sh ontology_management
 ```
 
-The [scenario registry](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
+The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
 
 ### Guided Onboarding Proof
 
-The [#222 guided setup preview](https://github.com/markhuangai/dense-mem/issues/222) has an exclusive production scenario named `onboarding` in the [tested application registry at `106e95cd`](https://github.com/markhuangai/dense-mem/blob/106e95cd110adea6ab1a0a1aa0414743a5b87258/scripts/e2e-scenarios.json#L5-L16). It is a deterministic integration check, not a live model evaluation. Use only an approved disposable controller with Docker and the assigned private test environment. Do not point it at production data or real provider credentials. Run these commands from a checkout of that exact application commit, not the historical registry checkout above or the [Quick Start Compose baseline]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}):
+The [#222 guided setup preview](https://github.com/markhuangai/dense-mem/issues/222) registers `onboarding` as an exclusive production scenario in `scripts/e2e-scenarios.json`. This deterministic integration check uses a disposable Docker controller and an approved private test environment. Keep production data and real provider credentials out of the test. Run these commands from a checkout of [application candidate `1ac4624f`](https://github.com/markhuangai/dense-mem/commit/1ac4624ff62b3126f8e9b06f84dc6667e611770d). The [Quick Start Compose baseline]({{ '/Quick-Start/#1-pin-deployment-inputs' | relative_url }}) predates this scenario.
 
 ```bash
 node scripts/e2e-scenario-registry.mjs --scenario onboarding
@@ -155,7 +155,7 @@ and finding dispositions are complete.
 | Full validation | Actual successful Repository CI, CodeQL, CodeQL analysis, Production image E2E, and all other applicable checks on the final head. |
 | After a push | Prior head/activity receipts are invalid; repeat required gates. |
 
-Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/f786f02390fb3c04bbb720187ac4c295932c65ee/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
+Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
 
 Approved full validation requests enter two native queues after the trusted
 controller consumes the request for the current commit. Admission checks approval,

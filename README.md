@@ -17,8 +17,7 @@ covers companion PRs, worktrees, and publication.
 - Use `_data/lesson_fields.yml` for field handoffs and `_data/rehearsal.yml`
   for shared fixture values and requests. Variants override frames by ID.
   Documented tool fields cite `_data/contracts.json`. Keep lesson `sources`
-  paths and lines valid at `_config.yml`'s `lesson_source_revision`, unless
-  the lesson explicitly pins its own revision.
+  paths and lines valid on current `main`.
 - Put reference guides in `_guides` and walkthrough steps in
   `_steps/<workflow>`. Keep heading and step anchors stable. Register
   walkthroughs in `_data/workflows.json` and keep their step references valid.
@@ -26,32 +25,28 @@ covers companion PRs, worktrees, and publication.
   handoffs, and branch overrides) in `_data/system_atlas.yml`.
   Store shared Atlas examples under `_data/examples` and lesson images in
   `assets/images`.
-- Cite the application revision the source describes, and distinguish source
+- Link to application source on `main` and distinguish source
   behavior from release and deployment availability.
 
 ## Verify
 
-The **Documentation site** workflow validates the source and the pinned Go
+The **Documentation site** workflow validates the source and the current main Go
 registry directly. To run the same checks locally, install Python 3.10 or newer,
 Go 1.26, and the pinned Python dependency:
 
 ```bash
 python3 -m pip install -r tests/requirements.txt
-python3 tests/check-source.py
+python3 tests/check-source.py /path/to/application-checkout
 python3 tests/contracts.py /path/to/application-checkout
 ```
 
-The application checkout must be at `lesson_source_revision` in `_config.yml`.
-After changing that pin, regenerate the field reference with:
+Use the same fresh checkout of `main` for both commands. After an MCP schema change, regenerate the field reference with the following command.
 
 ```bash
 python3 tests/contracts.py /path/to/application-checkout --write
 ```
 
-Source checks resolve pinned Git blobs from local history and fetch public
-historical blobs from GitHub when necessary. The contract check validates the
-registry snapshot, documented field references, tool names, and rehearsal
-requests against the pinned application.
+Source checks validate paths and line ranges locally. The contract check validates the registry snapshot, documented fields, tool names and rehearsal requests against the same files.
 
 ## Publication
 

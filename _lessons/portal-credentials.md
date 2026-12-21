@@ -40,5 +40,5 @@ frames:
       - ["key", "Stable credential", "Same owner and private space", ""]
       - ["secret", "Rotation response", "New secret shown once", "result"]
     fields: ["credential"]
-sources: [["User Portal role checks", "web/src/user/App.tsx#L432"], ["Team and credential routes", "internal/http/user_portal_routes.go#L67"]]
+sources: [["User Portal role checks", "web/src/user/App.tsx#L432"], ["Team and credential routes", "internal/http/user_portal_routes.go#L74"]]
 ---

@@ -41,7 +41,7 @@ openssl rand -hex 32 > postgres.password
 ${EDITOR:-vi} config.yaml
 ```
 
-The checkout above is a reproducible Compose baseline. It does not include guided setup; use its ordinary team and credential screens. The **Guided setup** and **Runnable client examples** below describe [application candidate `106e95cd`](https://github.com/markhuangai/dense-mem/commit/106e95cd110adea6ab1a0a1aa0414743a5b87258), which passed [hosted CI and production-image E2E](https://github.com/markhuangai/dense-mem/actions/runs/50650654531). A passing candidate is not a released or deployed build. Use a build that includes the feature.
+The pinned Compose checkout uses the ordinary team and credential screens. For **Guided setup** and **Runnable client examples**, use a build that includes the changes tested in [application candidate `1ac4624f`](https://github.com/markhuangai/dense-mem/commit/1ac4624ff62b3126f8e9b06f84dc6667e611770d). Check your deployed build before following those steps.
 
 Keep the same image tag and private password file for subsequent starts. Compose provisions the database and mounts the configuration read-only. Only generate the database password once.
 

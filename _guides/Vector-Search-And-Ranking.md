@@ -34,7 +34,7 @@ flowchart TB
   Optional --> Results["Ordered per-space Evidence"]
 ```
 
-The [pinned application source](https://github.com/markhuangai/dense-mem/blob/fcaa342444cd55d354269ab76a3c6b4adedcaddc/internal/recall/retrieval.go#L196-L244) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
+The [application source](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/retrieval.go#L220-L298) ranks each authorized space independently. Check the running version before assuming this behavior is deployed.
 
 Ranks start at 1 and keep their original positions, including after known Evidence is excluded.
 
@@ -57,7 +57,9 @@ A ranks slightly ahead of B. A higher rank is not stronger source authority.
 
 ## Optional Typed Reranking
 
-When a typed decision provider and the recall task are enabled, it scores an authorized hydrated shortlist of at most 50 Evidence items per space. Stable original-order ties preserve deterministic ordering. Optional failure keeps the original ranking with an explicit degradation; cancellation remains a failure.
+When a typed Decision provider and Recall reranking are enabled, score only the eligible hydrated groups already selected in each authorized space, up to 50. A request for ten still fetches at most 60 lexical and 60 vector candidates per space, just as it does with scoring off. A higher score can promote a candidate; it cannot recover one that neither the authorized search nor subsequent selection supplied. RRF weights, filters and the cross-space tie rule do not change.
+
+Apply only a complete valid scoring response. Stable ties retain their pre-score order. On exhausted optional failure, keep the full prior authorized order and report degradation; cancellation remains a failure.
 
 Provider confidence, relevance scores, and generative assessment confidence have separate meanings. None can override lifecycle or visibility. [Configuration]({{ '/Configuration/#typed-decision-providers' | relative_url }}) owns provider and task settings.
 

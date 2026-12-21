@@ -22,7 +22,7 @@ flowchart LR
 
 ### YAML Startup Configuration
 
-Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
+Use the [Quick Start configuration]({{ '/Quick-Start/#2-configure-and-start' | relative_url }}) and [Compose file](https://github.com/markhuangai/dense-mem/blob/main/examples/docker-compose.config-v2.yml) with an image built from that source. Verify release support before using another image. Compose mounts the private copy read-only at `/etc/dense-mem/config.yaml` and points `DENSE_MEM_CONFIG_FILE` there.
 
 ```yaml
 version: 2
@@ -122,7 +122,7 @@ Verify two explicit provider destinations with your network operator, without re
 
 A proxy refusal must remain a provider failure; it must not be treated as a successful direct route. Keep normal TLS verification enabled. Proxy routing does not replace certificate trust; install your approved CA in the container's trust store when the proxy inspects TLS.
 
-See the default HTTP clients for [embedding](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Check the Go version in the Dockerfile for your build. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
+See the default HTTP clients for [embedding](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go), [structured assessment](https://github.com/markhuangai/dense-mem/blob/main/internal/provider/structured/openai.go), and [enabled decisions](https://github.com/markhuangai/dense-mem/blob/main/internal/provider/decision/provider.go); and Go's [ProxyFromEnvironment behavior at Go 1.27.4](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go). Check the Go version in the Dockerfile for your build. Check your deployed image and matching examples; source behavior does not establish availability in an older release.
 
 ## Required Startup Settings
 
@@ -211,7 +211,7 @@ Keep the main listener at port 8080 for the image health check. Set the control 
 
 Configure `postgres.dsn` or the connection components with the provider's direct writable-primary endpoint, or a session-pooling endpoint that retains the same PostgreSQL backend for the full client connection. Transaction and statement pooling cannot supply these session semantics. PgBouncer's [pool-mode definition](https://github.com/pgbouncer/pgbouncer/blob/b7b67a18a6efdff8c9be81ec25cfce8c4d1ace48/doc/config.md#pool_mode) explains when each mode releases the backend; this requirement is not certification of every session-pooling deployment.
 
-Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/knowledge/postgres/remember_attempt_lock.go) holds a session advisory lock on a dedicated `sql.Conn` across transactions; [migrations](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/storage/postgres/migrator.go) and [search bootstrap](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/search/postgres/bootstrap.go) also use session locks. A separate direct migration connection alone does not make a transaction-pooled runtime safe, and successful startup does not prove backend affinity. External transaction multiplexing differs from Go's connection pool: the PostgreSQL pool settings above do not restore backend affinity through an intermediary. These requirements describe application source `ecb645f65f46`; verify the deployed revision.
+Dense-Mem's [Remember attempt fence](https://github.com/markhuangai/dense-mem/blob/main/internal/knowledge/postgres/remember_attempt_lock.go) holds a session advisory lock on a dedicated `sql.Conn` across transactions; [migrations](https://github.com/markhuangai/dense-mem/blob/main/internal/storage/postgres/migrator.go) and [search bootstrap](https://github.com/markhuangai/dense-mem/blob/main/internal/search/postgres/bootstrap.go) also use session locks. A separate direct migration connection alone does not make a transaction-pooled runtime safe, and successful startup does not prove backend affinity. External transaction multiplexing differs from Go's connection pool: the PostgreSQL pool settings above do not restore backend affinity through an intermediary. These requirements describe application source `ecb645f65f46`; verify the deployed revision.
 
 The quickstart keeps PostgreSQL on its private network. Hosted evaluation uses a temporary loopback port selected by Docker.
 
@@ -224,7 +224,7 @@ postgres:
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading at revision `82d5f65c3799`](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go#L872-L885).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L856-L890).
 
 Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
@@ -297,7 +297,7 @@ Keep assessment on a separately configured supported provider: explicitly set bo
 
 For an endpoint failure, check the effective base has exactly one `/openai/v1` and no copied operation/deployment suffix. For a missing-model error, check the Azure deployment alias; for authentication denial, check the resource/key pairing privately. For a dimension mismatch, check the deployed model and returned width against `1536`; follow the existing embedding-contract warning below for an existing corpus. Do not print keys while diagnosing.
 
-This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go) at source revision `82d5f65c3799`; it does not establish deployed availability or live Azure validation.
+This describes the [embedding transport](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go) and [provider configuration](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go); it does not establish deployed availability or live Azure validation.
 
 An application batch preserves ordered results across upstream chunks. A failed chunk fails the whole batch; transient retries share the existing bounded retry allowance. Use 100 items where required by providers such as Workers AI BGE-M3.
 
@@ -317,7 +317,7 @@ ai:
 
 Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. Source at application revision `82d5f65c3799`: [configuration loading](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go#L526-L529), [request serialization](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go#L299-L306).
+Check your deployment revision for this option before using it. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L527-L530), [request serialization](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L299-L306).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
@@ -333,7 +333,7 @@ services:
           create_host_path: false
 ```
 
-Keep the existing provider URL and credential settings. Use an `https://` endpoint whose server certificate matches its hostname. This single-file mount preserves the image's default public roots. The Alpine production image includes CA certificates, and the provider HTTP transport uses Go's default transport. See the [runtime image](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/Dockerfile#L47-L83) and [HTTP transport](https://github.com/markhuangai/dense-mem/blob/ecb645f65f469e6f94b4c2ec4aa7ce55caaeae34/internal/observability/diagnostic_http.go#L33-L46).
+Keep the existing provider URL and credential settings. Use an `https://` endpoint whose server certificate matches its hostname. This single-file mount preserves the image's default public roots. The Alpine production image includes CA certificates, and the provider HTTP transport uses Go's default transport. See the [runtime image](https://github.com/markhuangai/dense-mem/blob/main/Dockerfile#L47-L83) and [HTTP transport](https://github.com/markhuangai/dense-mem/blob/main/internal/observability/diagnostic_http.go#L36-L48).
 
 Trust applies to Go clients using that server process's roots and is not limited to one provider or hostname. Recreate the server container after changing the certificate or mount. For an unknown issuer, check the CA file, PEM content, and readability. For a hostname mismatch, check the endpoint hostname and server certificate. Go loads additional certificate files from `/etc/ssl/certs` alongside the system bundle. See [Go's Linux root paths](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root_linux.go) and [root loading](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/root.go#L137).
 
@@ -382,7 +382,7 @@ Start the stack using the quickstart, then complete [Create A Credential And Con
 | Embedding response reports `expected 768 dimensions, got ...` | Check the installed embedding tag and its actual output width against `ai.embedding.dimensions`. Correct the pair for a fresh database; an existing database's persisted contract requires the [embedding-contract procedure]({{ '/ANN-HNSW-And-Halfvec/#contract-and-index-decision-guide' | relative_url }}), not a dimension-only edit. |
 | Provider connection refused or timeout | Check the container-visible URL includes `/v1`, host alias resolution, Ollama's listening address, and private firewall reachability. A successful request from the host's loopback does not establish container access. Use the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}) to distinguish transport failures from model/schema rejection. |
 
-See [configuration loading](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/provider/structured/openai.go) at application revision `82d5f65c3799`. Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
+See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go), [embedding validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go), and [structured transport](https://github.com/markhuangai/dense-mem/blob/main/internal/provider/structured/openai.go). Use matching image/example files and check your deployed revision; source support does not establish availability in an older release. This guide does not claim runtime validation against a real Ollama installation.
 
 ## Search Index Construction
 
@@ -427,7 +427,7 @@ ai:
 
 The file accepts a JSON object of at most 16 string-valued HTTP headers within 8192 bytes. Names are limited to 128 bytes; values to 2048 printable ASCII bytes without surrounding whitespace. Case-insensitive duplicate names, invalid JSON or header syntax, unavailable files, and reserved headers fail startup. Reserved headers include transport headers (`Host`, `Content-Type`, `Content-Length`, `Connection`), `Authorization`, cookies, proxy and forwarding headers, `User-Agent`, and route/method overrides. Operators remain responsible for the meaning of custom header names at their gateway.
 
-When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure at the documented application revision](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
+When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure](https://github.com/markhuangai/dense-mem/blob/main/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
 ## Typed Decision Providers
 
@@ -490,7 +490,7 @@ Recall sends the query, relevant filters, time or bridge context and up to 50 au
 
 ### Microsoft Foundry Decisions
 
-Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/82d5f65c3799c8967b75e0abf2d5b83ad854a44b/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
+Use an image and matching Compose files containing the [adapter implementation](https://github.com/markhuangai/dense-mem/blob/main/internal/provider/decision/adapter.go). Source availability does not establish deployment. Check resource quota, data processing terms and representative labeled cases before sending private Evidence. Copilot access alone does not grant inference access.
 
 ```yaml
 ai:
@@ -532,7 +532,7 @@ For a [network forward proxy](#model-provider-outbound-proxy), keep the intended
 3. If Recall reports `decision_reranking_unavailable`, it kept the original ranking. Check the matching task and exchange reason codes. A malformed reply can trigger one complete regeneration. A required Remember failure stores no partial Evidence. On older builds an unknown `cache_write_tokens_details` field requires a decoder update. Raising token limits cannot correct that error.
 4. For an isolated reproduction at DEBUG, read protected console logs for `decision.exchange.payload` by operation, task, batch, attempt and direction. Payload chunks stay out of the portal log sink. Capture above 16 MiB is explicitly unavailable. Protect these logs as Evidence. To roll back, restore the previous startup settings or set `ai.decision.provider` to `disabled`, restart and recheck saved preferences.
 
-These instructions describe the [application source for Decision support](https://github.com/markhuangai/dense-mem/blob/d6c3d3b362ac1b36323733d2264eba6b12d92d84/adr/architecture.md#decision-providers). Check the revision in your deployed image before using these settings.
+These instructions describe the [application source for Decision support](https://github.com/markhuangai/dense-mem/blob/main/adr/architecture.md#decision-providers). Check the revision in your deployed image before using these settings.
 
 ## Recall Search Modes
 
@@ -559,7 +559,7 @@ variable is ignored; use the portal to opt in again.
 This is not a YAML or environment setting, a team preference, or the **Model
 decisions → Recall reranking** switch. The end-user portal and MCP clients
 cannot change it. Operators can verify it at `GET /control/api/config/recall`.
-The [private control API](https://github.com/markhuangai/dense-mem/blob/39c0f392ae84b86a63bab5a7f8fb09273159d4f6/internal/http/control_portal_recall_config.go#L37-L54)
+The [private control API](https://github.com/markhuangai/dense-mem/blob/main/internal/http/control_portal_recall_config.go#L37-L54)
 accepts a control token or a signed-in control session. Saving sends one item
 in a PATCH; session-based writes require CSRF protection. The response’s
 `data.effective.multi_hop_enabled` is a Boolean. No saved row means off; an
@@ -622,7 +622,7 @@ During an authenticated MCP POST event stream, a quiet tool call sends an SSE co
 
 Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `sse.max_duration_seconds` and proxy overall request limits still apply.
 
-Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/config/config.go#L490-L491), [production composition](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/cmd/internal/serverapp/transport_composition.go#L94-L105), [POST transport](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/f2e5e26a9992ebba270b08d3e48729fb60756eb8/internal/sse/lifecycle.go#L156-L179) at application revision `f2e5e26a9992`.
+Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L517-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go#L96-L108), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
 
 Multiple instances require shared coordination. Redis failure cannot silently switch a distributed deployment to independent process counters. Deployment procedures are in [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}).
 

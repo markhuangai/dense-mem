@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "who-can-see-it"
 area: "backend"
 order: 3
@@ -32,6 +31,6 @@ frames:
       - ["room", "Authorized result", "$room", "result"]
     fields: ["authenticated-team", "sample-space", "destination-private"]
     diagram: "compare"
-sources: [["User Portal authentication and Recall route", "internal/http/user_portal_routes.go#L56"]]
+sources: [["User Portal authentication and Recall route", "internal/http/user_portal_routes.go#L83"]]
 related_lesson: {"label": "Try shared and private versions", "url": "/learn/rehearsal/"}
 ---

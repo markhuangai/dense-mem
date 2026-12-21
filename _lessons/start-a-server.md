@@ -1,5 +1,4 @@
 ---
-source_revision: 82d5f65c3799c8967b75e0abf2d5b83ad854a44b
 slug: "start-a-server"
 area: "operations"
 order: 1
@@ -44,5 +43,5 @@ frames:
       - ["server", "Readiness response", "Ready", "result"]
       - ["public", "Deployment", "Enable normal routing", ""]
     fields: ["ready-status"]
-sources: [["Readiness response", "internal/http/router_public.go#L60"], ["Read YAML", "internal/config/sources.go#L56"], ["Listener settings", "internal/config/config.go#L618"]]
+sources: [["Readiness response", "internal/http/router_public.go#L60"], ["Read YAML", "internal/config/sources.go#L56"], ["Listener settings", "internal/config/config.go#L623"]]
 ---

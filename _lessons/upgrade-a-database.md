@@ -1,5 +1,4 @@
 ---
-source_revision: 4376b27fa6c2d650645df0caff3fe1b63d7c02b6
 slug: "upgrade-a-database"
 area: "operations"
 order: 2
@@ -32,5 +31,5 @@ frames:
       - ["topic", "Derived organization", "Reset as part of the pending version", "gate"]
       - ["one", "Worker", "Rebuild from eligible shared notes", "result"]
     fields: ["migration-id", "source-item"]
-sources: [["Cutover migration", "migrations/postgres/v2_8/20261110010000_evidence_only_memory.sql"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go#L489"]]
+sources: [["Cutover migration", "migrations/postgres/v2_8/20261110010000_evidence_only_memory.sql"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go#L568"]]
 ---
