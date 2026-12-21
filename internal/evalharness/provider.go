@@ -42,7 +42,7 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 			Total  *int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	client := HTTPClient{answerProvider: true, Client: transport.Client, ExchangeCapture: transport.Capture}
+	client := HTTPClient{Client: transport.Client, ExchangeCapture: transport.Capture}
 	if transport.Capture != nil {
 		ctx = answerCaptureContext(ctx)
 	}

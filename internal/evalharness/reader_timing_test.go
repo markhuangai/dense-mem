@@ -62,7 +62,7 @@ func TestRecallTrialTimingInterleaved524ProtectedConsole(t *testing.T) {
 		})}}
 		client := &HTTPClient{Capture: capture}
 		run := func(id string) (HostResult, error) {
-			e := answerExchange{client: client, transport: transport, runID: capture.RunID, questionID: id, condition: "off"}
+			e := answerExchange{live: true, client: client, transport: transport, runID: capture.RunID, questionID: id, condition: "off"}
 			result := HostResult{Policy: "single"}
 			retries := 0
 			_, err := e.complete(ctx, modelprovider.StructuredRequest{}, &result, 0, &retries)
@@ -78,7 +78,7 @@ func TestRecallTrialTimingInterleaved524ProtectedConsole(t *testing.T) {
 		require.NoError(t, err)
 		<-done
 		require.NoError(t, firstErr)
-		require.Equal(t, ReaderWaitTiming{Attempts: 2, HTTPUS: 14000, Retries: 1, Timeouts: 1, BackoffUS: 1000000}, first.ReaderWait)
+		require.Equal(t, ReaderWaitTiming{Attempts: 2, HTTPUS: 14000, Retries: 1, Timeouts: 1, BackoffUS: 60000000}, first.ReaderWait)
 		require.Equal(t, ReaderWaitTiming{Attempts: 1, HTTPUS: 7000}, second.ReaderWait)
 		for _, value := range []string{secret, encoded, runnerCaptureCanary} {
 			require.NotContains(t, logs.String(), value)

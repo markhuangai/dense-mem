@@ -1,0 +1,413 @@
+package evalharness
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"testing/iotest"
+	"testing/synctest"
+	"time"
+
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
+)
+
+func TestScoringRequestRetry(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 429, 499, 500, 503, 524, 599} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls < 5 {
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(status)
+					return
+				}
+				io.WriteString(w, completeFixtureAnswer)
+			}))
+			defer server.Close()
+			client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
+			exchange := answerExchange{live: true, client: client, transport: AnswerTransport{URL: server.URL, Client: server.Client()}, questionID: "q", condition: "off"}
+			result := HostResult{Policy: "single"}
+			attempts := 0
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err := exchange.complete(ctx, modelprovider.StructuredRequest{}, &result, 0, &attempts)
+			require.NoError(t, err)
+			require.Len(t, result.Attempts, 5)
+			require.Equal(t, 5, result.ReaderWait.Attempts)
+			require.Equal(t, 4, result.ReaderWait.Retries)
+		})
+	}
+}
+
+func TestMemoryReadRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		body bool
+		want int
+	}{
+		{"refused", syscall.ECONNREFUSED, false, 5},
+		{"connection reset", syscall.ECONNRESET, false, 5},
+		{"network down", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ENETDOWN}, false, 5},
+		{"dns", &net.DNSError{Err: "no such host"}, false, 5},
+		{"closed", net.ErrClosed, false, 5},
+		{"TLS alert", tls.AlertError(80), false, 5},
+		{"TLS record", tls.RecordHeaderError{}, false, 5},
+		{"request timeout", context.DeadlineExceeded, false, 5},
+		{"opaque before response", errors.New("opaque"), false, 1},
+		{"opaque stream reset", errors.New("opaque"), true, 5},
+		{"unexpected EOF", io.ErrUnexpectedEOF, true, 5},
+		{"bad checksum", gzip.ErrChecksum, true, 1},
+		{"bad gzip header", gzip.ErrHeader, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				client := &HTTPClient{BaseURL: "https://fixture", APIKey: "synthetic", Capture: captureFixture(&bytes.Buffer{}), Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					if !tc.body {
+						return nil, tc.err
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(io.MultiReader(strings.NewReader("{"), iotest.ErrReader(tc.err)))}, nil
+				})}}
+				start := time.Now()
+				call := scoringMemoryCall(t.Context(), client, "recall_memory", map[string]any{"query": "question"}, nil, "q", 0)
+				require.NotEmpty(t, call.Error)
+				require.Equal(t, tc.want, calls)
+				require.Equal(t, time.Duration(tc.want-1)*time.Minute, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestMemoryReadRetryIdentity(t *testing.T) {
+	for _, tool := range []string{"recall_memory", "trace_memory"} {
+		t.Run(tool, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Retry-After", "0")
+				w.Header().Set("X-Correlation-ID", "00000000-0000-4000-8000-00000000000"+strconv.Itoa(calls))
+				switch calls {
+				case 1:
+					w.Header().Set("Content-Length", "999")
+					io.WriteString(w, "{")
+				case 2, 3, 4:
+					w.WriteHeader(403)
+				default:
+					io.WriteString(w, `{"result":{"structuredContent":{"results":[],"recall_id":"accepted"}}}`)
+				}
+			}))
+			defer srv.Close()
+			client := &HTTPClient{BaseURL: srv.URL, APIKey: "fixture", Client: srv.Client(), Capture: captureFixture(&bytes.Buffer{})}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			call := scoringMemoryCall(ctx, client, tool, map[string]any{"query": "fixture"}, nil, "q", 0)
+			require.Empty(t, call.Error)
+			require.Equal(t, "accepted", call.Result["recall_id"])
+			require.Equal(t, "00000000-0000-4000-8000-000000000005", call.CorrelationID)
+		})
+	}
+}
+
+func TestScoringPreflightDoesNotCountAttempts(t *testing.T) {
+	for _, url := range []string{"", "://", "ftp://invalid"} {
+		result := HostResult{Policy: "single"}
+		exchange := answerExchange{live: true, client: &HTTPClient{}, transport: AnswerTransport{URL: url}}
+		var dispatched int
+		_, err := exchange.complete(t.Context(), modelprovider.StructuredRequest{}, &result, 0, &dispatched)
+		require.Error(t, err)
+		require.Zero(t, dispatched)
+		require.Empty(t, result.Attempts)
+		require.Zero(t, result.ReaderWait.Attempts)
+	}
+}
+
+func TestMemoryReadRetrySchedules(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		calls := 0
+		client := &HTTPClient{Capture: captureFixture(&logs), BaseURL: "https://fixture", APIKey: "test", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+			calls++
+			status := 503
+			h := http.Header{}
+			if calls == 1 {
+				h.Set("Retry-After", "invalid")
+			}
+			if calls == 2 {
+				status = 429
+				h.Set("Retry-After", "8")
+			}
+			if calls == 3 {
+				status = 200
+			}
+			return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(`{"result":{"isError":true,"structuredContent":{"error":"terminal"}}}`))}, nil
+		})}}
+		start := time.Now()
+		call := scoringMemoryCall(t.Context(), client, "recall_memory", nil, nil, "q", 1)
+		require.NotEmpty(t, call.Error)
+		require.Equal(t, 3, calls)
+		require.Equal(t, 68*time.Second, time.Since(start))
+		var sources []string
+		var planned, actual []int64
+		for _, e := range capturedEvents(t, logs.Bytes()) {
+			var data struct {
+				Source  string    `json:"hint_source"`
+				Ignored bool      `json:"ignored_header"`
+				Reason  string    `json:"reason"`
+				Outcome string    `json:"outcome"`
+				Due     time.Time `json:"due_at"`
+				Policy  string    `json:"policy"`
+				Index   int       `json:"call_index"`
+				Wait    int64     `json:"wait_ms"`
+				Actual  int64     `json:"actual_wait_ms"`
+			}
+			require.NoError(t, json.Unmarshal(e.Payload, &data))
+			switch e.Kind {
+			case "memory_transport_attempt":
+				require.Equal(t, 1, data.Index)
+				require.Equal(t, "multi_turn", data.Policy)
+				if len(sources) < 2 {
+					require.Equal(t, len(sources) == 0, data.Ignored)
+					require.Equal(t, "scheduled", data.Reason)
+					require.True(t, data.Due.Equal(start.Add([]time.Duration{time.Minute, 68 * time.Second}[len(sources)])))
+				}
+				sources = append(sources, data.Source)
+				planned = append(planned, data.Wait)
+			case "memory_retry_wait":
+				require.Equal(t, "admitted", data.Outcome)
+				actual = append(actual, data.Actual)
+			}
+		}
+		require.Equal(t, []string{"fallback", "header", ""}, sources)
+		require.Equal(t, []int64{60000, 8000, 0}, planned)
+		require.Equal(t, []int64{60000, 8000}, actual)
+	})
+}
+
+func TestScoringSharedRecallExhaustion(t *testing.T) {
+	q, obs, items, mapping, canonical := scoringFixture()
+	other := q
+	other.ID, other.Query = "independent", "second question"
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	var failures, successes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if bytes.Contains(body, []byte(q.Query)) {
+			failures.Add(1)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(401)
+			return
+		}
+		successes.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": obs.Initial.Result}})
+	}))
+	defer server.Close()
+	client := &HTTPClient{BaseURL: server.URL, APIKey: "fixture", Client: server.Client(), Capture: newRunnerCaptureFixture(io.Discard, "shared")}
+	transport := scriptedAnswer(func(context.Context, modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	m := Manifest{Model: "fixture", Mode: "live", Phase: "answers", ReaderMode: readerBoth, Condition: "off", ContextWindowTokens: 500000, AnswerWorkers: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	scores, err := runCondition(ctx, m, corpus, []Question{q, other}, mapping, canonical, client, transport, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, failures.Load())
+	require.EqualValues(t, 1, successes.Load())
+	require.Len(t, scores, 4)
+	for _, score := range scores {
+		require.Equal(t, score.QuestionID == other.ID, score.Completed)
+		require.Equal(t, 1, score.MemoryCalls)
+		if !score.Completed {
+			require.Zero(t, score.ProviderCalls)
+		}
+	}
+}
+
+func TestMemoryReadRetryCompressedStream(t *testing.T) {
+	var body bytes.Buffer
+	writer := gzip.NewWriter(&body)
+	_, err := io.WriteString(writer, `{"result":{"structuredContent":{"results":[]}}}`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	for _, truncated := range []bool{true, false} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data := bytes.Clone(body.Bytes())
+			if requests.Add(1) == 1 {
+				if truncated {
+					data = data[:len(data)-2]
+				} else {
+					data[len(data)-8] ^= 1
+				}
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Retry-After", "0")
+			w.Write(data)
+		}))
+		client := &HTTPClient{BaseURL: srv.URL, APIKey: "fixture", Client: srv.Client(), Capture: captureFixture(&bytes.Buffer{})}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		call := scoringMemoryCall(ctx, client, "recall_memory", nil, nil, "q", 0)
+		cancel()
+		srv.Close()
+		if truncated {
+			require.Empty(t, call.Error)
+			require.EqualValues(t, 2, requests.Load())
+		} else {
+			require.NotEmpty(t, call.Error)
+			require.EqualValues(t, 1, requests.Load())
+		}
+	}
+}
+
+func TestScoringConnectionAbortedBeforeHeaders(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h2 {
+				if r.ProtoMajor != 2 {
+					t.Error("expected HTTP/2")
+				}
+				panic(http.ErrAbortHandler)
+			}
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+				t.Error(err)
+			}
+			conn.Close()
+		}))
+		if h2 {
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+		} else {
+			srv.Start()
+		}
+		client := &HTTPClient{BaseURL: srv.URL, Client: srv.Client(), APIKey: "fixture"}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		var timing ReaderWaitTiming
+		err := client.CallTool(context.WithValue(ctx, readerHTTPKey{}, &timing), "recall_memory", nil, nil)
+		cancel()
+		srv.Close()
+		var network *httpNetworkError
+		require.ErrorAs(t, err, &network)
+		require.Equal(t, 1, timing.Attempts)
+		require.Equal(t, "scheduled", planScoringRetry(t.Context(), err, 1).reason)
+	}
+}
+
+func TestScoringFixturesAndFixedRetrievalNeverRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q, obs, items, mapping, canonical := scoringFixture()
+		var corpus []CorpusItem
+		for _, item := range items {
+			corpus = append(corpus, item)
+		}
+		manifest := Manifest{Mode: "fixtures", Phase: "answers", Condition: "off", AnswerWorkers: 1, ContextWindowTokens: 300000, Model: "fixture"}
+		var requests int
+		status := 400
+		client := &HTTPClient{BaseURL: "https://fixture", APIKey: "fixture", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+			requests++
+			return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+		})}}
+		start := time.Now()
+		scores, err := runCondition(t.Context(), manifest, corpus, []Question{q}, mapping, canonical, client, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, scores, 2)
+		require.Equal(t, 1, requests)
+		host := RunHost(t.Context(), client, AnswerTransport{URL: client.BaseURL, Client: client.Client}, manifest, HostQuestion{ID: q.ID, Query: q.Query}, obs.Initial, "single", "off")
+		require.Len(t, host.Attempts, 1)
+		require.NotEmpty(t, host.Error)
+		require.Equal(t, 2, requests)
+		manifest.Mode, manifest.Phase = "live", "retrieval"
+		status = 503
+		scores, err = runCondition(t.Context(), manifest, corpus, []Question{q}, mapping, canonical, client, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, scores, 1)
+		require.False(t, scores[0].Completed)
+		require.Equal(t, "retrieval", scores[0].Policy)
+		require.Equal(t, 3, requests)
+		require.Zero(t, time.Since(start))
+	})
+}
+
+func TestMemoryReadRetryWorkerSlot(t *testing.T) {
+	for _, stage := range []string{"timer", "slot", "deadline", "success"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stage == "deadline" {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, time.Minute)
+					defer stop()
+				}
+				slot := &answerSlot{active: semaphore.NewWeighted(1)}
+				require.NoError(t, slot.acquire(ctx))
+				defer slot.release()
+				var calls int
+				client := &HTTPClient{BaseURL: "https://fixture", APIKey: "fixture", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"structuredContent":{"results":[]}}}`))}, nil
+				})}}
+				start := time.Now()
+				done := make(chan MemoryCall, 1)
+				go func() { done <- scoringMemoryCall(ctx, client, "recall_memory", nil, slot, "q", 0) }()
+				synctest.Wait()
+				if stage == "deadline" {
+					require.Equal(t, context.DeadlineExceeded.Error(), (<-done).Error)
+					require.Equal(t, 1, calls)
+					require.Zero(t, time.Since(start))
+					require.True(t, slot.held)
+					return
+				}
+				require.True(t, slot.active.TryAcquire(1))
+				if stage != "timer" {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
+				require.Equal(t, 1, calls)
+				if stage == "success" {
+					slot.active.Release(1)
+					require.Empty(t, (<-done).Error)
+					require.True(t, slot.held)
+					require.Equal(t, 2, calls)
+				} else {
+					cancel()
+					require.Equal(t, context.Canceled.Error(), (<-done).Error)
+					require.False(t, slot.held)
+					slot.active.Release(1)
+					require.Equal(t, 1, calls)
+				}
+			})
+		})
+	}
+}

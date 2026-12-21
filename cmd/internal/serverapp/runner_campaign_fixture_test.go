@@ -85,7 +85,9 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	require.True(t, ok)
 	search := searchpg.NewStore(app, rls)
 	audit := auditapp.New(auditpg.NewStore(app, rls))
-	configuration := settings.NewAppConfigService(settingspg.NewAppConfigRepository(app, rls), nil)
+	configuration := settings.NewAppConfigServiceWithDecisions(settingspg.NewAppConfigRepository(app, rls), nil, settings.DecisionSettingsOptions{
+		Provider: domain.DecisionProviderStatus{Configured: true, Provider: "openai", Model: "gpt-6-luna", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000},
+	})
 	_, err := configuration.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: "true", domain.AppConfigTopicMaintenanceModel: "runner-ontology", domain.AppConfigTopicMaintenanceContextWindow: "300000", domain.AppConfigTopicMaintenanceConcurrency: "4", domain.AppConfigTopicMaintenanceTeamConcurrency: "4"}, "control", "", "")
 	require.NoError(t, err)
 	topicStore := topicpg.NewStore(app, rls)
@@ -146,10 +148,10 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 		topicStore: topicStore, provider: provider, reconciliation: searchapp.NewSearchReconciliationService(searchapp.SearchReconciliationDependencies{Repository: search, Projection: store, Executor: semanticwrite.NewProviderExecutor(embedder)})}
 }
 
-func runnerControlServer(t *testing.T, maintenance *organization.MaintenanceService, configuration settings.AppConfigService, convergence searchapp.SearchConvergenceReader) *httptest.Server {
+func runnerControlServer(t *testing.T, maintenance *organization.MaintenanceService, configuration *settings.AppConfigServiceImpl, convergence searchapp.SearchConvergenceReader) *httptest.Server {
 	t.Helper()
 	bindings := densehttp.ControlPortalServices{
-		TopicMaintenance: maintenance, Config: configuration, Convergence: convergence,
+		TopicMaintenance: maintenance, Config: configuration, Decisions: configuration, Convergence: convergence,
 	}
 	portal, err := densehttp.NewControlPortalServerWithServices(&config.Config{ControlPortalToken: "runner-control"}, nil, nil, nil, bindings, densehttp.HealthConfig{}, nil)
 	require.NoError(t, err)

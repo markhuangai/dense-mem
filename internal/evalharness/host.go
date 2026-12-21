@@ -31,16 +31,93 @@ type hostAction struct {
 	Citations  []Citation `json:"citations"`
 }
 
+func scoringError(capture *Capture, err error) string {
+	switch err {
+	case context.Canceled, context.DeadlineExceeded:
+		return err.Error()
+	default:
+		return capture.ProtectError(err)
+	}
+}
+
 func memoryCall(ctx context.Context, client *HTTPClient, tool string, arguments map[string]any) MemoryCall {
+	call, _ := dispatchMemory(ctx, client, tool, arguments)
+	return call
+}
+
+func dispatchMemory(ctx context.Context, client *HTTPClient, tool string, arguments map[string]any) (MemoryCall, error) {
 	started := time.Now()
 	var output map[string]any
 	var correlationID string
 	err := client.CallTool(context.WithValue(ctx, echoedCorrelationKey{}, &correlationID), tool, arguments, &output)
 	call := MemoryCall{CorrelationID: correlationID, Tool: tool, Arguments: arguments, Result: output, ElapsedMS: float64(time.Since(started)) / float64(time.Millisecond)}
 	if err != nil {
-		call.Error = client.Capture.ProtectError(err)
+		call.Error = scoringError(client.Capture, err)
 	}
-	return call
+	return call, err
+}
+
+func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) MemoryCall {
+	var timing ReaderWaitTiming
+	ctx = context.WithValue(ctx, readerHTTPKey{}, &timing)
+	for {
+		before := timing.Attempts
+		call, err := dispatchMemory(ctx, client, tool, args)
+		if timing.Attempts == before {
+			return call
+		}
+		plan := planScoringRetry(ctx, err, timing.Attempts)
+		event := map[string]any{
+			"question_id": questionID, "call_index": index, "tool": tool, "attempt": timing.Attempts,
+			"correlation_id": call.CorrelationID, "elapsed_ms": call.ElapsedMS, "error": call.Error,
+			"retrying": plan.reason == "scheduled",
+		}
+		// Only the multi-turn reader can issue follow-ups.
+		if index > 0 {
+			event["policy"] = "multi_turn"
+		}
+		if !plan.due.IsZero() {
+			event["ignored_header"], event["due_at"] = plan.ignoredHeader, plan.due.UTC()
+			event["http_status"], event["network_failure"] = plan.status, plan.network
+			event["reason"], event["hint_source"], event["wait_ms"] = plan.reason, plan.hint, plan.waitMS()
+		}
+		if captureErr := client.Capture.EmitTerminal(ctx, "memory_transport_attempt", event); captureErr != nil {
+			call.Error = client.Capture.ProtectError(captureErr)
+			return call
+		}
+		if ctx.Err() != nil {
+			call.Error = ctx.Err().Error()
+			return call
+		}
+		if plan.reason == "deadline" {
+			call.Error = context.DeadlineExceeded.Error()
+		}
+		if plan.reason != "scheduled" {
+			return call
+		}
+		start := time.Now()
+		if slot != nil {
+			slot.release()
+		}
+		err = waitUntil(ctx, plan.due)
+		if err == nil && slot != nil {
+			err = slot.acquire(ctx)
+		}
+		outcome := "admitted"
+		if err != nil {
+			outcome = err.Error()
+		}
+		if captureErr := client.Capture.EmitTerminal(ctx, "memory_retry_wait", map[string]any{
+			"question_id": questionID, "call_index": index, "tool": tool, "attempt": timing.Attempts,
+			"actual_wait_ms": float64(time.Since(start)) / float64(time.Millisecond), "outcome": outcome,
+		}); captureErr != nil {
+			err = captureErr
+		}
+		if err != nil {
+			call.Error = scoringError(client.Capture, err)
+			return call
+		}
+	}
 }
 
 func RunHost(ctx context.Context, client *HTTPClient, transport modelprovider.StructuredTransport, manifest Manifest, question HostQuestion, initial MemoryCall, policy, condition string) (result HostResult) {
@@ -77,7 +154,7 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		return result
 	}
 	messages := []modelprovider.Message{{Role: "system", Content: answerInstruction()}}
-	exchange := answerExchange{slot: slot, client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
+	exchange := answerExchange{live: manifest.Mode == "live", slot: slot, client: client, transport: transport, runID: manifest.RunID, questionID: question.ID, condition: condition}
 	for {
 		body, err := readerMessage(question.Query, policy, result.Calls)
 		if err != nil {
@@ -104,7 +181,8 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 		}
 		var action hostAction
 		base := append([]modelprovider.Message(nil), messages...)
-		retries := 0
+		// Schema regenerations and transport retries share the same five sends per turn.
+		dispatches := 0
 		for regeneration := 0; regeneration < 3; regeneration++ {
 			if err := ctx.Err(); err != nil {
 				result.Error = err.Error()
@@ -126,10 +204,10 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 				return result
 			}
 			request := modelprovider.StructuredRequest{Model: manifest.Model, Messages: base, SchemaName: "public_rag_answer_v1", Schema: schema, MaxInputTokens: manifest.ContextWindowTokens - 8192, MaxOutputTokens: 8192}
-			response, callErr := exchange.complete(ctx, request, &result, regeneration, &retries)
+			response, callErr := exchange.complete(ctx, request, &result, regeneration, &dispatches)
 			var incomplete *incompleteAnswer
 			if callErr != nil && !errors.As(callErr, &incomplete) {
-				result.Error = client.Capture.ProtectError(callErr)
+				result.Error = scoringError(client.Capture, callErr)
 				return result
 			}
 			action = hostAction{}
@@ -192,7 +270,12 @@ func runHost(ctx context.Context, client *HTTPClient, transport modelprovider.St
 			tool = "trace_memory"
 			args = map[string]any{"evidence_id": action.EvidenceID, "include_evidence_content": true, "max_fragment_content_runes": 16384}
 		}
-		call := memoryCall(ctx, client, tool, args)
+		var call MemoryCall
+		if manifest.Mode == "live" {
+			call = scoringMemoryCall(ctx, client, tool, args, slot, question.ID, len(result.Calls))
+		} else {
+			call = memoryCall(ctx, client, tool, args)
+		}
 		if err := client.Capture.EmitTerminal(ctx, "memory_call_identity", map[string]any{"question_id": question.ID, "condition": condition, "policy": policy, "call_index": len(result.Calls), "tool": tool, "correlation_id": call.CorrelationID}); err != nil {
 			result.Error = err.Error()
 			return result

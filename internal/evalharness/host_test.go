@@ -148,6 +148,7 @@ func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testi
 			initial := observation.Initial
 			initial.Result["related_topics"] = []any{map[string]any{"topic_id": "returned-topic"}}
 			var logs bytes.Buffer
+			var requests atomic.Int32
 			seen := make(chan map[string]any, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var rpc struct {
@@ -157,6 +158,11 @@ func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testi
 					}
 				}
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&rpc))
+				if requests.Add(1)%5 != 0 {
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(503)
+					return
+				}
 				seen <- rpc.Params.Arguments
 				var result map[string]any
 				if rpc.Params.Name == "recall_memory" {
@@ -194,9 +200,10 @@ func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testi
 				body, err := json.Marshal(action)
 				return modelprovider.StructuredResult{Content: string(body), UsageAvailable: true, PromptTokens: 2, CompletionTokens: 3, TotalTokens: 8}, err
 			})
-			result := RunHost(context.Background(), client, transport, Manifest{Model: "synthetic", ContextWindowTokens: 300000}, HostQuestion{ID: "question", Query: "public question"}, initial, "multi_turn", "off")
+			result := RunHost(context.Background(), client, transport, Manifest{Mode: "live", Model: "synthetic", ContextWindowTokens: 300000}, HostQuestion{ID: "question", Query: "public question"}, initial, "multi_turn", "off")
 			require.Len(t, result.Calls, 3)
 			require.Equal(t, 2, len(seen))
+			require.EqualValues(t, 10, requests.Load())
 			if mismatch {
 				require.Contains(t, result.Error, "Trace response differs")
 				require.Equal(t, 2, turns)
@@ -258,7 +265,7 @@ func TestCondition524Admission(t *testing.T) {
 					q.Query = "question " + q.ID
 					questions[i] = q
 				}
-				manifest := Manifest{AnswerWorkers: 6, Model: "fixture", ContextWindowTokens: 300000}
+				manifest := Manifest{Mode: "live", ReaderMode: readerBoth, AnswerWorkers: 6, Model: "fixture", ContextWindowTokens: 300000}
 				checkpoint, err := newScoreCheckpoint(filepath.Join(t.TempDir(), "output"), Report{})
 				require.NoError(t, err)
 				var recalls, calls, active, peak atomic.Int32
@@ -364,7 +371,11 @@ func TestAnswer524MultiTurn(t *testing.T) {
 	q, observation, _, _, _ := scoringFixture()
 	var recalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		recalls.Add(1)
+		if recalls.Add(1) < 5 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(499)
+			return
+		}
 		var request struct {
 			Params struct {
 				Arguments struct {
@@ -391,6 +402,7 @@ func TestAnswer524MultiTurn(t *testing.T) {
 		inputs = append(inputs, string(data))
 		switch len(inputs) {
 		case 1, 2, 3, 5, 6, 7:
+			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(524)
 		case 4:
 			action, _ := json.Marshal(hostAction{Action: "recall", Query: "more memory", Citations: []Citation{}})
@@ -400,7 +412,7 @@ func TestAnswer524MultiTurn(t *testing.T) {
 		}
 	}))
 	client := &HTTPClient{BaseURL: server.URL, APIKey: "fixture", Client: server.Client(), Capture: captureFixture(&bytes.Buffer{})}
-	result := RunHost(t.Context(), client, AnswerTransport{URL: upstream.URL, Client: upstream.Client()}, Manifest{Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: q.ID, Query: q.Query}, observation.Initial, "multi_turn", "off")
+	result := RunHost(t.Context(), client, AnswerTransport{URL: upstream.URL, Client: upstream.Client()}, Manifest{Mode: "live", Model: "fixture", ContextWindowTokens: 300000}, HostQuestion{ID: q.ID, Query: q.Query}, observation.Initial, "multi_turn", "off")
 	upstream.Close()
 	require.Empty(t, result.Error)
 	require.Len(t, result.Calls, 2)
@@ -409,8 +421,8 @@ func TestAnswer524MultiTurn(t *testing.T) {
 	for i, input := range inputs {
 		require.Equal(t, inputs[i/4*4], input)
 	}
-	require.EqualValues(t, 1, recalls.Load())
-	require.GreaterOrEqual(t, result.ElapsedMS, 10000.0)
+	require.EqualValues(t, 5, recalls.Load())
+	require.Equal(t, 6, result.ReaderWait.Retries)
 }
 
 func TestReaderInputProjection(t *testing.T) {

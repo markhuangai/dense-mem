@@ -294,7 +294,13 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			}
 			defer slot.release()
 			question := questions[ordinal]
-			initial := memoryCall(ctx, client, "recall_memory", map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3})
+			args := map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3}
+			var initial MemoryCall
+			if !retrieval && manifest.Mode == "live" {
+				initial = scoringMemoryCall(ctx, client, "recall_memory", args, slot, question.ID, 0)
+			} else {
+				initial = memoryCall(ctx, client, "recall_memory", args)
+			}
 			if err := validateInitial(initial); err != nil {
 				initial.Error = err.Error()
 			}

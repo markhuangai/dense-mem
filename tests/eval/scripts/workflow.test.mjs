@@ -12,7 +12,7 @@ import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
-import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, retrievalCampaign } from "./workflow.mjs";
+import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, runBinary, retrievalCampaign } from "./workflow.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const valid = { DENSE_MEM_EVAL_MODEL: "configured-model", DENSE_MEM_EVAL_CONTEXT_WINDOW_TOKENS: "300000", DENSE_MEM_EVAL_IMPORT_WORKERS: "10", DENSE_MEM_EVAL_VERIFIER_URL: "https://provider.example/v1", DENSE_MEM_EVAL_EMBED_URL: "https://api.openai.com/v1", DENSE_MEM_EVAL_API_KEY: "generation-canary", DENSE_MEM_EVAL_EMBED_API_KEY: "embedding-canary", WORKFLOW_EMBEDDING_MODEL: "text-embedding-3-small", WORKFLOW_EMBEDDING_DIMENSIONS: "1536" };
@@ -514,9 +514,16 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   const deadline = datasets.steps.find((step) => step.name === "Freeze model deadline").run;
   assert.match(deadline, /minutes=330/);
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
+  const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
+  assert.equal(scoring.length, 1);
+  assert.equal(scoring[0].run, "exec node tests/eval/scripts/workflow.mjs run");
+  assert.ok(!scoring[0]["continue-on-error"]);
   const recovery = runStep(datasets, "node tests/eval/scripts/workflow.mjs recover");
   assert.equal(recovery.id, "recover_scores");
   const sharedUpload = datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  for (const step of [recovery, datasets.steps.find(step => step.id === "cleanup"), sharedUpload]) {
+    assert.match(step.if, /always\(\)/);
+  }
   assert.match(sharedUpload.with.path, /\/public\//);
   for (const job of [datasets, results]) {
     for (const step of job.steps.filter(step => /always\(\)|failure\(\)/.test(step.if))) {
@@ -1551,6 +1558,19 @@ test("a protected timing-only hop receipt keeps measured failures but cannot com
   assert.equal(row.source_metrics.single.total_time_to_failure_ms, 7);
   r.successful_timings.initial_search = {p50_ms: 1, p95_ms: 1, p99_ms: 1};
   assert.equal(project().cells[0].successful_timings, undefined);
+});
+
+test("a killed scoring process fails without a restart", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "scoring-kill-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const probe = path.join(directory, "worker");
+  fs.writeFileSync(probe, '#!/bin/sh\necho "$1" >> "$2"\nkill -KILL $$\n', { mode: 0o700 });
+  const paths = { directory, manifestFile: path.join(directory, "starts"), runID: "42-hotpotqa-off", dataset: "hotpotqa" };
+  await assert.rejects(runBinary("run", { paths, state: { environment: {} } }, {
+    EVAL_RUNNER_BINARY: probe, EVAL_MODEL_DEADLINE_EPOCH: String(Math.floor(Date.now() / 1000) + 120),
+  }), /Runner binary operation failed/);
+  assert.equal(fs.readFileSync(paths.manifestFile, "utf8"), "run\n");
+  assert.ok(!fs.existsSync(path.join(directory, "public")));
 });
 
 test("runner streams protected scoring diagnostics to Actions", t => {

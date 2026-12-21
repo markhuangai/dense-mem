@@ -1,24 +1,20 @@
 package evalharness
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"golang.org/x/sync/semaphore"
 )
 
-const maxAnswerTransportRetries = 2
+const maxScoringAttempts = 5
 
 type answerRateLimitKey struct{}
 
@@ -87,22 +83,62 @@ func answerRetryAfter(value string, receivedAt time.Time) time.Time {
 	return time.Time{}
 }
 
-func cloudflareRetry(data []byte, received time.Time) (time.Time, string) {
-	if len(data) == 0 {
-		return time.Time{}, "absent"
-	}
-	var fields map[string]json.RawMessage
-	if !utf8.Valid(data) || jsonstrict.Decode(bytes.NewReader(data), &fields, 16<<20) != nil || string(fields["status"]) != "524" || string(fields["retryable"]) != "true" {
-		return time.Time{}, "invalid_body"
-	}
-	seconds := string(fields["retry_after"])
-	if seconds == "" || strings.Trim(seconds, "0123456789") != "" {
-		return time.Time{}, "invalid_delay"
-	}
-	return answerRetryAfter(seconds, received), "body"
+// One dispatch budget covers a logical memory call or an entire answer turn.
+type scoringRetry struct {
+	due                   time.Time
+	status                int
+	network, hint, reason string
+	ignoredHeader         bool
 }
 
-// A question owns its slot until completion except while parked on a 524.
+func planScoringRetry(ctx context.Context, err error, attempts int) scoringRetry {
+	var r scoringRetry
+	var status *HTTPStatusError
+	var network *httpNetworkError
+	switch {
+	case errors.As(err, &status) && status.StatusCode >= 400 && status.StatusCode <= 599:
+		r.due, r.status = scoringDue(status.retryAt), status.StatusCode
+		r.hint, r.ignoredHeader = status.hintSource, status.ignoredHeader
+	case errors.As(err, &network):
+		r.due, r.network = scoringDue(network.retryAt), network.kind
+		if !network.retryAt.IsZero() {
+			r.hint = "header"
+		}
+	default:
+		return r
+	}
+	if r.hint == "" {
+		r.hint = "fallback"
+	}
+	deadline, bounded := ctx.Deadline()
+	switch {
+	case ctx.Err() != nil:
+		r.reason = ctx.Err().Error()
+	case attempts >= maxScoringAttempts:
+		r.reason = "exhausted"
+	case bounded && !r.due.Before(deadline):
+		r.reason = "deadline"
+	default:
+		r.reason = "scheduled"
+	}
+	return r
+}
+
+func (r scoringRetry) waitMS() int64 {
+	if r.reason != "scheduled" {
+		return 0
+	}
+	return max(0, time.Until(r.due).Milliseconds())
+}
+
+func scoringDue(hint time.Time) time.Time {
+	if hint.IsZero() {
+		return time.Now().Add(time.Minute)
+	}
+	return hint
+}
+
+// A parked question retains its resident permit but releases its active slot.
 type answerSlot struct {
 	active *semaphore.Weighted
 	held   bool
@@ -124,6 +160,7 @@ func (s *answerSlot) release() {
 }
 
 type answerExchange struct {
+	live       bool
 	slot       *answerSlot
 	client     *HTTPClient
 	transport  modelprovider.StructuredTransport
@@ -132,7 +169,7 @@ type answerExchange struct {
 	condition  string
 }
 
-func (e answerExchange) complete(ctx context.Context, request modelprovider.StructuredRequest, result *HostResult, regeneration int, retries *int) (modelprovider.StructuredResult, error) {
+func (e answerExchange) complete(ctx context.Context, request modelprovider.StructuredRequest, result *HostResult, regeneration int, dispatches *int) (modelprovider.StructuredResult, error) {
 	var response modelprovider.StructuredResult
 	var callErr error
 	operation := e.condition + ":" + result.Policy + ":" + e.questionID
@@ -140,13 +177,16 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 	retrying := false
 	admit := func() error {
 		start := time.Now()
-		err := e.client.answerAdmission.wait(ctx, time.Time{})
+		err := e.admit(ctx)
 		result.ReaderWait.QueueUS += time.Since(start).Microseconds()
 		return err
 	}
 	for {
+		if *dispatches >= maxScoringAttempts {
+			return response, errors.New("answer turn transport budget exhausted")
+		}
 		if err := admit(); err != nil {
-			return response, errors.Join(callErr, err)
+			return response, err
 		}
 		number := len(result.Attempts) + 1
 		event := map[string]any{"question_id": e.questionID, "condition": e.condition, "policy": result.Policy, "turn": len(result.Calls), "regeneration": regeneration}
@@ -160,19 +200,30 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			return response, err
 		}
 		if err := admit(); err != nil {
-			return response, errors.Join(callErr, err)
+			return response, err
 		}
 		called := time.Now()
 		callCtx := observability.WithExchangeScope(ctx, observability.ExchangeScope{RunID: e.runID, OperationID: operation, Attempt: number})
-		backoff := time.Duration(min(*retries+1, maxAnswerTransportRetries)) * time.Second
-		callCtx = context.WithValue(callCtx, answerRateLimitKey{}, func(retryAt time.Time) time.Time {
-			return e.holdRateLimit(retryAt, backoff)
-		})
+		if e.live {
+			callCtx = context.WithValue(callCtx, answerRateLimitKey{}, func(hint time.Time) time.Time {
+				due := scoringDue(hint)
+				e.client.answerAdmission.hold(due)
+				return due
+			})
+		}
 		callCtx = context.WithValue(callCtx, readerHTTPKey{}, &result.ReaderWait)
+		before := result.ReaderWait.Attempts
+		response, callErr = e.transport.Complete(callCtx, request)
+		switch e.transport.(type) {
+		case AnswerTransport, *AnswerTransport:
+			if result.ReaderWait.Attempts == before {
+				return response, callErr
+			}
+		}
+		*dispatches++
 		if retrying {
 			result.ReaderWait.Retries++
 		}
-		response, callErr = e.transport.Complete(callCtx, request)
 		attempt := ProviderAttempt{Number: number, ElapsedMS: float64(time.Since(called)) / float64(time.Millisecond), UsageState: "unavailable"}
 		if response.UsageAvailable {
 			attempt.Input, attempt.Output, attempt.Total = response.PromptTokens, response.CompletionTokens, response.TotalTokens
@@ -184,43 +235,21 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		if callErr != nil {
 			attempt.Error = capture.ProtectError(callErr)
 		}
-		retryAt, status, network := e.retryTime(callErr, backoff)
-		var failureStatus *HTTPStatusError
-		if status == 524 || status == http.StatusGatewayTimeout || errors.As(callErr, &failureStatus) && failureStatus.StatusCode == http.StatusRequestTimeout || network == modelprovider.NetworkTimeout || errors.Is(callErr, context.DeadlineExceeded) {
+		var plan scoringRetry
+		if e.live {
+			plan = planScoringRetry(ctx, callErr, *dispatches)
+		}
+		if plan.status == 524 || plan.status == http.StatusGatewayTimeout || plan.status == http.StatusRequestTimeout || plan.network == modelprovider.NetworkTimeout || errors.Is(callErr, context.DeadlineExceeded) {
 			result.ReaderWait.Timeouts++
 		}
-		limit := maxAnswerTransportRetries
-		if status == 524 {
-			limit++
-		}
-		reason := "scheduled"
-		deadline, bounded := ctx.Deadline()
-		switch {
-		case ctx.Err() != nil:
-			reason = ctx.Err().Error()
-		case *retries >= limit:
-			reason = "exhausted"
-		case bounded && !retryAt.Before(deadline):
-			reason = "deadline"
-		}
-		retry := !retryAt.IsZero() && reason == "scheduled"
+		retry := plan.reason == "scheduled"
 		result.Attempts = append(result.Attempts, attempt)
-		if !retryAt.IsZero() {
-			var statusErr *HTTPStatusError
-			var hint string
-			var ignoredHeader bool
-			if errors.As(callErr, &statusErr) {
-				hint, ignoredHeader = statusErr.hintSource, statusErr.ignoredHeader
-			}
-			var planned int64
-			if retry {
-				planned = max(0, time.Until(retryAt).Milliseconds())
-			}
+		if !plan.due.IsZero() {
 			if err := capture.EmitTerminal(ctx, "answer_transport_retry", map[string]any{
-				"operation_id": operation, "attempt": number, "http_status": status,
-				"network_failure": network, "wait_ms": planned, "due_at": retryAt.UTC(), "reason": reason,
-				"retry_limit": limit, "retries_remaining": max(0, limit-*retries),
-				"hint_source": hint, "ignored_header": ignoredHeader, "retrying": retry,
+				"operation_id": operation, "attempt": number, "http_status": plan.status,
+				"network_failure": plan.network, "wait_ms": plan.waitMS(), "due_at": plan.due.UTC(), "reason": plan.reason,
+				"retry_limit": maxScoringAttempts - 1, "retries_remaining": max(0, maxScoringAttempts-*dispatches),
+				"hint_source": plan.hint, "ignored_header": plan.ignoredHeader, "retrying": retry,
 			}); err != nil {
 				return response, err
 			}
@@ -230,10 +259,16 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			return response, err
 		}
 		if !retry {
+			if ctx.Err() != nil {
+				return response, ctx.Err()
+			}
+			if plan.reason == "deadline" {
+				return response, context.DeadlineExceeded
+			}
 			return response, callErr
 		}
-		*retries = *retries + 1
-		wait, waitErr := e.readmit(ctx, retryAt, status)
+
+		wait, waitErr := e.readmit(ctx, plan.due)
 		retrying = true
 		result.ReaderWait.BackoffUS += wait.backoff.Microseconds()
 		result.ReaderWait.QueueUS += wait.queue.Microseconds()
@@ -249,7 +284,7 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			return response, err
 		}
 		if waitErr != nil {
-			return response, errors.Join(callErr, waitErr)
+			return response, waitErr
 		}
 	}
 }
@@ -261,7 +296,7 @@ type retryWait struct {
 	interrupted            string
 }
 
-func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) (wait retryWait, err error) {
+func (e answerExchange) readmit(ctx context.Context, due time.Time) (wait retryWait, err error) {
 	started := time.Now()
 	var measured time.Duration
 	measure := func(stage string, dst **float64, run func() error) error {
@@ -290,7 +325,7 @@ func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) 
 		wait.total = float64(elapsed) / float64(time.Millisecond)
 		wait.overhead = float64(elapsed-measured) / float64(time.Millisecond)
 	}()
-	if status == 524 && e.slot != nil {
+	if e.slot != nil {
 		e.slot.release()
 		if err = measure("timer", &wait.timer, func() error { return waitUntil(ctx, due) }); err != nil {
 			return
@@ -299,40 +334,36 @@ func (e answerExchange) readmit(ctx context.Context, due time.Time, status int) 
 			return
 		}
 	}
-	err = measure("admission", &wait.admission, func() error { return e.client.answerAdmission.wait(ctx, due) })
+	if e.slot == nil {
+		err = measure("admission", &wait.admission, func() error { return e.client.answerAdmission.wait(ctx, due) })
+		return
+	}
+	err = measure("admission", &wait.admission, func() error { return e.admit(ctx) })
 	return
 }
 
-func (e answerExchange) holdRateLimit(retryAt time.Time, backoff time.Duration) time.Time {
-	ready := time.Now().Add(backoff)
-	if retryAt.After(ready) {
-		ready = retryAt
-	}
-	e.client.answerAdmission.hold(ready)
-	return ready
-}
-
-func (e answerExchange) retryTime(err error, backoff time.Duration) (time.Time, int, string) {
-	var status *HTTPStatusError
-	if errors.As(err, &status) {
-		if status.StatusCode == http.StatusTooManyRequests {
-			retryAt := status.retryAt
-			if !status.held {
-				retryAt = e.holdRateLimit(retryAt, backoff)
+func (e answerExchange) admit(ctx context.Context) error {
+	a := &e.client.answerAdmission
+	for {
+		a.mu.Lock()
+		due := a.until
+		a.mu.Unlock()
+		if !time.Now().Before(due) {
+			if e.slot != nil && !e.slot.held {
+				return e.slot.acquire(ctx)
 			}
-			return retryAt, status.StatusCode, ""
+			return ctx.Err()
 		}
-		if isRetryableGatewayStatus(status.StatusCode) {
-			ready := time.Now().Add(backoff)
-			if status.StatusCode == 524 && status.retryAt.After(ready) {
-				ready = status.retryAt
+		if e.slot != nil {
+			e.slot.release()
+		}
+		if err := a.wait(ctx, due); err != nil {
+			return err
+		}
+		if e.slot != nil {
+			if err := e.slot.acquire(ctx); err != nil {
+				return err
 			}
-			return ready, status.StatusCode, ""
 		}
 	}
-	var network *httpNetworkError
-	if errors.As(err, &network) && modelprovider.IsTransientNetworkFailure(network.kind) {
-		return time.Now().Add(backoff), 0, network.kind
-	}
-	return time.Time{}, 0, ""
 }
