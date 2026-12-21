@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { fixtureChatResponse, fixtureFault, server as providerFixtureServer } from "./provider-fixture.mjs";
 import { discoverCases } from "./runner.mjs";
 import { createHash } from "node:crypto";
+import { recoverDisconnected } from "./cases/progress.mjs";
 import { diagnoseProviderHTTPLog } from "./cases/diagnostics.mjs";
 
 test("private HTTP diagnostics reconstruct and verify chunks without exporting bodies", () => {
@@ -351,4 +352,28 @@ test("session-repair fixture recognizes the extractor's string validation error 
     assert.deepEqual(result.coverage, ["segment"]);
     assert.deepEqual(result.excerpts, [{ event_index: 0, start: 0, end: text.length, content: text }]);
   }
+});
+
+test("disconnect recovery only retries the original retryable cancellation once", async () => {
+  const receipt = (structuredContent) => ({ terminal: { result: { structuredContent } } });
+  const done = receipt({ processing_state: "completed" });
+  const error = { code: "request_cancelled", retryable: true, next_action: "retry_same_request" };
+  const cancelled = { submission_id: "owner", processing_state: "failed", errors: [error] };
+  const original = "failed|request_cancelled";
+  const replies = [receipt(cancelled), done];
+  assert.equal(await recoverDisconnected(original, "owner", () => replies.shift()), done);
+  assert.equal(replies.length, 0);
+  for (const failure of [
+    { ...cancelled, submission_id: "different" },
+    { ...cancelled, errors: [{ ...error, code: "provider_unavailable" }] },
+    { ...cancelled, errors: [{ ...error, retryable: false }] },
+    { ...cancelled, errors: [{ ...error, next_action: "stop" }] },
+  ]) {
+    let calls = 0;
+    await assert.rejects(recoverDisconnected(original, "owner", () => { calls++; return receipt(failure); }), assert.AssertionError);
+    assert.equal(calls, 1);
+  }
+  let calls = 0;
+  await assert.rejects(recoverDisconnected(original, "owner", () => { calls++; return receipt(cancelled); }), assert.AssertionError);
+  assert.equal(calls, 2);
 });
