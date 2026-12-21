@@ -57,7 +57,10 @@ func dispatchMemory(ctx context.Context, client *HTTPClient, tool string, argume
 	return call, err
 }
 
-func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) MemoryCall {
+func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) (result MemoryCall) {
+	// Scores include all attempts and waits. Attempt events retain dispatch latency.
+	started := time.Now()
+	defer func() { result.ElapsedMS = elapsedMS(started) }()
 	var timing ReaderWaitTiming
 	ctx = context.WithValue(ctx, readerHTTPKey{}, &timing)
 	for {

@@ -163,6 +163,7 @@ func TestMemoryReadRetrySchedules(t *testing.T) {
 		require.NotEmpty(t, call.Error)
 		require.Equal(t, 3, calls)
 		require.Equal(t, 68*time.Second, time.Since(start))
+		require.Equal(t, 68000.0, call.ElapsedMS)
 		var sources []string
 		var planned, actual []int64
 		for _, e := range capturedEvents(t, logs.Bytes()) {
@@ -371,11 +372,13 @@ func TestMemoryReadRetryWorkerSlot(t *testing.T) {
 				require.NoError(t, slot.acquire(ctx))
 				defer slot.release()
 				var calls int
-				client := &HTTPClient{BaseURL: "https://fixture", APIKey: "fixture", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+				var logs bytes.Buffer
+				client := &HTTPClient{Capture: captureFixture(&logs), BaseURL: "https://fixture", APIKey: "fixture", Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
 					calls++
 					if calls == 1 {
 						return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 					}
+					time.Sleep(3 * time.Millisecond)
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"structuredContent":{"results":[]}}}`))}, nil
 				})}}
 				start := time.Now()
@@ -396,8 +399,30 @@ func TestMemoryReadRetryWorkerSlot(t *testing.T) {
 				}
 				require.Equal(t, 1, calls)
 				if stage == "success" {
+					// The retry is due, but another worker still holds the slot.
+					time.Sleep(2 * time.Second)
 					slot.active.Release(1)
-					require.Empty(t, (<-done).Error)
+					call := <-done
+					require.Empty(t, call.Error)
+					q, obs, corpus, mapping, canonical := scoringFixture()
+					obs.Initial = call
+					score, err := newAnswerScorer(q, obs, corpus, mapping, canonical)
+					require.NoError(t, err)
+					row, _, err := score(HostResult{Policy: "single", Calls: []MemoryCall{call}, ElapsedMS: 7})
+					require.NoError(t, err)
+					require.Equal(t, 62003.0, row.InitialMS)
+					require.Equal(t, 62010.0, row.FullMS)
+					var attempts []float64
+					for _, event := range capturedEvents(t, logs.Bytes()) {
+						if event.Kind == "memory_transport_attempt" {
+							var data struct {
+								ElapsedMS float64 `json:"elapsed_ms"`
+							}
+							require.NoError(t, json.Unmarshal(event.Payload, &data))
+							attempts = append(attempts, data.ElapsedMS)
+						}
+					}
+					require.Equal(t, []float64{0, 3}, attempts)
 					require.True(t, slot.held)
 					require.Equal(t, 2, calls)
 				} else {
