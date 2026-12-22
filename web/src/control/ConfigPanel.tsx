@@ -605,6 +605,7 @@ function ConfigField({
       <Input
         id={item.key} aria-describedby={description ? `${item.key}-help` : undefined}
         type={numeric && !pricing ? "number" : "text"}
+        className={topicNumber ? "motion-reduce:transition-none" : undefined}
         inputMode={pricing ? "decimal" : topicNumber ? "numeric" : undefined}
         {...(time ? { "data-field-size": "time" } : {})}
         min={min}

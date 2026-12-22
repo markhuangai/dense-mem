@@ -92,6 +92,12 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await page.getByRole("button", { name: "Save config", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Changes saved");
   await expect(page.getByLabel("Topic cadence (hours)", { exact: true })).toHaveValue("24");
+  for (const key of ["TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"]) {
+    const field = page.locator(`#${key}`);
+    await expect(field).toBeEnabled();
+    await expect(field).toHaveCSS("transition-property", "none");
+    await expect(field).toHaveCSS("opacity", "1");
+  }
   const historyTable = page.getByRole("region", { name: "Topic maintenance runs", exact: true }).locator('[data-slot="table-container"]');
   await historyTable.focus();
   await expect(historyTable).toBeFocused();
