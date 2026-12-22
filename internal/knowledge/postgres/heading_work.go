@@ -44,7 +44,7 @@ const headingSources = ` FROM remember_submitted_items i
 // due work, always allowing discovery to advance through healthy pages.
 const headingPage = `WITH due AS MATERIALIZED (
  SELECT team_id,source_item_id,COALESCE(retry_at,checked_at) AS due_at FROM remember_headings
- WHERE status IN ('pending','failed','excluded') AND attempts<5 AND COALESCE(retry_at,checked_at)<=now()
+ WHERE status IN ('pending','failed','excluded') AND attempts<5 AND (status<>'failed' OR retry_at IS NOT NULL) AND COALESCE(retry_at,checked_at)<=now()
  AND (COALESCE(retry_at,checked_at),team_id,source_item_id) > (
  SELECT CASE WHEN retry_team IS NULL THEN '-infinity'::timestamptz ELSE retry_time END,
  COALESCE(retry_team,'00000000-0000-0000-0000-000000000000'::uuid),
@@ -62,7 +62,7 @@ const headingPage = `WITH due AS MATERIALIZED (
 SELECT k.team_id,k.source_item_id AS id,k.priority,COALESCE(q.invalid_decision,false) AS invalid_decision,
  COALESCE(q.status='ready' AND NOT q.invalid_decision AND NOT q.needs_repair,false) AS recheck,
  COALESCE(q.invalid_decision OR q.needs_repair OR (q.status IN ('pending','failed','excluded')
- AND q.attempts<5 AND COALESCE(q.retry_at,q.checked_at)<=now()) OR (q.status='ready' AND q.checked_at<now()-interval '1 day'),false) AS due_now
+ AND q.attempts<5 AND (q.status<>'failed' OR q.retry_at IS NOT NULL) AND COALESCE(q.retry_at,q.checked_at)<=now()) OR (q.status='ready' AND q.checked_at<now()-interval '1 day'),false) AS due_now
  FROM selected k LEFT JOIN LATERAL (
  SELECT * FROM heading_maintenance_items m WHERE m.team_id=k.team_id AND m.source_item_id=k.source_item_id OFFSET 0
  ) q ON true ORDER BY k.priority DESC,k.due_at,k.team_id,k.source_item_id`
@@ -216,9 +216,9 @@ func (r *Store) WithHeadingPass(ctx context.Context, model string, visit func(co
 					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					failure := pass.store.withSystemTx(cleanup, func(tx *gorm.DB) error {
 						return tx.Exec(`UPDATE remember_headings SET status='failed',reason=?,checked_at=now(),
- retry_at=CASE WHEN attempts<5 THEN now()+interval '1 minute'*power(4,attempts-1) END
+ retry_at=CASE WHEN attempts<5 AND NOT ? THEN now()+interval '1 minute'*power(4,attempts-1) END
  WHERE team_id=? AND source_item_id=? AND decision_id=? AND attempts=?
- AND EXISTS(SELECT FROM heading_maintenance WHERE run_id=? AND backend=pg_backend_pid() AND finished_at IS NULL)`, knowledge.HeadingFailureReason(err), item.TeamID, item.ID, item.DecisionID, item.Attempts, pass.runID).Error
+ AND EXISTS(SELECT FROM heading_maintenance WHERE run_id=? AND backend=pg_backend_pid() AND finished_at IS NULL)`, knowledge.HeadingFailureReason(err), errors.Is(err, knowledge.ErrHeadingCreditsExhausted), item.TeamID, item.ID, item.DecisionID, item.Attempts, pass.runID).Error
 					})
 					cancel()
 					if failure != nil {

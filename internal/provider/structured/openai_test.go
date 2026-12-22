@@ -48,6 +48,32 @@ func (r *assessorExchangeRecorder) RecordProviderExchange(_ context.Context, exc
 	r.exchanges = append(r.exchanges, exchange)
 }
 
+func TestStructuredCreditMessageAloneRemainsRateLimited(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(429)
+		_, _ = io.WriteString(w, `{"error":{"message":"credit_balance_exhausted"}}`)
+	}))
+	defer server.Close()
+	p := NewOpenAIWithModel(transportConfig(server.URL, "test-key", "model"), server.Client(), modelprovider.NewConcurrencyGate(1), "model")
+	_, err := p.Complete(t.Context(), transportRequest("model"))
+	require.ErrorIs(t, err, modelprovider.ErrVerifierRateLimit)
+	require.NotErrorIs(t, err, modelprovider.ErrCreditBalanceExhausted)
+}
+
+func TestStructuredCreditExhaustionIsNotARateLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(429)
+		_, _ = io.WriteString(w, `{"error":{"code":"credit_balance_exhausted","message":"private detail"}}`)
+	}))
+	defer server.Close()
+	p := NewOpenAIWithModel(transportConfig(server.URL, "test-key", "model"), server.Client(), modelprovider.NewConcurrencyGate(1), "model")
+	_, err := p.Complete(t.Context(), transportRequest("model"))
+	require.ErrorIs(t, err, modelprovider.ErrVerifierProvider)
+	require.ErrorIs(t, err, modelprovider.ErrCreditBalanceExhausted)
+	require.NotErrorIs(t, err, modelprovider.ErrVerifierRateLimit)
+	require.NotContains(t, err.Error(), "private detail")
+}
+
 func TestStructuredTransportNotifiesAdmissionOnlyAfterGateAcquisition(t *testing.T) {
 	requestCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

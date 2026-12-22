@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/assessor"
+	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -58,7 +59,11 @@ func (s HeadingMaintenance) prepare(ctx context.Context, w knowledge.HeadingWork
 	logger := s.Logger.With("lease", item.RunID, "owner_id", item.OwnerID, "attempt", item.Attempts, "deadline", deadline, "lag_ms", time.Since(item.CreatedAt).Milliseconds(), "original_hash", item.Hash, "team_id", item.TeamID, "space_id", item.SpaceID, "generation", item.Generation, "item_id", item.ID, "decision_id", item.DecisionID, "policy", knowledge.HeadingPolicy)
 	defer func() {
 		if err != nil {
-			if item.Attempts >= 5 {
+			var httpErr *embeddingcontract.ProviderHTTPError
+			if errors.Is(err, modelprovider.ErrCreditBalanceExhausted) || (errors.As(err, &httpErr) && httpErr.Status == 429 && httpErr.Code == "credit_balance_exhausted") {
+				err = errors.Join(knowledge.ErrHeadingCreditsExhausted, err)
+				logger.ErrorContext(ctx, "heading_credit_balance_exhausted", "reason", knowledge.HeadingFailureReason(err), "remedy", "restore credits and arrange administrative recovery")
+			} else if item.Attempts >= 5 {
 				logger.ErrorContext(ctx, "heading_retry_exhausted", "reason", knowledge.HeadingFailureReason(err), "remedy", "check provider and source availability")
 			}
 			logger.WarnContext(ctx, "heading_preparation_failed", "reason", knowledge.HeadingFailureReason(err))

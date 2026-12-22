@@ -23,6 +23,7 @@ import (
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	knowledgepg "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
@@ -104,6 +105,7 @@ func (p *headingProvider) Complete(ctx context.Context, r modelprovider.Structur
 
 type headingEmbedder struct {
 	afterEmbedding func()
+	exhausted      bool
 	rememberProcessorIntegrationSearchEmbedder
 	fail   bool
 	inputs []string
@@ -114,6 +116,9 @@ func (e *headingEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]f
 		return nil, "", err
 	}
 	e.inputs = append(e.inputs, texts...)
+	if e.exhausted {
+		return nil, "", &embeddingcontract.ProviderHTTPError{Status: 429, Code: "credit_balance_exhausted", Type: "insufficient_quota"}
+	}
 	vectors, model, err := e.rememberProcessorIntegrationSearchEmbedder.EmbedBatch(ctx, texts)
 	for i, text := range texts {
 		if strings.Contains(text, "\n") {
@@ -361,6 +366,39 @@ func headingModelChange(t *testing.T) {
 }
 
 func TestHeadingMaintenancePublication(t *testing.T) {
+	t.Run("credit_balance_exhausted", func(t *testing.T) {
+		f := newHeadingFixture(t)
+		_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
+		require.NoError(t, err)
+		f.historical(t)
+		f.embed.exhausted = true
+		_, err = f.worker.Run(t.Context())
+		require.NoError(t, err)
+		f.embed.exhausted = false
+		f.embed.inputs = nil
+		for range 2 {
+			n, err := f.worker.Run(t.Context())
+			require.NoError(t, err)
+			require.Zero(t, n)
+		}
+		require.Empty(t, f.embed.inputs)
+		require.Equal(t, 1, f.provider.calls)
+		require.NoError(t, f.rls.WithSystemTx(t.Context(), f.admin, func(tx *gorm.DB) error {
+			var attempts int
+			if err := tx.Raw("SELECT attempts FROM remember_headings WHERE team_id=? AND status='failed' AND reason='credit_balance_exhausted' AND retry_at IS NULL", f.actor.TeamID).Row().Scan(&attempts); err != nil {
+				return err
+			}
+			require.Equal(t, 1, attempts)
+			return nil
+		}))
+		repo, c, in := f.sharedSearch(t)
+		batch, err := repo.ReadEvidenceCandidates(f.ctx, in, c, 3)
+		require.NoError(t, err)
+		require.Len(t, batch.VectorHits, 3)
+		for _, hit := range batch.VectorHits {
+			require.Empty(t, hit.HeadingVersion)
+		}
+	})
 	t.Run("model_change", headingModelChange)
 	t.Run("publication_diagnostics", headingPublicationDiagnostics)
 	t.Run("revoked_before_publication", headingRevocation)

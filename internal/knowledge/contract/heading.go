@@ -157,10 +157,13 @@ var ErrHeadingLeaseLost = errors.New("heading lease lost")
 var ErrHeadingAccess = errors.New("heading access unavailable")
 var ErrHeadingSourceChanged = errors.New("heading source is not current")
 var ErrHeadingAssessment = errors.New("heading assessment failed")
+var ErrHeadingCreditsExhausted = errors.New("heading provider credits exhausted")
 var ErrHeadingEmbedding = errors.New("heading embedding failed")
 
 func HeadingFailureReason(err error) string {
 	switch {
+	case errors.Is(err, ErrHeadingCreditsExhausted):
+		return "credit_balance_exhausted"
 	case errors.Is(err, context.Canceled):
 		return "worker_interrupted"
 	case errors.Is(err, ErrHeadingLeaseLost):

@@ -255,6 +255,10 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "captured", started, nil)
 
 	diagnostics.FailurePhase = "response_status"
+	if modelprovider.CreditBalanceExhausted(httpResp.StatusCode, rawResponse) {
+		latencyOutcome = "provider_error"
+		return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: "provider credits exhausted", Cause: modelprovider.ErrCreditBalanceExhausted, FailureClass: modelprovider.ProviderFailureClassHTTPClient, StatusCode: httpResp.StatusCode}
+	}
 	if httpResp.StatusCode == http.StatusTooManyRequests {
 		latencyOutcome = "rate_limited"
 		return modelprovider.StructuredResult{}, &RateLimitError{

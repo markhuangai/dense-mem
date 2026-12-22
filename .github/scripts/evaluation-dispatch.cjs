@@ -11,6 +11,16 @@ function scoringSelection(readerMode = "single", multiHop = "true") {
   return { reader_mode: readerMode, multi_hop: multiHop === true || multiHop === "true" };
 }
 
+// Every live scoring job requires a configured Decision API. Keep archived
+// results and synthetic fixtures readable regardless of their reader mix.
+function liveScoringSelection(readerMode, multiHop) {
+  const selection = scoringSelection(readerMode, multiHop);
+  if (selection.multi_hop && selection.reader_mode === "single+multiple") {
+    throw new Error("Live scoring with Decisions and multi-hop requires reader_mode=single. Set multi_hop=false to use both readers.");
+  }
+  return selection;
+}
+
 function imageReference(image, repository) {
   let reference = image;
   if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
@@ -65,7 +75,10 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   }
   if (mode !== "none" && Number(context.runAttempt) !== 1) throw new Error("Evaluation requires a fresh workflow dispatch");
   const submitted = context.payload?.inputs;
-  if (standalone) scoringSelection(submitted?.reader_mode, submitted?.multi_hop);
+  if (standalone) {
+    const select = mode === "live" ? liveScoringSelection : scoringSelection;
+    select(submitted?.reader_mode, submitted?.multi_hop);
+  }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
   }
@@ -114,4 +127,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image };
 }
 
-module.exports = { scoringSelection, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };
+module.exports = { scoringSelection, liveScoringSelection, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

@@ -229,7 +229,7 @@ export async function setup(env, options = {}) {
   };
   const fixture = env.EVAL_MODE === "fixtures";
   const selection = operation === "run" && !fixture && (env.EVAL_PHASE || "answers") === "answers" ?
-    dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) : {};
+    dispatch.liveScoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) : {};
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
@@ -525,7 +525,8 @@ export async function main(mode, env = process.env, signal) {
   requireRunner(env);
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
-  const controls = live ? dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) :
+  const select = ["matrix", "pin-seeds", "run"].includes(mode) ? dispatch.liveScoringSelection : dispatch.scoringSelection;
+  const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) :
     { reader_mode: "single+multiple", multi_hop: false };
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {

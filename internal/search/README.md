@@ -14,4 +14,6 @@ restart. Missing vectors use the saved decision. Provider calls occur outside
 transactions. Each complete item becomes searchable at commit. Inspect
 protected heading diagnostics for failed preparation and stale publication.
 Ordinary search continues during repair. Automatic retries stop after five
-failed attempts. Verify permissions and the active contract before recovery.
+failed attempts. A provider response with `credit_balance_exhausted` stops
+retries immediately for that item. Restoring credit alone does not resume it.
+Recovery requires a separate administrative action. Verify permissions and the active contract before recovery.

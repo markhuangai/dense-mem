@@ -214,6 +214,15 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   for (const mode of ["live", "fixtures"]) {
     assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
   }
+  const both = { reader_mode: "single+multiple" };
+  for (const multi_hop of [true, "true", undefined]) {
+    const request = { ...context, payload: { inputs: { ...both, multi_hop } } };
+    await assert.rejects(run(github, request, env), /reader_mode=single.*multi_hop=false/);
+    await run(github, request, { ...env, INPUT_MODE: "fixtures" });
+  }
+  for (const multi_hop of [false, "false"]) {
+    await run(github, { ...context, payload: { inputs: { ...both, multi_hop } } }, env);
+  }
   for (const change of [{ ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
     await assert.rejects(run(github, { ...context, ...change }, env), /Select a branch|fresh workflow|admins/);
   }
@@ -1658,7 +1667,15 @@ test("workflow exposes a bounded setup failure in the scoring step", () => {
   assert.doesNotMatch(result.stdout + result.stderr, /private-canary/);
 });
 
-test("live reader selection and server hops are independent, including missing data", () => {
+test("live jobs enforce the Decision and multi-hop reader restriction before setup", async () => {
+  for (const mode of ["matrix", "pin-seeds", "run"]) {
+    await assert.rejects(main(mode, { ...hostedTest, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_MULTI_HOP: "true" }), /reader_mode=single.*multi_hop=false/);
+  }
+  assert.deepEqual(dispatch.liveScoringSelection("single", true), { reader_mode: "single", multi_hop: true });
+  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { reader_mode: "single+multiple", multi_hop: false });
+});
+
+test("reports retain every historical reader and hop combination, including missing data", () => {
   assert.deepEqual(dispatch.scoringSelection(), { reader_mode: "single", multi_hop: true });
   assert.throws(() => dispatch.scoringSelection("single multiple"), /reader_mode/);
   assert.throws(() => dispatch.scoringSelection("single", "0"), /multi_hop/);

@@ -50,6 +50,7 @@
         "interrupted_lease",
         "backend_loss",
         "timeout_exhaustion",
+        "credit_balance_exhausted",
         "bounded_discovery",
         "model_change",
         "publication_diagnostics",

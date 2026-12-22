@@ -183,7 +183,9 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. Live scoring has two independent controls.
+selects the runtime. Live scoring requires Decisions. With multi-hop enabled, the
+workflow rejects `single+multiple` before starting any dataset. Choose
+`reader_mode=single` or disable multi-hop to use both readers.
 
 - `reader_mode=single` uses one reader. Select `single+multiple` to add
   `multi_turn`. Both readers start from copies of the same first Recall.
@@ -331,7 +333,8 @@ count, and the local import builder records its requested import workers.
 Live scoring allows five HTTP attempts per logical memory call and five
 per answer turn, including regenerations. An invalid fifth response ends
 the turn even if schema attempts remain. Network failures, interrupted
-responses, request timeouts and HTTP 400–599 can retry. A single valid
+responses, request timeouts and HTTP 400–599 can retry. An HTTP 429 with the structured error code
+`credit_balance_exhausted` ends that request immediately. A single valid
 `Retry-After` in seconds or HTTP date sets the delay. Zero or a past date
 allows an immediate retry. Otherwise a missing or invalid header means
 60 seconds, including for 524. Response bodies cannot change the delay.
