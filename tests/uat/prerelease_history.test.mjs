@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import history from '../../.github/scripts/prerelease-history.cjs';
+import cleanup from '../../.github/scripts/pr-image-cleanup.cjs';
 import policy from '../../.github/scripts/image-release-policy.cjs';
 import { readWorkflow, runStep, workflowJob } from './workflow_helpers.mjs';
 
@@ -44,6 +45,50 @@ test('history uses the trusted triggering SHA and excludes stale workflow head i
     assert.equal(history.publicationTag([{ ...successful('Publish complete prerelease v2.9.5-rc.3'), conclusion: state }]), null);
   }
   assert.throws(() => history.publicationTag([successful('Publish complete prerelease v2.9.5-rc.3'), successful('Publish complete prerelease v2.9.5-rc.4')]), /ambiguous/);
+});
+
+const skippedPublisher = { id: 156796202821, run_attempt: 1, status: 'completed', conclusion: 'skipped',
+  name: 'Publish complete prerelease ${{ needs.classify-release.outputs.tag }}' };
+const rcPublisher = { id: 156834871591, run_attempt: 2, status: 'completed', conclusion: 'success',
+  name: 'Publish complete prerelease v2.9.8-rc.1' };
+
+test('release history and cleanup recognize the real publisher after a skipped expression on attempt one', async t => {
+  const { git, commit } = fixture(t);
+  const sha = commit('published');
+  git('tag', 'v2.9.8-rc.1');
+  const request = { ...run, id: 50801708715, run_attempt: 2, display_title: `Release prerelease: ${sha}` };
+  const releases = [{ id: 1, tag_name: 'v2.9.8-rc.1', prerelease: true, draft: false }];
+  const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs',
+    getWorkflowRunAttempt: async ({ attempt_number }) => ({ data: { status: 'completed', conclusion: attempt_number === 2 ? 'success' : 'failure' } }) } },
+    paginate: async (_, { attempt_number }) => attempt_number === 1 ? [successful('Classify release changes'), skippedPublisher] : [rcPublisher] };
+  const jobs = await history.jobsThroughAttempt(github, repository, request.id, 2);
+  assert.deepEqual(jobs.slice(1), [skippedPublisher, rcPublisher]);
+  assert.equal(cleanup.releaseOutcome({ run: request, jobs, mergeCommitSha: sha }).eligible, true);
+  const input = { github, repository, run: request, releases };
+  assert.deepEqual(await history.successfulPublication(input),
+    { tag: 'v2.9.8-rc.1', source: sha, run_id: request.id, attempt: 2, release_id: 1 });
+  for (const change of [{ draft: true }, { prerelease: false }, { tag_name: 'v2.9.8-rc.2' }]) {
+    await assert.rejects(history.successfulPublication({ ...input, releases: [{ ...releases[0], ...change }] }), /matching source/);
+  }
+  const other = commit('different source');
+  await assert.rejects(history.successfulPublication({ ...input, run: { ...request, display_title: `Release prerelease: ${other}` } }), /matching source/);
+});
+
+test('only a completed, skipped publisher with the exact unresolved name is ignored', () => {
+  assert.equal(history.publicationTag([skippedPublisher]), null);
+  assert.equal(history.publicationTag([skippedPublisher, { ...rcPublisher, conclusion: 'failure' }]), null);
+  assert.throws(() => history.publicationTag([{ ...skippedPublisher, conclusion: 'success' }]), /invalid final/);
+  assert.throws(() => history.publicationTag([skippedPublisher, { ...rcPublisher, status: 'in_progress' }]), /invalid final/);
+  for (const other of [{ ...rcPublisher, id: 2 }, { ...skippedPublisher, status: 'queued' },
+    { ...skippedPublisher, conclusion: 'failure' }, { ...skippedPublisher, name: skippedPublisher.name + ' extra' },
+    { ...skippedPublisher, name: 'Publish complete prerelease v2.9.8-rc.0' }]) {
+    assert.throws(() => history.publicationTag([other, rcPublisher]), /ambiguous/);
+  }
+  const classifier = successful('Classify release changes');
+  const eligible = (...jobs) => cleanup.releaseOutcome({ run, jobs: [classifier, skippedPublisher, ...jobs], mergeCommitSha: source }).eligible;
+  assert.equal(eligible(), false);
+  assert.equal(eligible(successful('Promote preview image')), false);
+  assert.equal(eligible({ ...successful('No prerelease required'), steps: [successful('Record confirmed no-release decision')] }), true);
 });
 
 test('real first-parent histories retain both omitted PR ranges and failed releases carry forward', async t => {
@@ -309,6 +354,9 @@ test('last-success discovery paginates metadata and retains retried legacy publi
   assert.equal(receipt.attempt, 2);
   assert.ok(endpoints.includes('runs') && endpoints.includes('releases'));
   assert.ok(logs.some(value => value.reason === 'failure'));
+  legacy.push(skippedPublisher);
+  await assert.rejects(history.lastSuccessfulPrerelease({ github, repository, candidate }), /no fully successful/);
+  legacy.pop();
   releases.push({ ...releases[0], id: 9 });
   await assert.rejects(history.lastSuccessfulPrerelease({ github, repository, candidate }), /unique tag/);
 });
@@ -434,8 +482,7 @@ test('manual seed quiescence uses the actual triggering source and a complete de
   const github = { rest: { actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRunAttempt: 'jobs' } },
     paginate: async (endpoint, args) => endpoint === 'jobs' ? jobs : args.workflow_id === 'release.yml' ? [] : [valid,
       { ...valid, id: 101, display_title: `Release prerelease: ${'b'.repeat(40)}`, head_sha: source }] };
-  const cleanup = await import('../../.github/scripts/pr-image-cleanup.cjs');
-  const invoke = () => execute(github, { repo: repository }, {}, { env: { TARGET_SHA: source } }, path => path.endsWith('prerelease-history.cjs') ? history : cleanup.default);
+  const invoke = () => execute(github, { repo: repository }, {}, { env: { TARGET_SHA: source } }, path => path.endsWith('prerelease-history.cjs') ? history : cleanup);
   await invoke();
   jobs = [...jobs, successful('Publish complete prerelease v2.9.5-rc.3')];
   await assert.rejects(invoke(), /proven publication/);

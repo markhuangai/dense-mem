@@ -243,6 +243,10 @@ successful automatic prerelease, oldest first, followed by a comparison link.
 Failed and incomplete attempts carry changes forward. No-release decisions,
 stable tags and blank manual line seeds do not advance that boundary. Published
 notes remain unchanged. Missing or ambiguous publication history blocks release.
+If GitHub skips the final publisher before resolving its tag expression, the
+completed, skipped placeholder supplies no publication proof. A rerun still
+needs a unique successful publisher with a valid tag. Preview cleanup uses
+the same check and cannot substitute an older image step for that publisher.
 
 To rebuild an existing tag manually, dispatch **Publish prerelease Docker image**
 from `main`.

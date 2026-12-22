@@ -77,7 +77,7 @@ type rememberEmbeddingCommitter interface {
 	CommitRememberWithEmbeddings(context.Context, knowledgepostgres.SynchronousRememberCommitInput, []knowledgepostgres.InlineEmbeddingResult) (*knowledgepostgres.SynchronousRememberCommitResult, error)
 }
 
-func commitCitedEvidenceFixture(t *testing.T, ctx context.Context, repo rememberEmbeddingCommitter, input knowledgepostgres.SynchronousRememberCommitInput) *knowledgepostgres.SynchronousRememberCommitResult {
+func commitCitedEvidenceFixture(t testing.TB, ctx context.Context, repo rememberEmbeddingCommitter, input knowledgepostgres.SynchronousRememberCommitInput) *knowledgepostgres.SynchronousRememberCommitResult {
 	t.Helper()
 	plan, err := repo.PlanRememberEmbeddings(ctx, input)
 	require.NoError(t, err)

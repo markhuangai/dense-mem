@@ -69,7 +69,7 @@ function normalizeVersion(version) {
   };
 }
 
-const { releaseTargetSha } = require("./prerelease-history.cjs");
+const { releaseTargetSha, isPublicationJob, publicationTag } = require("./prerelease-history.cjs");
 
 function previewRunForPull(run, pullNumber) {
   const title = run?.display_title || run?.displayTitle;
@@ -104,10 +104,9 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
   if (!classifier || classifier.conclusion !== "success") {
     return { eligible: false, reason: "the release classifier did not complete successfully" };
   }
-  if ((jobs || []).some(job => job.name.startsWith("Publish complete prerelease ") && job.conclusion === "success")) {
-    if ((jobs || []).some(job => job.name === "No prerelease required" && job.conclusion === "success")) return { eligible: false, reason: "contradictory release decisions" };
-    const { publicationTag } = require("./prerelease-history.cjs");
-    return { eligible: Boolean(publicationTag(jobs)), reason: "verified complete prerelease publication" };
+  if (publicationTag(jobs)) {
+    if (jobs.some(job => job.name === "No prerelease required" && job.conclusion === "success")) return { eligible: false, reason: "contradictory release decisions" };
+    return { eligible: true, reason: "verified complete prerelease publication" };
   }
   const publicationNames = new Set([
     "Publish prerelease image / Build and push prerelease image",
@@ -122,6 +121,7 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
     return { eligible: false, reason: "release workflow reported both publication and no-release decisions" };
   }
   if (publicationJobs.some((job) => job.conclusion === "success")) {
+    if (jobs.some(isPublicationJob)) return { eligible: false, reason: "the final prerelease publisher did not succeed" };
     return { eligible: true, reason: "prerelease publication completed" };
   }
   if (noRelease?.conclusion === "success") {
