@@ -17,7 +17,7 @@ on the branch you select. A published image alone does not update the workflow.
 
 The [manual workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/run-evaluation.yml) accepts a single image tag from `main` or your open, non-draft PR branch in this repository targeting `main`. A published image is available for evaluation while PR checks are running, failed or absent. Only a separate explicit request authorizes a run.
 
-Each selected dataset runs once. Live scoring uses Decisions and defaults to
+Each selected dataset runs once. Live scoring defaults to configured Decisions and
 `single` with `multi_hop: true`. With multi-hop enabled, the workflow rejects
 `single+multiple` before starting a dataset. To run both readers, set
 `multi_hop: false`.
@@ -27,7 +27,16 @@ Each selected dataset runs once. Live scoring uses Decisions and defaults to
 | `single` | Answer from the initial Recall | 1,000 | 5,000 |
 | `single+multiple` | Also score a separate reader that can request more Evidence | 2,000 | 10,000 |
 
-Live scoring requires a current image with OpenAI Decisions and the multi-hop Recall control API. Configure the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. It may share a value with the embedding or generation key. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. A saved off preference takes precedence.
+| Example | `decision_provider` | `multi_hop` | Initial Recall |
+| --- | --- | --- | --- |
+| A | `absent` | `false` | Hybrid retrieval only |
+| B | `absent` | `true` | Hybrid retrieval and generative hop assessment |
+| C | `configured` | `false` | Hybrid retrieval and Decision reranking |
+| D | `configured` | `true` | Decision reranking and Decision hop assessment |
+
+Choose one row per request. All four use managed embeddings. Explicit C and D require effective reranking on. The default selection (`default`) uses the configured provider and honors the saved reranking preference. Turning off reranking leaves Decision hop assessment available. Select `absent` to omit the Decision credential and use generation for hops. The runner verifies the selected route and hop setting before preparation and checks them again at scoring.
+
+Both the dispatching and triggering users must be repository administrators. Each run and each retry needs its own explicit authorization and a fresh dispatch. Choose a current image exposing both Decision and multi-hop Recall controls. Check deployed availability separately from the workflow branch and published image. For configured Decisions, set the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. It may share a value with the embedding or generation key. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. A saved off preference takes precedence.
 
 The runner saves `multi_hop` on each disposable live server and reads it back
 before scoring. With it on, even one client call can trigger extra server
@@ -35,7 +44,7 @@ lookups. With it off, a multi-turn reader can still make more client calls.
 Production defaults to off. Synthetic fixtures continue to exercise both readers.
 
 **中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
-实时评估需要启用 Decisions。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
+实时评估默认使用 Decisions。选择 `absent` 可停用决策模型，选择 `configured` 时必须已启用重排。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
 ## Image Boundary And Tool Surface
@@ -170,6 +179,18 @@ incomplete.
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
+### Read one initial Recall
+
+In `evaluation-<dataset>-off`, open `scores.json` and locate the question under `initial_recall.outcomes`. One assignment contributes once even when two readers receive detached copies. The caller clock starts before admission and stops after response validation. It includes retries, network, embeddings, ranking, hop assessments and target lookups. Earlier worker scheduling, scoring, answer generation and later reader calls have separate clocks. Server stages can overlap, so avoid adding them to the caller duration.
+
+The study target is p95 strictly below 500 ms. Pool individual validated returns for nearest-rank p50 and p95. A 499.999 ms return qualifies for the deadline count. A 500 ms return is late. Divide timely returns by all assigned questions, including failures, invalid responses, interruptions and missing records. Keep empty and degraded returns visible. The workflow records measurements without imposing a quality threshold.
+
+For HotpotQA and 2WikiMultiHopQA, read `support.delivered` out of `support.mapped`. Each distinct labeled sentence needs gap-free coverage in actual top-ten passages from its source. A sentence can cross partition boundaries. Zero is a measured miss. Null marks unavailable labels, ambiguous mappings or missing observations. Read the aggregate distribution and timely nondegraded counts with any and all support separately from source hits, answer exact match, F1 and citations.
+
+For example, in synthetic run 42, attempt 1, dataset `hotpotqa`, find question `hotpotqa:7` with `elapsed_ns=740000000`. Check the image digest, seed, runner revision and `server_settings.decision_route`. Use `correlation_sha256` to match the hash of the protected correlation ID in that job. Inspect `server_timing` for embedding, reranking and assessment durations, then follow the operation, lookup, exchange and attempt IDs in protected diagnostics. A missing timing record is unavailable. For a second question with `status=failed`, inspect the last transport attempt. If hopping was disabled, expect no target lookup. A skipped stage has no measured latency.
+
+Managed embeddings, preparation including heading generation, enabled Decision calls, generative assessment, target lookups, answer turns and retries can incur charges. Usage may be partial. Actual billing is unavailable. Keep private captures, raw text, vectors and credentials out of exported notes. For the separate [RE3 study](https://github.com/markhuangai/dense-mem/issues/1114), preserve verified findings in an issue comment with immutable run links, artifact hashes, settings, denominators and limitations before expiry. Another session can then review the findings without starting a new evaluation.
+
 The scoring log records the effective Decision provider, reranking and multi-hop flags in `server_settings`. Live scoring stops if it cannot confirm the provider, read the reranking preference or verify the requested value of `multi_hop`, including off. The summary also shows expansion when observed. A configured provider alone does not establish that a request ran.
 
 The summary shows `hop_1` and `hop_2` once per dataset. These are extra server lookups inside the initial Recall. Later multi-turn calls stay in the diagnostic logs. Read attempted and measured counts together. Recall@1/5/10 uses only measured lookups. Disabled, no attempts, partial records and unavailable data have distinct labels.
@@ -194,12 +215,12 @@ responses with malformed JSON follow separate validation rules. A structured
 MCP failure ends the memory call. If the first Recall exhausts its budget,
 all selected readers fail for that question. Other questions can continue.
 
-Numeric artifacts are retained for two days. The model deadline is 330 minutes
+Both numeric uploads request 90 days. Check the actual expiry in Actions because repository and organization limits can shorten it. The model deadline is 330 minutes
 per dataset. A verified pre-cutoff result can finish protected capture within
 the 360-minute job limit. If the scoring worker dies, the job fails immediately. Recovery reads only verified scores from that job and reports the full expected count, with missing answers marked incomplete. It never restarts scoring. If an upload is missing, the aggregate shows
 that dataset as unavailable.
 
-Save the run URL and numeric artifacts within two days if you want to review
+Save the run URL and numeric artifacts before expiry if you want to review
 them alongside an earlier report. The workflow does not fetch a previous run,
 execute an older image or calculate a historical difference. Compare the
 runner source, seed digests, dataset locks, model, reader mode, multi-hop setting, workers,
