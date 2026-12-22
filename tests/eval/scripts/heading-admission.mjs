@@ -31,7 +31,10 @@ GRANT CONNECT, CREATE, TEMPORARY ON DATABASE densemem TO eval_runtime;
 GRANT USAGE, CREATE ON SCHEMA public TO eval_runtime;
 SELECT format('ALTER %s %s OWNER TO eval_runtime', CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, c.oid::regclass)
 FROM pg_class c WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m','S')
-AND NOT EXISTS(SELECT FROM pg_depend WHERE classid='pg_class'::regclass AND objid=c.oid AND deptype IN ('e','a','i'))
+-- Only owned sequences follow their table automatically. Partition keys
+-- and child tables also have internal/automatic dependencies, but need owners.
+AND NOT EXISTS(SELECT FROM pg_depend WHERE classid='pg_class'::regclass AND objid=c.oid
+  AND (deptype='e' OR (c.relkind='S' AND deptype IN ('a','i'))))
 ORDER BY relkind='S'
 \gexec
 SELECT format('ALTER ROUTINE %s OWNER TO eval_runtime',p.oid::regprocedure)

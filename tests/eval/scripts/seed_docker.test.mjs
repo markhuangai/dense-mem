@@ -121,6 +121,13 @@ test("production seed exporter preserves data, excludes payloads and protects re
   await reserveHeadingStartup(docker, boot, randomBytes(32).toString("base64url"));
   assert.equal(bootSQL("SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='eval_runtime'"), "t");
   assert.equal(bootSQL("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");
+  // Server startup probes the log sink through the restricted runtime role.
+  assert.equal(bootSQL(`SELECT count(*) FROM pg_partition_tree('operation_logs') p
+    JOIN pg_class c ON c.oid=p.relid WHERE c.relowner='eval_runtime'::regrole`), "3");
+  bootSQL(`BEGIN;
+    SET LOCAL ROLE eval_runtime;
+    INSERT INTO operation_logs VALUES ('2026-01-01','dated'), ('2026-02-01','default');
+    ROLLBACK;`);
   assert.equal(bootSQL("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE application_name='heading_seed_guard'"), "t");
   assert.equal(bootSQL("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "t");
   bootSQL("ALTER ROLE eval_runtime BYPASSRLS");
