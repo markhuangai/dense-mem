@@ -25,10 +25,20 @@ function oneSuccess(jobs, name) {
   return found.length === 1 && found[0].status === "completed" && found[0].conclusion === "success";
 }
 
-async function jobsThroughAttempt(github, repository, runId, attempt) {
-  return jobsAcrossAttempts(number => github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-    ...repository, run_id: runId, attempt_number: number, per_page: 100,
-  }), attempt);
+async function jobsThroughAttempt(github, repository, runId, attempt, wait = delay) {
+  return jobsAcrossAttempts(async number => {
+    // Large job pages can return 502. Restart only the affected attempt so
+    // partial pages never reach the publication checks.
+    const params = { ...repository, run_id: runId, attempt_number: number, per_page: 30 };
+    for (let read = 1; ; read++) {
+      try {
+        return await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, params);
+      } catch (error) {
+        if (read >= 3 || ![500, 502, 503, 504].includes(error?.status)) throw error;
+        await wait(1_000 * read);
+      }
+    }
+  }, attempt);
 }
 
 async function jobsAcrossAttempts(loadAttempt, attempt) {

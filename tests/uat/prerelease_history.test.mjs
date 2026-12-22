@@ -52,6 +52,38 @@ const skippedPublisher = { id: 156796202821, run_attempt: 1, status: 'completed'
 const rcPublisher = { id: 156834871591, run_attempt: 2, status: 'completed', conclusion: 'success',
   name: 'Publish complete prerelease v2.9.8-rc.1' };
 
+test('job history requests small pages and retries only the failed attempt', async () => {
+  const calls = [], waits = [];
+  const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } },
+    paginate: async (endpoint, params) => {
+      assert.equal(endpoint, 'jobs');
+      assert.equal(params.per_page, 30);
+      calls.push(params.attempt_number);
+      if (params.attempt_number === 1) return [skippedPublisher];
+      if (calls.length < 4) throw Object.assign(new Error('Server Error'), { status: 502 });
+      return [rcPublisher];
+    } };
+  const jobs = await history.jobsThroughAttempt(github, repository, 50801708715, 2, ms => waits.push(ms));
+  assert.deepEqual(calls, [1, 2, 2, 2]);
+  assert.deepEqual(waits, [1000, 2000]);
+  assert.equal(history.publicationTag(jobs), 'v2.9.8-rc.1');
+});
+
+test('unavailable job history propagates the last failure without retrying permanent errors', async () => {
+  for (const [status, reads] of [[500, 3], [502, 3], [503, 3], [504, 3], [403, 1], [404, 1], [501, 1], [undefined, 1]]) {
+    const failures = [];
+    const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } },
+      paginate: async () => {
+        const error = Object.assign(new Error('history unavailable'), { status });
+        failures.push(error);
+        throw error;
+      } };
+    await assert.rejects(history.jobsThroughAttempt(github, repository, 50801708715, 1, () => {}),
+      error => error === failures.at(-1));
+    assert.equal(failures.length, reads, `HTTP ${status}`);
+  }
+});
+
 test('release history and cleanup recognize the real publisher after a skipped expression on attempt one', async t => {
   const { git, commit } = fixture(t);
   const sha = commit('published');

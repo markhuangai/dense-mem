@@ -243,6 +243,9 @@ successful automatic prerelease, oldest first, followed by a comparison link.
 Failed and incomplete attempts carry changes forward. No-release decisions,
 stable tags and blank manual line seeds do not advance that boundary. Published
 notes remain unchanged. Missing or ambiguous publication history blocks release.
+The classifier reads 30 jobs per page. On HTTP 500, 502, 503 or 504, it rereads
+the affected attempt after one second and, if needed, again after two seconds.
+If the third read fails, classification stops before any candidate build.
 If GitHub skips the final publisher before resolving its tag expression, the
 completed, skipped placeholder supplies no publication proof. A rerun still
 needs a unique successful publisher with a valid tag. Preview cleanup uses
