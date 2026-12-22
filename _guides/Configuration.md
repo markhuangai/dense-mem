@@ -731,3 +731,5 @@ Destination URLs reject credentials, queries, and fragments. Header files allow 
 ## Memory housekeeping
 
 In builds with [search headings]({{ '/Vector-Search-And-Ranking/#search-headings' | relative_url }}), open **Memory housekeeping** for progress. Heading processing is built in. The enable, pause and schedule controls apply only to Topics. Review provider access and cost before upgrading because historical processing includes eligible private items.
+
+If a provider returns `credit_balance_exhausted`, housekeeping records the item as failed and stops retrying it. Ordinary search remains available. Restoring credits alone does not resume the item. Recovery requires separate administrative action.

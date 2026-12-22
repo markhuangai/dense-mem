@@ -11,8 +11,8 @@ question: "Inspect this step"
 details: ["Use four to ten workers per dataset. The default is four."]
 ---
 
-Dispatch **Run evaluation** only on explicit request. From `main` or your PR branch, select a preview, prerelease or release image. Each dataset gets one job. Keep `reader_mode` at `single` for one answer per question. Choose `single+multiple` to score both answers from the same initial Recall. CI and E2E run separately.
+Dispatch **Run evaluation** only on explicit request. From `main` or your PR branch, select a preview, prerelease or release image. Each dataset gets one job. Keep `reader_mode` at `single` for one answer per question. Set `multi_hop` to false before choosing `single+multiple` to score both answers from the same initial Recall. CI and E2E run separately.
 
-For live scoring, use an image with OpenAI Decisions and multi-hop Recall support. Check `server_settings` in the scoring log. The independent `multi_hop` input defaults to true. Set it to false to disable extra server lookups on the disposable server. Reranking follows the saved preference and defaults on.
+For live scoring, use an image with OpenAI Decisions and multi-hop Recall support. Check `server_settings` in the scoring log. The `multi_hop` input defaults to true and requires `single` for live runs. Set it to false to disable extra server lookups on the disposable server. Reranking follows the saved preference and defaults on.
 
 On heading-capable previews, check [heading coverage]({{ '/Evaluation/#heading-coverage' | relative_url }}) before interpreting scores. The production worker prepares the restored originals while Topic maintenance stays off. Compare the frozen digest before and after scoring.

@@ -22,7 +22,7 @@ frames:
   - id: score
     title: "Compare results to the sources"
     behavior: "The report shows how often search surfaced a useful source."
-    mechanics: "Live scoring defaults to one answer with server hops on. Choose single+multiple to add a reader that can request more evidence after the same first Recall. The hop switch applies to both readers."
+    mechanics: "Live scoring defaults to one answer with server hops on. Turn server hops off before choosing single+multiple to add a reader that can request more evidence after the same first Recall."
     story:
       - ["question", "Example question", "$question", ""]
       - ["room", "Expected source", "$room", ""]
