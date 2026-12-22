@@ -16,6 +16,7 @@ import (
 )
 
 type Dependencies struct {
+	CacheSettings       modelprovider.DecisionSettings
 	Repository          session.Repository
 	Preparer            session.Preparer
 	Extractor           session.Extractor
@@ -149,6 +150,7 @@ func (s *Service) Ingest(ctx context.Context, req session.Request) (*session.Res
 			recorder = s.deps.DiagnosticRecorder()
 			processCtx = modelprovider.WithExchangeRecorder(ctx, recorder)
 		}
+		processCtx = modelprovider.FreezePromptCache(processCtx, s.deps.CacheSettings)
 		result, err = s.process(processCtx, submission)
 		s.recordDiagnostics(ctx, submission, req, result, recorder)
 		return err

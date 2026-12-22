@@ -47,6 +47,8 @@ type AppConfigService interface {
 	UpdateOperationLogSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.OperationLogConfigSettings, error)
 	OperationLogRuntimeConfig(ctx context.Context) (domain.OperationLogRuntimeConfig, error)
 	PrivateMemoryConfigService
+	GetPromptCacheSettings(context.Context) (*domain.PromptCacheSettings, error)
+	UpdatePromptCacheSettings(context.Context, string, string, string, string) (*domain.PromptCacheSettings, error)
 	GetRecallSettings(context.Context) (*domain.RecallConfigSettings, error)
 	UpdateRecallSettings(context.Context, string, string, string, string) (*domain.RecallConfigSettings, error)
 	RecallMultiHopEnabled(context.Context) (bool, error)
@@ -692,7 +694,7 @@ func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceIm
 			prior = make(map[string]string, len(input.values))
 			for key := range input.values {
 				prior[key] = before[key].Value
-				if input.section == "recall" && !canonicalRecallBool(prior[key]) {
+				if (input.section == "recall" || input.section == "prompt-cache") && !canonicalRecallBool(prior[key]) {
 					// A corrupt row is repairable. Do not put its arbitrary raw text in operator logs.
 					if _, present := before[key]; present {
 						prior[key] = "[invalid]"
@@ -751,8 +753,8 @@ func (s *AppConfigServiceImpl) logConfigUpdate(ctx context.Context, input config
 	supplied := input.values
 	if err != nil {
 		outcome, cause = "failed", err.Error()
-		if input.section == "recall" {
-			cause = "recall settings update failed"
+		if input.section == "recall" || input.section == "prompt-cache" {
+			cause = input.section + " settings update failed"
 		}
 		// Rejected text can contain credentials unknown to the configured secret protector.
 		supplied = make(map[string]string, len(input.values))

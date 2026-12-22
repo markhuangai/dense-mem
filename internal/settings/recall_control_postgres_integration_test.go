@@ -36,6 +36,7 @@ func (failRecallAudit) Prepare(context.Context, access.AuditLogEntry) (audit.Ent
 // system row is seeded/temporarily corrupted; original value is restored.
 func assertRecallSettingRoundTrip(t *testing.T, db *gorm.DB, e http.Handler, writer *settings.AppConfigServiceImpl) {
 	t.Helper()
+	assertPromptCacheRoundTrip(t, db, e, writer)
 	const key = domain.AppConfigRecallMultiHopEnabled
 	const path = "/control/api/config/recall"
 	ctx := t.Context()
@@ -171,4 +172,55 @@ func assertRecallSettingRoundTrip(t *testing.T, db *gorm.DB, e http.Handler, wri
 	assertRead(reader, false)
 	require.NoError(t, db.Raw(`SELECT count(*) FROM audit_log WHERE correlation_id=? AND entity_id='recall' AND before_payload->>'invalid_stored_value'='true' AND before_payload->'items'->0->>'value'='' AND after_payload->>'invalid_stored_value'='false' AND after_payload->'items'->0->>'value'='false' AND before_payload::text NOT LIKE ?`, corr, "%"+invalid+"%").Scan(&n).Error)
 	require.Equal(t, 1, n)
+}
+
+func assertPromptCacheRoundTrip(t *testing.T, db *gorm.DB, e http.Handler, writer *settings.AppConfigServiceImpl) {
+	t.Helper()
+	ctx := t.Context()
+	const key = domain.AppConfigPromptCacheEnabled
+	const path = "/control/api/config/prompt-cache"
+	rls := store.NewRLS()
+	repo := settingspg.NewAppConfigRepository(db, rls)
+	original, err := repo.SelectEntries(ctx, key)
+	require.NoError(t, err)
+	exec := func(sql string, args ...any) {
+		require.NoError(t, rls.WithSystemTx(context.Background(), db, func(tx *gorm.DB) error { return tx.Exec(sql, args...).Error }))
+	}
+	defer func() {
+		exec("DELETE FROM app_config WHERE key=?", key)
+		if row, ok := original[key]; ok {
+			exec("INSERT INTO app_config(key,value,updated_at) VALUES(?,?,?)", key, row.Value, row.UpdatedAt)
+		}
+	}()
+	exec("DELETE FROM app_config WHERE key=?", key)
+	reader := settings.NewAppConfigService(repo, nil)
+	missing := reader.ReadPromptCache(ctx)
+	require.True(t, missing.Verified)
+	require.False(t, missing.Enabled)
+	before, err := writer.DecisionRuntimeConfig(ctx)
+	require.NoError(t, err)
+	write := func(value string, wantAudit int) {
+		r := controlRequest(e, http.MethodPatch, path, "settings-token", fmt.Sprintf(`{"items":[{"key":"PROMPT_CACHE_ENABLED","value":%q}]}`, value))
+		require.Equal(t, http.StatusOK, r.Code)
+		var count int
+		require.NoError(t, db.Raw("SELECT count(*) FROM audit_log WHERE correlation_id=? AND entity_id='prompt-cache' AND before_payload::text NOT LIKE '%corrupt-canary%'", r.Header().Get("X-Correlation-ID")).Scan(&count).Error)
+		require.Equal(t, wantAudit, count)
+	}
+	write("true", 1)
+	write("true", 0)
+	require.True(t, reader.ReadPromptCache(ctx).Enabled)
+	after, err := writer.DecisionRuntimeConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+	rollback := settings.NewAppConfigService(repo, failRecallAudit{})
+	_, err = rollback.UpdatePromptCacheSettings(ctx, "false", "control", "", "rollback")
+	require.Error(t, err)
+	require.True(t, reader.ReadPromptCache(ctx).Enabled)
+	exec("UPDATE app_config SET value=? WHERE key=?", "corrupt-canary", key)
+	require.False(t, reader.ReadPromptCache(ctx).Verified)
+	get := controlRequest(e, http.MethodGet, path, "settings-token", "")
+	require.Equal(t, http.StatusOK, get.Code)
+	require.NotContains(t, get.Body.String(), "corrupt-canary")
+	write("false", 1)
+	require.False(t, settings.NewAppConfigService(repo, nil).ReadPromptCache(ctx).Enabled)
 }

@@ -352,13 +352,26 @@ func TestReaderModeSelection(t *testing.T) {
 			m.ReaderMode, m.MultiHop = mode, &hop
 			require.NoError(t, writeJSON(file, m))
 			got, err := ReadManifest(file)
-			if mode != "single" && mode != "single+multiple" {
+			if mode != "single" && (mode != "single+multiple" || hop) {
 				require.Error(t, err)
 				continue
 			}
 			require.NoError(t, err)
 			require.Equal(t, hop, got.MultiHopEnabled())
 			require.Equal(t, mode, got.ReaderMode)
+			for _, provider := range []string{"absent", "configured", "default", "other"} {
+				m.DecisionProvider = provider
+				require.NoError(t, writeJSON(file, m))
+				t.Setenv("EVAL_DECISION_PROVIDER", provider)
+				_, err = ReadManifest(file)
+				require.Equal(t, provider == "other", err != nil)
+				t.Setenv("EVAL_DECISION_PROVIDER", "mismatch")
+				_, err = ReadManifest(file)
+				require.Error(t, err)
+			}
+			m.DecisionProvider = ""
+			t.Setenv("EVAL_DECISION_PROVIDER", "")
+			require.NoError(t, writeJSON(file, m))
 			t.Setenv("EVAL_READER_MODE", "wrong")
 			_, err = ReadManifest(file)
 			require.Error(t, err)

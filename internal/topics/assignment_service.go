@@ -73,6 +73,7 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 	if !policy.Enabled {
 		return nil, nil
 	}
+	ctx = modelprovider.FreezePromptCache(ctx, s.config)
 	if window != nil {
 		policy.Model = window.Model
 		policy.ContextWindowTokens = window.ContextWindowTokens

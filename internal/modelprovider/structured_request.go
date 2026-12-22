@@ -25,10 +25,11 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model          string         `json:"model"`
-	Messages       []chatMessage  `json:"messages"`
-	Temperature    *float64       `json:"temperature,omitempty"`
-	ResponseFormat responseFormat `json:"response_format"`
+	Cache          map[string]string `json:"prompt_cache_options,omitempty"`
+	Model          string            `json:"model"`
+	Messages       []chatMessage     `json:"messages"`
+	Temperature    *float64          `json:"temperature,omitempty"`
+	ResponseFormat responseFormat    `json:"response_format"`
 }
 
 func StructuredTemperature(disabled bool) *float64 {
@@ -50,7 +51,11 @@ func MarshalStructuredRequest(request StructuredRequest) ([]byte, error) {
 	for _, message := range request.Messages {
 		messages = append(messages, chatMessage(message))
 	}
-	return json.Marshal(chatRequest{
+	var cache map[string]string
+	if request.ExplicitCache {
+		cache = map[string]string{"mode": "explicit"}
+	}
+	return json.Marshal(chatRequest{Cache: cache,
 		Model: request.Model, Messages: messages, Temperature: request.Temperature,
 		ResponseFormat: responseFormat{Type: "json_schema", JSONSchema: jsonSchema{Name: request.SchemaName, Strict: true, Schema: schema}},
 	})

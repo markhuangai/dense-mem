@@ -17,6 +17,13 @@ vote and uses the same text rule when recomputing ranks. Check `relaxed_weight`
 and `weight_reason` in the protected `recall_ranking` event. On ambiguous queries, local refinement can promote two stronger matches among
 the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
 When enabled, Decision reranking changes ordering, not candidate read depth.
+Every physical ranking batch carries one `shared` object for the query,
+topic IDs and temporal bounds. Each question can use that object and its own
+candidate and bridge. Hop assessment groups clues under their exact passages
+in both routes. The original ordered choices still govern validation.
+The service-wide Prompt caching switch is frozen for the entire Recall.
+Supported direct OpenAI routes request explicit mode without breakpoints by
+default. Gateways and unconfirmed models retain provider-managed behavior.
 For normalized return limits of 1, 10 and 50, the per-space lexical and vector
 bounds are 60, 60 and 200 with or without scoring. Use the same limit for
 direct, prepared, invalidated-prepared and targeted reads. These are fetch

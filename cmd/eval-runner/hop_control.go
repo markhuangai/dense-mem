@@ -90,6 +90,17 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 		required["POSTGRES_USER"] = "eval_runtime"
 		required["POSTGRES_PASSWORD"] = runtimePassword
 	}
+	if m.DecisionProvider == "absent" {
+		for _, entry := range app.Config.Env {
+			if strings.HasPrefix(entry, "AI_DECISION_") {
+				return nil, refused
+			}
+		}
+	} else if m.DecisionProvider == "configured" || m.DecisionProvider == "default" {
+		required["AI_DECISION_PROVIDER"] = "openai"
+		required["AI_DECISION_MODEL"] = "gpt-6-luna"
+		required["AI_DECISION_API_URL"] = "https://api.openai.com/v1"
+	}
 	required["POSTGRES_HOST"], required["POSTGRES_PORT"], required["POSTGRES_SSLMODE"] = "postgres", "5432", "disable"
 	required["CONTROL_PORTAL_TOKEN"], required["CONTROL_HTTP_ADDR"] = token, ":8090"
 	if !exactBoundSettings(app.Config.Env, required) || !exactBoundSettings(pg.Config.Env, common()) {

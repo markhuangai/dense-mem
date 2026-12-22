@@ -135,6 +135,20 @@ func (s *searchLogs) joinTimings(ctx context.Context, c *evalharness.Capture) er
 			}
 			continue
 		}
+		if c.ServerTimings == nil {
+			c.ServerTimings = map[string]evalharness.CallTiming{}
+		}
+		c.ServerTimings[hashBytes([]byte(id))] = result
+		for _, span := range pair.mcp.Intervals {
+			switch span.Stage {
+			case "embedding_http", "rerank_http", "assessment_http", "provider_wait", "provider_admission", "backoff", "evidence_recall.fusion", "evidence_recall.selection", "space_merge":
+				observation := evalharness.StageObservation{Stage: span.Stage, ElapsedUS: &span.Duration, Failed: span.Outcome != "success"}
+				if span.Exchange != "" {
+					observation.Exchange = hashBytes([]byte(span.Exchange))
+				}
+				c.RecordStage(id, observation)
+			}
+		}
 		pair.sql = nil
 		pair.mcp = nil
 		server := struct {

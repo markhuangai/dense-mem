@@ -17,8 +17,8 @@ type adapter interface {
 	route() string
 	wireLimit() int
 	prepareState([]byte) ([]byte, error)
-	encodePreparedQuestion(string, modelprovider.DecisionQuestion) (preparedDecisionQuestion, error)
-	encodePreparedBatch(string, []preparedDecisionGroup) ([]byte, []byte, []modelprovider.DecisionQuestion, preparedDecisionQuestion, error)
+	encodePreparedQuestion(string, modelprovider.DecisionQuestion, bool) (preparedDecisionQuestion, error)
+	encodePreparedBatch(string, batchOptions, []preparedDecisionGroup) ([]byte, []byte, []modelprovider.DecisionQuestion, preparedDecisionQuestion, error)
 	authenticate(*http.Request, config.DecisionProviderConfig) (string, error)
 	decodeResponse(string, []byte, []modelprovider.DecisionQuestion) (modelprovider.DecisionResult, string, *modelprovider.DecisionUsage, error)
 	refused(int, []byte) bool

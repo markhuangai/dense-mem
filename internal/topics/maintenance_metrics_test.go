@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -85,14 +86,17 @@ func TestTopicMaintenanceBatchMetricRecordsStageAndOutcome(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			metrics := observability.NewPrometheusMetrics()
-			service := NewMaintenanceService(MaintenanceDependencies{
+			source := &batchCacheSource{testConfig: true}
+			service := NewMaintenanceService(MaintenanceDependencies{Config: source,
 				Repository: &batchMetricRepository{finalizationErr: test.finalizeErr},
-				Assign: func(context.Context, contract.MaintenanceClaim, domain.TopicMaintenanceConfig, assessment.AttemptAccounting) (contract.OrganizationResult, error) {
+				Assign: func(ctx context.Context, _ contract.MaintenanceClaim, _ domain.TopicMaintenanceConfig, _ assessment.AttemptAccounting) (contract.OrganizationResult, error) {
+					require.True(t, modelprovider.CachePolicy(modelprovider.FreezePromptCache(ctx, source)).Enabled)
 					return contract.OrganizationResult{}, test.assignErr
 				},
 			}).WithMetrics(metrics)
 			claim := contract.MaintenanceClaim{ID: uuid.NewString(), Kind: "assignment", RunID: uuid.NewString(), TeamID: uuid.NewString(), LeaseUntil: time.Now().Add(time.Hour)}
 			err := service.executeBatch(t.Context(), maintenanceWork{claim: claim})
+			require.Equal(t, 1, source.reads)
 			require.Equal(t, test.assignErr == nil && test.finalizeErr == nil, err == nil, "%v", err)
 			require.Equal(t, 1.0, topicBatchCount(t, metrics, "assignment", test.wantOutcome))
 			require.Equal(t, 0.0, topicBatchCount(t, metrics, "assignment", test.otherOutcome))
@@ -165,4 +169,14 @@ func TestMaintenanceLockWaitsRecordsSlowWait(t *testing.T) {
 	require.Equal(t, 2.0, scrapedMetricValue(t, metrics, `densemem_topic_maintenance_slow_lock_wait_seconds_count{lock="team"}`))
 
 	MaintenanceLockWaits(nil, observability.NoopDiscoverabilityMetrics())(t.Context(), wait)
+}
+
+type batchCacheSource struct {
+	reads int
+	testConfig
+}
+
+func (s *batchCacheSource) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: s.reads == 1, Revision: "fixture"}
 }

@@ -230,6 +230,8 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 		require.NoError(t, os.WriteFile(file, body, 0600))
 		t.Chdir(checkout)
 		manifest.Mode, manifest.Phase, manifest.ReaderMode = "live", "answers", mode
+		manifest.DecisionProvider = "default"
+		t.Setenv("EVAL_DECISION_PROVIDER", "default")
 		manifest.MultiHop = new(false)
 		manifest.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@" + manifest.SeedImage
 		t.Setenv("EVAL_READER_MODE", mode)
@@ -248,11 +250,26 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 	header := evalharness.NewReport(manifest, len(corpus), len(questions))
 	header.ImportedRows = len(corpus)
 	header.Identity.CanonicalHash = strings.Repeat("d", 64)
+	if mode != "fixtures" {
+		header.ServerSettings = &evalharness.ServerSettings{DecisionRoute: "openai/gpt-6-luna", DecisionConfigured: new(true), RecallReranking: new(true), MultiHop: new(false)}
+		require.NoError(t, header.AssignInitial(questions))
+	}
 	headerPath := filepath.Join(private, "verified-seed.json")
 	writeFixture(headerPath, header)
 	headerDigest, err := evalharness.FileHash(headerPath)
 	require.NoError(t, err)
 	score := evalharness.CaseScore{QuestionID: questions[0].ID, Condition: "off", Policy: "single", Completed: true, EM: 1, F1: 1}
+	if header.Initial != nil {
+		outcome := header.Initial.Outcomes[0]
+		outcome.Status, outcome.Digest = "validated", hashBytes([]byte("initial"))
+		outcome.Attempts, outcome.Hits, outcome.ElapsedNS = 1, 1, int64(time.Millisecond)
+		score.InitialDigest, score.InitialMS = outcome.Digest, 1
+		body, err := json.Marshal(outcome)
+		require.NoError(t, err)
+		writeFixture(filepath.Join(private, "initial-000000.json"), map[string]any{
+			"verified_seed_sha256": headerDigest, "outcome": outcome, "sha256": hashBytes(body),
+		})
+	}
 	scoreBody, err := json.Marshal(score)
 	require.NoError(t, err)
 	writeFixture(filepath.Join(private, "0000-single.json"), map[string]any{
@@ -631,7 +648,8 @@ func TestRuntimeLogCollectorDecisionAttempts(t *testing.T) {
 			{Name: "match", Type: modelprovider.DecisionPredicate, Instructions: "Does the item match?"},
 		}}},
 	}
-	result, err := provider.Decide(t.Context(), request)
+	id := uuid.NewString()
+	result, err := provider.Decide(correlation.WithID(t.Context(), id), request)
 	require.NoError(t, err)
 	require.Len(t, result.Receipts, 2)
 	request.Workload = observability.AIOperationRecallAssessment
@@ -647,7 +665,37 @@ func TestRuntimeLogCollectorDecisionAttempts(t *testing.T) {
 
 	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
 	capture := evalharness.NewConsoleCapture(&output, nil, evalharness.NewRunnerCredentialProtector(server.URL), "collector")
+	capture.InitialRecalls = map[string]*evalharness.InitialHops{}
 	usage := map[string]evalharness.UsageTotals{}
+	// Replay complete real attempts with interleaved request and response records.
+	var requests, responses, completionsByID []string
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		var e struct{ Msg, Workload, Direction string }
+		if json.Unmarshal([]byte(line), &e) != nil || e.Workload != "recall_reranking" {
+			continue
+		}
+		switch e.Msg {
+		case "decision.exchange.payload":
+			if e.Direction == "request" {
+				requests = append(requests, line)
+			} else {
+				responses = append(responses, line)
+			}
+		case "decision.exchange.completed":
+			completionsByID = append(completionsByID, line)
+		}
+	}
+	require.Len(t, requests, 2)
+	require.Len(t, responses, 2)
+	require.Len(t, completionsByID, 2)
+	read := func(lines ...string) error {
+		c := evalharness.NewConsoleCapture(io.Discard, nil, evalharness.NewRunnerCredentialProtector(server.URL), "joins")
+		return logReader(ctx, strings.NewReader(strings.Join(lines, "\n")), c, map[string]evalharness.UsageTotals{})
+	}
+	require.NoError(t, read(requests[0], requests[1], responses[1], completionsByID[1], responses[0], completionsByID[0]))
+	require.ErrorContains(t, read(requests[0], completionsByID[0]), "incomplete_exchange")
+	require.ErrorContains(t, read(requests[0], requests[0], responses[0], completionsByID[0]), "duplicate_chunk")
+	require.ErrorContains(t, read(requests[0], strings.ReplaceAll(responses[0], id, uuid.NewString()), completionsByID[0]), "decision_identity_mismatch")
 	require.NoError(t, logReader(ctx, io.MultiReader(&logs, strings.NewReader(runtimeProviderLogFixture(t))), capture, usage))
 	require.Equal(t, evalharness.UsageTotals{Attempts: 2, Available: 2, Input: 8, Output: 1, Total: 9}, usage[observability.AIOperationRecallReranking])
 	require.Equal(t, evalharness.UsageTotals{Attempts: 2, Unavailable: 2}, usage[observability.AIOperationRecallAssessment])
@@ -674,7 +722,18 @@ func TestRuntimeLogCollectorDecisionAttempts(t *testing.T) {
 	require.Equal(t, 5, completions)
 	require.Equal(t, 4, dispatched)
 	require.NotContains(t, output.String(), runtimeLogKeyCanary)
-	require.NotContains(t, output.String(), "private fixture input")
+	require.Contains(t, runtimeCapturePayloads(t, output.Bytes()), "private fixture input")
+	evidence := capture.RuntimeEvidence[hashBytes([]byte(id))]
+	require.NotNil(t, evidence)
+	require.Len(t, evidence.Stages, 2)
+	require.True(t, evidence.Stages[0].Failed)
+	require.False(t, evidence.Stages[1].Failed)
+	require.NotNil(t, evidence.Stages[1].ElapsedUS)
+	require.Equal(t, 5, *evidence.Stages[1].Input)
+	public, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NotContains(t, string(public), "private fixture input")
+	require.NotContains(t, string(public), runtimeLogKeyCanary)
 }
 
 func TestRuntimeLogCollectorRejectsIncompleteDecisionEvidence(t *testing.T) {
@@ -1177,4 +1236,63 @@ func TestHeadingUnitProtectedRuntimeLogs(t *testing.T) {
 	require.True(t, ok)
 	require.ErrorContains(t, logReader(ctx, strings.NewReader(first+"\n"), capture, map[string]evalharness.UsageTotals{}), "incomplete")
 	require.NotContains(t, out.String(), "Atlas")
+}
+
+func TestInitialEvidenceHopRouteAndMissingChunk(t *testing.T) {
+	id := uuid.NewString()
+	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
+	capture := evalharness.NewConsoleCapture(io.Discard, nil, evalharness.NewRunnerCredentialProtector(), "joins")
+	capture.InitialRecalls = map[string]*evalharness.InitialHops{"r": {}}
+	lines := strings.ReplaceAll(`{"msg":"recall_decision_route","correlation_id":"ID","reason":"provider_enabled"}
+{"msg":"recall_hop_assessment_attempt","correlation_id":"ID","operation_id":"op","exchange_id":"ex","attempt":2,"lookup":1,"route":"decision","outcome":"validated"}
+{"msg":"recall_hop_finished","correlation_id":"ID","hop_operation":"op","recall_id":"r","reason":"sufficient","attempted_lookups":1}
+`, "ID", id)
+	require.NoError(t, logReader(ctx, strings.NewReader(lines), capture, map[string]evalharness.UsageTotals{}))
+	evidence := capture.RuntimeEvidence[hashBytes([]byte(id))]
+	require.NotNil(t, evidence)
+	require.Len(t, evidence.Stages, 3)
+	require.Equal(t, "provider_enabled", evidence.Stages[0].Route)
+	require.Equal(t, hashBytes([]byte("ex")), evidence.Stages[1].Exchange)
+	require.Equal(t, 2, evidence.Stages[1].Attempt)
+	require.False(t, evidence.Stages[1].Failed)
+	require.Equal(t, evidence.Stages[1].Operation, evidence.Stages[2].Operation)
+	require.Equal(t, "sufficient", evidence.Stages[2].Reason)
+	broken := `{"msg":"recall_hop_assessment","exchange_id":"ex","payload_chunk":{"state":"captured","count":2,"index":0,"body":"part","sha256":"hash"}}`
+	require.ErrorContains(t, logReader(ctx, strings.NewReader(broken), capture, map[string]evalharness.UsageTotals{}), "missing_chunks")
+	require.NotNil(t, capture.FirstFailure())
+	require.Equal(t, "missing_chunks", capture.FirstFailure().Reason)
+}
+
+func TestRuntimeEvidenceHopTerminalReasons(t *testing.T) {
+	for reason, failed := range map[string]bool{
+		"off": false, "limit_one": false, "topic_only": false, "empty": false, "sufficient": false, "no_clue": false,
+		"query_limit": false, "exclusion_limit": false, "exhausted": false, "no_progress": false, "stale_evidence": false,
+		"initial_degraded": true, "deadline": true, "assessment_unavailable": true, "search_degraded": true,
+		"recall_hop_settings_unavailable": true, "private-canary": false,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			id := uuid.NewString()
+			capture := evalharness.NewConsoleCapture(io.Discard, nil, evalharness.NewRunnerCredentialProtector(), "fixture")
+			capture.InitialRecalls = map[string]*evalharness.InitialHops{"r": {}}
+			event := map[string]any{"msg": "recall_hop_finished", "correlation_id": id, "recall_id": "r", "reason": reason, "attempted_lookups": 0}
+			if reason != "off" && reason != "recall_hop_settings_unavailable" {
+				event["hop_operation"] = "private-operation"
+			}
+			line, err := json.Marshal(event)
+			require.NoError(t, err)
+			require.NoError(t, logReader(t.Context(), bytes.NewReader(line), capture, map[string]evalharness.UsageTotals{}))
+			evidence := capture.RuntimeEvidence[hashBytes([]byte(id))]
+			require.NotNil(t, evidence)
+			require.Len(t, evidence.Stages, 1)
+			want := reason
+			if reason == "private-canary" {
+				want = "other"
+			}
+			require.Equal(t, want, evidence.Stages[0].Reason)
+			require.Equal(t, failed, evidence.Stages[0].Failed)
+			public, err := json.Marshal(evidence)
+			require.NoError(t, err)
+			require.NotContains(t, string(public), "private-")
+		})
+	}
 }

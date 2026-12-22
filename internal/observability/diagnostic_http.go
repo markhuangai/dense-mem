@@ -17,6 +17,8 @@ import (
 type exchangeScopeKey struct{}
 
 type ExchangeScope struct {
+	Lookup                                                        int
+	SpaceID                                                       string
 	TeamID, RunID, BatchID, OperationID, AssessmentID, ExchangeID string
 	Attempt                                                       int
 	SourceOwnerIDs                                                []string

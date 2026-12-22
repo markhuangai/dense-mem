@@ -56,20 +56,19 @@ func (p *heldHopProjectionProbe) Decide(ctx context.Context, req modelprovider.D
 			return modelprovider.DecisionResult{}, e
 		}
 		var admission struct {
-			Options []struct {
-				ID   string `json:"id"`
-				Text string `json:"text"`
-			} `json:"options"`
+			Items []struct{ Clues []struct{ ID, Text string } }
 		}
 		if e = json.Unmarshal(b, &admission); e != nil {
 			return modelprovider.DecisionResult{}, e
 		}
 		chosen := "sufficient"
 		if p.assessments == 1 {
-			for _, o := range admission.Options {
-				if o.Text == "Arin Tan" {
-					chosen = o.ID
-					break
+			for _, item := range admission.Items {
+				for _, o := range item.Clues {
+					if o.Text == "Arin Tan" {
+						chosen = o.ID
+						break
+					}
 				}
 			}
 			if chosen == "sufficient" {
@@ -96,6 +95,14 @@ func (p *heldHopProjectionProbe) Decide(ctx context.Context, req modelprovider.D
 		return modelprovider.DecisionResult{Answers: map[string]modelprovider.DecisionAnswer{q.Name: {Type: modelprovider.DecisionChoice, Choice: chosen, Probabilities: dist, Confidence: &confidence}}}, nil
 	case "recall_reranking":
 		p.reranks++
+		shared, ok := req.Shared.(map[string]any)
+		want := "citrine project"
+		if p.reranks == 2 {
+			want += " Arin Tan"
+		}
+		if !ok || shared["query"] != want {
+			return modelprovider.DecisionResult{}, errors.New("reranking used the wrong lookup query")
+		}
 		if slices.ContainsFunc(req.Groups, func(g modelprovider.DecisionGroup) bool { return g.Reference == p.target }) {
 			if p.reranks != 2 || !slices.ContainsFunc(req.Groups, func(g modelprovider.DecisionGroup) bool { return g.Reference == p.runner }) {
 				return modelprovider.DecisionResult{}, errors.New("fixture target shortlist lacks the runner-up")

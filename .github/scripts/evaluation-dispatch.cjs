@@ -5,16 +5,17 @@ const imagePolicy = require("./image-release-policy.cjs");
 
 const { requireDispatchAdmins } = require("./dispatch-admin.cjs");
 
-function scoringSelection(readerMode = "single", multiHop = "true") {
+function scoringSelection(readerMode = "single", multiHop = "true", decisionProvider = "default") {
+  if (!["default", "absent", "configured"].includes(decisionProvider)) throw new Error("Invalid decision_provider");
   if (!["single", "single+multiple"].includes(readerMode)) throw new Error("Invalid reader_mode");
   if (!["true", "false", true, false].includes(multiHop)) throw new Error("Invalid multi_hop");
-  return { reader_mode: readerMode, multi_hop: multiHop === true || multiHop === "true" };
+  return { decision_provider: decisionProvider, reader_mode: readerMode, multi_hop: multiHop === true || multiHop === "true" };
 }
 
-// Every live scoring job requires a configured Decision API. Keep archived
+// Keep archived
 // results and synthetic fixtures readable regardless of their reader mix.
-function liveScoringSelection(readerMode, multiHop) {
-  const selection = scoringSelection(readerMode, multiHop);
+function liveScoringSelection(readerMode, multiHop, decisionProvider) {
+  const selection = scoringSelection(readerMode, multiHop, decisionProvider);
   if (selection.multi_hop && selection.reader_mode === "single+multiple") {
     throw new Error("Live scoring with Decisions and multi-hop requires reader_mode=single. Set multi_hop=false to use both readers.");
   }
@@ -77,7 +78,7 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   const submitted = context.payload?.inputs;
   if (standalone) {
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
-    select(submitted?.reader_mode, submitted?.multi_hop);
+    select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
   }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");

@@ -65,11 +65,12 @@ var relevanceLevels = []modelprovider.DecisionLevel{
 	{Label: "Direct answer", Description: "Directly supplies the requested answer with matching subject, scope, polarity and temporal context."},
 }
 
-func (r *Retrieval) rank(ctx context.Context, frontier string, input any, groups []modelprovider.DecisionGroup) (modelprovider.DecisionStage, error) {
+func (r *Retrieval) rank(ctx context.Context, frontier string, input recallcontract.RecallEvidenceInput, groups []modelprovider.DecisionGroup) (modelprovider.DecisionStage, error) {
 	snapshot, _ := recallDecisions(ctx)
-	request := modelprovider.DecisionRequest{Workload: "recall_reranking", OperationID: snapshot.operationID, SettingsVersion: snapshot.settings.Revision, Groups: groups}
+	shared := map[string]any{"query": input.Query, "topic_ids": input.TopicIDs, "valid_at": input.ValidAt, "known_at": input.KnownAt}
+	request := modelprovider.DecisionRequest{Shared: shared, Workload: "recall_reranking", OperationID: snapshot.operationID, SettingsVersion: snapshot.settings.Revision, Groups: groups}
 	request.ApplyRuntimeConfig(snapshot.settings)
-	hash, err := modelprovider.DecisionInputHash(map[string]any{"input": input, "groups": groups})
+	hash, err := modelprovider.DecisionInputHash(map[string]any{"input": input, "shared": shared, "groups": groups})
 	stage := modelprovider.DecisionStage{Workload: "recall_reranking", InputHash: hash, Settings: snapshot.settings, PolicyRevision: modelprovider.DecisionPolicyRevision, Action: "retain_original_ranking", Reason: "optional_provider_failure"}
 	stage.References = make(map[string]string, len(groups))
 	for _, group := range groups {
@@ -81,7 +82,10 @@ func (r *Retrieval) rank(ctx context.Context, frontier string, input any, groups
 	ctx = observability.WithAIOperation(ctx, observability.AIOperationRecallReranking, len(groups))
 	ctx = requestctx.WithProgressOperation(ctx, "recall_reranking")
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "recall_reranking"})
-	stage.Result, err = r.decisions.Decide(ctx, request)
+	scope := observability.ExchangeScopeFromContext(ctx)
+	trace, _ := ctx.Value(hopTraceKey{}).(hopTrace)
+	scope.Lookup, scope.SpaceID = trace.lookup, input.SpaceID
+	stage.Result, err = r.decisions.Decide(observability.WithExchangeScope(ctx, scope), request)
 	if ctx.Err() != nil {
 		return stage, ctx.Err()
 	}
@@ -117,7 +121,7 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 		groups := make([]modelprovider.DecisionGroup, 0, len(result.Results))
 		for index, hit := range result.Results {
 			name := fmt.Sprintf("evidence_%d", index)
-			candidate := map[string]any{"query": input.Query, "topic_ids": input.TopicIDs, "valid_at": input.ValidAt, "known_at": input.KnownAt, "evidence": hit}
+			candidate := map[string]any{"evidence": hit}
 			if hit.Bridge != nil {
 				candidate["retrieval_bridge"] = hit.Bridge
 			}

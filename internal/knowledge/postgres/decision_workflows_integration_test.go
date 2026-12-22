@@ -287,7 +287,13 @@ func TestDecisionRememberPostgresAtomicityReplayIsolationAndSettingsSnapshot(t *
 	}
 	actorCtx := requestctx.WithActor(ctx, requestctx.Actor{TeamID: uuid.MustParse(team), OwnerID: uuid.MustParse(ownerA), AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.MustParse(shared), Kind: domain.MemorySpaceTeamShared}}})
 	zero := 0
-	recalled, err := recallAPI.Recall(actorCtx, recall.RecallRequest{Query: "Decision", Limit: 1, TopicLimit: &zero})
+	query := recall.RecallRequest{Query: "Decision", Limit: 1, TopicLimit: &zero}
+	beforeRecall := fixture.calls.Load()
+	_, err = recallAPI.Recall(actorCtx, query)
+	require.ErrorIs(t, err, requestctx.ErrRecallReadDenied)
+	require.Equal(t, beforeRecall, fixture.calls.Load())
+
+	recalled, err := recallAPI.Recall(requestctx.WithAuthenticationVerified(actorCtx), query)
 	require.NoError(t, err)
 	require.Len(t, recalled.Results, 1)
 	require.NotEmpty(t, recalled.DecisionStages)

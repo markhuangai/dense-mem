@@ -262,3 +262,65 @@ func TestCommunityAndConsolidationRecordFailureDiagnostics(t *testing.T) {
 	require.True(t, stages["community_placement"], "community placement failure must write topic_failure_capture")
 	require.True(t, stages["topic_consolidation"], "topic consolidation failure must write topic_failure_capture")
 }
+
+type directCacheRepository struct {
+	equivalenceUnitRepo
+	receipts     []contract.OrganizationReceipt
+	space, owner string
+}
+
+func (r *directCacheRepository) ReadEquivalence(ctx context.Context, team string, sources []contract.SourceHandle) (contract.OrganizationContext, error) {
+	snapshot, err := r.equivalenceUnitRepo.ReadEquivalence(ctx, team, sources)
+	for i := range snapshot.Sources {
+		snapshot.Sources[i].SpaceID = r.space
+		snapshot.Sources[i].OwnerID = r.owner
+	}
+	return snapshot, err
+}
+
+func (r *directCacheRepository) CommitOrganization(ctx context.Context, team string, receipt contract.OrganizationReceipt, pub contract.Publication) (contract.OrganizationResult, error) {
+	r.receipts = append(r.receipts, receipt)
+	return r.equivalenceUnitRepo.CommitOrganization(ctx, team, receipt, pub)
+}
+
+type directCacheTransport struct {
+	policies []modelprovider.PromptCache
+	explicit []bool
+}
+
+func (*directCacheTransport) SupportsPromptCache(string) bool { return true }
+func (p *directCacheTransport) Complete(ctx context.Context, req modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+	p.policies = append(p.policies, modelprovider.CachePolicy(ctx))
+	p.explicit = append(p.explicit, req.ExplicitCache)
+	// Force complete regeneration through the real assessment validator.
+	return modelprovider.StructuredResult{Content: "{}"}, nil
+}
+
+func TestPromptCacheDirectOrganization(t *testing.T) {
+	repo := &directCacheRepository{space: uuid.NewString(), owner: uuid.NewString()}
+	transport := &directCacheTransport{}
+	source := &batchCacheSource{}
+	provider := assessment.NewProvider(transport, "gpt-5.6", assessor.DefaultSemanticAssessmentLimits(), 300000).ForEquivalence()
+	service := NewService(repo, provider).WithCacheSettings(source)
+	team := uuid.NewString()
+	input := contract.OrganizationInput{OperationKey: "direct", EquivalenceOnly: true}
+	for range 2 {
+		input.Sources = append(input.Sources, contract.SourceHandle{Kind: contract.EvidenceSource, ID: uuid.NewString(), Version: 1})
+	}
+	for i, enabled := range []bool{true, false} {
+		start := len(transport.policies)
+		_, err := service.Organize(t.Context(), team, input)
+		require.Error(t, err)
+		require.Equal(t, i+1, source.reads)
+		require.Greater(t, len(transport.policies)-start, 1)
+		for j := start; j < len(transport.policies); j++ {
+			require.True(t, transport.policies[j].Verified)
+			require.Equal(t, enabled, transport.policies[j].Enabled)
+			require.Equal(t, !enabled, transport.explicit[j])
+		}
+	}
+	require.Len(t, repo.receipts, 2)
+	require.NotEmpty(t, repo.receipts[0].InputHash)
+	require.Equal(t, repo.receipts[0].ProviderIdentity, repo.receipts[1].ProviderIdentity)
+	require.Equal(t, repo.receipts[0].InputHash, repo.receipts[1].InputHash)
+}

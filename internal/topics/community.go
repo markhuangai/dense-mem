@@ -34,6 +34,7 @@ type CommunityAssessor struct {
 }
 
 func (s CommunityAssessor) Assess(ctx context.Context, operationID string, input contract.CommunityInput, model string) (contract.CommunityOutcome, error) {
+	ctx = modelprovider.FreezePromptCache(ctx, s.Settings)
 	var settings domain.DecisionRuntimeConfig
 	if s.Decisions != nil {
 		if s.Settings == nil {
@@ -127,6 +128,7 @@ func communityInputHash(model string, settings domain.DecisionRuntimeConfig, inp
 }
 
 func (s CommunityAssessor) AssessBatch(ctx context.Context, operationID string, inputs []contract.CommunityInput, model string) ([]contract.CommunityOutcome, []error, error) {
+	ctx = modelprovider.FreezePromptCache(ctx, s.Settings)
 	var settings domain.DecisionRuntimeConfig
 	if s.Decisions != nil {
 		if s.Settings == nil {

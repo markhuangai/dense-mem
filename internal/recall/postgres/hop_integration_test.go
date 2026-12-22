@@ -61,20 +61,19 @@ func (p *hopPGProvider) Decide(ctx context.Context, req modelprovider.DecisionRe
 	}
 	p.packets = append(p.packets, string(buf))
 	var packet struct {
-		Options []struct {
-			ID   string `json:"id"`
-			Text string `json:"text"`
-		} `json:"options"`
+		Items []struct{ Clues []struct{ ID, Text string } }
 	}
 	if err = json.Unmarshal(buf, &packet); err != nil {
 		return modelprovider.DecisionResult{}, err
 	}
 	chosen := "sufficient"
 	if p.calls == 1 {
-		for _, c := range packet.Options {
-			if c.Text == p.name {
-				chosen = c.ID
-				break
+		for _, item := range packet.Items {
+			for _, c := range item.Clues {
+				if c.Text == p.name {
+					chosen = c.ID
+					break
+				}
 			}
 		}
 		if chosen == "sufficient" {
@@ -82,10 +81,12 @@ func (p *hopPGProvider) Decide(ctx context.Context, req modelprovider.DecisionRe
 		}
 	}
 	if p.calls == 2 && p.secondClue {
-		for _, c := range packet.Options {
-			if strings.Contains(c.Text, "Blue Raven") {
-				chosen = c.ID
-				break
+		for _, item := range packet.Items {
+			for _, c := range item.Clues {
+				if strings.Contains(c.Text, "Blue Raven") {
+					chosen = c.ID
+					break
+				}
 			}
 		}
 		if chosen == "sufficient" {

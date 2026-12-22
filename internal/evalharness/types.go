@@ -52,6 +52,7 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
+	DecisionProvider     string             `json:"decision_provider,omitempty"`
 	BoundSource          bool               `json:"bound_source,omitempty"`
 	HeadingPolicy        string             `json:"heading_policy,omitempty"`
 	MultiHop             *bool              `json:"multi_hop,omitempty"`
@@ -94,22 +95,26 @@ type Citation struct {
 }
 
 type MemoryCall struct {
-	CorrelationID string         `json:"-"`
-	Tool          string         `json:"tool"`
-	Arguments     map[string]any `json:"arguments"`
-	Result        map[string]any `json:"result"`
-	ElapsedMS     float64        `json:"elapsed_ms"`
-	Error         string         `json:"error,omitempty"`
+	Transport     []TransportAttempt `json:"-"`
+	Attempts      int                `json:"-"`
+	CorrelationID string             `json:"-"`
+	Tool          string             `json:"tool"`
+	Arguments     map[string]any     `json:"arguments"`
+	Result        map[string]any     `json:"result"`
+	ElapsedMS     float64            `json:"elapsed_ms"`
+	Error         string             `json:"error,omitempty"`
 }
 
 type ProviderAttempt struct {
-	Number     int     `json:"number"`
-	ElapsedMS  float64 `json:"elapsed_ms"`
-	UsageState string  `json:"usage_state"`
-	Input      int     `json:"input_tokens"`
-	Output     int     `json:"output_tokens"`
-	Total      int     `json:"total_tokens"`
-	Error      string  `json:"error,omitempty"`
+	Turn         int     `json:"turn,omitempty"`
+	Regeneration int     `json:"regeneration,omitempty"`
+	Number       int     `json:"number"`
+	ElapsedMS    float64 `json:"elapsed_ms"`
+	UsageState   string  `json:"usage_state"`
+	Input        int     `json:"input_tokens"`
+	Output       int     `json:"output_tokens"`
+	Total        int     `json:"total_tokens"`
+	Error        string  `json:"error,omitempty"`
 }
 
 type ReaderWaitTiming struct {

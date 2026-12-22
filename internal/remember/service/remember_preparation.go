@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	repository "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
@@ -108,8 +109,10 @@ func (p *rememberSynchronousProcessor) prepareRemember(ctx context.Context, inpu
 	}
 	assessmentStarted := time.Now()
 	ReportProgress(ctx, ProgressAssessingEvidence)
+	limits := p.limits
+	limits.ExplicitCache = modelprovider.StructuredCache(ctx, p.provider, limits.ProviderModel).Mode == "explicit"
 	prepared, err := AssessSynchronousRemember(ctx, SynchronousAssessmentDependencies{
-		Provider: p.provider, Limits: p.limits, Metrics: p.metrics, Logger: p.logger,
+		Provider: p.provider, Limits: limits, Metrics: p.metrics, Logger: p.logger,
 		Decisions: p.decisions, DecisionSnapshot: decisionSnapshot,
 	}, SynchronousAssessmentInput{Scope: scope, Snapshot: snapshot, IntakeSecurity: intakeSecurity})
 	assessorDiagnostics = SynchronousAssessmentDiagnostics(err)

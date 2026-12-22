@@ -11,7 +11,7 @@ import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { initialAssignment, resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
 import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, runBinary, retrievalCampaign } from "./workflow.mjs";
 
@@ -169,7 +169,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
     "eval-embedding-url": "'https://api.openai.com/v1'",
     "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
     "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
-    "eval-decision-api-key": "secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
+    "eval-decision-api-key": "inputs.decision_provider != 'absent' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
     "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
     "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
   };
@@ -184,7 +184,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
   assert.equal(datasets.env.EVAL_SOURCE_PR, "${{ inputs.pr_number }}");
   assert.equal(datasets.env.EVAL_PR_NUMBER, undefined);
   const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
-  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}");
+  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && inputs.decision_provider != 'absent' && secrets.eval-decision-api-key || '' }}");
   assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
   const authorization = datasets.steps.findIndex(step => step.id === "authorization");
   assert.ok(authorization >= 0 && authorization < datasets.steps.indexOf(score));
@@ -489,7 +489,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
   assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
-  for (const [key, value] of [["reader_mode", "single"], ["multi_hop", true]]) {
+  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true]]) {
     assert.equal(inputs[key].default, value);
     assert.equal(workflow.on.workflow_call.inputs[key].default, value);
     assert.equal(call[key], "${{ inputs." + key + " }}");
@@ -525,7 +525,9 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(datasets.env.EVAL_ANSWER_WORKERS, "${{ needs.registry.outputs.answer_workers }}");
   const deadline = datasets.steps.find((step) => step.name === "Freeze model deadline").run;
   assert.match(deadline, /minutes=330/);
-  assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
+  assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 90));
+  const comparisonUpload = workflow.jobs.aggregate.steps.find(step => step.with?.name === "evaluation-comparison");
+  assert.equal(comparisonUpload.with["retention-days"], 90);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -624,10 +626,19 @@ const campaign = { reader_mode: "single+multiple", multi_hop: true, runID: "42",
   registryHash: sha256(fs.readFileSync(new URL("../datasets.json", import.meta.url))), answerWorkers: 10 };
 const seedPin = `ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:${"d".repeat(64)}`;
 
+function bindInitial(report) {
+  const assignment = initialAssignment(report);
+  for (const row of report.initial_recall.outcomes) row.assignment_sha256 = assignment(row.ordinal);
+  return report;
+}
+
 function frozenReport({ id, adapter, questions, corpus }) {
-  return {
-    server_settings: { decision_configured: true, multi_hop: true, recall_reranking: false },
-    identity: { reader_mode: "single+multiple", multi_hop: true, dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
+  return bindInitial({
+    initial_recall: { version: 1, roster_sha256: sha256(JSON.stringify(Array.from({ length: questions.rows }, (_, i) => `${adapter}:${i}`))),
+      outcomes: Array.from({ length: questions.rows }, (_, ordinal) => ({ordinal, question_id: `${adapter}:${ordinal}`,
+        initial_sha256: "a".repeat(64), elapsed_ns: 400000000, status: "validated", support: null, degraded: false, hits: 1})) },
+    server_settings: { decision_route: "openai/gpt-6-luna", decision_configured: true, multi_hop: true, recall_reranking: false },
+    identity: { job: "datasets", run_attempt: 1, decision_provider: "default", reader_mode: "single+multiple", multi_hop: true, dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
       image: campaign.image, registry_sha256: campaign.registryHash, answer_workers: 10, seed_image: seedPin,
       canonical_sha256: "c".repeat(64), model: "fixture", embedding_model: "text-embedding-3-small",
       embedding_dimensions: 1536, context_window_tokens: 500000, scoring_policy: "public-rag-em-f1-canonical-sources-v2",
@@ -646,7 +657,7 @@ function frozenReport({ id, adapter, questions, corpus }) {
       mean: { recall_at_1: 0.5, recall_at_5: 0.6, recall_at_10: 0.7, exact_match: 0.3, f1: 0.4, cited_gold_source_coverage: 0.2 },
       all_support_recovery_rate: 0.25, reported_input_tokens: 3000, reported_output_tokens: 2000, reported_total_tokens: 5000,
     })),
-  };
+  });
 }
 
 test("a complete single-dataset run keeps its actual denominator and proves cleanup", async (t) => {
@@ -800,7 +811,7 @@ test("aggregate renders and publishes output only for a verified complete public
   assert.equal(receipt.markdown, fs.readFileSync(inputs.GITHUB_STEP_SUMMARY, "utf8"));
   assert.match(receipt.markdown, /completed 10000\/10000 answers\. The run passed/);
   assert.match(receipt.markdown, /public-rag-em-f1-canonical-sources-v2/);
-  assert.match(receipt.markdown, /evaluation-comparison.*two days/);
+  assert.match(receipt.markdown, /evaluation-comparison.*90 days/);
   assert.equal(numeric().datasets[0].identity.seed_image, seedPin);
   assert.equal(numeric().image, campaign.image);
   assert.equal(numeric().source_revision, campaign.source);
@@ -814,6 +825,7 @@ test("aggregate renders and publishes output only for a verified complete public
   for (const row of registry.datasets) {
     const result = frozenReport(row);
     result.identity.reader_mode = "single";
+    bindInitial(result);
     result.scores = result.scores.filter(score => score.policy === "single");
     result.comparison_matrix = result.comparison_matrix.slice(0, 1);
     result.expected_answers = result.completed_answers = row.questions.rows;
@@ -1671,12 +1683,12 @@ test("live jobs enforce the Decision and multi-hop reader restriction before set
   for (const mode of ["matrix", "pin-seeds", "run"]) {
     await assert.rejects(main(mode, { ...hostedTest, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_MULTI_HOP: "true" }), /reader_mode=single.*multi_hop=false/);
   }
-  assert.deepEqual(dispatch.liveScoringSelection("single", true), { reader_mode: "single", multi_hop: true });
-  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { reader_mode: "single+multiple", multi_hop: false });
+  assert.deepEqual(dispatch.liveScoringSelection("single", true), { decision_provider: "default", reader_mode: "single", multi_hop: true });
+  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { decision_provider: "default", reader_mode: "single+multiple", multi_hop: false });
 });
 
 test("reports retain every historical reader and hop combination, including missing data", () => {
-  assert.deepEqual(dispatch.scoringSelection(), { reader_mode: "single", multi_hop: true });
+  assert.deepEqual(dispatch.scoringSelection(), { decision_provider: "default", reader_mode: "single", multi_hop: true });
   assert.throws(() => dispatch.scoringSelection("single multiple"), /reader_mode/);
   assert.throws(() => dispatch.scoringSelection("single", "0"), /multi_hop/);
   const dataset = { ...registry.datasets[0], questions: { rows: 1 } };
@@ -1686,6 +1698,7 @@ test("reports retain every historical reader and hop combination, including miss
     const row = frozenReport(dataset);
     Object.assign(row.identity, selection);
     row.server_settings.multi_hop = hop;
+    bindInitial(row);
     const expected = mode === "single" ? 1 : 2;
     row.expected_answers = row.completed_answers = row.scores.length = row.comparison_matrix.length = expected;
     const run = () => aggregate({ datasets: [dataset] }, [row], planned);
@@ -1757,4 +1770,78 @@ test("a reader timeout preserves verified shared initial retrieval credit", t =>
   report.scores[2].completed = false;
   delete report.scores[2].membership;
   assert.equal(metrics().membership.missing, 1);
+});
+
+test("explicit live routing keeps Decision secrets out of absent scoring and rejects drift", () => {
+  const env = { EVAL_MODE: "live", EVAL_DECISION_PROVIDER: "absent", DENSE_MEM_EVAL_DECISION_API_KEY: "synthetic-canary" };
+  assert.deepEqual(decisionEnvironment(env, "run"), {});
+  assert.throws(() => decisionEnvironment({...env, EVAL_DECISION_PROVIDER: "other"}, "run"));
+  const dataset = { ...registry.datasets[0], questions: { rows: 2 } };
+  const report = frozenReport(dataset);
+  const plan = {...campaign, decision_provider: "configured"};
+  report.identity.decision_provider = "configured";
+  const run = () => aggregate({datasets:[dataset]}, [report], plan);
+  assert.equal(run().complete, false);
+  report.server_settings.recall_reranking = true;
+  bindInitial(report);
+  const [first, second] = report.initial_recall.outcomes;
+  first.elapsed_ns = 499999000;
+  second.elapsed_ns = 500000000;
+  assert.equal(run().initial_recall.under_500_rate, 0.5);
+  second.status = "failed";
+  assert.equal(run().complete, false);
+  assert.equal(run().initial_recall.validated, 0);
+  for (const score of report.scores) if (score.question_id === second.question_id) score.completed = false;
+  assert.equal(run().initial_recall.under_500_rate, 0.5);
+  second.question_id = first.question_id;
+  assert.equal(run().complete, false);
+});
+
+test("mixed reranking, duplicate calls and interrupted initial-only records", () => {
+  const datasets = registry.datasets.slice(0, 2).map(d => ({...d, questions:{rows:2}}));
+  const reports = datasets.map(frozenReport);
+  const run = () => aggregate({datasets}, reports, campaign);
+  reports[1].server_settings.recall_reranking = true;
+  assert.equal(run().initial_recall, null);
+  reports[1].server_settings.recall_reranking = false;
+  assert.equal(run().initial_recall.validated, 4);
+  const first = reports[0];
+  first.complete = false;
+  first.completed_answers = 0;
+  first.scores = [];
+  for (const axis of first.comparison_matrix) Object.assign(axis,{completed:0,missing:2});
+  assert.equal(run().initial_recall.validated,4);
+  first.initial_recall.outcomes[1].status = "interrupted";
+  assert.equal(run().initial_recall.statuses.interrupted,1);
+  for (const row of first.initial_recall.outcomes) row.correlation_sha256 = "c".repeat(64);
+  assert.equal(run().initial_recall.validated,2);
+  assert.equal(run().initial_recall.assigned,4);
+  for (const r of reports) r.identity.decision_provider="absent";
+  assert.equal(aggregate({datasets},reports,{...campaign,decision_provider:"absent"}).initial_recall.validated,0);
+});
+
+test("identical Evidence cannot transfer latency between assignments even before the first reader", () => {
+  const dataset = { ...registry.datasets[0], questions: {rows: 1} };
+  const report = frozenReport(dataset);
+  const run = () => aggregate({datasets: [dataset]}, [report], campaign);
+  const [own] = report.initial_recall.outcomes;
+  for (const key of ["workflow_run_id", "decision_provider", "canonical_sha256"]) {
+    const foreign = structuredClone(report);
+    foreign.identity[key] = key === "decision_provider" ? "absent" : "other";
+    const [row] = bindInitial(foreign).initial_recall.outcomes;
+    row.elapsed_ns = 1;
+    report.initial_recall.outcomes[0] = row;
+    assert.equal(run().complete, false);
+    assert.equal(run().initial_recall.validated, 0);
+    report.initial_recall.outcomes[0] = own;
+  }
+  const foreign = structuredClone(report);
+  foreign.server_settings.recall_reranking = true;
+  report.scores = [];
+  report.complete = false;
+  report.completed_answers = 0;
+  for (const axis of report.comparison_matrix) Object.assign(axis, {completed: 0, missing: 1});
+  assert.equal(run().initial_recall.validated, 1);
+  report.initial_recall = bindInitial(foreign).initial_recall;
+  assert.equal(run().initial_recall.validated, 0);
 });

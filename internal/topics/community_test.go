@@ -19,12 +19,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type communityCacheSource struct {
+	modelprovider.DecisionSettings
+	reads int
+}
+
+func (s *communityCacheSource) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: s.reads == 1}
+}
+
 type communityTestTransport struct {
+	cache  []bool
 	bodies []string
 	calls  int
 }
 
-func (p *communityTestTransport) Complete(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+func (p *communityTestTransport) Complete(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+	p.cache = append(p.cache, modelprovider.CachePolicy(ctx).Enabled)
 	response := p.bodies[p.calls]
 	p.calls++
 	return modelprovider.StructuredResult{Content: response}, nil
@@ -36,7 +48,8 @@ func TestCommunityPlacementAcceptsOnlySuppliedParent(t *testing.T) {
 		`{"parent_id":"0feb8b44-b851-4535-9d7e-40d014743fee"}`,
 		`{"parent_id":"` + parent + `"}`,
 	}}
-	service := CommunityAssessor{Transport: transport, Limits: assessor.SemanticAssessmentLimits{}}
+	source := &communityCacheSource{}
+	service := CommunityAssessor{Settings: source, Transport: transport, Limits: assessor.SemanticAssessmentLimits{}}
 	outcome, err := service.Assess(context.Background(), uuid.NewString(), contract.CommunityInput{
 		Topic:      contract.CommunityCandidate{ID: uuid.NewString(), Version: 1, Name: "Rollback drills"},
 		Candidates: []contract.CommunityCandidate{{ID: parent, Version: 1, Name: "Release readiness"}},
@@ -45,6 +58,8 @@ func TestCommunityPlacementAcceptsOnlySuppliedParent(t *testing.T) {
 	require.Equal(t, "placed", outcome.Status)
 	require.Equal(t, parent, outcome.ParentID)
 	require.Equal(t, 2, transport.calls)
+	require.Equal(t, 1, source.reads)
+	require.Equal(t, []bool{true, true}, transport.cache)
 }
 
 func TestCommunityPlacementWithoutCandidatesIsStandalone(t *testing.T) {

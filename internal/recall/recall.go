@@ -121,7 +121,9 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	}
 	// Freeze the operator setting once, after request and actor validation and
 	// before decision configuration, retrieval, or provider work.
-	enabled, policyDegradation, err := s.hopPolicy(ctx)
+	cache := modelprovider.CachePolicy(ctx)
+	enabled, policyDegradation, err := s.hopPolicy(ctx, &cache)
+	ctx = modelprovider.WithPromptCache(ctx, cache)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,21 @@ const prefix = `Decision (${randomUUID().slice(0, 8)})`;
 const typeSafeQuestionBudget = 2048;
 
 try {
+  const cacheURL = controlURL + "/control/api/config/prompt-cache";
+  const cache = async (value, credential = token) => fetch(cacheURL, {
+    method: value === undefined ? "GET" : "PATCH",
+    headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+    ...(value === undefined ? {} : { body: JSON.stringify({ items: [{ key: "PROMPT_CACHE_ENABLED", value: String(value) }] }) }),
+  });
+  const original = (await (await cache()).json()).data;
+  assert.equal(original.enabled, false);
+  assert.equal(original.decision_supported, false);
+  assert.equal(original.generation_supported, false);
+  assert.equal((await cache(true, apiKey)).status, 401);
+  for (const value of [true, false]) {
+    assert.equal((await cache(value)).status, 200);
+    assert.equal((await (await cache()).json()).data.enabled, value);
+  }
   const initial = await control(controlURL);
   assert.equal(initial.effective.provider.configured, true);
   assert.deepEqual(initial.effective.effective, { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true, topic_assignment: true, community_placement: true });
@@ -587,6 +602,8 @@ function verifyExchangeLogs(since, vendor, suffix, childID = "", malformed = fal
     const body = direction => reconstructDiagnosticBody(task.filter(row => row.msg === "decision.exchange.payload" &&
       row.batch === exchange.batch && row.attempt === exchange.attempt && row.direction === direction));
     const request = body("request");
+    assert.equal(start.prompt_cache.mode, "provider_managed");
+    assert.equal(request.prompt_cache_options, undefined);
     const state = vendor === "typesafe" || vendor === "microsoft" ? request.state : JSON.parse(request.input);
     assert.equal(state.evidence_0.submitted_content, `${prefix} ${suffix} uses PostgreSQL.`);
     assert.equal(request.model, start.configured_model);

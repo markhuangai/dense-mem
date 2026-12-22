@@ -16,6 +16,7 @@ const scoreCheckpointHeader = "verified-seed.json"
 const scoreCheckpointFailure = "capture-failure.json"
 
 type scoreCheckpoint struct {
+	initial   *InitialMeasurements
 	directory string
 	hash      string
 }
@@ -37,6 +38,9 @@ func checkpointDirectory(outputDirectory string) string {
 }
 
 func newScoreCheckpoint(outputDirectory string, report Report) (*scoreCheckpoint, error) {
+	if report.Initial != nil {
+		report.Initial.bind(&report)
+	}
 	directory := checkpointDirectory(outputDirectory)
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		return nil, err
@@ -49,7 +53,7 @@ func newScoreCheckpoint(outputDirectory string, report Report) (*scoreCheckpoint
 	if err != nil {
 		return nil, err
 	}
-	return &scoreCheckpoint{directory: directory, hash: hash}, nil
+	return &scoreCheckpoint{initial: report.Initial, directory: directory, hash: hash}, nil
 }
 
 func (c *scoreCheckpoint) save(ordinal int, score CaseScore) error {
@@ -73,6 +77,10 @@ func scoreFilename(ordinal int, policy string) string {
 // records when scoring was interrupted before it could write a terminal report.
 func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Report, bool, error) {
 	expected := NewReport(manifest, corpusCount, len(questions))
+	roster, err := initialRoster(questions)
+	if err != nil {
+		return Report{}, false, err
+	}
 	checkIdentity := func(report Report) bool {
 		if manifest.HeadingPolicy != "" && (report.Complete || len(report.Scores) > 0 || report.Headings != nil) {
 			if report.Headings == nil || report.Headings.Policy != manifest.HeadingPolicy || report.Headings.Vectors < 1 {
@@ -80,6 +88,19 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 			}
 			if digest, err := hex.DecodeString(report.Headings.Digest); err != nil || len(digest) != 32 {
 				return false
+			}
+		}
+		if manifest.DecisionProvider != "" && (report.Initial == nil || report.ServerSettings.verifySelection(manifest) != nil) {
+			return false
+		}
+		if report.Initial != nil {
+			if report.Initial.Version != 1 || report.Initial.Roster != roster.Roster || len(report.Initial.Outcomes) != len(questions) {
+				return false
+			}
+			for i, v := range report.Initial.Outcomes {
+				if v.Question != questions[i].ID || v.Ordinal != i {
+					return false
+				}
 			}
 		}
 		identity := report.Identity
@@ -128,6 +149,15 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 	if err != nil {
 		return Report{}, false, err
 	}
+	if report.Initial != nil {
+		roster.bind(&report)
+		if !reflect.DeepEqual(report.Initial, roster) {
+			return Report{}, false, errors.New("initial roster changed before scoring")
+		}
+		for i := range report.Initial.Outcomes {
+			report.Initial.Outcomes[i].Status = "missing"
+		}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return Report{}, false, err
@@ -149,6 +179,12 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 				return Report{}, false, errors.New("evaluation capture failure checkpoint has a different identity")
 			}
 			report.CaptureFailure = &receipt.Failure
+			continue
+		}
+		if strings.HasPrefix(name, "initial-") {
+			if err := report.Initial.restore(dir, name, hash); err != nil {
+				return Report{}, false, err
+			}
 			continue
 		}
 		var record checkpointScore

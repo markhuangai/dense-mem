@@ -23,7 +23,7 @@ import (
 
 func TestRecallHopAssessorTransportParity(t *testing.T) {
 	packet := hopPacket{Round: 1, Question: "Which office?", Items: []hopItem{{EvidenceID: "e-1", SpaceID: "s-1", Text: "Rook's office is by the river; annotation: fixture-bound-credential."}}, Options: []hopOption{{ID: "sufficient"}, {ID: "no_clue"}, {ID: "round-1-clue", EvidenceID: "e-1", SpaceID: "s-1", Text: "Rook", Start: 0, End: 4}}}
-	wire, err := json.Marshal(packet)
+	wire, err := json.Marshal(packet.assessment())
 	require.NoError(t, err)
 	for _, route := range []string{"decision", "generation"} {
 		for _, mode := range []string{"ok", "invalid", "refusal", "denied", "stale", "disabled_reranking", "tied", "wrong_round", "oversize", "info", "truncated", "multiple_choices", "content_filter", "missing_finish", "tool_call", "instruction_in_evidence", "overstated_support", "bound_ok", "foreign_same_offset"} {
@@ -51,7 +51,7 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 				expectedInput := wire
 				if mode == "instruction_in_evidence" || mode == "bound_ok" || mode == "foreign_same_offset" {
 					var err error
-					expectedInput, err = json.Marshal(input)
+					expectedInput, err = json.Marshal(input.assessment())
 					require.NoError(t, err)
 				}
 				var calls, other, admissions atomic.Int32
@@ -80,6 +80,7 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 							t.Error("bad decision envelope")
 							return
 						}
+						checkHopWire(t, state["packet"], input)
 						require.JSONEq(t, string(expectedInput), string(state["packet"]))
 						require.Equal(t, []string{"sufficient", "no_clue", clueOption}, []string{qs[0].Choices[0].Value, qs[0].Choices[1].Value, qs[0].Choices[2].Value})
 						if mode == "refusal" {
@@ -114,6 +115,7 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 					}
 					var messages []struct{ Role, Content string }
 					require.NoError(t, json.Unmarshal(raw["messages"], &messages))
+					checkHopWire(t, []byte(messages[1].Content), input)
 					require.JSONEq(t, string(expectedInput), messages[1].Content)
 					require.NotContains(t, messages[0].Content, "simulated_option")
 					var format struct {
@@ -252,4 +254,70 @@ func TestRecallHopAssessorTransportParity(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGroupedAssessmentTransportSizeAndBinding(t *testing.T) {
+	hits := []RecallResultItem{{EvidenceID: "truncated", Context: "skip", ContextTruncated: true}, {EvidenceID: "empty", Context: "?"}}
+	spaces := map[string]string{"empty": "shared"}
+	for i := range 3 {
+		id := fmt.Sprintf("32ba42a0-a004-4f48-8039-77c319ed011%d", i)
+		spaces[id] = fmt.Sprintf("8e6afcd2-689b-4856-9910-f806c2870b2%d", i)
+		hits = append(hits, RecallResultItem{EvidenceID: id, Context: fmt.Sprintf("東京 Harbor Raven Brook Canal Larch Annex Tree Road North %d", i%2)})
+	}
+	packet, _ := newHopPacket(1, "Which office?", hits, spaces, nil, nil)
+	grouped := packet.assessment()
+	require.Empty(t, grouped.Items[0].Clues)
+	require.Len(t, grouped.Items[1].Clues, 10)
+	// Repeated text can still supply lower-ranked spans after the first item hits its cap.
+	require.NotEmpty(t, grouped.Items[3].Clues)
+	seen := map[string]bool{}
+	for _, item := range grouped.Items {
+		for _, clue := range item.Clues {
+			key := normalizedHopQuery(clue.Text)
+			require.False(t, seen[key])
+			seen[key] = true
+		}
+	}
+	require.Equal(t, packet, reconstructPacket(grouped))
+	before, err := json.Marshal(packet)
+	require.NoError(t, err)
+	after, err := json.Marshal(grouped)
+	require.NoError(t, err)
+	oldTokens, err := modelprovider.CountTokens(string(before), "o200k_base")
+	require.NoError(t, err)
+	newTokens, err := modelprovider.CountTokens(string(after), "o200k_base")
+	require.NoError(t, err)
+	t.Logf("bytes %d -> %d, tokens %d -> %d", len(before), len(after), oldTokens, newTokens)
+	require.Less(t, newTokens, oldTokens)
+	require.Less(t, len(after), len(before))
+}
+
+func checkHopWire(t *testing.T, raw []byte, want hopPacket) {
+	t.Helper()
+	var w struct {
+		Round    int
+		Question string
+		Stops    []string
+		Items    []struct {
+			EvidenceID string `json:"evidence_id"`
+			SpaceID    string `json:"space_id"`
+			Text       string
+			Clues      []struct {
+				ID, Text   string
+				Start, End int
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &w))
+	got := hopPacket{Round: w.Round, Question: w.Question}
+	for _, id := range w.Stops {
+		got.Options = append(got.Options, hopOption{ID: id})
+	}
+	for _, item := range w.Items {
+		got.Items = append(got.Items, hopItem{item.EvidenceID, item.SpaceID, item.Text})
+		for _, clue := range item.Clues {
+			got.Options = append(got.Options, hopOption{clue.ID, item.EvidenceID, item.SpaceID, clue.Text, clue.Start, clue.End})
+		}
+	}
+	require.Equal(t, want, got)
 }

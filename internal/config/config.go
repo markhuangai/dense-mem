@@ -17,6 +17,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
@@ -360,8 +361,10 @@ func (c *Config) ValidateServerStartup() error {
 	}
 	budget := AIVerifierAssessmentBudgetFor(c)
 	if err := assessor.ValidateSemanticAssessmentLimits(assessor.SemanticAssessmentLimits{
-		Tokenizer:                   budget.Tokenizer,
-		ProviderModel:               c.GetAIRememberModel(),
+		Tokenizer:     budget.Tokenizer,
+		ProviderModel: c.GetAIRememberModel(),
+		// Startup must allow the default off request even if the saved preference changes.
+		ExplicitCache:               modelprovider.DirectCacheSupport("chat", c.GetAIVerifierAPIURL(), c.GetAIRememberModel()),
 		ProviderSchemaName:          assessor.SemanticAssessmentSchemaName,
 		ProviderTemperatureDisabled: AIVerifierTemperatureDisabled(c),
 		MaxInputTokens:              budget.MaxInputTokens,

@@ -30,6 +30,15 @@ func (f *recallControlFixture) UpdateRecallSettings(_ context.Context, v, role, 
 	return &domain.RecallConfigSettings{Effective: domain.RecallRuntimeConfig{MultiHopEnabled: v == "true"}}, f.updateErr
 }
 
+func (f *recallControlFixture) GetPromptCacheSettings(context.Context) (*domain.PromptCacheSettings, error) {
+	return &domain.PromptCacheSettings{}, f.getErr
+}
+func (f *recallControlFixture) UpdatePromptCacheSettings(_ context.Context, v, role, _, _ string) (*domain.PromptCacheSettings, error) {
+	f.written = append(f.written, v)
+	f.roles = append(f.roles, role)
+	return &domain.PromptCacheSettings{}, f.updateErr
+}
+
 func TestControlRecallRequiresControlAuthenticationAndExactCanonicalBody(t *testing.T) {
 	fixture := &recallControlFixture{}
 	sessions := &tokenSessionHTTPRepository{controlIdentityHTTPRepository: newControlIdentityHTTPRepository(), sessions: make(map[string]struct {
@@ -40,7 +49,7 @@ func TestControlRecallRequiresControlAuthenticationAndExactCanonicalBody(t *test
 	e, err := NewControlPortalServerWithServices(&config.Config{ControlPortalToken: "control-fixture"}, nil, nil, nil,
 		ControlPortalServices{Config: fixture, ControlIdentity: authority}, HealthConfig{}, nil, nil)
 	require.NoError(t, err)
-	const endpoint = "http://control.example/control/api/config/recall"
+	endpoint := "http://control.example/control/api/config/recall"
 	const patch = `{"items":[{"key":"RECALL_MULTI_HOP_ENABLED","value":"false"}]}`
 	request := func(method, body, token string, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, endpoint, strings.NewReader(body))
@@ -107,6 +116,19 @@ func TestControlRecallRequiresControlAuthenticationAndExactCanonicalBody(t *test
 	require.Equal(t, http.StatusOK, request("PATCH", strings.Replace(patch, `"false"`, `"true"`, 1), "control-fixture", nil, "").Code)
 	require.Equal(t, []string{"false", "true"}, fixture.written)
 	require.Equal(t, []string{"control", "control"}, fixture.roles)
+	endpoint = "http://control.example/control/api/config/prompt-cache"
+	cachePatch := strings.ReplaceAll(patch, "RECALL_MULTI_HOP_ENABLED", "PROMPT_CACHE_ENABLED")
+	for _, bad := range []string{patch, cachePatch + " {}", strings.Replace(cachePatch, `"key"`, `"key":"x","key"`, 1), strings.Replace(cachePatch, `"false"`, `null`, 1)} {
+		require.Equal(t, http.StatusUnprocessableEntity, request("PATCH", bad, "control-fixture", nil, "").Code)
+	}
+	require.Equal(t, http.StatusUnauthorized, request("GET", "", "", nil, "").Code)
+	require.Equal(t, http.StatusUnauthorized, request("PATCH", cachePatch, "", session, "").Code)
+	require.Equal(t, http.StatusUnauthorized, request("PATCH", cachePatch, "", session, "bad").Code)
+	require.Equal(t, http.StatusOK, request("GET", "", "", session, "").Code)
+	require.Equal(t, http.StatusOK, request("PATCH", cachePatch, "", session, csrf).Code)
+	require.Equal(t, []string{"false", "true", "false"}, fixture.written)
+	require.Equal(t, "control", fixture.roles[2])
+	endpoint = "http://control.example/control/api/config/recall"
 	fixture.getErr = errors.New("synthetic-db-detail")
 	fixture.updateErr = fixture.getErr
 	for _, method := range []string{"GET", "PATCH"} {

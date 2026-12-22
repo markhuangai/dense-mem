@@ -71,6 +71,10 @@ func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *test
 		calls++
 		require.False(t, fixture.insideSnapshot, "provider work cannot hold a PostgreSQL snapshot transaction")
 		require.Len(t, request.Groups, 50)
+		require.Equal(t, "authorized", request.Shared.(map[string]any)["query"])
+		for _, g := range request.Groups {
+			require.NotContains(t, g.Input, "query")
+		}
 		require.Equal(t, "frozen-settings", request.SettingsVersion)
 		require.NotContains(t, fmt.Sprint(request.Groups), hidden)
 		answers := map[string]modelprovider.DecisionAnswer{}

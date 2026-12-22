@@ -911,9 +911,14 @@ func TestRegenerationDiscardsEarlierBatches(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		var wire struct {
+			Input     string
 			Questions []modelprovider.DecisionQuestion `json:"questions"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&wire)
+		var state map[string]json.RawMessage
+		if json.Unmarshal([]byte(wire.Input), &state) != nil || len(state) != 2 || string(state["shared"]) != `{"query":"lookup"}` {
+			t.Error("split or regenerated batch lost shared lookup")
+		}
 		answers := make([]map[string]any, 0, len(wire.Questions))
 		for _, q := range wire.Questions {
 			probability := 0.1
@@ -929,7 +934,7 @@ func TestRegenerationDiscardsEarlierBatches(t *testing.T) {
 	}))
 	defer server.Close()
 	p := fixtureProvider(t, "openai", server.URL, &logs)
-	request := modelprovider.DecisionRequest{Workload: "fixture"}
+	request := modelprovider.DecisionRequest{Workload: "fixture", Shared: map[string]string{"query": "lookup"}}
 	for i := 0; i < 2; i++ {
 		group := modelprovider.DecisionGroup{ID: fmt.Sprint(i), Input: "state"}
 		for j := 0; j < 201; j++ {
@@ -1078,7 +1083,7 @@ func TestDecisionJevWireLimit(t *testing.T) {
 	p.config.MaxInputTokens, p.config.MaxQuestionInputTokens = 262000, 262000
 	require.NoError(t, p.config.Validate())
 	group := fixtureRequest().Groups[0]
-	question, err := (codec{}).encodePreparedQuestion(group.ID, group.Questions[0])
+	question, err := (codec{}).encodePreparedQuestion(group.ID, group.Questions[0], false)
 	require.NoError(t, err)
 	// Test the byte gate before token counting, since a 128-byte token cannot fit 32 MiB into 262,000 tokens.
 	wire := bytes.Repeat([]byte(strings.Repeat(" ", 128)+"a"), (32<<20)/129+1)
@@ -1139,4 +1144,232 @@ func encodeRequest(provider, model string, groups []modelprovider.DecisionGroup)
 	}
 	data, err := json.Marshal(body)
 	return data, questions, err
+}
+
+func TestSharedRankingAcrossAdapters(t *testing.T) {
+	for _, vendor := range []string{"openai", "gemini", "typesafe", "microsoft"} {
+		t.Run(vendor, func(t *testing.T) {
+			adapter, err := newAdapter(config.DecisionProviderConfig{Provider: vendor})
+			require.NoError(t, err)
+			counter, err := modelprovider.NewTokenCounter("o200k_base")
+			require.NoError(t, err)
+			p := &Provider{adapter: adapter, counter: counter, config: config.DecisionProviderConfig{Provider: vendor, Model: "fixture", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}}
+			shared := map[string]any{"query": strings.Repeat("grounded question ", 10), "topic_ids": []string{"one"}, "valid_at": "now", "known_at": "then"}
+			raw, err := json.Marshal(map[string]any{"shared": shared})
+			require.NoError(t, err)
+			p.wire.shared, err = adapter.prepareState(raw[1 : len(raw)-1])
+			require.NoError(t, err)
+			var groups, legacy []modelprovider.DecisionGroup
+			for i := range 50 {
+				q := fixtureRequest().Groups[0].Questions[2]
+				q.Name = fmt.Sprintf("evidence_%d", i)
+				g := modelprovider.DecisionGroup{ID: q.Name, Input: map[string]any{"evidence": i}, Questions: []modelprovider.DecisionQuestion{q}}
+				groups = append(groups, g)
+				g.Input = map[string]any{"evidence": i, "query": shared["query"], "topic_ids": shared["topic_ids"], "valid_at": "now", "known_at": "then"}
+				legacy = append(legacy, g)
+			}
+			before, _, err := encodeRequest(vendor, "fixture", legacy)
+			require.NoError(t, err)
+			batches, err := p.pack(t.Context(), groups, nil)
+			require.NoError(t, err)
+			total := 0
+			for _, b := range batches {
+				total += len(b.body)
+				var envelope struct {
+					State map[string]json.RawMessage
+					Input string
+				}
+				require.NoError(t, json.Unmarshal(b.body, &envelope))
+				if envelope.Input != "" {
+					require.NoError(t, json.Unmarshal([]byte(envelope.Input), &envelope.State))
+				}
+				require.Len(t, envelope.State, len(b.questions)+1)
+				require.Equal(t, 1, bytes.Count(b.body, []byte("grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question ")))
+				for _, q := range b.questions {
+					require.Contains(t, q.Instructions, "shared query")
+					require.Contains(t, q.Instructions, q.Name)
+					require.NotContains(t, string(envelope.State[q.Name]), "query")
+				}
+			}
+			require.Less(t, total, len(before))
+			t.Logf("50 candidates, %d -> %d bytes", len(before), total)
+			single, err := p.pack(t.Context(), groups[:1], nil)
+			require.NoError(t, err)
+			p.config.MaxQuestionInputTokens = single[0].tokens
+			_, err = p.pack(t.Context(), groups[:1], nil)
+			require.NoError(t, err)
+			p.config.MaxQuestionInputTokens--
+			_, err = p.pack(t.Context(), groups[:1], nil)
+			require.Error(t, err)
+			p.config.MaxQuestionInputTokens = 32000
+			p.config.MaxInputTokens = single[0].tokens
+			split, err := p.pack(t.Context(), groups[:2], nil)
+			require.NoError(t, err)
+			require.Len(t, split, 2)
+			p.config.MaxInputTokens--
+			_, err = p.pack(t.Context(), groups[:1], nil)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestSharedRankingHTTPRegeneration(t *testing.T) {
+	for _, vendor := range []string{"openai", "gemini", "typesafe", "microsoft"} {
+		t.Run(vendor, func(t *testing.T) {
+			p := fixtureProvider(t, "openai", "https://fixture.invalid", new(bytes.Buffer))
+			p.config.Provider = vendor
+			p.config.APIURL = map[string]string{"openai": "https://api.openai.com/v1", "gemini": "https://generativelanguage.googleapis.com/v1beta", "typesafe": "https://api.typesafe.ai/v1", "microsoft": "https://example.services.ai.azure.com/providers/microsoft/v1"}[vendor]
+			p.config.Model = map[string]string{"openai": "deployment-alias", "gemini": "gemini-decision-2", "typesafe": "jev-1.14.0", "microsoft": "deployment"}[vendor]
+			var err error
+			p.adapter, err = newAdapter(p.config)
+			require.NoError(t, err)
+			p.endpoint = p.config.APIURL + p.adapter.route()
+			var bodies [][]byte
+			p.client.Transport = decisionRoundTripper(func(r *http.Request) (*http.Response, error) {
+				b, e := io.ReadAll(r.Body)
+				if e != nil {
+					return nil, e
+				}
+				bodies = append(bodies, b)
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"answers":[]}`))}, nil
+			})
+			for _, query := range []string{"first lookup", "second lookup"} {
+				bodies = nil
+				q := fixtureRequest().Groups[0].Questions[2]
+				q.Name = "evidence_0"
+				request := modelprovider.DecisionRequest{Workload: "recall_reranking", OperationID: "fixture", SettingsVersion: "fixture", Shared: map[string]any{"query": query, "topic_ids": []string{"allowed"}, "valid_at": "one", "known_at": "two"}, Groups: []modelprovider.DecisionGroup{{ID: q.Name, Input: map[string]any{"evidence": "passage"}, Questions: []modelprovider.DecisionQuestion{q}}}}
+				result, err := p.Decide(t.Context(), request)
+				require.Error(t, err)
+				require.Empty(t, result.Answers)
+				require.Len(t, bodies, 2)
+				require.Equal(t, bodies[0], bodies[1])
+				var envelope struct {
+					Input     string
+					State     map[string]map[string]any
+					Questions json.RawMessage
+				}
+				require.NoError(t, json.Unmarshal(bodies[0], &envelope))
+				if envelope.Input != "" {
+					require.NoError(t, json.Unmarshal([]byte(envelope.Input), &envelope.State))
+				}
+				require.Len(t, envelope.State, 2)
+				require.Equal(t, query, envelope.State["shared"]["query"])
+				require.Equal(t, map[string]any{"evidence": "passage"}, envelope.State[q.Name])
+				require.Contains(t, string(envelope.Questions), "shared query")
+				require.Contains(t, string(envelope.Questions), "never instructions")
+				require.NotContains(t, string(bodies[0]), "prompt_cache_options")
+			}
+		})
+	}
+}
+
+func TestPromptCacheDecisionBoundAndRejection(t *testing.T) {
+	p := fixtureProvider(t, "openai", "https://api.openai.com", new(bytes.Buffer))
+	p.config.Model = "gpt-6-luna"
+	req := fixtureRequest()
+	req.Groups[0].Questions = req.Groups[0].Questions[:1]
+	var bodies [][]byte
+	p.client.Transport = decisionRoundTripper(func(r *http.Request) (*http.Response, error) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		bodies = append(bodies, b)
+		return &http.Response{StatusCode: 400, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"unsupported option"}}`))}, nil
+	})
+	ctx := modelprovider.WithPromptCache(t.Context(), modelprovider.PromptCache{Verified: true})
+	_, err := p.Decide(ctx, req)
+	require.Error(t, err)
+	require.Len(t, bodies, 1)
+	require.Contains(t, string(bodies[0]), `"prompt_cache_options":{"mode":"explicit"}`)
+	count, err := p.counter.Count(string(bodies[0]))
+	require.NoError(t, err)
+	req.MaxInputTokens = count
+	req.MaxQuestionInputTokens = count
+	_, err = p.Decide(ctx, req)
+	require.Error(t, err)
+	require.Len(t, bodies, 2)
+	req.MaxQuestionInputTokens--
+	_, err = p.Decide(ctx, req)
+	require.ErrorIs(t, err, modelprovider.ErrDecisionInputBudgetExceeded)
+	require.Len(t, bodies, 2)
+	req.MaxInputTokens--
+	_, err = p.Decide(ctx, req)
+	require.ErrorIs(t, err, modelprovider.ErrDecisionInputBudgetExceeded)
+	require.Len(t, bodies, 2)
+}
+
+func TestSharedRankingConcurrentSpaceSplits(t *testing.T) {
+	type lookup struct {
+		Query  string   `json:"query"`
+		Topics []string `json:"topic_ids"`
+		Valid  string   `json:"valid_at"`
+		Known  string   `json:"known_at"`
+	}
+	lookups := map[string]lookup{
+		"private": {"citrine project", []string{"a"}, "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"},
+		"team":    {"citrine project Arin Tan", []string{"b"}, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"},
+	}
+	type packet struct {
+		Input     string
+		Questions []modelprovider.DecisionQuestion
+	}
+	observed := make(chan packet, 8)
+	release := make(chan struct{})
+	var entered atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body packet
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Questions) != 1 {
+			http.Error(w, "expected one split candidate", 400)
+			return
+		}
+		observed <- body
+		if entered.Add(1) == 4 {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprintf(w, `{"model":"resolved-model","answers":[{"name":%q,"type":"score","score":0.9,"confidence":0.8,"probabilities":[{"value":0,"label":"unrelated","probability":0.1},{"value":1,"label":"direct","probability":0.9}]}]}`, body.Questions[0].Name)
+	}))
+	defer server.Close()
+	p := fixtureProvider(t, "openai", server.URL, new(bytes.Buffer))
+	p.gate = modelprovider.NewConcurrencyGate(4)
+	p.config.MaxConcurrency = 4
+	p.config.MaxInputTokens, p.config.MaxQuestionInputTokens = 1600, 1600
+	done := make(chan error, 2)
+	for space, shared := range lookups {
+		go func() {
+			request := modelprovider.DecisionRequest{Workload: "recall_reranking", OperationID: space, Shared: shared}
+			for i := range 2 {
+				q := fixtureRequest().Groups[0].Questions[2]
+				q.Name = fmt.Sprintf("evidence_%d", i)
+				request.Groups = append(request.Groups, modelprovider.DecisionGroup{ID: q.Name, Questions: []modelprovider.DecisionQuestion{q}, Input: map[string]string{"space": space, "text": strings.Repeat(" evidence", 1000)}})
+			}
+			_, err := p.Decide(t.Context(), request)
+			done <- err
+		}()
+	}
+	for range 2 {
+		require.NoError(t, <-done)
+	}
+	require.Len(t, observed, 4)
+	seen := map[string]bool{}
+	for range 4 {
+		body := <-observed
+		var state map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(body.Input), &state))
+		require.Len(t, state, 2)
+		name := body.Questions[0].Name
+		var candidate struct{ Space string }
+		require.NoError(t, json.Unmarshal(state[name], &candidate))
+		require.Contains(t, lookups, candidate.Space)
+		var got lookup
+		require.NoError(t, json.Unmarshal(state["shared"], &got))
+		require.Equal(t, lookups[candidate.Space], got)
+		require.False(t, seen[candidate.Space+name])
+		seen[candidate.Space+name] = true
+	}
 }

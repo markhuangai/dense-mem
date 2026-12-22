@@ -56,7 +56,10 @@ func TestOnboardingProbeRealTransportAndProtectedDiagnosticRouting(t *testing.T)
 			logger := root.ContextSlog()
 			ctx := requestctx.WithAuthenticationSecrets(t.Context(), probeCallerSecret)
 			probe := fixtureProbe(server, logger, protector)
+			source := &probeCacheSource{}
+			probe.CacheSettings = source
 			first := probe.Run(ctx)
+			require.Equal(t, 1, source.reads)
 			require.Equal(t, "invalid_after_repair", first.Steps[0].Reason)
 			require.Equal(t, 3, first.Steps[0].Attempts)
 			require.Equal(t, "untested", first.Steps[1].State)
@@ -65,6 +68,7 @@ func TestOnboardingProbeRealTransportAndProtectedDiagnosticRouting(t *testing.T)
 			require.Zero(t, fixture.embedding.Load())
 			fixture.mode.Store(1)
 			second := probe.Run(ctx)
+			require.Equal(t, 2, source.reads)
 			require.NotEqual(t, first.RunID, second.RunID)
 			require.False(t, second.CompletedAt.IsZero())
 			for _, step := range second.Steps {
@@ -424,4 +428,11 @@ func TestOnboardingProbeStopsAtUnverifiedPrerequisites(t *testing.T) {
 			require.Zero(t, fixture.embedding.Load())
 		})
 	}
+}
+
+type probeCacheSource struct{ reads int }
+
+func (s *probeCacheSource) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: s.reads == 1, Revision: "fixture"}
 }

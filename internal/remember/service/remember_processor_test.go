@@ -626,9 +626,19 @@ func TestRememberProcessorRejectsScannerFailureBeforeAssessor(t *testing.T) {
 	require.False(t, ledger.failure.Attempt.Retryable)
 }
 
+type rememberCacheSettings struct {
+	modelprovider.DecisionSettings
+	reads int
+}
+
+func (s *rememberCacheSettings) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: true}
+}
 func TestRememberProcessorFailureProjectsEverySubmittedItem(t *testing.T) {
 	ledger := &rememberFailureLedgerStub{}
-	processor := &rememberSynchronousProcessor{ledger: ledger}
+	source := &rememberCacheSettings{}
+	processor := &rememberSynchronousProcessor{ledger: ledger, decisionSettings: source}
 	input := RememberProcessRequest{
 		TeamID: "team", OwnerProfileID: "owner", IdempotencyKey: "remember-key", RequestHash: "request-hash",
 		Metadata: map[string]any{"actor": map[string]any{"correlation_id": "failure-correlation"}},
@@ -636,6 +646,7 @@ func TestRememberProcessorFailureProjectsEverySubmittedItem(t *testing.T) {
 	}
 
 	_, err := processor.ProcessRemember(context.Background(), input)
+	require.Equal(t, 1, source.reads)
 	var processErr *RememberProcessError
 	require.ErrorAs(t, err, &processErr)
 	require.Equal(t, string(SubmissionErrorProviderUnavailable), processErr.Status.Errors[0].Code)

@@ -54,6 +54,11 @@ func (p *Provider) ConfigurationError() error {
 	return p.configurationError
 }
 
+func (p *Provider) ForOperation(ctx context.Context) *Provider {
+	local := *p
+	local.limits.ExplicitCache = modelprovider.StructuredCache(ctx, p.transport, p.model).Mode == "explicit"
+	return &local
+}
 func (p *Provider) ForEquivalence() *Provider {
 	equivalence := *p
 	equivalence.equivalenceOnly = true
@@ -250,7 +255,7 @@ func setAttemptValidationFailure(attempt *topic.AssessmentAttempt) {
 func (p *Provider) structuredRequest(messages []modelprovider.Message, schema map[string]any) modelprovider.StructuredRequest {
 	_, name := p.promptAndSchema()
 	return modelprovider.StructuredRequest{
-		Model: p.model, SchemaName: name, Schema: schema, Messages: messages,
+		ExplicitCache: p.limits.ExplicitCache, Model: p.model, SchemaName: name, Schema: schema, Messages: messages,
 		Temperature:    modelprovider.StructuredTemperature(p.limits.ProviderTemperatureDisabled),
 		MaxInputTokens: p.limits.MaxInputTokens, MaxOutputTokens: p.limits.MaxOutputTokens,
 	}

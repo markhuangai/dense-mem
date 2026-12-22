@@ -57,6 +57,15 @@ func (p testAssignmentSettings) TopicMaintenanceRuntimeConfig(context.Context) (
 	return domain.TopicMaintenanceConfig(p), nil
 }
 
+type assignmentCacheSource struct {
+	testAssignmentSettings
+	reads int
+}
+
+func (s *assignmentCacheSource) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: s.reads == 1}
+}
 func TestMaintenanceAssignmentUsesWindowGenerationSettings(t *testing.T) {
 	ctx := context.Background()
 	scope := assignment.Scope{TeamID: uuid.NewString(), SpaceID: uuid.NewString(), Generation: 1, OperationID: uuid.NewString()}
@@ -71,7 +80,9 @@ func TestMaintenanceAssignmentUsesWindowGenerationSettings(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var requests []modelprovider.StructuredRequest
-			generate := testTransport(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+			source := &assignmentCacheSource{testAssignmentSettings: live}
+			generate := testTransport(func(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+				require.Equal(t, len(requests) == 0, modelprovider.CachePolicy(ctx).Enabled)
 				requests = append(requests, request)
 				var input assignmentRequest
 				require.NoError(t, json.Unmarshal([]byte(request.Messages[1].Content), &input))
@@ -90,11 +101,12 @@ func TestMaintenanceAssignmentUsesWindowGenerationSettings(t *testing.T) {
 				}}, nil
 			})
 			settings := &domain.DecisionRuntimeConfig{Effective: domain.DecisionTasks{TopicAssignment: useDecisions}}
-			service := NewAssignmentService(testCatalog{{ID: uuid.NewString(), Version: 1, Label: "Databases"}}, live, generate, decide, limits, "default", nil)
+			service := NewAssignmentService(testCatalog{{ID: uuid.NewString(), Version: 1, Label: "Databases"}}, source, generate, decide, limits, "default", nil)
 			_, err := service.PrepareMaintenance(ctx, scope, slices, settings, window, nil)
 			require.NoError(t, err)
 			_, err = service.Prepare(ctx, scope, slices, settings)
 			require.NoError(t, err)
+			require.Equal(t, 2, source.reads)
 			require.Len(t, requests, 2)
 			require.Equal(t, window.Model, requests[0].Model)
 			require.Equal(t, limits.MaxInputTokens, requests[0].MaxInputTokens)

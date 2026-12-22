@@ -23,6 +23,7 @@ import (
 const syntheticText = "Dense-Mem diagnostic sample. The sample notebook is green."
 
 type Probe struct {
+	CacheSettings     modelprovider.PromptCacheSource
 	Structured        modelprovider.StructuredTransport
 	Embedding         *semanticwrite.Executor
 	ActiveSearch      func(context.Context) (*search.ActiveSearchContract, error)
@@ -47,6 +48,7 @@ type ProbeStep struct {
 }
 
 func (p *Probe) Run(ctx context.Context) (result ProbeResult) {
+	ctx = modelprovider.FreezePromptCache(ctx, p.CacheSettings)
 	start := time.Now()
 	runID := uuid.NewString()
 	ctx, cancel := context.WithTimeout(ctx, 2*p.StructuredTimeout+p.EmbeddingTimeout)
@@ -114,6 +116,7 @@ func (p *Probe) partition(ctx context.Context) (int, error) {
 		return 0, errProbeConfiguration
 	}
 	limits := p.Limits
+	limits.ExplicitCache = modelprovider.StructuredCache(ctx, p.Structured, limits.ProviderModel).Mode == "explicit"
 	output := min(limits.MaxOutputTokens, 8192)
 	service := generation.Service[[][][2]int]{Transport: p.Structured, Logger: p.Logger}
 	ctx, attempts := countAdmissions(ctx)
@@ -143,6 +146,7 @@ func (p *Probe) partition(ctx context.Context) (int, error) {
 
 func (p *Probe) assessment(ctx context.Context) (int, error) {
 	limits := p.Limits
+	limits.ExplicitCache = modelprovider.StructuredCache(ctx, p.Structured, limits.ProviderModel).Mode == "explicit"
 	id := "onboarding-assessment:" + uuid.NewString()
 	// Contract-only IDs are never authenticated actors or durable identifiers.
 	request, issues := assessor.PrepareSemanticAssessmentRequest(assessor.SemanticAssessmentRequest{

@@ -110,6 +110,7 @@ func TestRecallTrialTimingProtectedSinkLateSQLAndLoss(t *testing.T) {
 			var output bytes.Buffer
 			logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &output)
 			capture := evalharness.NewConsoleCapture(&output, logger.ContextSlog(), protector, "123-hotpotqa-off")
+			capture.InitialRecalls = map[string]*evalharness.InitialHops{}
 			s := &searchLogs{answers: true}
 			err = logReader(context.WithValue(t.Context(), searchLogKey{}, s), strings.NewReader(tc.input), capture, map[string]evalharness.UsageTotals{})
 			require.NotContains(t, output.String(), runtimeLogKeyCanary)
@@ -123,6 +124,22 @@ func TestRecallTrialTimingProtectedSinkLateSQLAndLoss(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Contains(t, output.String(), admitted)
+			ref := hashBytes([]byte(id))
+			require.Equal(t, "recall_memory", capture.ServerTimings[ref].Tool)
+			evidence := capture.RuntimeEvidence[ref]
+			require.NotNil(t, evidence)
+			var seenUsage, seenTime bool
+			for _, stage := range evidence.Stages {
+				if stage.Stage == "embedding" {
+					require.Equal(t, 1, *stage.Input)
+					seenUsage = true
+				}
+				if stage.Stage == "embedding_http" {
+					require.EqualValues(t, 80000, *stage.ElapsedUS)
+					seenTime = true
+				}
+			}
+			require.True(t, seenUsage && seenTime)
 			protected := runtimeCapturePayloads(t, output.Bytes())
 			require.Contains(t, protected, `"overlap_us":50000`)
 			require.Contains(t, protected, `"embedding_http_us":80000`)
@@ -191,5 +208,49 @@ func TestRecallTrialTimingLiveBounds(t *testing.T) {
 				require.Contains(t, string(last.Payload), "invalid_timing_identity_or_bounds")
 			}
 		})
+	}
+}
+
+func TestRuntimeEvidenceTransportFailure(t *testing.T) {
+	for _, firstStatus := range []int{0, 302, 503} {
+		var logs bytes.Buffer
+		id := uuid.NewString()
+		protector := evalharness.NewRunnerCredentialProtector()
+		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+		ctx := correlation.WithID(t.Context(), id)
+		expected := map[string]bool{}
+		for _, status := range []int{firstStatus, 200} {
+			exchange := uuid.NewString()
+			expected[hashBytes([]byte(exchange))] = status != 200
+			call := observability.WithExchangeScope(ctx, observability.ExchangeScope{ExchangeID: exchange})
+			client := observability.DiagnosticHTTPClient(&http.Client{Transport: timingTransport(func(*http.Request) (*http.Response, error) {
+				if status == 0 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return &http.Response{StatusCode: status, ContentLength: -1, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			})}, logger.ContextSlog(), protector)
+			req, err := http.NewRequestWithContext(call, "POST", "https://fixture.invalid/embeddings", strings.NewReader(`{"input":["example"]}`))
+			require.NoError(t, err)
+			res, err := client.Do(req)
+			if status == 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				_, err = io.Copy(io.Discard, res.Body)
+				require.NoError(t, err)
+				require.NoError(t, res.Body.Close())
+			}
+		}
+		c := evalharness.NewConsoleCapture(io.Discard, nil, protector, "fixture")
+		c.InitialRecalls = map[string]*evalharness.InitialHops{}
+		require.NoError(t, logReader(context.WithValue(ctx, searchLogKey{}, &searchLogs{answers: true}), &logs, c, map[string]evalharness.UsageTotals{}))
+		evidence := c.RuntimeEvidence[hashBytes([]byte(id))]
+		require.NotNil(t, evidence)
+		require.Len(t, evidence.Stages, 2)
+		require.NotEqual(t, evidence.Stages[0].Exchange, evidence.Stages[1].Exchange)
+		for _, stage := range evidence.Stages {
+			require.Contains(t, expected, stage.Exchange)
+			require.Equal(t, expected[stage.Exchange], stage.Failed)
+		}
 	}
 }

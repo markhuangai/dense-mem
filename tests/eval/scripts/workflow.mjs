@@ -137,6 +137,8 @@ export function seedSecrets(state) {
 
 export function decisionEnvironment(env, operation) {
   if (operation !== "run" || env.EVAL_MODE !== "live" || (env.EVAL_PHASE || "answers") !== "answers") return {};
+  const selection = dispatch.liveScoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER);
+  if (selection.decision_provider === "absent") return {};
   const key = env.DENSE_MEM_EVAL_DECISION_API_KEY;
   if (!key || key !== key.trim() || /[\r\n\0]/.test(key) ||
       [env.DENSE_MEM_EVAL_TEAM_API_KEY, env.DENSE_MEM_EVAL_DATABASE_PASSWORD, env.GITHUB_TOKEN, env.GH_TOKEN]
@@ -229,7 +231,7 @@ export async function setup(env, options = {}) {
   };
   const fixture = env.EVAL_MODE === "fixtures";
   const selection = operation === "run" && !fixture && (env.EVAL_PHASE || "answers") === "answers" ?
-    dispatch.liveScoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) : {};
+    dispatch.liveScoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) : {};
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
@@ -526,7 +528,7 @@ export async function main(mode, env = process.env, signal) {
   if (!["live", "fixtures"].includes(env.EVAL_MODE)) throw new Error("Invalid evaluation mode");
   const live = env.EVAL_MODE === "live";
   const select = ["matrix", "pin-seeds", "run"].includes(mode) ? dispatch.liveScoringSelection : dispatch.scoringSelection;
-  const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) :
+  const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {

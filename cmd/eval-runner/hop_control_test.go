@@ -432,3 +432,23 @@ func TestHeadingUnitRuntimePasswordProtection(t *testing.T) {
 	require.NotContains(t, message, password)
 	require.NotContains(t, message, url.QueryEscape(password))
 }
+
+func TestDecisionBindingBeforeControl(t *testing.T) {
+	f := hopTarget(t, "http://127.0.0.1:10090")
+	f.m.DecisionProvider = "absent"
+	_, err := f.verify()
+	require.NoError(t, err)
+	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_API_KEY=synthetic-canary")
+	_, err = f.verify()
+	require.Error(t, err)
+	f.m.DecisionProvider = "configured"
+	_, err = f.verify()
+	require.Error(t, err)
+	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_PROVIDER=openai", "AI_DECISION_API_URL=https://api.openai.com/v1")
+	_, err = f.verify()
+	require.NoError(t, err)
+	f.m.DecisionProvider = "default"
+	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_MODEL=alias")
+	_, err = f.verify()
+	require.Error(t, err)
+}

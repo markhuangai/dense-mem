@@ -308,3 +308,48 @@ func TestMCPStageTimingStructuredTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptCacheActualChatBody(t *testing.T) {
+	for _, test := range []struct {
+		base, model       string
+		enabled, explicit bool
+	}{
+		{"https://api.openai.com/v1", "gpt-5.6", false, true},
+		{"https://api.openai.com/v1", "gpt-5.6", true, false},
+		{"https://api.openai.com/v1", "team-alias", false, false},
+		{"https://fixture.invalid/v1", "gpt-5.6", false, false},
+	} {
+		var sent []byte
+		client := &http.Client{Transport: assessorRoundTripper(func(r *http.Request) (*http.Response, error) {
+			sent, _ = io.ReadAll(r.Body)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13,"prompt_tokens_details":{"cached_tokens":4}}}`))}, nil
+		})}
+		p := NewOpenAI(transportConfig(test.base, "fixture", test.model), client)
+		req := transportRequest(test.model)
+		ctx := modelprovider.WithPromptCache(t.Context(), modelprovider.PromptCache{Verified: true, Enabled: test.enabled})
+		result, err := p.Complete(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 12, result.PromptTokens)
+		require.Equal(t, int64(4), *result.Diagnostics.Cache.CachedTokens)
+		req.ExplicitCache = test.explicit
+		expected, err := modelprovider.MarshalStructuredRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, expected, sent)
+		require.Equal(t, test.explicit, strings.Contains(string(sent), `"prompt_cache_options":{"mode":"explicit"}`))
+	}
+}
+
+func TestPromptCacheRejectionKeepsOverride(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: assessorRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(body), `"prompt_cache_options":{"mode":"explicit"}`)
+		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"unsupported option"}}`))}, nil
+	})}
+	transport := NewOpenAI(transportConfig("https://api.openai.com/v1", "fixture", "gpt-5.6"), client)
+	_, err := transport.Complete(t.Context(), transportRequest("gpt-5.6"))
+	require.Error(t, err)
+	require.Equal(t, 1, calls)
+}

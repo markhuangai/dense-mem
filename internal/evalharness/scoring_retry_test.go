@@ -458,3 +458,198 @@ func TestMemoryReadRetryWorkerSlot(t *testing.T) {
 		})
 	}
 }
+
+func TestInitialClockExcludesAnotherReader(t *testing.T) {
+	q, obs, items, mapping, canonical := scoringFixture()
+	other := q
+	other.ID, other.Query = "independent", "second question"
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	var calls atomic.Int32
+	const hold = 300 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": obs.Initial.Result}})
+	}))
+	defer server.Close()
+	client := &HTTPClient{BaseURL: server.URL, APIKey: "fixture", Client: server.Client(), Capture: newRunnerCaptureFixture(io.Discard, "shared")}
+	transport := scriptedAnswer(func(context.Context, modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		if calls.Add(1) == 1 {
+			time.Sleep(hold)
+		}
+		body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	m := Manifest{Model: "fixture", Mode: "live", Phase: "answers", ReaderMode: readerSingle, Condition: "off", ContextWindowTokens: 500000, AnswerWorkers: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	questions := []Question{q, other}
+	roster, err := initialRoster(questions)
+	require.NoError(t, err)
+	checkpoint := &scoreCheckpoint{directory: t.TempDir(), initial: roster, hash: "fixture"}
+	scores, err := runCondition(ctx, m, corpus, questions, mapping, canonical, client, transport, checkpoint)
+	require.NoError(t, err)
+	require.Len(t, scores, 2)
+	require.EqualValues(t, 2, calls.Load())
+	var maxWait int64
+	for _, r := range roster.Outcomes {
+		require.Equal(t, "validated", r.Status)
+		maxWait = max(maxWait, r.WorkerWaitNS)
+		require.Less(t, r.ElapsedNS, int64(hold))
+	}
+	require.GreaterOrEqual(t, maxWait, int64(hold))
+}
+
+func TestConcurrentInitialAndFollowupAttemptJoins(t *testing.T) {
+	q, _, items, mapping, canonical := scoringFixture()
+	q.ID, q.Query = "one", "one"
+	other := q
+	other.ID, other.Query = "two", "two"
+	questions := []Question{q, other}
+	var corpus []CorpusItem
+	for _, item := range items {
+		corpus = append(corpus, item)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var counts [4]atomic.Int32
+	var arrived atomic.Int32
+	ready := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var packet struct {
+			Params struct{ Arguments struct{ Query string } }
+		}
+		if json.NewDecoder(r.Body).Decode(&packet) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		query := packet.Params.Arguments.Query
+		i, ok := map[string]int{"one": 0, "two": 1, "more one": 2, "more two": 3}[query]
+		if !ok {
+			t.Errorf("unexpected query %q", query)
+			w.WriteHeader(400)
+			return
+		}
+		n := counts[i].Add(1)
+		w.Header().Set("X-Correlation-ID", "00000000-0000-4000-8000-0000000000"+strconv.Itoa(i)+strconv.Itoa(int(n)))
+		if n == 1 {
+			if i < 2 {
+				if arrived.Add(1) == 2 {
+					close(ready)
+				}
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return
+				}
+			}
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(403)
+			return
+		}
+		io.WriteString(w, `{"result":{"structuredContent":{"results":[]}}}`)
+	}))
+	defer server.Close()
+	capture := newRunnerCaptureFixture(io.Discard, "joins")
+	capture.InitialRecalls = map[string]*InitialHops{}
+	client := &HTTPClient{BaseURL: server.URL, APIKey: "fixture", Client: server.Client(), Capture: capture}
+	transport := scriptedAnswer(func(_ context.Context, r modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		var msg struct {
+			Question, Policy string
+			Remaining        int `json:"remaining_memory_calls"`
+		}
+		for _, m := range r.Messages {
+			if m.Role == "user" {
+				_ = json.Unmarshal([]byte(m.Content), &msg)
+			}
+		}
+		action := hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}}
+		if msg.Policy == "multi_turn" && msg.Remaining == 7 {
+			action.Action = "recall"
+			action.Query = "more " + msg.Question
+		}
+		b, err := json.Marshal(action)
+		return modelprovider.StructuredResult{Content: string(b)}, err
+	})
+	roster, err := initialRoster(questions)
+	require.NoError(t, err)
+	cp := &scoreCheckpoint{directory: t.TempDir(), initial: roster, hash: "fixture"}
+	m := Manifest{Model: "fixture", Mode: "live", Phase: "answers", ReaderMode: readerBoth, Condition: "off", ContextWindowTokens: 500000, AnswerWorkers: 2}
+	scores, err := runCondition(ctx, m, corpus, questions, mapping, canonical, client, transport, cp)
+	require.NoError(t, err)
+	require.Len(t, scores, 4)
+	for n := 2; n >= 1; n-- {
+		for i := range 4 {
+			id := "00000000-0000-4000-8000-0000000000" + strconv.Itoa(i) + strconv.Itoa(n)
+			capture.RecordStage(id, StageObservation{Stage: "embedding_http", Lookup: i, Attempt: n})
+		}
+	}
+	check := func(i int, attempts []TransportAttempt) {
+		require.Len(t, attempts, 2)
+		capture.attachAttempts(attempts)
+		for n, a := range attempts {
+			require.NotNil(t, a.Evidence)
+			require.Len(t, a.Evidence.Stages, 1)
+			require.Equal(t, i, a.Evidence.Stages[0].Lookup)
+			require.Equal(t, n+1, a.Evidence.Stages[0].Attempt)
+			require.Equal(t, n == 0, a.Retry)
+		}
+	}
+	for i, row := range roster.Outcomes {
+		check(i, row.Transport)
+	}
+	for _, score := range scores {
+		if score.Policy == "single" {
+			require.Empty(t, score.Followups)
+			continue
+		}
+		require.Len(t, score.Followups, 1)
+		check(map[string]int{"one": 2, "two": 3}[score.QuestionID], score.Followups[0].Transport)
+	}
+}
+
+type blockedAttemptSink struct{ writes int }
+
+func (w *blockedAttemptSink) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("memory_transport_attempt")) {
+		w.writes++
+		time.Sleep(100 * time.Millisecond)
+	}
+	return len(data), nil
+}
+
+func TestInitialClockStopsBeforeTerminalCapture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q, obs, items, mapping, canonical := scoringFixture()
+		packet, err := json.Marshal(map[string]any{"result": map[string]any{"structuredContent": obs.Initial.Result}})
+		require.NoError(t, err)
+		var corpus []CorpusItem
+		for _, item := range items {
+			corpus = append(corpus, item)
+		}
+		sink := new(blockedAttemptSink)
+		client := &HTTPClient{BaseURL: "https://fixture", APIKey: "synthetic", Capture: newRunnerCaptureFixture(sink, "shared"), Client: &http.Client{Transport: importStatusTransport(func(*http.Request) (*http.Response, error) {
+			time.Sleep(450 * time.Millisecond)
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(packet))}, nil
+		})}}
+		transport := scriptedAnswer(func(context.Context, modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+			body, err := json.Marshal(hostAction{Action: "answer", Answer: "Postgres", Citations: []Citation{}})
+			return modelprovider.StructuredResult{Content: string(body)}, err
+		})
+		m := Manifest{Model: "fixture", Mode: "live", Phase: "answers", ReaderMode: readerSingle, Condition: "off", ContextWindowTokens: 500000, AnswerWorkers: 1}
+		questions := []Question{q}
+		roster, err := initialRoster(questions)
+		require.NoError(t, err)
+		checkpoint := &scoreCheckpoint{directory: t.TempDir(), initial: roster, hash: "fixture"}
+		started := time.Now()
+		scores, err := runCondition(t.Context(), m, corpus, questions, mapping, canonical, client, transport, checkpoint)
+		require.NoError(t, err)
+		require.Positive(t, sink.writes)
+		require.GreaterOrEqual(t, time.Since(started), 550*time.Millisecond)
+		require.Equal(t, "validated", roster.Outcomes[0].Status)
+		require.Equal(t, int64(450*time.Millisecond), roster.Outcomes[0].ElapsedNS)
+		require.Len(t, scores, 1)
+		require.Equal(t, 450.0, scores[0].InitialMS)
+	})
+}

@@ -26,6 +26,9 @@ const (
 )
 
 type openAIVerifierUsage struct {
+	PromptDetails *struct {
+		Cached *int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 	PromptTokens     int64 `json:"prompt_tokens"`
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
@@ -132,6 +135,9 @@ func (v *OpenAI) SetMetrics(m observability.DiscoverabilityMetrics) {
 	v.metrics = m
 }
 
+func (v *OpenAI) SupportsPromptCache(model string) bool {
+	return modelprovider.DirectCacheSupport("chat", v.baseURL, model)
+}
 func (v *OpenAI) ModelName() string {
 	return v.model
 }
@@ -140,7 +146,9 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	model := request.Model
 	statusCode := 0
 	timeoutMS := v.httpClient.Timeout.Milliseconds()
-	diagnostics := &modelprovider.CallDiagnostics{HTTPTimeoutMS: &timeoutMS, FailurePhase: "queue"}
+	cache := modelprovider.StructuredCache(ctx, v, model)
+	request.ExplicitCache = cache.Mode == "explicit"
+	diagnostics := &modelprovider.CallDiagnostics{Cache: &cache, HTTPTimeoutMS: &timeoutMS, FailurePhase: "queue"}
 	defer func() {
 		if err == nil {
 			diagnostics.FailurePhase = ""
@@ -291,6 +299,9 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 		}
 	}
 	reported := apiResp.Usage
+	if reported != nil && reported.PromptDetails != nil {
+		cache.CachedTokens = reported.PromptDetails.Cached
+	}
 	result := modelprovider.StructuredResult{}
 	if reported != nil {
 		result.UsageAvailable = true

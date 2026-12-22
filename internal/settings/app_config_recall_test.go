@@ -4,7 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -80,4 +85,77 @@ func TestRecallSettingsNeverUsesGlobalCacheOrExposesInvalidStoredValues(t *testi
 	enabled, err := svc.RecallMultiHopEnabled(ctx)
 	require.False(t, enabled)
 	require.Error(t, err)
+}
+
+func TestPromptCacheSaveDuringDecisionRegeneration(t *testing.T) {
+	repo := newAppConfigRepoStub(time.Now().UTC(), nil)
+	writer := NewAppConfigService(repo, &appConfigAuditStub{})
+	other := NewAppConfigService(repo, nil)
+	var logs strings.Builder
+	protector := observability.NewCredentialProtector("test-key")
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs)
+	var bodies [][]byte
+	client := &http.Client{Transport: promptCacheTransport(func(r *http.Request) (*http.Response, error) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		bodies = append(bodies, b)
+		response := `{"model":"gpt-6-luna","answers":[{"name":"safe","type":"predicate","probability":0.01}]}`
+		if len(bodies) == 1 {
+			if _, err := writer.UpdatePromptCacheSettings(t.Context(), "true", "control", "", "fixture"); err != nil {
+				return nil, err
+			}
+			response = `{"model":"gpt-6-luna","answers":[]}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})}
+	cfg := config.DecisionProviderConfig{Provider: "openai", APIURL: "https://api.openai.com/v1", Model: "gpt-6-luna", APIKey: "test-key", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000, MaxConcurrency: 1, TimeoutSeconds: 10}
+	provider, err := decisionprovider.New(cfg, "o200k_base", client, logger, protector, nil)
+	require.NoError(t, err)
+	request := modelprovider.DecisionRequest{Workload: "fixture", OperationID: "operation", SettingsVersion: "fixture", Groups: []modelprovider.DecisionGroup{{ID: "item", Input: "fixture", Questions: []modelprovider.DecisionQuestion{{Name: "safe", Type: modelprovider.DecisionPredicate, Instructions: "Is it safe?"}}}}}
+	ctx := modelprovider.FreezePromptCache(t.Context(), writer)
+	_, err = provider.Decide(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, bodies, 2)
+	require.Equal(t, bodies[0], bodies[1])
+	require.Contains(t, string(bodies[0]), `"prompt_cache_options":{"mode":"explicit"}`)
+	require.False(t, modelprovider.CachePolicy(modelprovider.FreezePromptCache(ctx, other)).Enabled)
+	_, err = provider.Decide(modelprovider.FreezePromptCache(t.Context(), other), request)
+	require.NoError(t, err)
+	require.Len(t, bodies, 3)
+	require.NotContains(t, string(bodies[2]), "prompt_cache_options")
+	require.Contains(t, logs.String(), "provider_default")
+	require.NotContains(t, logs.String(), "test-key")
+}
+
+type promptCacheTransport func(*http.Request) (*http.Response, error)
+
+func (f promptCacheTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPromptCacheIndependentReads(t *testing.T) {
+	repo := newAppConfigRepoStub(time.Now().UTC(), map[string]string{domain.AppConfigRecallMultiHopEnabled: "true"})
+	svc := NewAppConfigService(repo, nil)
+	var logs strings.Builder
+	svc.decisionOptions.Logger = observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &logs)
+	ctx := t.Context()
+	cache, hop, err := svc.ReadRecallPolicy(ctx)
+	require.NoError(t, err)
+	require.True(t, hop && cache.Verified && !cache.Enabled)
+	repo.entries[domain.AppConfigPromptCacheEnabled] = domain.AppConfigEntry{Value: "corrupt-private-canary"}
+	cache, hop, err = svc.ReadRecallPolicy(ctx)
+	require.NoError(t, err)
+	require.True(t, hop)
+	require.False(t, cache.Verified || cache.Enabled)
+	repo.entries[domain.AppConfigPromptCacheEnabled] = domain.AppConfigEntry{Value: "true"}
+	repo.entries[domain.AppConfigRecallMultiHopEnabled] = domain.AppConfigEntry{Value: "invalid"}
+	cache, hop, err = svc.ReadRecallPolicy(ctx)
+	require.Error(t, err)
+	require.True(t, cache.Verified && cache.Enabled && !hop)
+	repo.listErr = errors.New("private-db-failure")
+	cache = svc.ReadPromptCache(ctx)
+	require.False(t, cache.Verified || cache.Enabled)
+	require.Contains(t, logs.String(), "read_failed")
+	require.NotContains(t, logs.String(), "private-db-failure")
+	require.NotContains(t, logs.String(), "corrupt-private-canary")
 }

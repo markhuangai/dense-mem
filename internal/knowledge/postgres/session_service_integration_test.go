@@ -30,6 +30,8 @@ import (
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	"github.com/markhuangai/dense-mem/internal/session/extraction"
 	service "github.com/markhuangai/dense-mem/internal/session/service"
+	"github.com/markhuangai/dense-mem/internal/settings"
+	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	"github.com/stretchr/testify/require"
@@ -37,11 +39,12 @@ import (
 )
 
 type sessionOutbound struct {
-	mu      sync.Mutex
-	calls   int
-	fail    bool
-	block   bool
-	entered chan struct{}
+	policies []modelprovider.PromptCache
+	mu       sync.Mutex
+	calls    int
+	fail     bool
+	block    bool
+	entered  chan struct{}
 }
 
 func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T) {
@@ -280,6 +283,7 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 func (f *sessionOutbound) Complete(ctx context.Context, req modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
 	f.mu.Lock()
 	f.calls++
+	f.policies = append(f.policies, modelprovider.CachePolicy(ctx))
 	fail, block := f.fail, f.block
 	f.mu.Unlock()
 	if block {
@@ -454,6 +458,27 @@ func TestSessionServiceResumesValidatedExtractionCheckpoint(t *testing.T) {
 	intake.RequestHash, err = service.RequestHash(intake.Request)
 	require.NoError(t, err)
 	store := newSessionFixtureStore(app, rls)
+	repo := settingspostgres.NewAppConfigRepository(app, rls)
+	controls := settings.NewAppConfigService(repo, nil)
+	key := domain.AppConfigPromptCacheEnabled
+	original, err := repo.List(ctx)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+			for _, k := range []string{key, domain.AppConfigUpdateTimeKey} {
+				if entry, ok := original[k]; ok {
+					if err := tx.Exec("UPDATE app_config SET value=?,updated_at=? WHERE key=?", entry.Value, entry.UpdatedAt, k).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Exec("DELETE FROM app_config WHERE key=?", k).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+	}()
+	before := controls.ReadPromptCache(ctx)
+	require.True(t, before.Verified)
 	staged, err := store.StageSession(ctx, intake)
 	require.NoError(t, err)
 	window := staged.Intake.Windows[0]
@@ -464,12 +489,20 @@ func TestSessionServiceResumesValidatedExtractionCheckpoint(t *testing.T) {
 	body, err := json.Marshal(checkpoint)
 	require.NoError(t, err)
 	require.NoError(t, store.SaveSessionExtraction(ctx, intake.Scope, staged.ID, window.Index, body))
+	now := time.Now().UTC()
+	changed, err := repo.UpdateValues(ctx, map[string]string{key: fmt.Sprint(!before.Enabled)}, now.Format(time.RFC3339Nano), now)
+	require.NoError(t, err)
+	require.True(t, changed)
 	outbound := &sessionOutbound{}
-	api := service.NewService(service.Dependencies{Enabled: true, Repository: store, Preparer: processor.NewSynchronousProcessor(processor.ProcessorDependencies{Ledger: store}), Tokenizer: "o200k_base", Extractor: extraction.NewProvider(outbound, "fixture", assessor.DefaultSemanticAssessmentLimits())})
+	api := service.NewService(service.Dependencies{CacheSettings: controls, Enabled: true, Repository: store, Preparer: processor.NewSynchronousProcessor(processor.ProcessorDependencies{Ledger: store}), Tokenizer: "o200k_base", Extractor: extraction.NewProvider(outbound, "fixture", assessor.DefaultSemanticAssessmentLimits())})
 	result, err := api.Ingest(ctx, intake.Request)
 	require.NoError(t, err)
 	require.Equal(t, "completed", result.ProcessingState)
 	require.Equal(t, len(intake.Windows)-1, outbound.count())
+	for _, policy := range outbound.policies {
+		require.True(t, policy.Verified)
+		require.Equal(t, !before.Enabled, policy.Enabled)
+	}
 }
 
 func TestSessionHTTPProviderFailureReceiptsPreserveActualClassifications(t *testing.T) {

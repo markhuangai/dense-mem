@@ -64,6 +64,7 @@ type DecisionGroup struct {
 }
 
 type DecisionRequest struct {
+	Shared                 any
 	Workload               string
 	OperationID            string
 	SettingsVersion        string
@@ -144,7 +145,7 @@ func ValidateDecisionRequest(request DecisionRequest) error {
 	if strings.TrimSpace(request.Workload) == "" || len(request.Groups) == 0 || len(request.Groups) > DecisionMaxGroups {
 		return fmt.Errorf("decision workload and 1–%d groups are required", DecisionMaxGroups)
 	}
-	groups, names := map[string]bool{}, map[string]bool{}
+	groups, names := map[string]bool{"shared": request.Shared != nil}, map[string]bool{}
 	for _, group := range request.Groups {
 		if strings.TrimSpace(group.ID) == "" || len(group.ID) > 128 || groups[group.ID] || len(group.Questions) == 0 || len(group.Questions) > DecisionMaxBatchQuestions {
 			return fmt.Errorf("decision group identity or question count is invalid")

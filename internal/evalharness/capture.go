@@ -30,6 +30,9 @@ type RetrievalReplay interface {
 }
 
 type Capture struct {
+	RuntimeEvidence      map[string]*CallEvidence
+	ServerTimings        map[string]CallTiming
+	SupportFacts         map[string][]SupportFact
 	ExpansionEnabled     *bool
 	InitialRecalls       map[string]*InitialHops
 	HopEvidence          map[string]CanonicalEvidence

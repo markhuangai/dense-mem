@@ -192,6 +192,12 @@ func TestSettingsControlPortalRejectsUnauthorizedAndProtectedUpdates(t *testing.
 	protected := controlRequest(e, http.MethodPatch, "/control/api/config/general", "settings-token", `{"items":[{"key":"update_time","value":"forged"}]}`)
 	require.Equal(t, http.StatusUnprocessableEntity, protected.Code)
 	require.NotContains(t, protected.Body.String(), "forged")
+	const cachePath = "/control/api/config/prompt-cache"
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		denied := controlRequest(e, method, cachePath, "ordinary-team-token", `{"items":[{"key":"PROMPT_CACHE_ENABLED","value":"true"}]}`, uniqueSecurityTestIP())
+		require.Equal(t, http.StatusUnauthorized, denied.Code)
+	}
+	require.Equal(t, http.StatusUnprocessableEntity, controlRequest(e, http.MethodPatch, cachePath, "settings-token", recallSettingBody("true")).Code)
 	t.Run("recall_auth_and_validation", func(t *testing.T) {
 		const path = "/control/api/config/recall"
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {

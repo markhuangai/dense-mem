@@ -13,9 +13,10 @@ const StructuredResponseLimit = 3
 // StructuredRequest describes a provider-owned JSON-schema request without
 // exposing application policy or durable identifiers.
 type StructuredRequest struct {
-	Model      string
-	Messages   []Message
-	SchemaName string
+	ExplicitCache bool `json:"-"`
+	Model         string
+	Messages      []Message
+	SchemaName    string
 	// RequireCompleteChoice accepts only one successfully completed assistant
 	// choice, never a refusal, unfinished response, or tool invocation.
 	RequireCompleteChoice bool

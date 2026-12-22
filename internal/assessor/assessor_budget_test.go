@@ -309,3 +309,14 @@ func TestAllocateSemanticAssessmentOptionalContextReservesRepairHeadroomForRequi
 	require.Equal(t, "input_tokens", errs[0].Field)
 	require.Equal(t, baseInput, prepared.InputTokens)
 }
+
+func TestPromptCacheIncludedInSemanticFraming(t *testing.T) {
+	limits := DefaultSemanticAssessmentLimits()
+	limits.ProviderModel = "gpt-5.6"
+	before, err := CountSemanticAssessmentProviderFramingTokens(limits)
+	require.NoError(t, err)
+	limits.ExplicitCache = true
+	after, err := CountSemanticAssessmentProviderFramingTokens(limits)
+	require.NoError(t, err)
+	require.Greater(t, after, before)
+}

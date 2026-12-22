@@ -48,7 +48,7 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 	}
 	outputLimit := min(limits.MaxOutputTokens, 8192)
 	conversation := modelprovider.StructuredRequest{
-		Model: p.provider.ModelName(), SchemaName: assessor.PartitionSchemaName,
+		ExplicitCache: modelprovider.StructuredCache(ctx, p.provider, p.provider.ModelName()).Mode == "explicit", Model: p.provider.ModelName(), SchemaName: assessor.PartitionSchemaName,
 		Temperature:    modelprovider.StructuredTemperature(limits.ProviderTemperatureDisabled),
 		MaxInputTokens: limits.MaxInputTokens, MaxOutputTokens: outputLimit,
 	}
