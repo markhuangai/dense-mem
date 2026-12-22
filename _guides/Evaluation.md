@@ -17,8 +17,10 @@ on the branch you select. A published image alone does not update the workflow.
 
 The [manual workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/run-evaluation.yml) accepts a single image tag from `main` or your open, non-draft PR branch in this repository targeting `main`. A published image is available for evaluation while PR checks are running, failed or absent. Only a separate explicit request authorizes a run.
 
-Each selected dataset runs once. Choose the client reader separately from the
-server's search behavior. The live defaults are `single` and `multi_hop: true`.
+Each selected dataset runs once. Live scoring uses Decisions and defaults to
+`single` with `multi_hop: true`. With multi-hop enabled, the workflow rejects
+`single+multiple` before starting a dataset. To run both readers, set
+`multi_hop: false`.
 
 | Live `reader_mode` | What the reader can do | Answers per 1,000 questions | All five datasets |
 | --- | --- | ---: | ---: |
@@ -33,7 +35,7 @@ lookups. With it off, a multi-turn reader can still make more client calls.
 Production defaults to off. Synthetic fixtures continue to exercise both readers.
 
 **中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
-选择 `single+multiple` 时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
+实时评估需要启用 Decisions。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
 ## Image Boundary And Tool Surface
@@ -180,7 +182,8 @@ Live scoring allows up to five HTTP attempts per memory call or answer
 turn. Answer regenerations share that turn’s budget. An invalid fifth
 response ends the turn even if schema attempts remain. Retrying an answer
 reuses the accepted Recall result. Network failures, interrupted responses
-and HTTP 400–599 can retry. A single valid `Retry-After` gives a delay in
+and HTTP 400–599 can retry. An HTTP 429 with the structured error code
+`credit_balance_exhausted` ends that request immediately. A single valid `Retry-After` gives a delay in
 seconds or an HTTP date. Zero and past dates allow an immediate retry.
 Missing or invalid headers mean 60 seconds, even for HTTP 524. Five failures
 without headers incur four waits, totaling four minutes.
@@ -241,3 +244,9 @@ ignored storage. Replace the [committed overall baseline](https://github.com/mar
 only after a newer verified shared-search campaign across all five datasets
 with `full_public_campaign=true`, never from an independent split, generation-hop or Decision-reranking trial.
 The current baseline describes the recorded source revisions and limitations.
+
+## Heading coverage
+
+For a live answer run with a heading-capable preview, select the matching workflow source. The runner validates the disposable database and waits for the production Memory housekeeping job to finish. It freezes the verified links for scoring and checks their digest again afterward. An empty or incomplete build cannot measure heading retrieval.
+
+Read preparation time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.

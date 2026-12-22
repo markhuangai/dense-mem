@@ -10,7 +10,7 @@ frames:
   - id: compare
     title: "Look for words and meaning"
     behavior: "Sam’s question uses different words from Maya’s note."
-    mechanics: "Full-text matching and vector similarity can produce different eligible candidate lists."
+    mechanics: "Full-text matching and vector similarity can produce different eligible candidate lists. On heading-capable builds a later passage can use its original item’s subject for a single vector score."
     story:
       - ["query", "Sam asks", "$question", ""]
       - ["room", "Maya wrote", "$room", ""]

@@ -95,3 +95,7 @@ Select **New topic** or edit an existing Topic. Set its label, description, alia
 On a 409, refresh the records and review the current values before applying changes again. The original owner can inspect a migrated draft in **History**. Authorized exact replays of previously committed legacy commands still return their recorded results.
 
 See [Portals And API Keys]({{ '/Portals-And-API-Keys/' | relative_url }}) for access and [Telemetry]({{ '/Telemetry/' | relative_url }}) for diagnostics.
+
+### Independent heading work
+
+On builds with Memory housekeeping, pausing Topics leaves heading work running. Topic membership still uses ordinary Evidence. A generated heading cannot assign a Topic or expand read access.

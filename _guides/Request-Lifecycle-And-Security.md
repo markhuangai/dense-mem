@@ -227,3 +227,9 @@ Retained source, staging and supporting copies remain subject to the original wr
 ## Private Erasure Boundary
 
 Erasure seals the authorized private target, advances/fences its generation, checks applicable holds, and purges the catalog-complete scope. Old receipts and unfinished jobs cannot recreate erased content. Unaffected spaces remain separate. [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}) owns the request/status workflow; [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) owns operator recovery.
+
+## Historical provider use
+
+On heading-capable builds, Memory housekeeping automatically sends eligible older multi-part originals, including private notes, to the configured Remember model for a subject check. Even a document with a first-line title needs this check. The service records a title, generated subject or skip and reuses valid decisions during repair. Retries can incur additional charges. Session excerpts keep their own intake path.
+
+Heading links follow the original space and erasure rules. An ordinary transfer rebuild approval does not authorize sending the full original to another model. Check destination compatibility and consent before expecting contextual search there.
