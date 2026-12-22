@@ -946,6 +946,37 @@ test("the next merged PR retires an older failed preview while keeping its own r
   assert.deepEqual(superseded.deleted, [firstVersion.id]);
 });
 
+test("skipped publishers across attempts do not block independent cleanup decisions", async () => {
+  const history = [interveningPush, rehearsalFailureMerge];
+  const pulls = [firstFailedPull, { number: 856, state: "closed", merged_at: null }];
+  const fixture = cleanupFixture({
+    history, pulls,
+    versions: [
+      { id: 85, digest: digest("a"), tags: ["test-855"] },
+      { id: 86, digest: digest("b"), tags: ["test-856"] },
+      { id: 99, digest: digest("z"), tags: ["v2.8.1"] },
+    ],
+    runs: [releaseRun(rehearsalFailureMerge, { run_attempt: 3 })],
+  });
+  const tags = ["v2.9.8-rc.2", "v2.9.9-rc.0", "${{ needs.classify-release.outputs.tag }}"];
+  fixture.api.jobs = async (_, attempt) => [
+    { name: "Classify release changes", conclusion: "success" },
+    { name: `Publish complete prerelease ${tags[attempt - 1]}`, status: "completed", conclusion: "skipped" },
+  ];
+
+  const [unproven, unrelated] = await fixture.run("schedule");
+  assert.equal(unproven.status, "retained");
+  assert.equal(unrelated.status, "cleaned");
+  assert.deepEqual(fixture.deleted, [86]);
+
+  history.unshift(nextFailedMerge);
+  pulls.push(nextFailedPull);
+  const [superseded] = await fixture.run("schedule");
+  assert.equal(superseded.status, "cleaned");
+  assert.deepEqual(superseded.supersededBy, { pr: 857, mergeSha: nextFailedMerge });
+  assert.deepEqual(fixture.deleted, [86, 85]);
+});
+
 test("schedule walks past a direct push and requires a newer merged PR even for an old no-release receipt", async () => {
   const versions = [
     { id: 87, digest: digest("a"), tags: ["test-857"] },

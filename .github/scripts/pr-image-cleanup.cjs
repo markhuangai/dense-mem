@@ -104,7 +104,8 @@ function releaseOutcome({ run, jobs, mergeCommitSha }) {
   if (!classifier || classifier.conclusion !== "success") {
     return { eligible: false, reason: "the release classifier did not complete successfully" };
   }
-  if (publicationTag(jobs)) {
+  // Without a successful publisher, cleanup can still rely on a later merge.
+  if (jobs.some(job => isPublicationJob(job) && job.conclusion === "success") && publicationTag(jobs)) {
     if (jobs.some(job => job.name === "No prerelease required" && job.conclusion === "success")) return { eligible: false, reason: "contradictory release decisions" };
     return { eligible: true, reason: "verified complete prerelease publication" };
   }

@@ -88,6 +88,7 @@ test('only a completed, skipped publisher with the exact unresolved name is igno
   const eligible = (...jobs) => cleanup.releaseOutcome({ run, jobs: [classifier, skippedPublisher, ...jobs], mergeCommitSha: source }).eligible;
   assert.equal(eligible(), false);
   assert.equal(eligible(successful('Promote preview image')), false);
+  assert.throws(() => eligible(rcPublisher, { ...rcPublisher, name: 'Publish complete prerelease v2.9.8-rc.0', conclusion: 'skipped' }), /ambiguous/);
   assert.equal(eligible({ ...successful('No prerelease required'), steps: [successful('Record confirmed no-release decision')] }), true);
 });
 
