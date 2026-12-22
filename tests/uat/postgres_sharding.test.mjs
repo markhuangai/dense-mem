@@ -90,6 +90,26 @@ function timingsByID(inventory,time) {
   return Object.fromEntries(inventory.map(r=>[r.id,time]));
 }
 
+test("fixed seven-way prechecks leave room on shard 1 for discovery and a second startup",()=>{
+  // Similar to the slow Development run in #1096. An equal number of
+  // ordinary cases per worker would overrun the shared 27-minute deadline.
+  const isolated=measurements.map(id=>rows.find(row=>row.id===id));
+  const ordinary=Array.from({length:7*126},(_,i)=>({id:"fixture/Test"+i,name:"Test"+i,package:"./fixture"}));
+  const inventory=[...isolated,...ordinary];
+  const times=Object.fromEntries(inventory.map(row=>[key(row),measurements.includes(row.id)?30000:11000]));
+  const plan=schedule("e2e",inventory,[{times}],true);
+  const deadline=27*60_000;
+  assert.equal(plan.workers.length,7);
+  assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),inventory.map(r=>r.id).sort());
+  assert.deepEqual(plan.workers[1].stages[0],[measurements[1]]);
+  assert.ok(plan.overhead+95000+30000+126*11000>=deadline);
+  for(const worker of plan.workers) {
+    const assigned=worker.stages.flat().reduce((sum,id)=>sum+plan.times[id],0);
+    const minimum=plan.overhead+(worker.stages.length-1)*95000+assigned;
+    assert.ok(worker.predicted>=minimum && worker.predicted<deadline,`shard ${worker.part}: ${worker.predicted} ms`);
+  }
+});
+
 test("coverage planner reads only pinned Go test data and rejects missing or linked inputs",t=>{
   fixture(t);
   const source=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();

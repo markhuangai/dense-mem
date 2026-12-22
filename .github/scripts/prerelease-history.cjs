@@ -6,6 +6,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 const SHA = /^[0-9a-f]{40}$/;
 const RC = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$/;
 const RELEASE_WORKFLOW = ".github/workflows/release-rc.yml";
+const PUBLISHER_PREFIX = "Publish complete prerelease ";
+const SKIPPED_PUBLISHER_NAME = PUBLISHER_PREFIX + "${{ needs.classify-release.outputs.tag }}";
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 << 20 }).trim();
@@ -48,11 +50,18 @@ async function jobsAcrossAttempts(loadAttempt, attempt) {
   return [...byName.values()].flatMap(value => value.jobs);
 }
 
+function isPublicationJob(job) {
+  return job.name.startsWith(PUBLISHER_PREFIX);
+}
+
 function publicationTag(jobs) {
-  const final = jobs.filter(job => /^Publish complete prerelease /.test(job.name));
+  // A skipped attempt can keep the literal workflow expression. It still
+  // identifies modern history, but is not a second publisher on a rerun.
+  const final = jobs.filter(job => isPublicationJob(job) &&
+    !(job.name === SKIPPED_PUBLISHER_NAME && job.status === "completed" && job.conclusion === "skipped"));
   if (final.length > 1) throw new Error("ambiguous final prerelease jobs");
   if (!final.length || final[0].conclusion !== "success") return null;
-  const tag = final[0].name.slice("Publish complete prerelease ".length);
+  const tag = final[0].name.slice(PUBLISHER_PREFIX.length);
   if (!RC.test(tag) || final[0].status !== "completed") throw new Error("invalid final publication identity");
   return tag;
 }
@@ -87,7 +96,7 @@ async function successfulPublication({ github, repository, run, releases, log = 
       continue;
     }
     const jobs = await jobsThroughAttempt(github, repository, run.id, attempt);
-    const modern = jobs.some(job => /^Publish complete prerelease /.test(job.name));
+    const modern = jobs.some(isPublicationJob);
     let tag = publicationTag(jobs);
     if (!modern && legacyPublication(jobs)) {
       const possible = releases.filter(release => release.prerelease && !release.draft && RC.test(release.tag_name) &&
@@ -329,6 +338,6 @@ async function verifyMainCodeQL({ github, repository, source, wait = delay, atte
   throw new Error("main CodeQL processed evidence was unavailable within 15 minutes");
 }
 
-module.exports = { releaseTargetSha, oneSuccess, publicationTag, legacyPublication, successfulPublication,
+module.exports = { releaseTargetSha, oneSuccess, isPublicationJob, publicationTag, legacyPublication, successfulPublication,
   lastSuccessfulPrerelease, renderNotes, escapeTitle, verifyMainCI, verifyMainCodeQL, authorizeCandidate, jobsThroughAttempt, jobsAcrossAttempts,
   verifyProductionJobs, verifyPublicationFence };

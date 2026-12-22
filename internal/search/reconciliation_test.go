@@ -300,10 +300,12 @@ func TestSearchReconciliationRejectsMalformedAndLateEmbeddings(t *testing.T) {
 			if mode == "cancelled" {
 				want = "embedding_cancelled"
 			}
+			providerTimeout := searchReconciliationProviderCap
 			if mode == "late_success" {
+				providerTimeout = time.Millisecond
 				want = "embedding_timeout"
 			}
-			svc := NewSearchReconciliationService(SearchReconciliationDependencies{Repository: repo, Projection: repo, Executor: semanticwrite.NewProviderExecutor(provider), ProviderTimeout: time.Millisecond})
+			svc := NewSearchReconciliationService(SearchReconciliationDependencies{Repository: repo, Projection: repo, Executor: semanticwrite.NewProviderExecutor(provider), ProviderTimeout: providerTimeout})
 			result, err := svc.Run(ctx)
 			require.ErrorIs(t, err, ErrSearchReconciliationFailed)
 			require.Equal(t, want, result.ErrorCode)
