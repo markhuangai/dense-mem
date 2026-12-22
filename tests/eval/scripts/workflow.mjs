@@ -67,6 +67,27 @@ async function dockerAsync(args, options) {
   return output.stdout.trim();
 }
 
+export async function waitForServer(url, container, progress, signal) {
+  const started = Date.now();
+  let nextUpdate = started;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      const response = await fetch(url + "/health", { signal: AbortSignal.timeout(5000) });
+      if (response.ok) return;
+    } catch { /* The server may still be migrating or building indexes. */ }
+    const now = Date.now();
+    if (now >= nextUpdate) {
+      const status = startupStep("server_inspect", () => docker(["inspect", "--format", "{{.State.Status}}", container], { timeout: 5000 }));
+      if (status === "exited" || status === "dead") throw new EvaluationFailure("server_exited", "Server exited during startup");
+      progress("server_readiness", now - started);
+      nextUpdate = now + 30_000;
+    }
+    if (now - started >= 300_000) throw new EvaluationFailure("server_readiness_timeout", "Production instance readiness timed out");
+    await delay(1000, undefined, { signal });
+  }
+}
+
 export function startupTimings(logs, readyAt) {
   let start, end;
   for (const line of logs.split("\n")) {
@@ -199,6 +220,13 @@ export async function setup(env, options = {}) {
   if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
+  const setupStarted = Date.now();
+  const progress = (phase, waiting) => {
+    if (operation === "run") process.stdout.write(JSON.stringify({
+      level: "INFO", event: "eval_startup", run_id: paths.runID, dataset: paths.dataset,
+      phase, elapsed_ms: Date.now() - setupStarted, waiting_ms: waiting,
+    }) + "\n");
+  };
   const fixture = env.EVAL_MODE === "fixtures";
   const selection = operation === "run" && !fixture && (env.EVAL_PHASE || "answers") === "answers" ?
     dispatch.scoringSelection(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP) : {};
@@ -233,6 +261,7 @@ export async function setup(env, options = {}) {
     ? /^sha256:[a-f0-9]{64}$/.test(env.EVAL_IMAGE || "")
     : imagePolicy.validatePinnedProductionImageReference(env.EVAL_IMAGE || "", "markhuangai/dense-mem").valid;
   if (!/^[a-f0-9]{40}$/.test(env.EVAL_SOURCE_REVISION || "") || !validImage) throw new Error("Immutable runner source and image are required");
+  progress("image_pull");
   if (!intakeProof && !paths.seedBuildID) startupStep("image_pull", () => docker(["pull", "--quiet", env.EVAL_IMAGE]));
   if (preparing && !fixture) requireEvaluationImportSupport(JSON.parse(docker(["image", "inspect", env.EVAL_IMAGE]))[0], { skipAISecurityReview });
   startupStep("workspace", () => fs.mkdirSync(paths.directory, { recursive: true, mode: 0o700 }));
@@ -280,6 +309,7 @@ export async function setup(env, options = {}) {
   const inputSeedDir = preparing && !options.seedDirectory ? path.join(paths.directory, "bootstrap") : seedDir;
   if (manifest.seed_image) {
     const started = Date.now();
+    progress("seed_restore");
     extractSeed(docker, manifest.seed_image, inputSeedDir, `${prefix}-seed`, paths.runID, seedOptions);
     manifest.timings_ms.seed_pull = Date.now() - started;
   }
@@ -302,6 +332,7 @@ export async function setup(env, options = {}) {
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
   if (intakeProof) manifest.base_release = seed.base_release;
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
+  progress("source_validation");
   if (operation !== "bootstrap") {
     if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
     else {
@@ -324,6 +355,7 @@ export async function setup(env, options = {}) {
   if (!checkpoint) docker(["volume", "create", "--label", `${label}=${paths.runID}`, state.volume]);
   const pgEnv = path.join(paths.directory, "postgres.env");
   fs.writeFileSync(pgEnv, `POSTGRES_USER=densemem\nPOSTGRES_DB=densemem\nPOSTGRES_PASSWORD=${password}\n`, { mode: 0o600 });
+  progress("postgres_startup");
   const pgStarted = Date.now();
   docker(["run", "--detach", "--name", `${prefix}-postgres`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--network-alias", "postgres", "--publish", "127.0.0.1::5432", "--env-file", pgEnv, "--mount", `type=volume,source=${state.volume},target=/var/lib/postgresql`, bootable ? seedImage : postgresImage, "postgres", "-c", `max_connections=${databaseCapacity(configured.importWorkers).postgres}`]);
   const pgDeadline = Date.now() + 120_000;
@@ -338,6 +370,7 @@ export async function setup(env, options = {}) {
   if (manifest.heading_policy) {
     state.environment.EVAL_RUNTIME_PASSWORD = secret();
     mask(state.environment.EVAL_RUNTIME_PASSWORD, env);
+    progress("heading_reservation");
     await reserveHeadingStartup(docker, prefix + "-postgres", state.environment.EVAL_RUNTIME_PASSWORD, signal);
   }
   if (refreshing) options.beforeStartup?.(prefix + "-postgres");
@@ -381,11 +414,12 @@ export async function setup(env, options = {}) {
   Object.assign(state.environment, { DENSE_MEM_EVAL_VERIFIER_URL: configured.verifier, DENSE_MEM_EVAL_EMBED_URL: configured.embedding, AI_VERIFIER_API_URL: serverVerifier, AI_API_URL: serverEmbedding });
   save(paths.stateFile, state);
   signal?.throwIfAborted();
+  progress("server_start");
   docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
   Object.assign(state.environment, { EVAL_MCP_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8080)}`, EVAL_CONTROL_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8090)}`, EVAL_DATABASE_URL: `postgres://densemem:${encodeURIComponent(password)}@127.0.0.1:${port(`${prefix}-postgres`, 5432)}/densemem?sslmode=disable` });
   mask(state.environment.EVAL_DATABASE_URL, env); save(paths.stateFile, state);
-  const startupDeadline = Date.now() + 300_000;
-  for (;;) { try { const response = await fetch(`${state.environment.EVAL_MCP_URL}/health`, { signal: AbortSignal.timeout(5000) }); if (response.ok) break; } catch { /* Readiness is bounded by the startup deadline. */ } if (Date.now() >= startupDeadline) throw new Error("Production instance readiness timed out"); await delay(1000, undefined, { signal }); }
+  await waitForServer(state.environment.EVAL_MCP_URL, state.environment.EVAL_SERVER_CONTAINER, progress, signal);
+  progress("server_ready");
   signal?.throwIfAborted();
   const startupLogs = spawnSync("docker", ["logs", `${prefix}-server`], { encoding: "utf8", maxBuffer: 64 << 20 });
   if (startupLogs.status !== 0) throw new Error("Runner startup timing capture failed");
@@ -636,7 +670,21 @@ export async function main(mode, env = process.env, signal) {
   }
   if (mode !== "run") throw new Error("Unsupported workflow operation");
   if (live) {
-    const runtime = await setup(env, { signal });
+    let runtime;
+    try {
+      runtime = await setup(env, { signal });
+    } catch (error) {
+      // Use the same protected capture as the recovery step. Never forward
+      // raw Docker output, HTTP bodies or untrusted exception messages.
+      try {
+        if (await diagnostics(env, { scoring: true })) {
+          fs.appendFileSync(env.GITHUB_OUTPUT, "startup_logs_captured=true\n");
+        }
+      } catch {
+        process.stderr.write("Startup capture incomplete. Check Preserve protected startup failure logs.\n");
+      }
+      throw error;
+    }
     return runBinary("run", runtime, env, signal);
   }
   const { seedImage, apiKey } = await prepareFixtureSeed(env, signal);

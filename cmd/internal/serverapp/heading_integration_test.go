@@ -1346,7 +1346,10 @@ func headingStartupToFreeze(t *testing.T, openings []string, titles, generated i
 	f.embed.inputs = nil
 	db, err := f.admin.DB()
 	require.NoError(t, err)
-	n := evalharness.Native{DB: db}
+	var progress bytes.Buffer
+	n := evalharness.Native{DB: db, Client: &evalharness.HTTPClient{Capture: &evalharness.Capture{
+		RunID: "heading-readiness", Logger: slog.New(slog.NewJSONHandler(&progress, nil)),
+	}}}
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT team_id,owner_profile_id,space_id,space_generation FROM remember_submitted_items WHERE team_id=$1 LIMIT 1", f.actor.TeamID).Scan(&n.Scope.TeamID, &n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation))
 	ordinary, err := n.SearchFingerprint(ctx)
 	require.NoError(t, err)
@@ -1422,6 +1425,9 @@ func headingStartupToFreeze(t *testing.T, openings []string, titles, generated i
 	r := <-result
 	require.NoError(t, r.err)
 	defer storage.DiscardAdvisoryLockConnection(r.lock)
+	require.Contains(t, progress.String(), `"msg":"eval_heading_progress"`)
+	require.Contains(t, progress.String(), `"inspected":2`)
+	require.Contains(t, progress.String(), `"ready":true`)
 	require.EqualValues(t, 1, r.measurement.Scans)
 	require.EqualValues(t, 2, r.measurement.Inspected)
 	require.EqualValues(t, 2, r.measurement.Assessments)

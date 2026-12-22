@@ -43,8 +43,11 @@ SELECT pg_reload_conf();
 COMMIT;
 ` });
   verifyHeadingRole(docker, container);
+  // Hold session locks, but let the transaction commit. A server-side pg_sleep
+  // pins a snapshot that blocks CREATE INDEX CONCURRENTLY during bootstrap.
   docker(["exec", "-d", "--user", "postgres", "--env", "PGAPPNAME=heading_seed_guard", container, ...psql,
-    "-c", "SELECT pg_advisory_lock(hashtext('dense-mem.search-reconciliation')); SELECT pg_advisory_lock(hashtext('dense-mem.heading.v1')); SELECT pg_sleep(21600)"]);
+    "-c", "SELECT pg_advisory_lock(hashtext('dense-mem.search-reconciliation')); SELECT pg_advisory_lock(hashtext('dense-mem.heading.v1'))",
+    "-c", "\\! sleep 21600"]);
   for (let attempt = 0; attempt < 50; attempt++) {
     if (docker([...exec, ...psql, "-c", "SELECT NOT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"]) === "t") return;
     await delay(100, undefined, { signal });

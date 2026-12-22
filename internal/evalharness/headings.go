@@ -78,6 +78,7 @@ func (n *Native) prepareHeadings(ctx context.Context, policy string) (*sql.Conn,
  embedding_batches=0,retries=0,input_tokens=0,output_tokens=0,unknown_usage=0`); err != nil {
 		return nil, nil, err
 	}
+	var nextProgress time.Time
 	for {
 		var pending, failed int
 		tx, err := n.systemTx(ctx)
@@ -85,9 +86,24 @@ func (n *Native) prepareHeadings(ctx context.Context, policy string) (*sql.Conn,
 			return nil, nil, err
 		}
 		err = tx.QueryRowContext(ctx, headingReadinessSQL).Scan(&pending, &failed)
+		var progress HeadingMeasurement
+		logProgress := n.Client != nil && n.Client.Capture != nil && n.Client.Capture.Logger != nil &&
+			(time.Now().After(nextProgress) || pending == 0 || failed > 0)
+		if err == nil && logProgress {
+			err = tx.QueryRowContext(ctx, `SELECT scans, inspected, assessments, embedding_batches, retries FROM heading_maintenance`).
+				Scan(&progress.Scans, &progress.Inspected, &progress.Assessments, &progress.Batches, &progress.Retries)
+		}
 		tx.Rollback()
 		if err != nil {
 			return nil, nil, err
+		}
+		if logProgress {
+			capture := n.Client.Capture
+			capture.Logger.InfoContext(ctx, "eval_heading_progress", "run_id", capture.RunID,
+				"scans", progress.Scans, "inspected", progress.Inspected, "assessments", progress.Assessments,
+				"embedding_batches", progress.Batches, "retries", progress.Retries,
+				"failed", failed, "ready", pending == 0 && failed == 0)
+			nextProgress = time.Now().Add(time.Minute)
 		}
 		if failed > 0 {
 			return nil, nil, errors.New("heading maintenance incomplete")

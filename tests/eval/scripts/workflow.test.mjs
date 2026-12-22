@@ -519,6 +519,8 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
+  assert.equal(scoring[0].id, "score");
+  assert.match(runStep(datasets, "node tests/eval/scripts/workflow.mjs diagnostics").if, /failure\(\).*steps.score.outputs.startup_logs_captured != 'true'/);
   assert.equal(scoring[0].run, "exec node tests/eval/scripts/workflow.mjs run");
   assert.ok(!scoring[0]["continue-on-error"]);
   const recovery = runStep(datasets, "node tests/eval/scripts/workflow.mjs recover");

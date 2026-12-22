@@ -347,6 +347,13 @@ questions can continue. Structured MCP errors inside a successful HTTP
 response end the call. Usage stays unavailable when unobserved.
 
 Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
+Look for `eval_startup` to identify the last setup phase. While the server
+starts, readiness waits report elapsed time every 30 seconds. Live startup
+failures print protected server diagnostics in the scoring step when available.
+If capture fails, check **Preserve protected startup failure logs**.
+During historical processing, `eval_heading_progress` reports inspections,
+assessments, embedding batches and retries at startup, every minute and at
+the readiness boundary. Inspections include repeat visits.
 Scoring streams protected diagnostics directly to the job log, including
 progress, answer attempts, HTTP status, retries and capture failures.
 

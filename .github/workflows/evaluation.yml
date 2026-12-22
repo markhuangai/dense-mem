@@ -230,6 +230,7 @@ jobs:
         if: inputs.mode == 'fixtures'
         run: go test ./internal/evalharness -run '^TestScoreCheckpoint' -count=1
       - name: Score frozen ontology-off seed
+        id: score
         env:
           DENSE_MEM_EVAL_VERIFIER_URL: ${{ secrets.eval-verifier-url }}
           DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
@@ -240,7 +241,7 @@ jobs:
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
         run: exec node tests/eval/scripts/workflow.mjs run
       - name: Preserve protected startup failure logs
-        if: failure() && steps.authorization.outcome == 'success'
+        if: failure() && steps.authorization.outcome == 'success' && steps.score.outputs.startup_logs_captured != 'true'
         run: node tests/eval/scripts/workflow.mjs diagnostics
       - name: Recover committed scores after interruption
         id: recover_scores

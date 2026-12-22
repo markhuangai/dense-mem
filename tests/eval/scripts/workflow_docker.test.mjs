@@ -1,6 +1,6 @@
 import { guardSeedVerification, reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
 import { postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { docker as workflowDocker } from "./workflow.mjs";
+import { docker as workflowDocker, waitForServer } from "./workflow.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -556,6 +556,14 @@ test("heading admission blocks incomplete work and keeps verified decisions acro
   sql("DROP TABLE heading_maintenance");
   await reserveHeadingStartup(workflowDocker, container, createHash("sha256").update(randomUUID()).digest("base64url"));
   assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");
+  assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.search-reconciliation'))"), "f");
+  sql(`CREATE EXTENSION IF NOT EXISTS vector;
+    CREATE TABLE heading_probe(embedding vector);
+    SET statement_timeout = '10s';
+    CREATE INDEX CONCURRENTLY heading_probe_idx ON heading_probe
+      USING hnsw ((embedding::vector(1536)) vector_cosine_ops) WHERE embedding IS NOT NULL;`);
+  assert.equal(sql("SELECT indisvalid FROM pg_index WHERE indexrelid='heading_probe_idx'::regclass"), "t");
+  assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");
   sql("ALTER ROLE eval_runtime BYPASSRLS");
   assert.throws(() => verifyHeadingRole(workflowDocker, container), /privileged/);
   sql("ALTER ROLE eval_runtime NOBYPASSRLS");
@@ -568,7 +576,17 @@ test("heading admission blocks incomplete work and keeps verified decisions acro
     INSERT INTO decisions VALUES (1,'ready','a','a',NULL),(2,'pending','b',NULL,NULL);`);
   const admission = fs.readFileSync(new URL("../../../internal/evalharness/heading_readiness.sql", import.meta.url), "utf8");
   assert.equal(sql(admission), "1|0");
-  docker("restart", container);
+  const events = [];
+  const controller = new AbortController();
+  const url = "http://127.0.0.1:1";
+  await assert.rejects(waitForServer(url, container, phase => {
+    events.push(phase);
+    controller.abort();
+  }, controller.signal), { name: "AbortError" });
+  assert.deepEqual(events, ["server_readiness"]);
+  docker("stop", container);
+  await assert.rejects(waitForServer(url, container, () => assert.fail()), { reason: "server_exited" });
+  docker("start", container);
   await ready();
   assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "t");
   assert.equal(sql("SELECT observed FROM decisions WHERE id=1"), "a");
