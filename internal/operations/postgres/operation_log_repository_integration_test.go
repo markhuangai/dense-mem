@@ -31,7 +31,9 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 	invocationID := uuid.NewString()
 	otherInvocationID := uuid.NewString()
 	const retainedRows = 1_000_000
-	now := time.Now().UTC()
+	// Keep the current UTC partition dense even when this test runs just after
+	// midnight, when a small sequential scan would otherwise be cheaper.
+	anchor := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 
 	require.NoError(t, rls.WithSystemTx(ctx, appDB, func(tx *gorm.DB) error {
 		return tx.Exec(`
@@ -39,23 +41,23 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 				timestamp, severity, severity_rank, message, source, team_id, profile_id, attrs
 			)
 			SELECT
-				now() - (series * interval '1 second'), 'INFO', 20, 'retained operation log', 'test', $1::uuid, $2::uuid,
+				$5::timestamptz - (series * interval '1 second'), 'INFO', 20, 'retained operation log', 'test', $1::uuid, $2::uuid,
 				CASE WHEN series <= 3
 				     THEN jsonb_build_object('invocation_id', $3::text)
 				     ELSE '{}'::jsonb
 				END
 			FROM generate_series(1, $4::int) AS series
-		`, teamID, profileID, invocationID, retainedRows).Error
+		`, teamID, profileID, invocationID, retainedRows, anchor).Error
 	}))
 	require.NoError(t, rls.WithSystemTx(ctx, appDB, func(tx *gorm.DB) error {
 		return tx.Exec(`
 			INSERT INTO operation_logs (
 				timestamp, severity, severity_rank, message, source, team_id, profile_id, attrs
 			) VALUES
-				(now(), 'INFO', 20, 'other team invocation', 'test', $1::uuid, $2::uuid, jsonb_build_object('invocation_id', $4::text)),
-				(now(), 'INFO', 20, 'same team other profile', 'test', $3::uuid, $5::uuid, jsonb_build_object('invocation_id', $4::text)),
-				(now(), 'INFO', 20, 'same team other invocation', 'test', $3::uuid, $2::uuid, jsonb_build_object('invocation_id', $6::text))
-		`, otherTeamID, profileID, teamID, invocationID, otherProfileID, otherInvocationID).Error
+				($7::timestamptz, 'INFO', 20, 'other team invocation', 'test', $1::uuid, $2::uuid, jsonb_build_object('invocation_id', $4::text)),
+				($7::timestamptz, 'INFO', 20, 'same team other profile', 'test', $3::uuid, $5::uuid, jsonb_build_object('invocation_id', $4::text)),
+				($7::timestamptz, 'INFO', 20, 'same team other invocation', 'test', $3::uuid, $2::uuid, jsonb_build_object('invocation_id', $6::text))
+		`, otherTeamID, profileID, teamID, invocationID, otherProfileID, otherInvocationID, anchor).Error
 	}))
 
 	repo := NewOperationLogRepository(appDB, rls)
@@ -84,7 +86,7 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 	for _, countQuery := range []bool{false, true} {
 		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 			for _, scale := range []int{100_000, retainedRows} {
-				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
+				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, anchor.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
 				require.NotContains(t, plan.indexConditions, operationLogInvocationColumnIndex, "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)
 				require.Greater(t, plan.rowsRemoved, float64(scale/2), "count=%t mode=%s scale=%d: %+v", countQuery, planCacheMode, scale, plan)
 			}
@@ -95,7 +97,7 @@ func TestOperationLogRepositoryInvocationLookupUsesIdentityIndex(t *testing.T) {
 	for _, countQuery := range []bool{false, true} {
 		for _, planCacheMode := range []string{"force_custom_plan", "force_generic_plan"} {
 			for _, scale := range []int{100_000, retainedRows} {
-				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, now.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
+				plan := explainOperationLogInvocationLookup(t, ctx, appSQL, teamID, invocationID, anchor.Add(-time.Duration(scale)*time.Second), planCacheMode, countQuery)
 				condition := plan.indexConditions[operationLogInvocationColumnIndex]
 				require.Contains(t, condition, "team_id =", "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)
 				require.Contains(t, condition, "invocation_id =", "count=%t mode=%s scale=%d", countQuery, planCacheMode, scale)

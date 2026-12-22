@@ -102,7 +102,9 @@ func rememberTestEmbeddings(plan *knowledgepostgres.InlineEmbeddingPlan, invalid
 		if invalid {
 			dimensions++
 		}
-		results = append(results, knowledgepostgres.InlineEmbeddingResult{DocumentHash: document.DocumentHash, Embedding: make([]float32, dimensions), EmbeddingContractID: plan.EmbeddingContractID, EmbeddingDimensions: dimensions, EmbeddingModel: plan.EmbeddingModel, SearchIndexGenerationID: plan.SearchIndexGenerationID, IndexGeneration: plan.IndexGeneration})
+		embedding := make([]float32, dimensions)
+		embedding[0] = 1
+		results = append(results, knowledgepostgres.InlineEmbeddingResult{DocumentHash: document.DocumentHash, Embedding: embedding, EmbeddingContractID: plan.EmbeddingContractID, EmbeddingDimensions: dimensions, EmbeddingModel: plan.EmbeddingModel, SearchIndexGenerationID: plan.SearchIndexGenerationID, IndexGeneration: plan.IndexGeneration})
 	}
 	return results
 }

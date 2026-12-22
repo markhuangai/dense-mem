@@ -129,3 +129,19 @@ independent PostgreSQL 18/pgvector databases and a non-superuser application
 role. The `team_transfer` E2E scenario owns real portal and HTTPS verification.
 Run the checks assigned by the approved delivery plan only after a conformant
 independent whole-plan audit. Authored tests alone do not establish readiness.
+
+## Heading data
+
+The transfer inventory includes Remember heading decisions and contextual
+vectors. Remap compatible contracts and generations at publication. A historical
+review can disclose a complete original to the configured model. Consent for
+ordinary embedding repair does not authorize that disclosure. Keep imported
+items on their ordinary path when contextual work lacks authorization. A worker
+reservation is local to its PostgreSQL session and cannot move with a snapshot.
+
+New Remember writes mark local intake on the heading decision. Transfer omits this
+marker and the local housekeeping check time. The destination ignores both
+on import. A routine recheck leaves transfer approval valid, while changes to
+decisions or vectors still require review. For an already transferred
+team, earlier originals without this proof remain excluded from automatic
+heading work. Source and destination timestamps cannot establish consent.

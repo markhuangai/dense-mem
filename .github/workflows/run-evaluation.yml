@@ -13,7 +13,7 @@ on:
         default: live
         options: [live, fixtures]
       reader_mode:
-        description: Live readers (single-turn only or single-turn plus multi-turn)
+        description: Live readers (single+multiple requires multi_hop=false)
         type: choice
         default: single
         options: [single, single+multiple]

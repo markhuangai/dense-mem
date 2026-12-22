@@ -1149,3 +1149,32 @@ func TestRuntimeLogCollectorPrivateConsoleBound(t *testing.T) {
 	require.True(t, bounded.exceeded)
 	require.Equal(t, "OK", out.String())
 }
+
+func TestHeadingUnitProtectedRuntimeLogs(t *testing.T) {
+	ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true})
+	var logs, out bytes.Buffer
+	protector := evalharness.NewRunnerCredentialProtector(runtimeLogKeyCanary)
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})).With("decision_id", "decision-1")
+	logger.Info("heading_pass_started")
+	logger.Debug("heading_link_excluded", "reason", "reused")
+	logger.Warn("heading_publication_discarded", "reason", "access_unavailable")
+	logger.Debug("heading_publication_committed", "attempt", 2)
+	logger.Debug("recall_heading_candidate", "version", "v1")
+	logger.Debug("unrelated_private_event")
+	start := logs.Len()
+	body := strings.Repeat("Atlas ", 650) + "end-of-source " + runtimeLogKeyCanary
+	observability.LogDiagnosticBody(ctx, logger, protector, "heading_source", []byte(body), 1<<20)
+	capture := evalharness.NewConsoleCapture(&out, nil, protector, "heading-test")
+	require.NoError(t, logReader(ctx, bytes.NewReader(logs.Bytes()), capture, map[string]evalharness.UsageTotals{}))
+	payload := runtimeCapturePayloads(t, out.Bytes())
+	for _, field := range []string{"heading_pass_started", "heading_link_excluded", "reused", "heading_publication_discarded", "access_unavailable", "heading_publication_committed", "recall_heading_candidate", "decision-1", "heading_source", "end-of-source"} {
+		require.Contains(t, payload, field)
+	}
+	require.NotContains(t, payload, runtimeLogKeyCanary)
+	require.NotContains(t, payload, "unrelated_private_event")
+	out.Reset()
+	first, _, ok := strings.Cut(logs.String()[start:], "\n")
+	require.True(t, ok)
+	require.ErrorContains(t, logReader(ctx, strings.NewReader(first+"\n"), capture, map[string]evalharness.UsageTotals{}), "incomplete")
+	require.NotContains(t, out.String(), "Atlas")
+}

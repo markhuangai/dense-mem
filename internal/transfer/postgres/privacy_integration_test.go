@@ -31,7 +31,11 @@ type privacyHost struct {
 
 func newPrivacyHost(t *testing.T) *privacyHost {
 	t.Helper()
-	f := newTransferDatabase(t)
+	return privacyHostFor(t, newTransferDatabase(t))
+}
+
+func privacyHostFor(t *testing.T, f *transferDatabaseFixture) *privacyHost {
+	t.Helper()
 	owner := privacypg.NewPrivateMemoryRepository(f.App, f.RLS)
 	require.NoError(t, owner.Prepare(t.Context()))
 	f.Store.WithPrivacyOwner(owner)
@@ -931,4 +935,55 @@ func TestTeamTransferAbortedStagingDisposal(t *testing.T) {
 		require.Len(t, page, 1)
 		require.Equal(t, want, page[0].ID)
 	}
+}
+
+func headingTransferErasure(t *testing.T) {
+	ctx := t.Context()
+	a, b := newPrivacyHost(t), privacyHostFor(t, newTransferDatabaseWithSearch(t, "heading-erasure", 4))
+	team, key := a.team(t, "heading-erasure")
+	a.rememberParts(t, key, domain.MemorySpacePrivate, "Atlas\n", "Storage moved.")
+	job := confirmTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+	staged := stageTransferManually(t, a.transferDatabaseFixture, b.transferDatabaseFixture, job)
+	require.Equal(t, transfer.AwaitingRebuild, staged.Phase)
+	require.EqualValues(t, 3, staged.RebuildReview.PrivateDocuments)
+	_, err := b.Service.Rebuild(ctx, b.Actor, job.ID, staged.RebuildReview.Version)
+	require.NoError(t, err)
+	stop := startTransferWorker(t, b.Service)
+	waitTransferPhase(t, a.transferDatabaseFixture, job.ID, transfer.AwaitingHandoff)
+	_, err = a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
+	require.NoError(t, err)
+	waitTransferPhase(t, b.transferDatabaseFixture, job.ID, transfer.Completed)
+	waitTransferPhase(t, a.transferDatabaseFixture, job.ID, transfer.Completed)
+	stop()
+	check := func(h *privacyHost, erased bool) {
+		t.Helper()
+		var headings, vectors, copies, rebuild int
+		require.NoError(t, h.RLS.WithSystemTx(ctx, h.App, func(tx *gorm.DB) error {
+			return tx.Raw(`SELECT (SELECT count(*) FROM remember_headings WHERE team_id=?),
+ (SELECT count(*) FROM recall_heading_vectors WHERE team_id=?),
+ (SELECT count(*) FROM team_transfer_record_copies WHERE job_id=? AND space_id=? AND state<>'disposed'),
+ (SELECT count(*) FROM team_transfer_rebuild_documents WHERE job_id=?)`, team, team, job.ID, key.MemorySpaceID, job.ID).Row().Scan(&headings, &vectors, &copies, &rebuild)
+		}))
+		if erased {
+			require.Zero(t, headings+vectors+copies+rebuild)
+			return
+		}
+		require.Equal(t, 1, headings)
+		require.Equal(t, 1, vectors)
+		require.Positive(t, copies)
+		if h == b {
+			require.Equal(t, 3, rebuild)
+		}
+	}
+	check(a, false)
+	check(b, false)
+	id, _ := b.request(t, job.ID, key.MemorySpaceID)
+	runPrivacyWorker(t, a.Service)
+	runPrivacyWorker(t, b.Service)
+	left, right := approveErasure(t, a, b, job.ID, id)
+	a.execute(t, a.claim(t, left))
+	b.execute(t, b.claim(t, right))
+	verifyPrivacyCompletion(t, a, b, job.ID, id)
+	check(a, true)
+	check(b, true)
 }

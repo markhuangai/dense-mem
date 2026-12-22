@@ -42,12 +42,13 @@ The manual evaluator pins the requested image by digest and records its
 revision separately from the workflow source. It never waits for PR checks.
 The workflow verifies the source and both administrators. Live scoring uses
 OpenAI Decisions. Each disposable server must confirm the requested
-`multi_hop` setting (default `true`). Independently, `reader_mode` selects
-`single` (5,000 answers across all five datasets) or `single+multiple`
-(10,000). A compatible `seed_version` applies across the selection.
+`multi_hop` setting (default `true`). With multi-hop on, live runs require
+`reader_mode=single` (5,000 answers across all five datasets). With multi-hop
+off, `single+multiple` is also available (10,000 answers). A compatible `seed_version` applies across the selection.
 Each live memory call or answer turn has five attempts within the 330-minute
 model deadline. Network failures and HTTP 400–599 use a single valid
-`Retry-After` or 60 seconds. A failed process stays failed. Recovery keeps
+`Retry-After` or 60 seconds. HTTP 429 with `credit_balance_exhausted` ends
+the request without retrying. A failed process stays failed. Recovery keeps
 verified same-job scores without restarting scoring. Historical comparisons
 are offline only.
 See the [evaluation guide](../../tests/eval/README.md#run-an-evaluation)
@@ -292,3 +293,11 @@ versions, and actions behind each decision. For an on-demand sweep (or a single
 closed PR via `pr_number`), dispatch **Request PR image cleanup** from `main`.
 Manual requests always execute live against `ghcr.io/markhuangai/dense-mem-preview`,
 require repository-admin permission, and stay within the same 200-version budget.
+
+### Heading preparation during Run evaluation
+
+A live answer run on a matching heading-capable preview uses the production
+worker on the disposable restore. Follow the [measurement procedure](../../tests/eval/README.md#measuring-search-headings).
+Preparation consumes the same hosted deadline as scoring. An incomplete build
+requires a new explicit request before retrying. PR validation never dispatches
+this workflow.

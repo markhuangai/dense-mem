@@ -48,6 +48,28 @@ export async function run({ rpc, rawRPC, runStep }) {
     assert.deepEqual(replay.terminal.result.structuredContent.evidence, result.evidence);
     assert.equal(replay.progress.at(-1).params.message, "Returning saved result");
   });
+  await runStep("heading-immediate-recall", async () => {
+    const body = "Migration762 finished in September." + marker;
+    const args = argsFor("Atlas migration notes\n" + body);
+    const saved = await progressCall({ apiKey, args, token: "0" });
+    const result = saved.terminal.result.structuredContent;
+    assert.equal(result.evidence.length, 2);
+    assert.equal(Number(postgresQuery(`SELECT count(*) FROM recall_heading_vectors v JOIN remember_submitted_items i USING(team_id,source_item_id) WHERE i.team_id='${team}'::uuid AND i.ingest_id='${result.submission_id}'::uuid`)), 1);
+    const next = (await rpc("tools/call", { name: "recall_memory", arguments: { query: "Migration762", limit: 20 } })).structuredContent;
+    assert.equal(next.results.find(hit => hit.evidence_id === result.evidence[1].evidence_id)?.context, body);
+    const replay = await progressCall({ apiKey, args, token: "0" });
+    assert.deepEqual(replay.terminal.result.structuredContent.evidence, result.evidence);
+  });
+  await runStep("heading-required-embedding-failure", async () => {
+    const args = argsFor("Atlas migration notes\nHeadingFailure762 must roll back." + marker);
+    const call = await progressCall({ apiKey, args, token: "0" });
+    const result = call.terminal.result.structuredContent;
+    assert.equal(result.processing_state, "failed");
+    assert.equal(result.errors[0].code, "embedding_response_invalid");
+    assert(result.evidence.every(item => item.disposition === "not_stored"));
+    assert(rememberCanonicalCounts(team, result.submission_id).every(value => value === 0));
+    assert.equal(Number(postgresQuery(`SELECT count(*) FROM remember_submitted_items WHERE team_id='${team}'::uuid AND ingest_id='${result.submission_id}'::uuid`)), 0);
+  });
   await runStep("unicode-structural-boundaries", async () => {
     for (const separator of ["\u2028", "\u2029"]) {
       const first = "Atlas uses PostgreSQL" + separator;

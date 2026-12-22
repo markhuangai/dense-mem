@@ -52,6 +52,8 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
+	BoundSource          bool               `json:"bound_source,omitempty"`
+	HeadingPolicy        string             `json:"heading_policy,omitempty"`
 	MultiHop             *bool              `json:"multi_hop,omitempty"`
 	ReaderMode           string             `json:"reader_mode,omitempty"`
 	Phase                string             `json:"evaluation_phase,omitempty"`

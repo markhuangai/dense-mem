@@ -195,6 +195,28 @@ function initialHopMetrics(rows, ids) {
   return { hop_1: hops[0], hop_2: hops[1] };
 }
 
+function sharedReaderMetrics(rows, completed, expected) {
+  function percentiles(samples, key) {
+    const times = samples.map(row => row[key]);
+    if (!times.length || !times.every(ms => Number.isFinite(ms) && ms >= 0)) return null;
+    times.sort((a, b) => a - b);
+    return [50, 95, 99].map(p => times[Math.ceil(times.length * p / 100) - 1]);
+  }
+  const quotes = rows.every(row => Number.isSafeInteger(row.citations) && Number.isSafeInteger(row.valid_citations) &&
+    row.valid_citations >= 0 && row.valid_citations <= row.citations);
+  const citations = quotes && rows.reduce((n, row) => n + row.citations, 0);
+  const covered = completed.every(row => Number.isFinite(row.cited_gold_source_coverage) &&
+    row.cited_gold_source_coverage >= 0 && row.cited_gold_source_coverage <= 1);
+  return {
+    valid_quote_rate: citations ? rows.reduce((n, row) => n + row.valid_citations, 0) / citations : null,
+    em_with_all_gold_quotes: rows.length && quotes && covered ?
+      completed.filter(row => row.exact_match === 1 && row.cited_gold_source_coverage === 1 && row.valid_citations > 0).length / expected : null,
+    returned_recall_ms: percentiles(completed, "initial_ms"),
+    time_to_answer_ms: percentiles(completed, "full_ms"),
+    time_to_failure_ms: percentiles(rows.filter(row => !row.completed), "full_ms"),
+  };
+}
+
 function sourceMetrics(dataset, report, pass = "", trialCells = null, selected = readers) {
   const split = trialCells !== null;
   const expected = dataset.questions.rows;
@@ -231,10 +253,35 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
   const result = {};
   if (!pass && !split) {
     let incomplete = expected;
-    for (const [id, single] of groups.get("single")) {
+    let unions = 0, returned = 0, measured = 0;
+    const headings = report.identity.heading_policy && report.identity.multi_hop;
+    for (const id of ids) {
+      const single = groups.get("single").get(id);
       const multi = groups.get("multi_turn")?.get(id);
-      if (single.completed && (axes.length === 1 || (multi?.completed && single.initial_sha256 === multi.initial_sha256))) incomplete--;
+      if (headings) {
+        // The shared search precedes either reader. A later answer failure
+        // cannot invalidate a verified search or create a second observation.
+        const rows = [single, multi].filter(Boolean);
+        const receipt = rows.find(row => row.membership?.candidate_union !== undefined);
+        const m = receipt?.membership;
+        for (const row of rows) {
+          if (!row.completed && row.membership?.candidate_union === undefined) continue;
+          if (!validSourceMembership(row.membership) || row.initial_sha256 !== receipt.initial_sha256 ||
+              JSON.stringify(row.membership) !== JSON.stringify(m) ||
+              bitCount(m.returned_top10) / m.gold_count !== row.recall_at_10) {
+            return unavailable("unverified_source_membership");
+          }
+        }
+        if (m) {
+          unions += bitCount(m.candidate_union) / m.gold_count;
+          returned += bitCount(m.returned_top10) / m.gold_count;
+          measured++;
+        }
+      }
+      if (single?.completed && (axes.length === 1 || (multi?.completed && single.initial_sha256 === multi.initial_sha256))) incomplete--;
     }
+    if (headings) result.membership = { measured, missing: expected - measured, expected,
+      union_recall: measured ? unions / expected : null, returned_recall: measured ? returned / expected : null };
     result.incomplete_questions = incomplete;
     Object.assign(result, initialHopMetrics(report.initial_hops, ids));
   }
@@ -282,6 +329,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
       continue;
     }
     const metrics = split ? { ...counts, ...trialMetrics(observed, eligible, expected, trialCells.get(axis)) } : { ...counts };
+    if (!pass && !split) Object.assign(metrics, sharedReaderMetrics(observed, eligible, expected));
     for (const k of [1, 5, 10]) {
       const values = credited.map(row => row[`recall_at_${k}`]);
       const hits = values.filter(v => v > 0).length;
@@ -289,7 +337,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
       const recall_sum = values.reduce((sum, v) => sum + v, 0);
       metrics[`hit_at_${k}`] = hits / expected;
       metrics[`recall_at_${k}`] = recall_sum / expected;
-      if (split || k > 1) metrics[`all_at_${k}`] = all / expected;
+      if (!pass || k > 1) metrics[`all_at_${k}`] = all / expected;
       console.info("source_metric_summary", JSON.stringify({ ...scope, axis, k, ...counts, hits, all, recall_sum, incomplete_questions: result.incomplete_questions }));
     }
     if (pass) return metrics;
@@ -321,6 +369,13 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         (identity.pr_number || "") !== (pr || "") || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")) {
       return unavailable("answer phase, PR or prompt identity mismatch");
     }
+    if (identity.heading_policy || report.headings) {
+      const proof = report.headings;
+      if (identity.heading_policy !== "remember.heading.v1" || proof?.policy !== identity.heading_policy ||
+          !Number.isSafeInteger(proof.vectors) || proof.vectors < 1 || !/^[a-f0-9]{64}$/.test(proof.digest || "")) {
+        return unavailable("heading preparation or identity incomplete");
+      }
+    }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
         !Array.isArray(matrix) || matrix.length !== selected.length ||
@@ -351,6 +406,9 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       server_settings: Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])),
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
+      ...(report.headings?.policy === "remember.heading.v1" ? { headings: Object.fromEntries(
+        ["titles", "generated", "skipped", "vectors", "scans", "inspected", "assessments", "embedding_batches", "retries", "input_tokens", "output_tokens", "unknown_usage", "storage_bytes"]
+          .map(key => [key, Number.isSafeInteger(report.headings[key]) ? report.headings[key] : 0])) } : {}),
       capture_failure: report.capture_failure, failure,
     };
   });

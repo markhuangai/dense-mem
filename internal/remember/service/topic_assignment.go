@@ -50,6 +50,9 @@ func (p *rememberSynchronousProcessor) prepareTopics(ctx context.Context, space 
 	}
 	vectorsByText := map[string]knowledge.InlineEmbeddingResult{}
 	for _, document := range documents {
+		if document.SourceKind == "heading" {
+			continue
+		}
 		if vector, exists := vectorsByHash[document.DocumentHash]; exists {
 			vectorsByText[strings.TrimSpace(document.DocumentText)] = vector
 		}

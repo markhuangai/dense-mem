@@ -55,6 +55,8 @@ const (
 var privateMemoryErasureManifest = []string{
 	"remember_submitted_items",
 	"remember_item_partitions",
+	"remember_headings",
+	"recall_heading_vectors",
 	"session_submissions",
 	"session_events",
 	"session_extraction_checkpoints",
@@ -227,6 +229,12 @@ func validatePrivateMemoryManifestFor(ctx context.Context, tx *gorm.DB, expected
 		WHERE constraint_row.contype = 'f'
 		  AND child_namespace.nspname = 'public'
 		  AND parent_namespace.nspname = 'public'
+          -- Erasure clears both cursor fields without dropping the singleton.
+          -- Reject any other external SET NULL edge, including a partial clear.
+          AND NOT (child.relname='heading_maintenance' AND parent.relname='remember_submitted_items'
+            AND constraint_row.confdeltype='n' AND (constraint_row.conname,pg_get_constraintdef(constraint_row.oid)) IN (
+             ('heading_cursor_cleanup','FOREIGN KEY (cursor_team, cursor_item) REFERENCES remember_submitted_items(team_id, source_item_id) ON DELETE SET NULL'),
+             ('heading_retry_cleanup','FOREIGN KEY (retry_team, retry_item) REFERENCES remember_submitted_items(team_id, source_item_id) ON DELETE SET NULL')))
 		ORDER BY child.relname, parent.relname, constraint_row.conname
 	`).Rows()
 	if err != nil {

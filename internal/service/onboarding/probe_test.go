@@ -315,7 +315,7 @@ func (f *probeFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := input.Items[0].ID
-		response = map[string]any{"request_id": input.ID, "items": []any{map[string]any{"item_id": id, "cut_refs": []any{}}}, "evidence_security_results": passed(id)}
+		response = map[string]any{"request_id": input.ID, "items": []any{map[string]any{"item_id": id, "cut_refs": []any{}, "heading": map[string]any{"kind": "skip", "text": ""}}}, "evidence_security_results": passed(id)}
 		if mode == 0 {
 			response["evidence_security_results"] = []any{}
 		}

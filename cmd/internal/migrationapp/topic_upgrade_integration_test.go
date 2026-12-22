@@ -18,8 +18,6 @@ import (
 	auditapp "github.com/markhuangai/dense-mem/internal/audit"
 	auditpostgres "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
-	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
-	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
 	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -35,7 +33,7 @@ const (
 	topicUpgradeV290           int64 = 20261124010004
 	topicUpgradeV291RC2        int64 = 20261126010001
 	topicUpgradeCleanupVersion int64 = 20261127010000
-	topicUpgradeTargetVersion  int64 = 20261213030000
+	topicUpgradeTargetVersion  int64 = 20261221141226
 )
 
 func TestRunUpAutomaticallyRecoversStoppedOntology(t *testing.T) {
@@ -173,13 +171,6 @@ func seedInterruptedTopicMaintenance(t *testing.T, db *gorm.DB, version int64) s
 	window, run, live := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	expired, lost := uuid.NewString(), uuid.NewString()
 	hasStageLeases := version >= topicUpgradeV291RC2
-	var embeddingContract string
-	if hasStageLeases {
-		active, err := searchpostgres.NewStore(db, storage.NewRLS()).EnsureActiveSearchContract(ctx,
-			searchmaintenance.EnsureActiveSearchContractInput{Model: "topic-cleanup-fixture", Dimensions: 3})
-		require.NoError(t, err)
-		embeddingContract = active.Contract.EmbeddingContractID
-	}
 	require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		var team, space string
 		var generation int64
@@ -234,6 +225,13 @@ func seedInterruptedTopicMaintenance(t *testing.T, db *gorm.DB, version int64) s
 			FROM topics ORDER BY topic_id LIMIT 1
 			ON CONFLICT (team_id,shared_space_id,space_generation,topic_id) DO UPDATE
 			SET lease_batch_id=excluded.lease_batch_id,lease_until=excluded.lease_until`, live).Error; err != nil {
+			return err
+		}
+		// Seed the historical schema without bootstrapping indexes for newer tables.
+		embeddingContract := uuid.NewString()
+		if err := tx.Exec(`INSERT INTO embedding_contracts (embedding_contract_id, contract_key, version, provider, model,
+			dimensions, distance_metric, vector_normalization, document_format_version, query_format_version, lifecycle_state)
+			VALUES (?::uuid, 'topic-cleanup-fixture', 1, 'test', 'topic-cleanup-fixture', 3, 'cosine', 'provider', 1, 1, 'active')`, embeddingContract).Error; err != nil {
 			return err
 		}
 		return tx.Exec(`INSERT INTO topic_embeddings(team_id,shared_space_id,space_generation,topic_id,topic_version,embedding_contract_id,

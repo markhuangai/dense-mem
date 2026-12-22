@@ -1,3 +1,4 @@
+import { guardSeedVerification } from "./heading-admission.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -53,6 +54,7 @@ async function boot(env, image, apiKey, log, verify) {
     ownedResource({ Labels: actual.Config.Labels }, paths.runID);
     docker(["container", "stop", "--timeout=60", actual.Id], { timeout: 120_000 });
     const postgres = "densemem-eval-" + paths.runID + "-postgres";
+    guardSeedVerification(docker, postgres, true);
     const after = migrationHistory(postgres);
     log("seed_verified", { image, before, after, timings_ms: { ...manifest.timings_ms, total: Date.now() - started } });
     return await verify({ postgres, state, before, after, metadata: read(path.join(seedDirectory, "seed.json")),

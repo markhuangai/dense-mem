@@ -183,7 +183,9 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. Live scoring has two independent controls.
+selects the runtime. Live scoring requires Decisions. With multi-hop enabled, the
+workflow rejects `single+multiple` before starting any dataset. Choose
+`reader_mode=single` or disable multi-hop to use both readers.
 
 - `reader_mode=single` uses one reader. Select `single+multiple` to add
   `multi_turn`. Both readers start from copies of the same first Recall.
@@ -331,7 +333,8 @@ count, and the local import builder records its requested import workers.
 Live scoring allows five HTTP attempts per logical memory call and five
 per answer turn, including regenerations. An invalid fifth response ends
 the turn even if schema attempts remain. Network failures, interrupted
-responses, request timeouts and HTTP 400–599 can retry. A single valid
+responses, request timeouts and HTTP 400–599 can retry. An HTTP 429 with the structured error code
+`credit_balance_exhausted` ends that request immediately. A single valid
 `Retry-After` in seconds or HTTP date sets the delay. Zero or a past date
 allows an immediate retry. Otherwise a missing or invalid header means
 60 seconds, including for 524. Response bodies cannot change the delay.
@@ -347,6 +350,13 @@ questions can continue. Structured MCP errors inside a successful HTTP
 response end the call. Usage stays unavailable when unobserved.
 
 Open the scoring step in Actions or use `gh run view <run> --job <job> --log`.
+Look for `eval_startup` to identify the last setup phase. While the server
+starts, readiness waits report elapsed time every 30 seconds. Live startup
+failures print protected server diagnostics in the scoring step when available.
+If capture fails, check **Preserve protected startup failure logs**.
+During historical processing, `eval_heading_progress` reports inspections,
+assessments, embedding batches and retries at startup, every minute and at
+the readiness boundary. Inspections include repeat visits.
 Scoring streams protected diagnostics directly to the job log, including
 progress, answer attempts, HTTP status, retries and capture failures.
 
@@ -549,3 +559,30 @@ packet emits `retrieval_replay_divergence` and fails the aggregate after
 collection. Missing joins or frozen-vector mismatches invalidate comparison.
 The earlier historical drift remains unexplained. Timing alone cannot
 attribute it to an index or a scheduling decision.
+
+## Measuring search headings
+
+For a live answer run on a heading-capable preview, use the corresponding
+workflow source and pinned image. The disposable PostgreSQL restore uses a
+separate restricted server login. Hold the production worker's reservation
+during seed verification, then release it for normal Memory housekeeping.
+Topics stay off. Wait for complete item decisions and verified passage vectors
+before scoring. Freeze the membership and compare the digest again at the end.
+A failed, empty or changing build cannot establish a heading measurement.
+
+Report heading preparation separately from question latency. Title, generated
+and skipped counts describe the public seed, whose documents already include
+title lines. They cannot establish performance on untitled private notes.
+Both readers share the initial Recall. Comparing their scores cannot isolate
+the heading effect. Withhold source gains and losses when the reference
+lacks equivalent source membership.
+
+Shared-reader reports use nearest-rank p50, p95 and p99 from completed
+answers for client first Recall and total answer time (including that Recall).
+Failed answers have a separate elapsed-time distribution. Missing rows have
+no timing. A missing or invalid duration makes its distribution unavailable.
+These client measurements cannot identify server search, SQL, provider,
+queue, backoff or overlapping time. Timeout counts are also unavailable.
+Quote validity uses observed citations. Exact matches citing every gold
+source use all expected answers as the denominator. Equal-weight single-turn
+means require every dataset in the group to be complete with verified cleanup.

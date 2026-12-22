@@ -152,12 +152,30 @@ func (p *rememberSynchronousProcessor) prepareRemember(ctx context.Context, inpu
 		p.observeRememberPhase(ctx, input, ingestID, "embedding", err, embeddingStarted, nil)
 		return fail(&rememberEmbeddingPlanFailure{cause: err}, "embedding")
 	}
+	// The duplicate pass has already paid for these exact bytes within this
+	// request. Keep both logical associations for Topic and commit processing.
+	remaining := plan.Documents
+	if len(duplicateDocuments) > 0 && duplicatePlan.EmbeddingContractID == plan.EmbeddingContractID &&
+		duplicatePlan.EmbeddingDimensions == plan.EmbeddingDimensions && duplicatePlan.EmbeddingModel == plan.EmbeddingModel &&
+		duplicatePlan.SearchIndexGenerationID == plan.SearchIndexGenerationID && duplicatePlan.IndexGeneration == plan.IndexGeneration {
+		embedded := make(map[string]string, len(duplicateDocuments))
+		for _, d := range duplicateDocuments {
+			embedded[d.DocumentHash] = d.DocumentText
+		}
+		remaining = make([]repository.SearchDocumentForEmbedding, 0, len(plan.Documents))
+		for _, d := range plan.Documents {
+			if text, ok := embedded[d.DocumentHash]; ok && text == d.DocumentText {
+				continue
+			}
+			remaining = append(remaining, d)
+		}
+	}
 	plannedEmbeddings, err := p.embedSearchDocumentBatch(
 		embeddingCtx,
 		input.TeamID,
 		input.OwnerProfileID,
 		semanticwrite.Fence{Model: plan.EmbeddingModel, Dimensions: plan.EmbeddingDimensions, EmbeddingContractID: plan.EmbeddingContractID, SearchGenerationID: plan.SearchIndexGenerationID, SearchGenerationVersion: int64(plan.IndexGeneration)},
-		plan.Documents,
+		remaining,
 	)
 	p.observeRememberPhase(ctx, input, ingestID, "embedding", err, embeddingStarted, nil)
 	if err != nil {

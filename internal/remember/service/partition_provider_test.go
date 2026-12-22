@@ -44,7 +44,7 @@ func (p *processorAssessmentProviderStub) Complete(_ context.Context, request mo
 	response := assessor.PartitionResponse{RequestID: input.RequestID, Items: make([]assessor.PartitionResult, len(input.Items))}
 	review := assessor.PartitionSecurityResponse{}
 	for i, item := range input.Items {
-		response.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, CutRefs: []string{}}
+		response.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, Heading: assessor.HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: []string{}}
 		security := assessor.SemanticAssessmentEvidenceSecurityResult{EvidenceID: item.ItemID, Decision: "pass", Signals: []assessor.SemanticAssessmentSecuritySignal{}}
 		if p.rejectPartition {
 			security.Decision = "reject"
@@ -175,4 +175,25 @@ func TestRememberPartitionUsesWholeDocumentDecisionBeforeGeneration(t *testing.T
 			require.Equal(t, 1, generation.partitionCalls)
 		})
 	}
+}
+
+func TestHeadingUnitRemember(t *testing.T) {
+	p := &processorAssessmentProviderStub{}
+	p.partitionReply = func(request modelprovider.StructuredRequest) string {
+		var req assessor.PartitionRequest
+		require.NoError(t, json.Unmarshal([]byte(request.Messages[1].Content), &req))
+		choice := assessor.HeadingChoice{Kind: "skip", Text: new("")}
+		if p.partitionCalls == 1 {
+			choice.Text = nil
+		}
+		reply := assessor.PartitionResponse{RequestID: req.RequestID, Items: []assessor.PartitionResult{{ItemID: req.Items[0].ItemID, CutRefs: []string{}, Heading: choice}}}
+		b, err := json.Marshal(reply)
+		require.NoError(t, err)
+		return string(b)
+	}
+	proc := &rememberSynchronousProcessor{provider: p, limits: assessor.DefaultSemanticAssessmentLimits()}
+	got, _, err := proc.partitionRemember(t.Context(), RememberProcessRequest{SkipAISecurityReview: true, Evidence: []EvidenceInput{{Content: "No title needed."}}}, "attempt", nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, p.partitionCalls)
+	require.Equal(t, "skip", got.SubmittedItems[0].Heading.Kind)
 }

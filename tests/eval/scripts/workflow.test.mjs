@@ -1,3 +1,4 @@
+import { headingPolicy } from "./heading-admission.mjs";
 import { readArchivedTrial } from "./archived-trial.mjs";
 import { evaluationSummary } from "./report.mjs";
 import { renderTrialComparison } from "./trial-comparison.mjs";
@@ -180,6 +181,8 @@ test("manual evaluation withholds all live settings and credentials from fixture
   const workflow = await readWorkflow("evaluation.yml");
   assert.equal(workflow.on.workflow_call.secrets["eval-decision-api-key"].required, false);
   const datasets = workflowJob(workflow, "datasets");
+  assert.equal(datasets.env.EVAL_SOURCE_PR, "${{ inputs.pr_number }}");
+  assert.equal(datasets.env.EVAL_PR_NUMBER, undefined);
   const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
   assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}");
   assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
@@ -210,6 +213,15 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   const env = { INPUT_IMAGE: "candidate", INPUT_MODE: "live", TRIGGERING_ACTOR: "trigger" };
   for (const mode of ["live", "fixtures"]) {
     assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
+  }
+  const both = { reader_mode: "single+multiple" };
+  for (const multi_hop of [true, "true", undefined]) {
+    const request = { ...context, payload: { inputs: { ...both, multi_hop } } };
+    await assert.rejects(run(github, request, env), /reader_mode=single.*multi_hop=false/);
+    await run(github, request, { ...env, INPUT_MODE: "fixtures" });
+  }
+  for (const multi_hop of [false, "false"]) {
+    await run(github, { ...context, payload: { inputs: { ...both, multi_hop } } }, env);
   }
   for (const change of [{ ref: "refs/tags/main" }, { runAttempt: 2 }, { actor: "writer" }]) {
     await assert.rejects(run(github, { ...context, ...change }, env), /Select a branch|fresh workflow|admins/);
@@ -516,6 +528,8 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 2));
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
+  assert.equal(scoring[0].id, "score");
+  assert.match(runStep(datasets, "node tests/eval/scripts/workflow.mjs diagnostics").if, /failure\(\).*steps.score.outputs.startup_logs_captured != 'true'/);
   assert.equal(scoring[0].run, "exec node tests/eval/scripts/workflow.mjs run");
   assert.ok(!scoring[0]["continue-on-error"]);
   const recovery = runStep(datasets, "node tests/eval/scripts/workflow.mjs recover");
@@ -1064,6 +1078,7 @@ test("source metrics keep canonical fractions, shared input integrity and full p
     report.scores = ["single", "multi_turn"].flatMap(policy => Array.from({ length: 1000 }, (_, i) => ({
       question_id: `${dataset.adapter}:${i}`, condition: "off", policy, completed: true, degraded: false,
       initial_sha256: "a".repeat(64), exact_match: Number(i === (policy === "single" ? 0 : 1)),
+      initial_ms: i + 1, full_ms: 1001 + i, valid_citations: 1, citations: 2, cited_gold_source_coverage: 1,
       // An alternative passage or multiple fragments from one of two sources still earns half.
       recall_at_1: i < 987 ? 0.5 : 0, recall_at_5: i < 987 ? 0.5 : 0,
       recall_at_10: i < 976 ? 0.5 : i < 987 ? 1 : 0,
@@ -1080,7 +1095,7 @@ test("source metrics keep canonical fractions, shared input integrity and full p
   assert.deepEqual([single.hit_at_1, single.recall_at_5, single.all_at_5], [0.987, 0.4935, 0]);
   assert.equal(incomplete_questions, 0);
   const markdown = evaluationSummary(full, { heading: "QA", source: revision, image: pinnedImage, workers: 10 });
-  for (const term of ["Hit@1", "Recall@1", "All@5", "98.70%", "49.90%", "1.10%", "hop_1", "hop_2"]) assert.ok(markdown.includes(term));
+  for (const term of ["Hit@1", "Recall@1", "All@1 / 5 / 10", "98.70%", "49.90%", "1.10%", "hop_1", "hop_2"]) assert.ok(markdown.includes(term));
   assert.ok(Buffer.byteLength(JSON.stringify({ run_id: "42", source: revision, image: pinnedImage, datasets: 5, answers: 10000, markdown })) <= 48_000);
   assert.doesNotMatch(markdown, /later_recall|Wins|Losses|Before R@|After R@/);
   assert.equal(markdown.match(/\| hop_1 \|/g).length, 5);
@@ -1089,6 +1104,23 @@ test("source metrics keep canonical fractions, shared input integrity and full p
   for (const report of reports) report.server_settings = { decision_configured: false, recall_reranking: false, multi_hop: true, expansion: false, private_field: "unsafe-canary" };
   assert.match(render(), /Decision provider off, Recall reranking off, multi-hop on, expansion off/);
   assert.ok(!JSON.stringify(run()).includes("unsafe-canary"));
+  assert.deepEqual(single.returned_recall_ms, [500, 950, 990]);
+  assert.deepEqual(single.time_to_answer_ms, [1500, 1950, 1990]);
+  assert.equal(single.valid_quote_rate, 0.5);
+  assert.equal(single.em_with_all_gold_quotes, 0.001);
+  assert.equal(single.all_at_1, 0);
+  assert.match(markdown, /Five datasets \| 49\.35%/);
+  assert.match(markdown, /Unavailable measurements include server initial search/);
+  assert.match(markdown, /500.00 \/ 950.00 \/ 990.00/);
+  const failed = pop.scores.find(row => row.policy === "single" && row.initial_ms === 1000);
+  failed.completed = false;
+  failed.full_ms = 99000;
+  assert.deepEqual(metrics().single.time_to_failure_ms, [99000, 99000, 99000]);
+  assert.deepEqual(metrics().single.time_to_answer_ms, [1500, 1950, 1990]);
+  failed.completed = true;
+  delete failed.full_ms;
+  assert.equal(metrics().single.time_to_answer_ms, null);
+  failed.full_ms = 2000;
   const other = pop.scores.find(row => row.policy === pop.scores[0].policy && row.question_id !== pop.scores[0].question_id);
   const originalID = other.question_id;
   other.question_id = pop.scores[0].question_id;
@@ -1635,7 +1667,15 @@ test("workflow exposes a bounded setup failure in the scoring step", () => {
   assert.doesNotMatch(result.stdout + result.stderr, /private-canary/);
 });
 
-test("live reader selection and server hops are independent, including missing data", () => {
+test("live jobs enforce the Decision and multi-hop reader restriction before setup", async () => {
+  for (const mode of ["matrix", "pin-seeds", "run"]) {
+    await assert.rejects(main(mode, { ...hostedTest, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_MULTI_HOP: "true" }), /reader_mode=single.*multi_hop=false/);
+  }
+  assert.deepEqual(dispatch.liveScoringSelection("single", true), { reader_mode: "single", multi_hop: true });
+  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { reader_mode: "single+multiple", multi_hop: false });
+});
+
+test("reports retain every historical reader and hop combination, including missing data", () => {
   assert.deepEqual(dispatch.scoringSelection(), { reader_mode: "single", multi_hop: true });
   assert.throws(() => dispatch.scoringSelection("single multiple"), /reader_mode/);
   assert.throws(() => dispatch.scoringSelection("single", "0"), /multi_hop/);
@@ -1669,4 +1709,52 @@ test("live reader selection and server hops are independent, including missing d
     assert.equal(run().complete, false);
     assert.equal(run().expected_answers, expected);
   }
+});
+
+test("heading runs require a supported policy and matching preview revision", () => {
+  const revision = "a".repeat(40);
+  const manifest = { source_revision: revision };
+  const labels = { "io.dense-mem.heading-policy": "remember.heading.v1", "io.dense-mem.preview.head": revision,
+    "org.opencontainers.image.revision": revision };
+  const preview = { ...labels, "io.dense-mem.preview.pr": "1082" };
+  const bound = { ...manifest };
+  headingPolicy(preview, bound, revision, "1082");
+  assert.equal(bound.bound_source, true);
+  const other = { source_revision: "b".repeat(40) };
+  headingPolicy(preview, other, revision, "1083");
+  assert.equal(other.bound_source, undefined);
+  assert.throws(() => headingPolicy(preview, other, revision, "1082"));
+  assert.equal(headingPolicy({}, manifest, revision), "");
+  assert.equal(headingPolicy(labels, manifest, revision), "remember.heading.v1");
+  assert.equal(headingPolicy(labels, { source_revision: "b".repeat(40) }, revision), "remember.heading.v1");
+  assert.throws(() => headingPolicy(labels, { bound_source: true, source_revision: "b".repeat(40) }, revision));
+  assert.throws(() => headingPolicy({ ...labels, "io.dense-mem.heading-policy": "unknown" }, manifest, revision));
+});
+
+test("a reader timeout preserves verified shared initial retrieval credit", t => {
+  t.mock.method(console, "info", () => {});
+  const dataset = { ...registry.datasets[0], questions: { rows: 2 } };
+  const report = frozenReport(dataset);
+  report.identity.heading_policy = "remember.heading.v1";
+  report.headings = { policy: report.identity.heading_policy, digest: "d".repeat(64), vectors: 2 };
+  for (const row of report.scores) {
+    row.recall_at_10 = 1;
+    row.membership = { version: 1, gold_count: 2, ordinal_sha256: "b".repeat(64), candidate_union: [3], returned_top10: [3] };
+  }
+  report.scores[0].completed = false;
+  report.scores[0].exact_match = 0;
+  report.complete = false;
+  report.completed_answers--;
+  report.comparison_matrix[0].completed--;
+  report.comparison_matrix[0].failed++;
+  const metrics = () => aggregate({ datasets: [dataset] }, [report], campaign).datasets[0].source_metrics;
+  assert.deepEqual(metrics().membership, { measured: 2, missing: 0, expected: 2, union_recall: 1, returned_recall: 1 });
+  assert.equal(metrics().single.failed, 1);
+  assert.equal(metrics().incomplete_questions, 1);
+  assert.equal(metrics().single.recall_at_10, 1);
+  delete report.scores[0].membership;
+  assert.equal(metrics().membership.measured, 2);
+  report.scores[2].completed = false;
+  delete report.scores[2].membership;
+  assert.equal(metrics().membership.missing, 1);
 });

@@ -349,7 +349,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 	actorCtx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: team, OwnerID: seededCredential.OwnerID, IdentityID: seededCredential.ActorIdentityID, MembershipID: seededCredential.MembershipID, CredentialID: &seededCredential.ID, AuthMethod: "api_key", Role: seededCredential.Role, Grants: seededCredential.Scopes, AllowedSpaces: seededCredential.MemorySpaces()})
 	actor, _ := requestctx.ActorFromContext(actorCtx)
 	base, err := service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
-		Evidence: []remember.RememberEvidenceInput{{Content: "Partition base one.\nPartition base two.", SourceType: "manual", ForceInsert: true}}})
+		Evidence: []remember.RememberEvidenceInput{{Content: "Partition base one.", SourceType: "manual", ForceInsert: true}}})
 	require.NoError(t, err)
 	baseOccurrence := base.Evidence[0].OccurrenceID
 	var privateSpace uuid.UUID
@@ -525,8 +525,12 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		require.NotEqual(t, current, definition(), "down must restore the previous validator")
 		require.NoError(t, migrator.RunUpTo(t.Context(), partitionValidationVersion))
 		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")
-		_, err = service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
-			Evidence: []remember.RememberEvidenceInput{{Content: "Partition round trip one.\nPartition round trip two.", SourceType: "manual", ForceInsert: true}}})
-		require.NoError(t, err)
+		// This historical schema predates heading writes. Exercise its
+		// deferred validator with the same partition fixture as above.
+		content, parts := contiguous([]string{"Partition round trip one.\n", "Partition round trip two."})
+		require.NoError(t, rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+			_, err := insertItem(tx, content, false, parts)
+			return err
+		}))
 	})
 }

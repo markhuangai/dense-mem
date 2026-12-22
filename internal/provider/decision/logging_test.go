@@ -20,7 +20,8 @@ func TestRecordedLogsIdentifyFailureWithoutTelemetryOrProbe(t *testing.T) {
 		status, calls                   int
 	}{
 		{name: "authentication", status: 401, response: `{"error":"rejected"}`, reason: "authentication", calls: 1},
-		{name: "rate_limit", status: 429, response: `{}`, reason: "rate_limited", warning: "decision.provider.rejected", calls: 1},
+		{name: "credit_balance", status: 429, response: `{"error":{"code":"credit_balance_exhausted"}}`, reason: "credit_balance_exhausted", warning: "decision.provider.rejected", calls: 1},
+		{name: "rate_limit", status: 429, response: `{"error":{"message":"credit_balance_exhausted"}}`, reason: "rate_limited", warning: "decision.provider.rejected", calls: 1},
 		{name: "overload", status: 529, response: `{}`, reason: "overloaded", warning: "decision.provider.rejected", calls: 1},
 		{name: "context", status: 413, response: `{}`, reason: "context_rejected", warning: "decision.provider.rejected", calls: 1},
 		{name: "refusal", status: 200, response: `{"model":"resolved","answers":[{"name":"safe","type":"refusal"},{"name":"position","type":"refusal"},{"name":"relevance","type":"refusal"}]}`, reason: "refusal", warning: "decision.refused", calls: 1},

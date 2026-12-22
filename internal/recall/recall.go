@@ -170,6 +170,10 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
 		}()
 	}
+	originalCtx := ctx
+	if verifier, ok := s.search.(headingVerifier); ok {
+		ctx = context.WithValue(ctx, headingKey{}, &headingReads{verifier: verifier})
+	}
 	initialCtx := ctx
 	var initialGuard *hopAdmission
 	if hop != nil {
@@ -182,7 +186,10 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	result, err := s.recallWithExecution(initialCtx, recallExecutionRequest{RecallRequest: req})
 	if initialGuard != nil {
 		if e := initialGuard.failure(); e != nil {
-			return nil, e
+			if !errors.Is(e, errHeadingChanged) {
+				return nil, e
+			}
+			err = e
 		}
 	}
 	if hop != nil {
@@ -202,10 +209,44 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		}
 		if hop != nil {
 			result, err = s.finishHop(ctx, hop, result)
-			if err != nil {
-				return nil, err
-			}
 		}
+	}
+	if err != nil && !errors.Is(err, errHeadingChanged) {
+		return nil, err
+	}
+	if err == nil && result == nil {
+		return nil, nil
+	}
+	e := checkHeadingReads(ctx)
+	if e == nil && errors.Is(err, errHeadingChanged) {
+		e = errHeadingChanged
+	}
+	if e != nil {
+		if !errors.Is(e, errHeadingChanged) {
+			return nil, e
+		}
+		// Rebuild the complete initial ranking without a second provider decision
+		// or any of the targeted lookups informed by the old subject.
+		s.logTopics(ctx, slog.LevelWarn, "recall_heading_recompute", []observability.LogAttr{observability.String("reason", "dependency_changed")})
+		reads := ctx.Value(headingKey{}).(*headingReads)
+		first := reads.initial
+		if first == nil {
+			return nil, errHeadingChanged
+		}
+		retry := context.WithValue(originalCtx, hopTraceKey{}, nil)
+		retry = context.WithValue(retry, recallDecisionContextKey{}, nil)
+		retry = context.WithValue(retry, headingKey{}, &headingReads{verifier: reads.verifier})
+		result, err = s.recallWithExecution(retry, recallExecutionRequest{RecallRequest: req, recallEmbedding: first.input.QueryEmbedding, recallEmbeddingReady: true, recallContract: &first.contract})
+		if err != nil {
+			return nil, err
+		}
+		if err = checkHeadingReads(retry); err != nil {
+			return nil, err
+		}
+		result.Degradations = append(result.Degradations, rerankDegradation("evidence", "decision_reranking_stale"))
+		result.Degradation = &result.Degradations[0]
+	}
+	if result != nil {
 		if err = s.relatedTopics(ctx, req, result); err != nil {
 			return nil, err
 		}

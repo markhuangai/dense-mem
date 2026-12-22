@@ -1,4 +1,5 @@
 export type SearchConvergence = {
+  headings?: { discovered: boolean; last_run?: string; remaining: number; completed: number; vectors: number; skipped: number; retrying: number; failed: number; last_checked?: string };
   observed_at: string;
   status: "converged" | "recovering" | "attention_required" | string;
   expected_documents: number;

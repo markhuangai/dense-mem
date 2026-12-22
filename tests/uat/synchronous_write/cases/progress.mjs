@@ -152,15 +152,15 @@ export async function run({ expect, runStep }) {
             controller.abort();
           } }), { name: "AbortError" });
       } finally { controller.abort(); await provider("normal"); }
-      let original;
+      let original, attemptID;
       await waitFor(() => {
-        original = postgresQuery("SELECT outcome || '|' || error_code FROM remember_attempts WHERE team_id = '" + teamID +
-          "'::uuid AND idempotency_key = '" + args.idempotency_key + "' ORDER BY created_at DESC LIMIT 1").trim();
-        return original.startsWith("failed|") || original.startsWith("completed|");
+        [attemptID, original] = postgresQuery("SELECT attempt_id::text || ':' || outcome || '|' || error_code FROM remember_attempts WHERE team_id = '" + teamID +
+          "'::uuid AND idempotency_key = '" + args.idempotency_key + "' ORDER BY created_at DESC LIMIT 1").trim().split(":");
+        return original?.startsWith("failed|") || original?.startsWith("completed|");
       }, "disconnected operation must reach its retained terminal outcome");
       if (version === "2026-07-28") assert.equal(original, "failed|request_cancelled");
-      const recovered = await progressCall({ apiKey: baseKey, args, token: "0", version, retryEmbedding: false });
-      assert.equal(recovered.terminal.result.structuredContent.processing_state, "completed");
+      const recovered = await recoverDisconnected(original, attemptID, () =>
+        progressCall({ apiKey: baseKey, args, token: "0", version, retryEmbedding: false }));
       receipts.push(recovered);
       recovered.disconnectedOutcome = original;
     });
@@ -215,6 +215,24 @@ export async function run({ expect, runStep }) {
     verified_progress_sample: receipts[0].progress.map(({ params }) => ({ message: params.message, progress: params.progress })),
     diagnostics: { cause: "provider_unavailable", action: "retry the unchanged complete request/key", source: "protected console logs" },
     cancellation: receipts.filter((item) => item.disconnectedOutcome).map((item) => ({ version: item.version, original: item.disconnectedOutcome, recovered: "completed" })) };
+}
+
+export async function recoverDisconnected(original, attemptID, call) {
+  let receipt = await call();
+  const status = receipt.terminal.result.structuredContent;
+  // The cancellation commits before the owner releases its key. A concurrent
+  // waiter replays that receipt instead of starting another write.
+  if (original === "failed|request_cancelled" && status.processing_state === "failed") {
+    assert.equal(status.submission_id, attemptID);
+    assert.equal(status.errors.length, 1);
+    const [error] = status.errors;
+    assert.equal(error.code, "request_cancelled");
+    assert.equal(error.retryable, true);
+    assert.equal(error.next_action, "retry_same_request");
+    receipt = await call();
+  }
+  assert.equal(receipt.terminal.result.structuredContent.processing_state, "completed");
+  return receipt;
 }
 
 export async function parseProgressStream(body, onFrame) {

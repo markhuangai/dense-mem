@@ -212,6 +212,9 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, url, bearer string, inp
 		}
 		return errors.New("HTTP response body interrupted")
 	}
+	if statusErr != nil && len(data) <= 16<<20 && modelprovider.CreditBalanceExhausted(statusErr.StatusCode, data) {
+		return fmt.Errorf("HTTP 429: %w", modelprovider.ErrCreditBalanceExhausted)
+	}
 	if reader != nil && statusErr != nil {
 		return statusErr
 	}

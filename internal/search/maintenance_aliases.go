@@ -11,6 +11,7 @@ type UpsertSearchDocumentInput = searchmaintenance.UpsertSearchDocumentInput
 type SearchDocumentEmbedding = searchmaintenance.SearchDocumentEmbedding
 type SearchConvergenceInput = searchmaintenance.SearchConvergenceInput
 type SearchConvergence = searchmaintenance.SearchConvergence
+type HeadingStatus = searchmaintenance.HeadingStatus
 type SearchDocumentDriftCount = searchmaintenance.SearchDocumentDriftCount
 type SearchReconciliationRun = searchmaintenance.SearchReconciliationRun
 type SearchReconciliationSelectionInput = searchmaintenance.SearchReconciliationSelectionInput

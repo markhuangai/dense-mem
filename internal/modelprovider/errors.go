@@ -2,6 +2,7 @@ package modelprovider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +64,22 @@ const (
 
 	providerFailureMaxRetryAfter = 5 * time.Minute
 )
+
+var ErrCreditBalanceExhausted = errors.New("credit_balance_exhausted")
+
+// CreditBalanceExhausted distinguishes a billing failure from a temporary
+// throttle. Provider message text never controls retry policy.
+func CreditBalanceExhausted(status int, body []byte) bool {
+	if status != http.StatusTooManyRequests {
+		return false
+	}
+	var response struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &response) == nil && response.Error.Code == "credit_balance_exhausted"
+}
 
 // ErrVerifierTimeout is returned when a verifier request times out.
 var ErrVerifierTimeout = errors.New("verifier request timed out")

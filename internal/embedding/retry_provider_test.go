@@ -79,20 +79,24 @@ func TestRetryProvider_Retries429(t *testing.T) {
 }
 
 func TestRetryProviderDoesNotRetryInsufficientQuota429(t *testing.T) {
-	var calls int
-	inner := &MockEmbeddingProvider{
-		EmbedFunc: func(context.Context, string) ([]float32, string, error) {
-			calls++
-			return nil, "", &embeddingcontract.ProviderHTTPError{Status: 429, Code: "insufficient_quota", Type: "insufficient_quota"}
-		},
+	for _, code := range []string{"insufficient_quota", "credit_balance_exhausted"} {
+		t.Run(code, func(t *testing.T) {
+			var calls int
+			inner := &MockEmbeddingProvider{
+				EmbedFunc: func(context.Context, string) ([]float32, string, error) {
+					calls++
+					return nil, "", &embeddingcontract.ProviderHTTPError{Status: 429, Code: code, Type: "insufficient_quota"}
+				},
+			}
+			p := NewRetryEmbeddingProvider(inner, newTestLogger())
+			_, _, err := p.Embed(context.Background(), "x")
+			require.Error(t, err)
+			assert.Equal(t, 1, calls)
+			metadata := embeddingcontract.ClassifyFailure(err)
+			assert.Equal(t, "provider_action_required", metadata.Class)
+			assert.Equal(t, "provider_quota_exhausted", metadata.Code)
+		})
 	}
-	p := NewRetryEmbeddingProvider(inner, newTestLogger())
-	_, _, err := p.Embed(context.Background(), "x")
-	require.Error(t, err)
-	assert.Equal(t, 1, calls)
-	metadata := embeddingcontract.ClassifyFailure(err)
-	assert.Equal(t, "provider_action_required", metadata.Class)
-	assert.Equal(t, "provider_quota_exhausted", metadata.Code)
 }
 
 func TestRetryProvider_SetMetrics(t *testing.T) {

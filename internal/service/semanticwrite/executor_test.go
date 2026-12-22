@@ -2,6 +2,7 @@ package semanticwrite
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -299,4 +300,40 @@ func TestExecutorEmptyPlanNeedsNeitherFenceNorProvider(t *testing.T) {
 	result, err := NewExecutor(nil).Execute(context.Background(), Plan{})
 	require.NoError(t, err)
 	require.Empty(t, result.Embeddings)
+}
+
+func TestHeadingUnitEmbedding(t *testing.T) {
+	plan := validPlan()
+	plan.Documents = nil
+	p := validProvider()
+	p.vectors = nil
+	for i := range 100 {
+		for _, prefix := range []string{"", "Atlas\n"} {
+			if i == 0 && prefix != "" {
+				continue
+			}
+			text := fmt.Sprintf("%sPassage %d", prefix, i)
+			plan.Documents = append(plan.Documents, Document{Text: text, Hash: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))})
+			p.vectors = append(p.vectors, IndexedEmbedding{Index: len(p.vectors), Vector: []float32{1, float32(i)}})
+		}
+	}
+	result, err := NewExecutor(p).Execute(t.Context(), plan)
+	require.NoError(t, err)
+	require.Len(t, result.Embeddings, 199)
+	for i, doc := range plan.Documents {
+		require.Equal(t, doc.Text, p.texts[i])
+		require.Equal(t, doc.Hash, result.Embeddings[i].DocumentHash)
+	}
+	for _, invalid := range []IndexedEmbedding{{Index: 198, Vector: []float32{0, 0}}, {Index: 198, Vector: []float32{1}}, {Index: 0, Vector: []float32{1, 2}}, {Index: 199, Vector: []float32{1, 2}}} {
+		p.vectors[198] = invalid
+		_, err = NewExecutor(p).Execute(t.Context(), plan)
+		require.ErrorIs(t, err, ErrProviderResponseInvalid)
+	}
+	p.vectors = p.vectors[:198]
+	_, err = NewExecutor(p).Execute(t.Context(), plan)
+	require.ErrorIs(t, err, ErrProviderResponseInvalid)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = NewExecutor(p).Execute(ctx, plan)
+	require.Error(t, err)
 }

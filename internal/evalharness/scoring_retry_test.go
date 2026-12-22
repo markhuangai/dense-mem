@@ -25,6 +25,25 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
+func TestScoringCreditBalanceExhaustedStopsAfterOneDispatch(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(429)
+		_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted","message":"private detail"}}`)
+	}))
+	defer server.Close()
+	client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
+	exchange := answerExchange{live: true, client: client, transport: AnswerTransport{URL: server.URL, Client: server.Client()}, questionID: "q", condition: "off"}
+	result := HostResult{Policy: "single"}
+	attempts := 0
+	_, err := exchange.complete(t.Context(), modelprovider.StructuredRequest{}, &result, 0, &attempts)
+	require.ErrorIs(t, err, modelprovider.ErrCreditBalanceExhausted)
+	require.NotContains(t, err.Error(), "private detail")
+	require.EqualValues(t, 1, calls.Load())
+	require.Zero(t, result.ReaderWait.Retries)
+}
+
 func TestScoringRequestRetry(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 429, 499, 500, 503, 524, 599} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -34,6 +53,9 @@ func TestScoringRequestRetry(t *testing.T) {
 				if calls < 5 {
 					w.Header().Set("Retry-After", "0")
 					w.WriteHeader(status)
+					if status == 429 {
+						_, _ = io.WriteString(w, `{"error":{"message":"credit_balance_exhausted"}}`)
+					}
 					return
 				}
 				io.WriteString(w, completeFixtureAnswer)

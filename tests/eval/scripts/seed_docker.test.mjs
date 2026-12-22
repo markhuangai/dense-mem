@@ -1,5 +1,6 @@
+import { reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -117,6 +118,22 @@ test("production seed exporter preserves data, excludes payloads and protects re
   const wrongPassword = spawnSync("docker", ["exec", boot, "sh", "-ec", 'PGPASSWORD=wrong psql -XAt -h 127.0.0.1 -U densemem -d densemem -c "select 1"'], { encoding: "utf8", timeout: 5000 });
   assert.equal(wrongPassword.status, 2);
   assert.match(wrongPassword.stderr, /password authentication failed/);
+  await reserveHeadingStartup(docker, boot, randomBytes(32).toString("base64url"));
+  assert.equal(bootSQL("SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='eval_runtime'"), "t");
+  assert.equal(bootSQL("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");
+  // Server startup probes the log sink through the restricted runtime role.
+  assert.equal(bootSQL(`SELECT count(*) FROM pg_partition_tree('operation_logs') p
+    JOIN pg_class c ON c.oid=p.relid WHERE c.relowner='eval_runtime'::regrole`), "3");
+  bootSQL(`BEGIN;
+    SET LOCAL ROLE eval_runtime;
+    INSERT INTO operation_logs VALUES ('2026-01-01','dated'), ('2026-02-01','default');
+    ROLLBACK;`);
+  assert.equal(bootSQL("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE application_name='heading_seed_guard'"), "t");
+  assert.equal(bootSQL("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "t");
+  bootSQL("ALTER ROLE eval_runtime BYPASSRLS");
+  assert.throws(() => verifyHeadingRole(docker, boot), /privileged/);
+  bootSQL("ALTER ROLE eval_runtime NOBYPASSRLS");
+  verifyHeadingRole(docker, boot);
   const bootLogs = docker(["logs", boot]);
   assert.match(bootLogs, /Skipping initialization/);
   assert.ok(!bootLogs.includes(canary) && !bootLogs.includes(bootCanary));

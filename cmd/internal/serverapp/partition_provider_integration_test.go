@@ -25,7 +25,7 @@ func partitionFixtureCompleteWithCuts(request modelprovider.StructuredRequest, c
 	result := assessor.PartitionResponse{RequestID: input.RequestID, Items: make([]assessor.PartitionResult, len(input.Items))}
 	review := assessor.PartitionSecurityResponse{}
 	for i, item := range input.Items {
-		result.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, CutRefs: cuts(item)}
+		result.Items[i] = assessor.PartitionResult{ItemID: item.ItemID, Heading: assessor.HeadingChoice{Kind: "skip", Text: new("")}, CutRefs: cuts(item)}
 		review.SecurityResults = append(review.SecurityResults, assessor.SemanticAssessmentEvidenceSecurityResult{EvidenceID: item.ItemID, Decision: "pass", Signals: []assessor.SemanticAssessmentSecuritySignal{}})
 	}
 	if input.ReviewSecurity {

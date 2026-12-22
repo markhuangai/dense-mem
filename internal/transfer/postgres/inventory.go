@@ -31,7 +31,7 @@ const selectedActorIDs = "SELECT actor_identity_id FROM team_memberships WHERE t
 
 var inventory = func() []relation {
 	result := []relation{
-		{Name: "embedding_contracts", Scope: "t.embedding_contract_id IN (SELECT embedding_contract_id FROM search_documents WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_embeddings WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_consolidation_assessments WHERE team_id=$1)", Projection: "to_jsonb(t)-'metadata'"},
+		{Name: "embedding_contracts", Scope: "t.embedding_contract_id IN (SELECT embedding_contract_id FROM search_documents WHERE team_id=$1 UNION SELECT embedding_contract_id FROM recall_heading_vectors WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_embeddings WHERE team_id=$1 UNION SELECT embedding_contract_id FROM topic_consolidation_assessments WHERE team_id=$1)", Projection: "to_jsonb(t)-'metadata'"},
 		{Name: "teams", Scope: "t.id=$1", Projection: `jsonb_set(to_jsonb(t),'{status}','"active"'::jsonb)`},
 		{Name: "sso_providers", Scope: "t.id IN (SELECT provider_id FROM sso_identities WHERE id IN (" + selectedActorIDs + ") UNION SELECT sso_provider_id FROM team_memberships WHERE team_id=$1 UNION SELECT provider_id FROM sso_group_mappings WHERE team_id=$1)", Projection: `to_jsonb(t)-'client_secret_env'-'protected_resource_config'-'entitlement_lookup'`},
 		{Name: "sso_identities", Scope: "t.id IN (" + selectedActorIDs + ")", Projection: "to_jsonb(t)"},
@@ -43,7 +43,7 @@ var inventory = func() []relation {
 	}
 	for _, name := range []string{
 		"team_memberships", "credentials", "ownership_aliases", "memory_spaces", "sso_group_mappings",
-		"knowledge_ingests", "remember_attempts", "remember_attempt_events", "remember_submitted_items", "remember_item_partitions",
+		"knowledge_ingests", "remember_attempts", "remember_attempt_events", "remember_submitted_items", "remember_item_partitions", "remember_headings", "recall_heading_vectors",
 		"evidence_sources", "evidence_source_revisions", "evidence_fragments", "evidence_occurrences", "evidence_exact_aliases",
 		"evidence_security_events", "evidence_security_signals", "evidence_quarantines", "evidence_lifecycle_operations", "evidence_lifecycle_events",
 		"evidence_conflict_cases", "evidence_conflict_positions", "evidence_conflict_events", "semantic_assessments",
@@ -60,6 +60,9 @@ var inventory = func() []relation {
 		result = append(result, teamRelation(name))
 	}
 	for index := range result {
+		if result[index].Name == "remember_headings" {
+			result[index].Projection = "to_jsonb(t)-'local_heading_intake'-'checked_at'"
+		}
 		if result[index].Name == "credentials" {
 			result[index].Scope += " AND t.kind='api_key'"
 		}
@@ -76,6 +79,7 @@ var exclusions = map[string]string{
 	"search_index_generations":                   "B owns its physical search generations.",
 	"embedding_jobs":                             "Active provider work and leases stay local.",
 	"search_reconciliation_runs":                 "Host search coordination stays local.",
+	"heading_maintenance":                        "Host heading leases, scan position and counters stay local.",
 	"operation_logs":                             "Operator diagnostics stay on their host.",
 	"remember_attempt_diagnostics":               "Transient diagnostics stay on their host.",
 	"remember_invocation_diagnostics":            "Transient invocation diagnostics stay on their host.",

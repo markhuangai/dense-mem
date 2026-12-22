@@ -130,6 +130,17 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 		started := time.Now()
 		rerankTiming := observability.StartMCPStage(ctx, "rerank")
 		rankCtx, hopGuard := r.guardHopRerank(ctx, input, result)
+		if _, ok := ctx.Value(headingKey{}).(*headingReads); ok {
+			parent := modelprovider.AdmissionCallbackFromContext(rankCtx)
+			rankCtx = modelprovider.WithAdmissionCallback(rankCtx, func(attempt context.Context) error {
+				if parent != nil {
+					if err := parent(attempt); err != nil {
+						return err
+					}
+				}
+				return checkHeadingReads(attempt)
+			})
+		}
 		stage, err := r.rank(rankCtx, "evidence", input, groups)
 		if hopGuard != nil {
 			t := ctx.Value(hopTraceKey{}).(hopTrace)

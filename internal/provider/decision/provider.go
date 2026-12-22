@@ -572,7 +572,7 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 		return result, receipt, p.refused(ctx, fields, response.StatusCode)
 	}
 	if response.StatusCode != http.StatusOK {
-		return result, receipt, p.statusError(ctx, response, fields)
+		return result, receipt, p.statusError(ctx, response, body, fields)
 	}
 	diagnostics.FailurePhase = "response_decode"
 	result, receipt.Model, receipt.Usage, err = p.adapter.decodeResponse(p.config.Model, body, batch.questions)
@@ -611,12 +611,14 @@ func (p *Provider) refused(ctx context.Context, fields []observability.LogAttr, 
 	return p.failure("decision provider refused a required answer", "refusal", status, nil)
 }
 
-func (p *Provider) statusError(ctx context.Context, response *http.Response, fields []observability.LogAttr) error {
+func (p *Provider) statusError(ctx context.Context, response *http.Response, body []byte, fields []observability.LogAttr) error {
 	status := response.StatusCode
 	reason, class := "unexpected_status", modelprovider.ProviderFailureClassHTTPUnexpected
 	switch {
 	case status == 401 || status == 403:
 		reason, class = "authentication", modelprovider.ProviderFailureClassHTTPClient
+	case modelprovider.CreditBalanceExhausted(status, body):
+		reason, class = "credit_balance_exhausted", modelprovider.ProviderFailureClassHTTPClient
 	case status == 429:
 		reason, class = "rate_limited", modelprovider.ProviderFailureClassRateLimited
 	case status == 529 || status == 503:
@@ -631,7 +633,7 @@ func (p *Provider) statusError(ctx context.Context, response *http.Response, fie
 	if status == 429 || status == 529 || status == 503 || status == 413 || status == 422 {
 		p.log(ctx, slog.LevelWarn, "decision.provider.rejected", append(fields, attr("status", status), attr("reason_code", reason), attr("action", "fail_task"))...)
 	}
-	if status == 429 {
+	if class == modelprovider.ProviderFailureClassRateLimited {
 		return &modelprovider.RateLimitError{Provider: p.config.Provider, Message: "decision request rate limited", RetryAfter: modelprovider.RetryAfterSeconds(response.Header.Get("Retry-After"), time.Now())}
 	}
 	return p.failure("decision provider rejected request: "+reason, class, status, nil)

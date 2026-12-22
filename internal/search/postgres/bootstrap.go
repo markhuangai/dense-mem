@@ -122,7 +122,11 @@ func (r *Store) EnsureActiveSearchContract(
 			OperatorClass:       active.OperatorClass,
 			PhysicalIndexName:   strings.Replace(derivedSearchIndexName(active.EmbeddingContractID, active.EmbeddingDimensions, active.IndexStrategy), "search_", "topic_", 1),
 		}
-		if err := r.createVectorPhysicalIndex(ctx, generation, true); err != nil {
+		if err := r.createVectorPhysicalIndex(ctx, generation, "topic_embeddings"); err != nil {
+			return nil, err
+		}
+		generation.PhysicalIndexName = strings.Replace(generation.PhysicalIndexName, "topic_", "heading_", 1)
+		if err := r.createVectorPhysicalIndex(ctx, generation, "recall_heading_vectors"); err != nil {
 			return nil, err
 		}
 	}
@@ -540,10 +544,10 @@ func (r *Store) createSearchPhysicalIndex(
 	ctx context.Context,
 	generation searchIndexGenerationDefinition,
 ) error {
-	return r.createVectorPhysicalIndex(ctx, generation, false)
+	return r.createVectorPhysicalIndex(ctx, generation, "search_documents")
 }
 
-func (r *Store) createVectorPhysicalIndex(ctx context.Context, generation searchIndexGenerationDefinition, topics bool) error {
+func (r *Store) createVectorPhysicalIndex(ctx context.Context, generation searchIndexGenerationDefinition, table string) error {
 	if generation.AnnStrategy == string(domain.VectorIndexExact) {
 		return nil
 	}
@@ -601,11 +605,11 @@ func (r *Store) createVectorPhysicalIndex(ctx context.Context, generation search
 	`, indexName).Scan(&existingValid)
 	if err == nil {
 		if !existingValid {
-			if !topics {
+			if table == "search_documents" {
 				return fmt.Errorf("%w: physical index %q is invalid", ErrSearchContractMismatch, indexName)
 			}
 			if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+pq.QuoteIdentifier(indexName)); err != nil {
-				return fmt.Errorf("search bootstrap: remove invalid Topic index %q: %w", indexName, err)
+				return fmt.Errorf("search bootstrap: remove invalid derived index %q: %w", indexName, err)
 			}
 		} else {
 			return nil
@@ -613,9 +617,13 @@ func (r *Store) createVectorPhysicalIndex(ctx context.Context, generation search
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("search bootstrap: check physical index %q: %w", indexName, err)
 	}
-	table, predicate := "search_documents", "AND search_state = 'current'"
-	if topics {
-		table, predicate = "topic_embeddings", ""
+	predicate := ""
+	switch table {
+	case "search_documents":
+		predicate = "AND search_state = 'current'"
+	case "topic_embeddings", "recall_heading_vectors":
+	default:
+		return fmt.Errorf("search bootstrap: invalid vector relation")
 	}
 	ddl := fmt.Sprintf(`
 		CREATE INDEX CONCURRENTLY IF NOT EXISTS %s

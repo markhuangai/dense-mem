@@ -773,6 +773,9 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
       }
       return route.fulfill({ json: { data: topicConfig } });
     }
+    if (url.endsWith("/search/convergence")) {
+      return route.fulfill({ json: { data: { headings: { discovered: true, completed: 42, remaining: 3, skipped: 2, failed: 0, vectors: 87, retrying: 1 } } } });
+    }
     if (url.endsWith("/topic-maintenance/status")) return route.fulfill({ json: { data: topicStatus } });
     if (url.includes("/topic-maintenance/runs?")) return route.fulfill({ json: { data: { runs: [] } } });
 

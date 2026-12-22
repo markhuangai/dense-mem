@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { fixtureChatResponse, fixtureFault, server as providerFixtureServer } from "./provider-fixture.mjs";
 import { discoverCases } from "./runner.mjs";
 import { createHash } from "node:crypto";
+import { recoverDisconnected } from "./cases/progress.mjs";
 import { diagnoseProviderHTTPLog } from "./cases/diagnostics.mjs";
 
 test("private HTTP diagnostics reconstruct and verify chunks without exporting bodies", () => {
@@ -190,6 +191,20 @@ test("provider fixture emits complete Evidence assessment and invalid allowlist 
   assert.equal(fixtureChatResponse(request, "assessment-missing").evidence_security_results.length, 0);
 });
 
+test("partition fixtures honor the selected image's closed item schema", () => {
+  const request = structuredRequest("dense_mem_semantic_partition_response", {
+    request_id: "fixture", policy_version: "fixture",
+    items: [{ item_id: "item:0", boundary_text: "Atlas migration notes\n⟦p1⟧Storage moved." }],
+  });
+  const fields = { item_id: {}, cut_refs: {} };
+  request.response_format.json_schema.schema = { properties: { items: { items: { properties: fields } } } };
+  const legacy = { item_id: "item:0", cut_refs: ["p1"] };
+  assert.deepEqual(fixtureChatResponse(request, "partition-split").items, [legacy]);
+  fields.heading = {};
+  assert.deepEqual(fixtureChatResponse(request, "partition-split").items, [{ ...legacy, heading: { kind: "title", text: "" } }]);
+  assert.deepEqual(fixtureChatResponse(request).items[0].heading, { kind: "skip", text: "" });
+});
+
 test("partition fixture faults survive boundary annotations and exercise complete responses", () => {
   const requestFor = (fault, separator = "\r\n\r\n ") => structuredRequest("dense_mem_semantic_partition_response", {
     request_id: "partition",
@@ -337,4 +352,28 @@ test("session-repair fixture recognizes the extractor's string validation error 
     assert.deepEqual(result.coverage, ["segment"]);
     assert.deepEqual(result.excerpts, [{ event_index: 0, start: 0, end: text.length, content: text }]);
   }
+});
+
+test("disconnect recovery only retries the original retryable cancellation once", async () => {
+  const receipt = (structuredContent) => ({ terminal: { result: { structuredContent } } });
+  const done = receipt({ processing_state: "completed" });
+  const error = { code: "request_cancelled", retryable: true, next_action: "retry_same_request" };
+  const cancelled = { submission_id: "owner", processing_state: "failed", errors: [error] };
+  const original = "failed|request_cancelled";
+  const replies = [receipt(cancelled), done];
+  assert.equal(await recoverDisconnected(original, "owner", () => replies.shift()), done);
+  assert.equal(replies.length, 0);
+  for (const failure of [
+    { ...cancelled, submission_id: "different" },
+    { ...cancelled, errors: [{ ...error, code: "provider_unavailable" }] },
+    { ...cancelled, errors: [{ ...error, retryable: false }] },
+    { ...cancelled, errors: [{ ...error, next_action: "stop" }] },
+  ]) {
+    let calls = 0;
+    await assert.rejects(recoverDisconnected(original, "owner", () => { calls++; return receipt(failure); }), assert.AssertionError);
+    assert.equal(calls, 1);
+  }
+  let calls = 0;
+  await assert.rejects(recoverDisconnected(original, "owner", () => { calls++; return receipt(cancelled); }), assert.AssertionError);
+  assert.equal(calls, 2);
 });

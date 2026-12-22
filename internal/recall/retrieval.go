@@ -76,7 +76,7 @@ func (r *Retrieval) RecallEvidence(ctx context.Context, input recallcontract.Rec
 	}
 	organizedShared := input.OrganizationEnabled && (input.SpaceKind == "" || input.SpaceKind == string(domain.MemorySpaceTeamShared))
 	_, hop := ctx.Value(hopTraceKey{}).(hopTrace)
-	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled || hop) {
+	if snapshots, ok := r.repository.(recallcontract.EvidenceSnapshotRepository); ok && (organizedShared || input.ExpansionEnabled || hop || len(input.QueryEmbedding) > 0) {
 		err = snapshots.WithEvidenceSnapshot(ctx, input.TeamID, func(repository recallcontract.SearchRepository) error {
 			scoped := *r
 			scoped.repository = repository
@@ -113,6 +113,12 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	candidateTiming.Finish(err)
 	if err != nil {
 		return nil, fmt.Errorf("recall: search evidence: %w", err)
+	}
+	rememberHeadingReads(ctx, input, contract, batch)
+	if logger, ok := r.logger.(observability.ContextLogProvider); ok && contract != nil {
+		for _, hit := range batch.VectorHits {
+			logger.LogContext(ctx, slog.LevelDebug, "recall_heading_candidate", observability.String("space_id", input.SpaceID), observability.String("source_id", hit.SourceID), observability.String("heading_version", hit.HeadingVersion), observability.String("strategy", contract.IndexStrategy), observability.LogAttr{Key: "eligible_heading", Value: hit.HeadingVersion != ""})
+		}
 	}
 	_, fusion := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageFusion)
 	candidates := fuseRecallCandidates(batch, input)

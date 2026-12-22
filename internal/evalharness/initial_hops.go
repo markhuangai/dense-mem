@@ -8,6 +8,7 @@ import (
 // InitialHops is populated once per question, before either reader starts.
 // Runtime log collection happens after the question workers have joined.
 type InitialHops struct {
+	union             *SourceMembership
 	QuestionID        string         `json:"question_id"`
 	Disabled          bool           `json:"disabled"`
 	Attempted         int            `json:"attempted"`

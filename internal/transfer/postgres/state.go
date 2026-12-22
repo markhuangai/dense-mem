@@ -81,6 +81,8 @@ func (r *store) ApprovePause(ctx context.Context, actor transfer.Actor, id uuid.
 		if err != nil {
 			return err
 		}
+		// Drain only this team's in-flight heading work before taking the job
+		// and staging locks. New heading admissions yield until pause commits.
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))", job.Review.Inventory.TeamID.String()).Error; err != nil {
 			return err
 		}
@@ -126,6 +128,10 @@ func (r *store) ApprovePause(ctx context.Context, actor transfer.Actor, id uuid.
 			}
 			result = job
 			return nil
+		}
+		// Housekeeping and inventory locks can outlive the original approval.
+		if !job.ExpiresAt.After(time.Now().UTC()) {
+			return transfer.ErrDenied
 		}
 		fenced := tx.Exec("INSERT INTO team_transfer_fences(team_id,job_id,direction,state) VALUES(?,?,'source','paused') ON CONFLICT(team_id) DO UPDATE SET job_id=EXCLUDED.job_id,direction='source',state='paused',invalidated=false,invalidation_reason='',updated_at=clock_timestamp() WHERE team_transfer_fences.state='aborted' OR (team_transfer_fences.job_id=EXCLUDED.job_id AND team_transfer_fences.state='paused' AND NOT team_transfer_fences.invalidated)", team, job.ID)
 		if fenced.Error != nil {

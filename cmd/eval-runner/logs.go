@@ -115,6 +115,16 @@ func logFile(ctx context.Context, path string, capture *evalharness.Capture) err
 	return logReader(ctx, file, capture, map[string]evalharness.UsageTotals{})
 }
 
+func headingEvent(message string) bool {
+	switch message {
+	case "heading_pass_started", "heading_pass_completed", "heading_attempt",
+		"heading_link_planned", "heading_link_excluded", "heading_publication",
+		"heading_publication_committed", "recall_heading_candidate", "remember_heading_decision":
+		return true
+	}
+	return false
+}
+
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
 	search, _ := ctx.Value(searchLogKey{}).(*searchLogs)
 	timings := search
@@ -167,6 +177,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		var record struct {
 			Level          string                             `json:"level"`
 			Message        string                             `json:"msg"`
+			Operation      string                             `json:"operation_id"`
 			Exchange       string                             `json:"exchange_id"`
 			Direction      string                             `json:"direction"`
 			Correlation    string                             `json:"correlation_id"`
@@ -263,6 +274,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		} else if !decision {
 			switch strings.ToUpper(record.Level) {
+			case "INFO", "DEBUG":
+				if chunk == nil && headingEvent(record.Message) {
+					if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
+						return errors.Join(payloadErr, err)
+					}
+				}
 			case "WARN", "ERROR", "FATAL":
 				if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
 					return errors.Join(payloadErr, err)
@@ -324,6 +341,15 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			delete(groups, key)
 			if !wire {
+				// Forward only complete, verified payloads to the protected answer log.
+				if search == nil || search.answers {
+					switch record.Message {
+					case "heading_source", "heading_embedding_inputs", "heading_request", "heading_response", "remember_heading_request", "remember_heading_response":
+						if err := capture.EmitContext(ctx, "runtime_heading", map[string]any{"identity": identity, "body": string(body)}); err != nil {
+							return errors.Join(payloadErr, err)
+						}
+					}
+				}
 				if capture != nil && capture.InitialRecalls != nil && capture.ExpansionEnabled == nil && record.Message == "recall_ranked_candidates" {
 					var packet struct {
 						TextRun          bool
@@ -388,6 +414,8 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 						name = request.Text.Format.Name
 					}
 					switch name {
+					case "remember_heading_v1":
+						item.Phase = "heading_assessment"
 					case "dense_mem_semantic_partition_response":
 						item.Phase = "intake_partition"
 					case "dense_mem_evidence_assessment_response":
@@ -397,7 +425,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					case "ontology_evidence_organization_v3", "ontology_evidence_organization_v4":
 						item.Phase = "ontology"
 					default:
-						if request.Input != nil {
+						if record.Operation == "heading_embedding" {
+							item.Phase = "heading_embedding"
+						} else if request.Input != nil {
 							item.Phase = "embedding"
 						} else {
 							item.Phase = "other"
@@ -513,6 +543,7 @@ type hopItem struct {
 }
 
 type hopRank struct {
+	Items   []hopItem      `json:"items"`
 	Version int            `json:"version"`
 	Recall  string         `json:"recall_id"`
 	Phase   string         `json:"phase"`
@@ -533,11 +564,38 @@ type hopRankLookup struct {
 // contains the fused result, which can include hits from earlier lookups.
 func measureInitialLookup(c *evalharness.Capture, body []byte) {
 	var r hopRank
-	if json.Unmarshal(body, &r) != nil || r.Version != 1 || r.Phase != "lookup" || r.Lookup == nil {
+	if json.Unmarshal(body, &r) != nil || r.Version != 1 || (r.Phase != "lookup" && r.Phase != "final") || r.Lookup == nil {
 		return
 	}
 	h := c.InitialRecalls[r.Recall]
 	if h == nil {
+		return
+	}
+	if r.Phase == "final" {
+		if r.Items == nil || len(r.Spaces) == 0 {
+			return
+		}
+		var union, returned []string
+		for _, space := range r.Spaces {
+			for _, lookup := range space.Lookups {
+				if lookup.Lookup == nil || lookup.Eligible == nil {
+					return
+				}
+				for _, hit := range lookup.Eligible {
+					if hit.Rank < 1 {
+						return
+					}
+					union = append(union, hit.ID)
+				}
+			}
+		}
+		for _, hit := range r.Items {
+			if hit.Rank != len(returned)+1 {
+				return
+			}
+			returned = append(returned, hit.ID)
+		}
+		h.MeasureUnion(union, returned, c.HopEvidence)
 		return
 	}
 	var ranks map[int]string

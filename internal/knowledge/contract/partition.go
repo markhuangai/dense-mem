@@ -15,6 +15,7 @@ const MaxRememberPartitions = 100
 const RememberPartitionPolicyVersion = "remember.semantic-partition.v1"
 
 type RememberSubmittedItem struct {
+	Heading       Heading `json:"-"`
 	ID            string
 	Index         int
 	Content       string
@@ -56,6 +57,7 @@ func ValidateRememberPartitions(items []RememberSubmittedItem, evidence []Eviden
 		}
 		seen[item.ID] = true
 	}
+	firstEnds := make([]int, len(items))
 	previous := 0
 	originals := make(map[int]EvidenceInput)
 	for _, e := range evidence {
@@ -77,9 +79,23 @@ func ValidateRememberPartitions(items []RememberSubmittedItem, evidence []Eviden
 		if string(runes[p.Start:p.End]) != e.Content || strings.TrimSpace(e.Content) == "" || e.ContentHash != EvidenceContentHash(e.Content) {
 			return fmt.Errorf("partition does not reconstruct exact source")
 		}
+		if p.Index == 0 {
+			firstEnds[p.SubmittedIndex] = p.End
+		}
 		starts[p.SubmittedIndex], counts[p.SubmittedIndex], previous = p.End, counts[p.SubmittedIndex]+1, p.SubmittedIndex
 	}
 	for i, item := range items {
+		if item.Heading.Kind != "" {
+			h := item.Heading
+			proposal := h.Text
+			if h.Kind == HeadingTitle {
+				proposal = ""
+			}
+			expected, err := ResolveHeading(h.Kind, proposal, item.Content, firstEnds[i], counts[i] > 1)
+			if err != nil || expected.Text != h.Text || h.Model == "" {
+				return fmt.Errorf("submitted item %d has invalid heading", i)
+			}
+		}
 		if starts[i] != utf8.RuneCountInString(item.Content) || counts[i] == 0 {
 			return fmt.Errorf("submitted item %d is not completely partitioned", i)
 		}

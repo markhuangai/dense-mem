@@ -3,6 +3,61 @@
   "capability": "repository",
   "cases": [
     {
+      "id": "repository/TestHeadingLifecycleAndErasure",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestHeadingLifecycleAndErasure$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/heading_integration_test.go",
+      "required_subtests": [
+        "quarantine",
+        "supersede",
+        "retract",
+        "credential_revoked",
+        "sealed_and_erased",
+        "hold_and_erase"
+      ]
+    },
+    {
+      "id": "repository/TestHeadingRecallAccessPaths",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestHeadingRecallAccessPaths$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/heading_integration_test.go",
+      "required_subtests": [
+        "isolated_owners",
+        "sparse_shortlist",
+        "rerank_stale",
+        "hop_stale",
+        "grant_revoked",
+        "hop_expansion",
+        "exact",
+        "vector_hnsw",
+        "halfvec_hnsw",
+        "binary_hnsw"
+      ]
+    },
+    {
+      "id": "repository/TestHeadingMaintenancePublication",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestHeadingMaintenancePublication$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/heading_integration_test.go",
+      "required_subtests": [
+        "checkpoint_and_resume",
+        "repair_one_link",
+        "revoked_before_publication",
+        "independent_commits",
+        "interrupted_lease",
+        "backend_loss",
+        "timeout_exhaustion",
+        "credit_balance_exhausted",
+        "bounded_discovery",
+        "model_change",
+        "publication_diagnostics",
+        "healthy_recheck"
+      ]
+    },
+    {
       "id": "repository/TestEvidenceInsertPreservesDriverFailures",
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceInsertPreservesDriverFailures$",

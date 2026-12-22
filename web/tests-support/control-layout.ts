@@ -67,18 +67,19 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await expect(page.getByRole("dialog", { name: "Sign-in & endpoints" })).toBeVisible();
   await expectPageContained(page);
   await page.screenshot({ path: testInfo.outputPath("control-settings.png"), fullPage: true });
-  await navigate(page, "Topic maintenance");
-  await expect(page.getByRole("group", { name: "Schedule", exact: true })).toBeVisible();
+  await navigate(page, "Memory housekeeping");
+  await expect(page.getByRole("region", { name: "Search headings" })).toContainText("87 passage vectors saved");
+  await expect(page.getByRole("group", { name: "Topic schedule", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Processing", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Model capacity", exact: true })).toBeVisible();
-  await expect(page.getByRole("combobox",{name:"Cadence (hours)"})).toBeVisible();
+  await expect(page.getByRole("combobox",{name:"Topic cadence (hours)"})).toBeVisible();
   await expectCompactNumberField(page, "Concurrent assessments");
   await expectCompactNumberField(page, "Model context window (tokens)");
   const timeWidth = (await page.getByLabel("Window start time", { exact: true }).boundingBox())!.width;
   expect(timeWidth).toBeGreaterThanOrEqual(80);
   expect(timeWidth).toBeLessThanOrEqual(136);
   const modelWidth = (await page.getByLabel("Maintenance model", { exact: true }).boundingBox())!.width;
-  const cadenceWidth = (await page.getByLabel("Cadence (hours)", { exact: true }).boundingBox())!.width;
+  const cadenceWidth = (await page.getByLabel("Topic cadence (hours)", { exact: true }).boundingBox())!.width;
   expect(modelWidth).toBeGreaterThanOrEqual(Math.min(cadenceWidth, 160));
   const coverage = page.getByRole("region", { name: "Topic assignment coverage", exact: true });
   await expect(coverage.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "842 of 1,024");
@@ -86,11 +87,17 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await expect(coverage).toContainText("Eligible counts cover discovered records");
   await expect(page.getByRole("progressbar", { name: "Input tokens", exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Current topic window", exact: true })).toContainText("144,000");
-  await page.getByLabel("Cadence (hours)", { exact: true }).selectOption("24");
+  await page.getByLabel("Topic cadence (hours)", { exact: true }).selectOption("24");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save config", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Changes saved");
-  await expect(page.getByLabel("Cadence (hours)", { exact: true })).toHaveValue("24");
+  await expect(page.getByLabel("Topic cadence (hours)", { exact: true })).toHaveValue("24");
+  for (const key of ["TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"]) {
+    const field = page.locator(`#${key}`);
+    await expect(field).toBeEnabled();
+    await expect(field).toHaveCSS("transition-property", "none");
+    await expect(field).toHaveCSS("opacity", "1");
+  }
   const historyTable = page.getByRole("region", { name: "Topic maintenance runs", exact: true }).locator('[data-slot="table-container"]');
   await historyTable.focus();
   await expect(historyTable).toBeFocused();

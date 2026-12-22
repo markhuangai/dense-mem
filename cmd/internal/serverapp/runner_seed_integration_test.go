@@ -44,6 +44,9 @@ import (
 )
 
 func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
+	t.Run("untitled_seed_restore", func(t *testing.T) {
+		headingStartupToFreeze(t, []string{"Orion moved east.", "Orion moved west."}, 0, 2)
+	})
 	const legacyOperationLogVersion int64 = 20261201010001
 	f := newRunnerServiceFixtureAtMigration(t, legacyOperationLogVersion)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -280,6 +283,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	beforeCalls := f.provider.calls
 	_, _, _, cleanObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.NoError(t, err)
+	require.Equal(t, seed.CanonicalHash, cleanObservation.CanonicalHash, "heading migration must preserve the populated legacy receipt")
 	require.Empty(t, cleanObservation.TopicMaintenance.ConfigurationError)
 	require.Equal(t, beforeCalls, f.provider.calls, "restoring and verifying a seed performs no Remember provider work")
 	require.Equal(t, seed.Scope, native.Scope)

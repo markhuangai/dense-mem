@@ -3,6 +3,18 @@
   "capability": "server",
   "cases": [
     {
+      "id": "server/TestHeadingRestoredSeedReadiness",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestHeadingRestoredSeedReadiness$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/heading_integration_test.go",
+      "required_subtests": [
+        "startup_to_freeze",
+        "lost_guard",
+        "admission_and_freeze"
+      ]
+    },
+    {
       "id": "server/TestRememberEvaluationAuthenticatedSustainedImport",
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberEvaluationAuthenticatedSustainedImport$",
@@ -98,7 +110,10 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity$",
       "phase": "precheck",
-      "source": "cmd/internal/serverapp/runner_seed_integration_test.go"
+      "source": "cmd/internal/serverapp/runner_seed_integration_test.go",
+      "required_subtests": [
+        "untitled_seed_restore"
+      ]
     },
     {
       "id": "server/TestOAuthASServerCompositionIntegration",

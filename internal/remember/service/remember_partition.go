@@ -108,6 +108,8 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 		observability.LogDiagnosticBody(ctx, logger, p.protector, "remember_partition_manifest", []byte(conversation.Messages[1].Content), modelprovider.MaxProviderDiagnosticBodyBytes, slog.String("attempt_id", attemptID), slog.String("policy_version", knowledge.RememberPartitionPolicyVersion))
 	}
 	var validated [][][2]int
+	var headings []knowledge.Heading
+	var admittedResponse []byte
 	generated, err := (generation.Service[[][][2]int]{Transport: transport, Logger: logger}).Run(ctx, generation.Task[[][][2]int]{
 		ID: req.RequestID, Capability: "remember_partition", Tokenizer: limits.Tokenizer,
 		Correction: "Return a complete replacement for the unchanged original request.",
@@ -122,7 +124,7 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 		},
 		Validate: func(ctx context.Context, raw []byte) ([][][2]int, error) {
 			ReportProgress(ctx, ProgressValidatingPartitions)
-			spans, err := assessor.ValidatePartitionResponse(req, raw)
+			spans, decisions, err := assessor.ValidatePartitionDecisions(req, raw)
 			var rejection *assessor.PartitionSecurityRejection
 			switch {
 			case errors.As(err, &rejection):
@@ -131,6 +133,10 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 				return nil, &jsonstrict.ValidationError{Stage: "partition_response", Errors: []jsonstrict.Issue{{Field: "partition", Code: "invalid", Message: err.Error()}}}
 			default:
 				validated = spans
+				headings = decisions
+				if logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
+					admittedResponse = raw
+				}
 				return spans, nil
 			}
 		},
@@ -138,13 +144,29 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 			if logger == nil {
 				return
 			}
-			fields := []slog.Attr{slog.String("attempt_id", attemptID), slog.Int("partition_attempt", attempt.Number),
+			fields := []slog.Attr{slog.String("attempt_id", attemptID), slog.Int("partition_attempt", attempt.Number), slog.String("heading_policy", knowledge.HeadingPolicy),
 				slog.Int("input_tokens", attempt.InputTokens), slog.Int("output_tokens", attempt.OutputTokens),
 				slog.String("model", conversation.Model), slog.String("policy_version", knowledge.RememberPartitionPolicyVersion),
 				slog.Int64("elapsed_ms", attempt.Elapsed.Milliseconds())}
 			if attempt.Validation != nil {
 				logger.LogAttrs(ctx, slog.LevelWarn, "remember_partition_rejected", append(fields, slog.String("validation_reason", attempt.Validation.Error()))...)
 			} else if attempt.Err == nil {
+				if logger.Enabled(ctx, slog.LevelDebug) {
+					if manifest, err := json.Marshal(conversation); err == nil {
+						observability.LogDiagnosticBody(ctx, logger, p.protector, "remember_heading_request", manifest, modelprovider.MaxProviderDiagnosticBodyBytes, fields...)
+					}
+					observability.LogDiagnosticBody(ctx, logger, p.protector, "remember_heading_response", admittedResponse, modelprovider.MaxProviderDiagnosticBodyBytes, fields...)
+					for i, h := range headings {
+						reason := "single_subject"
+						if h.Kind == knowledge.HeadingSkip {
+							reason = "mixed_or_uncertain"
+							if len(validated[i]) == 1 {
+								reason = "indivisible"
+							}
+						}
+						logger.DebugContext(ctx, "remember_heading_decision", "item_id", req.Items[i].ItemID, "basis", h.Kind, "reason", reason, "policy", knowledge.HeadingPolicy)
+					}
+				}
 				logger.LogAttrs(ctx, slog.LevelInfo, "remember_partition_validated", append(fields, slog.Any("spans", validated))...)
 			}
 		},
@@ -170,7 +192,8 @@ func (p *rememberSynchronousProcessor) partitionRemember(ctx context.Context, in
 	output.SubmittedItems = make([]knowledge.RememberSubmittedItem, len(contents))
 	for i, ranges := range generated.Value {
 		id := uuid.NewString()
-		output.SubmittedItems[i] = knowledge.RememberSubmittedItem{ID: id, Index: i, Content: contents[i], ContentHash: knowledge.EvidenceContentHash(contents[i]), PolicyVersion: knowledge.RememberPartitionPolicyVersion}
+		headings[i].Model = conversation.Model
+		output.SubmittedItems[i] = knowledge.RememberSubmittedItem{Heading: headings[i], ID: id, Index: i, Content: contents[i], ContentHash: knowledge.EvidenceContentHash(contents[i]), PolicyVersion: knowledge.RememberPartitionPolicyVersion}
 		runes := []rune(contents[i])
 		for j, span := range ranges {
 			item := input.Evidence[i]

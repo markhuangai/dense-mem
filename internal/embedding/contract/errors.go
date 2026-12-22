@@ -117,7 +117,7 @@ func ClassifyFailure(err error) FailureMetadata {
 			return FailureMetadata{Class: "transient", Code: "provider_timeout", StatusCode: httpErr.Status}
 		}
 		if httpErr.Status == 429 {
-			if code == "insufficient_quota" || code == "quota_exhausted" || code == "quota" {
+			if code == "credit_balance_exhausted" || code == "insufficient_quota" || code == "quota_exhausted" || code == "quota" {
 				return FailureMetadata{Class: "provider_action_required", Code: "provider_quota_exhausted", StatusCode: httpErr.Status}
 			}
 			return FailureMetadata{Class: "transient", Code: "provider_rate_limited", StatusCode: httpErr.Status, RetryAfter: BoundedRetryAfter(httpErr.RetryAfter)}

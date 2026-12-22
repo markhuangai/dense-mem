@@ -380,3 +380,55 @@ func TestSharedHopControlSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadingUnitEvaluationBinding(t *testing.T) {
+	fixture := func() *hopTargetFixture {
+		f := hopTarget(t, "http://127.0.0.1:10090")
+		f.m.BoundSource = true
+		f.m.HeadingPolicy = "remember.heading.v1"
+		f.m.SourceRevision = strings.Repeat("a", 40)
+		f.app.Config.Labels["io.dense-mem.heading-policy"] = f.m.HeadingPolicy
+		f.app.Config.Labels["io.dense-mem.preview.head"] = f.m.SourceRevision
+		f.app.Config.Labels["org.opencontainers.image.revision"] = f.m.SourceRevision
+		f.env["EVAL_IMAGE_REVISION"] = f.m.SourceRevision
+		f.env["EVAL_RUNTIME_PASSWORD"] = strings.Repeat("B", 42) + "A"
+		f.app.Config.Env[0] = "POSTGRES_USER=eval_runtime"
+		f.app.Config.Env[2] = "POSTGRES_PASSWORD=" + f.env["EVAL_RUNTIME_PASSWORD"]
+		return f
+	}
+	other := fixture()
+	other.m.BoundSource = false
+	other.m.SourceRevision = strings.Repeat("b", 40)
+	_, err := other.verify()
+	require.NoError(t, err)
+	bound, err := fixture().verify()
+	require.NoError(t, err)
+	require.NotNil(t, bound)
+	for name, change := range map[string]func(*hopTargetFixture){
+		"image":    func(f *hopTargetFixture) { f.m.Image = "other" },
+		"dataset":  func(f *hopTargetFixture) { f.m.Dataset = "popqa" },
+		"role":     func(f *hopTargetFixture) { f.app.Config.Env[0] = "POSTGRES_USER=densemem" },
+		"database": func(f *hopTargetFixture) { f.app.Config.Env[1] = "POSTGRES_DB=other" },
+		"revision": func(f *hopTargetFixture) { f.m.SourceRevision = strings.Repeat("b", 40) },
+		"policy":   func(f *hopTargetFixture) { delete(f.app.Config.Labels, "io.dense-mem.heading-policy") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture()
+			change(f)
+			result, err := f.verify()
+			require.Error(t, err)
+			require.Nil(t, result)
+			require.NotContains(t, err.Error(), f.env["EVAL_RUNTIME_PASSWORD"])
+		})
+	}
+}
+
+func TestHeadingUnitRuntimePasswordProtection(t *testing.T) {
+	const password = "synthetic-runtime/+canary"
+	t.Setenv("EVAL_RUNTIME_PASSWORD", password)
+	message, reason := runnerCredentialProtector().ProtectErrorText(fmt.Errorf("runtime error %s %s", password, url.QueryEscape(password)), 1024)
+	require.Empty(t, reason)
+	require.Contains(t, message, "runtime error")
+	require.NotContains(t, message, password)
+	require.NotContains(t, message, url.QueryEscape(password))
+}
