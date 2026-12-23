@@ -39,7 +39,7 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
   if (scoredBatches && questions.some(q => q.type === "score")) {
     scoredBatches.push({vendor, groups: questions.map(q => ({
       name: q.name, type: q.type, id_hash: fingerprint(state[q.name]?.evidence?.EvidenceID),
-      query_hash: fingerprint(state[q.name]?.query),
+      query_hash: fingerprint(state.shared?.query),
     }))});
   }
   exchanges.push({ vendor, mode, question_count: questions.length, names: questions.map((question) => question.name), types: questions.map((question) => question.type) });
@@ -186,6 +186,8 @@ export async function handleHopFixture(request, response, payload) {
   try {
     packet = generation ? JSON.parse(payload.messages.find(m => m.role === "user").content) : JSON.parse(payload.input).packet;
     choices = generation ? schema.schema.properties.option.enum : payload.questions[0].choices.map(o => o.value);
+    const options = [...packet.stops.map(id=>({id})), ...packet.items.flatMap(item=>item.clues.map(o=>({...o,evidence_id:item.evidence_id})))];
+    packet.options = options;
     if (!packet || ![1, 2].includes(packet.round) || typeof packet.question !== "string" || !Array.isArray(packet.items) ||
         !packet.items.length || !Array.isArray(packet.options) || JSON.stringify(choices) !== JSON.stringify(packet.options.map(o => o.id)) ||
         choices[0] !== "sufficient" || choices[1] !== "no_clue" || (generation &&

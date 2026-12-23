@@ -1204,14 +1204,18 @@ func (p *headingDecisionProvider) Decide(ctx context.Context, req modelprovider.
 			if err != nil {
 				return result, err
 			}
-			var packet struct{ Options []struct{ ID, Text string } }
+			var packet struct {
+				Items []struct{ Clues []struct{ ID, Text string } }
+			}
 			if err = json.Unmarshal(raw, &packet); err != nil {
 				return result, err
 			}
-			for _, o := range packet.Options {
-				if o.Text == "Arin Tan" {
-					choice = o.ID
-					break
+			for _, item := range packet.Items {
+				for _, o := range item.Clues {
+					if o.Text == "Arin Tan" {
+						choice = o.ID
+						break
+					}
 				}
 			}
 		}
@@ -1361,7 +1365,15 @@ func headingGuardLoss(t *testing.T) {
 	require.True(t, first.Skipped)
 	_, err = f.worker.Run(t.Context())
 	require.NoError(t, err)
+	var guardPID int
+	require.NoError(t, conn.QueryRowContext(t.Context(), "SELECT pg_backend_pid()").Scan(&guardPID))
 	require.NoError(t, storage.DiscardAdvisoryLockConnection(conn))
+	// A local close can return before PostgreSQL releases the session locks.
+	// Until then the workers skip the reservation instead of exercising the triggers.
+	require.Eventually(t, func() bool {
+		var released bool
+		return db.QueryRowContext(t.Context(), "SELECT NOT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted)", guardPID).Scan(&released) == nil && released
+	}, 5*time.Second, 20*time.Millisecond)
 	_, err = repair.Run(t.Context())
 	require.Error(t, err)
 	_, err = f.worker.Run(t.Context())

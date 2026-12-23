@@ -114,6 +114,7 @@ func (s Service[T]) Run(ctx context.Context, task Task[T]) (final Result[T], ter
 		return final, &modelprovider.ProviderError{Provider: task.Capability, Message: "invalid structured generation task", FailureClass: modelprovider.ProviderFailureClassRequestInvalid}
 	}
 	request := task.Request
+	request.ExplicitCache = modelprovider.StructuredCache(ctx, s.Transport, request.Model).Mode == "explicit"
 	schema, err := json.Marshal(request.Schema)
 	if err != nil {
 		return final, invalidEnvelope(task.Capability, err)

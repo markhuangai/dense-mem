@@ -18,6 +18,7 @@ import (
 )
 
 type Service struct {
+	cacheSettings   modelprovider.PromptCacheSource
 	repository      contract.OrganizationRepository
 	provider        *assessment.Provider
 	captureCacheHit func(context.Context) bool
@@ -28,6 +29,10 @@ func NewService(repository contract.OrganizationRepository, provider *assessment
 	return &Service{repository: repository, provider: provider}
 }
 
+func (s *Service) WithCacheSettings(source modelprovider.PromptCacheSource) *Service {
+	s.cacheSettings = source
+	return s
+}
 func (s *Service) WithDiagnostics(observer assessment.Observer, captureCacheHit func(context.Context) bool) *Service {
 	s.captureCacheHit = captureCacheHit
 	if s.provider != nil {
@@ -51,6 +56,10 @@ func (s *Service) Organize(ctx context.Context, teamID string, input contract.Or
 	if s == nil || s.repository == nil || s.provider == nil {
 		return contract.OrganizationResult{}, &OrganizationError{Code: "configuration_invalid"}
 	}
+	ctx = modelprovider.FreezePromptCache(ctx, s.cacheSettings)
+	local := *s
+	local.provider = s.provider.ForOperation(ctx)
+	s = &local
 	if err := s.provider.ConfigurationError(); err != nil {
 		return contract.OrganizationResult{}, &OrganizationError{Code: "configuration_invalid", Cause: err}
 	}

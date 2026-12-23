@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -21,10 +22,11 @@ type DecisionConfigService interface {
 }
 
 type DecisionSettingsOptions struct {
-	AuthMode                     string
-	Provider                     domain.DecisionProviderStatus
-	QuestionInputInheritsRequest bool
-	Logger                       observability.LogProvider
+	DecisionCache, GenerationCache bool
+	AuthMode                       string
+	Provider                       domain.DecisionProviderStatus
+	QuestionInputInheritsRequest   bool
+	Logger                         observability.LogProvider
 }
 
 func NewAppConfigServiceWithDecisions(repo settingscontract.AppConfigRepository, audit ConfigAuditPreparer, options DecisionSettingsOptions) *AppConfigServiceImpl {
@@ -132,7 +134,7 @@ func validateDecisionValues(values map[string]string) error {
 
 func decisionSettingsFromEntries(entries map[string]domain.AppConfigEntry, options DecisionSettingsOptions) (domain.DecisionConfigSettings, error) {
 	provider := options.Provider
-	settings := domain.DecisionConfigSettings{UpdateTime: entries[domain.AppConfigUpdateTimeKey].Value, Items: []domain.DecisionConfigItem{}, Effective: domain.DecisionRuntimeConfig{Provider: provider, Revision: entries[domain.AppConfigUpdateTimeKey].Value}}
+	settings := domain.DecisionConfigSettings{UpdateTime: entries[domain.AppConfigUpdateTimeKey].Value, Items: []domain.DecisionConfigItem{}, Effective: domain.DecisionRuntimeConfig{Provider: provider, Revision: "default"}}
 	prefs, effective, overrides := &settings.Effective.Preferences, &settings.Effective.Effective, &settings.Effective.Overrides
 	targets := []struct{ preference, effective, override *bool }{{&prefs.Deduplication, &effective.Deduplication, &overrides.Deduplication}, {&prefs.SecurityReview, &effective.SecurityReview, &overrides.SecurityReview}, {&prefs.ConflictReview, &effective.ConflictReview, &overrides.ConflictReview}, {&prefs.RecallReranking, &effective.RecallReranking, &overrides.RecallReranking}, {&prefs.TopicAssignment, &effective.TopicAssignment, &overrides.TopicAssignment}, {&prefs.CommunityPlacement, &effective.CommunityPlacement, &overrides.CommunityPlacement}}
 	for i, key := range decisionKeys() {
@@ -167,6 +169,16 @@ func decisionSettingsFromEntries(entries map[string]domain.AppConfigEntry, optio
 	}
 	if options.QuestionInputInheritsRequest && strings.TrimSpace(entries[domain.AppConfigDecisionMaxQuestionInputTokens].Value) == "" {
 		provider.MaxQuestionInputTokens = provider.MaxInputTokens
+	}
+	// Only Decision settings may invalidate a resumable Decision operation.
+	var latest time.Time
+	for _, item := range settings.Items {
+		if item.UpdatedAt.After(latest) {
+			latest = item.UpdatedAt
+		}
+	}
+	if !latest.IsZero() {
+		settings.Effective.Revision = latest.UTC().Format(time.RFC3339Nano)
 	}
 	settings.Effective.Provider = provider
 	settings.Items[len(settings.Items)-2].EffectiveValue = strconv.Itoa(provider.MaxInputTokens)

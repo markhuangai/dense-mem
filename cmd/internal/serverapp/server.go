@@ -377,7 +377,7 @@ func RunActiveServer(
 	}
 	var providerTest *onboarding.Probe
 	if !options.DisableControlPortal {
-		providerTest = &onboarding.Probe{
+		providerTest = &onboarding.Probe{CacheSettings: appConfigService,
 			Structured: assessorProvider, Embedding: semanticwrite.NewProviderExecutor(openaiProvider), ActiveSearch: searchRepo.GetActiveSearchContract,
 			Limits: assessmentLimits, StructuredTimeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
 			EmbeddingTimeout: time.Duration(cfg.GetAIEmbeddingTimeoutSeconds()) * time.Second, Logger: rootLogger,
@@ -585,7 +585,7 @@ func RunActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
-	headings := searchapp.HeadingMaintenance{Protector: diagnosticProtector, Repository: knowledgeStore, Transport: assessorProvider, Limits: assessmentLimits, Executor: semanticwrite.NewProviderExecutor(openaiProvider), Logger: rootSlogLogger(logger)}
+	headings := searchapp.HeadingMaintenance{CacheSettings: appConfigService, Protector: diagnosticProtector, Repository: knowledgeStore, Transport: assessorProvider, Limits: assessmentLimits, Executor: semanticwrite.NewProviderExecutor(openaiProvider), Logger: rootSlogLogger(logger)}
 	lifecycle.start("memory headings", headings.Start)
 	lifecycle.start("search reconciliation", func(ctx context.Context) {
 		startSearchReconciliation(ctx, searchApplication.Reconciliation, logger)

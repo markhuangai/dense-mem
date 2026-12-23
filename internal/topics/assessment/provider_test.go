@@ -839,3 +839,19 @@ func TestOrganizationMissingDefinitionCorrectionPreservesLockedReuse(t *testing.
 	require.Len(t, attempts, 3)
 	require.Equal(t, 3, calls)
 }
+
+type cacheFixtureTransport struct{ fixtureTransport }
+
+func (cacheFixtureTransport) SupportsPromptCache(string) bool { return true }
+func TestPromptCacheSizingKeepsTopicIdentity(t *testing.T) {
+	req, _ := assessmentFixture()
+	p := NewProvider(cacheFixtureTransport{}, "gpt-5.6", assessor.DefaultSemanticAssessmentLimits(), 300000)
+	on := p.ForOperation(modelprovider.WithPromptCache(t.Context(), modelprovider.PromptCache{Verified: true, Enabled: true}))
+	off := p.ForOperation(modelprovider.WithPromptCache(t.Context(), modelprovider.PromptCache{Verified: true}))
+	require.Equal(t, on.Identity(), off.Identity())
+	enabled, err := on.Measure(req)
+	require.NoError(t, err)
+	disabled, err := off.Measure(req)
+	require.NoError(t, err)
+	require.Greater(t, disabled, enabled)
+}

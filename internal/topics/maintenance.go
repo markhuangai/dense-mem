@@ -429,6 +429,7 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 	if work.embedding != nil {
 		return s.backfillTopicEmbeddings(ctx, *work.turn, *work.embedding)
 	}
+	ctx = modelprovider.FreezePromptCache(ctx, s.deps.Config)
 	if work.community != nil {
 		return s.placeCommunity(ctx, work)
 	}

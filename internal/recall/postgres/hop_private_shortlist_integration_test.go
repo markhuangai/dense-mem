@@ -106,19 +106,18 @@ func (p *hopShortlistWaitProbe) Decide(ctx context.Context, req modelprovider.De
 			return modelprovider.DecisionResult{}, e
 		}
 		var packet struct {
-			Options []struct {
-				ID   string `json:"id"`
-				Text string `json:"text"`
-			} `json:"options"`
+			Items []struct{ Clues []struct{ ID, Text string } }
 		}
 		if e = json.Unmarshal(buf, &packet); e != nil {
 			return modelprovider.DecisionResult{}, e
 		}
 		chosen := ""
-		for _, o := range packet.Options {
-			if o.Text == "Arin Tan" {
-				chosen = o.ID
-				break
+		for _, item := range packet.Items {
+			for _, o := range item.Clues {
+				if o.Text == "Arin Tan" {
+					chosen = o.ID
+					break
+				}
 			}
 		}
 		if chosen == "" {

@@ -40,8 +40,10 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 
 The manual evaluator pins the requested image by digest and records its
 revision separately from the workflow source. It never waits for PR checks.
-The workflow verifies the source and both administrators. Live scoring uses
-OpenAI Decisions. Each disposable server must confirm the requested
+The workflow verifies the source and both administrators. Live scoring defaults to OpenAI Decisions. Select `decision_provider=absent`
+to omit the Decision credential or `configured` to require effective reranking.
+See the [four input examples](../../tests/eval/README.md#run-an-evaluation).
+Both numeric uploads request 90 days of retention. Each disposable server must confirm the requested
 `multi_hop` setting (default `true`). With multi-hop on, live runs require
 `reader_mode=single` (5,000 answers across all five datasets). With multi-hop
 off, `single+multiple` is also available (10,000 answers). A compatible `seed_version` applies across the selection.

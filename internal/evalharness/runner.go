@@ -30,6 +30,12 @@ type completion struct {
 func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions []Question, client *HTTPClient, transport modelprovider.StructuredTransport, native *Native) (report Report, runErr error) {
 	started := time.Now()
 	report = NewReport(manifest, len(corpus), len(questions))
+	if manifest.Phase == "answers" {
+		runErr = report.AssignInitial(questions)
+		if runErr != nil {
+			return report, runErr
+		}
+	}
 	if client == nil || client.Capture == nil || native == nil {
 		return report, errors.New("runner dependencies are required")
 	}
@@ -109,7 +115,31 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			report.Timings["runtime_log_capture"] = elapsedMS(captureStarted)
 		}
 		if logsComplete {
+			for _, score := range report.Scores {
+				for _, call := range score.Followups {
+					client.Capture.attachAttempts(call.Transport)
+				}
+			}
 			report.InitialHops = client.Capture.initialHops()
+			if report.Initial != nil {
+				seen := map[string]bool{}
+				for i, r := range report.Initial.Outcomes {
+					client.Capture.attachAttempts(r.Transport)
+					if r.Correlation == "" {
+						continue
+					}
+					if seen[r.Correlation] {
+						logsComplete = false
+						runErr = errors.Join(runErr, errors.New("duplicate initial correlation"))
+						break
+					}
+					seen[r.Correlation] = true
+					if timing, ok := client.Capture.ServerTimings[r.Correlation]; ok && timing.Tool == "recall_memory" {
+						timing.ClientUS = r.ElapsedNS / 1000
+						report.Initial.Outcomes[i].Server = &timing
+					}
+				}
+			}
 			if manifest.HeadingPolicy != "" && manifest.MultiHopEnabled() {
 				if err := client.Capture.attachMembership(&report, checkpoint, questions); err != nil {
 					logsComplete = false
@@ -209,7 +239,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			if err := client.Capture.EmitContext(work, "server_settings", report.ServerSettings); err != nil {
 				return report, err
 			}
-			if err := report.ServerSettings.validateLive(manifest.MultiHopEnabled()); err != nil {
+			if err := report.ServerSettings.verifySelection(manifest); err != nil {
 				stage = "live server settings"
 				return report, err
 			}
@@ -225,6 +255,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			return report, err
 		}
 		report.Limitations = append(report.Limitations, "Both readers share the first Recall. Neither is an ordinary-vector control. Historical source membership is unavailable.")
+	}
+	if manifest.Phase == "answers" && manifest.Mode == "live" {
+		current := native.serverSettings(work)
+		if current.verifySelection(manifest) != nil || *current.RecallReranking != *report.ServerSettings.RecallReranking {
+			return report, errors.New("scoring server settings changed during preparation")
+		}
 	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {
@@ -304,7 +340,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 	resident := semaphore.NewWeighted(2 * workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var scores []CaseScore
+	scores := []CaseScore{}
 	var first error
 	var progressWriter sync.Mutex
 	lastProgress := time.Now()
@@ -317,6 +353,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 		cancel()
 	}
 	for ordinal := range questions {
+		queued := time.Now()
 		if resident.Acquire(ctx, 1) != nil {
 			break
 		}
@@ -329,14 +366,65 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			defer slot.release()
 			question := questions[ordinal]
 			args := map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3}
+			// The active answer worker is scheduling, not admission to a Recall call.
+			offered := time.Now()
 			var initial MemoryCall
+			var terminal map[string]any
 			if !retrieval && manifest.Mode == "live" {
-				initial = scoringMemoryCall(ctx, client, "recall_memory", args, slot, question.ID, 0)
+				initial, terminal = scoringMemoryAttempts(ctx, client, "recall_memory", args, slot, question.ID, 0)
 			} else {
 				initial = memoryCall(ctx, client, "recall_memory", args)
 			}
+			status := "validated"
+			if initial.Error != "" {
+				status = "failed"
+				if ctx.Err() != nil {
+					status = "interrupted"
+				}
+			}
 			if err := validateInitial(initial); err != nil {
+				if status == "validated" {
+					status = "invalid"
+				}
 				initial.Error = err.Error()
+			}
+			rows, _ := initial.Result["results"].([]any)
+			if status == "validated" {
+				for _, raw := range rows {
+					row, _ := raw.(map[string]any)
+					text, valid := row["context"].(string)
+					if _, ok := canonical[stringValue(row["evidence_id"])]; !ok || len(rows) > 10 || !valid || text == "" {
+						status = "invalid"
+						initial.Error = "unmapped or oversized initial response"
+						break
+					}
+				}
+			}
+			elapsed := time.Since(offered)
+			if terminal != nil {
+				if err := client.Capture.EmitTerminal(ctx, "memory_transport_attempt", terminal); err != nil {
+					status, initial.Error = "failed", client.Capture.ProtectError(err)
+				}
+			}
+			if checkpoint != nil && checkpoint.initial != nil {
+				initial.ElapsedMS = float64(elapsed) / float64(time.Millisecond)
+				outcome := InitialOutcome{Digest: initialDigest(rows, canonical), Transport: initial.Transport, Ordinal: ordinal, Question: question.ID, Status: status, ElapsedNS: int64(elapsed), WorkerWaitNS: int64(offered.Sub(queued)), Attempts: initial.Attempts}
+				if initial.CorrelationID != "" {
+					outcome.Correlation = bytesHash([]byte(initial.CorrelationID))
+				}
+				if status == "validated" {
+					if id := stringValue(initial.Result["recall_id"]); id != "" {
+						outcome.Recall = bytesHash([]byte(id))
+					}
+					degraded, _ := initial.Result["degradations"].([]any)
+					outcome.Degraded = len(degraded) > 0
+					outcome.Hits = len(rows)
+					outcome.Support = sentenceCoverage(client.Capture.SupportFacts[question.ID], rows, mapping, canonical)
+				}
+				if err := checkpoint.saveInitial(outcome); err != nil {
+					fail(err)
+					return
+				}
 			}
 			if initial.Error == "" {
 				mu.Lock()

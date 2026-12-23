@@ -476,10 +476,11 @@ AND a.outcome='completed' ORDER BY a.idempotency_key`, n.Scope.TeamID, n.Scope.O
 // Older production images may not expose all of these settings. Missing or
 // stale fields remain unknown rather than being counted as disabled.
 type ServerSettings struct {
-	DecisionConfigured *bool `json:"decision_configured"`
-	RecallReranking    *bool `json:"recall_reranking"`
-	MultiHop           *bool `json:"multi_hop"`
-	Expansion          *bool `json:"expansion"`
+	DecisionRoute      string `json:"decision_route,omitempty"`
+	DecisionConfigured *bool  `json:"decision_configured"`
+	RecallReranking    *bool  `json:"recall_reranking"`
+	MultiHop           *bool  `json:"multi_hop"`
+	Expansion          *bool  `json:"expansion"`
 }
 
 func (s *ServerSettings) validateLive(expectedHop bool) error {
@@ -499,27 +500,57 @@ func (n *Native) serverSettings(ctx context.Context) *ServerSettings {
 	var decisions struct {
 		Effective struct {
 			Provider struct {
-				Configured *bool `json:"configured"`
+				Configured      *bool `json:"configured"`
+				Provider, Model *string
 			} `json:"provider"`
 			Tasks struct {
 				Reranking *bool `json:"recall_reranking"`
 			} `json:"effective"`
-			Stale bool   `json:"stale"`
+			Stale *bool  `json:"stale"`
 			Error string `json:"configuration_error"`
 		} `json:"effective"`
 	}
-	if err := n.Control(ctx, http.MethodGet, "/config/decisions", nil, &decisions); err == nil && !decisions.Effective.Stale && decisions.Effective.Error == "" {
-		settings.DecisionConfigured = decisions.Effective.Provider.Configured
+	if err := n.Control(ctx, http.MethodGet, "/config/decisions", nil, &decisions); err == nil && decisions.Effective.Stale != nil && !*decisions.Effective.Stale && decisions.Effective.Error == "" {
+		p := decisions.Effective.Provider
+		if p.Configured != nil && p.Provider != nil && p.Model != nil {
+			if *p.Configured && *p.Provider == "openai" && *p.Model == "gpt-6-luna" {
+				settings.DecisionRoute = "openai/gpt-6-luna"
+			}
+			if !*p.Configured && *p.Provider == "disabled" && *p.Model == "" {
+				settings.DecisionRoute = "absent"
+			}
+		}
+		settings.DecisionConfigured = p.Configured
 		settings.RecallReranking = decisions.Effective.Tasks.Reranking
 	}
 	var recall struct {
 		Effective struct {
 			MultiHop *bool `json:"multi_hop_enabled"`
 		} `json:"effective"`
-		Invalid bool `json:"invalid_stored_value"`
+		Invalid *bool `json:"invalid_stored_value"`
 	}
-	if err := n.Control(ctx, http.MethodGet, "/config/recall", nil, &recall); err == nil && !recall.Invalid {
+	if err := n.Control(ctx, http.MethodGet, "/config/recall", nil, &recall); err == nil && recall.Invalid != nil && !*recall.Invalid {
 		settings.MultiHop = recall.Effective.MultiHop
 	}
 	return settings
+}
+
+func (s *ServerSettings) verifySelection(m Manifest) error {
+	if s == nil || s.DecisionConfigured == nil || s.RecallReranking == nil || s.MultiHop == nil || *s.MultiHop != m.MultiHopEnabled() {
+		return errors.New("unverified live Recall settings")
+	}
+	switch m.DecisionProvider {
+	case "absent":
+		if s.DecisionRoute != "absent" || *s.DecisionConfigured || *s.RecallReranking {
+			return errors.New("unexpected Decision activity configured")
+		}
+		return nil
+	case "configured", "default":
+		if s.DecisionRoute != "openai/gpt-6-luna" || m.DecisionProvider == "configured" && !*s.RecallReranking {
+			return errors.New("requested Decision route or reranking unavailable")
+		}
+		return s.validateLive(m.MultiHopEnabled())
+	default:
+		return errors.New("missing Decision selection")
+	}
 }

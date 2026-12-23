@@ -17,6 +17,11 @@ on:
         type: choice
         default: single
         options: [single, single+multiple]
+      decision_provider:
+        description: Live Decision provider (configured requires saved reranking on)
+        type: choice
+        default: default
+        options: [default, absent, configured]
       multi_hop:
         description: Enable server-side multi-hop for the live scoring job
         type: boolean
@@ -145,6 +150,7 @@ jobs:
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
       reader_mode: ${{ inputs.reader_mode }}
+      decision_provider: ${{ inputs.decision_provider }}
       multi_hop: ${{ inputs.multi_hop }}
       image_revision: ${{ needs.authorize.outputs.image_revision }}
       requested_image: ${{ inputs.image }}
@@ -164,6 +170,6 @@ jobs:
       eval-embedding-url: ${{ inputs.mode == 'live' && 'https://api.openai.com/v1' || '' }}
       eval-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_API_KEY || '' }}
       eval-embedding-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_EMBED_API_KEY || '' }}
-      eval-decision-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY || '' }}
+      eval-decision-api-key: ${{ inputs.mode == 'live' && inputs.decision_provider != 'absent' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY || '' }}
       eval-team-api-key: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_TEAM_API_KEY || '' }}
       eval-database-password: ${{ inputs.mode == 'live' && secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD || '' }}

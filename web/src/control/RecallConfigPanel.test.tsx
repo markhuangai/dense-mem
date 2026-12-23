@@ -175,3 +175,46 @@ describe("service-wide Recall settings", () => {
     await expect(new ControlApi().updateRecallConfig(false)).rejects.toMatchObject({ status: 502 });
   });
 });
+
+it("reviews the global prompt caching preference and shows route support", async () => {
+  const key = "PROMPT_CACHE_ENABLED";
+  let enabled = false;
+  const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+    expect(url).toBe("/control/api/config/prompt-cache");
+    if (init?.method === "PATCH") {
+      expect(JSON.parse(String(init.body))).toEqual({ items: [{ key, value: "true" }] });
+      enabled = true;
+    }
+    return jsonResponse({data: {update_time: "current", enabled, decision_supported: true,
+      generation_supported: false, invalid_stored_value: false,
+      items: [{key, value: String(enabled), effective_value: String(enabled), updated_at: "now"}]}});
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConfigPanel api={new ControlApi("synthetic-admin")} />);
+  fireEvent.click(screen.getByRole("button", {name: /^Prompt caching/}));
+  expect(await screen.findByText("switch applies")).toBeVisible();
+  expect(screen.getByText("provider-managed")).toBeVisible();
+  fireEvent.click(screen.getByRole("switch"));
+  save();
+  expect(await screen.findByText("Saved: on.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "Refresh prompt caching settings"}));
+  expect(await screen.findByRole("switch")).toHaveAttribute("aria-checked","true");
+});
+
+it("repairs the prompt cache preference in Chinese and rejects an unverified route on refresh", async () => {
+  vi.spyOn(window.navigator, "language", "get").mockReturnValue("zh-CN");
+  const config = { update_time: "now", enabled: false, invalid_stored_value: true, generation_supported: true, decision_supported: false,
+    items: [{ key: "PROMPT_CACHE_ENABLED", value: "", effective_value: "false", updated_at: "now" }] };
+  const repaired = { ...config, invalid_stored_value: false, items: [{...config.items[0], value: "false"}] };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({data: config}))
+    .mockResolvedValueOnce(jsonResponse({data: repaired})).mockResolvedValueOnce(jsonResponse({data: {...repaired, decision_supported: null}})));
+  render(<ConfigPanel api={new ControlApi("synthetic-admin")} />);
+  fireEvent.click(screen.getByRole("button", {name: /^提示缓存/}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("保存的值无效");
+  fireEvent.click(screen.getByRole("button", {name: "核对更改"}));
+  fireEvent.click(screen.getByRole("button", {name: "保存设置"}));
+  expect(await screen.findByText("设置已保存")).toHaveAttribute("role", "status");
+  fireEvent.click(screen.getByRole("button", {name: "刷新提示缓存设置"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法确认当前设置");
+  expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+});

@@ -290,6 +290,7 @@ func TestStructuredGenerationLogsProveRepairAndTransportFailures(t *testing.T) {
 					require.Equal(t, "fixture-operation", field("operation_id"))
 					require.NotEmpty(t, event.Exchange)
 					require.Contains(t, string(event.Fields["attempts"]), event.Exchange)
+					require.Contains(t, string(event.Fields["attempts"]), "provider_managed")
 					failedExchanges[field("assessment_id")] = event.Exchange
 				case "structured_ai.completed":
 					require.Equal(t, "INFO", event.Level)
@@ -336,4 +337,30 @@ func TestStructuredGenerationLogsProveRepairAndTransportFailures(t *testing.T) {
 			require.NotEmpty(t, chunks[successExchange+":response"])
 		})
 	}
+}
+
+type cacheTransport struct{ transportFunc }
+
+func (cacheTransport) SupportsPromptCache(string) bool { return true }
+func TestPromptCacheGenerationBudgets(t *testing.T) {
+	task := testTask()
+	task.Request.Model = "gpt-5.6"
+	counted := task.Request
+	counted.ExplicitCache = true
+	tokens, err := modelprovider.CountStructuredRequestTokens(counted, task.Tokenizer)
+	require.NoError(t, err)
+	calls := 0
+	service := generation.Service[string]{Transport: cacheTransport{func(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		calls++
+		require.True(t, request.ExplicitCache)
+		return modelprovider.StructuredResult{Content: `{"value":"complete"}`}, nil
+	}}}
+	ctx := modelprovider.WithPromptCache(t.Context(), modelprovider.PromptCache{Verified: true})
+	task.Request.MaxInputTokens = tokens
+	_, err = service.Run(ctx, task)
+	require.NoError(t, err)
+	task.Request.MaxInputTokens--
+	_, err = service.Run(ctx, task)
+	require.Error(t, err)
+	require.Equal(t, 1, calls)
 }

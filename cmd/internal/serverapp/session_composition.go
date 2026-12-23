@@ -20,7 +20,7 @@ func buildSessionApplication(deps rememberApplicationDependencies, repository se
 		Decisions: deps.Decisions, DecisionSettings: deps.DecisionSettings,
 		Limits: limits, Metrics: deps.Metrics, Logger: deps.Logger, DiagnosticProtector: deps.DiagnosticProtector,
 	})
-	return sessionservice.NewService(sessionservice.Dependencies{
+	return sessionservice.NewService(sessionservice.Dependencies{CacheSettings: deps.DecisionSettings,
 		Repository: repository, Preparer: preparer, Extractor: extraction.NewProvider(transport, model, limits).WithLogger(rootDiagnosticLogger(deps.Logger)),
 		Enabled: enabled, Tokenizer: limits.Tokenizer, Auditor: newRememberSecurityRejectionAuditAdapter(deps.Audit), Logger: deps.Logger,
 		DiagnosticProtector: deps.DiagnosticProtector,

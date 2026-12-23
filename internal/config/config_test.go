@@ -993,6 +993,34 @@ func TestValidateServerStartupRejectsAssessorBudgetWithoutRepairRoom(t *testing.
 	}
 }
 
+func TestPromptCacheStartupMinimum(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	setRequiredEmbeddingEnv()
+	setRequiredModelEnv()
+	cfg, err := Load()
+	require.NoError(t, err)
+	cfg.AIVerifierAPIURL = "https://api.openai.com/v1"
+	cfg.AIRememberModel = "gpt-5.6"
+	require.NoError(t, cfg.ValidateServerStartup())
+	low, high := 1, cfg.AIVerifierMaxInputTokens
+	for low < high {
+		mid := (low + high) / 2
+		cfg.AIVerifierMaxInputTokens = mid
+		if cfg.ValidateServerStartup() != nil {
+			low = mid + 1
+		} else {
+			high = mid
+		}
+	}
+	cfg.AIVerifierMaxInputTokens = low
+	require.NoError(t, cfg.ValidateServerStartup())
+	cfg.AIVerifierMaxInputTokens--
+	require.Error(t, cfg.ValidateServerStartup())
+	cfg.AIVerifierAPIURL = "https://gateway.invalid/v1"
+	require.NoError(t, cfg.ValidateServerStartup())
+}
+
 func TestValidateServerStartupReportsInputBudgetWhenFramingCannotFit(t *testing.T) {
 	clearEnv()
 	setRequiredEnv()

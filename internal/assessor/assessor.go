@@ -45,6 +45,7 @@ boundary_text inserts request-local markers at supplied punctuation, structural 
 const semanticAssessmentCorrectionInstruction = `Return one complete replacement JSON object matching the schema and immutable request. Correct all validation errors together. Preserve valid unrelated results. Copy only supplied evidence_id, candidate_evidence_id, start_ref, and end_ref values. Never return a patch, partial response, invented reference, numeric offset, or explanation.` + "\n\n" + SemanticAssessmentContextPolicy
 
 type SemanticAssessmentLimits struct {
+	ExplicitCache    bool `json:"-"`
 	MaxEvidenceItems int
 	Tokenizer        string
 	// Provider framing is part of the configured assessor budget. These fields

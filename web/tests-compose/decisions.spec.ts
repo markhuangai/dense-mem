@@ -11,6 +11,22 @@ for (const width of [1440, 768, 390]) {
     await page.getByLabel("Control token").fill(token);
     await page.getByRole("button", { name: "Unlock" }).click();
     await navigate(page, "Service settings");
+    await page.getByRole("button", { name: /^Prompt caching/ }).click();
+    const caching = page.getByRole("switch", { name: "Prompt caching" });
+    await expect(page.getByText("provider-managed", { exact: true })).toHaveCount(2);
+    await expect(caching).toHaveAttribute("aria-checked", "false");
+    for (const expected of ["true", "false"]) {
+      await caching.click();
+      await page.getByRole("button", { name: "Review changes", exact: true }).click();
+      await page.getByRole("button", { name: "Save config", exact: true }).click();
+      await expect(page.getByRole("status")).toContainText("Changes saved");
+      const reload = page.waitForResponse(response => response.url().endsWith("/control/api/config/prompt-cache") && response.request().method() === "GET");
+      await page.getByRole("button", { name: "Refresh prompt caching settings" }).click();
+      expect((await (await reload).json()).data.enabled).toBe(expected === "true");
+      await expect(caching).toHaveAttribute("aria-checked", expected);
+    }
+    await page.keyboard.press("Escape");
+    await expect(caching).toBeHidden();
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => { release = resolve; });
     await page.route("**/control/api/config/decisions", async (route) => {

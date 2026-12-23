@@ -106,7 +106,7 @@ func TestRecallHopDeduplicatesNormalizedCluesAcrossLookups(t *testing.T) {
 		if err := modelprovider.NotifyAdmission(c); err != nil {
 			return modelprovider.DecisionResult{}, err
 		}
-		packets = append(packets, r.Groups[0].Input.(hopPacket))
+		packets = append(packets, reconstructPacket(r.Groups[0].Input.(assessmentPacket)))
 		if len(packets) == 1 {
 			return hopFixtureChoice(r, first)
 		}
@@ -479,11 +479,27 @@ func hopFixtureContext(c context.Context, a requestctx.Actor, refresh func(conte
 func hopFixtureHit(text string) rc.RecallEvidenceHit {
 	return rc.RecallEvidenceHit{EvidenceID: uuid.NewString(), Context: text, SearchState: "current"}
 }
+func reconstructPacket(w assessmentPacket) hopPacket {
+	p := hopPacket{Round: w.Round, Question: w.Question}
+	for _, id := range w.Stops {
+		p.Options = append(p.Options, hopOption{ID: id})
+	}
+	for _, item := range w.Items {
+		p.Items = append(p.Items, item.hopItem)
+		for _, o := range item.Clues {
+			o.EvidenceID, o.SpaceID = item.EvidenceID, item.SpaceID
+			p.Options = append(p.Options, o)
+		}
+	}
+	return p
+}
+
 func hopFixtureChoice(r modelprovider.DecisionRequest, text string) (modelprovider.DecisionResult, error) {
 	if r.Workload != "recall_evidence_assessment" || len(r.Groups) != 1 || len(r.Groups[0].Questions) != 1 {
 		return modelprovider.DecisionResult{}, errors.New("unexpected fixture workload")
 	}
-	p, ok := r.Groups[0].Input.(hopPacket)
+	wire, ok := r.Groups[0].Input.(assessmentPacket)
+	p := reconstructPacket(wire)
 	if !ok {
 		return modelprovider.DecisionResult{}, errors.New("missing typed assessment packet")
 	}
@@ -1095,7 +1111,8 @@ func TestRecallHopDropsExpandedPeerButRetainsIndependentDiscovery(t *testing.T) 
 		if calls == 1 {
 			return hopFixtureChoice(r, "Harbor")
 		}
-		packet, ok := r.Groups[0].Input.(hopPacket)
+		wire, ok := r.Groups[0].Input.(assessmentPacket)
+		packet := reconstructPacket(wire)
 		if !ok {
 			return modelprovider.DecisionResult{}, errors.New("unexpected typed assessment")
 		}

@@ -28,6 +28,7 @@ const (
 )
 
 type Provider struct {
+	wire      batchOptions
 	adapter   adapter
 	config    config.DecisionProviderConfig
 	client    *http.Client
@@ -82,12 +83,13 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 		effective.config.MaxQuestionInputTokens = request.MaxQuestionInputTokens
 	}
 	p = &effective
+	p.wire.cache = modelprovider.CachePolicy(ctx).Resolve(modelprovider.DirectCacheSupport(p.config.Provider, p.config.APIURL, p.config.Model))
 	started := time.Now()
 	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.config.TimeoutSeconds)*time.Second)
 	defer cancel()
 	ctx = requestctx.WithSynchronizedProgress(ctx)
-	attrs := p.attributes(request)
+	attrs := append(p.attributes(request), attr("prompt_cache", observability.DecisionLogValue(p.wire.cache)))
 	p.log(ctx, slog.LevelInfo, "decision.task.started", append(attrs, attr("action", "evaluate"))...)
 	defer func() {
 		level, action := slog.LevelInfo, "return_complete_answers"
@@ -119,6 +121,16 @@ func (p *Provider) Decide(ctx context.Context, request modelprovider.DecisionReq
 		}
 		p.log(ctx, slog.LevelError, "decision.configuration.invalid", append(attrs, attr("reason_code", reason), attr("error", err.Error()))...)
 		return result, p.failure("invalid effective decision token budgets", "request_invalid", 0, err)
+	}
+	if request.Shared != nil {
+		entry, e := json.Marshal(map[string]any{"shared": request.Shared})
+		if e != nil {
+			return result, p.failure("invalid shared input", "request_invalid", 0, e)
+		}
+		p.wire.shared, err = p.adapter.prepareState(entry[1 : len(entry)-1])
+		if err != nil {
+			return result, p.failure("invalid shared input", "request_invalid", 0, err)
+		}
 	}
 	batches, err := p.pack(ctx, request.Groups, attrs)
 	if err != nil {
@@ -228,7 +240,7 @@ func (c codec) prepareState(wire []byte) ([]byte, error) {
 }
 
 func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGroup, attrs []observability.LogAttr) ([]batch, error) {
-	emptyBody, emptyPrefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, nil)
+	emptyBody, emptyPrefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, p.wire, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +270,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 			return nil, err
 		}
 		item := preparedDecisionGroup{id: group.ID, wire: wire}
-		_, prefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, []preparedDecisionGroup{item})
+		_, prefix, _, _, err := p.adapter.encodePreparedBatch(p.config.Model, p.wire, []preparedDecisionGroup{item})
 		if err != nil {
 			return nil, err
 		}
@@ -268,7 +280,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 		}
 		item.prefixTokens = prefixTokens - basePrefixTokens
 		for _, question := range group.Questions {
-			preparedQuestion, err := p.adapter.encodePreparedQuestion(group.ID, question)
+			preparedQuestion, err := p.adapter.encodePreparedQuestion(group.ID, question, len(p.wire.shared) > 0)
 			if err != nil {
 				return nil, err
 			}
@@ -302,7 +314,7 @@ func (p *Provider) pack(ctx context.Context, groups []modelprovider.DecisionGrou
 			nextQuestions := questionCount + len(item.questions)
 			nextWire := wireBytes + len(item.wire) + item.questionBytes + max(0, nextQuestions-1) - max(0, questionCount-1)
 			nextPrefix := prefixEstimate + item.prefixTokens
-			if count > 0 {
+			if count > 0 || len(p.wire.shared) > 0 {
 				nextWire++
 				nextPrefix++
 			}
@@ -346,7 +358,7 @@ func (p *Provider) encodePreparedBatch(ctx context.Context, groups []preparedDec
 	if err := ctx.Err(); err != nil {
 		return batch{}, err
 	}
-	body, prefix, questions, largest, err := p.adapter.encodePreparedBatch(p.config.Model, groups)
+	body, prefix, questions, largest, err := p.adapter.encodePreparedBatch(p.config.Model, p.wire, groups)
 	if err != nil {
 		return batch{}, err
 	}
@@ -407,6 +419,11 @@ func (p *Provider) call(ctx context.Context, batch batch, common []observability
 	httpStage := "rerank_http"
 	hop := workload == observability.AIOperationRecallAssessment
 	privateAdmission := hop || modelprovider.AdmissionPayloadProtection(ctx)
+	if workload == observability.AIOperationRecallReranking {
+		scope := observability.ExchangeScopeFromContext(ctx)
+		receipt.ExchangeID = uuid.NewString()
+		fields = append(fields, attr("exchange_id", receipt.ExchangeID), attr("lookup", scope.Lookup), attr("space_id", scope.SpaceID))
+	}
 	if hop {
 		httpStage = "assessment_http"
 		scope := observability.ExchangeScopeFromContext(ctx)

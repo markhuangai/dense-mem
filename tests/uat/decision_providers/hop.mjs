@@ -30,11 +30,9 @@ function privateRows(childID,since,secrets) {
   return structuredLogRecords(wire);
 }
 function admittedPacketWire(packet) {
-  const { round, question, items, options }=packet;
-  // Match the Go packet's declared field order and omitempty for reserved IDs.
-  return JSON.stringify({round,question,items:items.map(({evidence_id,space_id,text})=>({evidence_id,space_id,text})),
-    options:options.map(o=>({id:o.id,...(o.evidence_id?{evidence_id:o.evidence_id}:{}),...(o.space_id?{space_id:o.space_id}:{}),
-      ...(o.text?{text:o.text}:{}),start:o.start,end:o.end}))});
+  const { round, question, items, stops }=packet;
+  return JSON.stringify({round,question,items:items.map(({evidence_id,space_id,text,clues})=>({evidence_id,space_id,text,
+    clues:clues.map(({id,text,start,end})=>({id,text,start,end}))})),stops});
 }
 function body(rows,predicate) {
   const matching=rows.filter(predicate);
@@ -58,8 +56,8 @@ function proveAttempts(rows,expected,route,excluded,failedEnvelope) {
     assert(index===0 || m.operation_id===markers[0].operation_id && m.recall_id===markers[0].recall_id,"attempt escaped the request");
     assert(round===1 ? m.assessment_id===roundOne : m.assessment_id!==roundOne,"round identity reused or lost");
     const packet=body(rows,r=>r.msg==="recall_hop_assessment" && r.exchange_id===m.exchange_id);
-    assert(packet.round===round && packet.items.length<=10 && packet.options.length>=2 &&
-      excluded.every(id=>!packet.items.some(i=>i.evidence_id===id) && !packet.options.some(o=>o.evidence_id===id)),"ineligible Evidence was sent to an assessor");
+    assert(packet.round===round && packet.items.length<=10 && JSON.stringify(packet.stops)==='["sufficient","no_clue"]' &&
+      excluded.every(id=>!packet.items.some(i=>i.evidence_id===id)),"ineligible Evidence was sent to an assessor");
     assert(digest(admittedPacketWire(packet))===m.input_sha256,"wrong original packet checksum");
     const event=route==="decision"?"decision.exchange.payload":"ai_exchange_payload";
     const exchanged=dir=>body(rows,r=>r.msg===event && r.exchange_id===m.exchange_id && r.direction===dir && r.transport_capture_state==="captured");
@@ -67,7 +65,7 @@ function proveAttempts(rows,expected,route,excluded,failedEnvelope) {
     const state=route==="decision"?JSON.parse(input.input).packet:JSON.parse(input.messages.find(x=>x.role==="user").content);
     same(state,packet,"wire packet differs from protected admitted input");
     const options=route==="decision"?input.questions[0].choices.map(o=>o.value):input.response_format.json_schema.schema.properties.option.enum;
-    same(options,packet.options.map(o=>o.id),"wire options lost order or identity");
+    same(options,[...packet.stops,...packet.items.flatMap(item=>item.clues.map(o=>o.id))],"wire options lost order or identity");
     const picked=route==="decision"?output.answers[0]?.choice:output.choices[0]?.message?.content && JSON.parse(output.choices[0].message.content).option;
     if(outcome==="validated") {
       if(route==="generation") {

@@ -31,6 +31,7 @@ const (
 	MaxOperationLogMaxMiB               = 1048576
 	AppConfigPrivateMemoryRetentionDays = "PRIVATE_MEMORY_RETENTION_DAYS"
 
+	AppConfigPromptCacheEnabled    = "PROMPT_CACHE_ENABLED"
 	AppConfigRecallMultiHopEnabled = "RECALL_MULTI_HOP_ENABLED"
 
 	AppConfigRecallFeedbackEnabled       = "RECALL_FEEDBACK_ENABLED"
@@ -140,6 +141,14 @@ type PrivateMemoryRuntimeConfig struct {
 
 // RecallConfigSettings is the private control panel's current, repairable snapshot.
 // A missing or invalid stored value is presented as an empty string, never as raw data.
+type PromptCacheSettings struct {
+	UpdateTime          string          `json:"update_time"`
+	Items               []AppConfigItem `json:"items"`
+	Enabled             bool            `json:"enabled"`
+	InvalidStoredValue  bool            `json:"invalid_stored_value"`
+	DecisionSupported   bool            `json:"decision_supported"`
+	GenerationSupported bool            `json:"generation_supported"`
+}
 type RecallConfigSettings struct {
 	UpdateTime         string              `json:"update_time"`
 	Items              []AppConfigItem     `json:"items"`

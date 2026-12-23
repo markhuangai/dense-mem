@@ -102,7 +102,12 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Server settings: Decision provider ${feature("decision_configured")}, Recall reranking ${feature("recall_reranking")}, multi-hop ${feature("multi_hop")}, expansion ${feature("expansion")}`,
     `- Scoring policy: \`${setting("scoring_policy")}\``,
     `- Answer workers per dataset: ${number(workers)}`,
-    "- This run’s numeric results are in `evaluation-comparison` for two days.",
+    "- Numeric artifacts including `evaluation-comparison` request 90 days of retention. Check Actions for expiry.",
+    ...(report.initial_recall ? [
+      `- Initial Recall under 500 ms, ${report.initial_recall.under_500_ms}/${report.initial_recall.assigned} assigned. Validated returns ${report.initial_recall.validated}.`,
+      `- Validated p50 / p95 (ns) ${report.initial_recall.p50_ns ?? unavailable} / ${report.initial_recall.p95_ns ?? unavailable}.`,
+      `- Timely nondegraded returns with any / all support ${report.initial_recall.timely_any_support ?? unavailable} / ${report.initial_recall.timely_all_support ?? unavailable}. Unmeasured ${report.initial_recall.support_unavailable}.`,
+    ] : []),
     "",
     ...selectionLines(report),
     ...(report.reader_mode && report.seed_version ? [`- Requested seed version: ${label(report.seed_version)}`] : []),

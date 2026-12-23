@@ -18,6 +18,9 @@ on:
       reader_mode:
         type: string
         default: single
+      decision_provider:
+        type: string
+        default: default
       multi_hop:
         type: boolean
         default: true
@@ -80,6 +83,7 @@ env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: answers
   EVAL_READER_MODE: ${{ inputs.reader_mode }}
+  EVAL_DECISION_PROVIDER: ${{ inputs.decision_provider }}
   EVAL_MULTI_HOP: ${{ inputs.multi_hop }}
   EVAL_REQUESTED_IMAGE: ${{ inputs.requested_image }}
   EVAL_IMAGE_REVISION: ${{ inputs.image_revision }}
@@ -236,7 +240,7 @@ jobs:
           DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
           DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
           DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
-          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ inputs.mode == 'live' && secrets.eval-decision-api-key || '' }}
+          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ inputs.mode == 'live' && inputs.decision_provider != 'absent' && secrets.eval-decision-api-key || '' }}
           DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
         run: exec node tests/eval/scripts/workflow.mjs run
@@ -257,7 +261,7 @@ jobs:
         with:
           name: evaluation-${{ matrix.dataset }}-off
           path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off/public/**/*.json
-          retention-days: 2
+          retention-days: 90
           if-no-files-found: warn
 
   aggregate:
@@ -300,5 +304,5 @@ jobs:
         with:
           name: evaluation-comparison
           path: ${{ runner.temp }}/evaluation-reports/aggregate/comparison.json
-          retention-days: 2
+          retention-days: 90
           if-no-files-found: error

@@ -346,8 +346,85 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
   return result;
 }
 
+// Pool question observations across the selected roster, including datasets
+// whose artifacts never arrived. Readers share an initial call.
+export function poolInitial(outcomes, assigned) {
+  const latency = [];
+  const distribution = {};
+  const statuses = { missing: assigned - outcomes.length, unissued: 0, invalid: 0, failed: 0, interrupted: 0 };
+  let under = 0, any = 0, all = 0, measured = 0, degraded = 0, empty = 0;
+  for (const row of outcomes) {
+    if (row.status !== "validated") { statuses[row.status]++; continue; }
+    latency.push(row.elapsed_ns);
+    const timely = row.elapsed_ns < 500_000_000;
+    if (timely) under++;
+    if (row.degraded) degraded++;
+    if (!row.hits) empty++;
+    if (!row.support) continue;
+    const { delivered, mapped } = row.support;
+    measured++;
+    const pair = delivered + "/" + mapped;
+    distribution[pair] = (distribution[pair] ?? 0) + 1;
+    if (timely && !row.degraded && delivered > 0) {
+      any++;
+      if (delivered === mapped) all++;
+    }
+  }
+  latency.sort((a, b) => a - b);
+  const percentile = p => latency[Math.ceil(latency.length * p / 100) - 1] ?? null;
+  return { assigned, statuses, late: latency.length - under, validated: latency.length, missing_or_failed: assigned - latency.length, degraded, empty,
+    p50_ns: percentile(50), p95_ns: percentile(95), under_500_ms: under, under_500_rate: assigned ? under / assigned : null,
+    timely_any_support: measured ? any : null, timely_all_support: measured ? all : null,
+    support_unavailable: assigned - measured, distribution };
+}
+
+// Match Go encoding/json for the ordered identity projection, including HTML escaping.
+function goJSONHash(value) {
+  return sha256(JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, c =>
+    "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+}
+
+export function initialAssignment(report) {
+  const id = report.identity, s = report.server_settings;
+  const header = goJSONHash([id.workflow_run_id, id.run_id, id.job, id.run_attempt, id.source_revision,
+    id.image, id.registry_sha256, id.dataset, id.seed_image, id.canonical_sha256, id.heading_policy ?? "",
+    report.headings?.digest ?? "", id.reader_mode, id.decision_provider, id.multi_hop, s?.decision_route,
+    s?.decision_configured, s?.recall_reranking, s?.multi_hop, id.model, id.embedding_model,
+    id.embedding_dimensions, id.prompt_sha256, report.initial_recall.roster_sha256]);
+  return ordinal => sha256(header + ":" + ordinal);
+}
+
+function verifiedInitial(report, count) {
+  const initial = report.initial_recall;
+  if (initial?.version !== 1 || !/^[a-f0-9]{64}$/.test(initial.roster_sha256) ||
+      !Array.isArray(initial.outcomes) || initial.outcomes.length !== count) return false;
+  const ids = new Map();
+  if (report.identity.job !== "datasets" || report.identity.run_attempt !== 1) return false;
+  const assignment = initialAssignment(report);
+  const correlations = new Set();
+  for (const [i, row] of initial.outcomes.entries()) {
+    if (row?.ordinal !== i || row.assignment_sha256 !== assignment(i) || typeof row.question_id !== "string" || !row.question_id || ids.has(row.question_id) ||
+        !["validated", "missing", "unissued", "invalid", "failed", "interrupted"].includes(row.status) ||
+        !Number.isSafeInteger(row.elapsed_ns) || row.elapsed_ns < 0 || typeof row.degraded !== "boolean" ||
+        !Number.isInteger(row.hits) || row.hits < 0 || row.hits > 10) return false;
+    if (row.correlation_sha256) {
+      if (!/^[a-f0-9]{64}$/.test(row.correlation_sha256) || correlations.has(row.correlation_sha256)) return false;
+      correlations.add(row.correlation_sha256);
+    }
+    ids.set(row.question_id, row);
+    if (row.support !== null && (row.status !== "validated" || !Number.isSafeInteger(row.support?.delivered) ||
+        !Number.isSafeInteger(row.support?.mapped) || row.support.mapped < 1 || row.support.delivered < 0 ||
+        row.support.delivered > row.support.mapped || (!row.hits && row.support.delivered))) return false;
+  }
+  const roster = goJSONHash([...ids.keys()]);
+  return initial.roster_sha256 === roster && Array.isArray(report.scores) && report.scores.every(score =>
+    /^[a-f0-9]{64}$/.test(score.initial_sha256) && ids.get(score.question_id)?.initial_sha256 === score.initial_sha256 &&
+    (!score.completed || ids.get(score.question_id).status === "validated"));
+}
+
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr,
-    reader_mode = "single", multi_hop = true, live = true }) {
+    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true }) {
+  const pooled = [];
   const selected = reader_mode === "single" ? ["single"] : readers;
   const configs = new Set();
   const datasets = registry.datasets.map(dataset => {
@@ -359,7 +436,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     if (matches.length !== 1) return unavailable(matches.length ? "duplicate reports" : "missing or timed-out dataset");
     const report = matches[0];
     const identity = report.identity;
-    if (identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
+    if ((live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
         String(identity.workflow_run_id) !== String(runID) || identity.source_revision !== source ||
         identity.image !== image || identity.registry_sha256 !== registryHash ||
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
@@ -385,8 +462,11 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       return unavailable("invalid report denominator or scoring policies");
     }
     const settings = report.server_settings;
-    const verified = (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
-      settings?.decision_configured === true && typeof settings.recall_reranking === "boolean" &&
+    const initialVerified = !live || verifiedInitial(report, questions.rows);
+    const verified = initialVerified && (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
+      settings?.decision_configured === (decision_provider !== "absent") && typeof settings.recall_reranking === "boolean" &&
+      (decision_provider === "default" || settings.recall_reranking === (decision_provider === "configured")) &&
+      settings.decision_route === (decision_provider === "absent" ? "absent" : "openai/gpt-6-luna") &&
       settings.multi_hop === multi_hop)) && report.capture_complete === true && !report.capture_failure && report.model_verified_before_cutoff === true &&
       report.owned_cleanup === true && report.restored_rows === corpus.rows &&
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");
@@ -400,11 +480,16 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       else if (metrics.incomplete_questions !== 0) failure = "missing or inconsistent current answer rows";
       else failure = "terminal report incomplete";
     }
-    configs.add(JSON.stringify([identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
+    const initial = report.initial_recall?.outcomes;
+    if (live && initialVerified && typeof settings?.recall_reranking === "boolean" && settings?.decision_configured === (decision_provider !== "absent") && settings.multi_hop === multi_hop &&
+        settings.decision_route === (decision_provider === "absent" ? "absent" : "openai/gpt-6-luna") &&
+        (decision_provider === "default" || settings.recall_reranking === (decision_provider === "configured"))) pooled.push(...initial);
+    configs.add(JSON.stringify([settings?.decision_configured, settings?.recall_reranking, identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
       dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
-      server_settings: Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
-        [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])),
+      server_settings: { decision_route: ["absent", "openai/gpt-6-luna"].includes(settings?.decision_route) ? settings.decision_route : null,
+        ...Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
+        [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])) },
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
       ...(report.headings?.policy === "remember.heading.v1" ? { headings: Object.fromEntries(
         ["titles", "generated", "skipped", "vectors", "scans", "inspected", "assessments", "embedding_batches", "retries", "input_tokens", "output_tokens", "unknown_usage", "storage_bytes"]
@@ -413,7 +498,8 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     };
   });
   return {
-    reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
+    ...(live ? { initial_recall: configs.size > 1 ? null : poolInitial(pooled, registry.datasets.reduce((n, d) => n + d.questions.rows, 0)) } : {}),
+    decision_provider, reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
     condition: "off",
     complete: datasets.every((row) => row.complete) && configs.size === 1,
     expected_answers: datasets.reduce((sum, row) => sum + row.expected, 0),

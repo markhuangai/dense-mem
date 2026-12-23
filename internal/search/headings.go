@@ -21,12 +21,13 @@ import (
 )
 
 type HeadingMaintenance struct {
-	Protector  observability.DiagnosticProtector
-	Repository knowledge.HeadingRepository
-	Transport  modelprovider.StructuredTransport
-	Limits     assessor.SemanticAssessmentLimits
-	Executor   *semanticwrite.Executor
-	Logger     *slog.Logger
+	CacheSettings modelprovider.PromptCacheSource
+	Protector     observability.DiagnosticProtector
+	Repository    knowledge.HeadingRepository
+	Transport     modelprovider.StructuredTransport
+	Limits        assessor.SemanticAssessmentLimits
+	Executor      *semanticwrite.Executor
+	Logger        *slog.Logger
 }
 
 func (s HeadingMaintenance) Start(ctx context.Context) {
@@ -53,6 +54,7 @@ func (s HeadingMaintenance) Start(ctx context.Context) {
 	}
 }
 func (s HeadingMaintenance) prepare(ctx context.Context, w knowledge.HeadingWork, item knowledge.HeadingItem) (err error) {
+	ctx = modelprovider.FreezePromptCache(ctx, s.CacheSettings)
 	ctx = observability.WithMetricIdentity(ctx, item.TeamID, item.OwnerID)
 	ctx = modelprovider.WithAdmissionPayloadProtection(ctx)
 	deadline, _ := ctx.Deadline()

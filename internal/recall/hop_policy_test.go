@@ -173,3 +173,31 @@ func TestRecallBoundStrategyRequiresAReadableMatchingPortalValue(t *testing.T) {
 		require.Len(t, store.reads, n)
 	}
 }
+
+type cacheOnlySettings struct {
+	modelprovider.DecisionSettings
+	reads int
+}
+
+func (f *cacheOnlySettings) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	f.reads++
+	return modelprovider.PromptCache{Enabled: true, Verified: true, Revision: "fixture"}
+}
+
+func TestRecallCacheOnlyReadRequiresAuthentication(t *testing.T) {
+	source := &cacheOnlySettings{}
+	s := &recallService{decisionSettings: source}
+	var policy modelprovider.PromptCache
+	_, _, err := s.hopPolicy(t.Context(), &policy)
+	require.Error(t, err)
+	require.Zero(t, source.reads)
+	ctx := hopFixtureContext(t.Context(), hopFixtureActor(hopFixtureSpace(domain.MemorySpaceTeamShared)), nil)
+	enabled, degraded, err := s.hopPolicy(ctx, &policy)
+	require.NoError(t, err)
+	require.False(t, enabled)
+	require.Nil(t, degraded)
+	require.True(t, policy.Enabled)
+	frozen := modelprovider.WithPromptCache(ctx, policy)
+	require.Equal(t, policy, modelprovider.CachePolicy(modelprovider.FreezePromptCache(frozen, source)))
+	require.Equal(t, 1, source.reads)
+}

@@ -265,6 +265,7 @@ func (p *rememberSynchronousProcessor) processRememberUnlocked(
 		return fail(SecurityRejectionFailure(input.SecuritySignals, input.SecuritySignalsTruncated, "initial_scan"), "assessment")
 	}
 	ReportProgress(ctx, ProgressPreparingIntake)
+	ctx = modelprovider.FreezePromptCache(ctx, p.decisionSettings)
 	decisionSnapshot, err := p.rememberDecisionSnapshot(ctx)
 	if err != nil {
 		return fail(err, "assessment")

@@ -57,19 +57,37 @@ func dispatchMemory(ctx context.Context, client *HTTPClient, tool string, argume
 	return call, err
 }
 
-func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) (result MemoryCall) {
+func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) MemoryCall {
+	call, event := scoringMemoryAttempts(ctx, client, tool, args, slot, questionID, index)
+	if event != nil {
+		if err := client.Capture.EmitTerminal(ctx, "memory_transport_attempt", event); err != nil {
+			call.Error = client.Capture.ProtectError(err)
+		} else if ctx.Err() != nil {
+			call.Error = ctx.Err().Error()
+		}
+	}
+	return call
+}
+
+func scoringMemoryAttempts(ctx context.Context, client *HTTPClient, tool string, args map[string]any, slot *answerSlot, questionID string, index int) (result MemoryCall, terminal map[string]any) {
 	// Scores include all attempts and waits. Attempt events retain dispatch latency.
 	started := time.Now()
-	defer func() { result.ElapsedMS = elapsedMS(started) }()
 	var timing ReaderWaitTiming
+	var attempts []TransportAttempt
+	defer func() {
+		result.ElapsedMS = elapsedMS(started)
+		result.Attempts = timing.Attempts
+		result.Transport = attempts
+	}()
 	ctx = context.WithValue(ctx, readerHTTPKey{}, &timing)
 	for {
 		before := timing.Attempts
 		call, err := dispatchMemory(ctx, client, tool, args)
 		if timing.Attempts == before {
-			return call
+			return call, nil
 		}
 		plan := planScoringRetry(ctx, err, timing.Attempts)
+		attempts = append(attempts, TransportAttempt{Number: timing.Attempts, Correlation: opaqueReference(call.CorrelationID), ElapsedMS: call.ElapsedMS, Failed: err != nil, Retry: plan.reason == "scheduled", HTTPStatus: plan.status})
 		event := map[string]any{
 			"question_id": questionID, "call_index": index, "tool": tool, "attempt": timing.Attempts,
 			"correlation_id": call.CorrelationID, "elapsed_ms": call.ElapsedMS, "error": call.Error,
@@ -84,19 +102,23 @@ func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, arg
 			event["http_status"], event["network_failure"] = plan.status, plan.network
 			event["reason"], event["hint_source"], event["wait_ms"] = plan.reason, plan.hint, plan.waitMS()
 		}
+		// The caller validates the final response before publishing its attempt.
+		if plan.reason != "scheduled" {
+			if plan.reason == "deadline" {
+				call.Error = context.DeadlineExceeded.Error()
+			}
+			if ctx.Err() != nil {
+				call.Error = ctx.Err().Error()
+			}
+			return call, event
+		}
 		if captureErr := client.Capture.EmitTerminal(ctx, "memory_transport_attempt", event); captureErr != nil {
 			call.Error = client.Capture.ProtectError(captureErr)
-			return call
+			return call, nil
 		}
 		if ctx.Err() != nil {
 			call.Error = ctx.Err().Error()
-			return call
-		}
-		if plan.reason == "deadline" {
-			call.Error = context.DeadlineExceeded.Error()
-		}
-		if plan.reason != "scheduled" {
-			return call
+			return call, nil
 		}
 		start := time.Now()
 		if slot != nil {
@@ -118,7 +140,7 @@ func scoringMemoryCall(ctx context.Context, client *HTTPClient, tool string, arg
 		}
 		if err != nil {
 			call.Error = scoringError(client.Capture, err)
-			return call
+			return call, nil
 		}
 	}
 }

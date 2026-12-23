@@ -124,6 +124,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	}
 	if scenario == "answer 524" {
 		manifest.Mode, manifest.Phase = "live", "answers"
+		manifest.DecisionProvider = "default"
 		manifest.ReaderMode, manifest.MultiHop = "single+multiple", new(false)
 		const key = "answer-provider-credential-canary"
 		ctx = observability.WithAuthenticationSecrets(ctx, requestCredential)
@@ -154,6 +155,9 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	switch scenario {
 	case "answer 524":
 		require.NoError(t, err)
+		require.Equal(t, "default", report.Identity.DecisionProvider)
+		require.NotNil(t, report.ServerSettings)
+		require.Equal(t, "openai/gpt-6-luna", report.ServerSettings.DecisionRoute)
 		require.EqualValues(t, 10, calls.Load())
 		require.True(t, report.ModelVerified && report.CaptureComplete)
 		require.False(t, report.Complete)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"log/slog"
@@ -121,6 +122,7 @@ func TestMCPStageTimingSessionReplay(t *testing.T) {
 	var logs bytes.Buffer
 	logger := observability.NewConsoleWithProtector(slog.LevelDebug, nil, &logs)
 	ctx, call := observability.NewMCPObserver([]string{"ingest_session"}, nil, nil).Start(ctx, "ingest_session", time.Now(), logger.ContextSlog())
+	ctx = modelprovider.WithPromptCache(ctx, modelprovider.PromptCache{Verified: true, Enabled: true, Revision: "after-save"})
 	result, err := svc.Ingest(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, "completed", result.ProcessingState)

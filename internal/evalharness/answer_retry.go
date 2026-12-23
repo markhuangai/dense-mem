@@ -224,7 +224,7 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		if retrying {
 			result.ReaderWait.Retries++
 		}
-		attempt := ProviderAttempt{Number: number, ElapsedMS: float64(time.Since(called)) / float64(time.Millisecond), UsageState: "unavailable"}
+		attempt := ProviderAttempt{Turn: len(result.Calls), Regeneration: regeneration, Number: number, ElapsedMS: float64(time.Since(called)) / float64(time.Millisecond), UsageState: "unavailable"}
 		if response.UsageAvailable {
 			attempt.Input, attempt.Output, attempt.Total = response.PromptTokens, response.CompletionTokens, response.TotalTokens
 			attempt.UsageState = "observed"

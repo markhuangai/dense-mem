@@ -113,6 +113,16 @@ func ReadManifest(path string) (Manifest, error) {
 		return manifest, errors.New("missing live evaluation phase")
 	}
 	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "answers" {
+		provider := os.Getenv("EVAL_DECISION_PROVIDER")
+		if provider == "" {
+			provider = "default"
+		}
+		if manifest.DecisionProvider == "" && os.Getenv("EVAL_DECISION_PROVIDER") == "" {
+			manifest.DecisionProvider = "default"
+		}
+		if provider != manifest.DecisionProvider || (provider != "default" && provider != "absent" && provider != "configured") {
+			return manifest, errors.New("decision_provider differs from the requested scoring job")
+		}
 		requested := os.Getenv("EVAL_READER_MODE")
 		if requested == "" {
 			requested = readerSingle
@@ -124,10 +134,13 @@ func ReadManifest(path string) (Manifest, error) {
 		if hop == "" {
 			hop = "true"
 		}
+		if requested == "single+multiple" && hop == "true" {
+			return manifest, errors.New("both readers require multi_hop=false")
+		}
 		if manifest.MultiHop == nil || strconv.FormatBool(*manifest.MultiHop) != hop {
 			return manifest, errors.New("multi_hop differs from the requested scoring job")
 		}
-	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil {
+	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil || manifest.DecisionProvider != "" {
 		return manifest, errors.New("reader_mode and multi_hop require live shared answers")
 	}
 	if manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {

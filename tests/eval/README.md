@@ -183,7 +183,7 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. Live scoring requires Decisions. With multi-hop enabled, the
+selects the runtime. Live scoring defaults to configured Decisions. With multi-hop enabled, the
 workflow rejects `single+multiple` before starting any dataset. Choose
 `reader_mode=single` or disable multi-hop to use both readers.
 
@@ -191,6 +191,15 @@ workflow rejects `single+multiple` before starting any dataset. Choose
   `multi_turn`. Both readers start from copies of the same first Recall.
 - `multi_hop=true` lets the server make up to two grounded lookups inside
   each Recall. Set it to `false` to disable them for either reader selection.
+
+| Example | `decision_provider` | `multi_hop` | Initial Recall |
+| --- | --- | --- | --- |
+| A | `absent` | `false` | Hybrid retrieval only |
+| B | `absent` | `true` | Hybrid retrieval and generative hop assessment |
+| C | `configured` | `false` | Hybrid retrieval and Decision reranking |
+| D | `configured` | `true` | Decision reranking and Decision hop assessment |
+
+Choose one row per request. All four use managed embeddings. Explicit C and D require effective reranking on. The default selection (`default`) uses the configured provider and honors the saved reranking preference. Turning off reranking leaves Decision hop assessment available. Select `absent` to omit the Decision credential and use generation for hops. The runner verifies the selected route and hop setting before preparation and checks them again at scoring.
 
 Fixtures always use both readers with hopping disabled. Archived trials
 remain available for offline analysis only.
@@ -213,7 +222,7 @@ and each available dataset’s pinned seed digest.
 The concurrency limit is `floor(20 / answer_workers)`.
 
 Use a current image that supports OpenAI Decisions and the multi-hop Recall
-control API. Live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
+control API. Only configured live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
 Actions secret. It can have the same value as the embedding or generation key.
 The workflow requires an explicit value and reports `decision_api_key` if
 it is missing or invalid. Fixtures and seed jobs have no Decision credential.
@@ -430,10 +439,18 @@ remain incomplete against the full selected denominator. Keep raw
 checkpoints private. A runner loss or failed upload can leave a dataset unavailable.
 
 Read the Actions summary for counts, retrieval and answer scores, available
-usage and timing by dataset and policy. Download the numeric artifacts within
-two days. The shared `evaluation-<dataset>-off` artifact contains selected
+usage and timing by dataset and policy. Both numeric uploads request 90 days. Check actual expiry in Actions. The shared `evaluation-<dataset>-off` artifact contains selected
 reader scores and its cleanup receipt. The `-off` suffix refers to topic
 maintenance and says nothing about hopping. `evaluation-comparison` contains only the current aggregate.
+
+In `scores.json`, join `initial_recall.outcomes` to scores by question ID.
+Count each assignment once. The caller duration includes admission, retries
+and validation. Worker scheduling and reader time are separate. Pool validated
+durations for nearest-rank p50 and p95. Compare strictly below 500 ms against
+all assignments. Timely any/all sentence counts exclude degraded calls.
+A null support measurement is unavailable. A measured zero means no complete
+labeled sentence appeared in the returned top ten. The aggregate reports
+the delivered/mapped distribution without setting a quality threshold.
 
 If a job fails, inspect the first failed step for that run, attempt and
 dataset. Check authorization, seed verification, scoring, protected capture,
@@ -441,7 +458,7 @@ cleanup and artifact transfer. A failed download makes all unverified counts
 unavailable. After a successful download, verified partial results stay
 visible against the full selected denominator. Keep protected logs and vectors private.
 
-Each live dataset server uses OpenAI Decisions at `https://api.openai.com/v1`
+Each configured live dataset server uses OpenAI Decisions at `https://api.openai.com/v1`
 with `gpt-6-luna`, 32,000 input tokens per request and question, a ten-second
 timeout and concurrency four. Recall reranking defaults on for both readers.
 An explicit off preference in **Service settings → Model decisions → Recall
@@ -451,7 +468,7 @@ Before scoring, the runner verifies the disposable server and database,
 sets **Multi-hop Recall** through its private Control Portal and independently
 reads it back to confirm the requested boolean. The same setting covers the shared first Recall and later
 multi-turn searches. Production defaults stay unchanged. An incompatible API,
-unconfigured provider or unconfirmed setting stops live scoring. Check the
+provider mismatch or unconfirmed setting stops live scoring. Check the
 `server_settings` event for the effective flags. Expansion is observed later
 on the first text ranking packet.
 

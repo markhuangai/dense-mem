@@ -37,11 +37,13 @@ func (w *headingWorkTest) Publish(ctx context.Context, _ knowledge.HeadingItem, 
 func TestHeadingUnitMaintenance(t *testing.T) {
 	item := knowledge.HeadingItem{Decision: knowledge.Heading{Kind: "title", Text: "Atlas", Model: "configured"}, Parts: []knowledge.HeadingPart{{Body: "Atlas\n"}, {Index: 1, Body: "Tail"}, {Index: 2, Body: "Reused", Reused: true}, {Index: 3, Body: "Current", CurrentInputHash: knowledge.HeadingInputHash("Atlas\nCurrent")}}}
 	item.Contract = knowledge.ActiveSearchContract{EmbeddingContractID: uuid.NewString(), EmbeddingDimensions: 2, EmbeddingModel: "m", SearchIndexGenerationID: uuid.NewString(), IndexGeneration: 1}
-	provider := &searchReconciliationProviderStub{model: "m", dimensions: 2, embedBatch: func(_ context.Context, texts []string) ([][]float32, string, error) {
+	provider := &searchReconciliationProviderStub{model: "m", dimensions: 2, embedBatch: func(ctx context.Context, texts []string) ([][]float32, string, error) {
+		require.True(t, modelprovider.CachePolicy(ctx).Enabled)
 		require.Equal(t, []string{"Atlas\nTail"}, texts)
 		return [][]float32{{1, 0}}, "m", nil
 	}}
-	worker := HeadingMaintenance{Executor: semanticwrite.NewProviderExecutor(provider), Logger: slog.Default()}
+	source := &headingCacheSource{}
+	worker := HeadingMaintenance{CacheSettings: source, Executor: semanticwrite.NewProviderExecutor(provider), Logger: slog.Default()}
 	w := &headingWorkTest{}
 	require.NoError(t, worker.prepare(t.Context(), w, item))
 	require.Equal(t, []float32{1, 0}, w.saved[knowledge.HeadingInputHash("Atlas\nTail")])
@@ -49,6 +51,7 @@ func TestHeadingUnitMaintenance(t *testing.T) {
 	require.NoError(t, worker.prepare(t.Context(), w, item))
 	require.Empty(t, w.saved)
 	require.Equal(t, 1, provider.batchCalls)
+	require.Equal(t, 2, source.reads)
 }
 func TestHeadingUnitDiagnostics(t *testing.T) {
 	var buf bytes.Buffer
@@ -151,4 +154,11 @@ func TestHeadingUnitMaintenanceDispatchCounts(t *testing.T) {
 	item.Contract = knowledge.ActiveSearchContract{EmbeddingModel: "m", EmbeddingDimensions: 2, EmbeddingContractID: uuid.NewString(), SearchIndexGenerationID: uuid.NewString(), IndexGeneration: 1}
 	require.NoError(t, worker.prepare(t.Context(), w, item))
 	require.Equal(t, []knowledge.HeadingUsage{{Embeddings: 1, Unknown: 1}, {Embeddings: 1, Unknown: 1, Retries: 1}, {Input: 17, Unknown: -1}, {Embeddings: 1, Unknown: 1}}, w.usage)
+}
+
+type headingCacheSource struct{ reads int }
+
+func (s *headingCacheSource) ReadPromptCache(context.Context) modelprovider.PromptCache {
+	s.reads++
+	return modelprovider.PromptCache{Verified: true, Enabled: s.reads == 1, Revision: "fixture"}
 }

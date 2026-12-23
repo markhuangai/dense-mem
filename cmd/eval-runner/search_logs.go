@@ -69,7 +69,8 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		default:
 			return errors.New("unknown retrieval route")
 		}
-		receipt := map[string]string{"reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))}
+		c.RecordStage(timingCorrelation(route.Correlation), evalharness.StageObservation{Stage: "rerank_policy", Route: route.Reason})
+		receipt := map[string]string{"correlation_sha256": hashBytes([]byte(route.Correlation)), "reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))}
 		return c.EmitContext(ctx, event, receipt)
 	}
 	type timingRow struct {

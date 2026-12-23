@@ -71,6 +71,12 @@ export type RecallConfig = {
   invalid_stored_value: boolean;
 };
 
+export type PromptCacheConfig = Omit<RecallConfig, "effective"> & {
+  enabled: boolean;
+  decision_supported: boolean;
+  generation_supported: boolean;
+};
+
 export type DecisionTasks = {
   deduplication: boolean;
   security_review: boolean;

@@ -115,6 +115,13 @@ func logFile(ctx context.Context, path string, capture *evalharness.Capture) err
 	return logReader(ctx, file, capture, map[string]evalharness.UsageTotals{})
 }
 
+func recallDiagnostic(message string) bool {
+	switch message {
+	case "recall_hop_assessment_attempt", "recall_hop_finished", "recall_hop_assessment", "recall_hop_search", "recall_hop_ranking", "recall_ranked_candidates", "recall_decision_order", "decision.task.started", "decision.task.completed", "decision.reranking.selected", "decision.exchange.payload":
+		return true
+	}
+	return strings.HasPrefix(message, "structured_ai.")
+}
 func headingEvent(message string) bool {
 	switch message {
 	case "heading_pass_started", "heading_pass_completed", "heading_attempt",
@@ -143,11 +150,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	}
 	groups := map[string]*captured{}
 	type exchange struct {
-		Phase    string
-		Request  bool
-		Response bool
-		First    evalharness.CaptureFailure
-		Usage    *struct {
+		Correlation string
+		Failed      bool
+		Phase       string
+		Request     bool
+		Response    bool
+		First       evalharness.CaptureFailure
+		Usage       *struct {
 			Input  *int64 `json:"prompt_tokens"`
 			Output *int64 `json:"completion_tokens"`
 			Total  *int64 `json:"total_tokens"`
@@ -155,6 +164,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	}
 	exchanges := map[string]*exchange{}
 	decisions := map[string]evalharness.UsageTotals{}
+	type decisionJoin struct {
+		first                                   evalharness.CaptureFailure
+		correlation, operation, workload, space string
+		batch, attempt, lookup                  int
+		request, response, completion           bool
+	}
+	joins := map[string]*decisionJoin{}
 	finished := map[string]bool{}
 	var payloadErr error
 	reject := func(failure evalharness.CaptureFailure, reason, message string) {
@@ -207,10 +223,31 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				Operation string `json:"hop_operation"`
 				Attempts  *int   `json:"attempted_lookups"`
 			}
-			if json.Unmarshal([]byte(line), &f) == nil && f.Attempts != nil && (f.Reason == "off" || f.Operation != "") {
+			if json.Unmarshal([]byte(line), &f) == nil && f.Attempts != nil && (f.Reason == "off" || f.Reason == "recall_hop_settings_unavailable" || f.Operation != "") {
 				if h := capture.InitialRecalls[f.Recall]; h != nil {
 					h.Finish(f.Reason == "off", *f.Attempts)
+					stage := evalharness.StageObservation{Stage: "hop_finished", Reason: "other", Lookup: *f.Attempts}
+					// Use the terminal reason, not the separate provider degradation code.
+					switch f.Reason {
+					case "off", "limit_one", "topic_only", "empty", "sufficient", "no_clue", "query_limit", "exclusion_limit", "exhausted", "no_progress", "stale_evidence":
+						stage.Reason = f.Reason
+					case "initial_degraded", "deadline", "assessment_unavailable", "search_degraded", "recall_hop_settings_unavailable":
+						stage.Reason, stage.Failed = f.Reason, true
+					}
+					if f.Operation != "" {
+						stage.Operation = hashBytes([]byte(f.Operation))
+					}
+					capture.RecordStage(timingCorrelation(record.Correlation), stage)
 				}
+			}
+		}
+		if record.Message == "recall_hop_assessment_attempt" {
+			var hop struct {
+				Route, Outcome  string
+				Lookup, Attempt int
+			}
+			if json.Unmarshal([]byte(line), &hop) == nil && (hop.Route == "decision" || hop.Route == "generation") && record.Exchange != "" && record.Operation != "" {
+				capture.RecordStage(timingCorrelation(record.Correlation), evalharness.StageObservation{Stage: "hop_assessment", Route: hop.Route, Attempt: hop.Attempt, Lookup: hop.Lookup, Exchange: hashBytes([]byte(record.Exchange)), Operation: hashBytes([]byte(record.Operation)), Failed: hop.Outcome != "validated"})
 			}
 		}
 		wire := record.Message == "ai_exchange_payload"
@@ -221,6 +258,31 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 		}
 		decision := record.Message == "decision.exchange.completed" && timings.answers
+		var join *decisionJoin
+		if timings.answers && record.Exchange != "" && (decision || record.Message == "decision.exchange.payload") && record.CaptureState != "unavailable" {
+			var a decisionAttempt
+			if json.Unmarshal([]byte(line), &a) != nil {
+				reject(failure, "invalid_decision_identity", "invalid Decision exchange")
+				continue
+			}
+			if a.Workload == "recall_reranking" || a.Workload == "recall_evidence_assessment" {
+				join = joins[record.Exchange]
+				if join == nil {
+					join = &decisionJoin{first: failure, correlation: record.Correlation, operation: record.Operation, workload: a.Workload, batch: a.Batch, attempt: a.Attempt, lookup: a.Lookup, space: a.Space}
+					joins[record.Exchange] = join
+				} else if join.correlation != record.Correlation || join.operation != record.Operation || join.workload != a.Workload || join.batch != a.Batch || join.attempt != a.Attempt || join.lookup != a.Lookup || join.space != a.Space {
+					reject(failure, "decision_identity_mismatch", "mismatched Decision exchange")
+					continue
+				}
+				if decision {
+					if join.completion {
+						reject(failure, "duplicate_decision_completion", "duplicate Decision completion")
+						continue
+					}
+					join.completion = true
+				}
+			}
+		}
 		if decision {
 			var attempt decisionAttempt
 			if json.Unmarshal([]byte(line), &attempt) != nil || attempt.Diagnostics == nil || attempt.Workload == "" {
@@ -234,6 +296,36 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				continue
 			}
 			attempt.record(decisions)
+			if attempt.Workload == "recall_reranking" || attempt.Workload == "recall_evidence_assessment" {
+				stage := evalharness.StageObservation{Lookup: attempt.Lookup, Stage: attempt.Workload, Route: "decision", Batch: attempt.Batch, Attempt: attempt.Attempt, Failed: attempt.Status < 200 || attempt.Status >= 300 || attempt.Reason != "" || record.Level == "ERROR"}
+				if attempt.Space != "" {
+					stage.Space = hashBytes([]byte(attempt.Space))
+				}
+				if record.Exchange == "" {
+					stage.Reason = "exchange_unavailable"
+				}
+				if stage.Failed {
+					stage.Reason = "provider_failure"
+					switch attempt.Reason {
+					case "malformed_response", "deadline", "canceled", "not_admitted":
+						stage.Reason = attempt.Reason
+					}
+				}
+				if ms := attempt.Diagnostics.HTTPMS; ms != nil && *ms >= 0 && *ms <= 86400000 {
+					stage.ElapsedUS = new(*ms * 1000)
+				}
+				if record.Operation != "" {
+					stage.Operation = hashBytes([]byte(record.Operation))
+				}
+				if record.Exchange != "" {
+					stage.Exchange = hashBytes([]byte(record.Exchange))
+				}
+				if attempt.Usage != nil {
+					stage.Input = &attempt.Usage.InputTokens
+					stage.Output = &attempt.Usage.OutputTokens
+				}
+				capture.RecordStage(timingCorrelation(record.Correlation), stage)
+			}
 		}
 		if record.CaptureState == "unavailable" || record.CaptureState == "formatting_failed" || record.CaptureState == "interrupted" {
 			reject(failure, "runtime_"+record.CaptureState, "required runtime payload capture is incomplete")
@@ -275,7 +367,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		} else if !decision {
 			switch strings.ToUpper(record.Level) {
 			case "INFO", "DEBUG":
-				if chunk == nil && headingEvent(record.Message) {
+				if chunk == nil && (headingEvent(record.Message) || timings.answers && recallDiagnostic(record.Message)) {
 					if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
 						return errors.Join(payloadErr, err)
 					}
@@ -340,9 +432,26 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				continue
 			}
 			delete(groups, key)
+			if join != nil {
+				switch {
+				case record.Direction == "request" && !join.request:
+					join.request = true
+				case record.Direction == "response" && !join.response:
+					join.response = true
+				default:
+					reject(failure, "duplicate_exchange_direction", "invalid Decision direction")
+					continue
+				}
+				finished[key] = true
+			}
 			if !wire {
 				// Forward only complete, verified payloads to the protected answer log.
 				if search == nil || search.answers {
+					if timings.answers && recallDiagnostic(record.Message) {
+						if err := capture.EmitContext(ctx, "runtime_recall", map[string]any{"identity": identity, "body": string(body)}); err != nil {
+							return errors.Join(payloadErr, err)
+						}
+					}
 					switch record.Message {
 					case "heading_source", "heading_embedding_inputs", "heading_request", "heading_response", "remember_heading_request", "remember_heading_response":
 						if err := capture.EmitContext(ctx, "runtime_heading", map[string]any{"identity": identity, "body": string(body)}); err != nil {
@@ -386,12 +495,19 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			item := exchanges[record.Exchange]
 			if item == nil {
-				item = &exchange{First: failure}
+				item = &exchange{First: failure, Correlation: record.Correlation}
 				exchanges[record.Exchange] = item
+			}
+			if item.Correlation != record.Correlation {
+				reject(failure, "exchange_identity_mismatch", "mismatched exchange correlation")
+				continue
 			}
 			if (record.Direction == "request" && item.Request) || (record.Direction == "response" && item.Response) {
 				reject(failure, "duplicate_exchange_direction", "runtime exchange direction duplicated")
 				continue
+			}
+			if record.Direction == "transport_error" {
+				item.Failed = true
 			}
 			if record.Direction == "request" {
 				item.Request = true
@@ -437,6 +553,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			if record.Direction == "response" {
 				item.Response = true
+				item.Failed = item.Failed || record.Status < 200 || record.Status >= 300 || record.TransportState == "no_response"
 				var response struct {
 					Usage *struct {
 						Input  *int64 `json:"prompt_tokens"`
@@ -470,6 +587,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		reject(incomplete, "missing_chunks", "runtime payload chunks are incomplete")
 		return payloadErr
 	}
+	for _, j := range joins {
+		if (!j.request || !j.response || !j.completion) && (incomplete.Sequence == 0 || j.first.Sequence < incomplete.Sequence) {
+			incomplete = j.first
+		}
+	}
 	for _, item := range exchanges {
 		if (!item.Request || !item.Response) && (incomplete.Sequence == 0 || item.First.Sequence < incomplete.Sequence) {
 			incomplete = item.First
@@ -480,7 +602,19 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		return payloadErr
 	}
 	maps.Copy(usage, decisions)
-	for _, item := range exchanges {
+	for id, item := range exchanges {
+		if timings.answers && (item.Phase == "embedding" || item.Phase == "recall_assessment") {
+			stage := evalharness.StageObservation{Stage: item.Phase, Exchange: hashBytes([]byte(id)), Failed: item.Failed}
+			if item.Usage != nil {
+				if n := item.Usage.Input; n != nil && *n >= 0 {
+					stage.Input = new(int(*n))
+				}
+				if n := item.Usage.Output; n != nil && *n >= 0 {
+					stage.Output = new(int(*n))
+				}
+			}
+			capture.RecordStage(timingCorrelation(item.Correlation), stage)
+		}
 		if item.Phase == "" {
 			item.Phase = "other"
 		}
@@ -511,6 +645,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 }
 
 type decisionAttempt struct {
+	Lookup  int    `json:"lookup"`
+	Space   string `json:"space_id"`
+	Status  int    `json:"status"`
+	Reason  string `json:"reason_code"`
+	Batch   int    `json:"batch"`
+	Attempt int    `json:"attempt"`
+
 	Workload      string                         `json:"workload"`
 	CaptureReason string                         `json:"capture_reason"`
 	Diagnostics   *modelprovider.CallDiagnostics `json:"diagnostics"`

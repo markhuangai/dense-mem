@@ -101,7 +101,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return err
 	}
 	var facts map[string][]evalharness.SupportFact
-	if manifest.Mode == "live" && strings.HasPrefix(manifest.Pass, "default-fixed-") {
+	if manifest.Mode == "live" && (manifest.Phase == "answers" || strings.HasPrefix(manifest.Pass, "default-fixed-")) {
 		facts = map[string][]evalharness.SupportFact{}
 	}
 	corpus, questions, err := evalharness.LoadDatasetWithFacts(dataset, manifest.DataDir, facts)
@@ -155,6 +155,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	defer database.Close()
 	database.SetMaxOpenConns(2)
 	capture := evalharness.NewConsoleCapture(console, logger.ContextSlog(), protector, manifest.RunID)
+	capture.SupportFacts = facts
 	if manifest.Operation != "run" {
 		capture.RunID += "-" + manifest.Operation
 	}
