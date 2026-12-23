@@ -429,6 +429,14 @@ The file accepts a JSON object of at most 16 string-valued HTTP headers within 8
 
 When the file supplies any headers, the structured client refuses all redirects. Configure the final trusted endpoint directly. File edits require a new server startup. Keep the file outside the repository, restrict its permissions while allowing the container's server user to read it, and use the [read-only Compose secret mount procedure](https://github.com/markhuangai/dense-mem/blob/main/examples/README.md#structured-gateway-credentials). Use an application image and matching example files that include this support.
 
+## Prompt caching
+
+In **Administration → Service settings → Prompt caching**, check which routes support the switch. Choose the value, select **Review changes**, save and refresh. This setting covers every team. Each new operation reads the saved preference once, including on another replica. In-flight batches, repairs and retries keep the original value. A missing value defaults to off. An invalid value can be repaired by saving either choice. An unavailable read requests off with an unverified warning.
+
+Off requests explicit caching without breakpoints on supported direct OpenAI Decisions and Chat Completions routes. On allows provider defaults. Unverified gateways, aliases and other providers manage their own caching. Topic models can differ from the default generation model. A rejected override remains a failure. Embeddings and host conversations are independent. The private Control API uses GET and PATCH at `/control/api/config/prompt-cache` with a single item such as `{"items":[{"key":"PROMPT_CACHE_ENABLED","value":"false"}]}`. Check that the running image includes this control before relying on it.
+
+**中文说明** 在管理端的服务设置中打开“提示缓存”，核对适用的模型，选择开关值，核对更改后保存并刷新。默认关闭，对所有团队的下一次操作生效。关闭时，支持的直连请求会使用无断点的显式模式。开启后采用提供商默认策略。网关和不支持的模型仍可能缓存。宿主应用自行管理对话。
+
 ## Typed Decision Providers
 
 Decisions are optional. **Administration → Service settings → Model decisions** applies to every team on the server. The project-memory client cannot select a provider. For a project-only trial, use a separate instance with synthetic Evidence. Save the other five preferences off before configuring the provider and leave **Recall reranking** on. Select **Review changes**, then **Save config**.
