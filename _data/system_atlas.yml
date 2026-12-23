@@ -25,13 +25,13 @@ guideRefs:
   - { title: "Technical Reference", slug: technical-reference, anchor: trace_memory }
 
 sourceRefs:
-  - "internal/remember/service/service.go:117"
+  - "internal/remember/service/service.go:116"
   - "internal/assessor/partition.go:17"
   - "internal/knowledge/postgres/evidence_duplicate.go:50"
-  - "internal/assessor/assessor.go:184"
+  - "internal/assessor/assessor.go:185"
   - "internal/knowledge/postgres/remember_commit.go:46"
-  - "internal/topics/maintenance.go:206"
-  - "internal/recall/retrieval.go:166"
+  - "internal/topics/maintenance.go:192"
+  - "internal/recall/retrieval.go:241"
   - "internal/trace/service.go:33"
 
 nodes:
@@ -205,7 +205,7 @@ nodes:
     row: 3
   - id: provenance-span
     label: "Exact Source Span"
-    sublabel: "SHA-256 · 0..45"
+    sublabel: "SHA-256 · [0, 43)"
     detail: "Matches verbatim slice back to the original submitted bytes"
     role: store
     zoneId: recall
@@ -393,8 +393,8 @@ steps:
   - id: split-by-meaning
     title: "Split the note by meaning"
     narrative: "{{ site.data.examples.atlas.topics.retention.name }} and desk hours make sense independently. The server enumerates allowed cut points, the partitioning model picks the boundary, and the server slices the original text itself."
-    mechanics: "Span A includes the newline at the end of line 1 (offsets 0..45 in Unicode code points, exclusive end). Span A and Span B reconstruct the exact submitted text."
-    badges: ["span A: 0..45", "slices: 2", "exact UTF-8"]
+    mechanics: "Span A includes the newline at the end of line 1 (Unicode code points [0, 43), exclusive end). Span A and Span B reconstruct the exact submitted text."
+    badges: ["span A: [0, 43)", "slices: 2", "exact UTF-8"]
     activeNodes: [check-admission, split-by-meaning]
     activeEdges: [check-admission--split-by-meaning]
     packets:
@@ -424,7 +424,7 @@ steps:
         type: integer
         from: split-by-meaning
         to: find-duplicates
-        value: "45"
+        value: "43"
         use: "Exclusive end offset including the newline so slice A + B reconstruct the exact source."
         contractAnchor: remember
         contractLabel: "remember · span_end"
@@ -680,7 +680,7 @@ steps:
     activeEdges: [ask-a-question--find-candidates, pg-search--find-candidates]
     packets:
       - id: p-arms
-        label: "BM25 + pgvector HNSW"
+        label: "PostgreSQL full-text search + pgvector HNSW"
         role: processor
         at: { edgeId: ask-a-question--find-candidates, progress: 0.55 }
         fieldIds: [f-text-arm, f-vec-arm]
@@ -788,9 +788,9 @@ steps:
 
   - id: trace-source
     title: "Trace E1 back to the original line"
-    narrative: "The assistant passes E1's ID to trace_memory. Its occurrence points straight back to the operations handoff item, UTF-8 SHA-256 hash, and exclusive character offsets 0..45."
+    narrative: "The assistant passes E1's ID to trace_memory. Its occurrence points straight back to the operations handoff item, UTF-8 SHA-256 hash, and exclusive character offsets [0, 43)."
     mechanics: "Trace enforces authorization on every lookup and exposes exact partition lineage, lifecycle history, and bounds."
-    badges: ["tool: trace_memory", "span: 0..45"]
+    badges: ["tool: trace_memory", "span: [0, 43)"]
     activeNodes: [follow-topic, trace-source, provenance-span, send-the-note]
     activeEdges: [follow-topic--trace-source, trace-source--provenance-span, provenance-span--send-the-note]
     packets:
@@ -821,13 +821,13 @@ steps:
         from: provenance-span
         to: send-the-note
         value: "{{ site.data.examples.atlas.rows.submittedItem }}"
-        use: "Pinpoints offsets 0..45 and SHA-256 inside the original submitted item."
+        use: "Pinpoints offsets [0, 43) and SHA-256 inside the original submitted item."
         contractAnchor: trace_memory
         contractLabel: "trace_memory · source_item_id"
 
   - id: answer-with-evidence
     title: "Answer with the rule and its exception"
-    narrative: "The assistant answers the teammate in one sentence citing E1 for the 30-day retention rule and E3 for the legal-hold exception, with full provenance back to the original source."
+    narrative: "Atlas keeps routine snapshots for 30 days [E1] unless a legal hold suspends expiry [E3]."
     mechanics: "The host owns reply wording. The answer itself never becomes memory unless someone explicitly submits it through remember or ingest_session."
     badges: ["cited: E1 + E3", "provenance verified"]
     activeNodes: [provenance-span, answer-with-evidence]
@@ -852,6 +852,7 @@ variants:
     label: "Partition failure: Unknown boundary"
     steps:
       split-by-meaning:
+        fields: []
         narrative: "The partitioning model returns a cut ID that was not in the server's supplied boundary list. Server validation rejects the entire response and requests a complete regeneration."
         mechanics: "If validation fails past the bounded retry limit, Remember fails cleanly and publishes zero new Evidence."
         activeNodes: [split-by-meaning, regeneration-gate]
@@ -869,6 +870,7 @@ variants:
     label: "Assessment failure: Invented candidate ID"
     steps:
       validate-assessment:
+        fields: []
         narrative: "The assessor references a candidate Evidence ID that the server never supplied in the authorized comparison list. Policy validation rejects the complete assessment."
         mechanics: "Bounded regeneration retries once; persistent failure leaves existing legal-hold Evidence untouched and publishes zero new Evidence."
         activeNodes: [validate-assessment, regeneration-gate]
@@ -886,6 +888,7 @@ variants:
     label: "Storage failure: Roll back before commit"
     steps:
       commit-evidence:
+        fields: []
         narrative: "An authority recheck or database write fails inside the fenced PostgreSQL transaction. The entire semantic transaction rolls back atomically."
         mechanics: "Zero canonical fragments, search documents, or replay receipts become visible to readers; the caller receives an actionable error."
         activeNodes: [embed-prep, commit-evidence]
@@ -903,6 +906,7 @@ variants:
     label: "Recall degradation: Vector unavailable"
     steps:
       find-candidates:
+        fields: []
         narrative: "The query embedding provider is unavailable. Recall falls back to PostgreSQL full-text lexical search and explicitly reports vector degradation in search_states and degradations."
         mechanics: "E1 still surfaces by exact wording, while callers are warned that vector-only semantic matches like E3 may be missing."
         activeNodes: [ask-a-question, pg-search, find-candidates]
@@ -913,3 +917,416 @@ variants:
             label: "lexical fallback (degraded)"
             role: gate
             at: { edgeId: ask-a-question--find-candidates, progress: 0.55 }
+
+      combine-ranks:
+        narrative: "Only the full-text list is available. E1 matches the query, but the example has no two-channel scores."
+        mechanics: "Recall reports degraded search. Vector-only candidates can be missing."
+        activeNodes: [find-candidates, combine-ranks]
+        activeEdges: [find-candidates--combine-ranks]
+        badges: ["mode: lexical-only"]
+        fields: []
+        packets: []
+
+# Optional presentation of the same graph. IDs survive reordering of the base data.
+explorer:
+  version: 1
+  chapters:
+    - id: intake
+      zoneId: intake
+      name: Intake
+      title: It starts with a note.
+      summary: An engineer asks an assistant to remember two facts for the Atlas team. Dense-Mem checks who can save the note
+        and whether it has arrived before.
+      heading: One request, two safeguards
+      detail: The assistant sends the original text with the team destination and a key that identifies this write. The gate
+        decides whether to admit, replay or reject it.
+      focus: send-the-note
+      exampleTitle: Operations handoff
+      exampleField: f-content
+      readingRefs:
+        - {kind: flow, slug: who-can-see-it}
+        - {kind: flow, slug: a-lost-reply}
+        - {kind: guide, slug: mcp-clients}
+        - {kind: guide, slug: request-lifecycle-and-security, anchor: memory-space-authorization, label: Memory space authorization}
+        - {kind: tool, name: remember}
+      components:
+        - id: send-the-note
+          stepId: send-the-note
+          label: Original note
+          summary: The two lines travel in one request. Keeping the exact wording makes later checks possible.
+          readingRefs:
+            - {kind: flow, slug: save-a-chat}
+            - {kind: guide, slug: using-dense-mem, anchor: submit-exact-evidence, label: Submitting exact evidence}
+            - {kind: guide, slug: mcp-clients}
+            - {kind: tool, name: remember}
+            - {kind: source, ref: 'internal/remember/service/service.go:116'}
+        - id: check-admission
+          stepId: check-admission
+          label: Access check
+          summary: The server checks access, scans the input and looks for an earlier result under the same write key.
+          readingRefs:
+            - {kind: flow, slug: who-can-see-it}
+            - {kind: guide, slug: request-lifecycle-and-security, anchor: memory-space-authorization, label: Memory space
+                authorization}
+            - {kind: guide, slug: request-lifecycle-and-security, anchor: write-time-security, label: Security at write time}
+            - {kind: flow, slug: access}
+            - {kind: source, ref: 'internal/remember/service/service.go:116'}
+        - id: replay-guard
+          stepId: check-admission
+          label: Replay gate
+          summary: A repeated request with the same data and key can recover its saved receipt. Changing the data under that
+            key fails.
+          readingRefs:
+            - {kind: flow, slug: a-lost-reply}
+            - {kind: guide, slug: write-pipeline, anchor: replay-and-recovery, label: Replay and recovery}
+            - {kind: guide, slug: using-dense-mem, anchor: unknown-outcomes, label: When a write is uncertain}
+            - {kind: tool, name: remember}
+            - {kind: source, ref: 'internal/remember/service/service.go:319'}
+    - id: assessment
+      zoneId: assess
+      name: Assessment
+      title: Two facts, two passages.
+      summary: The retention rule and the support hours answer different questions. Dense-Mem separates them without rewriting
+        either sentence.
+      heading: Where does the note split?
+      detail: The server supplies valid cut points, checks existing evidence and validates the assessment. Invalid decisions
+        have a bounded retry path.
+      focus: split-by-meaning
+      exampleTitle: Two passages
+      exampleField: f-content
+      readingRefs:
+        - {kind: flow, slug: how-a-save-works}
+        - {kind: guide, slug: write-pipeline, anchor: complete-assessment, label: How assessment works}
+        - {kind: guide, slug: write-pipeline, anchor: exact-intake-and-duplicate-handling, label: Handling duplicate evidence}
+        - {kind: guide, slug: conflicts-and-corrections}
+        - {kind: flow, slug: control-conflicts}
+      components:
+        - id: split-by-meaning
+          stepId: split-by-meaning
+          label: Split by meaning
+          summary: A model chooses a permitted boundary. The server cuts the original note at that boundary and preserves
+            both passages verbatim.
+          variantId: unknown-boundary
+          readingRefs:
+            - {kind: guide, slug: write-pipeline, anchor: complete-assessment, label: Complete assessment}
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: exactness-and-reuse, label: Exact text and reuse}
+            - {kind: flow, slug: how-a-save-works}
+            - {kind: source, ref: 'internal/assessor/partition.go:172'}
+        - id: find-duplicates
+          stepId: find-duplicates
+          label: Find matches
+          summary: An existing note describes a legal hold. It is related to retention, so the two passages need a closer
+            comparison.
+          readingRefs:
+            - {kind: guide, slug: write-pipeline, anchor: exact-intake-and-duplicate-handling, label: Duplicate handling}
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: exactness-and-reuse, label: Exact text and reuse}
+            - {kind: flow, slug: change-a-note}
+            - {kind: source, ref: 'internal/knowledge/postgres/evidence_duplicate.go:111'}
+        - id: validate-assessment
+          stepId: validate-assessment
+          label: Validate policy
+          summary: The server checks that every slice has a decision and every cited ID came from the candidate list.
+          variantId: invented-candidate
+          readingRefs:
+            - {kind: guide, slug: write-pipeline, anchor: complete-assessment, label: Complete assessment}
+            - {kind: guide, slug: configuration, anchor: assessor, label: Assessor settings}
+            - {kind: flow, slug: control-conflicts}
+            - {kind: source, ref: 'internal/assessor/assessor.go:185'}
+        - id: regeneration-gate
+          stepId: validate-assessment
+          label: Retry limit
+          summary: The model gets a limited chance to correct an invalid reply. A persistent error leaves the earlier evidence
+            untouched.
+          variantId: invented-candidate
+          readingRefs:
+            - {kind: guide, slug: configuration, anchor: assessor, label: Assessor settings}
+            - {kind: guide, slug: operations-runbook, anchor: synchronous-remember-failure-triage, label: Investigating a
+                failed write}
+            - {kind: flow, slug: control-diagnosis}
+            - {kind: source, ref: 'internal/assessor/assessor.go:185'}
+    - id: storage
+      zoneId: storage
+      name: Storage
+      title: One write makes it searchable.
+      summary: The original text, its search records and the receipt are saved together. As soon as the transaction commits,
+        the team can find both passages.
+      heading: A single commit
+      detail: Embeddings are prepared before the database transaction opens. Inside it, Dense-Mem rechecks write access and
+        commits every record together.
+      focus: commit-evidence
+      exampleTitle: Stored together
+      exampleField: f-decision
+      readingRefs:
+        - {kind: guide, slug: write-pipeline, anchor: atomic-commit-and-deadlines, label: Atomic commit and deadlines}
+        - {kind: guide, slug: data-model-and-storage}
+        - {kind: guide, slug: postgresql-cluster-safe-schema}
+        - {kind: flow, slug: repair-search}
+        - {kind: flow, slug: upgrade-a-database}
+      components:
+        - id: embed-prep
+          stepId: commit-evidence
+          label: Embeddings
+          summary: Dense-Mem generates or reuses search vectors before opening the transaction. This keeps external work outside
+            the write.
+          readingRefs:
+            - {kind: guide, slug: vector-search-and-ranking, anchor: embeddings-and-distance, label: Embeddings and distance}
+            - {kind: guide, slug: configuration, anchor: embedding-provider-and-contract, label: Embedding providers}
+            - {kind: guide, slug: write-pipeline, anchor: atomic-commit-and-deadlines, label: Atomic commit and deadlines}
+            - {kind: source, ref: 'internal/knowledge/postgres/evidence_duplicate.go:50'}
+        - id: commit-evidence
+          stepId: commit-evidence
+          label: Atomic commit
+          summary: PostgreSQL commits the passages, source links, search data and replay receipt as one unit. A failed write
+            exposes none of them.
+          variantId: commit-rollback
+          readingRefs:
+            - {kind: guide, slug: write-pipeline, anchor: atomic-commit-and-deadlines, label: Atomic commit and deadlines}
+            - {kind: guide, slug: postgresql-cluster-safe-schema, anchor: transaction-and-key-boundaries, label: Transaction
+                boundaries}
+            - {kind: flow, slug: how-a-save-works}
+            - {kind: tool, name: remember}
+            - {kind: source, ref: 'internal/knowledge/postgres/remember_commit.go:46'}
+        - id: pg-canonical
+          stepId: commit-evidence
+          label: Evidence
+          summary: Each stored passage has an occurrence pointing to the original handoff. Those links let Trace recover where
+            the words came from.
+          variantId: commit-rollback
+          readingRefs:
+            - {kind: guide, slug: data-model-and-storage, anchor: source-retention-and-acceptance, label: How the original
+                text is kept}
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: lifecycle, label: Evidence lifecycle}
+            - {kind: tool, name: list_evidence}
+            - {kind: source, ref: 'internal/knowledge/postgres/remember_commit.go:82'}
+        - id: pg-search
+          stepId: commit-evidence
+          label: Search index
+          summary: Full-text documents and vectors become visible at commit. Recall does not depend on the background worker.
+          variantId: commit-rollback
+          readingRefs:
+            - {kind: guide, slug: data-model-and-storage, anchor: derived-state, label: Derived search records}
+            - {kind: flow, slug: repair-search}
+            - {kind: guide, slug: ann-hnsw-and-halfvec}
+            - {kind: flow, slug: storage}
+            - {kind: source, ref: 'internal/knowledge/postgres/remember_commit.go:82'}
+    - id: topics
+      zoneId: organize
+      name: Topics
+      title: An exception comes into view.
+      summary: A background worker groups the new rule with an earlier note about legal holds. Search is already available
+        while the worker runs.
+      heading: Organize in the background
+      detail: A worker checks eligible shared passages, assigns topics and compares meanings. The rule and its exception are
+        related, but the system preserves both.
+      focus: compare-meaning
+      exampleTitle: Snapshot retention
+      exampleField: f-exception
+      readingRefs:
+        - {kind: flow, slug: rehearsal-topic}
+        - {kind: guide, slug: topics-and-organization}
+        - {kind: guide, slug: topics-and-organization, anchor: discover-and-follow-a-topic, label: How direct membership works}
+        - {kind: flow, slug: portal-topics}
+        - {kind: guide, slug: operations-runbook, anchor: topic-maintenance, label: Background topic maintenance}
+      components:
+        - id: discover-shared-evidence
+          stepId: discover-shared-evidence
+          label: Worker
+          summary: A periodic worker revisits eligible shared passages. Private notes stay outside this process.
+          readingRefs:
+            - {kind: flow, slug: rehearsal-topic}
+            - {kind: guide, slug: topics-and-organization, anchor: organization-boundary, label: 'Which evidence qualifies?'}
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: visibility-and-ownership, label: Visibility and ownership}
+            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
+        - id: choose-topic
+          stepId: choose-topic
+          label: Assign topics
+          summary: The worker links related passages to a topic. The handoff keeps its original wording.
+          readingRefs:
+            - {kind: guide, slug: topics-and-organization}
+            - {kind: flow, slug: portal-topics}
+            - {kind: guide, slug: configuration, anchor: topic-maintenance, label: Topic maintenance settings}
+            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
+        - id: compare-meaning
+          stepId: compare-meaning
+          label: Compare facts
+          summary: A legal hold can suspend expiry without changing the normal retention period. Both passages need to remain
+            available.
+          readingRefs:
+            - {kind: guide, slug: recall-ranking, anchor: topics-and-equivalence, label: Topics and equivalence}
+            - {kind: guide, slug: conflicts-and-corrections, anchor: evidence-conflicts, label: Conflicting evidence}
+            - {kind: flow, slug: control-conflicts}
+            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
+        - id: publish-memberships
+          stepId: publish-memberships
+          label: Topic catalog
+          summary: The worker checks revisions before publishing. The Snapshot retention topic now has two direct members.
+          readingRefs:
+            - {kind: guide, slug: topics-and-organization, anchor: enablement-and-freshness, label: When memberships update}
+            - {kind: guide, slug: operations-runbook, anchor: topic-maintenance, label: Topic maintenance}
+            - {kind: flow, slug: manage-topics}
+            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
+    - id: recall
+      zoneId: recall
+      name: Recall
+      title: How long do we keep backups?
+      summary: The assistant searches for “routine snapshots.” Matching words and meaning both point to the 30-day rule. A
+        topic hint leads to the exception.
+      heading: From question to evidence
+      detail: The assistant asks for one passage. Recall combines two search results, checks access and returns the best passage.
+        A follow-up retrieves the exception.
+      focus: combine-ranks
+      exampleTitle: Search query
+      exampleField: f-query
+      readingRefs:
+        - {kind: flow, slug: how-search-works}
+        - {kind: guide, slug: recall-ranking}
+        - {kind: guide, slug: vector-search-and-ranking}
+        - {kind: flow, slug: evaluate-memory}
+        - {kind: guide, slug: recall-feedback}
+        - {kind: guide, slug: ann-hnsw-and-halfvec}
+      components:
+        - id: ask-a-question
+          stepId: ask-a-question
+          label: Question
+          summary: The assistant requests one result plus up to two topic hints. Recall restricts the search to spaces the
+            caller can read.
+          readingRefs:
+            - {kind: guide, slug: using-dense-mem, anchor: retrieve-and-follow-up, label: Retrieval and follow-ups}
+            - {kind: flow, slug: rehearsal}
+            - {kind: guide, slug: recall-ranking, anchor: eligibility, label: Evidence eligibility}
+            - {kind: tool, name: recall_memory}
+            - {kind: source, ref: 'internal/recall/retrieval.go:42'}
+        - id: find-candidates
+          stepId: find-candidates
+          label: Hybrid search
+          summary: Word matching finds E1. A second search by meaning also surfaces the legal hold and the support note.
+          variantId: vector-unavailable
+          readingRefs:
+            - {kind: flow, slug: how-search-works}
+            - {kind: guide, slug: recall-ranking, anchor: retrieval-flow, label: Retrieval flow}
+            - {kind: guide, slug: ann-hnsw-and-halfvec}
+            - {kind: tool, name: recall_memory}
+            - {kind: source, ref: 'internal/recall/retrieval.go:109'}
+        - id: combine-ranks
+          stepId: combine-ranks
+          label: Rank fusion
+          summary: Both searches rank E1 first. With equal weights, each first place adds 1/61 to its score. Only one passage
+            is requested.
+          variantId: vector-unavailable
+          readingRefs:
+            - {kind: guide, slug: recall-ranking}
+            - {kind: guide, slug: vector-search-and-ranking, anchor: candidate-fusion, label: Candidate fusion}
+            - {kind: flow, slug: how-search-works}
+            - {kind: tool, name: recall_memory}
+            - {kind: source, ref: 'internal/recall/retrieval.go:241'}
+        - id: return-evidence
+          stepId: return-evidence
+          label: Top result
+          summary: Recall checks that the passage is still available to the caller and returns its exact words with a topic
+            hint.
+          readingRefs:
+            - {kind: guide, slug: recall-ranking, anchor: eligibility, label: 'Which results qualify?'}
+            - {kind: guide, slug: recall-ranking, anchor: trace-and-feedback, label: Trace and feedback}
+            - {kind: flow, slug: give-feedback}
+            - {kind: tool, name: recall_memory}
+            - {kind: source, ref: 'internal/recall/retrieval.go:109'}
+        - id: follow-topic
+          stepId: follow-topic
+          label: Follow topic
+          summary: The assistant follows the topic in a second call and excludes E1, the passage it already saw. E3 is the
+            remaining direct member.
+          readingRefs:
+            - {kind: guide, slug: topics-and-organization, anchor: discover-and-follow-a-topic, label: Discover and follow
+                a topic}
+            - {kind: guide, slug: recall-ranking, anchor: topics-and-equivalence, label: Topics and equivalence}
+            - {kind: flow, slug: portal-topics}
+            - {kind: tool, name: recall_memory}
+    - id: trace
+      zoneId: recall
+      name: Trace
+      title: Check the original words.
+      summary: Trace connects the 30-day rule to its original handoff. The assistant can cite that passage and the separate
+        legal-hold exception in one answer.
+      heading: A claim with a source
+      detail: The assistant traces E1 to the original item, then cites E1 and E3 in the answer. The reply becomes memory only
+        if someone chooses to save it.
+      focus: provenance-span
+      exampleTitle: Cited answer
+      exampleField: f-cited
+      readingRefs:
+        - {kind: guide, slug: evidence-model-and-lifecycle}
+        - {kind: guide, slug: using-dense-mem, anchor: cite-a-selected-result, label: Citing the original passage}
+        - {kind: tool, name: trace_memory}
+        - {kind: flow, slug: atlas}
+      components:
+        - id: trace-source
+          stepId: trace-source
+          label: Trace lookup
+          summary: Trace checks access again and follows the evidence ID to its recorded occurrence.
+          readingRefs:
+            - {kind: guide, slug: technical-reference, anchor: trace_memory, label: How trace_memory works}
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: time-views-and-provenance, label: Time and provenance}
+            - {kind: tool, name: trace_memory}
+            - {kind: source, ref: 'internal/trace/service.go:33'}
+        - id: provenance-span
+          stepId: trace-source
+          label: Source passage
+          summary: The retention rule appears in the first line of the handoff. The second line is a separate passage about
+            desk hours.
+          readingRefs:
+            - {kind: guide, slug: evidence-model-and-lifecycle, anchor: exactness-and-reuse, label: Exact text and reuse}
+            - {kind: guide, slug: data-model-and-storage, anchor: source-retention-and-acceptance, label: Source retention}
+            - {kind: flow, slug: atlas}
+            - {kind: tool, name: trace_memory}
+            - {kind: source, ref: 'internal/trace/service.go:33'}
+        - id: answer-with-evidence
+          stepId: answer-with-evidence
+          label: Answer
+          summary: The assistant combines the normal rule with the exception. Each comes from a different passage.
+          readingRefs:
+            - {kind: guide, slug: using-dense-mem, anchor: cite-a-selected-result, label: Cite a selected result}
+            - {kind: flow, slug: give-feedback}
+            - {kind: guide, slug: recall-feedback}
+            - {kind: tool, name: submit_recall_session_feedback}
+  variants:
+    - id: unknown-boundary
+      label: Unknown boundary
+      readingRefs:
+        - {kind: guide, slug: evidence-model-and-lifecycle, anchor: exactness-and-reuse, label: Why exact wording matters}
+        - {kind: guide, slug: write-pipeline, anchor: complete-assessment, label: Validating the assessment}
+        - {kind: flow, slug: control-diagnosis}
+        - {kind: source, ref: 'internal/assessor/partition.go:172'}
+    - id: invented-candidate
+      label: Invented ID
+      readingRefs:
+        - {kind: guide, slug: write-pipeline, anchor: complete-assessment, label: Validating candidate IDs}
+        - {kind: guide, slug: configuration, anchor: assessor, label: Assessor settings}
+        - {kind: flow, slug: control-diagnosis}
+        - {kind: source, ref: 'internal/assessor/assessor.go:185'}
+    - id: commit-rollback
+      label: Write failure
+      readingRefs:
+        - {kind: guide, slug: write-pipeline, anchor: atomic-commit-and-deadlines, label: Atomic commit and deadlines}
+        - {kind: guide, slug: operations-runbook, anchor: synchronous-remember-failure-triage, label: Diagnosing a failed
+            write}
+        - {kind: flow, slug: control-diagnosis}
+        - {kind: source, ref: 'internal/knowledge/postgres/remember_commit.go:46'}
+    - id: vector-unavailable
+      label: Vector outage
+      readingRefs:
+        - {kind: guide, slug: recall-ranking, anchor: failure-and-degradation, label: Fallback when search degrades}
+        - {kind: guide, slug: ann-hnsw-and-halfvec, anchor: readiness-and-failure, label: Vector index readiness}
+        - {kind: guide, slug: operations-runbook, anchor: recall-latency-or-quality, label: Diagnosing recall quality}
+        - {kind: source, ref: 'internal/recall/retrieval.go:109'}
+  ranking:
+    candidateStep: find-candidates
+    fusionStep: combine-ranks
+    scoreField: f-rrf
+    constant: 60
+    channels:
+      - {label: Word rank, example: text_order, fieldId: f-text-arm, weight: 1}
+      - {label: Vector rank, example: vector_order, fieldId: f-vec-arm, weight: 1}
+    passages:
+      - {id: E1, fieldId: f-content, endField: f-span-end}
+      - {id: E2, fieldId: f-content, startField: f-span-end}
+      - {id: E3, fieldId: f-exception}
