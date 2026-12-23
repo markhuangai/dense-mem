@@ -230,6 +230,88 @@ def check_system_atlas(atlas, workflows, area_ids, flow_slugs, guide_slugs, cont
             else:
                 check_step_body(override, f"{context}#variants.{vid}.{step_id}")
 
+    if "explorer" in atlas:
+        check_explorer(atlas, flow_slugs, guide_slugs, tool_names, app)
+
+
+def check_explorer(atlas, flows, guides, tools, app):
+    context = "_data/system_atlas.yml#explorer"
+    data = atlas["explorer"]
+    nodes = {item["id"]: item["zoneId"] for item in atlas["nodes"]}
+    steps = {item["id"]: item for item in atlas["steps"]}
+    variants = {item["id"]: item["steps"] for item in atlas["variants"]}
+    fields = {f["id"]: f["value"] for step in steps.values() for f in step["fields"]}
+
+    def readings(item):
+        seen = set()
+        for ref in item.get("readingRefs", []):
+            kind = ref["kind"]
+            target = ref.get("slug") or ref.get("name") or ref.get("ref")
+            key = (kind, target, ref.get("anchor"))
+            if key in seen:
+                fail(context, f"duplicate reference {key} in {item['id']}")
+            seen.add(key)
+            if kind == "source":
+                path, _, line = target.rpartition(":")
+                if not line.isdigit():
+                    fail(context, f"invalid source reference {target}")
+                else:
+                    check_blob(app, path, "L" + line, context)
+            elif target not in {"guide": guides, "flow": flows, "tool": tools}.get(kind, set()):
+                fail(context, f"unknown {kind} reference {target}")
+        if not seen:
+            fail(context, f"no reading references for {item['id']}")
+
+    chapters = data["chapters"]
+    order = ["intake", "assessment", "storage", "topics", "recall", "trace"]
+    if data["version"] != 1 or [ch["id"] for ch in chapters] != order:
+        fail(context, "expected version 1 with the six Atlas chapters")
+    covered, primary, failures = [], set(), set()
+    zones = dict(zip(order, ["intake", "assess", "storage", "organize", "recall", "recall"]))
+    for chapter in chapters:
+        if chapter["zoneId"] != zones.get(chapter["id"]):
+            fail(context, f"wrong zone for chapter {chapter['id']}")
+        readings(chapter)
+        if chapter["focus"] not in {item["id"] for item in chapter["components"]}:
+            fail(context, f"unknown focus in {chapter['id']}")
+        if chapter["exampleField"] not in fields:
+            fail(context, f"unknown example field {chapter['exampleField']}")
+        for item in chapter["components"]:
+            readings(item)
+            node, step = item["id"], item["stepId"]
+            covered.append(node)
+            if nodes.get(node) != chapter["zoneId"] or step not in steps:
+                fail(context, f"invalid node or step for {node}")
+            if (chapter["id"] == "trace") != (step in {"trace-source", "answer-with-evidence"}):
+                fail(context, f"wrong chapter for step {step}")
+            primary.add(step)
+            if "variantId" in item:
+                variant = item["variantId"]
+                failures.add(variant)
+                if step not in variants.get(variant, {}):
+                    fail(context, f"{variant} has no override for {step}")
+    if sorted(covered) != sorted(nodes) or primary != set(steps):
+        fail(context, "cover each component once and every technical step")
+    if sorted(item["id"] for item in data["variants"]) != sorted(variants) or failures != set(variants):
+        fail(context, "variant mappings do not match the failure examples")
+    for item in data["variants"]:
+        readings(item)
+    for name, overrides in variants.items():
+        for step, override in overrides.items():
+            if override.get("fields") != [] or not {"badges", "packets"} <= override.keys():
+                fail(context, f"{name}/{step} must clear unavailable outputs")
+    subject = load(ROOT / "_data/examples/atlas.json")["subject"]
+    note = subject["content"]
+    first, separator, rest = note.partition("\n")
+    start, end = int(fields["f-span-start"]), int(fields["f-span-end"])
+    if not separator or not rest or start != 0 or note[start:end] != first + separator or note[end:] != rest:
+        fail(context, "the first span must end immediately after the newline and preserve both passages")
+    span = f"[{start}, {end})"
+    for key in ("split-by-meaning", "trace-source"):
+        if span not in " ".join(steps[key]["badges"]):
+            fail(context, f"incorrect span in {key} badges")
+    if span not in next(n["sublabel"] for n in atlas["nodes"] if n["id"] == "provenance-span"):
+        fail(context, "incorrect source span label")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
